@@ -17,7 +17,7 @@ use crate::text::Text;
 
 const COPIES: &str = include_str!("copies.json");
 
-const COPY_COUNT: usize = 281;
+const COPY_COUNT: usize = 282;
 
 /// The committed manifest's platform rows as the lane at the base returns them, written as
 /// `json.dumps(rows, separators=(",", ":"))`.
@@ -104,7 +104,7 @@ const INTERPRETER_ERRORS: [&str; 4] = [
     "OverflowError: ",
 ];
 
-const TOOL_COUNT: usize = 40;
+const TOOL_COUNT: usize = 41;
 
 /// The endings of the module's statements of a shape, one for each kind of [`Fault`].
 fn fault_endings() -> Vec<String> {

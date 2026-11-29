@@ -476,30 +476,33 @@ fn format_g_writes_six_significant_digits_as_python_formats_g() {
     }
 }
 
-/// Each pair's `==` and whether the two are one member of a set, each recorded from Python 3.9.25
-/// (`python3 -I`) for the values `json.loads` gives for the two texts; a pair holding an array or an object
-/// has no set row. Two NaN operands are unequal and one set member, and inside arrays and objects a NaN
-/// equals a NaN at the same place.
+/// Each pair's `==` and `left in [right]`, each recorded from Python 3.9.25 (`python3 -I`) for the values
+/// `json.loads` gives for the two texts. For two scalars `in [right]` is set membership; for an array or an
+/// object, which a Python set refuses, it is the answer [`python::same_set_member`] gives. Two NaN operands
+/// are unequal and one set member, inside arrays and objects a NaN equals a NaN at the same place, and a
+/// NaN equals no other float in either order.
 #[test]
 fn equal_by_value_and_set_membership_follow_python_for_decoded_values() {
     #[rustfmt::skip]
-    let rows: &[(&str, &str, bool, Option<bool>)] = &[
-        ("1", "1.0", true, Some(true)), ("1", "true", true, Some(true)), ("1.0", "true", true, Some(true)),
-        ("0", "false", true, Some(true)), ("0", "-0.0", true, Some(true)), ("2", "true", false, Some(false)),
-        ("9007199254740993", "9007199254740992.0", false, Some(false)),
-        ("9007199254740992", "9007199254740992.0", true, Some(true)),
-        ("NaN", "NaN", false, Some(true)), ("[NaN]", "[NaN]", true, Some(true)), (r#"{"a": NaN}"#, r#"{"a": NaN}"#, true, Some(true)),
-        ("[[NaN]]", "[[NaN]]", true, Some(true)), ("[1]", "[1.0]", true, Some(true)),
-        (r#"{"a": 1, "b": 2}"#, r#"{"b": 2.0, "a": true}"#, true, Some(true)), (r#"{"a": 1}"#, r#"{"a": 1, "b": 2}"#, false, Some(false)),
-        ("[1, 2]", "[2, 1]", false, Some(false)), (r#""1""#, "1", false, Some(false)), ("null", "null", true, Some(true)),
-        ("null", "0", false, Some(false)), (r#""a""#, r#""a""#, true, Some(true)), ("[]", "{}", false, Some(false)),
-        ("Infinity", "Infinity", true, Some(true)), ("Infinity", "1e400", true, Some(true)), ("1.5", "1.5", true, Some(true)),
-        ("1", "1.5", false, Some(false)), ("[NaN]", "[1]", false, Some(false)), (r#""\ud800""#, r#""\ud800""#, true, Some(true)),
-        ("false", "false", true, Some(true)), ("true", "false", false, Some(false)),
-        ("[1]", "[1, 2]", false, Some(false)), ("[[1]]", "[[1, 2]]", false, Some(false)), ("[1, 2]", "[1, 3]", false, Some(false)),
-        (r#"{"a": 1, "b": 2}"#, r#"{"a": 1, "b": 3}"#, false, Some(false)),
-        (r#"{"a": 1, "b": 2}"#, r#"{"a": 1, "c": 2}"#, false, Some(false)), ("1.5", "2.5", false, Some(false)),
-        (r#""a""#, r#""b""#, false, Some(false)), ("1", "[1]", false, Some(false)),
+    let rows: &[(&str, &str, bool, bool)] = &[
+        ("1", "1.0", true, true), ("1", "true", true, true), ("1.0", "true", true, true),
+        ("0", "false", true, true), ("0", "-0.0", true, true), ("2", "true", false, false),
+        ("9007199254740993", "9007199254740992.0", false, false),
+        ("9007199254740992", "9007199254740992.0", true, true),
+        ("NaN", "NaN", false, true), ("[NaN]", "[NaN]", true, true), (r#"{"a": NaN}"#, r#"{"a": NaN}"#, true, true),
+        ("[[NaN]]", "[[NaN]]", true, true), ("[1]", "[1.0]", true, true),
+        (r#"{"a": 1, "b": 2}"#, r#"{"b": 2.0, "a": true}"#, true, true), (r#"{"a": 1}"#, r#"{"a": 1, "b": 2}"#, false, false),
+        ("[1, 2]", "[2, 1]", false, false), (r#""1""#, "1", false, false), ("null", "null", true, true),
+        ("null", "0", false, false), (r#""a""#, r#""a""#, true, true), ("[]", "{}", false, false),
+        ("Infinity", "Infinity", true, true), ("Infinity", "1e400", true, true), ("1.5", "1.5", true, true),
+        ("1", "1.5", false, false), ("[NaN]", "[1]", false, false), (r#""\ud800""#, r#""\ud800""#, true, true),
+        ("false", "false", true, true), ("true", "false", false, false),
+        ("[1]", "[1, 2]", false, false), ("[[1]]", "[[1, 2]]", false, false), ("[1, 2]", "[1, 3]", false, false),
+        (r#"{"a": 1, "b": 2}"#, r#"{"a": 1, "b": 3}"#, false, false),
+        (r#"{"a": 1, "b": 2}"#, r#"{"a": 1, "c": 2}"#, false, false), ("1.5", "2.5", false, false),
+        (r#""a""#, r#""b""#, false, false), ("1", "[1]", false, false),
+        ("1.5", "NaN", false, false), ("0.0", "NaN", false, false), ("Infinity", "NaN", false, false),
+        ("[1.5]", "[NaN]", false, false), (r#"{"a": 0.5}"#, r#"{"a": NaN}"#, false, false),
     ];
     for &(left, right, equal, member) in rows {
         let (left_value, right_value) = (parse(left).expect("JSON"), parse(right).expect("JSON"));
@@ -513,12 +516,15 @@ fn equal_by_value_and_set_membership_follow_python_for_decoded_values() {
             equal,
             "{right} == {left}"
         );
-        if let Some(member) = member {
-            assert_eq!(
-                python::same_set_member(&left_value, &right_value),
-                member,
-                "{left} in [{right}]"
-            );
-        }
+        assert_eq!(
+            python::same_set_member(&left_value, &right_value),
+            member,
+            "{left} in [{right}]"
+        );
+        assert_eq!(
+            python::same_set_member(&right_value, &left_value),
+            member,
+            "{right} in [{left}]"
+        );
     }
 }

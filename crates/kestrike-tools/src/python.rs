@@ -7,7 +7,6 @@
 //! A JSON value stands for the Python value `json.loads` gives for it: an object is a `dict`, an array
 //! a `list`, `null` is `None`, and an integer, a float, a boolean and a string are Python's own.
 
-use std::borrow::Cow;
 use std::io::{self, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
@@ -376,25 +375,25 @@ pub fn equal(left: &Value, right: &Value) -> bool {
 /// these. Arrays are equal when their items are equal in order, and objects when they hold the same keys with
 /// equal values. Two NaN compared as operands are unequal. Inside two arrays or two objects a NaN equals a
 /// NaN at the same place, since the decoder gives one object for every NaN and a container compares an object
-/// with itself as equal.
+/// with itself as equal. The comparison recurses once for each level, so its depth is the depth of the
+/// decoded values, at most [`crate::json::MAX_DEPTH`] levels.
 pub fn equal_by_value(left: &Value, right: &Value) -> bool {
     equal_at(left, right, false)
 }
 
 /// `same_set_member` is whether two hashable decoded values are one member of a Python set: `==` by
 /// value as [`equal_by_value`] compares two scalars, with two NaN one member, since a set finds the one
-/// NaN object the decoder gives by identity.
+/// NaN object the decoder gives by identity. An array or an object, on either side, compares as
+/// [`equal_by_value`] compares it; it is no member of a Python set, so a caller that stands for a set
+/// refuses such a value before it asks, and the answer here says nothing of hashability.
+/// The comparison's depth is the depth of the decoded values, as for [`equal_by_value`].
 pub fn same_set_member(left: &Value, right: &Value) -> bool {
-    if [left, right]
-        .iter()
-        .any(|value| matches!(value, Value::Array(_) | Value::Object(_)))
-    {
-        return equal_by_value(left, right);
-    }
     equal_at(left, right, true)
 }
 
-/// `==` of two values, where `nan_is_nan` says whether two NaN stand as one object.
+/// `==` of two values, where `nan_is_nan` says whether two NaN stand as one object. The comparison
+/// recurses once for each level of nesting, so its stack use grows with the depth of the two values; a
+/// decoded value nests at most [`crate::json::MAX_DEPTH`] levels.
 fn equal_at(left: &Value, right: &Value, nan_is_nan: bool) -> bool {
     match (number(left), number(right)) {
         (Some(Number::Integer(left)), Some(Number::Integer(right))) => left == right,
@@ -430,15 +429,19 @@ fn equal_at(left: &Value, right: &Value, nan_is_nan: bool) -> bool {
 /// A decoded number as Python's arithmetic reads it: an integer, a boolean as the integer 0 or 1, or a
 /// float.
 pub(crate) enum Number<'a> {
-    Integer(Cow<'a, Integer>),
+    Integer(&'a Integer),
     Float(f64),
 }
+
+/// The integers 0 and 1, which `false` and `true` stand for.
+static BOOLEANS: std::sync::LazyLock<[Integer; 2]> =
+    std::sync::LazyLock::new(|| [Integer::from(0_u64), Integer::from(1_u64)]);
 
 /// `number` is the number `value` stands for, and none for a string, an array, an object or `null`.
 pub(crate) fn number(value: &Value) -> Option<Number<'_>> {
     match value {
-        Value::Integer(integer) => Some(Number::Integer(Cow::Borrowed(integer))),
-        Value::Bool(flag) => Some(Number::Integer(Cow::Owned(Integer::from(u64::from(*flag))))),
+        Value::Integer(integer) => Some(Number::Integer(integer)),
+        Value::Bool(flag) => Some(Number::Integer(&BOOLEANS[usize::from(*flag)])),
         Value::Float(float) => Some(Number::Float(*float)),
         _ => None,
     }
