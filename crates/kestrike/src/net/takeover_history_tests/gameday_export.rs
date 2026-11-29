@@ -1229,12 +1229,7 @@ fn pinned_seal(files: &Files) -> String {
 }
 
 fn tool_image() -> String {
-    let shown = Command::new("rustup")
-        .arg("show")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .expect("rustup starts");
+    let shown = output_quiet(Command::new("rustup").arg("show")).expect("rustup starts");
     let shown = String::from_utf8(shown.stdout).expect("rustup writes UTF-8");
     let hosts: Vec<&str> = shown
         .lines()
