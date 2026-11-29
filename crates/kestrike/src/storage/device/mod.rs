@@ -59,6 +59,8 @@ mod disk_contract;
 #[cfg(test)]
 mod disk_contract_control_tests;
 #[cfg(test)]
+mod dropped_posting_tests;
+#[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
 mod fidelity_tests;
@@ -76,12 +78,16 @@ pub(crate) mod identify_fixture;
 mod identify_tests;
 #[cfg(test)]
 mod nic_tests;
+#[cfg(test)]
+mod own_record_count_tests;
 mod packet;
 #[cfg(test)]
 mod persistence_contract;
 #[cfg(test)]
 mod persistence_tests;
 mod pool;
+#[cfg(test)]
+mod pool_census_tests;
 #[cfg(test)]
 mod pool_replay_tests;
 #[cfg(test)]

@@ -66,6 +66,8 @@ mod coverage_tests;
 mod cpus;
 #[cfg(test)]
 mod cursor_tests;
+#[cfg(test)]
+mod expired_report_tests;
 mod fence;
 #[cfg(test)]
 mod fenced_invalidation_tests;

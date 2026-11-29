@@ -653,6 +653,8 @@ pub(crate) mod conservation;
 mod control;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod coverage;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod depth_bound_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod device;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -683,10 +685,22 @@ pub(crate) use extent::work_bound;
 mod capture;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod capture_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod check_bound_policy_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod checkpoint;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod config_index_limit_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod coverage_advance_refusal_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod coverage_hull_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod finalize;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod first_pass_refusal_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod fragmented_refusal_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod free;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -763,6 +777,8 @@ pub(crate) mod owner_fixture;
 mod owner_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod page_node_defect_index_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod parked_cancel_tests;
 #[cfg(all(test, loom))]
 mod parked_model;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -813,6 +829,8 @@ mod record;
 pub(crate) mod record;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod recovery;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod refund_bound_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod register;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -837,6 +855,8 @@ mod retire_tests;
 mod retry_unwind_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod return_phase_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod run_bound_return_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod seeded;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -873,6 +893,10 @@ pub(crate) use volume::activation;
 mod litmus_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod volume_fixture;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod waiting_flag_progress_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod waiting_flag_refusal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod walk_link_tests;
 #[cfg(all(test, not(loom), target_os = "linux", target_pointer_width = "64"))]
