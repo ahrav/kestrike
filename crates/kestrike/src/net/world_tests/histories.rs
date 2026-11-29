@@ -719,7 +719,7 @@ const I10_HELD_COUNT_READ: &str =
     "every ready upload's held count equalled its lane ring's entries at both reads";
 
 /// The obligation each check's mark judges.
-const CHECKS: [(&str, Obligation); 58] = [
+const CHECKS: [(&str, Obligation); 59] = [
     ("old right returned its version", Obligation::Bytes),
     (INCOMPLETE_OVER_PREFIX, Obligation::Contain),
     ("fresh GET missed", Obligation::History),
@@ -861,6 +861,7 @@ const CHECKS: [(&str, Obligation); 58] = [
         "the cancelled upload refused fragment 1",
         Obligation::Custody,
     ),
+    (BELOW_BASE_REFUSED, Obligation::Custody),
     (PAST_MANIFEST_REFUSED, Obligation::History),
 ];
 
@@ -1080,6 +1081,120 @@ fn judge_cancel(world: &mut Mixed<'_, '_, '_>, live: u64, now: u64) -> u64 {
         );
     }
     mark(world, "cancel kept custody")
+}
+
+/// Free source slots the history requires before the second supply. The
+/// client refuses a fragment below the receipt base by its index before it
+/// reads the free list. With one free slot left, a client that lacked that
+/// check would refuse the fragment by the last-slot rule instead of taking
+/// it, so the history requires two.
+const BELOW_BASE_FREE_SLOTS: usize = 2;
+
+const BELOW_BASE_FIRST: &str = "fragment 0 supplied alone";
+const BELOW_BASE_PASSED: &str = "the receipt base passed fragment 0 and every source slot is free";
+const BELOW_BASE_REFUSED: &str = "the second supply of fragment 0 was refused by its index";
+const BELOW_BASE_ONCE: &str = "fragment 0 was supplied once";
+
+/// The bytes of fragment `index` of the long object.
+fn below_base_fragment(index: u32) -> Vec<u8> {
+    let object = long_b();
+    let at = (index * FRAGMENT_LEN) as usize;
+    let end = (at + FRAGMENT_LEN as usize).min(object.len());
+    object[at..end].to_vec()
+}
+
+/// Begins the upload of the long object. The history's deadline is the
+/// client's own for the request.
+fn below_base_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.fragment = 0;
+    world.history.deadline = now + super::WAIT_US;
+    world.history.wake = Some(world.history.deadline + 1);
+    put_begin_with(world, CacheVersion(0), long_b(), LABEL_B, now)
+}
+
+/// Supplies fragment 0 and keeps the others back.
+fn below_base_supply_first(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    if world.scene.clients[0]
+        .supply(id, 0, &below_base_fragment(0))
+        .is_err()
+    {
+        return STAY;
+    }
+    world.history.fragment = 1;
+    let three = long_b().len().div_ceil(FRAGMENT_LEN as usize) == 3;
+    premised(world, three, BELOW_BASE_FIRST)
+}
+
+/// Source slots of the client that hold no fragment and no device
+/// reference.
+fn below_base_free_slots(world: &Mixed<'_, '_, '_>) -> usize {
+    world.scene.clients[0]
+        .sources()
+        .iter()
+        .filter(|slot| slot.piece().is_none() && !slot.device_held())
+        .count()
+}
+
+/// Whether the upload's receipt base passed fragment 0 and every source
+/// slot of the client is free.
+fn below_base_passed(world: &Mixed<'_, '_, '_>) -> bool {
+    let slots = world.scene.clients[0].sources().len();
+    receipt_acked(world, 0)
+        && slots >= BELOW_BASE_FREE_SLOTS
+        && below_base_free_slots(world) == slots
+}
+
+fn below_base_passed_or_late(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    below_base_passed(world) || now > world.history.deadline
+}
+
+/// The premise both histories share: the receipt base passed fragment 0, no
+/// slot holds it, and the upload is undecided.
+fn below_base_note(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let undecided = world.scene.clients[0].put_outcome(id).is_none();
+    let formed = below_base_passed(world) && undecided;
+    premised(world, formed, BELOW_BASE_PASSED)
+}
+
+/// The client supplies fragment 0 again and must refuse it by its index:
+/// the owner acknowledged that fragment, so a slot that took it again would
+/// hold bytes nothing sends and no receipt releases.
+fn below_base_supply_again(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    below_base_judge(world, 0)
+}
+
+/// A control: the judgment is handed fragment 1, the fragment the receipt
+/// base waits for, which the client takes.
+fn below_base_supply_at_base(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    below_base_judge(world, 1)
+}
+
+/// The judgment: the client refuses a supply of fragment `index` by its
+/// index, and a supply it takes is the rule. A refusal other than `Index`
+/// ends the run unsuccessful, since the upload no longer took DATA or the
+/// bytes were wrong.
+fn below_base_judge(world: &mut Mixed<'_, '_, '_>, index: u32) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    match world.scene.clients[0].supply(id, index, &below_base_fragment(index)) {
+        Ok(_) => fail(
+            world,
+            Obligation::Custody,
+            "a source slot took a fragment the receipt base had passed",
+        ),
+        Err(super::super::upload::SupplyRefused::Index) => mark(world, BELOW_BASE_REFUSED),
+        Err(_) => premised(world, false, BELOW_BASE_REFUSED),
+    }
+}
+
+/// The history without the second supply: fragment 0 is supplied once.
+fn below_base_supply_once(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    mark(world, BELOW_BASE_ONCE)
+}
+
+fn below_base_read_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    fresh_exact_of(world, &long_b())
 }
 
 /// Fragments in the manifest of the past-manifest histories' object, and so
@@ -2521,6 +2636,44 @@ const H1_PUT_JUDGED_UNSUPPLIED: [Step; 14] = replaced(
     step("put-result-unsupplied", put_decided, put_published),
 );
 
+/// A supply below the receipt base: one upload of the three-fragment
+/// object. The client supplies fragment 0 alone, and the history waits
+/// until the upload's receipt base passed it and no source slot holds a
+/// fragment or a device reference, so the receipt base is the only reason
+/// left to refuse it. The client then supplies fragment 0 again and must
+/// refuse it with `SupplyRefused::Index`; an accepted supply is the rule
+/// "a source slot took a fragment the receipt base had passed". The history
+/// then supplies fragments 1 and 2, requires the upload published and
+/// reads the key back as the uploaded object.
+/// `h1-put-below-base-unrepeated` takes the same steps without the second
+/// supply.
+const H1_PUT_BELOW_BASE: [Step; 10] = [
+    step("put-begin", active_put, below_base_begin),
+    step("put-prepare", always, incidents::long_prepare),
+    step("put-supply-first", always, below_base_supply_first),
+    step("base-passed", below_base_passed_or_late, below_base_note),
+    step("supply-again", always, below_base_supply_again),
+    step("put-supply-rest", always, incidents::long_supply),
+    step("put-result", put_decided, put_published),
+    step("qualified-get", active_put, fresh_get),
+    step("qualified-read", fresh_decided, below_base_read_exact),
+    JUDGE,
+];
+
+const H1_PUT_BELOW_BASE_UNREPEATED: [Step; 10] = replaced(
+    H1_PUT_BELOW_BASE,
+    "supply-again",
+    step("supply-once", always, below_base_supply_once),
+);
+
+/// A control: once the receipt base passed fragment 0, the judgment is
+/// handed fragment 1 in place of fragment 0, a supply the client takes.
+const H1_PUT_BELOW_BASE_JUDGED_AT_BASE: [Step; 10] = replaced(
+    H1_PUT_BELOW_BASE,
+    "supply-again",
+    step("supply-at-base", always, below_base_supply_at_base),
+);
+
 /// A supply past the manifest: one upload of an object of two whole
 /// fragments, so its manifest counts fragments 0 and 1 and a fragment at
 /// index 2 would hold no byte. Once the upload is prepared, and before any
@@ -3348,6 +3501,24 @@ const H1_PUT_WITNESSES: &[&str] = &[
     "DATA references held past the old GET",
     "qualified exact read",
 ];
+const H1_BELOW_BASE_WITNESSES: &[&str] = &[
+    "upload prepared",
+    BELOW_BASE_FIRST,
+    BELOW_BASE_PASSED,
+    BELOW_BASE_REFUSED,
+    "upload DATA supplied",
+    "upload published",
+    "qualified exact read",
+];
+const H1_BELOW_BASE_UNREPEATED_WITNESSES: &[&str] = &[
+    "upload prepared",
+    BELOW_BASE_FIRST,
+    BELOW_BASE_PASSED,
+    BELOW_BASE_ONCE,
+    "upload DATA supplied",
+    "upload published",
+    "qualified exact read",
+];
 const H1_PAST_MANIFEST_WITNESSES: &[&str] = &[
     "upload begun",
     PAST_MANIFEST_PREPARED,
@@ -3522,6 +3693,10 @@ const H1: &[Obligation] = &[Obligation::Bytes, Obligation::History];
 const H1_PROGRESS: &[Obligation] = &[Obligation::Bytes, Obligation::History, Obligation::Progress];
 const HISTORY: &[Obligation] = &[Obligation::History];
 const PROGRESS: &[Obligation] = &[Obligation::Progress];
+/// The declaration of `h1-put-below-base` and its control: the refusal of
+/// the second supply is a custody check, and the publication and the exact
+/// read are history checks.
+const H1_BELOW_BASE: &[Obligation] = &[Obligation::Custody, Obligation::History];
 const CUSTODY: &[Obligation] = &[Obligation::Custody];
 const CUSTODY_RESOURCES: &[Obligation] = &[Obligation::Custody, Obligation::Resources];
 const CUSTODY_HISTORY: &[Obligation] = &[
@@ -3675,7 +3850,7 @@ impl History {
     }
 }
 
-pub(crate) const HISTORIES: [History; 65] = [
+pub(crate) const HISTORIES: [History; 68] = [
     history("h1-get", &H1_GET, H1_WITNESSES, H1, Expect::Pass),
     control(
         history(
@@ -3775,6 +3950,26 @@ pub(crate) const HISTORIES: [History; 65] = [
             "invalidation acknowledged",
             "upload published",
         ],
+    ),
+    uploading(
+        history(
+            "h1-put-below-base",
+            &H1_PUT_BELOW_BASE,
+            H1_BELOW_BASE_WITNESSES,
+            H1_BELOW_BASE,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "h1-put-below-base-unrepeated",
+            &H1_PUT_BELOW_BASE_UNREPEATED,
+            H1_BELOW_BASE_UNREPEATED_WITNESSES,
+            HISTORY,
+            Expect::Pass,
+        ),
+        1,
     ),
     uploading(
         history(
@@ -4353,6 +4548,22 @@ pub(crate) const HISTORIES: [History; 65] = [
         &["invalidation acknowledged", "upload prepared"],
     ),
     control(
+        uploading(
+            history(
+                "h1-put-below-base-judged-at-base",
+                &H1_PUT_BELOW_BASE_JUDGED_AT_BASE,
+                H1_BELOW_BASE_WITNESSES,
+                H1_BELOW_BASE,
+                Expect::Violation(
+                    Obligation::Custody,
+                    "a source slot took a fragment the receipt base had passed",
+                ),
+            ),
+            1,
+        ),
+        &[BELOW_BASE_PASSED],
+    ),
+    control(
         history(
             "h1-get-invalidated-twice",
             &H1_GET_INVALIDATED_TWICE,
@@ -4873,6 +5084,25 @@ mod tests {
         }
     }
 
+    /// A supply of a fragment the receipt base passed is refused by its index
+    /// under three pinned roots, and the upload publishes with and without
+    /// that supply. Each run ends as its history declares and replays
+    /// equal, so a run a limit stopped fails here, and the control of the
+    /// judgment ends in its violation under the same roots.
+    #[test]
+    fn a_supply_below_the_receipt_base_is_refused_at_pinned_roots() {
+        for name in [
+            "h1-put-below-base",
+            "h1-put-below-base-unrepeated",
+            "h1-put-below-base-judged-at-base",
+        ] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            for root in [1, 250, 500] {
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
     /// A fragment offered at the fragment count is refused by its index under
     /// three pinned roots, and the upload publishes with and without the
     /// offer. Passing requires completion: a run that a refused supply
@@ -5248,6 +5478,11 @@ mod tests {
                 "h1-put-judged-unsupplied",
                 History,
                 "the upload's result was other than published",
+            ),
+            (
+                "h1-put-below-base-judged-at-base",
+                Custody,
+                "a source slot took a fragment the receipt base had passed",
             ),
             (
                 "h1-get-invalidated-twice",

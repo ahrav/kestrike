@@ -2221,6 +2221,7 @@
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "a custody domain kept a reference after its proof"},
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "an eligible peer's GET starved beside a stalled upload"},
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "the upload's result was other than published"},
+        {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "a source slot took a fragment the receipt base had passed"},
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "the invalidation removed no mapping"},
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "a GET after the acknowledged invalidation saw a removed version"},
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "the replacement never published"},

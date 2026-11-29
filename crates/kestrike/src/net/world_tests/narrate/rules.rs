@@ -337,6 +337,7 @@ const HISTORY_SHARED: &[&str] = &[
     "a known attempt result changed",
     "a publication before every write of its attempt delivered success",
     "a publication acknowledged without a clock sample",
+    "a source slot took a fragment the receipt base had passed",
     "attempt activity after a known result",
     "a source slot was taken after the attempt's result or cancel",
     "a source slot named a fragment beyond the attempt's manifest",

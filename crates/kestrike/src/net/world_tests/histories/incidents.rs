@@ -617,6 +617,120 @@ pub(super) fn judge_resolved(world: &mut Mixed<'_, '_, '_>, outcome: Option<Uplo
     )
 }
 
+const UNTIL_RESULT_UNDELAYED: &str = "no RESULT delay armed";
+const UNTIL_RESULT_FIRST: &str = "the upload published on its first RESULT";
+
+/// The history without the delay: the link carries every PUT RESULT in its
+/// turn.
+fn until_result_no_delay(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    mark(world, UNTIL_RESULT_UNDELAYED)
+}
+
+/// Begins the upload, notes the RESULT frames the client's uploads have
+/// accepted so far and wakes the run once the owner's retention of the
+/// upload's result has passed.
+fn until_result_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let begun = put_begin(world, now);
+    if begun == STAY {
+        return STAY;
+    }
+    world.history.results_received = world.scene.clients[0].put_results();
+    world.history.deadline = now + super::super::WAIT_US + RETENTION_US;
+    world.history.wake = Some(world.history.deadline + 1);
+    begun
+}
+
+/// The premise: the upload ended `Unknown` and no RESULT has been accepted
+/// since it began.
+fn until_result_unknown(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let formed = went_unknown(world, now) && !result_received(world);
+    premised(
+        world,
+        formed,
+        "the upload went unknown before its RESULT arrived",
+    )
+}
+
+/// The upload left `Unknown`, a RESULT was accepted since the upload began,
+/// or the owner's retention of the result has passed.
+fn until_result_settled(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    !went_unknown(world, now) || result_received(world) || past_retention(world, now)
+}
+
+/// Judges the upload that went `Unknown` at the first of the three ends
+/// [`until_result_settled`] names.
+fn until_result_resolved(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let outcome = world.collect_put(id);
+    let errors = put_errors_sent(world);
+    until_result_judge(world, outcome, errors)
+}
+
+/// A control: the judgment is handed `Published` once the upload went
+/// `Unknown`, before a RESULT is accepted.
+fn until_result_resolved_early(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let errors = put_errors_sent(world);
+    until_result_judge(world, Some(UploadOutcome::Published), errors)
+}
+
+/// A control: the judgment is handed `Failed` once the upload went
+/// `Unknown`, before the owner sent a RESULT the client accepted or a PUT
+/// ERROR.
+fn until_result_resolved_failed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let errors = put_errors_sent(world);
+    let planted = Some(UploadOutcome::Failed(Status::DeviceError));
+    until_result_judge(world, planted, errors)
+}
+
+/// The judgment of an upload that went `Unknown`, given its `outcome` and
+/// the PUT ERRORs the owner sent the client, `errors`. A RESULT alone
+/// publishes, so `Published` with no RESULT accepted since the upload
+/// began is the rule. A RESULT or a PUT ERROR settles the upload, so any
+/// other decided outcome than `Unknown` is the rule when no RESULT was
+/// accepted and the owner sent no PUT ERROR. The witness is that a RESULT
+/// was accepted and the upload is `Published`.
+fn until_result_judge(
+    world: &mut Mixed<'_, '_, '_>,
+    outcome: Option<UploadOutcome>,
+    errors: usize,
+) -> u64 {
+    let received = result_received(world);
+    let answered = match outcome {
+        None | Some(UploadOutcome::Unknown) => true,
+        Some(UploadOutcome::Published) => received,
+        Some(UploadOutcome::Failed(_) | UploadOutcome::NotStarted) => received || errors > 0,
+    };
+    if !answered {
+        return fail(
+            world,
+            Obligation::History,
+            "an upload resolved its unknown outcome before its RESULT was received",
+        );
+    }
+    let formed = received && outcome == Some(UploadOutcome::Published);
+    let witness = "a later matching RESULT resolved the unknown outcome";
+    if premised(world, formed, witness) == 0 {
+        return 0;
+    }
+    let id = world.history.put.expect("a PUT");
+    let _ = world.scene.clients[0].retire(id);
+    mark(world, "upload published")
+}
+
+/// The undelayed history's end: the upload is `Published` and its client
+/// accepted exactly one RESULT.
+fn until_result_first(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let accepted = world.scene.clients[0].put_results() - world.history.results_received;
+    let outcome = world.collect_put(id);
+    let formed = accepted == 1 && outcome == Some(UploadOutcome::Published);
+    if premised(world, formed, UNTIL_RESULT_FIRST) == 0 {
+        return 0;
+    }
+    let _ = world.scene.clients[0].retire(id);
+    mark(world, "upload published")
+}
+
 pub(super) fn long_supply(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let object = long_b();
     supply_below(world, &object, (object.len() as u32).div_ceil(FRAGMENT_LEN))
@@ -1234,6 +1348,67 @@ const I3_PUT_LATE_UNRESOLVED: [Step; 16] = replaced(
     step("left-unknown", resolved_or_late, left_unknown),
 );
 
+/// An upload that ended `Unknown` stays `Unknown` until a reply of the
+/// owner's settles it, and is `Published` only once a PUT RESULT reaches
+/// the client. The link delays every PUT RESULT toward the client
+/// by the request's wait, so the one-fragment upload ends `Unknown` when
+/// its resends run out, with no RESULT accepted. The history then waits
+/// for the first of three ends: the upload's outcome is no longer
+/// `Unknown`, a RESULT is accepted, or the owner's retention of the result
+/// has passed. `i3-put-late` waits for the RESULT or the retention alone;
+/// this history also stops at the outcome's change, so an outcome of
+/// `Published` with no RESULT accepted, or any other decided outcome with
+/// no RESULT accepted and no PUT ERROR sent, is read when it appears.
+/// `i3-put-first-result` arms no delay: the upload ends `Published` with
+/// exactly one RESULT accepted.
+///
+/// The property is the one the `net::upload` module documentation states:
+/// PUT RESULT is the only reply that publishes, and a PUT RESULT or PUT
+/// ERROR in the same session still settles an upload its deadline or
+/// resends ended `Unknown`. The history judges it through the rule "an
+/// upload resolved its unknown outcome before its RESULT was received",
+/// which `i3-put-late` also raises.
+const I3_PUT_UNTIL_RESULT: [Step; 8] = [
+    step("arm-delay", always, delay_results),
+    step("put-begin", active_put, until_result_begin),
+    step("put-prepare", always, put_prepare),
+    step("put-supply", always, put_supply),
+    step("receipt", receipt_acked, mark_receipt),
+    step("unknown", put_decided, until_result_unknown),
+    step("resolved", until_result_settled, until_result_resolved),
+    JUDGE,
+];
+
+/// The control judges as soon as the upload went unknown, before the
+/// delayed RESULT falls due.
+const I3_PUT_UNTIL_RESULT_EARLY: [Step; 8] = replaced(
+    I3_PUT_UNTIL_RESULT,
+    "resolved",
+    step("resolved-early", went_unknown, until_result_resolved_early),
+);
+
+/// The control hands the judgment `Failed` as soon as the upload went
+/// unknown, with no reply of the owner's that settles it.
+const I3_PUT_UNTIL_RESULT_FAILED: [Step; 8] = replaced(
+    I3_PUT_UNTIL_RESULT,
+    "resolved",
+    step(
+        "resolved-failed",
+        went_unknown,
+        until_result_resolved_failed,
+    ),
+);
+
+const I3_PUT_FIRST_RESULT: [Step; 7] = [
+    step("no-delay", always, until_result_no_delay),
+    step("put-begin", active_put, until_result_begin),
+    step("put-prepare", always, put_prepare),
+    step("put-supply", always, put_supply),
+    step("receipt", receipt_acked, mark_receipt),
+    step("published", put_decided, until_result_first),
+    JUDGE,
+];
+
 const I3_PUT_RECEIPT: [Step; 13] = replaced(
     I3_PUT_BEYOND,
     "put-result",
@@ -1301,6 +1476,21 @@ const I3_LATE_WITNESSES: &[&str] = &[
     "qualified exact read",
     "unrelated work progressed",
     "the GET agreed with the upload's outcome",
+];
+
+const I3_UNTIL_RESULT_WITNESSES: &[&str] = &[
+    "a RESULT delay armed",
+    "upload receipt acknowledged",
+    "the upload went unknown before its RESULT arrived",
+    "a later matching RESULT resolved the unknown outcome",
+    "upload published",
+];
+
+const I3_FIRST_RESULT_WITNESSES: &[&str] = &[
+    UNTIL_RESULT_UNDELAYED,
+    "upload receipt acknowledged",
+    UNTIL_RESULT_FIRST,
+    "upload published",
 ];
 
 const I3_BEYOND_WITNESSES: &[&str] = &[
@@ -5454,6 +5644,7 @@ const I3_DUPLICATE: &[Obligation] = &[
 ];
 pub(super) const I3_CREDIT: &[Obligation] = &[Obligation::Resources];
 const I3_RESULT: &[Obligation] = &[Obligation::Bytes, Obligation::History, Obligation::Progress];
+const I3_UNTIL_RESULT: &[Obligation] = &[Obligation::History];
 const I4_SHARE: &[Obligation] = &[Obligation::Resources, Obligation::Progress];
 const I4_GET_SPACE_OBLIGATIONS: &[Obligation] = &[Obligation::History, Obligation::Progress];
 const I2_PUT_OBLIGATIONS: &[Obligation] = &[
@@ -5918,8 +6109,9 @@ fn i15_authorized(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
     i15_serial(world).is_some()
 }
 
-/// PUT ERRORs the owner has sent the uploading client.
-fn i15_errors(world: &Mixed<'_, '_, '_>) -> usize {
+/// PUT ERRORs the owner has sent the uploading client since the link's
+/// rule chain was set.
+fn put_errors_sent(world: &Mixed<'_, '_, '_>) -> usize {
     world.scene.nets[0]
         .borrow()
         .rules()
@@ -5936,7 +6128,7 @@ fn i15_errors(world: &Mixed<'_, '_, '_>) -> usize {
 fn i15_count_live(world: &mut Mixed<'_, '_, '_>, now: u64) -> bool {
     let active = world.scene.owner.peer_census(I15_UPLOADER).active;
     world.history.cancelled = Some((I15_UPLOADER, active));
-    world.history.results = i15_errors(world);
+    world.history.results = put_errors_sent(world);
     world.history.since = now;
     if active == 0 {
         world.first.record(Failure::Unsuccessful(I15_LIVE));
@@ -6001,7 +6193,7 @@ fn i15_inject_own_key(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// The owner sent the client a PUT ERROR after the injection, or the
 /// wait for one passed [`CANCEL_BOUND_US`].
 fn i15_answered(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
-    i15_errors(world) > world.history.results || now > world.history.since + CANCEL_BOUND_US
+    put_errors_sent(world) > world.history.results || now > world.history.since + CANCEL_BOUND_US
 }
 
 /// Judges the peer's active requests once the owner answered. The premise
@@ -6010,8 +6202,8 @@ fn i15_answered(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
 /// since the upload's own frames since then are none and the PUT ERROR
 /// the owner sends at the upload's deadline falls after the bound.
 fn i15_answer_kept(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    let answered =
-        i15_errors(world) > world.history.results && now <= world.history.since + CANCEL_BOUND_US;
+    let answered = put_errors_sent(world) > world.history.results
+        && now <= world.history.since + CANCEL_BOUND_US;
     if premised(world, answered, I15_ANSWERED) == 0 {
         return 0;
     }
@@ -6582,7 +6774,7 @@ const I17_PROMPT_WITNESSES: &[&str] = &[
     clippy::large_const_arrays,
     reason = "the receipt script resolves history names from a const array's declaration"
 )]
-pub(crate) const INCIDENTS: [History; 113] = [
+pub(crate) const INCIDENTS: [History; 117] = [
     history("i1-get", &I1_GET, I1_WITNESSES, BYTES_HISTORY, Expect::Pass),
     control(
         history(
@@ -7226,6 +7418,26 @@ pub(crate) const INCIDENTS: [History; 113] = [
     ),
     uploading(
         history(
+            "i3-put-unknown-until-result",
+            &I3_PUT_UNTIL_RESULT,
+            I3_UNTIL_RESULT_WITNESSES,
+            I3_UNTIL_RESULT,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "i3-put-first-result",
+            &I3_PUT_FIRST_RESULT,
+            I3_FIRST_RESULT_WITNESSES,
+            I3_UNTIL_RESULT,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
             "i4-get-read-pool",
             &I4_GET_READ_POOL,
             I4_READ_POOL_WITNESSES,
@@ -7290,6 +7502,44 @@ pub(crate) const INCIDENTS: [History; 113] = [
                 &I3_PUT_LATE_EARLY,
                 I3_LATE_WITNESSES,
                 I3_RESULT,
+                Expect::Violation(
+                    Obligation::History,
+                    "an upload resolved its unknown outcome before its RESULT was received",
+                ),
+            ),
+            1,
+        ),
+        &[
+            "a RESULT delay armed",
+            "the upload went unknown before its RESULT arrived",
+        ],
+    ),
+    control(
+        uploading(
+            history(
+                "i3-put-unknown-until-result-early",
+                &I3_PUT_UNTIL_RESULT_EARLY,
+                I3_UNTIL_RESULT_WITNESSES,
+                I3_UNTIL_RESULT,
+                Expect::Violation(
+                    Obligation::History,
+                    "an upload resolved its unknown outcome before its RESULT was received",
+                ),
+            ),
+            1,
+        ),
+        &[
+            "a RESULT delay armed",
+            "the upload went unknown before its RESULT arrived",
+        ],
+    ),
+    control(
+        uploading(
+            history(
+                "i3-put-unknown-until-result-failed",
+                &I3_PUT_UNTIL_RESULT_FAILED,
+                I3_UNTIL_RESULT_WITNESSES,
+                I3_UNTIL_RESULT,
                 Expect::Violation(
                     Obligation::History,
                     "an upload resolved its unknown outcome before its RESULT was received",
@@ -8371,6 +8621,78 @@ mod tests {
         }
     }
 
+    /// An upload that went `Unknown` behind a delayed RESULT stays `Unknown`
+    /// until that RESULT is accepted, under each sampled root, and an
+    /// upload with no delay publishes on its first RESULT. The judgment
+    /// handed `Published` before a RESULT is accepted, and the judgment
+    /// handed `Failed` before any settling reply, each end in the violation
+    /// under each of those roots and replay to an equal digest.
+    #[test]
+    fn an_unknown_upload_stays_unknown_until_its_result_is_accepted() {
+        for name in ["i3-put-unknown-until-result", "i3-put-first-result"] {
+            for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+                passes_at(name, root);
+            }
+        }
+        let rule = Failure::Violation(
+            Obligation::History,
+            "an upload resolved its unknown outcome before its RESULT was received",
+        );
+        for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+            violates_at("i3-put-unknown-until-result-early", root, &rule);
+            violates_at("i3-put-unknown-until-result-failed", root, &rule);
+        }
+    }
+
+    fn failed_after_an_error(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
+        let planted = Some(super::UploadOutcome::Failed(super::Status::DeviceError));
+        super::until_result_judge(world, planted, 1)
+    }
+
+    fn published_after_an_error(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
+        super::until_result_judge(world, Some(super::UploadOutcome::Published), 1)
+    }
+
+    const FAILED_AFTER_AN_ERROR: [super::Step; 8] = super::replaced(
+        super::I3_PUT_UNTIL_RESULT,
+        "resolved",
+        super::step(
+            "resolved-after-error",
+            super::went_unknown,
+            failed_after_an_error,
+        ),
+    );
+
+    const PUBLISHED_AFTER_AN_ERROR: [super::Step; 8] = super::replaced(
+        super::I3_PUT_UNTIL_RESULT,
+        "resolved",
+        super::step(
+            "resolved-after-error",
+            super::went_unknown,
+            published_after_an_error,
+        ),
+    );
+
+    /// A PUT ERROR settles an `Unknown` upload `Failed` with no RESULT, so
+    /// the judgment handed `Failed` and one PUT ERROR the owner sent raises
+    /// no violation: the run ends unsuccessful under the judgment's
+    /// witness. Only a RESULT publishes, so the judgment handed `Published`
+    /// and one PUT ERROR still fails through the rule.
+    #[test]
+    fn a_sent_put_error_excuses_a_failed_end_and_no_published_one() {
+        let control = "i3-put-unknown-until-result-failed";
+        assert_eq!(
+            first_failure_under(control, &FAILED_AFTER_AN_ERROR),
+            Some(Failure::Unsuccessful(
+                "a later matching RESULT resolved the unknown outcome"
+            ))
+        );
+        assert_eq!(
+            first_failure_under(control, &PUBLISHED_AFTER_AN_ERROR),
+            declared(control)
+        );
+    }
+
     /// The owner turn after a turn that unwound in an upload's write submit
     /// returns, under each sampled root, and so does the turn after a write
     /// that submitted.
@@ -8896,6 +9218,16 @@ mod tests {
             ),
             (
                 "i3-put-late-early",
+                History,
+                "an upload resolved its unknown outcome before its RESULT was received",
+            ),
+            (
+                "i3-put-unknown-until-result-early",
+                History,
+                "an upload resolved its unknown outcome before its RESULT was received",
+            ),
+            (
+                "i3-put-unknown-until-result-failed",
                 History,
                 "an upload resolved its unknown outcome before its RESULT was received",
             ),
