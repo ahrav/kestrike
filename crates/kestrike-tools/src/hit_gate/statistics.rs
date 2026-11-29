@@ -207,23 +207,27 @@ fn is_hit(sample: &Sample) -> bool {
     sample.stratum == Stratum::Hit
 }
 
-/// `ms` returns the nearest `f64` to the exact quotient `value / 1000`, rounding once with ties to even.
-/// `value` is an exact count of microseconds: a whole count, or the decimal that [`microseconds`]
-/// returns for a declared millisecond value.
-pub fn ms(value: &Decimal) -> f64 {
+/// `ms` returns the nearest `f64` to the exact quotient `value / 1000`, rounding once with ties to even,
+/// or `None` where that quotient lies past the largest double and the rounding overflows. `value` is an
+/// exact count of microseconds: a whole count, or the decimal that [`microseconds`] returns for a
+/// declared millisecond value.
+pub fn ms(value: &Decimal) -> Option<f64> {
     let mut scaled = value.clone();
     let mut places = 3_u64;
     loop {
         if let Some(digits) = scaled.whole_digits() {
-            return nearest_double(&format!("{digits}e-{places}"));
+            let nearest = nearest_double(&format!("{digits}e-{places}"));
+            return nearest.is_finite().then_some(nearest);
         }
         scaled = &scaled * 10;
         places += 1;
     }
 }
 
-pub(crate) fn whole(count: u64) -> Decimal {
-    Decimal::from_integer(&Integer::from(count))
+/// The written millisecond figure of a whole count of microseconds.
+pub(crate) fn whole_ms(count: u64) -> f64 {
+    ms(&Decimal::from_integer(&Integer::from(count)))
+        .expect("a count below 2^64 over 1000 has a double")
 }
 
 /// `rank` requires a `name` from [`QUANTILES`] and returns its quantile fraction.
@@ -249,7 +253,7 @@ pub(crate) fn shown(value: &Value) -> String {
 }
 
 fn written(count: Option<u64>) -> Value {
-    count.map_or(Value::Null, |count| Value::Float(ms(&whole(count))))
+    count.map_or(Value::Null, |count| Value::Float(whole_ms(count)))
 }
 
 fn tally(count: usize) -> Value {
@@ -268,18 +272,14 @@ fn strata(samples: &[&Sample]) -> Value {
     Value::Object(counts)
 }
 
-/// `size` is the text of the size of record `record`, the first member of its list.
-fn size(records: &[Value], record: u64) -> Result<Text, Refusal> {
-    let entry = usize::try_from(record).ok().and_then(|at| records.get(at));
+/// `size` is the text of the size of `entry`, the workload's record `record`: the first member of its
+/// list.
+fn size(entry: &Value, record: u64) -> Result<Text, Refusal> {
     match entry {
-        Some(Value::Array(fields)) if !fields.is_empty() => Ok(python::str_of(&fields[0])),
-        Some(other) => Err(fault(format!(
+        Value::Array(fields) if !fields.is_empty() => Ok(python::str_of(&fields[0])),
+        other => Err(fault(format!(
             "the workload's record {record} is no list that starts with its size: {}",
             shown(other)
-        ))),
-        None => Err(fault(format!(
-            "a sample's record {record} lies past the workload's {} records",
-            records.len()
         ))),
     }
 }
@@ -334,14 +334,17 @@ pub(crate) fn grow<T>(values: &mut Vec<T>, count: usize, what: &str) -> Result<(
 }
 
 /// `gathered` collects what `items` yields into space reserved for exactly that many, counted by a
-/// first pass of the same iterator.
+/// first pass. Both calls of `items` yield the same items; the second pass takes at most the count of
+/// the first, so the reserved space holds every member.
 pub(crate) fn gathered<T, I: Iterator<Item = T>>(
     items: impl Fn() -> I,
     what: &str,
 ) -> Result<Vec<T>, Refusal> {
+    let count = items().count();
     let mut out = Vec::new();
-    room(&mut out, items().count(), what)?;
-    out.extend(items());
+    room(&mut out, count, what)?;
+    out.extend(items().take(count));
+    debug_assert_eq!(out.len(), count, "both passes yield the same items");
     Ok(out)
 }
 
@@ -372,20 +375,27 @@ fn by_size(serving: &[&Sample], records: &[Value]) -> Result<Object, Refusal> {
     let mut keys: BTreeMap<Text, usize> = BTreeMap::new();
     let mut buckets: Vec<Vec<u64>> = Vec::new();
     for sample in serving.iter().filter(|sample| is_hit(sample)) {
-        let slot = usize::try_from(sample.record)
+        let record = sample.record;
+        let at = usize::try_from(record)
             .ok()
-            .filter(|&at| at < records.len());
-        let bucket = match slot.and_then(|at| bucket_of[at]) {
+            .filter(|&at| at < records.len())
+            .ok_or_else(|| {
+                fault(format!(
+                    "a sample's record {record} lies past the workload's {} records",
+                    records.len()
+                ))
+            })?;
+        let bucket = match bucket_of[at] {
             Some(bucket) => bucket,
             None => {
-                let key = size(records, sample.record)?;
+                let key = size(&records[at], record)?;
                 let fresh = buckets.len();
                 let bucket = *keys.entry(key).or_insert(fresh);
                 if bucket == fresh {
                     grow(&mut buckets, 1, "an arm's sizes")?;
                     buckets.push(Vec::new());
                 }
-                bucket_of[slot.expect("size reads a record inside the records")] = Some(bucket);
+                bucket_of[at] = Some(bucket);
                 bucket
             }
         };
@@ -482,9 +492,10 @@ pub(crate) fn pool(runs: &[&Run], records: &[Value]) -> Result<Pooled, Refusal> 
 /// A fault where a routed hit names a record that lies past `records`, or one that is no list holding
 /// at least its size. Where several routed hits name such records, the fault names the first hit's.
 /// A fault, `<what> do not fit in memory`, where the runs' sample counts sum past a `usize`, and for
-/// each of the arm's sample-sized lists the allocator refuses: the residual and the routed samples,
-/// the residual hit latencies, the hit latencies, the lags, the waits, the records' buckets and the
-/// hits of a size. The maps, the figures and the sentences allocate as any value does.
+/// each list the allocator refuses. The sample-sized lists are the residual and the routed samples,
+/// the residual hit latencies, the hit latencies, the lags, the waits and the hits of a size. Two
+/// lists are at most as long as `records`: each record's bucket, and the buckets of the sizes. The
+/// maps, the figures and the sentences allocate as any value does.
 pub fn arm_stats(runs: &[&Run], records: &[Value]) -> Result<(Object, Vec<u64>), Refusal> {
     pool(runs, records).map(|pooled| (pooled.stats, pooled.hits))
 }

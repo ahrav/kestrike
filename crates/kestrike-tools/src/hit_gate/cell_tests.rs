@@ -2092,3 +2092,37 @@ fn a_refused_reservation_ends_the_judgment_in_a_fault_that_names_the_list() {
     let refusal = granting(0, || compare(&runs, protocol)).expect_err("no grant");
     assert_eq!(refusal.sentence().to_str(), Some(position));
 }
+
+/// Sixteen runs of two hits a position under a `position_hits` of 2, with twelve reservations granted:
+/// one for each position of three complete blocks. Where candidate block 3 holds a position one hit
+/// short, or three positions, the comparison reserves nothing for it, reports it missing and reads the
+/// other three blocks. With block 3 complete the same twelve grants run out and the comparison is a
+/// fault.
+#[test]
+fn a_missing_block_reserves_no_space_for_its_latencies() {
+    let protocol = declared_protocol(|protocol| protocol.insert("position_hits", integer(2)));
+    let complete = campaign_runs(200, 200, 2, TEMPLATES);
+    let mut short = complete.clone();
+    short[13].samples = samples(1, 200);
+    let mut three = complete.clone();
+    three.remove(15);
+    for (name, runs) in [("short", short), ("three", three)] {
+        let found = granting(12, || compare(&runs, &protocol)).expect(name);
+        for quantile in ["p90", "p99"] {
+            let comparison = member(&Value::Object(found.clone()), quantile).clone();
+            assert_eq!(
+                *member(&comparison, "missing_blocks"),
+                Value::Array(vec![integer(3)]),
+                "{name} {quantile}"
+            );
+            assert_eq!(floats(member(&comparison, "null")).len(), 2, "{name}");
+            assert_eq!(floats(member(&comparison, "candidate")).len(), 1, "{name}");
+        }
+    }
+    let refusal = granting(12, || compare(&complete, &protocol)).expect_err("sixteen positions");
+    assert_eq!(
+        refusal.sentence().to_str(),
+        Some("a block position's hit latencies do not fit in memory")
+    );
+    assert!(granting(16, || compare(&complete, &protocol)).is_ok());
+}

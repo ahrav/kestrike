@@ -522,7 +522,11 @@ fn ms_writes_the_nearest_double_of_a_whole_counts_thousandth() {
             panic!("a written figure is a float");
         };
         let count = Decimal::from_integer(&Integer::from(number(count)));
-        assert_eq!(ms(&count).to_bits(), written.to_bits(), "{count:?}");
+        assert_eq!(
+            ms(&count).map(f64::to_bits),
+            Some(written.to_bits()),
+            "{count:?}"
+        );
     }
 }
 
@@ -543,23 +547,59 @@ fn ms_writes_the_nearest_double_of_an_exact_values_thousandth() {
             panic!("a written figure is a float");
         };
         let exact = microseconds(declared).expect("a declared number is finite");
-        assert_eq!(ms(&exact).to_bits(), written.to_bits(), "{declared:?}");
+        assert_eq!(
+            ms(&exact).map(f64::to_bits),
+            Some(written.to_bits()),
+            "{declared:?}"
+        );
     }
     let half = microseconds(&Value::Float(0.0005)).expect("finite");
     assert_eq!(half, Decimal::from_float(0.5).expect("finite"));
     assert_eq!(
-        ms(&half).to_bits(),
-        0.0005_f64.to_bits(),
+        ms(&half).map(f64::to_bits),
+        Some(0.0005_f64.to_bits()),
         "half a microsecond"
     );
     for declared in [8.9332, 2.32176] {
         let exact = microseconds(&Value::Float(declared)).expect("finite");
-        assert_eq!(ms(&exact).to_bits(), declared.to_bits());
+        assert_eq!(ms(&exact).map(f64::to_bits), Some(declared.to_bits()));
         assert_ne!(
             (exact.nearest() / 1000.0).to_bits(),
             declared.to_bits(),
             "rounding twice gives another double for {declared}"
         );
+    }
+}
+
+/// Each row is a declared millisecond number and what the gate's `ms` gives for its exact
+/// microseconds. 3 and 10^308 have a double. The thousandth of the microseconds of 10^309 and of
+/// 10^401 lies past the largest double: the gate raises its overflow there, and `ms` is `None`.
+#[test]
+fn ms_of_a_value_past_the_largest_double_is_none() {
+    let power = |zeros: usize| {
+        let digits = format!("1{}", "0".repeat(zeros));
+        Value::Integer(Integer::from_digits(false, &digits).expect("digits"))
+    };
+    let expected = [
+        (Value::Integer(Integer::from(3_u64)), Some(3.0_f64)),
+        (power(308), Some(1e308)),
+        (power(309), None),
+        (power(401), None),
+    ];
+    let rows = items(recorded("ms_of_a_value_past_the_largest_double_is_none"));
+    assert_eq!(rows.len(), expected.len());
+    for ((declared, written), row) in expected.iter().zip(rows) {
+        let exact = microseconds(declared).expect("a declared number is finite");
+        assert_eq!(
+            ms(&exact).map(f64::to_bits),
+            written.map(f64::to_bits),
+            "{declared:?}"
+        );
+        let recorded = match written {
+            Some(written) => Value::Float(*written),
+            None => parsed(r#"{"raises": "OverflowError"}"#),
+        };
+        assert_eq!(items(row), [declared.clone(), recorded], "{declared:?}");
     }
 }
 
@@ -692,6 +732,23 @@ fn hit_latencies_take_each_hit_of_every_source_in_input_order() {
     assert_eq!(found, [300, 200, 50, 250]);
     let name = "hit_latencies_take_each_hit_of_every_source_in_input_order";
     assert_eq!(found, numbers(recorded(name)));
+}
+
+/// The hit iterator reads a sample when it is pulled: building it reads none, its first `next` reads
+/// the one hit it returns, and its second reads past a miss to the next hit.
+#[test]
+fn hit_latencies_read_no_sample_before_they_are_pulled() {
+    let values = [
+        sample(0, [0, 0, 300], 0, Stratum::Hit, 0),
+        sample(10, [0, 0, 100], 1, Stratum::Miss, 0),
+        sample(20, [0, 0, 200], 2, Stratum::Hit, 1),
+    ];
+    let read = std::cell::Cell::new(0);
+    let mut hits = hit_latencies(values.iter().inspect(|_| read.set(read.get() + 1)));
+    assert_eq!(read.get(), 0, "building the iterator reads no sample");
+    assert_eq!((hits.next(), read.get()), (Some(300), 1));
+    assert_eq!((hits.next(), read.get()), (Some(200), 3));
+    assert_eq!((hits.next(), read.get()), (None, 3));
 }
 
 /// 1,000 routed hits in descending order of lag and wait, sample `i` lagging `999 - i` us and waiting
@@ -836,4 +893,27 @@ fn a_refused_reservation_of_an_arms_statistics_is_a_fault_that_names_the_list() 
     let control =
         granting(usize::MAX, || arm_stats(&members, &sizes())).expect("every reservation granted");
     assert!(same(&Value::Object(control.0), &stats));
+}
+
+/// Two routed hits of record 0. The first hit writes the record's size and reserves for the list of
+/// each record's bucket, for the buckets of the sizes and for its own latency, the seventh to ninth
+/// reservations of the pooling. The second hit finds the record's bucket by its index and reserves
+/// for its latency alone: refused, that tenth reservation is the fault of a size's hit latencies, and
+/// granted, it is the last the pooling makes.
+#[test]
+fn a_later_hit_of_a_record_reserves_for_its_own_latency() {
+    let values = vec![
+        sample(0, [0, 0, 300], 0, Stratum::Hit, 0),
+        sample(10, [0, 0, 200], 0, Stratum::Hit, 0),
+    ];
+    let runs = [run(0, 0, Arm::B, values, false)];
+    let members: Vec<&Run> = runs.iter().collect();
+    let refusal = granting(9, || arm_stats(&members, &sizes())).expect_err("the tenth is refused");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(
+        refusal.sentence().to_str(),
+        Some("a size's hit latencies do not fit in memory")
+    );
+    let (_, hits) = granting(10, || arm_stats(&members, &sizes())).expect("ten reservations");
+    assert_eq!(hits, [200, 300]);
 }

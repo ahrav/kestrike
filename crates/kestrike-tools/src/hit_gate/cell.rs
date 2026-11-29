@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use super::statistics::{
     Arm, Run, fault, hit_latencies, lag_us, microseconds, ms, pool, quantile, rank, room, routed,
-    shown, whole,
+    shown, whole_ms,
 };
 use super::{GATED, Refusal};
 use crate::decimal::{Decimal, nearest_double};
@@ -93,12 +93,7 @@ fn declared(object: &Object, key: &str, path: &str) -> Result<Decimal, Refusal> 
 /// `written_ms` is the written millisecond figure of `declared`, the exact microseconds of `path.key`,
 /// and a fault where its rounding overflows.
 fn written_ms(declared: &Decimal, key: &str, path: &str) -> Result<f64, Refusal> {
-    let nearest = ms(declared);
-    if nearest.is_finite() {
-        Ok(nearest)
-    } else {
-        Err(fault(format!("{path}.{key} has no double")))
-    }
+    ms(declared).ok_or_else(|| fault(format!("{path}.{key} has no double")))
 }
 
 /// The runs of each position of one block, keyed by the position's slot and arm.
@@ -345,9 +340,10 @@ fn comparisons(runs: &[Run], protocol: &Object) -> Result<Vec<Comparison>, Refus
 }
 
 /// `compare` is the comparison of each quantile of [`GATED`] as a decoded object, keyed by its name.
-/// Each contrast, band and tolerance in it is a millisecond double. `protocol` is the protocol of a
-/// qualification that the gate's check passed with every protocol value declared, which declares at
-/// least two null blocks, at least two candidate blocks and a `position_hits` of at least 1.
+/// Each contrast, band and tolerance in it is a millisecond double, and the band is `Value::Null`
+/// where no null block gives a contrast. `protocol` is the protocol of a qualification that the gate's
+/// check passed with every protocol value declared, which declares at least two null blocks, at least
+/// two candidate blocks and a `position_hits` of at least 1.
 /// `compare` reads the counts as declared and does not check them again: with no candidate block
 /// declared and none run, the rules over the candidate contrasts hold of none, and the comparison
 /// passes where no block is missing, the null contrasts are `null_blocks` and their band is within
@@ -456,7 +452,7 @@ fn ceilings(inputs: &Inputs, hits: &[u64], reasons: &mut Vec<String>) -> Result<
             breached = true;
             reasons.push(format!(
                 "candidate {name} {} ms is not below the absolute {} ms",
-                repr_float(ms(&whole(value))),
+                repr_float(whole_ms(value)),
                 repr_float(written_ms(&ceiling, &key, &inputs.path)?)
             ));
         }
