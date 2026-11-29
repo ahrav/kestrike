@@ -2324,7 +2324,7 @@ fn a_reading_that_cannot_tell_root_from_an_unmapped_account_refuses_the_row() {
     }
     let blind = "the row can read neither /proc/self/uid_map nor /proc/sys/kernel/overflowuid, so \
                  it cannot tell whether a directory above the tip's worktree that reads as owned \
-                 by 0 is root's; mount procfs at /proc and push again";
+                 by 0 is root's; push from a sandbox that lets the tool read one of the two files";
     let unread = |root: Option<u32>| {
         refused(Reading {
             mapping: Mapping::Unread,
@@ -2333,11 +2333,23 @@ fn a_reading_that_cannot_tell_root_from_an_unmapped_account_refuses_the_row() {
     };
     let expected = cfg!(target_os = "linux").then(|| blind.to_owned());
     assert_eq!(unread(None).filter(|reason| reason == blind), expected);
+    let passes = read(Mapping::Whole);
+    if let Some(reason) = &passes {
+        eprintln!(
+            "skipped: the layout's own lineage fails the row here, so the control arms compare \
+             the refusal of a read map and no pass: {reason}"
+        );
+    }
     for (reading, shape) in [
         (unread(Some(0)), "an overflow file whose owner reads as 0"),
-        (unread(Some(65_534)), "an overflow file of another owner"),
-        (read(Mapping::Whole), "a map that is read"),
+        (
+            refused(Reading {
+                mapping: Mapping::Whole,
+                root: None,
+            }),
+            "a map that is read beside an overflow file that is not",
+        ),
     ] {
-        assert_ne!(reading.as_deref(), Some(blind), "{shape}");
+        assert_eq!(reading, passes, "{shape}");
     }
 }

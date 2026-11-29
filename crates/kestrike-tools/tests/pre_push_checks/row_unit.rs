@@ -374,6 +374,13 @@ fn a_build_directory_that_changes_under_a_waiting_push_fails_the_row() {
     directory(&target, 0o755);
     let tools = target.join("tools");
     symlink(&first, &tools).expect("the link is made");
+    fx.wrap_git_around(
+        "if [ \"$1 $2\" = 'worktree remove' ] && [ ! -e \"$STUB_LOG.git\" ]; then\n\
+         \x20 printf 'remove\\n' >> \"$STUB_LOG.git\"\n\
+         \x20 n=0\n\
+         \x20 while [ ! -e \"$STUB_LOG.release\" ] && [ \"$n\" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done\n\
+         fi",
+    );
     let taken = opened(&fx);
     assert!(locked(&taken), "the case takes the lock");
     let (tool, errors) = start(&fx, &fx.top, &input);
@@ -385,9 +392,30 @@ fn a_build_directory_that_changes_under_a_waiting_push_fails_the_row() {
     fs::remove_file(&tools).expect("the link is removed");
     symlink(&second, &tools).expect("the link is made");
     drop(released(taken));
+    assert!(
+        waited(|| fx.logged(".git").exists()),
+        "the push reaches its worktree's removal: {}",
+        errors.text()
+    );
+    let holds_first = !locked(
+        &File::options()
+            .write(true)
+            .open(first.join("pre-push.lock"))
+            .expect("the first directory's lock file opens"),
+    );
+    let untaken = locked(&unheld);
+    fs::write(fx.logged(".release"), "").expect("the push's removal is released");
     let run = finished(tool);
     let printed = errors.whole();
     assert_eq!(run.code, Some(1), "{printed}");
+    assert!(
+        holds_first,
+        "the push holds the lock of the first directory while it runs"
+    );
+    assert!(
+        untaken,
+        "the push holds no lock in the second directory while it runs"
+    );
     let physical = fs::canonicalize(&second).expect("the second directory resolves");
     assert!(
         printed.ends_with(&format!(
@@ -404,10 +432,6 @@ fn a_build_directory_that_changes_under_a_waiting_push_fails_the_row() {
     assert_ne!(
         inodes[0], inodes[1],
         "the second directory holds a lock file of its own"
-    );
-    assert!(
-        locked(&unheld),
-        "the push took no lock in the second directory"
     );
     drop(released(unheld));
     assert_eq!(fx.worktrees(), 1);
@@ -492,10 +516,33 @@ fn outside(fx: &Fixture) -> libc::pid_t {
     pid.parse().expect("the mark holds a process id")
 }
 
+/// With `STUB_HOLD=fifo`, the stand-in `cargo` opens the FIFO for reading. A writer's nonblocking open
+/// succeeds only beside a reader, so its success shows that the stand-in has reached that open.
+fn at_fifo(fx: &Fixture) -> File {
+    let path = fx.logged(".fifo");
+    let mut writer = None;
+    let opened = waited(|| {
+        writer = File::options()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+            .ok();
+        writer.is_some()
+    });
+    assert!(opened, "the stand-in cargo reads its fifo");
+    writer.expect("the fifo is open")
+}
+
+fn parent(pid: libc::pid_t) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(") ")?;
+    rest.split(' ').nth(1)?.parse().ok()
+}
+
 #[test]
 fn a_signal_while_the_row_s_cargo_runs_ends_its_group_and_unlocks() {
     let mut fx = Fixture::new();
-    fx.set("STUB_HOLD", "1");
+    fx.set("STUB_HOLD", "fifo");
     fx.set("STUB_LEAVE", "session");
     let (held, head) = row(&fx);
     let input = Fixture::input(&[(&head, &held)]);
@@ -509,38 +556,39 @@ fn a_signal_while_the_row_s_cargo_runs_ends_its_group_and_unlocks() {
         !locked(&probe),
         "the row holds the lock while its cargo runs"
     );
-    let cleared = std::thread::spawn(move || group_ended(leader));
+    let hold = at_fifo(&fx);
     signal(tool.id(), libc::SIGTERM);
     let run = finished(tool);
     let free = locked(&probe);
     let lived = running(detached);
     fs::write(fx.logged(".release"), "").expect("the processes that still run are released");
+    drop(hold);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", errors.text());
     assert_ne!(apart, leader, "the detached process left the row's group");
     assert!(lived, "the process outside the group outlives the tool");
-    assert!(
-        cleared.join().expect("the reaping thread ends"),
-        "the row's cargo ends and each ended process of its group is reaped"
-    );
     assert!(
         free,
         "the tool unlocks behind a recorded signal once the row's group is gone, beside a holder \
          outside the group"
     );
+    assert!(group_ended(leader), "the row's cargo ends");
     assert!(waited(|| !running(detached)), "the process outside ends");
     let printed = errors.whole();
     assert!(!printed.contains("may still run"), "{printed}");
     assert!(!printed.contains("failed:"), "{printed}");
     drop(released(probe));
     fx.clear();
-    fx.set("STUB_LEAVE", "group");
+    fx.set("STUB_LEAVE", "orphan");
     let (tool, errors) = start(&fx, &fx.top, &input);
     let leader = process_id(&fx.logged(".leader"));
     let member = process_id(&fx.logged(".left"));
     // SAFETY: `getpgid` takes one integer and touches no memory of the caller.
     let inside = unsafe { libc::getpgid(member) };
+    let hold = at_fifo(&fx);
+    let adopted = parent(member);
     signal(tool.id(), libc::SIGTERM);
     let run = finished(tool);
+    drop(hold);
     let unreaped = alive(member) && !running(member);
     let probe = opened(&fx);
     let free = locked(&probe);
@@ -552,6 +600,11 @@ fn a_signal_while_the_row_s_cargo_runs_ends_its_group_and_unlocks() {
     let status = reaped(member);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", errors.text());
     assert_eq!(inside, leader, "the member stands in the row's group");
+    assert_eq!(
+        adopted,
+        Some(std::process::id()),
+        "the member is the test process's child before the signal is sent"
+    );
     assert!(
         status.is_some_and(
             |status| libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL
@@ -645,39 +698,74 @@ fn a_killed_push_leaves_the_lock_held_until_its_cargo_ends_and_a_second_push_wai
 }
 
 fn notice(fx: &Fixture, head: &str, group: libc::pid_t) -> String {
+    let build = lock(fx)
+        .parent()
+        .map(fs::canonicalize)
+        .expect("the lock stands in a directory")
+        .expect("the build directory resolves");
     format!(
         "pre-push: {}: a process of the row's process group {group} may still run, and the lock {} \
          stays held while it or a process it started holds the lock's descriptor; a later push \
          that builds into that directory waits for it\n",
         &head[..12],
-        lock(fx).display()
+        build.join("pre-push.lock").display()
     )
+}
+
+fn holds(pid: libc::pid_t) -> Option<bool> {
+    let mut found = false;
+    for entry in fs::read_dir(format!("/proc/{pid}/fd")).ok()? {
+        let named = fs::read_link(entry.ok()?.path()).ok()?;
+        found |= named
+            .file_name()
+            .is_some_and(|name| name == "pre-push.lock");
+    }
+    Some(found)
 }
 
 #[test]
 fn a_tool_that_ends_unlocks_once_the_row_s_group_has_ended_and_not_before() {
     let mut fx = Fixture::new();
     let (held, head) = row(&fx);
-    fx.set("STUB_LEAVE", "ended");
+    let build = fx.temp.join("build");
+    directory(&build, 0o755);
+    directory(&fx.top.join("target"), 0o755);
+    symlink(&build, fx.top.join("target/tools")).expect("the link is made");
+    fx.set("STUB_LEAVE", "ended session");
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     let ended = process_id(&fx.logged(".left"));
+    let detached = outside(&fx);
     // SAFETY: `getpgid` takes one integer and touches no memory of the caller.
     let group = unsafe { libc::getpgid(ended) };
+    let adopted = parent(ended);
     let unreaped = alive(ended) && !running(ended);
     let probe = opened(&fx);
-    let free = locked(&probe);
+    let taken = locked(&probe);
+    let lived = running(detached);
+    fs::write(fx.logged(".release"), "").expect("the process outside the group is released");
+    let freed = waited(|| locked(&probe));
     drop(released(probe));
     fx.clear();
     fx.unset("STUB_LEAVE");
     let next = fx.push(&[(&head, &held)]);
+    assert_eq!(
+        adopted,
+        Some(std::process::id()),
+        "the ended process is the test process's child"
+    );
     assert!(
         unreaped,
         "a process of the row's group has ended and waits for its reap"
     );
+    assert!(lived, "the process outside the group outlives the tool");
     assert!(
-        free,
-        "the lock is free behind the tool's exit: an ended process holds no descriptor"
+        !taken,
+        "the tool closed without an unlock, so the holder outside the group keeps the lock"
+    );
+    assert!(
+        freed,
+        "the lock is free once the holder outside the group has ended"
     );
     assert!(
         run.stderr.ends_with(&notice(&fx, &head, group)),
@@ -765,8 +853,27 @@ fn the_tool_closes_the_lock_s_descriptor_ahead_of_the_notice() {
             .expect("the ref lines are written");
         Tool::from(child)
     };
+    let early = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(format!("/proc/self/fd/{}", reader.as_raw_fd()))
+        .expect("the pipe's reading end opens again");
+    let command = format!("pre-push: {}: {HOST_STOP_RUN}\n", &head[..12]);
     let ended = process_id(&fx.logged(".left"));
     process_id(&fx.logged(".leader"));
+    let (mut started, mut chunk) = (Vec::new(), [0u8; 4096]);
+    loop {
+        match (&early).read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => started.extend_from_slice(&chunk[..count]),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => panic!("the tool's standard error reads: {error}"),
+        }
+    }
+    drop(early);
+    let id = libc::pid_t::try_from(tool.id()).expect("a process id fits pid_t");
+    let held_open = holds(id);
     let mut filled = 0;
     for size in [4096, 1] {
         let chunk = vec![0u8; size];
@@ -782,25 +889,46 @@ fn the_tool_closes_the_lock_s_descriptor_ahead_of_the_notice() {
     drop(filler);
     // SAFETY: `getpgid` takes one integer and touches no memory of the caller.
     let group = unsafe { libc::getpgid(ended) };
+    let adopted = parent(ended);
     fs::write(fx.logged(".hold"), "").expect("the row's cargo is let go");
     let probe = opened(&fx);
     let free = waited(|| locked(&probe));
-    let id = libc::pid_t::try_from(tool.id()).expect("a process id fits pid_t");
+    let closed = holds(id);
     let writing = running(id);
     let drained = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
+        let mut rest = Vec::new();
         reader
-            .read_to_end(&mut bytes)
+            .read_to_end(&mut rest)
             .expect("the tool's standard error reads");
-        bytes
+        rest
     });
     let run = finished(tool);
     let mut bytes = drained.join().expect("the reading thread ends");
     let read = bytes.len();
     bytes.retain(|byte| *byte != 0);
     let printed = decoded(&bytes);
+    assert!(
+        decoded(&started).contains(&command),
+        "the case reads the tool's standard error from its start to the row's cargo: {}",
+        decoded(&started)
+    );
+    assert_eq!(
+        adopted,
+        Some(std::process::id()),
+        "the ended process is the test process's child"
+    );
     assert!(filled > 0, "the case fills the pipe");
     assert_eq!(read - bytes.len(), filled, "the pipe held the case's bytes");
+    assert_eq!(
+        held_open,
+        Some(true),
+        "the tool holds the lock's descriptor while the row's cargo runs"
+    );
+    assert_eq!(
+        closed,
+        Some(false),
+        "the tool holds no descriptor of the lock while its notice waits for the stream"
+    );
     assert!(
         free,
         "the lock is free while the tool's standard error takes no write: the tool closed the \
@@ -811,8 +939,24 @@ fn the_tool_closes_the_lock_s_descriptor_ahead_of_the_notice() {
         "the tool still runs while its standard error takes no write"
     );
     assert_eq!(run.code, Some(0), "{printed}");
-    assert!(printed.ends_with(&notice(&fx, &head, group)), "{printed}");
+    assert_eq!(printed, notice(&fx, &head, group));
     assert!(reaped(ended).is_some(), "the ended process is reaped");
+}
+
+fn python() -> Result<PathBuf, String> {
+    let path = std::env::var_os("PATH").ok_or("PATH is not set")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("python3"))
+        .find(|candidate| {
+            std::process::Command::new(candidate)
+                .args(["-c", "import ctypes; ctypes.CDLL(None).pthread_exit"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        })
+        .ok_or_else(|| "no python3 on PATH loads ctypes and finds pthread_exit".to_owned())
 }
 
 fn threads(pid: libc::pid_t) -> Option<(char, u32)> {
@@ -828,6 +972,13 @@ fn a_process_whose_first_thread_has_ended_keeps_the_lock_until_its_last_thread_e
     let mut fx = Fixture::new();
     let (held, head) = row(&fx);
     let input = Fixture::input(&[(&head, &held)]);
+    match python() {
+        Ok(python) => fx.set("STUB_PYTHON", python),
+        Err(reason) => {
+            eprintln!("skipped: {reason}");
+            return;
+        }
+    }
     fx.set("STUB_LEAVE", "thread");
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
@@ -855,7 +1006,7 @@ fn a_process_whose_first_thread_has_ended_keeps_the_lock_until_its_last_thread_e
     assert_eq!(
         state,
         Some(('Z', 2)),
-        "/usr/bin/python3 ends its first thread while a second runs"
+        "python3 ends its first thread while a second runs"
     );
     assert_eq!(held_on, Some(('Z', 2)), "the second thread still runs");
     assert!(
@@ -876,6 +1027,7 @@ fn a_process_whose_first_thread_has_ended_keeps_the_lock_until_its_last_thread_e
         waited(|| locked(&probe)),
         "the lock is free once the process has ended"
     );
+    assert!(reaped(inside).is_some(), "the ended process is reaped");
 }
 
 #[test]

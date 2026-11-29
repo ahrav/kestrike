@@ -415,12 +415,14 @@ fn the_checkout_top_is_made_absolute_and_an_empty_one_is_refused() {
     let fx = Fixture::new();
     let held = fx.commit(&[(HOST_STOP_CASES, "")]);
     let head = fx.commit(&[("scripts/host-stop-fixtures/operator.json", "{}\n")]);
-    let ups = fx.repo.components().count() - 1;
+    let repo = fs::canonicalize(&fx.repo).expect("the repository resolves");
+    let top = fs::canonicalize(&fx.top).expect("the checkout's top resolves");
+    let ups = repo.components().count() - 1;
     let mut relative = PathBuf::new();
     for _ in 0..ups {
         relative.push("..");
     }
-    relative.push(fx.top.strip_prefix("/").expect("the top is absolute"));
+    relative.push(top.strip_prefix("/").expect("the top is absolute"));
     let input = format!("refs/heads/x {head} refs/heads/x {held}\n");
     let mut command = fx.command(super::push::BINARY);
     command
@@ -446,8 +448,7 @@ fn the_checkout_top_is_made_absolute_and_an_empty_one_is_refused() {
     assert!(
         run.stderr.ends_with(&format!(
             "pre-push: failed: {HOST_STOP_RUN}: the lock {} is no regular file\n",
-            fx.repo
-                .join(&relative)
+            repo.join(&relative)
                 .join("target/tools/pre-push.lock")
                 .display()
         )),

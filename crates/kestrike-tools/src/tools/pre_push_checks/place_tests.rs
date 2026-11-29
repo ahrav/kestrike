@@ -652,14 +652,18 @@ fn the_sentence_names_each_path_with_its_fault_and_its_remedy() {
 
 #[test]
 fn a_directory_that_reads_as_owned_by_0_is_root_s_only_where_the_initial_root_reads_as_0() {
-    let me = real_uid();
     let above = fs::metadata("/").expect("the root directory reads");
-    if me == 0 || above.uid() != 0 || above.mode() & SHARED != 0 {
+    if above.uid() != 0 || above.mode() & SHARED != 0 {
         eprintln!(
-            "skipped: the case needs a root directory that reads as owned by 0, read by another user"
+            "skipped: the case needs a root directory that reads as owned by 0 and that its group \
+             and other users cannot write"
         );
         return;
     }
+    let me = match real_uid() {
+        0 => 1000,
+        me => me,
+    };
     let layout = Layout::new("place-remapped");
     let place = layout.place();
     let named = |reading: Reading| {
@@ -695,9 +699,16 @@ fn a_directory_that_reads_as_owned_by_0_is_root_s_only_where_the_initial_root_re
     assert!(!names_root(verified));
     assert!(!names_root(Mapping::Whole));
     let here = host_reading();
-    assert!(
-        !named(here),
-        "this host's own reading, {here:?}, passes its root directory"
+    let verified = match here.mapping {
+        Mapping::Whole => true,
+        Mapping::Partial { root, .. } => root == Root::Zero,
+        Mapping::Unread => !cfg!(target_os = "linux") || here.root == Some(0),
+        Mapping::Indistinct { .. } => false,
+    };
+    assert_eq!(
+        named(here),
+        !verified,
+        "this host's own reading, {here:?}, passes its root directory where it verifies root as 0"
     );
     let unmapped = Mapping::Partial {
         overflow: 0,

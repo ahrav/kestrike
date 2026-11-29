@@ -143,7 +143,7 @@ for leave in ${STUB_LEAVE-}; do
   case "$leave" in
     group) ( released ) > /dev/null 2>&1 < /dev/null & ;;
     thread)
-      /usr/bin/python3 -c 'import ctypes, os, sys, threading, time
+      "$STUB_PYTHON" -c 'import ctypes, os, sys, threading, time
 def held():
     n = 0
     while not os.path.exists(sys.argv[1] + ".release") and n < 6000:
@@ -156,8 +156,15 @@ ctypes.CDLL(None).pthread_exit(None)' "$STUB_LOG" > /dev/null 2>&1 < /dev/null &
         case "$(cut -d' ' -f3 "/proc/$!/stat" 2>/dev/null)" in Z) break ;; esac
         sleep 0.01; n=$((n + 1))
       done ;;
+    orphan)
+      ( sh -c 'printf "%s\n" "$$" > "$1.left.tmp" && mv "$1.left.tmp" "$1.left"; n=0; while [ ! -e "$1.release" ] && [ "$n" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done' sh "$STUB_LOG" > /dev/null 2>&1 < /dev/null & )
+      n=0
+      while [ ! -e "$STUB_LOG.left" ] && [ "$n" -lt 1000 ]; do sleep 0.01; n=$((n + 1)); done
+      continue ;;
     ended)
-      ( sh -c 'printf "%s\n" "$$" > "$1.left.tmp" && mv "$1.left.tmp" "$1.left"' sh "$STUB_LOG" > /dev/null 2>&1 < /dev/null & )
+      rm -f "$STUB_LOG.orphaned"
+      ( sh -c 'printf "%s\n" "$$" > "$1.left.tmp" && mv "$1.left.tmp" "$1.left"; n=0; while [ ! -e "$1.orphaned" ] && [ "$n" -lt 1000 ]; do sleep 0.01; n=$((n + 1)); done' sh "$STUB_LOG" > /dev/null 2>&1 < /dev/null & )
+      : > "$STUB_LOG.orphaned"
       n=0
       while [ "$n" -lt 1000 ]; do
         pid=$(cat "$STUB_LOG.left" 2>/dev/null) && case "$(cut -d' ' -f3 "/proc/$pid/stat" 2>/dev/null)" in Z) break ;; esac
@@ -181,7 +188,10 @@ if [ -n "${STUB_BUILT-}" ]; then
   while [ "$(ls "$STUB_LOG".unit.* 2>/dev/null | wc -l)" -lt 2 ] && [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done
   printf '%s %s\n' "$own" "$(cat "$STUB_BUILT")" >> "$STUB_LOG.units"
 fi
-if [ -n "${STUB_HOLD-}" ]; then
+if [ "${STUB_HOLD-}" = fifo ]; then
+  mkfifo "$STUB_LOG.fifo" && printf '%s\n' "$$" > "$STUB_LOG.leader.tmp" && mv "$STUB_LOG.leader.tmp" "$STUB_LOG.leader"
+  read -r held < "$STUB_LOG.fifo"
+elif [ -n "${STUB_HOLD-}" ]; then
   printf '%s\n' "$$" > "$STUB_LOG.leader.tmp" && mv "$STUB_LOG.leader.tmp" "$STUB_LOG.leader"
   n=0
   while [ ! -e "$STUB_LOG.hold" ] && [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done
@@ -530,6 +540,8 @@ impl Fixture {
             ".left",
             ".outside",
             ".hold",
+            ".fifo",
+            ".orphaned",
             ".reached",
             ".waiting",
             ".signalled",

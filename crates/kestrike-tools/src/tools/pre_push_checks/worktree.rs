@@ -189,12 +189,12 @@ pub(super) fn run_checks(
         .and_then(|tree| checks_at(environ, top, &tree, tip, checks, Some(&mut unit)));
     let Unit { target, groups, .. } = unit;
     let path = target.join(LOCK);
-    let left = groups.into_iter().find(|group| !cancel::gone(*group));
+    let left = groups.into_iter().find(|(group, _)| !cancel::gone(*group));
     let closed = match (lock, left) {
         (Ok(held), None) => held
             .release()
             .map_err(|error| fail(&format!("{NAME}: {}: {error}", shown(&path)), 1)),
-        (Ok(held), Some(group)) => {
+        (Ok(held), Some((group, locked))) => {
             drop(held);
             match cancel::check() {
                 Ok(()) => say(&format!(
@@ -202,7 +202,7 @@ pub(super) fn run_checks(
                      and the lock {} stays held while it or a process it started holds the lock's \
                      descriptor; a later push that builds into that directory waits for it",
                     short(tip),
-                    shown(&path)
+                    shown(&locked)
                 )),
                 Err(_) => Ok(()),
             }
@@ -217,7 +217,9 @@ pub(super) fn run_checks(
 struct Unit<'a> {
     target: PathBuf,
     lock: Result<&'a Held, &'a str>,
-    groups: Vec<u32>,
+    /// The process group of each `cargo` the row started, with the lock file of the resolved build
+    /// directory that `cargo` was given.
+    groups: Vec<(u32, PathBuf)>,
 }
 
 fn checks_at(
@@ -333,8 +335,12 @@ fn checks_in(
                     .env("CARGO_CACHE_RUSTC_INFO", "0");
                 cancel::check().map_err(Ended::Cancelled)?;
                 let spawned = held.spawn(started);
-                unit.groups
-                    .extend(spawned.as_ref().ok().map(std::process::Child::id));
+                unit.groups.extend(
+                    spawned
+                        .as_ref()
+                        .ok()
+                        .map(|child| (child.id(), place.build().join(LOCK))),
+                );
                 spawned
             }
         };
@@ -447,7 +453,7 @@ fn refusal(
         return Ok(Some(
             "the row can read neither /proc/self/uid_map nor /proc/sys/kernel/overflowuid, so it \
              cannot tell whether a directory above the tip's worktree that reads as owned by 0 is \
-             root's; mount procfs at /proc and push again"
+             root's; push from a sandbox that lets the tool read one of the two files"
                 .to_owned(),
         ));
     }
@@ -497,6 +503,14 @@ fn refusal(
         ));
     }
     let bytes = place.build().as_os_str().as_bytes();
+    if std::str::from_utf8(bytes).is_err() {
+        return Ok(Some(format!(
+            "the path of the build directory {} is no UTF-8 text, which Cargo requires of a build \
+             directory; link {} to a directory whose path is UTF-8",
+            shown(place.build()),
+            shown(target)
+        )));
+    }
     if bytes.contains(&b'{') || bytes.contains(&b'}') {
         return Ok(Some(format!(
             "{} holds a brace, which Cargo reads in a build directory as a template",

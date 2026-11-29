@@ -883,6 +883,42 @@ fn a_build_directory_linked_to_a_name_that_holds_a_brace_fails_the_row() {
     refused(&fx, &head, &held, &reason);
 }
 
+#[test]
+fn a_build_directory_whose_resolved_path_is_no_utf_8_fails_the_row() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let fx = Fixture::new();
+    let (held, head) = row(&fx);
+    let (_, private) = volumes(&fx);
+    let physical = fs::canonicalize(&private).expect("the private directory resolves");
+    let (plain, coded) = (
+        physical.join("build"),
+        physical.join(std::ffi::OsStr::from_bytes(b"build\xff")),
+    );
+    directory(&plain, 0o755);
+    if let Err(error) = fs::create_dir(&coded) {
+        eprintln!("skipped: the file system takes no name outside UTF-8: {error}");
+        return;
+    }
+    set_mode(&coded, 0o755);
+    let target = fx.top.join("target");
+    directory(&target, 0o755);
+    let tools = target.join("tools");
+    symlink(&plain, &tools).expect("the link is made");
+    runs(&fx, &head, &held);
+    built(&fx, &plain);
+    fs::remove_file(&tools).expect("the link is removed");
+    symlink(&coded, &tools).expect("the link is made");
+    let reason = format!(
+        "the path of the build directory {}/build\\udcff is no UTF-8 text, which Cargo requires \
+         of a build directory; link {} to a directory whose path is UTF-8",
+        physical.display(),
+        tools.display()
+    );
+    refused(&fx, &head, &held, &reason);
+    assert_eq!(entries(&coded), ["pre-push.lock"]);
+}
+
 fn unallowed(paths: &[&Path], top: &Path) -> String {
     let named: Vec<String> = paths
         .iter()

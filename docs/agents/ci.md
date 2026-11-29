@@ -1807,7 +1807,12 @@ require:
   `PATH holds a brace, which Cargo reads in a build directory as a template`
   where the resolved directory's path holds `{` or `}`, a `target/tools`
   linked to a directory of such a name included; link it to a directory
-  whose path holds neither.
+  whose path holds neither. Cargo also requires a build directory whose
+  path is UTF-8: with another path it fails, or, where a configuration above
+  the worktree sets `build.build-dir`, writes its intermediate output
+  outside the directory the lock covers. So the row fails with
+  `the path of the build directory PATH is no UTF-8 text, which Cargo requires of a build directory; link TOP/target/tools to a directory whose path is UTF-8`
+  where the resolved directory's path is no UTF-8.
   When the worktree is removed the tool unlocks, which frees the lock for
   every such descriptor, where the row started no `cargo` or the process
   group of each `cargo` it started is gone: the tool asks `killpg` with
@@ -1819,10 +1824,13 @@ require:
   and exits as the checks' results ask. A member that has ended and waits
   for its reap still answers for its group, so the line can name a group
   whose last member has ended; an ended process holds no descriptor, so the
-  lock is then free for the next push once the tool has exited. The lock is free once the last
-  process that holds the descriptor has ended, a process outside the group
-  included, and a later push waits for such a process up to the lock's 600
-  seconds and then fails the row with the line below. A tool that SIGKILL ends does the same by its
+  lock is then free for the next push once the tool has exited. Where the tool closed without an
+  unlock, the lock is free once the last process that holds the descriptor
+  has ended, a process outside the group included, and a later push waits
+  for such a process up to the lock's 600 seconds and then fails the row
+  with the line below. Where the tool unlocked, a process that left the
+  group and kept the descriptor holds no lock, and a later push builds
+  beside it. A tool that SIGKILL ends does the same by its
   death: the lock stays held while its `cargo` or what that started runs, a
   test executable that outlives a killed `cargo` included, and a process
   that left the group and kept the descriptor, such as a compiler cache's
@@ -1910,9 +1918,12 @@ require:
   `/proc/self/uid_map` cannot be read or parsed, on Linux, an owner of 0
   that is not the pushing user is root's only where the owner of
   `/proc/sys/kernel/overflowuid`, read through the procfs the tool opened at
-  `/proc`, reads as 0; where that file cannot be read either, as in a tree
-  with no procfs, the row fails with
-  `the row can read neither /proc/self/uid_map nor /proc/sys/kernel/overflowuid, so it cannot tell whether a directory above the tip's worktree that reads as owned by 0 is root's; mount procfs at /proc and push again`.
+  `/proc`, reads as 0; where that file cannot be read either, as under a
+  sandbox whose access policy hides both files of a mounted procfs, or
+  where nothing stands at `/proc`, the row fails with
+  `the row can read neither /proc/self/uid_map nor /proc/sys/kernel/overflowuid, so it cannot tell whether a directory above the tip's worktree that reads as owned by 0 is root's; push from a sandbox that lets the tool read one of the two files`.
+  An entry at `/proc` that is no procfs does not reach this test: the
+  scratch check refuses it first.
   On a system that is not Linux the row compares the reported ids. The
   row reads no mount's options, so an ID-mapped mount is the scratch
   check's test alone (Refs #557). A Cargo or rustup entry (`.cargo`, `.cargo/config.toml`,
