@@ -5,10 +5,13 @@
 //! changes the process's own environment.
 //! [`REPOSITORY_VARIABLES`] names the variables that redirect Git to another repository.
 
-use std::collections::HashMap;
-use std::ffi::{OsStr, OsString};
+use std::collections::{HashMap, HashSet};
+use std::ffi::{CString, OsStr};
 use std::fmt;
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
 use crate::environ::{Environ, first_of_each, remove, set};
@@ -98,28 +101,123 @@ pub(crate) fn without_pathspec_modes(mut environ: Environ) -> Environ {
     environ
 }
 
-/// `command` prepares `program`, Git or a check the hook runs, to start with the variables of `environ`,
-/// the last of a repeated name. It removes each variable of this process's environment that `environ`
-/// lacks and sets each whose value differs, so the child of a value whose `PATH` is the process's is looked
-/// up and started as the process's own children are.
+/// The search path of a program whose environment holds no `PATH`: the C library's default.
+const DEFAULT_PATH: &str = "/bin:/usr/bin";
+
+/// `command` prepares `program` to start in `environ`: the child's environment holds exactly the names
+/// of `environ`, each with its first value, the one [`crate::environ::get`] reads.
+///
+/// The start searches the child's `PATH` for a nonempty `program` without a `/`:
+///
+/// - If this process has exactly one `PATH` entry matching the child's, or both environments omit
+///   `PATH`, the standard library searches and starts `program`. On Linux its search ends at the first
+///   candidate the kernel refuses with `ENOEXEC`, as it refuses an executable text file with no `#!`
+///   line: the start fails with `Exec format error`.
+/// - Otherwise the command names the file [`resolved`] selects along the child's `PATH`, or along
+///   [`DEFAULT_PATH`] if the child has none, by a path with a `/`, and passes `program` as `argv[0]`.
+///   [`resolved`] interprets relative `PATH` entries against this process's working directory. On
+///   Linux the kernel's `ENOEXEC` for the selected file also fails the start with `Exec format error`.
+///
+/// A caller's `pre_exec` hook moves the start to `execvp`, which in glibc hands a file the kernel refuses
+/// with `ENOEXEC` to `/bin/sh`.
 pub fn command(environ: &Environ, program: impl AsRef<OsStr>) -> Command {
-    let mut command = Command::new(program);
-    let wanted: HashMap<&OsStr, &OsStr> = environ
-        .iter()
-        .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
-        .collect();
-    let current: HashMap<OsString, OsString> = std::env::vars_os().collect();
+    let own: Environ = std::env::vars_os().collect();
+    prepared(environ, program.as_ref(), &own, || {
+        std::env::current_dir().ok()
+    })
+}
+
+/// `prepared` calls `here` for the working directory only when it searches `PATH` itself.
+fn prepared(
+    environ: &Environ,
+    program: &OsStr,
+    own: &Environ,
+    here: impl FnOnce() -> Option<PathBuf>,
+) -> Command {
+    let mut wanted: HashMap<&OsStr, &OsStr> = HashMap::new();
+    for (name, value) in environ {
+        wanted.entry(name).or_insert(value);
+    }
+    let mut current: HashMap<&OsStr, &OsStr> = HashMap::new();
+    let mut repeated: HashSet<&OsStr> = HashSet::new();
+    for (name, value) in own {
+        if current.contains_key(name.as_os_str()) {
+            repeated.insert(name);
+        } else {
+            current.insert(name, value);
+        }
+    }
+    let path = OsStr::new("PATH");
+    let searched = wanted.get(path) != current.get(path) || repeated.contains(path);
+    let named = program.as_bytes().contains(&b'/') || program.is_empty();
+    let mut command = if searched && !named {
+        let along = wanted
+            .get(path)
+            .copied()
+            .unwrap_or(OsStr::new(DEFAULT_PATH));
+        let mut command = Command::new(resolved(program, along, here().as_deref()));
+        command.arg0(program);
+        command
+    } else {
+        Command::new(program)
+    };
     for name in current.keys() {
-        if !wanted.contains_key(name.as_os_str()) {
+        if !wanted.contains_key(name) {
             command.env_remove(name);
         }
     }
+    // The standard library gives a child the last value of each name this process repeats, so the loop
+    // sets each repeated name and each name whose value differs.
     for (name, value) in wanted {
-        if current.get(name).map(OsString::as_os_str) != Some(value) {
+        if repeated.contains(name) || current.get(name) != Some(&value) {
             command.env(name, value);
         }
     }
     command
+}
+
+/// `resolved` selects the path of the start attempt for `program` along `path`. A candidate is an entry
+/// of `path` joined with `program`; an empty entry names `here` and a relative one a directory under it,
+/// and with `here` unknown such a candidate stays relative. `resolved` selects the first file this
+/// process may execute. Otherwise it selects the first denied candidate: an entry of another kind, a
+/// file without execute permission, or a path whose directory denies the lookup. Otherwise it selects
+/// the first candidate. If the start attempt at the selected path fails, the system reports the error.
+fn resolved(program: &OsStr, path: &OsStr, here: Option<&Path>) -> PathBuf {
+    let mut denied = None;
+    let mut first = None;
+    for entry in std::env::split_paths(path) {
+        let from = match here {
+            Some(here) => here.join(entry),
+            None if entry.as_os_str().is_empty() => PathBuf::from("."),
+            None => entry,
+        };
+        let candidate = from.join(program);
+        match std::fs::metadata(&candidate) {
+            Ok(status) if status.is_file() && executable(&candidate) => return candidate,
+            Ok(_) => {
+                denied.get_or_insert_with(|| candidate.clone());
+            }
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                denied.get_or_insert_with(|| candidate.clone());
+            }
+            Err(_) => {}
+        }
+        first.get_or_insert(candidate);
+    }
+    denied
+        .or(first)
+        .expect("a path splits into at least one entry")
+}
+
+/// `executable` holds if this process may execute the file at `path` by its effective user and groups,
+/// which the kernel checks at the start.
+fn executable(path: &Path) -> bool {
+    let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `name` is a NUL-terminated string that outlives the call, and `faccessat` takes its other
+    // three arguments by value.
+    unsafe { libc::faccessat(libc::AT_FDCWD, name.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0 }
 }
 
 /// `git_command` prepares Git to start in `environ` with `GIT_NO_REPLACE_OBJECTS=1`.
@@ -202,7 +300,12 @@ pub fn blob_texts(environ: &Environ, specs: &[String]) -> Result<Vec<String>, Gi
 /// another, is [`GitError::Truncated`].
 pub fn blob_bytes(environ: &Environ, names: &[String]) -> Result<Vec<Option<Vec<u8>>>, GitError> {
     let data = batch(environ, names)?;
-    let bodies = replies(&data, names, Bodyless::Absent, |_, kind, body| {
+    batch_bytes(&data, names)
+}
+
+/// `batch_bytes` maps both bodyless replies and replies with a non-blob kind to `None`.
+pub(crate) fn batch_bytes(data: &[u8], names: &[String]) -> Result<Vec<Option<Vec<u8>>>, GitError> {
+    let bodies = replies(data, names, Bodyless::Absent, |_, kind, body| {
         Ok((kind == b"blob").then(|| body.to_vec()))
     })?;
     Ok(bodies.into_iter().map(Option::flatten).collect())

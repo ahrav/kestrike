@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::pre_push_checks::push::{
     BINARY, Fixture, RUN_LIMIT, Run, STUB, State, cases, changed, entries, executable, finished,
-    hunks, index_and_worktree, records, spawn_with_input, split_hunks, top,
+    hunks, index_and_worktree, records, scratch_root, spawn_with_input, split_hunks, top,
 };
 
 /// The override marker the cases plant. Splitting its literal keeps the scan from matching this
@@ -1459,6 +1459,7 @@ fn pre_push_starts_its_readers_on_long_ref_lines_under_allexport() {
 /// exits 0 and the global hook starts.
 #[test]
 fn pre_push_ends_with_the_built_tool_s_refusal_before_the_global_hook() {
+    scratch_root();
     let repo = Repo::new("pre-push-refusal");
     let hooks = repo.guard(&deaf_guard());
     let scratch = repo.scratch();
@@ -1745,6 +1746,7 @@ exec "$TOOLS_BINARY" "$TOOLS_TOP" "$@"
 /// push, so the hook made no entry in it.
 #[test]
 fn pre_push_ends_with_the_tool_s_refusal_of_a_scratch_directory_others_can_write() {
+    scratch_root();
     use std::os::unix::fs::PermissionsExt;
     let repo = Repo::new("pre-push-scratch");
     let hooks = repo.guard(&deaf_guard());

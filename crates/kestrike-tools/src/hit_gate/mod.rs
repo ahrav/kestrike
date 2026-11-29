@@ -13,6 +13,7 @@ mod documents;
 mod generator;
 mod number;
 mod parse;
+mod qualification;
 mod read;
 mod refusal;
 #[cfg(test)]
@@ -35,6 +36,7 @@ pub use constants::{
 pub use documents::{ObligationIds, obligation_ids, read_document};
 pub use number::{integer, positive};
 pub use parse::parse;
+pub use qualification::{check, declared_cells, revisions, undeclared};
 pub use read::{Form, read_file, read_open};
 pub use refusal::{Kind, Refusal};
 pub use safety::safety_gaps;

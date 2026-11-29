@@ -1,8 +1,8 @@
 use std::io::Cursor;
 
 use super::{
-    Exposure, Gap, Mapping, Root, Taken, Unusable, Walk, barred, exposed, foreign_entry, letters,
-    mapping, placed, planted, remapped, taken, unrunnable, writable,
+    Exposure, Gap, Mapping, Reading, Root, Taken, Unusable, Walk, barred, exposed, foreign_entry,
+    letters, mapping, placed, planted, remapped, taken, unrunnable, writable,
 };
 use crate::hook::{Check, ORDER};
 
@@ -175,6 +175,10 @@ fn the_walk_returns_the_first_entry_another_user_owns_in_a_shared_directory() {
             .expect("the mode is set");
     }
     std::fs::create_dir_all(shared.join("private/inner")).expect("the directories are made");
+    for made in ["private", "private/inner"] {
+        std::fs::set_permissions(shared.join(made), std::fs::Permissions::from_mode(0o755))
+            .expect("the mode is set");
+    }
     symlink("private", shared.join("own")).expect("the link is made");
     symlink("own", shared.join("chain")).expect("the link is made");
     symlink(shared.join("private"), closed.join("direct")).expect("the link is made");
@@ -1251,6 +1255,34 @@ fn the_reader_takes_the_owner_of_the_overflow_file_and_each_file_s_own_limit() {
         partial(Root::Overflow)
     );
     assert_eq!(super::read(files(1000, 65_534), 1000), partial(Root::Other));
+    assert_eq!(super::reading(files(65_534, 1000), 1000).root, Some(65_534));
+    let overflow_alone = |owner: u32| {
+        move |name: &str, _: u64| {
+            (name == "sys/kernel/overflowuid").then(|| (OVERFLOW.as_bytes().to_vec(), owner))
+        }
+    };
+    for (root, shape) in [
+        (Some(0), "an overflow file whose owner reads as 0"),
+        (Some(4242), "an overflow file of another owner"),
+    ] {
+        let owner = root.expect("the row names an owner");
+        let expected = Reading {
+            mapping: Mapping::Unread,
+            root,
+        };
+        assert_eq!(
+            super::reading(overflow_alone(owner), 1000),
+            expected,
+            "{shape}"
+        );
+    }
+    let neither = Reading {
+        mapping: Mapping::Unread,
+        root: None,
+    };
+    assert_eq!(super::reading(|_, _| None, 1000), neither);
+    let invalid = |name: &str, _: u64| (name == "sys/kernel/overflowuid").then(|| (vec![0xff], 0));
+    assert_eq!(super::reading(invalid, 1000), neither);
 }
 
 #[test]
@@ -1884,6 +1916,11 @@ fn a_path_follows_40_links_and_stops_at_the_41st() {
     let scratch = crate::paths::tests::Scratch::new("link-chain");
     let at = |name: &str| scratch.0.join(name);
     std::fs::create_dir(at("directory")).expect("the directory is made");
+    std::fs::set_permissions(
+        at("directory"),
+        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
+    )
+    .expect("the mode is set");
     symlink("directory", at("link-1")).expect("the link is made");
     for link in 2..=41 {
         symlink(format!("link-{}", link - 1), at(&format!("link-{link}")))
@@ -2178,7 +2215,7 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
             (
                 format!(
                     "pre-push: the worktree directory /work/target/pre-push.d {words}; remove \
-                     it, and the next push makes it"
+                     it with no push of this checkout running, and the next push makes it"
                 ),
                 2
             )
@@ -2227,5 +2264,97 @@ fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host()
             row.check
         );
         assert!(!placed(row.check, false), "{:?}", row.check);
+    }
+}
+
+#[test]
+fn a_reading_that_cannot_tell_root_from_an_unmapped_account_refuses_the_row() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::super::place::Place;
+    use super::refusal;
+
+    let scratch = crate::paths::tests::Scratch::new("row-indistinct");
+    let top = scratch.0.join("top");
+    let tree = top.join("target/pre-push.d/tree");
+    let target = top.join("target/tools");
+    for (path, mode) in [
+        (&top, 0o700),
+        (&top.join("target"), 0o755),
+        (&target, 0o755),
+        (&top.join("target/pre-push.d"), 0o700),
+        (&tree, 0o700),
+    ] {
+        std::fs::create_dir(path).expect("the directory is made");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("the mode is set");
+    }
+    std::fs::write(tree.join("Cargo.toml"), "[workspace]\n").expect("the manifest is written");
+    let place = Place::read(&top, &tree, &target).expect("the layout resolves");
+    let refused = |reading: Reading| match refusal(&place, &tree, &target, reading) {
+        Ok(reason) => reason,
+        Err(_) => panic!("the layout reads"),
+    };
+    let read = |mapping| {
+        refused(Reading {
+            mapping,
+            root: Some(0),
+        })
+    };
+    let cannot = "the row cannot tell which owner root or an unmapped account reads as";
+    for (overflow, named) in [
+        (
+            Some(0),
+            "kernel.overflowuid is 0, the id root or you read as",
+        ),
+        (None, "/proc/sys/kernel/overflowuid cannot be read"),
+    ] {
+        let reason = read(Mapping::Indistinct { overflow }).expect("the reading refuses the row");
+        assert!(reason.starts_with(cannot), "{reason}");
+        assert!(reason.contains(named), "{reason}");
+    }
+    for distinct in [
+        Mapping::Whole,
+        Mapping::Unread,
+        Mapping::Partial {
+            overflow: 65_534,
+            root: Root::Zero,
+        },
+    ] {
+        let reason = read(distinct);
+        assert!(
+            !reason.is_some_and(|reason| reason.starts_with(cannot)),
+            "{distinct:?}"
+        );
+    }
+    let blind = "the row can read neither /proc/self/uid_map nor /proc/sys/kernel/overflowuid, so \
+                 it cannot tell whether a directory above the tip's worktree that reads as owned \
+                 by 0 is root's; push from a sandbox that lets the tool read one of the two files";
+    let unread = |root: Option<u32>| {
+        refused(Reading {
+            mapping: Mapping::Unread,
+            root,
+        })
+    };
+    let expected = cfg!(target_os = "linux").then(|| blind.to_owned());
+    assert_eq!(unread(None).filter(|reason| reason == blind), expected);
+    let passes = read(Mapping::Whole);
+    if let Some(reason) = &passes {
+        eprintln!(
+            "skipped: the layout's own lineage fails the row here, so the control arms compare \
+             the refusal of a read map and no pass: {reason}"
+        );
+    }
+    for (reading, shape) in [
+        (unread(Some(0)), "an overflow file whose owner reads as 0"),
+        (
+            refused(Reading {
+                mapping: Mapping::Whole,
+                root: None,
+            }),
+            "a map that is read beside an overflow file that is not",
+        ),
+    ] {
+        assert_eq!(reading, passes, "{shape}");
     }
 }
