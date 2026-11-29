@@ -574,6 +574,49 @@ fn the_limit_ends_the_call_at_the_clock_reading_that_reaches_it() {
 }
 
 #[test]
+fn a_child_another_wait_reaped_is_a_wait_fault_at_the_limit_and_gets_no_signal() {
+    let scratch = Scratch::new("child-reaped");
+    let program = scratch.0.join("program");
+    let recorded = scratch.0.join("pid");
+    script(
+        &program,
+        &format!("#!/bin/sh\necho $$ > '{}'\nexit 0\n", recorded.display()),
+    );
+    let origin = Instant::now();
+    let mut readings = 0_u32;
+    let outcome = within(
+        program.as_os_str(),
+        &[] as &[&OsStr],
+        &scratch.0,
+        &caller(),
+        None,
+        LONG,
+        || {
+            readings += 1;
+            if readings == 1 {
+                return origin;
+            }
+            if readings == 2 {
+                let pid =
+                    libc::pid_t::try_from(read_pid(&recorded)).expect("a process id fits pid_t");
+                // SAFETY: `waitpid` takes a null status pointer and reaps this process's child `pid`.
+                let reaped = unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+                assert_eq!(reaped, pid, "waitpid: {}", io::Error::last_os_error());
+            }
+            origin + LONG
+        },
+    );
+    let refusal = outcome.expect_err("a child another wait reaped cannot be waited for");
+    assert_eq!(
+        format!("{:?}: {}", refusal.kind(), refusal.sentence()),
+        format!(
+            "Fault: `{}`: it cannot be waited for: No child processes (os error 10)",
+            program.display()
+        )
+    );
+}
+
+#[test]
 fn an_end_of_both_streams_first_read_at_the_limit_passes_it_beside_one_read_before() {
     for late in [true, false] {
         let scratch = Scratch::new("child-late-end");
