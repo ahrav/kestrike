@@ -2232,6 +2232,7 @@
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "a closed owner kept sending"},
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "a device stop ended the links' custody"},
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "a refused read exposed bytes"},
+        {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "a production report disagreed with the independent count"},
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "delivered identity differs from the acquired content"}
       ],
       "reference": "the world's content registry judged against bindings and raw media at every stopped boundary, and each history's own expected versions, outcomes and custody counts"
