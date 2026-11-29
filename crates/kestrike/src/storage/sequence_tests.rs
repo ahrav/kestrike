@@ -13,7 +13,7 @@ use super::blocks::{ArenaError, Block, BlockArena};
 use super::budget::WorkBudget;
 use super::config::StorageConfig;
 use super::extent::{ExtentLocator, HeldPhase, LOCATOR_LEN_LIMIT, LOCATOR_START_LIMIT};
-use super::geometry::EXTENT_PAYLOAD;
+use super::geometry::{EXTENT_LIMIT, EXTENT_PAYLOAD};
 use super::held::{DIRECT_UNITS, Held};
 use super::layout::IO_UNIT;
 use super::owner::Storage;
@@ -346,23 +346,46 @@ pub(super) fn whole(storage: &Storage<TestPlatform>) -> bool {
         && tables.blocks().free_bytes() == 32_768
 }
 
+/// Every length from 0 through `DIRECT_UNITS`, at starts across the 37-bit
+/// field and with zero and nonzero tails, decodes unchanged as that direct
+/// extent. A length of `DIRECT_UNITS + count`, for a count of 2 through
+/// `EXTENT_LIMIT`, with a start below `2^32` and a zero tail, decodes as that
+/// sequence handle, whether `Held::locator` built it or its fields did.
+/// Every handle that differs from one of those in its count, its start or
+/// its tail decodes to nothing, so a corrupt record fails closed.
 #[test]
 fn every_direct_locator_decodes_unchanged_and_invalid_tags_fail_closed() {
-    let starts = [0, 1, 4095, 1 << 32, LOCATOR_START_LIMIT - 1];
+    const COUNT_LIMIT: u32 = EXTENT_LIMIT as u32;
+    let starts = [0, 1, 4095, (1 << 32) - 1, 1 << 32, LOCATOR_START_LIMIT - 1];
+    let mut tails = 0;
     for len in 0..=DIRECT_UNITS {
         for start in starts {
             let direct = ExtentLocator::new(start, len).unwrap();
-            for record_len in [0, 1, 512, 4097, u64::from(len) * 4096] {
+            let unit = IO_UNIT as u64;
+            // The first byte of the last unit.
+            let last = u64::from(len).saturating_sub(1) * unit;
+            for record_len in [
+                0,
+                1,
+                512,
+                4097,
+                last + 1,
+                last + 513,
+                last + unit - 1,
+                u64::from(len) * unit,
+            ] {
                 let ended = direct.ending_at(record_len);
+                tails += u32::from(ended != direct);
                 assert_eq!(
                     Held::decode(ended),
                     Some(Held::Direct(ended)),
-                    "{len} {start}"
+                    "{len} {start} {record_len}"
                 );
                 assert_eq!(Held::Direct(ended).locator(), ended);
             }
         }
     }
+    assert!(tails > 0, "some direct locators carried a nonzero tail");
     let mut rng = SplitMix64::new(0x5eed);
     for _ in 0..10_000 {
         let held = Held::Sequence {
@@ -379,13 +402,41 @@ fn every_direct_locator_decodes_unchanged_and_invalid_tags_fail_closed() {
         assert_eq!(Held::decode(held.locator()), Some(held));
     }
     let tagged = |start: u64, len: u32| ExtentLocator::new(start, len).unwrap();
+    // Handles built from their fields, not through `Held::locator`: the
+    // block in the start, `DIRECT_UNITS + count` in the length, a zero tail.
+    let handle = |block: u32, count: u32| tagged(u64::from(block), DIRECT_UNITS + count);
+    for block in [0, 1, u32::MAX - 1, u32::MAX] {
+        for count in [2, 3, COUNT_LIMIT - 1, COUNT_LIMIT] {
+            let held = Held::Sequence {
+                block: Block(block),
+                count,
+            };
+            assert_eq!(Held::decode(handle(block, count)), Some(held));
+            assert_eq!(held.locator(), handle(block, count), "{block} {count}");
+        }
+    }
+    // A tail of one byte into the handle's last unit leaves its start and
+    // length as they were.
+    let with_tail = |handle: ExtentLocator| {
+        let tailed = handle.ending_at(u64::from(handle.len_units() - 1) * IO_UNIT as u64 + 1);
+        assert!(
+            tailed != handle
+                && tailed.start_unit() == handle.start_unit()
+                && tailed.len_units() == handle.len_units()
+        );
+        tailed
+    };
+    // Each differs in one field from a handle the loops above decoded.
     for invalid in [
         tagged(1 << 32, DIRECT_UNITS + 2115),
         tagged(0, DIRECT_UNITS + 1),
+        handle(u32::MAX, 1),
         tagged(0, DIRECT_UNITS + 2116),
+        handle(u32::MAX, COUNT_LIMIT + 1),
         tagged(0, LOCATOR_LEN_LIMIT - 1),
         tagged(1 << 32, DIRECT_UNITS + 2),
         tagged(0, DIRECT_UNITS + 2).ending_at(u64::from(DIRECT_UNITS + 1) * 4096 + 1),
+        with_tail(handle(u32::MAX, COUNT_LIMIT)),
     ] {
         assert_eq!(Held::decode(invalid), None, "{invalid:?}");
     }
@@ -437,32 +488,49 @@ fn a_cancelled_sequence_returns_every_extent_its_block_and_its_slot_once() {
 /// Sequences whose extents interleave return only their own extents:
 /// the first return leaves the other sequence's extents held between the
 /// freed runs, with return visits from 3 through `held_work`; the second
-/// joins every run back into the free volume.
+/// joins every run back into the free volume. A return by service of a
+/// dropped reservation, one extent per minimum-funded visit, leaves the
+/// other sequence as a cancel does.
 #[test]
 fn interleaved_sequences_return_only_their_own_extents() {
-    let storage = storage();
-    let first = storage.reserve(Some(0), Some(100), &mut budget()).unwrap();
-    let second = storage.reserve(Some(0), Some(300), &mut budget()).unwrap();
-    let [one, two] = interleaved(&storage, [&first, &second], 3);
-    for object in [&one, &two] {
-        for pair in object.extents.windows(2) {
-            let end = pair[0].start_unit() + u64::from(pair[0].len_units());
-            assert_ne!(end, pair[1].start_unit(), "extents of one sequence adjoin");
-            let end = pair[1].start_unit() + u64::from(pair[1].len_units());
-            assert_ne!(end, pair[0].start_unit(), "extents of one sequence adjoin");
+    for by_service in [false, true] {
+        let storage = storage();
+        let first = storage.reserve(Some(0), Some(100), &mut budget()).unwrap();
+        let second = storage.reserve(Some(0), Some(300), &mut budget()).unwrap();
+        let [one, two] = interleaved(&storage, [&first, &second], 3);
+        for object in [&one, &two] {
+            for pair in object.extents.windows(2) {
+                let end = pair[0].start_unit() + u64::from(pair[0].len_units());
+                assert_ne!(end, pair[1].start_unit(), "extents of one sequence adjoin");
+                let end = pair[1].start_unit() + u64::from(pair[1].len_units());
+                assert_ne!(end, pair[0].start_unit(), "extents of one sequence adjoin");
+            }
         }
+        census(&storage, &[&one, &two], 0).unwrap();
+        let live = storage.live_pool().unwrap();
+        for (reservation, other) in [(first, Some(&two)), (second, None)] {
+            if by_service {
+                drop(reservation);
+                let visits: Vec<(usize, usize)> = (0..3)
+                    .map(|_| {
+                        let report = storage
+                            .service(&mut WorkBudget::new(storage.service_minimum()))
+                            .unwrap();
+                        (report.partial, report.serviced)
+                    })
+                    .collect();
+                assert_eq!(visits, [(1, 0), (1, 0), (0, 1)]);
+            } else {
+                let work = live.held_work(live.records()[reservation.id().slot_index()].locator());
+                super::reserve::take_return_visits();
+                reservation.cancel().unwrap();
+                let visits = super::reserve::take_return_visits();
+                assert!(visits >= 3 && visits <= work, "{visits} of {work}");
+            }
+            census(&storage, other.as_slice(), 0).unwrap();
+        }
+        assert!(whole(&storage));
     }
-    census(&storage, &[&one, &two], 0).unwrap();
-    let live = storage.live_pool().unwrap();
-    for (reservation, other) in [(first, Some(&two)), (second, None)] {
-        let work = live.held_work(live.records()[reservation.id().slot_index()].locator());
-        super::reserve::take_return_visits();
-        reservation.cancel().unwrap();
-        let visits = super::reserve::take_return_visits();
-        assert!(visits >= 3 && visits <= work, "{visits} of {work}");
-        census(&storage, other.as_slice(), 0).unwrap();
-    }
-    assert!(whole(&storage));
 }
 
 /// A run of adjoining extents requires every unit to be held before it
