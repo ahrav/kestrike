@@ -466,9 +466,10 @@ fn a_start_error_with_no_system_code_is_refused_with_exit_2() {
 fn a_record_outranks_every_result_of_the_scratch_parent_s_read() {
     use std::os::unix::fs::PermissionsExt;
 
-    use super::super::worktree::{Exposure, Unusable, checked};
+    use super::super::worktree::{Exposure, Mapping, Unusable, judged};
     let _serial = serial();
     let scratch = crate::paths::tests::Scratch::new("scratch-parent");
+    let me = crate::ownership::real_uid();
     let (private, shared, closed) = (
         scratch.0.join("private"),
         scratch.0.join("shared"),
@@ -484,7 +485,8 @@ fn a_record_outranks_every_result_of_the_scratch_parent_s_read() {
     let root = unsafe { libc::geteuid() } == 0;
     let results = |recorded: bool| {
         RECORD.store(if recorded { libc::SIGTERM } else { 0 }, Ordering::SeqCst);
-        let results = [&private, &shared, &unread].map(|path| checked(path.as_os_str()));
+        let results = [&private, &shared, &unread]
+            .map(|path| judged(Some(&scratch.0), path.as_os_str(), me, Mapping::Whole));
         RECORD.store(0, Ordering::SeqCst);
         results
     };
@@ -518,7 +520,7 @@ fn a_record_outranks_every_result_of_the_scratch_parent_s_read() {
 fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() {
     use std::os::unix::fs::PermissionsExt;
 
-    use super::super::worktree::{Exposure, Unusable, judged};
+    use super::super::worktree::{Exposure, Mapping, Unusable, judged};
     let _serial = serial();
     let scratch = crate::paths::tests::Scratch::new("scratch-user");
     let shared = scratch.0.join("shared");
@@ -534,9 +536,14 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
     std::fs::create_dir(&below).expect("the directory is made");
     std::fs::set_permissions(&below, std::fs::Permissions::from_mode(0o700))
         .expect("the mode is set");
+    let trusted = Some(scratch.0.as_path());
+    let root = Mapping::Partial {
+        overflow: me,
+        root: true,
+    };
     for path in [&private, &link, &below] {
         assert_eq!(
-            judged(&scratch.0, path.as_os_str(), me, None),
+            judged(trusted, path.as_os_str(), me, Mapping::Whole),
             Ok(path.clone())
         );
     }
@@ -545,7 +552,7 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
     }
     for (path, exposure) in [(&private, Exposure::Owned), (&link, Exposure::Linked)] {
         assert_eq!(
-            judged(&scratch.0, path.as_os_str(), me + 1, Some(me)),
+            judged(trusted, path.as_os_str(), me + 1, root),
             Err(Unusable::Exposed {
                 parent: path.clone(),
                 at: path.clone(),
@@ -554,7 +561,7 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
         );
     }
     assert_eq!(
-        judged(&scratch.0, below.as_os_str(), me + 1, Some(me)),
+        judged(trusted, below.as_os_str(), me + 1, root),
         Err(Unusable::Exposed {
             parent: below.clone(),
             at: private.clone(),
@@ -562,11 +569,182 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
         })
     );
     assert_eq!(
-        judged(&scratch.0, below.as_os_str(), me + 1, None),
+        judged(trusted, below.as_os_str(), me + 1, Mapping::Whole),
         Err(Unusable::Exposed {
             parent: below.clone(),
             at: shared.clone(),
             exposure: Exposure::Planted
         })
+    );
+}
+
+#[test]
+fn an_overflow_id_that_root_or_the_user_reads_as_refuses_the_scratch_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::super::worktree::{Mapping, Unusable, judged, mapping};
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("scratch-indistinct");
+    let private = scratch.0.join("private");
+    std::fs::create_dir(&private).expect("the directory is made");
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))
+        .expect("the mode is set");
+    let me = crate::ownership::real_uid();
+    let free = [65_534, 65_533, 65_532]
+        .into_iter()
+        .find(|id| ![0, me].contains(id))
+        .expect("one of three ids is neither root's nor the user's");
+    let alone = format!("{me} {me} 1\n");
+    let rooted = format!("0 0 1\n{alone}");
+    let other = format!("{free} {free} 1\n");
+    let read = |overflow: u32, map: &str| {
+        let mapping = mapping(&format!("{overflow}\n"), map, 0, me);
+        (
+            mapping,
+            judged(Some(&scratch.0), private.as_os_str(), me, mapping),
+        )
+    };
+    let maps = if me == 0 {
+        vec![alone.as_str()]
+    } else {
+        vec![alone.as_str(), rooted.as_str()]
+    };
+    for (shape, overflow, map) in maps
+        .iter()
+        .flat_map(|map| {
+            [
+                ("an overflow id of 0", 0, *map),
+                ("the user's id", me, *map),
+            ]
+        })
+        .chain([
+            ("a map with no line", free, ""),
+            ("a map without the user", free, other.as_str()),
+        ])
+    {
+        let (mapping, judged) = read(overflow, map);
+        assert_eq!(
+            mapping,
+            Mapping::Indistinct { overflow },
+            "{shape}: {map:?}"
+        );
+        let refused = Unusable::Indistinct {
+            parent: private.clone(),
+            overflow,
+        };
+        let (line, code) = refused.line().expect("the refusal has a line");
+        assert!(
+            line.contains(&format!("kernel.overflowuid is {overflow},")),
+            "{shape}: {line}"
+        );
+        assert_eq!(code, 2, "{shape}");
+        assert_eq!(judged, Err(refused), "{shape}: {map:?}");
+    }
+    for map in maps {
+        let (mapping, judged) = read(free, map);
+        let partial = Mapping::Partial {
+            overflow: free,
+            root: false,
+        };
+        assert_eq!(mapping, partial, "{map:?}");
+        assert_eq!(judged, Ok(private.clone()), "{map:?}");
+    }
+    let full = "0 0 4294967295\n";
+    for overflow in [0, me] {
+        let (mapping, judged) = read(overflow, full);
+        assert_eq!(mapping, Mapping::Whole, "{overflow}");
+        assert_eq!(judged, Ok(private.clone()), "{overflow}");
+    }
+}
+
+/// For a reader who sees the maker's id as the unmapped overflow id, the scratch check treats the
+/// maker's directory as another user's.
+#[test]
+fn the_scratch_directory_s_own_owner_is_judged_once_every_directory_above_it_passes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::super::worktree::{Exposure, Mapping, Unusable, judged};
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("scratch-owner");
+    let closed = scratch.0.join("closed");
+    let parent = closed.join("tmp");
+    for (directory, mode) in [(&closed, 0o755), (&parent, 0o700)] {
+        std::fs::create_dir(directory).expect("the directory is made");
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode))
+            .expect("the mode is set");
+    }
+    let me = crate::ownership::real_uid();
+    let trusted = Some(scratch.0.as_path());
+    let root = Mapping::Partial {
+        overflow: me,
+        root: true,
+    };
+    assert_eq!(
+        judged(trusted, parent.as_os_str(), me, Mapping::Whole),
+        Ok(parent.clone())
+    );
+    if me == 0 {
+        return;
+    }
+    assert_eq!(
+        judged(trusted, closed.join("tmp/below").as_os_str(), me + 1, root),
+        Err(Unusable::Missing {
+            parent: closed.join("tmp/below"),
+            at: closed.join("tmp/below"),
+            gap: super::super::worktree::Gap::Absent
+        }),
+        "the walk passes both directories for this reader"
+    );
+    assert_eq!(
+        judged(trusted, parent.as_os_str(), me + 1, root),
+        Err(Unusable::Exposed {
+            parent: parent.clone(),
+            at: parent.clone(),
+            exposure: Exposure::Owned
+        })
+    );
+}
+
+#[test]
+fn the_check_reads_the_mapping_from_the_two_files_under_the_directory_it_is_given() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::super::worktree::tests::proc;
+    use super::super::worktree::{PROC, Unusable, checked};
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("scratch-files");
+    let private = scratch.0.join("private");
+    std::fs::create_dir(&private).expect("the directory is made");
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))
+        .expect("the mode is set");
+    let me = crate::ownership::real_uid();
+    let own = format!("{me}\n");
+    let alone = format!("{me} {me} 1\n");
+    let trusted = Some(scratch.0.as_path());
+    let files =
+        |name: &str, map: &str| proc(&scratch.0, name, Some(own.as_bytes()), Some(map.as_bytes()));
+    assert_eq!(
+        checked(&files("alone", &alone), trusted, private.as_os_str()),
+        Err(Unusable::Indistinct {
+            parent: private.clone(),
+            overflow: me
+        })
+    );
+    assert_eq!(
+        checked(
+            &files("whole", "0 0 4294967295\n"),
+            trusted,
+            private.as_os_str()
+        ),
+        Ok(private.clone())
+    );
+    assert_eq!(
+        checked(&scratch.0.join("absent"), trusted, private.as_os_str()),
+        Ok(private.clone())
+    );
+    let host = checked(std::path::Path::new(PROC), trusted, private.as_os_str());
+    assert!(
+        matches!(host, Ok(_) | Err(Unusable::Indistinct { .. })),
+        "{host:?}"
     );
 }

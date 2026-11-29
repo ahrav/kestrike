@@ -508,8 +508,6 @@ fn tree_line(line: &str, parent: &Path, ending: &str) -> bool {
     .is_some_and(|rest| rest.ends_with(ending))
 }
 
-/// A `TMPDIR` that names a missing directory fails the worktree's `mkdir`: the tool prints the path and
-/// the error, runs no check, registers no worktree and exits 1.
 #[test]
 fn a_tmpdir_that_names_a_missing_directory_exits_1() {
     let mut fx = Fixture::new();
@@ -523,14 +521,60 @@ fn a_tmpdir_that_names_a_missing_directory_exits_1() {
         .lines()
         .last()
         .expect("the tool prints the failure");
-    assert!(
-        tree_line(last, &missing, ": No such file or directory (os error 2)"),
+    assert_eq!(last, missing_line(&missing, &missing, "does not exist"));
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert_eq!(fx.worktrees(), 1);
+    assert!(!missing.exists());
+}
+
+fn missing_line(parent: &Path, at: &Path, found: &str) -> String {
+    format!(
+        "pre-push-checks: the scratch directory {} names no directory: {} {found}",
+        parent.display(),
+        at.display()
+    )
+}
+
+/// A missing ancestor of `TMPDIR` ends the push before the check starts.
+#[test]
+fn a_scratch_path_through_an_absent_directory_ends_the_push_and_makes_no_directory() {
+    let mut fx = Fixture::new();
+    let head = reporting(&fx);
+    let gone = fx.temp.join("gone");
+    let parent = gone.join("tmp");
+    fx.set("TMPDIR", parent.clone());
+    fx.wrap_git_around(
+        "if [ \"$1 $2\" = 'worktree add' ]; then printf 'add\\n' >> \"$STUB_LOG.git\"; fi",
+    );
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(
+        run.stderr.lines().last(),
+        Some(missing_line(&parent, &gone, "does not exist").as_str()),
         "{}",
         run.stderr
     );
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
-    assert_eq!(fx.worktrees(), 1);
-    assert!(!missing.exists());
+    assert!(!fx.logged(".git").exists(), "a worktree was added");
+    assert!(!gone.exists(), "a directory was made");
+    for directory in [&gone, &parent] {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(directory)
+            .expect("the directory is made");
+    }
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(
+        fx.ran(),
+        ["test-select-tests.py", "verify-receipts.py admit"]
+    );
+    assert_eq!(
+        fs::read_to_string(fx.logged(".git")).expect("the wrapper logs the add"),
+        "add\n"
+    );
+    let where_ = fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
+    in_worktree(&where_, &parent);
 }
 
 /// The refusal of the scratch directory `parent` for its write bits.
@@ -705,10 +749,8 @@ fn a_scratch_parent_opened_to_others_during_the_plan_is_refused_before_the_workt
     assert!(fx.left().is_empty(), "{:?}", fx.left());
 }
 
-/// A `TMPDIR` that names a regular file is no directory to refuse, whatever its mode: the worktree's
-/// `mkdir` fails under it, and the tool prints the path and the error and exits 1.
 #[test]
-fn a_tmpdir_that_names_a_file_others_can_write_fails_the_mkdir() {
+fn a_tmpdir_that_names_a_file_others_can_write_is_named_as_no_directory() {
     let mut fx = Fixture::new();
     let head = fx.commit(&[INVENTORY]);
     let file = fx.temp.join("file");
@@ -722,11 +764,7 @@ fn a_tmpdir_that_names_a_file_others_can_write_fails_the_mkdir() {
         .lines()
         .last()
         .expect("the tool prints the failure");
-    assert!(
-        tree_line(last, &file, ": Not a directory (os error 20)"),
-        "{}",
-        run.stderr
-    );
+    assert_eq!(last, missing_line(&file, &file, "is no directory"));
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert_eq!(fx.worktrees(), 1);
 }
@@ -734,8 +772,7 @@ fn a_tmpdir_that_names_a_file_others_can_write_fails_the_mkdir() {
 /// A `TMPDIR` whose status cannot be read, here one under a directory the user may not search, ends the
 /// run with exit 1 and the path's error before the tool reads its standard input and with no Git command
 /// started: the tool cannot tell who owns or may write it. The control is the same `TMPDIR` once the
-/// directory above it can be searched: the path is then absent, the tool goes on to its Git reads, and the
-/// worktree's `mkdir` fails.
+/// directory above it can be searched: the path is then absent, the tool goes on to its Git reads.
 #[test]
 fn a_scratch_parent_whose_status_cannot_be_read_exits_1_before_the_plan() {
     // SAFETY: `geteuid` takes no arguments and touches no memory.
@@ -773,11 +810,7 @@ fn a_scratch_parent_whose_status_cannot_be_read_exits_1_before_the_plan() {
         .lines()
         .last()
         .expect("the tool prints the failure");
-    assert!(
-        tree_line(last, &parent, ": No such file or directory (os error 2)"),
-        "{}",
-        run.stderr
-    );
+    assert_eq!(last, missing_line(&parent, &parent, "does not exist"));
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
 }
 

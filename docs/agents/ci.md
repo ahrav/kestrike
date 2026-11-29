@@ -1529,17 +1529,53 @@ of the directory that holds it, since its owner can rename what stands below
 it between any two steps: `/tmp/build/tmp` is refused where another user made
 `/tmp/build`, and `/home/alice/tmp` is refused for every pusher but Alice,
 root included. The remedy for a refused directory is a `TMPDIR` outside it.
-The sentence names the scratch directory and the entry. It
-reads the statuses again before each worktree it adds. The default `/tmp` is
-sticky and root's, and passes. Inside a user namespace that maps the pushing
-user alone, root's directories and every other account's read as one id, the
-one in `/proc/sys/kernel/overflowuid`, which no line of `/proc/self/uid_map`
-covers. The tool cannot tell root's directory from another account's there,
-and passes a directory with that owner where the directory that holds it
-gives its group and other users no write access: such a `/home` and `/tmp`
-pass on the way to a `TMPDIR` the user owns, and such a `/tmp` is refused as
-the scratch directory itself. Where either file cannot be read, or a range of
-the map covers that id, a directory with that owner is refused.
+The sentence names the scratch directory and the entry. The filesystem root
+is judged as every directory on the way is: a `/` that another account owns
+is refused, and since every path passes through it, the remedy is a host or
+a user namespace in which root or the pushing user owns `/`. The tool
+reads the statuses again before each worktree it adds, and makes a
+worktree's directory only under a scratch directory that this second read
+reached: where a name on the way is absent then, where the path ends at an
+entry that is no directory, or where it passes through more than 40 links,
+the push ends with exit 1 and a `pre-push-checks: ` line that names the
+scratch directory and the entry. The default `/tmp` is sticky and root's, and
+passes.
+
+Inside a user namespace whose map leaves ids unmapped, every unmapped
+account's directories read as one id, the one in
+`/proc/sys/kernel/overflowuid`. The tool reads that file and
+`/proc/self/uid_map`, each through one descriptor, and takes an owner that
+reads as that id for an unmapped account before it compares the owner with
+root's id and the pushing user's. It refuses the scratch directory, whatever
+its path, with a sentence that names `kernel.overflowuid` and its value,
+where the map leaves ids unmapped and that id is 0 or the pushing user's id,
+or the pushing user's own id is unmapped, as with a map that holds no line:
+an unmapped account's directory then reads as root's or the pusher's. The
+remedy is a push from a host or a user namespace that maps the pushing
+user's id and whose `kernel.overflowuid` is neither 0 nor that id. One
+exception passes a directory on the way whose owner reads as the overflow
+id. It rests on the owner of the opened `/proc/sys/kernel/overflowuid`, which
+the initial namespace's root owns: where that owner reads as the overflow id
+and no line of the map covers the id, root itself is unmapped, as in a
+namespace that maps the pushing user alone. The tool cannot tell root's
+directory from another unmapped account's there, and passes a directory with
+that owner where the directory that holds it gives its group and other users
+no write access: such a `/`, `/home` and `/tmp` pass on the way to a `TMPDIR`
+the user owns, and such a `/tmp` is refused as the scratch directory itself.
+In a namespace that maps root, the file's owner reads as 0 and a directory
+that reads as the overflow id is another account's: it is refused, and the
+remedy is a `TMPDIR` outside it. Where a range of the map covers the overflow
+id there is no exception either: a directory that reads as that id is
+refused. Where either file cannot be read, is no regular file or is longer than
+the tool's bound for it (16 bytes for the id and 340 lines of 33 bytes for
+the map, which the kernel's own texts stay within), or where its text has
+another form (a missing final line feed, a line
+that is not three decimal numbers, a number written with a leading zero, a
+range of length 0, ranges that overlap
+or pass the largest id 4294967294), there is no exception and no refusal for
+the overflow id: the tool compares each owner with root's id and the pushing
+user's alone. A map that covers every id, as the initial namespace's does,
+reads the same way.
 A build the launcher starts, and the programs that build starts, make their
 own entries under `TMPDIR` ahead of the tool's check, each created by the
 process that uses it: on the pinned toolchain the linker driver creates three
@@ -1820,7 +1856,8 @@ The tool prints each failure as `pre-push: failed: FAILURE` at the end. Exit 0
 passes; 1 is a failed check or a failed step of the tool's own (reading the
 scratch directory's status, where the working directory of a relative
 `TMPDIR` cannot be read or the `stat` fails for another reason than an absent
-path, reading
+path, a scratch path that names no directory when the tool makes a
+worktree's directory, reading
 standard input, making or removing the worktree's directory, making or
 reading the tool's directory under `target`, opening or locking the
 row's lock file, starting or
@@ -1830,7 +1867,8 @@ writing the batch read's Git child), named by a `pre-push-checks: ` line or,
 for Git that cannot start for the worktree's removal, by the line that names
 the worktree; 2 is every other refusal before the checks, printed as
 `pre-push: ` and its text: a scratch directory that another user can reach
-by ownership, a write bit, or a link or a directory on the way, as stated
+by ownership, a write bit, or a link or a directory on the way, or one that
+the kernel's overflow id leaves unjudged, as stated
 above, an entry in the place of `target/pre-push.d` that the tool
 refuses, a malformed ref
 line, a Git read whose start fails with an error that has no system error
