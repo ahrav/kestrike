@@ -5,8 +5,9 @@ use crate::gameday::facts::{Facts, Observed, RuleResult, found_or_held};
 use crate::gameday::judge::Evaluator;
 use crate::gameday::test_support::{
     Edit, Fixture, Judging, Plant, aborted, at, catalog, clock_error, control, controls, edits,
-    field, field_mut, flood, gd2, int, names, object, planted, profiles, receipt, restored,
-    results, simulation, text, unenrolled, update, value, witness_rows,
+    field, field_mut, flood, gd2, guardrail, int, names, object, origin_rows, planted, profiles,
+    receipt, replaced, restored, results, simulation, text, unenrolled, update, value,
+    witness_rows,
 };
 use crate::gameday::{FILE_LIMIT, FleetBounds, read_evidence};
 use crate::json::{Object, Value, text_sorted};
@@ -474,27 +475,6 @@ fn span(rel: &'static str, key: &'static str, at: i64) -> impl Fn(&mut Fixture) 
     move |ev: &mut Fixture| update(field_mut(ev.file("coverage.json"), rel), &[(key, int(at))])
 }
 
-fn holding(rule: &str) -> Vec<Rule> {
-    let stand_in = |_: &Observed<'_>, _: &Facts| {
-        found_or_held(
-            Vec::new(),
-            Text::from("stands in for the rule"),
-            false,
-            Vec::new(),
-        )
-    };
-    RULES
-        .iter()
-        .map(|row| {
-            if row.name == rule {
-                row.graded_by(Evaluator::new(stand_in, Span::Run))
-            } else {
-                *row
-            }
-        })
-        .collect()
-}
-
 const RECORDS_READERS: [&str; 7] = [
     "takeover",
     "others-keep-owner",
@@ -556,7 +536,7 @@ fn the_span_a_collection_must_cover_travels_with_the_evaluator() {
                 detail_of(&record, rule),
                 [format!("the collection of {rel} spans {words}")]
             );
-            let (_, replaced) = judging.record_by(&holding(rule), &late);
+            let (_, replaced) = judging.record_by(&replaced(rule), &late);
             assert_eq!(
                 *field(&replaced, "verdict"),
                 text("HELD"),
@@ -570,7 +550,11 @@ fn the_span_a_collection_must_cover_travels_with_the_evaluator() {
 #[test]
 fn a_restoration_that_ends_observation_is_a_gap_of_each_rule_whose_window_cannot_close() {
     for judging in Judging::both() {
-        let record = judging.assert_pair(&planted(&[&restored(300)]), "COMPLETED", "INCONCLUSIVE");
+        let record = judging.assert_pair(
+            &planted(&[&restored(int(300))]),
+            "COMPLETED",
+            "INCONCLUSIVE",
+        );
         let closes = ["standby-again", "witness-first-hit", "no-origin-before-hit"];
         for rule in RULES.iter().map(|rule| rule.name) {
             if closes.contains(&rule) {
@@ -587,10 +571,10 @@ fn a_restoration_that_ends_observation_is_a_gap_of_each_rule_whose_window_cannot
                 );
             }
         }
-        judging.assert_pair(&planted(&[&restored(400)]), "COMPLETED", "HELD");
+        judging.assert_pair(&planted(&[&restored(int(400))]), "COMPLETED", "HELD");
         let volume = control("takeover");
         let record = judging.assert_disproven(
-            &planted(&[&restored(300), &volume]),
+            &planted(&[&restored(int(300)), &volume]),
             &["takeover"],
             "COMPLETED",
         );
@@ -637,8 +621,8 @@ fn gap(rel: &str, to: i64) -> String {
 }
 
 fn early() -> Vec<Early> {
-    let never_k3 = witness_rows("img/k3", &[("h2", 142, "miss")]);
-    let late_k1 = witness_rows("img/k1", &[("h2", 300, "hit")]);
+    let never_k3 = witness_rows("img/k3", &[("h2", int(142), "miss")]);
+    let late_k1 = witness_rows("img/k1", &[("h2", int(300), "hit")]);
     let case = |name, plants: &[Plant<'_>], verdict, disproven, unobserved| Early {
         name,
         fixture: planted(plants),
@@ -856,7 +840,10 @@ fn the_support_helpers_change_what_their_names_say() {
     assert!(crate::gameday::ordered(&rows));
     assert!(rows.contains(&value(r#"{"time": 191.75, "key": "img/edge-7"}"#)));
     let mut ev = Fixture::held();
-    witness_rows("img/k3", &[("h3", 150, "hit"), ("h2", 145, "miss")])(&mut ev);
+    witness_rows(
+        "img/k3",
+        &[("h3", int(150), "hit"), ("h2", int(145), "miss")],
+    )(&mut ev);
     let k3: Vec<Value> = ev
         .rows("witness.jsonl")
         .iter()
@@ -873,7 +860,7 @@ fn the_support_helpers_change_what_their_names_say() {
     ];
     assert_eq!(k3, expected.map(|row| value(&row)));
     let mut ev = Fixture::held();
-    receipt(300, "operator", "s4")(&mut ev);
+    receipt(int(300), "operator", "s4")(&mut ev);
     let last = ev.rows("records/receipts.jsonl").last().cloned();
     assert_eq!(
         last,
@@ -921,7 +908,7 @@ fn the_support_helpers_change_what_their_names_say() {
     unenrolled(&mut ev);
     assert_eq!(*field(&ev.records("s1")[2], "standby"), Value::Null);
     let mut ev = Fixture::held();
-    restored(390)(&mut ev);
+    restored(int(390))(&mut ev);
     assert_eq!(
         *field(ev.file("injection/restoration.json"), "time"),
         int(390)
@@ -1129,7 +1116,7 @@ fn whole(value: &Value) -> i64 {
 
 fn edges(judging: &Judging) -> Vec<Early> {
     let drain = whole(&judging.bound("re-enrollment-drain"));
-    let never_k3 = witness_rows("img/k3", &[("h2", 142, "miss")]);
+    let never_k3 = witness_rows("img/k3", &[("h2", int(142), "miss")]);
     let error = clock_error(int(5));
     let case = |name, plants: &[Plant<'_>], verdict, disproven, unobserved| Early {
         name,
@@ -1378,5 +1365,109 @@ fn the_copy_with_an_earlier_end_keeps_the_rows_the_cut_mark_and_the_short_spans(
     assert!(
         witness.iter().any(|r| whole(field(r, "time")) >= 300),
         "a row past the copy's end stays"
+    );
+}
+
+#[test]
+fn a_refreshed_fixture_keeps_its_refresh_when_a_later_edit_keeps_a_value_stale() {
+    let mut ev = Fixture::held();
+    ev.records("s1").pop();
+    ev.refresh();
+    let refreshed = ev.bytes();
+    let count = |bytes: &std::collections::BTreeMap<Text, Vec<u8>>| {
+        let coverage = crate::json::parse(
+            std::str::from_utf8(&bytes[&Text::from("coverage.json")]).expect("UTF-8"),
+        )
+        .expect("the coverage parses");
+        field(field(&coverage, "records/s1.jsonl"), "lines").clone()
+    };
+    assert_eq!(count(&refreshed), int(2));
+    assert_eq!(
+        *field(field(ev.file("coverage.json"), "records/s1.jsonl"), "lines"),
+        int(2)
+    );
+    let roles = field(ev.roles(), "package_sha256").clone();
+    let sealed = field(ev.file("injection/collected.json"), "files").clone();
+    ev.apply(Edit::Keep(crate::gameday::test_support::Stale::Coverage));
+    let row = ev.records("s1")[1].clone();
+    ev.records("s1").push(row);
+    assert_eq!(
+        count(&ev.bytes()),
+        int(2),
+        "the count of the first refresh stays"
+    );
+    assert_eq!(*field(ev.roles(), "package_sha256"), roles);
+    assert_ne!(
+        *field(ev.file("injection/collected.json"), "files"),
+        Value::Null
+    );
+    assert_eq!(*field(ev.file("injection/collected.json"), "files"), sealed);
+    let mut fresh = Fixture::held();
+    fresh.records("s1").pop();
+    assert_eq!(
+        *field(
+            field(fresh.file("coverage.json"), "records/s1.jsonl"),
+            "lines"
+        ),
+        int(3),
+        "bytes alone writes nothing back"
+    );
+    let _ = fresh.bytes();
+    assert_eq!(
+        *field(
+            field(fresh.file("coverage.json"), "records/s1.jsonl"),
+            "lines"
+        ),
+        int(3)
+    );
+}
+
+#[test]
+fn the_support_names_each_rules_guardrail_and_replaces_one_rule_by_one_that_holds() {
+    assert_eq!(
+        guardrail("others-keep-owner"),
+        "a takeover of a shard with no role on the stopped host"
+    );
+    assert_eq!(
+        guardrail("one-owner-per-tenure"),
+        "two hosts activating one tenure of a shard"
+    );
+    let table = replaced("takeover");
+    assert_eq!(
+        table.iter().map(|rule| rule.name).collect::<Vec<_>>(),
+        RULES.map(|rule| rule.name)
+    );
+    let judging = &Judging::both()[0];
+    let volume = control("takeover");
+    let (_, record) = judging.record_by(&table, &planted(&[&volume]));
+    assert_eq!(detail_of(&record, "takeover"), ["stands in for the rule"]);
+    let (_, record) = judging.record(&planted(&[&volume]));
+    assert_eq!(*field(&record, "verdict"), text("DISPROVEN"));
+    let rows = vec![(1.5, "img/b".to_owned()), (0.5, "img/a".to_owned())];
+    let mut ev = Fixture::held();
+    origin_rows(rows)(&mut ev);
+    assert_eq!(
+        *ev.file("origin.jsonl"),
+        value(r#"[{"time": 0.5, "key": "img/a"}, {"time": 1.5, "key": "img/b"}]"#)
+    );
+    let mut ev = Fixture::held();
+    restored(Value::Float(141.5))(&mut ev);
+    receipt(Value::Float(200.2), "reconciler", "s2")(&mut ev);
+    witness_rows("img/k1", &[("h2", Value::Float(123.5), "hit")])(&mut ev);
+    assert_eq!(
+        *field(ev.file("injection/restoration.json"), "time"),
+        Value::Float(141.5)
+    );
+    assert_eq!(
+        *field(
+            ev.rows("records/receipts.jsonl").last().expect("a receipt"),
+            "time"
+        ),
+        Value::Float(200.2)
+    );
+    assert!(
+        ev.rows("witness.jsonl")
+            .iter()
+            .any(|r| *field(r, "time") == Value::Float(123.5))
     );
 }

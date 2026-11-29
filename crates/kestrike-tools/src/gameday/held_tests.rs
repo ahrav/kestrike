@@ -1,38 +1,14 @@
 use std::collections::BTreeSet;
 
-use super::{RULES, Rule};
-use crate::gameday::facts::{Facts, Observed, RuleResult, found_or_held, reading};
-use crate::gameday::judge::{Evaluator, Span};
+use super::RULES;
+use crate::gameday::facts::{Facts, Observed, RuleResult, reading};
 use crate::gameday::test_support::{
     Fixture, Judging, Plant, aborted, budgets, control, controls, edits, field, field_mut, flood,
-    int, list_mut, names, planted, receipt, results, simulation, text, update, value, witness_rows,
+    guardrail, int, list_mut, names, origin_rows, planted, receipt, replaced, results, simulation,
+    text, update, value, witness_rows,
 };
 use crate::json::{Object, Value, text_sorted};
 use crate::python::str_of;
-use crate::text::Text;
-
-const GUARD: [(&str, &str); 8] = [
-    ("generation", "any generation change"),
-    ("create", "any CreateVolume by the reconciler principal"),
-    (
-        "receipt",
-        "any replacement receipt written by the reconciler principal",
-    ),
-    (
-        "roleless",
-        "a takeover of a shard with no role on the stopped host",
-    ),
-    ("twice", "a shard that changes hands twice"),
-    (
-        "origin",
-        "the zone's origin request rate above its baseline past the origin-load budget",
-    ),
-    (
-        "drain",
-        "a shard without a standby or a named blocker past the re-enrollment drain",
-    ),
-    ("activation", "two hosts activating one tenure of a shard"),
-];
 
 const SAFETY: [&str; 5] = [
     "no-volume-created",
@@ -53,14 +29,6 @@ const UNGRADED: [&str; 6] = [
 
 const WITNESS_WORDS: &str = "is first hit on the successor with its recorded bytes and no origin request for that key before the hit";
 
-fn guard(name: &str) -> &'static str {
-    GUARD
-        .iter()
-        .find(|(key, _)| *key == name)
-        .expect("a guardrail")
-        .1
-}
-
 fn rule_names() -> BTreeSet<String> {
     RULES.iter().map(|rule| rule.name.to_owned()).collect()
 }
@@ -79,7 +47,7 @@ fn located(rule: &str) -> Value {
         Value::Array(items) => field(&items[i], "clause").clone(),
         _ => panic!("hypothesis"),
     };
-    let guardrail = |words: &str| match field(&gd2, "guardrail") {
+    let listed = |words: &str| match field(&gd2, "guardrail") {
         Value::Array(items) => items
             .iter()
             .find(|g| **g == text(words))
@@ -93,8 +61,8 @@ fn located(rule: &str) -> Value {
         "no-volume-created" | "no-generation-change" | "one-owner-per-tenure" => clause(2),
         "standby-again" => clause(3),
         "origin-load" => clause(4),
-        "no-replacement-receipt" => guardrail(guard("receipt")),
-        "changes-hands-once" => guardrail(guard("twice")),
+        "no-replacement-receipt" => listed(guardrail("no-replacement-receipt")),
+        "changes-hands-once" => listed(guardrail("changes-hands-once")),
         _ => {
             let expected = str_of(field(field(&gd2, "oracle"), "expected")).to_string();
             let start = expected
@@ -107,28 +75,6 @@ fn located(rule: &str) -> Value {
 }
 
 type Grade = fn(&Observed<'_>, &Facts) -> RuleResult;
-
-fn holds(_: &Observed<'_>, _: &Facts) -> RuleResult {
-    found_or_held(
-        Vec::new(),
-        Text::from("stands in for the rule"),
-        false,
-        Vec::new(),
-    )
-}
-
-fn replaced(rule: &str) -> Vec<Rule> {
-    RULES
-        .iter()
-        .map(|row| {
-            if row.name == rule {
-                row.graded_by(Evaluator::new(holds, Span::Run))
-            } else {
-                *row
-            }
-        })
-        .collect()
-}
 
 fn rule_of<'r>(record: &'r Value, rule: &str) -> &'r Value {
     field(field(record, "rules"), rule)
@@ -331,7 +277,7 @@ fn the_rules_read_their_windows_and_counts_at_their_boundaries() {
         let no_version = |ev: &mut Fixture| ev.records("s5").clear();
         let owns_two = |ev: &mut Fixture| ev.give_away(&["s3"]);
         let flood_early = flood(40.0, 100, "flood");
-        let receipt_at_the_end = receipt(400, "reconciler", "s2");
+        let receipt_at_the_end = receipt(int(400), "reconciler", "s2");
         let rows: [(&str, Plant<'_>); 14] = [
             (
                 "a flood before the stop in the baseline window",
@@ -427,7 +373,7 @@ fn the_rules_read_their_windows_and_counts_at_their_boundaries() {
             &["origin-load"],
             "COMPLETED",
         );
-        let never = witness_rows("img/k3", &[("h2", 142, "miss")]);
+        let never = witness_rows("img/k3", &[("h2", int(142), "miss")]);
         let late = push("origin.jsonl", r#"{"time": 300, "key": "img/k3"}"#);
         judging.assert_disproven(
             &planted(&[&never, &late]),
@@ -640,7 +586,7 @@ fn an_unmet_reach_fails_to_inject_and_keeps_a_safety_violation() {
             seen,
             (
                 text("unobserved"),
-                text(guard("roleless")),
+                text(guardrail("others-keep-owner")),
                 Value::Bool(true)
             )
         );
@@ -670,7 +616,7 @@ fn an_unmet_reach_fails_to_inject_and_keeps_a_safety_violation() {
         );
         assert_eq!(
             *field(rule_of(&record, "others-keep-owner"), "guardrail"),
-            text(guard("roleless"))
+            text(guardrail("others-keep-owner"))
         );
         let unshown = aborted("stop-not-shown", None, 130);
         judging.assert_pair(
@@ -711,9 +657,15 @@ fn an_abort_mark_halts_and_keeps_a_contradiction() {
         }
         let receipt_control = control("no-replacement-receipt");
         let marks = [
-            (aborted("guardrail", Some(guard("receipt")), 390), false),
+            (
+                aborted("guardrail", Some(guardrail("no-replacement-receipt")), 390),
+                false,
+            ),
             (aborted("deadline", None, 390), true),
-            (aborted("guardrail", Some(guard("twice")), 390), true),
+            (
+                aborted("guardrail", Some(guardrail("changes-hands-once")), 390),
+                true,
+            ),
         ];
         for (abort, past) in &marks {
             let record = judging.assert_disproven(
@@ -730,7 +682,7 @@ fn an_abort_mark_halts_and_keeps_a_contradiction() {
             };
             let result = format!(
                 "held on 10 rules; disproven: no-replacement-receipt (guardrail \"{}\"{tail})",
-                guard("receipt")
+                guardrail("no-replacement-receipt")
             );
             assert_eq!(*field(&record, "result"), text(&result));
         }
@@ -1007,21 +959,6 @@ fn short_run(ev: &mut Fixture) {
         .retain(|v| !crate::python::equal(field(v, "time"), &int(180)));
 }
 
-fn origin_rows(rows: Vec<(f64, String)>) -> impl Fn(&mut Fixture) {
-    let mut rows = rows;
-    rows.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let rows: Vec<Value> = rows
-        .into_iter()
-        .map(|(at, key)| {
-            let mut row = Object::new();
-            row.insert("time", Value::Float(at));
-            row.insert("key", text(&key));
-            Value::Object(row)
-        })
-        .collect();
-    move |ev: &mut Fixture| ev.put("origin.jsonl", Value::Array(rows.clone()))
-}
-
 fn shown_float(at: f64) -> String {
     crate::python::repr_float(at)
 }
@@ -1059,12 +996,12 @@ fn an_unmet_reach_reads_witness_keys_of_shards_the_target_lost_and_the_guardrail
             (
                 "standby-again",
                 &no_enrolled_standby,
-                "drain",
+                "standby-again",
                 "s1 names no enrolled standby",
             ),
-            ("origin-load", &flooded, "origin", "holds"),
+            ("origin-load", &flooded, "origin-load", "holds"),
         ];
-        for (rule, plant, guardrail, words) in cases {
+        for (rule, plant, _, words) in cases {
             let record = judging.assert_pair(
                 &planted(&[&stands_by_for_none, plant]),
                 "FAILED_TO_INJECT",
@@ -1078,11 +1015,7 @@ fn an_unmet_reach_reads_witness_keys_of_shards_the_target_lost_and_the_guardrail
             );
             assert_eq!(
                 seen,
-                (
-                    text("unobserved"),
-                    text(guard(guardrail)),
-                    Value::Bool(true)
-                ),
+                (text("unobserved"), text(guardrail(rule)), Value::Bool(true)),
                 "{rule}"
             );
             let Value::Array(detail) = field(named, "detail") else {
@@ -1289,7 +1222,7 @@ fn a_contradiction_outranks_an_unobserved_cause_inside_one_rule() {
             let named = rule_of(&record, "one-owner-per-tenure");
             assert_eq!(
                 *field(named, "guardrail"),
-                text(guard("activation")),
+                text(guardrail("one-owner-per-tenure")),
                 "{status}"
             );
         }

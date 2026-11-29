@@ -6,8 +6,11 @@ use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-use super::constants::{CATALOG, COLLECTED, FILE_LIMIT, OBSERVATION_FILES, TBD};
-use super::judge::{RULES, Rule, encode, judged_by, parse_input};
+use super::constants::{
+    CATALOG, COLLECTED, FILE_LIMIT, OBSERVATION_FILES, TBD, WRITTEN_GUARDRAILS,
+};
+use super::facts::{Facts, Observed, RuleResult, found_or_held};
+use super::judge::{Evaluator, RULES, Rule, Span, encode, judged_by, parse_input};
 use super::order::time;
 use super::package::number;
 use super::{Evidence, FleetBounds, Refusal, load_evidence, parsed};
@@ -271,6 +274,18 @@ impl Fixture {
     /// `coverage.json`, with a span from 0 to the run window's end added for a collected file that lacks
     /// one and the span of an absent file dropped; and the digests in `injection/collected.json`.
     pub(crate) fn bytes(&self) -> BTreeMap<Text, Vec<u8>> {
+        self.refreshed()
+            .1
+            .into_iter()
+            .map(|(rel, data)| (Text::from(rel), data))
+            .collect()
+    }
+
+    pub(crate) fn refresh(&mut self) {
+        self.files = self.refreshed().0;
+    }
+
+    fn refreshed(&self) -> (BTreeMap<String, Value>, BTreeMap<String, Vec<u8>>) {
         let mut files = self.files.clone();
         let stands = |files: &BTreeMap<String, Value>, rels: &[&str]| {
             rels.iter().all(|rel| files.contains_key(*rel))
@@ -347,11 +362,11 @@ impl Fixture {
             }
             let mut sealed = sealed.clone();
             sealed.insert("files", Value::Object(digests));
-            out.insert(seal.to_owned(), self.encoded(seal, &Value::Object(sealed)));
+            let sealed = Value::Object(sealed);
+            out.insert(seal.to_owned(), self.encoded(seal, &sealed));
+            files.insert(seal.to_owned(), sealed);
         }
-        out.into_iter()
-            .map(|(rel, data)| (Text::from(rel), data))
-            .collect()
+        (files, out)
     }
 
     pub(crate) fn load(&self) -> Result<Evidence, Refusal> {
@@ -564,11 +579,14 @@ pub(crate) fn flood(start: f64, count: u32, prefix: &str) -> impl Fn(&mut Fixtur
     }
 }
 
-pub(crate) fn witness_rows(key: &str, rows: &[(&str, i64, &str)]) -> impl Fn(&mut Fixture) + use<> {
+pub(crate) fn witness_rows(
+    key: &str,
+    rows: &[(&str, Value, &str)],
+) -> impl Fn(&mut Fixture) + use<> {
     let key = key.to_owned();
-    let rows: Vec<(String, i64, String)> = rows
+    let rows: Vec<(String, Value, String)> = rows
         .iter()
-        .map(|(host, at, outcome)| ((*host).to_owned(), *at, (*outcome).to_owned()))
+        .map(|(host, at, outcome)| ((*host).to_owned(), at.clone(), (*outcome).to_owned()))
         .collect();
     move |fixture: &mut Fixture| {
         let witness = list_mut(field_mut(fixture.package(), "witness"));
@@ -583,7 +601,7 @@ pub(crate) fn witness_rows(key: &str, rows: &[(&str, i64, &str)]) -> impl Fn(&mu
             let mut row = Object::new();
             row.insert("key", text(&key));
             row.insert("host", text(host));
-            row.insert("time", int(*at));
+            row.insert("time", at.clone());
             row.insert("outcome", text(outcome));
             let sha = if outcome == "hit" {
                 digest.clone()
@@ -597,10 +615,12 @@ pub(crate) fn witness_rows(key: &str, rows: &[(&str, i64, &str)]) -> impl Fn(&mu
     }
 }
 
-pub(crate) fn receipt(at: i64, principal: &str, shard: &str) -> impl Fn(&mut Fixture) + use<> {
-    let row = value(&format!(
-        r#"{{"time": {at}, "shard": "{shard}", "principal": "{principal}"}}"#
-    ));
+pub(crate) fn receipt(at: Value, principal: &str, shard: &str) -> impl Fn(&mut Fixture) + use<> {
+    let mut row = Object::new();
+    row.insert("time", at);
+    row.insert("shard", text(shard));
+    row.insert("principal", text(principal));
+    let row = Value::Object(row);
     move |fixture: &mut Fixture| fixture.rows("records/receipts.jsonl").push(row.clone())
 }
 
@@ -678,11 +698,11 @@ pub(crate) fn unenrolled(fixture: &mut Fixture) {
     fixture.version("s1", 150, &[("standby", Value::Null)]);
 }
 
-pub(crate) fn restored(at: i64) -> impl Fn(&mut Fixture) + use<> {
+pub(crate) fn restored(at: Value) -> impl Fn(&mut Fixture) + use<> {
     move |fixture: &mut Fixture| {
         update(
             fixture.file("injection/restoration.json"),
-            &[("time", int(at))],
+            &[("time", at.clone())],
         )
     }
 }
@@ -915,4 +935,60 @@ pub(crate) fn results(record: &Value, word: &str) -> BTreeSet<String> {
         .filter(|(_, v)| *field(v, "result") == text(word))
         .map(|(name, _)| name.to_string())
         .collect()
+}
+
+pub(crate) fn holds(_: &Observed<'_>, _: &Facts) -> RuleResult {
+    found_or_held(
+        Vec::new(),
+        Text::from("stands in for the rule"),
+        false,
+        Vec::new(),
+    )
+}
+
+pub(crate) fn replaced(rule: &str) -> Vec<Rule> {
+    RULES
+        .iter()
+        .map(|row| {
+            if row.name == rule {
+                row.graded_by(Evaluator::new(holds, Span::Run))
+            } else {
+                *row
+            }
+        })
+        .collect()
+}
+
+const GUARDED: [(&str, usize); 8] = [
+    ("no-generation-change", 0),
+    ("no-volume-created", 1),
+    ("no-replacement-receipt", 2),
+    ("others-keep-owner", 3),
+    ("changes-hands-once", 4),
+    ("origin-load", 5),
+    ("standby-again", 6),
+    ("one-owner-per-tenure", 7),
+];
+
+pub(crate) fn guardrail(rule: &str) -> &'static str {
+    let (_, at) = GUARDED
+        .iter()
+        .find(|(name, _)| *name == rule)
+        .unwrap_or_else(|| panic!("{rule} names a guardrail"));
+    WRITTEN_GUARDRAILS[*at]
+}
+
+pub(crate) fn origin_rows(rows: Vec<(f64, String)>) -> impl Fn(&mut Fixture) + use<> {
+    let mut rows = rows;
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let rows: Vec<Value> = rows
+        .into_iter()
+        .map(|(at, key)| {
+            let mut row = Object::new();
+            row.insert("time", Value::Float(at));
+            row.insert("key", text(&key));
+            Value::Object(row)
+        })
+        .collect();
+    move |fixture: &mut Fixture| fixture.put("origin.jsonl", Value::Array(rows.clone()))
 }
