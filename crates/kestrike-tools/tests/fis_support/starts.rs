@@ -57,6 +57,7 @@ pub(crate) struct Starts {
     pub(crate) stood: Vec<Vec<bool>>,
     /// The time a start that hands out a case takes on the plane's clock; zero unless a case sets it.
     pub(crate) takes: std::time::Duration,
+    pub(crate) bases: Vec<Vec<(OsString, OsString)>>,
 }
 
 impl Starts {
@@ -90,6 +91,7 @@ impl Starts {
             reserved: launch.reservation.is_some(),
         };
         self.log.push(started.clone());
+        self.bases.push(launch.base.to_vec());
         self.stood.push(
             self.watched
                 .iter()

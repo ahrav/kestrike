@@ -22,6 +22,8 @@ pub(crate) mod clock;
 pub(crate) mod close_out;
 pub(crate) mod deletion;
 pub(crate) mod ending;
+pub(crate) mod entered;
+pub(crate) mod entry_rejections;
 pub(crate) mod episode;
 pub(crate) mod fis;
 pub(crate) mod judges;

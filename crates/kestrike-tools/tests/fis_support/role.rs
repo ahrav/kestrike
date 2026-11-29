@@ -87,7 +87,17 @@ fn arguments() -> Vec<OsString> {
 
 fn streams() -> (File, File) {
     // SAFETY: The caller must transfer exclusive ownership of open descriptors 3 and 4 to `streams`.
-    unsafe { (File::from_raw_fd(3), File::from_raw_fd(4)) }
+    // A successful `exec` closes descriptors 3 and 4; duplicates retain their own descriptor flags.
+    unsafe {
+        for fd in [3, 4] {
+            assert_eq!(
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC),
+                0,
+                "the stream closes on exec"
+            );
+        }
+        (File::from_raw_fd(3), File::from_raw_fd(4))
+    }
 }
 
 #[test]
