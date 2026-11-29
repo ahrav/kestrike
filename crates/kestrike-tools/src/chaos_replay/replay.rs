@@ -52,7 +52,18 @@ pub(super) fn replay_within(
 ) -> Result<Vec<Text>, Stopped> {
     interrupt.check().map_err(Stopped::Interrupted)?;
     let chaos = root.join("chaos");
-    if let (Ok(parent), Ok(resolved)) = (fs::canonicalize(under), fs::canonicalize(&chaos))
+    if under.as_os_str().is_empty() {
+        return Err(Stopped::Scratch(
+            "the scratch tree cannot be made under an empty path".into(),
+        ));
+    }
+    let parent = fs::canonicalize(under).map_err(|error| {
+        Stopped::Scratch(format!(
+            "the scratch tree cannot be made under {}: {error}",
+            Text::from_os(under.as_os_str())
+        ))
+    })?;
+    if let Ok(resolved) = fs::canonicalize(&chaos)
         && parent.starts_with(&resolved)
     {
         return Err(Stopped::Scratch(format!(
@@ -223,7 +234,10 @@ fn removed(scratch: &Path) -> io::Result<()> {
         other => other,
     };
     match gone(fs::remove_dir_all(scratch)) {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+        Err(error)
+            if error.kind() == io::ErrorKind::PermissionDenied
+                && fs::symlink_metadata(scratch).is_ok_and(|status| status.is_dir()) =>
+        {
             opened(scratch);
             gone(fs::remove_dir_all(scratch))
         }
