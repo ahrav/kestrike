@@ -103,20 +103,31 @@ binding guard of the GenMC judge holds that call to its scope.
 A loom test's model source is the module file its path reaches from
 `crates/kestrike/src/mod.rs`, its declarations read as the scope rule
 below reads them. Each module the path names, compared without `r#`, is
-counted in the file the walk stands in, under the inline modules the walk
-has entered: the places its path attributes reach, its bare file and its
-inline module, which counts once however often it is declared. An inline
-module keeps the walk in its file, and its children load from the
-directory its name adds; a file ends the inline prefix. A module counted
-other than once has no model source, and neither has one whose path
-attribute holds an escape, nor a file below an inline module that a path
-attribute names; a module that nothing declares directly inside an
-entered inline module ends the walk in the file it stands in. A module
-file on the path that is no Rust ends the lookup with its line and the
-token reader's reason: `check` refuses it as a `scope file` and `run`
-exits 2 with that sentence. A path attribute's target is followed from
-its module file's directory as the compiler opens it, each link before
-the `..` after it, and the module's children load beside that path. The
+counted among the module items of the file the walk stands in, under the
+inline modules the walk has entered: the places its path attributes
+reach, its bare file and its inline module, which counts once however
+often it is declared. A declaration inside a function body or another
+block of code, or among an attribute's arguments, counts for no module of
+the path. An inline module keeps the walk in its file, and its children
+load from the directory its name adds; a file ends the inline prefix. A
+module that nothing declares directly inside an entered inline module
+ends the walk in the file it stands in. The lookup gives no model source
+for a module counted other than once, for one whose path attribute holds
+an escape, for one whose first direct path attribute follows a `cfg_attr`
+path to another target, for a name holding `/`, for a name outside ASCII
+where the file declares another such name beside it, and for a file
+below an inline module that a path attribute names or below a module
+file whose top holds an inner path attribute. The lookup reads the
+declarations of each module file it walks through: one that is no Rust
+ends the lookup with its line and the token reader's reason, which
+`check` lists as a `scope file` refusal and `run` prints as it exits 2.
+The last file reached is the model source itself, whose declarations the
+walk leaves unread. A path attribute's target is followed from the
+directory its declaration's bare files load beside: the module file's own
+directory at the file's top, and inside inline modules the directory a
+bare child of the innermost one loads from. Each link is followed before
+the `..` after it, as the compiler opens the path, and the module's
+children load beside that path. The
 model source is named as the compiler records it and a panic prints it:
 the directory joined with the target as written, each `..` kept. A GenMC
 case's kernel file is the one file of the kernel package named
@@ -145,17 +156,22 @@ are those whose committed text holds one. The file is production when a
 chain of live declarations from a root loads it, and excluded when every
 chain that loads it passes a test-only item. Declarations are read from
 a module file's tokens as the compiler's lexer yields them: outer
-attributes and doc comments in any order, an optional `pub` with its
-parenthesis group, `mod`, a name and `;` or a brace group, among the
-direct entries of one group. A path attribute of a `mod name;` is
-`path = "..."` with a cooked or raw string, or such an item behind the
-first comma of `cfg_attr`, at any depth of `cfg_attr`; a cooked target
-with a backslash is refused as an escape. A `mod name;` that a direct
+attributes and doc comments in any order, an optional `pub` followed by
+an optional parenthesis group, `mod`, a name and `;` or a brace group,
+among the direct entries of one group; the classification reads them
+inside blocks of code as well, and never among an attribute's arguments.
+A path attribute of a `mod name;` is `path = "..."` with a cooked or raw
+string literal that carries no suffix, or such an item behind the first
+comma of `cfg_attr`, at any depth of `cfg_attr`; `path` and `cfg_attr`
+may be raw identifiers. A cooked target with a backslash is refused as an
+escape. A `mod name;` that a direct
 path attribute names loads no bare file; one whose path attributes all
-stand under `cfg_attr` loads its bare file as well. A file loads from a
-path attribute where the first direct cooked one pairs with its
-declaration by the pattern of the scope rule, other outer attributes and a
-visibility between them; any other path attribute is refused once. Among
+stand under `cfg_attr` loads its bare file as well. For the
+classification, a file loads from a path attribute where the first direct
+cooked one pairs with its declaration by the pattern of the scope rule,
+other outer attributes and a visibility between them; the module file is
+refused once where it holds any other path attribute. The lookup above
+follows every path attribute of a declaration. Among
 the tokens of a macro, the group behind a name and `!` or behind
 `macro_rules`, `!` and a name, a path attribute or a `mod` keyword loads
 nothing. A module name may be a raw identifier.

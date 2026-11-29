@@ -4001,9 +4001,161 @@ fn the_lookup_counts_each_place_of_a_module() {
             "m::t",
             found(model),
         ),
+        (
+            "a block-local inline module beside a bare one",
+            vec![
+                (TREE, "mod group { fn h() { mod model {} } mod model; }\n"),
+                ("crates/kestrike/src/group/model.rs", ""),
+            ],
+            "group::model::t",
+            found("crates/kestrike/src/group/model.rs"),
+        ),
+        (
+            "a declaration among an attribute's arguments",
+            vec![
+                (TREE, "#[doc(#[path = \"model.rs\"] mod m;)]\nfn f() {}\n"),
+                (model, ""),
+            ],
+            "m::t",
+            Ok(None),
+        ),
+        (
+            "a flat module named mod",
+            vec![
+                (TREE, "mod g { mod r#mod; }\n"),
+                ("crates/kestrike/src/g/mod.rs", "mod child;\n"),
+                ("crates/kestrike/src/g/mod/child.rs", ""),
+                ("crates/kestrike/src/g/child.rs", ""),
+            ],
+            "g::r#mod::child::t",
+            found("crates/kestrike/src/g/mod/child.rs"),
+        ),
+        (
+            "an inner path attribute at a module file's top",
+            vec![
+                (TREE, "mod a;\n"),
+                ("crates/kestrike/src/a.rs", "#![path = \"d\"]\nmod b;\n"),
+                (b, ""),
+            ],
+            "a::b::t",
+            Ok(None),
+        ),
+        (
+            "no inner path attribute at a module file's top",
+            vec![
+                (TREE, "mod a;\n"),
+                ("crates/kestrike/src/a.rs", "mod b;\n"),
+                (b, ""),
+            ],
+            "a::b::t",
+            found(b),
+        ),
+        (
+            "path in an inline module's cfg_attr predicate",
+            vec![
+                (
+                    TREE,
+                    "mod a { #![cfg_attr(path = \"x\", allow(unused))] mod b; }\n",
+                ),
+                (b, ""),
+            ],
+            "a::b::t",
+            found(b),
+        ),
+        (
+            "a component holding a slash",
+            vec![(TREE, "#[path = \"d\"]\nmod a { mod b; }\n"), (b, "")],
+            "a/b::t",
+            Ok(None),
+        ),
+        (
+            "two spellings of one name outside ASCII",
+            vec![(
+                TREE,
+                "mod g {\n#[path = \"x.rs\"]\nmod caf\u{65}\u{301};\n}\n",
+            )],
+            "g::caf\u{e9}::t",
+            Ok(None),
+        ),
+        (
+            "a relative target below a moved inline module",
+            vec![(
+                TREE,
+                "#[path = \"deep/nested\"]\nmod a { #[path = \"../../../../../m.rs\"] mod b; }\n",
+            )],
+            "a::b::t",
+            Ok(None),
+        ),
+        (
+            "an absolute target below a moved inline module",
+            vec![(
+                TREE,
+                "#[path = \"deep\"]\nmod a { #[path = \"/nowhere/m.rs\"] mod b; }\n",
+            )],
+            "a::b::t",
+            absolute(2, "/nowhere/m.rs"),
+        ),
+        (
+            "a cfg_attr spelling before a direct one",
+            vec![
+                (
+                    TREE,
+                    "#[cfg_attr(x, path = \"./model.rs\")]\n#[path = \"model.rs\"]\nmod m;\n",
+                ),
+                (model, ""),
+            ],
+            "m::t",
+            Ok(None),
+        ),
+        (
+            "a suffixed target",
+            vec![
+                (TREE, "#[path = \"model.rs\"x]\nmod m;\n"),
+                (m, ""),
+                (model, ""),
+            ],
+            "m::t",
+            found(m),
+        ),
+        (
+            "a file reached under an inline module",
+            vec![
+                (TREE, "mod a { mod b; }\n"),
+                (b, "mod c;\n"),
+                ("crates/kestrike/src/a/b/c.rs", ""),
+            ],
+            "a::b::c::t",
+            found("crates/kestrike/src/a/b/c.rs"),
+        ),
     ];
     for (label, files, test, expected) in rows {
         assert_eq!(lookup(files, test), expected, "{label}");
+    }
+}
+
+#[test]
+fn a_macro_holding_a_raw_path_attribute_is_refused() {
+    let child = "crates/kestrike/src/storage";
+    let refusal = format!(
+        "{STORAGE}:1: a module declaration inside a macro's tokens, which the scope rule cannot read"
+    );
+    for live in [false, true] {
+        let raw = loads(
+            &top(),
+            STORAGE,
+            child,
+            "m! { #[r#path = \"x.rs\"] fn f() {} }\n",
+            live,
+        );
+        assert_eq!(messages(&raw.refusals), [refusal.as_str()], "live {live}");
+        let plain = loads(
+            &top(),
+            STORAGE,
+            child,
+            "m! { #[allow(unused)] fn f() {} }\n",
+            live,
+        );
+        assert_eq!(plain.refusals, vec![], "live {live}");
     }
 }
 

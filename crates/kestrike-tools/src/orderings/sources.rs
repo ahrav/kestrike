@@ -405,6 +405,16 @@ struct Declaration {
     body: Option<usize>,
     /// Its outer path attributes in source order.
     paths: Vec<PathAttribute>,
+    /// True for a declaration among a module's items.
+    scoped: bool,
+}
+
+/// What a group's direct entries are: a module's items, code, or an attribute's arguments.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Items,
+    Code,
+    Arguments,
 }
 
 /// The declarations, macros and path attributes of one module file's tokens.
@@ -412,12 +422,13 @@ struct Declaration {
 struct Declarations {
     /// Sorted by `start`.
     items: Vec<Declaration>,
-    /// Each macro's line and the byte range between its brackets, sorted by offset.
-    macros: Vec<(usize, Range<usize>)>,
-    /// The offset of the `#` of each attribute that names `path`.
-    attributes: BTreeSet<usize>,
-    /// The groups whose direct entries hold an inner attribute that names `path`.
-    inner: BTreeSet<usize>,
+    /// Each macro's line, the byte range between its brackets, and whether its entries hold `mod`
+    /// or an attribute that names `path`.
+    macros: Vec<(usize, Range<usize>, bool)>,
+    /// The count of attributes that name `path`.
+    attributes: usize,
+    /// The groups whose direct entries hold an inner path attribute; `None` stands for the top.
+    inner: BTreeSet<Option<usize>>,
 }
 
 /// The name an identifier spells with `r#` dropped, `None` for any other kind of entry.
@@ -489,7 +500,10 @@ fn path_value(source: &str, entries: &[(usize, &Entry)]) -> Option<(bool, Range<
     let [(_, name), (_, equals), (_, literal)] = entries else {
         return None;
     };
-    if ident(source, name) != Some("path") || !sign(source, equals, "=") {
+    if ident(source, name) != Some("path")
+        || !sign(source, equals, "=")
+        || !source[literal.range()].ends_with(['"', '#'])
+    {
         return None;
     }
     match literal.kind() {
@@ -556,6 +570,7 @@ fn declaration_at(
     items: &[(usize, &Entry)],
     at: usize,
     prefix: &[String],
+    scoped: bool,
 ) -> Option<Declaration> {
     if !keyword(source, items[at].1, "mod") {
         return None;
@@ -603,6 +618,7 @@ fn declaration_at(
         name,
         body,
         paths,
+        scoped,
     })
 }
 
@@ -611,19 +627,46 @@ fn declarations(
     production: Option<&str>,
 ) -> Result<Declarations, rust_tokens::Refusal> {
     let tokens = rust_tokens::read(source)?;
+    let entries = tokens.entries();
+    let live =
+        |entry: &Entry| production.is_none_or(|text| in_production(text, entry.range().start));
+    let path_attribute = |items: &[(usize, &Entry)], at: usize| {
+        let inner = items
+            .get(at + 1)
+            .is_some_and(|(_, entry)| sign(source, entry, "!"));
+        let group = items.get(at + 1 + usize::from(inner))?.0;
+        let named = sign(source, items[at].1, "#")
+            && bracket(&entries[group]) == Some(Bracket::Square)
+            && names_path(source, &tokens, group);
+        named.then_some((inner, group))
+    };
     let mut found = Declarations::default();
-    let mut groups: Vec<(Option<usize>, Vec<String>)> = vec![(None, Vec::new())];
-    while let Some((group, prefix)) = groups.pop() {
+    let mut groups: Vec<(Option<usize>, Vec<String>, Reach)> =
+        vec![(None, Vec::new(), Reach::Items)];
+    while let Some((group, prefix, reach)) = groups.pop() {
         let mut items = direct(&tokens, group);
-        items.retain(|(_, entry)| {
-            production.is_none_or(|text| in_production(text, entry.range().start))
-        });
+        items.retain(|(_, entry)| live(entry));
         let mut hidden = BTreeSet::new();
         let mut bodies = BTreeMap::new();
+        let mut arguments = BTreeSet::new();
         for at in 0..items.len() {
             if let Some(held) = macro_tokens(source, &items, at) {
                 if let Token::Group { open, close, .. } = items[held].1.kind() {
-                    found.macros.push((items[at].1.line(), open + 1..*close));
+                    let marked = (items[held].0 + 1..entries.len())
+                        .take_while(|&index| entries[index].range().start < *close)
+                        .filter(|&index| live(&entries[index]))
+                        .any(|index| {
+                            let entry = &entries[index];
+                            let siblings: Vec<(usize, &Entry)> = (index
+                                ..entries.len().min(index + 3))
+                                .take_while(|&next| entries[next].group() == entry.group())
+                                .map(|next| (next, &entries[next]))
+                                .collect();
+                            keyword(source, entry, "mod") || path_attribute(&siblings, 0).is_some()
+                        });
+                    found
+                        .macros
+                        .push((items[at].1.line(), open + 1..*close, marked));
                 }
                 hidden.insert(held);
             }
@@ -631,17 +674,20 @@ fn declarations(
                 let inner = items
                     .get(at + 1)
                     .is_some_and(|(_, entry)| sign(source, entry, "!"));
-                if let Some(&(index, entry)) = items.get(at + 1 + usize::from(inner))
-                    && bracket(entry) == Some(Bracket::Square)
-                    && names_path(source, &tokens, index)
-                {
-                    found.attributes.insert(items[at].1.range().start);
-                    if inner && let Some(group) = group {
-                        found.inner.insert(group);
-                    }
+                arguments.insert(at + 1 + usize::from(inner));
+            }
+            if let Some((inner, index)) = path_attribute(&items, at) {
+                found.attributes += 1;
+                if inner && !held_paths(source, &tokens, items[at].1, index).is_empty() {
+                    found.inner.insert(group);
                 }
             }
-            if let Some(declaration) = declaration_at(source, &tokens, &items, at, &prefix) {
+            let declaration = (reach != Reach::Arguments)
+                .then(|| {
+                    declaration_at(source, &tokens, &items, at, &prefix, reach == Reach::Items)
+                })
+                .flatten();
+            if let Some(declaration) = declaration {
                 if let Some(body) = declaration.body {
                     bodies.insert(body, declaration.name.clone());
                 }
@@ -652,12 +698,20 @@ fn declarations(
             if bracket(entry).is_some() && !hidden.contains(&at) {
                 let mut inside = prefix.clone();
                 inside.extend(bodies.get(&index).cloned());
-                groups.push((Some(index), inside));
+                let attributed = arguments.contains(&at) && bracket(entry) == Some(Bracket::Square);
+                let within = if reach == Reach::Arguments || attributed {
+                    Reach::Arguments
+                } else if bodies.contains_key(&index) {
+                    reach
+                } else {
+                    Reach::Code
+                };
+                groups.push((Some(index), inside, within));
             }
         }
     }
     found.items.sort_by_key(|declaration| declaration.start);
-    found.macros.sort_by_key(|(_, tokens)| tokens.start);
+    found.macros.sort_by_key(|(_, tokens, _)| tokens.start);
     Ok(found)
 }
 
@@ -665,7 +719,9 @@ fn declarations(
 struct Modules {
     loads: Loads,
     inline: BTreeMap<String, bool>,
-    escaped: BTreeSet<String>,
+    undecided: BTreeSet<String>,
+    names: BTreeSet<String>,
+    moved: bool,
 }
 
 fn modules(
@@ -674,24 +730,28 @@ fn modules(
     child: &str,
     source: &str,
     live: bool,
+    lookup: bool,
 ) -> Result<Modules, rust_tokens::Refusal> {
-    let (text, scanned) = if live {
+    let (text, mut view) = if live {
         blanked(source)
     } else {
         (source.to_owned(), code(source))
     };
     let read = declarations(source, live.then_some(text.as_str()))?;
-    let mut found = Modules::default();
-    let mut view = scanned.clone();
-    for (line, tokens) in &read.macros {
-        let held = &scanned[tokens.clone()];
-        if mod_keywords(held).next().is_some() || !path_attributes(held).is_empty() {
+    let mut found = Modules {
+        moved: read.inner.contains(&None),
+        ..Modules::default()
+    };
+    for (line, tokens, marked) in &read.macros {
+        let held = &view[tokens.clone()];
+        if *marked || mod_keywords(held).next().is_some() || !path_attributes(held).is_empty() {
             found.loads.refusals.push(Refusal::scope(format!(
                 "{module}:{line}: a module declaration inside a macro's tokens, which the scope rule \
                  cannot read"
             )));
         }
-        view.replace_range(tokens.clone(), &blank(held));
+        let blanked = blank(held);
+        view.replace_range(tokens.clone(), &blanked);
     }
     let starts: BTreeSet<usize> = DECLARED
         .find_iter(&text)
@@ -700,6 +760,9 @@ fn modules(
         .collect();
     let mut paired = 0;
     for declaration in &read.items {
+        if lookup && !declaration.scoped {
+            continue;
+        }
         let inside = &declaration.prefix;
         let nested = inside.join("/");
         let base = if inside.is_empty() {
@@ -715,10 +778,24 @@ fn modules(
         let mut names = inside.clone();
         names.push(declaration.name.clone());
         let name = names.join("::");
+        found.names.insert(name.clone());
         if let Some(body) = declaration.body {
             let pathed = found.inline.entry(name).or_default();
-            *pathed |= !declaration.paths.is_empty() || read.inner.contains(&body);
+            *pathed |= !declaration.paths.is_empty() || read.inner.contains(&Some(body));
             continue;
+        }
+        if let Some(at) = declaration
+            .paths
+            .iter()
+            .position(|attribute| attribute.direct)
+        {
+            let target = &declaration.paths[at].target;
+            if declaration.paths[..at]
+                .iter()
+                .any(|attribute| attribute.target != *target)
+            {
+                found.undecided.insert(name.clone());
+            }
         }
         if !declaration.paths.iter().any(|attribute| attribute.direct) {
             let home = joined(child, &nested);
@@ -750,7 +827,7 @@ fn modules(
                     "{module}:{}: the path attribute holds an escape the scope rule cannot read",
                     attribute.line
                 )));
-                found.escaped.insert(name.clone());
+                found.undecided.insert(name.clone());
                 continue;
             }
             let recorded = joined(&base, target);
@@ -770,7 +847,7 @@ fn modules(
             spellings.push((under(&spelled, target), place));
         }
     }
-    if path_attributes(&view).len() != paired || read.attributes.len() != paired {
+    if path_attributes(&view).len() != paired || read.attributes != paired {
         found.loads.refusals.push(Refusal::scope(format!(
             "{module} holds a path attribute the scope rule cannot read"
         )));
@@ -787,7 +864,7 @@ fn no_rust(file: &str, refusal: &rust_tokens::Refusal) -> Unread {
 }
 
 fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Loads {
-    modules(root, module, child, source, live).map_or_else(
+    modules(root, module, child, source, live, false).map_or_else(
         |refusal| Loads {
             refusals: vec![Refusal::scope(no_rust(module, &refusal).to_string())],
             ..Loads::default()
@@ -818,26 +895,55 @@ pub fn module_file(
     while let (Some(current), Some((&first, rest))) = (&text, names.split_first()) {
         let declared = match found.take() {
             Some(declared) => declared,
-            None => modules(root, &path, &home, current, false)
-                .map_err(|refusal| no_rust(&path, &refusal))?,
+            None => {
+                let declared = modules(root, &path, &home, current, false, true)
+                    .map_err(|refusal| no_rust(&path, &refusal))?;
+                pathed = declared.moved;
+                declared
+            }
         };
         let first = first.strip_prefix("r#").unwrap_or(first);
+        if first.contains('/') {
+            return Ok(None);
+        }
         let mut within = prefix.clone();
         within.push(first);
         let key = within.join("::");
+        let head = prefix
+            .iter()
+            .map(|name| format!("{name}::"))
+            .collect::<String>();
+        let spelled_otherwise = declared
+            .names
+            .iter()
+            .filter_map(|name| name.strip_prefix(&head))
+            .any(|name| !name.contains("::") && !name.is_ascii() && name != first);
+        if !first.is_ascii() && spelled_otherwise {
+            return Ok(None);
+        }
         let spellings = declared
             .loads
             .written
             .get(&key)
             .map_or(&[][..], Vec::as_slice);
+        let inline = declared.inline.get(&key).copied();
+        if pathed && inline.is_none() && !spellings.is_empty() {
+            for (recorded, place) in spellings {
+                if let Err(outside) = place
+                    && recorded.starts_with('/')
+                {
+                    return Err(Unread::Outside(outside.clone()));
+                }
+            }
+            return Ok(None);
+        }
         let mut places = BTreeSet::new();
         for (_, place) in spellings {
             places.insert(place.clone().map_err(Unread::Outside)?);
         }
-        if declared.escaped.contains(&key) {
+        if declared.undecided.contains(&key) {
             return Ok(None);
         }
-        let inline = declared.inline.get(&key).copied();
         let bare = declared.loads.bare.contains(&joined(
             &joined(&home, &prefix.join("/")),
             &format!("{first}.rs"),
@@ -877,10 +983,10 @@ pub fn module_file(
             }
         }
         let chosen = chosen.unwrap_or_else(|| files[0].clone());
-        home = if !spellings.is_empty() || name(&chosen) == "mod.rs" {
-            directory(&chosen)
+        home = if spellings.is_empty() && chosen == files[0] {
+            under(&base, first)
         } else {
-            under(&directory(&chosen), stem(&chosen))
+            directory(&chosen)
         };
         text = text_at(&chosen)?;
         path = chosen;
@@ -1593,6 +1699,12 @@ impl Classifier<'_> {
             };
             let anywhere = self.parse(module, &child, false);
             let loaded = [anywhere.holds(file, false), anywhere.holds(file, true)];
+            if self.scope.unread.contains(module.as_str()) {
+                if home {
+                    found[0] = first(found[0], Some(Standing::Unreadable));
+                }
+                continue;
+            }
             for attribute in [false, true] {
                 if !loaded[usize::from(attribute)] {
                     continue;

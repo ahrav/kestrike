@@ -5678,6 +5678,12 @@ fn a_module_file_that_is_no_rust_is_refused_once() {
             .any(|message| message.contains("no model source of storage::")),
         "{report:?}"
     );
+    assert!(
+        !messages_of(&report, "scope file")
+            .iter()
+            .any(|message| message.contains("no module file declares it")),
+        "{report:?}"
+    );
     let lookup = |planted: String| {
         crate::orderings::sources::module_file(
             fill,
