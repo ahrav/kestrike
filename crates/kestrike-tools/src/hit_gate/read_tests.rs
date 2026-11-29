@@ -1,7 +1,9 @@
 //! Each expected value is the script's at the base under Python 3.9.25 (`python3 -I`), the read called
 //! with the same path in the same form, its limit and `what` of `file`. Where the open fails, the script
 //! writes the interpreter's text of the error after `is unreadable: ` and the read writes the system's
-//! text there; a row holds both, and the two sentences agree up to that place.
+//! text there; a row holds both, and the two sentences agree up to that place. The cases of an
+//! unassigned code point and of a surrogate spelling hold the library's sentence, and their comments
+//! give the script's.
 
 use std::cell::Cell;
 use std::ffi::CString;
@@ -400,7 +402,12 @@ enum Reading {
 }
 
 /// A path, the limit, the read, and the outcome of a close that succeeds.
-type CloseRow<'a> = (&'a Path, Option<u64>, Reading, Result<Vec<u8>, String>);
+type CloseRow<'a> = (
+    &'a Path,
+    Option<u64>,
+    Reading,
+    Result<Vec<u8>, (Kind, String)>,
+);
 
 /// A failed close stands in place of each outcome after the open: a read's bytes, a refusal by kind, a
 /// refusal by size, a file that grew and a failed read. The control arm closes with `close(2)` itself and
@@ -423,25 +430,31 @@ fn a_failed_close_replaces_every_outcome_after_the_open() {
             &scratch.0,
             None,
             Reading::Own,
-            Err(format!("file '{top}' is not a regular file")),
+            Err((Kind::Refused, format!("file '{top}' is not a regular file"))),
         ),
         (
             &path,
             Some(63),
             Reading::Own,
-            Err(format!("file '{top}/f' exceeds 63 bytes")),
+            Err((Kind::Refused, format!("file '{top}/f' exceeds 63 bytes"))),
         ),
         (
             &path,
             None,
             Reading::Longer,
-            Err(format!("file '{top}/f' grew while it was read")),
+            Err((
+                Kind::Refused,
+                format!("file '{top}/f' grew while it was read"),
+            )),
         ),
         (
             &path,
             None,
             Reading::Failing,
-            Err(format!("file '{top}/f' cannot be read: Input/output error")),
+            Err((
+                Kind::Fault,
+                format!("file '{top}/f' cannot be read: Input/output error"),
+            )),
         ),
     ];
     for (at, limit, reading, outcome) in rows {
@@ -453,7 +466,7 @@ fn a_failed_close_replaces_every_outcome_after_the_open() {
         let opened = File::open(at).expect("the path opens");
         let found = read_open_with(opened, at, Form::Text, &file(), limit, &steps(read, &close));
         assert_eq!(
-            found.map_err(|refusal| refusal.to_string()),
+            found.map_err(|refusal| (refusal.kind(), refusal.to_string())),
             outcome,
             "{}",
             at.display()
@@ -510,12 +523,22 @@ fn a_read_whose_bytes_do_not_fit_in_memory_is_a_fault() {
     );
 }
 
+/// A source of bytes that records each request's length. It refuses a length that is no multiple of
+/// `multiple`, gives at most `per_read` bytes a request, fails with `fails` once `at` reaches its
+/// position, would block once `at` reaches `blocks_after`, interrupts the request whose index is
+/// `interrupts` once, and with `scribble` writes 0xAA over the whole buffer after its bytes. `zeroed`
+/// records whether each buffer it was handed held only zero bytes.
 struct Source {
     bytes: Vec<u8>,
     at: usize,
     multiple: usize,
     asked: Vec<usize>,
     blocks_after: Option<usize>,
+    per_read: usize,
+    fails: Option<(usize, i32)>,
+    interrupts: Option<usize>,
+    scribble: bool,
+    zeroed: Vec<bool>,
 }
 
 impl Source {
@@ -526,6 +549,11 @@ impl Source {
             multiple,
             asked: Vec::new(),
             blocks_after: None,
+            per_read: usize::MAX,
+            fails: None,
+            interrupts: None,
+            scribble: false,
+            zeroed: Vec::new(),
         }
     }
 }
@@ -533,17 +561,119 @@ impl Source {
 impl io::Read for &mut Source {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.asked.push(buffer.len());
+        self.zeroed.push(buffer.iter().all(|&byte| byte == 0));
+        if self.interrupts == Some(self.asked.len() - 1) {
+            self.interrupts = None;
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
         if self.blocks_after.is_some_and(|after| self.at >= after) {
             return Err(io::Error::from(io::ErrorKind::WouldBlock));
+        }
+        if let Some((at, code)) = self.fails
+            && self.at >= at
+        {
+            return Err(io::Error::from_raw_os_error(code));
         }
         if !buffer.len().is_multiple_of(self.multiple) {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
-        let got = buffer.len().min(self.bytes.len() - self.at);
+        let got = buffer
+            .len()
+            .min(self.per_read)
+            .min(self.bytes.len() - self.at);
         buffer[..got].copy_from_slice(&self.bytes[self.at..self.at + got]);
+        if self.scribble {
+            buffer[got..].fill(0xAA);
+        }
         self.at += got;
         Ok(got)
     }
+}
+
+/// Bytes that differ by position, so a byte copied to the wrong place shows.
+fn counted_bytes(count: usize) -> Vec<u8> {
+    (0..count)
+        .map(|at| u8::try_from(at % 251).expect("a remainder of 251 fits a byte"))
+        .collect()
+}
+
+/// A short read in the whole-block phase is followed by a request for the whole blocks still wanted,
+/// into space the first request zeroed and a later one leaves as it stands; an interrupted request is
+/// asked again at its length.
+#[test]
+fn short_and_interrupted_requests_take_every_byte_in_order() {
+    let bytes = counted_bytes(20_000);
+    let mut source = Source::new(bytes.clone(), 1);
+    source.per_read = 3000;
+    source.scribble = true;
+    let data = read_at_most(&mut source, 10_000, 4096).expect("the read");
+    assert_eq!(data, bytes[..10_000]);
+    assert_eq!(source.asked, [8192, 4096, 4096, 1096]);
+    assert_eq!(source.zeroed, [true, false, true, false]);
+    let mut source = Source::new(bytes.clone(), 1);
+    source.interrupts = Some(1);
+    let data = read_at_most(&mut source, 10_000, 4096).expect("the read");
+    assert_eq!(data, bytes[..10_000]);
+    assert_eq!(source.asked, [8192, 4096, 4096]);
+    let mut source = Source::new(bytes.clone(), 1);
+    source.interrupts = Some(0);
+    let data = read_at_most(&mut source, 10_000, 4096).expect("the read");
+    assert_eq!(data, bytes[..10_000]);
+    assert_eq!(source.asked, [8192, 8192, 4096]);
+}
+
+/// An error other than an interruption or a would-block stays an error after bytes, in the whole-block
+/// phase and in the final block; a would-block after the same bytes returns them.
+#[test]
+fn an_error_after_bytes_stays_an_error() {
+    let bytes = counted_bytes(20_000);
+    for after in [3000, 9000] {
+        let mut source = Source::new(bytes.clone(), 1);
+        source.per_read = 3000;
+        source.fails = Some((after, libc::EIO));
+        let error = read_at_most(&mut source, 10_000, 4096).expect_err("the read fails");
+        assert_eq!(error.raw_os_error(), Some(libc::EIO), "{after}");
+        let mut source = Source::new(bytes.clone(), 1);
+        source.per_read = 3000;
+        source.blocks_after = Some(after);
+        assert_eq!(
+            read_at_most(&mut source, 10_000, 4096).expect("the read"),
+            bytes[..after],
+            "{after}"
+        );
+    }
+}
+
+/// A source that gives every byte asked in whole blocks gets no further request.
+#[test]
+fn a_read_that_fills_in_whole_blocks_asks_no_more() {
+    let bytes = counted_bytes(9000);
+    let mut source = Source::new(bytes.clone(), 1);
+    assert_eq!(
+        read_at_most(&mut source, 8192, 4096).expect("the read"),
+        bytes[..8192]
+    );
+    assert_eq!(source.asked, [8192]);
+}
+
+/// The block is the reported block size, or 8192 bytes where the file reports at most 1; the read
+/// bounds it by 8 MiB, so a reported block of 2⁴⁰ bytes gets requests of 8 MiB at most.
+#[test]
+fn the_block_follows_the_reported_size_within_its_bounds() {
+    for (reported, block) in [(0, 8192), (1, 8192), (2, 2), (1024, 1024), (4096, 4096)] {
+        assert_eq!(super::block_of(reported), block, "{reported}");
+    }
+    let mut source = Source::new(vec![5; 10], 1);
+    assert_eq!(
+        read_at_most(&mut source, 11, super::block_of(1 << 40)).expect("the read"),
+        [5; 10]
+    );
+    assert_eq!(source.asked, [8 << 20, (8 << 20) - 10]);
+    let bytes = counted_bytes(20 << 20);
+    let mut source = Source::new(bytes.clone(), 1);
+    let data = read_at_most(&mut source, (16 << 20) + 1, 1 << 40).expect("the read");
+    assert_eq!(data, bytes[..(16 << 20) + 1]);
+    assert_eq!(source.asked, [16 << 20, 8 << 20]);
 }
 
 /// `/proc/self/pagemap` reports a size of zero but requires read counts divisible by 8. A block-sized
@@ -553,6 +683,11 @@ fn a_file_of_size_zero_is_asked_for_one_block() {
     let mut source = Source::new(vec![7; 4096], 8);
     assert_eq!(read_at_most(&mut source, 1, 1024).expect("the read"), [7]);
     assert_eq!(source.asked, [1024]);
+    if fs::metadata("/proc/self/pagemap")
+        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    {
+        return;
+    }
     for (form, shown) in [
         (Form::Text, "'/proc/self/pagemap'"),
         (Form::Path, "PosixPath('/proc/self/pagemap')"),
@@ -613,8 +748,12 @@ fn the_files_own_read_finds_growth_and_a_shorter_file() {
         fs::OpenOptions::new()
             .append(true)
             .open(scratch.0.join("f"))
-            .and_then(|mut more| io::Write::write_all(&mut more, b"yy"))?;
-        read_at_most(opened, most, block)
+            .and_then(|mut more| io::Write::write_all(&mut more, b"yz"))?;
+        let data = read_at_most(opened, most, block)?;
+        let mut kept = vec![b'x'; 64];
+        kept.push(b'y');
+        assert_eq!(data, kept, "the read keeps one byte past the size");
+        Ok(data)
     };
     let opened = File::open(&path).expect("the file opens");
     assert_eq!(
@@ -666,7 +805,7 @@ fn a_failed_status_is_a_fault_and_reads_no_byte() {
         close(opened)
     };
     let failing = |opened: File| {
-        close(opened)?;
+        counted(opened)?;
         Err(io::Error::from_raw_os_error(libc::EIO))
     };
     let top = scratch.0.display();
@@ -686,13 +825,14 @@ fn a_failed_status_is_a_fault_and_reads_no_byte() {
             close: closer,
         };
         let opened = File::open(&path).expect("the file opens");
+        let before = closes.get();
         let refusal = read_open_with(opened, &path, Form::Text, &file(), None, &steps)
             .expect_err("the status fails");
         assert_eq!(refusal.kind(), Kind::Fault);
         assert_eq!(refusal.to_string(), expected);
+        assert_eq!(closes.get(), before + 1, "{expected}");
     }
     assert_eq!(reads.get(), 0);
-    assert_eq!(closes.get(), 1);
 }
 
 #[test]
@@ -707,6 +847,9 @@ fn a_read_takes_the_opened_file_and_not_its_path() {
     );
 }
 
+/// The sentence holds U+0378, a code point Unicode 13.0 leaves unassigned, as itself. Python 3.9.25
+/// writes it as the six ASCII characters `\u0378`: `file '{top}/x\u0378' is unreadable: ...`, and
+/// `file PosixPath('{top}/x\u0378') is unreadable: ...` for a path object.
 #[test]
 fn an_unassigned_code_point_stands_in_the_sentence_as_itself() {
     let scratch = plain_scratch();
@@ -719,6 +862,32 @@ fn an_unassigned_code_point_stands_in_the_sentence_as_itself() {
         assert_eq!(
             refused(read_file(&path, form, &file(), None)),
             format!("file {shown} is unreadable: No such file or directory")
+        );
+    }
+}
+
+/// A string whose surrogates U+DCC3 U+DCA9 spell the UTF-8 bytes of U+00E9 opens those bytes, and the
+/// sentence names the file by the text the bytes decode to, `é`. Python 3.9.25 writes the string as
+/// given: `file '{top}/x\udcc3\udca9' is unreadable: ...`, and the same inside `PosixPath(...)`.
+#[test]
+fn a_surrogate_spelling_of_utf8_is_named_by_its_decoded_text() {
+    let scratch = plain_scratch();
+    let mut name = Text::from(scratch.0.to_str().expect("the scratch path is text"));
+    name.push_str("/x");
+    name.push_code_point(0xdcc3).expect("a code point");
+    name.push_code_point(0xdca9).expect("a code point");
+    let path = PathBuf::from(name.to_os().expect("the surrogates escape bytes"));
+    assert_eq!(path, scratch.0.join("x\u{e9}"));
+    let top = scratch.0.display();
+    for (form, shown) in [
+        (Form::Text, format!("'{top}/x\u{e9}'")),
+        (Form::Path, format!("PosixPath('{top}/x\u{e9}')")),
+    ] {
+        assert_eq!(
+            read_file(&path, form, &file(), None),
+            Err(Refusal::refused(Text::from(format!(
+                "file {shown} is unreadable: No such file or directory"
+            ))))
         );
     }
 }

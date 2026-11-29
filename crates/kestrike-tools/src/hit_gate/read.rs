@@ -1,12 +1,16 @@
 //! The reader accepts only regular files. It opens the path once and checks the opened file's status,
-//! kind and size before reading at most one byte past the reported size. The reader rejects the file if
-//! it reads more bytes than the reported size. `O_NONBLOCK` lets the reader open a named pipe without
-//! waiting for a writer. After a successful open, the reader rejects named pipes and devices by kind.
+//! kind and size before it reads. It keeps at most one byte past the reported size and rejects the file
+//! as grown when it keeps that byte. `O_NONBLOCK` lets the reader open a named pipe without waiting for
+//! a writer. After a successful open, the reader rejects named pipes and devices by kind.
 //!
 //! The read requests whole blocks of the file's block size straight into the result, then fills one
-//! block-sized buffer until it holds the rest or the file ends. When the file reports a size of 0, the
-//! reader requests one block. If a subsequent read would block, the reader returns the bytes already
-//! read.
+//! block-sized buffer until it holds the rest or the file ends, so it can consume up to one block more
+//! than it keeps and leaves the file's offset there. When the file reports a size of 0, the reader
+//! requests one block, since such a file can refuse a request shorter than its own record. The block is
+//! the reported block size, at most 8 MiB, or 8192 bytes where the file reports at most 1.
+//! The first request for whole blocks zero-fills their space in the result, and a later request reuses
+//! that space, so each byte of the result is zeroed once at most. If a subsequent read would block, the
+//! reader returns the bytes already read.
 //!
 //! The opened file is closed once on every path, and a failed close stands in place of every outcome
 //! after the open, a refusal included. Each sentence names the file as `<what> <path>`, with the path
@@ -22,27 +26,32 @@ use std::path::{Path, PathBuf};
 use super::constants::READ_LIMIT;
 use super::refusal::Refusal;
 use crate::fixtures::close;
-use crate::paths::pure_os;
+use crate::paths::pure_bytes;
 use crate::plants::files::strerror;
 use crate::text::{Text, text};
 
 /// The reader uses `DEFAULT_BLOCK` when the reported block size is at most 1.
 const DEFAULT_BLOCK: usize = 8192;
 
+/// The largest block the reader requests, whatever block size the file reports.
+const MAX_BLOCK: usize = 8 << 20;
+
 /// The form of the path a caller names: a string, or a path object, whose text is its pure POSIX form.
 ///
-/// [`Text::from_os`] decodes the path bytes for display, mapping each undecodable byte to a surrogate. A
-/// caller holding a decoded string converts it with [`Text::to_os`] and refuses a string with a
-/// surrogate outside U+DC80 to U+DCFF as `<what> <repr> is unreadable`. For surrogates in U+DC80 to
-/// U+DCFF, the caller opens the path using the corresponding bytes and displays the name decoded from
-/// the path bytes.
+/// [`read_file`] opens the path's bytes, and each refusal names the file by the text [`Text::from_os`]
+/// decodes from those bytes, each undecodable byte standing as a surrogate. A caller holding a decoded
+/// string converts it with [`Text::to_os`]. Where that gives no bytes (a surrogate outside U+DC80 to
+/// U+DCFF), the caller refuses the string itself with [`Refusal::refused`]
+/// `<what> <repr> is unreadable: <reason>`, `<repr>` being the string's [`Text::repr`]. A string whose
+/// surrogates in U+DC80 to U+DCFF spell valid UTF-8, as `"\udcc3\udca9"` does, opens the same bytes as
+/// the string those bytes decode to, and a refusal names the file by that decoded string (`'é'`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {
-    /// The path stands as given and is written as Python's `repr` writes a string: `'scripts//x.json'`.
+    /// The path stands as given and is written by [`Text::repr`] of its text: `'scripts//x.json'`.
     Text,
     /// The path stands in its pure POSIX form, with empty and `.` components dropped, a root of exactly
-    /// two slashes kept and an empty path read as `.`; it is written as Python's `repr` writes a path
-    /// object: `PosixPath('scripts/x.json')`.
+    /// two slashes kept and an empty path read as `.`; it is written as `PosixPath(<repr>)`, `<repr>`
+    /// being [`Text::repr`] of that form's text: `PosixPath('scripts/x.json')`.
     Path,
 }
 
@@ -50,7 +59,7 @@ pub enum Form {
 pub(super) fn spelled(path: &Path, form: Form) -> PathBuf {
     match form {
         Form::Text => path.to_path_buf(),
-        Form::Path => PathBuf::from(OsString::from_vec(pure_os(path.as_os_str().as_bytes()))),
+        Form::Path => PathBuf::from(OsString::from_vec(pure_bytes(path.as_os_str().as_bytes()))),
     }
 }
 
@@ -130,29 +139,46 @@ struct Steps<'s> {
 }
 
 /// `read_at_most` returns at most `most` bytes of `source` and reserves room for all of them first. It
-/// requests multiples of `block` directly into the result; `source` may return a short read. For a
-/// partial final block, `read_at_most` requests the unused space in a `block`-byte buffer, so it can
-/// consume more bytes from `source` than it returns. When a read would block, it returns the bytes
-/// already read, or the error when it has none. It retries an interrupted read.
+/// requests multiples of `block` directly into the result; `source` may return a short read. The first
+/// such request zero-fills the space it asks for, and a later request reuses it. For a partial final
+/// block, `read_at_most` requests the unused space in a `block`-byte buffer, so it can consume more bytes
+/// from `source` than it returns. A `block` above [`MAX_BLOCK`], 8 MiB, is taken as 8 MiB, which bounds
+/// the final buffer and every request; it changes no byte returned and no refusal. When a read would
+/// block, it returns the bytes already read, or the error when it has none. It retries an interrupted
+/// read.
 fn read_at_most(mut source: impl Read, most: u64, block: usize) -> io::Result<Vec<u8>> {
+    let block = block.min(MAX_BLOCK);
     let room = |_| io::Error::new(io::ErrorKind::OutOfMemory, "the bytes do not fit in memory");
     let mut remaining = usize::try_from(most).unwrap_or(usize::MAX);
     let mut data = Vec::new();
     data.try_reserve_exact(remaining).map_err(room)?;
+    let mut filled = 0;
     loop {
         let whole = remaining - remaining % block;
         if whole == 0 {
             break;
         }
-        let start = data.len();
-        data.resize(start + whole, 0);
-        let got = request(&mut source, &mut data[start..]);
-        data.truncate(start + got.as_ref().map_or(0, |&got| got));
-        match got {
-            Ok(0) => return Ok(data),
-            Ok(got) => remaining -= got,
-            Err(error) => return partial(data, error),
+        if data.len() < filled + whole {
+            data.resize(filled + whole, 0);
         }
+        match request(&mut source, &mut data[filled..filled + whole]) {
+            Ok(0) => {
+                data.truncate(filled);
+                return Ok(data);
+            }
+            Ok(got) => {
+                filled += got;
+                remaining -= got;
+            }
+            Err(error) => {
+                data.truncate(filled);
+                return partial(data, error);
+            }
+        }
+    }
+    data.truncate(filled);
+    if remaining == 0 {
+        return Ok(data);
     }
     let mut buffer = Vec::new();
     buffer.try_reserve_exact(block).map_err(room)?;
@@ -187,6 +213,15 @@ fn partial(data: Vec<u8>, error: io::Error) -> io::Result<Vec<u8>> {
         Ok(data)
     } else {
         Err(error)
+    }
+}
+
+/// The block the reader requests for a file that reports `reported` as its block size, before
+/// [`read_at_most`] bounds it by [`MAX_BLOCK`].
+fn block_of(reported: u64) -> usize {
+    match reported {
+        0 | 1 => DEFAULT_BLOCK,
+        reported => usize::try_from(reported).unwrap_or(usize::MAX),
     }
 }
 
@@ -229,11 +264,7 @@ fn read_sized(
             " bytes"
         )));
     }
-    let block = usize::try_from(info.blksize())
-        .ok()
-        .filter(|&block| block > 1)
-        .unwrap_or(DEFAULT_BLOCK);
-    let data = (steps.read)(file, size.saturating_add(1), block)
+    let data = (steps.read)(file, size.saturating_add(1), block_of(info.blksize()))
         .map_err(|error| Refusal::fault(text!(name(), " cannot be read: ", strerror(&error))))?;
     if u64::try_from(data.len()).expect("a length fits a u64") > size {
         return Err(Refusal::refused(text!(name(), " grew while it was read")));
