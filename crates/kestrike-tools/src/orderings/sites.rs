@@ -408,25 +408,43 @@ pub(super) fn is_rust_space(c: char) -> bool {
     )
 }
 
-/// Whether the `<` at `at` of `scanned` opens a qualified path, `<T as Trait>::NAME`. Past white space,
-/// the `<` stands at the start of the text, after one of `=!&|^+-*/%<>([{,;.`, or after a word of
-/// [`KEYWORDS`] other than `true` and `false`. An `r#` prefix makes the word an identifier. The angle
-/// scan counts `<` and `>` outside brackets, the `>` of `->` aside, and the `>` that closes the group
-/// must be followed by `::` after optional white space.
-fn qualified_path(scanned: &str, at: usize) -> bool {
-    let prior = scanned[..at].trim_end_matches(is_rust_space);
-    let operand = match prior.chars().next_back() {
+/// Whether the `>` at `at` of `scanned` closes an angle group: the `>` of `->` and of `=>` closes none.
+fn closes_angle(scanned: &str, at: usize) -> bool {
+    !scanned[..at].ends_with(['-', '='])
+}
+
+/// Whether an operand may start at `at`. Past white space, `at` stands at the start of the text, after
+/// one of `=!&|^+-*/%<>([{,;.`, or after a word of [`KEYWORDS`] other than `true` and `false`. An `r#`
+/// prefix makes the word an identifier. A string or char literal of the production text, which the
+/// scanned text blanks, and a postfix `.await` each end an operand, so none starts after them.
+fn operand_start(view: View<'_>, at: usize) -> bool {
+    let prior = view.scanned[..at].trim_end_matches(is_rust_space);
+    let literal = lexemes(&view.production[prior.len()..at])
+        .iter()
+        .any(|(kind, ..)| matches!(kind, Lexeme::String | Lexeme::Char));
+    if literal {
+        return false;
+    }
+    match prior.chars().next_back() {
         None => true,
         Some(c) if is_word(c) => {
             let word = prior.trim_end_matches(is_word);
             let name = &prior[word.len()..];
-            !matches!(name, "true" | "false") && KEYWORDS.contains(&name) && !word.ends_with("r#")
+            let awaited = name == "await" && word.trim_end_matches(is_rust_space).ends_with('.');
+            !matches!(name, "true" | "false")
+                && KEYWORDS.contains(&name)
+                && !word.ends_with("r#")
+                && !awaited
         }
         Some(c) => "=!&|^+-*/%<>([{,;.".contains(c),
-    };
-    if !operand {
-        return false;
     }
+}
+
+/// Whether the angle group that the `<` at `at` of `scanned` opens closes as that of a qualified path.
+/// The scan counts `<` and `>` outside brackets, with [`closes_angle`], and ends at a `;`, at a bracket
+/// that closes one opened before `at`, and at a comma directly inside the group. The `>` that closes the
+/// group must be followed by `::` after optional white space.
+fn closes_as_path(scanned: &str, at: usize) -> bool {
     let (mut depth, mut angles) = (0_usize, 0_usize);
     for (index, c) in scanned[at..].char_indices() {
         let here = at + index;
@@ -435,8 +453,9 @@ fn qualified_path(scanned: &str, at: usize) -> bool {
             ')' | ']' | '}' if depth == 0 => return false,
             ')' | ']' | '}' => depth -= 1,
             ';' if depth == 0 => return false,
+            ',' if depth == 0 && angles == 1 => return false,
             '<' if depth == 0 => angles += 1,
-            '>' if depth == 0 && !scanned[..here].ends_with('-') => {
+            '>' if depth == 0 && closes_angle(scanned, here) => {
                 angles -= 1;
                 if angles == 0 {
                     return scanned[here + 1..]
@@ -450,10 +469,22 @@ fn qualified_path(scanned: &str, at: usize) -> bool {
     false
 }
 
+/// Whether the `<` at `at` of the scanned text opens a qualified path, `<T as Trait>::NAME`: an operand
+/// may start there, as [`operand_start`] reads it, and its angle group closes as [`closes_as_path`]
+/// reads it. A `<` directly behind other `<` opens one where the first `<` of that run stands at an
+/// operand's start and each `<` of the run up to it opens a group that closes as a path's, as in
+/// `<<T as A>::B as C>::D`; the second `<` of a shift `1 << 1` opens none.
+fn qualified_path(view: View<'_>, at: usize) -> bool {
+    let scanned = view.scanned;
+    let first = scanned[..at].trim_end_matches('<').len();
+    operand_start(view, first) && (first..=at).all(|open| closes_as_path(scanned, open))
+}
+
 /// Whether the argument at `offset` of a call's brackets is its last: every comma of the brackets'
 /// depth after it is a trailing one, with white space and comments alone between it and the closing
 /// bracket. `last_argument` passes over the commas inside a turbofish, `::<..>`, and inside the angle
-/// group of a [`qualified_path`], and gives false for a call whose closing bracket stands inside either.
+/// group of a [`qualified_path`], and gives false for a call whose closing bracket stands inside either;
+/// [`closes_angle`] reads each `>`, so the `>` of `=>` leaves a turbofish open.
 /// A string or char literal of the production text after the comma, which the scanned text blanks, is
 /// an argument.
 fn last_argument(view: View<'_>, offset: usize) -> bool {
@@ -462,7 +493,7 @@ fn last_argument(view: View<'_>, offset: usize) -> bool {
         scanned[..at]
             .trim_end_matches(is_rust_space)
             .ends_with("::")
-            || qualified_path(scanned, at)
+            || qualified_path(view, at)
     };
     let (mut depth, mut generic, mut comma) = (0_usize, 0_usize, None);
     let mut end = scanned.len();
@@ -476,7 +507,7 @@ fn last_argument(view: View<'_>, offset: usize) -> bool {
             }
             ')' | ']' | '}' => depth -= 1,
             '<' if depth == 0 && (generic > 0 || opens(at)) => generic += 1,
-            '>' if depth == 0 && generic > 0 && !scanned[..at].ends_with('-') => generic -= 1,
+            '>' if depth == 0 && generic > 0 && closes_angle(scanned, at) => generic -= 1,
             ',' if depth == 0 && generic == 0 && comma.is_none() => comma = Some(at + 1),
             _ => {}
         }
@@ -560,9 +591,12 @@ fn empty_hooks(scanned: &str) -> Vec<&'static str> {
 /// does a macro variable whose name follows `$` with optional Rust white space between, and the tail of a
 /// longer word that the window opens inside. The
 /// scanner treats a word immediately following `'` or `'r#` as a label name and cuts it from the path.
-/// A leading angle group whose closing `>` is that of `=>` or `->`, or that holds `{`, `}` or `;`, reads
-/// as a comparison or a shift and is cut the same way, and the path starts at the rooted `::` behind it:
+/// A leading angle group whose closing `>` is that of `=>` or `->`, or that holds `{`, `}` or `;` at its
+/// own depth as [`holds_block_edge`] reads it, reads as a comparison or a shift and is cut the same way,
+/// and the path starts at the rooted `::` behind it:
 /// `if a < b { match m { X => ::std::sync::atomic::fence(..) } }` gives a site that starts at `::std`.
+/// The group of `<[u8; 1] as Gate>::fence()` and of `<Wrap<{ 1 }> as Gate>::fence()` is a qualified
+/// path's and stays the path's first segment.
 fn fence_path(scanned: &str, window: usize, end: usize) -> (usize, usize) {
     let before = &scanned[window..end];
     let span = |found: regex::Match<'_>| (found.start(), found.end());
@@ -580,7 +614,7 @@ fn fence_path(scanned: &str, window: usize, end: usize) -> (usize, usize) {
     let path = &before[start..end];
     let comparison = ANGLE_GROUP.find(path).filter(|group| {
         let group = group.as_str();
-        group.ends_with("=>") || group.ends_with("->") || group.contains(['{', '}', ';'])
+        group.ends_with("=>") || group.ends_with("->") || holds_block_edge(group)
     });
     if let Some(group) = comparison {
         let rooted = path[group.end()..].find("::").unwrap_or(0);
@@ -593,13 +627,36 @@ fn fence_path(scanned: &str, window: usize, end: usize) -> (usize, usize) {
             || prior.ends_with("'r#")
             || (word == "_" || KEYWORDS.contains(&word))
                 && !prior.ends_with("r#")
-                && !prior.trim_end_matches(is_rust_space).ends_with('$')
+                && !after_dollar(prior)
                 && !prior.chars().next_back().is_some_and(is_word)
     });
     match keyword {
         Some(found) => (start + found.get_match().end() - "::".len(), end),
         None => (start, end),
     }
+}
+
+/// Whether `group`, an angle group from its `<` to its `>`, holds `{`, `}` or `;` at its own depth:
+/// outside `(..)`, `[..]` and a nested `<..>`.
+fn holds_block_edge(group: &str) -> bool {
+    let (mut depth, mut angles) = (0_usize, 0_usize);
+    group.chars().any(|c| {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            '<' => angles += 1,
+            '>' => angles = angles.saturating_sub(1),
+            '{' | '}' | ';' => return depth == 0 && angles == 1,
+            _ => {}
+        }
+        false
+    })
+}
+
+/// Whether a `$` stands before the word that starts at the end of `text`, with white space alone
+/// between.
+fn after_dollar(text: &str) -> bool {
+    text.trim_end_matches(is_rust_space).ends_with('$')
 }
 
 /// Whether Python's `\w$` finds a match in `text`: its last character, or the one before a final newline,
@@ -671,7 +728,7 @@ fn fence_calls(view: View<'_>) -> Fences {
             fences.stray.push((start, "a fence called as a method"));
             continue;
         }
-        let variable = prefix.trim_end_matches(is_rust_space).ends_with('$');
+        let variable = after_dollar(&scanned[..site_start]);
         let last = prefix.chars().next_back();
         if variable
             || matches!(last, Some('>' | ':'))

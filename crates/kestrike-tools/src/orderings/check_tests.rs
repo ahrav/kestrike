@@ -4165,7 +4165,12 @@ fn read_sites(path: &str, text: &str) -> (Vec<(usize, String, &'static str)>, Ve
 /// callee is one the matcher cannot delimit. A `<` of a comparison or a shift, read up to the `>` of a
 /// later `=>`, is cut as a keyword is: the row that deletes the rooted call of the match arm alone is
 /// accepted. A label or a word that holds a combining mark before the rooted path, `'a\u{338}b`, gives
-/// a callee the matcher cannot delimit; the same label with no mark gives the site at `::`.
+/// a callee the matcher cannot delimit; the same label with no mark gives the site at `::`. A match
+/// guard's `<` before the arm's `=>` is cut the same way. A qualified path's group that holds `;` or
+/// braces inside brackets or a nested group, `<[u8; 1] as Gate>::fence()`, stays in the site, which
+/// spans the whole call. U+200E between the keyword and the rooted path, or directly behind the
+/// leading `::`, is a gap. A `$` before the keyword, 200 spaces away, gives a callee the matcher
+/// cannot delimit, as one a single space away does.
 #[test]
 fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
     let planted = |call: &str, replace: &str| {
@@ -4232,6 +4237,7 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
         ("$return ", 2),
         ("$ return ", 2),
         ("$ /* c */ return ", 2),
+        (&format!("${}return ", " ".repeat(200)), 2),
         ("_", 2),
     ] {
         let text = format!("fn extra() {{\n    {gap}{fence}\n}}\n");
@@ -4273,6 +4279,39 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
         );
         let fields = [("find", string(rooted)), ("replace", string(""))];
         accepted(with_extra(&function, vec![planted_row(&fields)]));
+    }
+    let guarded = format!(
+        "fn extra(hits: u64, limit: u64, mode: Mode) {{\n    match mode {{\n        Mode::Strong if \
+         hits < limit => {rooted},\n        _ => {{}}\n    }}\n}}\n"
+    );
+    assert_eq!(
+        read_sites(FILL, &guarded),
+        (vec![(3, rooted.to_owned(), "fence")], Vec::new())
+    );
+    for call in [
+        "<[u8; 1] as Gate>::fence();",
+        "<Wrap<{ 1 }> as Gate>::fence();",
+        "<[u8; 1] as Trigger>::apply_fence();",
+        "<[u8; 1] as Gate> ::fence();",
+        "<(u8, [u8; 1]) as Gate>::fence();",
+    ] {
+        assert_eq!(
+            read_sites(FILL, &format!("fn extra() {{\n    {call}\n}}\n")),
+            (vec![(2, call.to_owned(), "fence")], Vec::new()),
+            "{call}"
+        );
+    }
+    let marked = format!("::\u{200e}{}", &fence["::".len()..]);
+    for (call, site) in [
+        (format!("return\u{200e}{fence}"), fence),
+        (format!("return {marked}"), marked.as_str()),
+        (marked.clone(), marked.as_str()),
+    ] {
+        assert_eq!(
+            read_sites(FILL, &format!("fn extra() {{\n    {call}\n}}\n")),
+            (vec![(2, site.to_owned(), "fence")], Vec::new()),
+            "{call:?}"
+        );
     }
     let labeled = |label: &str| {
         format!("fn extra() {{\n    '{label}: loop {{ break '{label} {fence} }}\n}}\n")
@@ -4381,7 +4420,11 @@ fn a_fence_row_that_keeps_a_raw_path_prefix_is_refused() {
 /// a store whose value holds `>>` is a store, a call of no atomic method orders nothing, a trailing
 /// comma with white space or a comment leaves the ordering last, a bracketed or literal argument after
 /// it does not, and a strength constant
-/// mentioned before the last argument is unread despite its pin.
+/// mentioned before the last argument is unread despite its pin. A `<` behind a literal, a postfix
+/// `.await` or the first `<` of a shift, and one with a comma directly inside its group, opens no
+/// qualified path, so the comma after it separates arguments; a qualified path behind a comparison's
+/// or a shift's `<` and one nested in another keep the ordering last. The `>` of `=>` and a turbofish
+/// with no `>` leave the call's bracket inside the turbofish, which is refused.
 #[test]
 fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
     let planted = |call: &str| {
@@ -4456,6 +4499,9 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
         "if Ordering::Release == <Result<u8, u16> as Pick>::ORDER { a } else { b }",
         "Ordering::Release | <() as Mode<u8, u16>>::TAG",
         "Ordering::Release as <() as Pick<u8, u16>>::Value",
+        "Ordering::Release | <<T as A<u8, u16>>::B as C>::D",
+        "if Ordering::Release == o && x < <T as Trait<u8, u16>>::V { a } else { b }",
+        "Ordering::Release as u64 | bits << <T as Trait<u8, u16>>::SHIFT",
     ] {
         let text = format!("fn f(x: &A, v: u64) {{\n    x.store(v, {last});\n}}\n");
         assert_eq!(
@@ -4509,6 +4555,86 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
             )]
         )
     );
+    let larger = "if n > ::core::primitive::u8::MIN { o } else { Ordering::Relaxed }";
+    for (call, ordering, method) in [
+        (
+            format!("x.store(Ordering::Release == o && 'a' < limit, {larger});"),
+            "Release",
+            "store",
+        ),
+        (
+            "x.store(Ordering::Release == o && \"a\" < name, if n > ::std::env::consts::OS { o } \
+             else { Ordering::Relaxed });"
+                .to_owned(),
+            "Release",
+            "store",
+        ),
+        (
+            format!(
+                "x.store(Ordering::Release == o && std::future::ready(n).await < n, {larger});"
+            ),
+            "Release",
+            "store",
+        ),
+        (
+            "x.fetch_or(Ordering::AcqRel as u64 + 1 << 1, if pick > ::core::primitive::u64::MIN { \
+             Ordering::Relaxed } else { fallback });"
+                .to_owned(),
+            "AcqRel",
+            "fetch_or",
+        ),
+        (
+            "stringify!(x.store(Ordering::Release == o && < limit, v > ::e));".to_owned(),
+            "Release",
+            "store",
+        ),
+        (
+            "stringify!(x.store(Ordering::Release == o && 'a' < n < m, v >> ::e));".to_owned(),
+            "Release",
+            "store",
+        ),
+        (
+            "stringify!(x.store(Ordering::Release == o && ready(n).await < n < m, v >> ::e));"
+                .to_owned(),
+            "Release",
+            "store",
+        ),
+        (
+            "stringify!(x.fetch_or(Ordering::AcqRel as u64 + 1 << 1 < m, v >> ::e));".to_owned(),
+            "AcqRel",
+            "fetch_or",
+        ),
+        (
+            "stringify!(x.store(v, Ordering::Release as <() as Pick<u8, u16>>::Value, \"probe\"));"
+                .to_owned(),
+            "Release",
+            "store",
+        ),
+        (
+            "stringify!(x.fetch_or(1, Ordering::AcqRel.keep::<u8, u16()));".to_owned(),
+            "AcqRel",
+            "fetch_or",
+        ),
+    ] {
+        assert_eq!(
+            read_sites(FILL, &format!("fn f(x: &A) {{\n    {call}\n}}\n")),
+            (
+                Vec::new(),
+                vec![format!(
+                    "{FILL}:2: Ordering::{ordering} before the last argument of {method} hides its \
+                     site from the matcher"
+                )]
+            ),
+            "{call}"
+        );
+    }
+    assert_eq!(
+        read_sites(
+            FILL,
+            "fn f(x: &A) {\n    stringify!(x.fetch_or(1, Ordering::AcqRel.keep::<u8, u16>()));\n}\n"
+        ),
+        (vec![(2, "Ordering::AcqRel".to_owned(), "rmw")], Vec::new())
+    );
     let swapped = "fn f(x: &A) {\n    x.swap(Ordering::AcqRel as u64, Ordering::Relaxed);\n}\n";
     assert_eq!(
         read_sites(FILL, swapped),
@@ -4526,7 +4652,11 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
                    ($x:ident.$m:ident($ty:ident::$ord:ident as u64::<, $last:expr)) => \
                    { $x.$m($ty::$ord as u64, $last) };\n}\nfn f(state: &A) {\n    \
                    relay!(state.fetch_or(Ordering::AcqRel as u64::<, Ordering::Relaxed));\n}\n";
-    for (text, line) in [(unclosed, 2), (relayed, 5)] {
+    let arrowed = relayed
+        .replace("$last:expr)", "$last:expr =>)")
+        .replace("Ordering::Relaxed));", "Ordering::Relaxed =>));");
+    assert_ne!(arrowed, relayed);
+    for (text, line) in [(unclosed, 2), (relayed, 5), (&arrowed, 5)] {
         assert_eq!(
             read_sites(FILL, text),
             (
@@ -4648,7 +4778,10 @@ fn a_binding_whose_call_is_a_comment_is_refused() {
 /// nested `fn`, beside an outer statement equal to its find after normalization, is refused as nested,
 /// with exit 1 and no credit. With the same statement directly in the outer body, both rows are
 /// accepted, as they are with the statement in a closure after a nested `fn` whose parameter list holds
-/// `impl Tr<{ N }>`. A row whose scope names another item that holds the lookalike, and not its site,
+/// `impl Tr`, `impl Tr<{ N }>` or `impl Tr<[(); { N }]>` or whose return type holds
+/// `[impl Tr<{ N }>]`, and in an `if` block after a macro call whose tokens hold `impl Tr<{ 1 > 0 }, { 1 }>`.
+/// U+200E or U+200F between a header's `<` or `,` and its const argument leaves the row refused as
+/// nested. A row whose scope names another item that holds the lookalike, and not its site,
 /// is refused as resolving to no body that holds its site; with its own item named it is accepted.
 #[test]
 fn a_nested_site_after_a_normalized_lookalike_is_refused() {
@@ -4675,6 +4808,9 @@ fn a_nested_site_after_a_normalized_lookalike_is_refused() {
         "fn inner(state: &AtomicU64) -> Ret<{ 2 > 1 }, { true }> {",
         "fn inner(state: &AtomicU64) -> Ret<{ 4 >> 1 }, { 1 }> {",
         "fn inner(state: &AtomicU64, _: [u8; 4 >> 1]) -> Ret<{ 1 }> {",
+        "fn inner(state: &AtomicU64) -> Ret<\u{200e}{ 1 }> {",
+        "fn inner(state: &AtomicU64) where Ret<\u{200e}{ 1 }>: Sized {",
+        "fn inner(state: &AtomicU64) -> Ret<{ 2 > 1 },\u{200f}{ true }> {",
     ] {
         let (report, code) = checked(planted(format!("    {header}\n        {inner}\n    }}\n")));
         assert_eq!(code, 1, "{header}: {report:?}");
@@ -4691,6 +4827,18 @@ fn a_nested_site_after_a_normalized_lookalike_is_refused() {
     )));
     accepted(planted(format!(
         "    fn inner(probe: impl Tr<{{ N }}>) {{}}\n    call(|| {{\n        {inner}\n    }});\n"
+    )));
+    for before in [
+        "fn inner(probe: impl Tr) {}",
+        "fn inner(probe: impl Tr<[(); { N }]>) {}",
+        "fn inner() -> &'static [impl Tr<{ N }>] { &[Concrete] }",
+    ] {
+        accepted(planted(format!(
+            "    {before}\n    call(|| {{\n        {inner}\n    }});\n"
+        )));
+    }
+    accepted(planted(format!(
+        "    probe! {{ impl Tr<{{ 1 > 0 }}, {{ 1 }}> }}\n    if true {{\n        {inner}\n    }}\n"
     )));
     accepted(planted(format!(
         "    probe! {{\n        fn shape() if simple < 3 {{\n        }} else {{\n            {inner}\n        \

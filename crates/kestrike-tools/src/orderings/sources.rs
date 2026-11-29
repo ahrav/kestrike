@@ -509,7 +509,10 @@ pub fn diagnostic_sites(text: &str) -> Vec<(String, usize)> {
             continue;
         };
         let name = named.get_match().as_str();
-        let leading = name.len() - name.trim_start_matches(['.', ' ', '\t', '\n']).len();
+        let leading = name.len()
+            - name
+                .trim_start_matches(['.', ' ', '\t', '\n', '\u{200e}', '\u{200f}'])
+                .len();
         if !at_message(&view, index, start, message_commas(&name[leading..])) {
             continue;
         }

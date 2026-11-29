@@ -842,10 +842,11 @@ static ITEM: LazyLock<Regex> = LazyLock::new(|| compiled("fn|impl"));
 /// reads a header from every other match. `nested` sums the header's angle depth over the stretches
 /// between the item's word and each brace block outside round and square brackets, with
 /// [`angle_depth`]. A brace block that opens while that sum is above zero, with `<` or `,` the last
-/// character before it past white space, is a const argument, and `nested` searches past it for the
-/// item's body. The search past a const argument ends where the text between it and the next brace
-/// block holds a `)` or `]` whose opener precedes the const argument, as the parameter list's `)`
-/// does after `impl Tr<{ N }>`.
+/// character before it past white space, Rust's own included, is a const argument, and `nested`
+/// searches past it for the item's body. Each search ends where the text between its start and the
+/// next brace block holds a `)`, `]` or `}` whose opener precedes that start: the parameter list's `)`
+/// after `impl Tr` or `impl Tr<{ N }>`, the `]` after `[impl Tr<{ N }>]`, and the `}` of a macro call
+/// whose tokens hold `impl Tr<{ 1 }>`.
 fn nested(body: &str, position: usize) -> bool {
     bounded_iter(&ITEM, body).any(|item| {
         let word = item.get_match();
@@ -858,7 +859,7 @@ fn nested(body: &str, position: usize) -> bool {
         }
         let (mut from, mut angles) = (word.end(), 0_isize);
         while let Some(brace) = body_open(body, from) {
-            if from != word.end() && closes_unopened(&body[from..brace]) {
+            if closes_unopened(&body[from..brace]) {
                 break;
             }
             let close = closing(body, brace).unwrap_or(body.len());
@@ -867,7 +868,8 @@ fn nested(body: &str, position: usize) -> bool {
             }
             let piece = &body[from..brace];
             angles += angle_depth(piece);
-            if angles <= 0 || !piece.trim_end().ends_with(['<', ',']) {
+            let piece = piece.trim_end_matches(|c: char| c.is_whitespace() || is_rust_space(c));
+            if angles <= 0 || !piece.ends_with(['<', ',']) {
                 break;
             }
             from = close;
@@ -876,13 +878,13 @@ fn nested(body: &str, position: usize) -> bool {
     })
 }
 
-/// Whether `piece` holds a `)` or `]` whose opener precedes `piece`.
+/// Whether `piece` holds a `)`, `]` or `}` whose opener precedes `piece`.
 fn closes_unopened(piece: &str) -> bool {
     piece
         .chars()
         .try_fold(0_usize, |depth, c| match c {
-            '(' | '[' => Some(depth + 1),
-            ')' | ']' => depth.checked_sub(1),
+            '(' | '[' | '{' => Some(depth + 1),
+            ')' | ']' | '}' => depth.checked_sub(1),
             _ => Some(depth),
         })
         .is_none()
