@@ -13,15 +13,24 @@
 //!   attempt fixes the deadline; each attempt another holder refuses is followed by one reading, which
 //!   ends the wait at or past the deadline, and else by a sleep of [`POLL`] that reads the signal
 //!   record.
+//!   When a monotonic reading reaches or exceeds the deadline and the armed record holds a signal,
+//!   [`Observer::events`] and [`Observer::append`] return [`ObserverError::Interrupted`] in place of
+//!   [`ObserverError::Held`]. [`Observer::append`] reads the record again after it formats the
+//!   event's line, and a stored signal ends the append before the write.
 //! - [`reserve_host`] takes `fis.lock` exclusively, and [`Reservation::spawn_holding`] passes its
 //!   descriptor to a child, which then holds the lock after the parent's value drops while it keeps
 //!   that descriptor open. A caller reserves the host before it reads the custody markers, and reads
 //!   them before it starts a child that shares the reservation and writes markers. `flock` asks no
 //!   write access, so a process that can open `fis.lock` or a log for reading can hold its lock.
+//!   The caller must serialize marker reads with writes by other holders of the same reservation: a
+//!   child started with the reservation, a descendant that inherited the reservation descriptor, or
+//!   another thread of the caller.
 //! - [`held_custody`] removes a marker only when it names another boot, or a group none of whose
 //!   processes reads as holding memory: a zombie or a dead task counts as ended, a thread group
 //!   leader whose other threads run included, and a `stat` record that cannot be read counts as no
 //!   process.
+//!   When the marker records members and no recorded member survives, [`held_custody`] removes the
+//!   marker if the live group leader's PID and start time match no recorded pair.
 //!
 //! The locks are `flock` locks of an open file description, which exclude each other across processes and
 //! threads on a local filesystem; where a filesystem emulates `flock` with POSIX record locks, as NFS
@@ -30,6 +39,9 @@
 //! A caller ignores `SIGXFSZ`, as the Python interpreter does from its start, so a write past the soft
 //! `RLIMIT_FSIZE` returns `EFBIG` as [`ObserverError::Write`] where the signal's default action would
 //! end the process.
+//!
+//! [`Reservation::spawn_holding`] and [`git_revision`] require descriptors 0, 1 and 2 to be open at
+//! the pre-spawn check.
 //!
 //! Paths open by their bytes. A path, a directory entry's name and the node name become text as UTF-8
 //! with each other byte held as the surrogate U+DC00 plus the byte, the text Python gives under a
@@ -49,7 +61,11 @@ mod clock;
 mod custody;
 mod launch;
 mod observer;
+#[cfg(test)]
+#[path = "probe_tests.rs"]
+mod probe;
 mod reservation;
+mod start;
 #[cfg(test)]
 #[path = "within_tests.rs"]
 mod within;

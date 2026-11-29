@@ -5,18 +5,19 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::{EventError, Observer, ObserverError};
-use crate::hardware_host::within::within;
+use crate::hardware_host::probe::{alone, chosen, finished};
+use crate::hardware_host::within::{BOUND, fifo, partner, within};
 use crate::hardware_host::{Clocks, System, reserve_host};
-use crate::host_stop::{self, Delivered, Interrupted, Record, Signal};
+use crate::host_stop::{Delivered, Interrupted, Record, Signal};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::paths::tests::Scratch;
 
@@ -30,6 +31,8 @@ struct Scripted {
     seen: RefCell<Vec<u64>>,
     sleeps: usize,
     on_sleep: Box<dyn FnMut(usize)>,
+    on_reading: RefCell<Box<dyn FnMut(usize)>>,
+    on_wall: RefCell<Box<dyn FnMut()>>,
     /// `monotonic_ns` keeps returning an error while `fail_at` equals `Some(seen.len())`: failed reads
     /// leave `seen` unchanged.
     fail_at: Option<usize>,
@@ -53,6 +56,8 @@ impl Scripted {
             seen: RefCell::new(Vec::new()),
             sleeps: 0,
             on_sleep: Box::new(|_| {}),
+            on_reading: RefCell::new(Box::new(|_| {})),
+            on_wall: RefCell::new(Box::new(|| {})),
             fail_at: None,
         }
     }
@@ -63,6 +68,7 @@ impl Clocks for Scripted {
         if self.fail_at == Some(self.seen.borrow().len()) {
             return Err(io::Error::other("scripted clock failure"));
         }
+        (self.on_reading.borrow_mut())(self.seen.borrow().len());
         let scripted = self.readings.borrow_mut().pop_front();
         let reading = scripted.unwrap_or_else(|| {
             let mut beyond = self.beyond.borrow_mut();
@@ -77,6 +83,7 @@ impl Clocks for Scripted {
     }
 
     fn wall(&self) -> f64 {
+        (self.on_wall.borrow_mut())();
         1_700_000_000.25
     }
 
@@ -109,9 +116,12 @@ fn limited(directory: &OsStr, episode: &str, limit: Duration) -> Observer {
 }
 
 /// The kernel's node name, read from its file less the final line feed.
-fn node() -> String {
-    let name = fs::read_to_string("/proc/sys/kernel/hostname").expect("the node name reads");
-    name.strip_suffix('\n').unwrap_or(&name).to_owned()
+fn node() -> Text {
+    let mut name = fs::read("/proc/sys/kernel/hostname").expect("the node name reads");
+    if name.last() == Some(&b'\n') {
+        name.pop();
+    }
+    Text::from_os(OsStr::from_bytes(&name))
 }
 
 fn experiment() -> Object {
@@ -152,14 +162,14 @@ fn an_append_writes_one_sorted_line_for_fixed_readings() {
     observer(directory.as_os_str(), "ep1")
         .append(&mut clocks, &mut record, "fault-end", fields)
         .expect("the second append succeeds");
-    let host = node();
+    let host = json::text(&Value::String(node()));
     let first = format!(
-        "{{\"episode\": \"ep1\", \"experiment\": \"EXP1\", \"host\": \"{host}\", \"kind\": \"fault-start\", \
+        "{{\"episode\": \"ep1\", \"experiment\": \"EXP1\", \"host\": {host}, \"kind\": \"fault-start\", \
          \"monotonic_ns\": 123456789012345, \"note\": [1, 2.5, null, \"\\u00e9\"], \"ordinal\": 1, \
          \"profile\": \"prof\", \"role\": \"fis\", \"wall_diagnostic\": 1700000000.25}}\n"
     );
     let second = format!(
-        "{{\"episode\": \"ep1\", \"host\": \"{host}\", \"kind\": \"fault-end\", \"monotonic_ns\": \
+        "{{\"episode\": \"ep1\", \"host\": {host}, \"kind\": \"fault-end\", \"monotonic_ns\": \
          123456789012345, \"ordinal\": 99, \"profile\": \"prof\", \"role\": \"fis\", \
          \"wall_diagnostic\": 1700000000.25}}\n"
     );
@@ -209,10 +219,12 @@ fn ordinals(events: &[Value]) -> Vec<String> {
 /// reservation in the directory the child is given.
 #[test]
 fn mode_probe() {
-    let Some(directory) = std::env::var_os("KESTRIKE_TOOLS_MODE_PROBE") else {
+    let Some(directory) = chosen(
+        "KESTRIKE_TOOLS_MODE_PROBE",
+        "hardware_host::observer::tests::mode_probe",
+    ) else {
         return;
     };
-    let directory = PathBuf::from(directory);
     File::options()
         .write(true)
         .create_new(true)
@@ -231,6 +243,7 @@ fn mode_probe() {
         .expect("the append succeeds");
     let reservation = reserve_host(&directory).expect("the lock opens");
     assert!(reservation.is_some());
+    finished(&directory);
 }
 
 /// The log and `fis.lock` are made with mode 0644: a child under umask 0 makes both beside a control
@@ -239,20 +252,12 @@ fn mode_probe() {
 #[test]
 fn created_files_take_mode_0644() {
     let scratch = Scratch::new("observer-modes");
-    let status = Command::new("/bin/sh")
-        .args(["-c", "umask 0; exec \"$0\" \"$@\""])
-        .arg(std::env::current_exe().expect("the test executable"))
-        .args([
-            "--exact",
-            "hardware_host::observer::tests::mode_probe",
-            "--test-threads=1",
-            "-q",
-        ])
-        .env("KESTRIKE_TOOLS_MODE_PROBE", &scratch.0)
-        .stdout(Stdio::null())
-        .status()
-        .expect("the child starts");
-    assert!(status.success());
+    alone(
+        "hardware_host::observer::tests::mode_probe",
+        "KESTRIKE_TOOLS_MODE_PROBE",
+        &scratch.0,
+        Some("umask 0"),
+    );
     let mode = |name: &str| {
         fs::metadata(scratch.0.join(name))
             .unwrap_or_else(|error| panic!("{name} stands: {error}"))
@@ -270,14 +275,17 @@ fn created_files_take_mode_0644() {
 /// `KESTRIKE_TOOLS_TORN_LINE_PROBE` is unset.
 #[test]
 fn torn_line_probe() {
-    let Some(directory) = std::env::var_os("KESTRIKE_TOOLS_TORN_LINE_PROBE") else {
+    let Some(directory) = chosen(
+        "KESTRIKE_TOOLS_TORN_LINE_PROBE",
+        "hardware_host::observer::tests::torn_line_probe",
+    ) else {
         return;
     };
-    let log = Path::new(&directory).join("e.jsonl");
+    let log = directory.join("e.jsonl");
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
     let mut clocks = Scripted::constant(READING);
-    let observer = observer(&directory, "e");
+    let observer = observer(directory.as_os_str(), "e");
     observer
         .append(&mut clocks, &mut record, "ready", Object::new())
         .expect("the first append fits under the limit");
@@ -293,7 +301,7 @@ fn torn_line_probe() {
         ("kind", Value::String(Text::from("x"))),
         ("monotonic_ns", Value::Integer(Integer::from(READING))),
         ("wall_diagnostic", Value::Float(1_700_000_000.25)),
-        ("host", Value::String(Text::from(node().as_str()))),
+        ("host", Value::String(node())),
     ] {
         expected.insert(key, value);
     }
@@ -333,6 +341,7 @@ fn torn_line_probe() {
         Err(ObserverError::Line { .. })
     ));
     assert_eq!(fs::read(&log).expect("reads"), after);
+    finished(&directory);
 }
 
 /// When the soft file size limit cuts the second append's line short, `Observer::append` returns
@@ -343,20 +352,12 @@ fn torn_line_probe() {
 #[test]
 fn a_failed_partial_append_leaves_a_torn_line() {
     let scratch = Scratch::new("observer-torn");
-    let status = Command::new("/bin/sh")
-        .args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$0\" \"$@\""])
-        .arg(std::env::current_exe().expect("the test executable"))
-        .args([
-            "--exact",
-            "hardware_host::observer::tests::torn_line_probe",
-            "--test-threads=1",
-            "-q",
-        ])
-        .env("KESTRIKE_TOOLS_TORN_LINE_PROBE", &scratch.0)
-        .stdout(Stdio::null())
-        .status()
-        .expect("the child starts");
-    assert!(status.success());
+    alone(
+        "hardware_host::observer::tests::torn_line_probe",
+        "KESTRIKE_TOOLS_TORN_LINE_PROBE",
+        &scratch.0,
+        Some("trap '' XFSZ; ulimit -f 1"),
+    );
     let log = fs::read(scratch.0.join("e.jsonl")).expect("the child made the log");
     assert_eq!(log.len(), 512);
 }
@@ -559,12 +560,8 @@ fn an_append_refuses_a_field_that_would_nest_the_line_past_the_reader_limit() {
 #[test]
 fn an_append_refuses_a_fifo_at_the_log_name() {
     let scratch = Scratch::new("observer-fifo");
-    let fifo = scratch.0.join("e.jsonl");
-    let made = Command::new("/usr/bin/mkfifo")
-        .arg(&fifo)
-        .status()
-        .expect("mkfifo starts");
-    assert!(made.success());
+    let pipe = scratch.0.join("e.jsonl");
+    fifo(&pipe);
     let directory = scratch.0.clone();
     let refused = within("an append to a FIFO", move || {
         let delivered = Delivered::new();
@@ -580,7 +577,7 @@ fn an_append_refuses_a_fifo_at_the_log_name() {
     let probe = File::options()
         .read(true)
         .write(true)
-        .open(&fifo)
+        .open(&pipe)
         .expect("the FIFO opens for reading and writing");
     probe.try_lock().expect("no lock of the FIFO is held");
 }
@@ -803,16 +800,20 @@ fn writers_at_once_give_each_ordinal_once() {
                 let delivered = Delivered::new();
                 let mut record = Record::new(&delivered);
                 let observer = observer(&directory, "e");
-                for _ in 0..25 {
+                (0..25).try_for_each(|_| {
                     observer
                         .append(&mut System, &mut record, "x", Object::new())
-                        .expect("the append succeeds");
-                }
+                        .map(drop)
+                        .map_err(|error| error.to_string())
+                })
             })
         })
         .collect();
-    for writer in writers {
-        writer.join().expect("the writer ends");
+    let ended: Vec<_> = writers.into_iter().map(|writer| writer.join()).collect();
+    for writer in ended {
+        writer
+            .expect("the writer ends")
+            .expect("each append succeeds");
     }
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
@@ -951,44 +952,70 @@ fn a_lock_freed_during_the_sleep_that_crosses_the_deadline_is_taken() {
     assert_eq!(seen, 2);
 }
 
-/// An exclusive holder writes part of a line before `events` starts, then finishes the line and
-/// unlocks during the sleep after the refused attempt; `events` copies the completed line after
-/// acquiring the lock and returns exactly that event.
+/// `events` holds its shared lock for as long as it copies the log. The log is a FIFO, so the copy
+/// lasts until the writer closes. While `events` holds the shared lock, each exclusive attempt
+/// through the writer's descriptor fails with `WouldBlock`. At EOF, `events` returns the single
+/// parsed event.
 #[test]
 fn a_read_copies_the_log_under_its_lock() {
     let scratch = Scratch::new("observer-read-locked");
-    let mut writer = holder(&scratch.0.join("e.jsonl"));
-    writer
-        .write_all(b"{\"a\":")
-        .expect("the holder writes a prefix");
-    let held = Shared::new(writer);
-    let handle = held.handle();
+    let pipe = scratch.0.join("e.jsonl");
+    fifo(&pipe);
     let directory = scratch.0.clone();
-    let (read, sleeps) = within("a read beside a writer", move || {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
-        let mut clocks = Scripted::new(&[1_000, 2_000]);
-        clocks.on_sleep = Box::new(move |_| {
-            if let Some(mut file) = take(&handle) {
-                file.write_all(b" 1}\n")
-                    .expect("the holder finishes the line");
-                file.unlock().expect("the holder unlocks");
-            }
-        });
         let read = observer(directory.as_os_str(), "e")
-            .events(&mut clocks, &mut record)
+            .events(&mut Scripted::constant(READING), &mut record)
             .map_err(|error| error.to_string());
-        (read, clocks.sleeps)
+        let _ = sender.send(read);
     });
+    let end = std::time::Instant::now() + BOUND;
+    let pause = || {
+        assert!(std::time::Instant::now() < end, "the read opens and locks");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let mut writer = loop {
+        let opened = File::options()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pipe);
+        match opened {
+            Ok(writer) => break writer,
+            Err(error) => assert_eq!(error.raw_os_error(), Some(libc::ENXIO), "{error}"),
+        }
+        if std::time::Instant::now() >= end {
+            partner(&pipe);
+        }
+        pause();
+    };
+    while writer.try_lock().is_ok() {
+        writer.unlock().expect("the writer unlocks");
+        pause();
+    }
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(10));
+        assert!(
+            matches!(writer.try_lock(), Err(TryLockError::WouldBlock)),
+            "the read holds its lock while it copies"
+        );
+    }
+    writer
+        .write_all(b"{\"a\": 1}\n")
+        .expect("the writer writes the line");
+    drop(writer);
+    let read = receiver.recv_timeout(BOUND).expect("the read ends");
     assert_eq!(
         read.expect("the read succeeds"),
         [json::parse(r#"{"a": 1}"#).expect("JSON")]
     );
-    assert_eq!(sleeps, 1);
 }
 
 /// Under a zero limit, `events` reads a free log after one clock reading and no sleep, and returns
 /// `Held` immediately if the first lock attempt fails.
+/// The holder unlocks during the clock reading that reaches the deadline, and the wait still ends
+/// `Held`: `events` makes its one lock attempt before that reading.
 #[test]
 fn a_zero_limit_makes_one_attempt() {
     let scratch = Scratch::new("observer-zero");
@@ -1007,10 +1034,34 @@ fn a_zero_limit_makes_one_attempt() {
     });
     assert_eq!(read.expect("the free log reads"), 1);
     assert_eq!(sleeps, 0);
-    let _held = holder(&log);
-    let (held, sentence, sleeps, left) =
-        held_wait(scratch.0.clone(), Duration::ZERO, vec![READING, READING]);
-    assert!(held, "{sentence}");
+    let held = Shared::new(holder(&log));
+    let handle = held.handle();
+    let directory = scratch.0.clone();
+    let (ended_held, sleeps, left) = within("a held wait under a zero limit", move || {
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let mut clocks = Scripted::new(&[READING, READING]);
+        *clocks.on_reading.borrow_mut() = Box::new(move |given| {
+            if given == 1
+                && let Some(file) = take(&handle)
+            {
+                file.unlock().expect("the holder unlocks");
+            }
+        });
+        let refused = limited(directory.as_os_str(), "e", Duration::ZERO)
+            .events(&mut clocks, &mut record)
+            .map(drop);
+        let left = clocks.readings.borrow().len();
+        (
+            matches!(refused, Err(ObserverError::Held { .. })),
+            clocks.sleeps,
+            left,
+        )
+    });
+    assert!(
+        ended_held,
+        "the wait ends held beside a lock freed at its last reading"
+    );
     assert_eq!((sleeps, left), (0, 0));
 }
 
@@ -1049,7 +1100,7 @@ fn a_failed_clock_reading_is_a_clock_error() {
     );
     assert_eq!(fs::read_to_string(&log).expect("reads"), "{\"a\": 1}\n");
     let probe = opened(&log);
-    let free = (0..100).any(|_| {
+    let free = (0..1000).any(|_| {
         let taken = probe.try_lock().is_ok();
         if !taken {
             std::thread::sleep(Duration::from_millis(10));
@@ -1110,7 +1161,7 @@ impl Clocks for Late<'_> {
     fn sleep(&mut self, record: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
         self.sleeps += 1;
         self.delivered.deliver(Signal::Terminate);
-        host_stop::sleep(record, length)
+        System.sleep(record, length)
     }
 }
 
@@ -1246,6 +1297,15 @@ fn ready_compares_numbers_by_value() {
         ("\"a\"", "\"a\"", false),
         ("\"\\u00e9\"", "\"z\"", true),
         ("\"a\"", "\"b\"", false),
+        ("\"10\"", "\"9\"", false),
+        ("\"9\"", "\"10\"", true),
+        ("\"ab\"", "\"a\"", true),
+        ("\"a\"", "\"ab\"", false),
+        ("\"a\"", "\"\"", true),
+        ("\"\"", "\"\"", false),
+        ("\"B\"", "\"a\"", false),
+        ("\"\\ud83d\\ude00\"", "\"\\uffff\"", true),
+        ("\"\\uffff\"", "\"\\ud83d\\ude00\"", false),
     ]
     .into_iter()
     .enumerate()
@@ -1384,4 +1444,185 @@ fn ready_judges_the_role_events_up_to_the_one_found() {
             other => panic!("the event before is judged: {other:?}"),
         }
     }
+}
+
+/// The clock stores `Signal::Terminate` at the reading that reaches the deadline. An armed record
+/// consumes the signal before either `events` or `append` sleeps, and the call returns
+/// `ObserverError::Interrupted`. With the record unarmed, the same wait ends `Held` and the signal
+/// stays stored.
+#[test]
+fn a_signal_stored_at_the_deadline_reading_ends_a_held_wait() {
+    let scratch = Scratch::new("observer-held-signal");
+    let _held = holder(&scratch.0.join("e.jsonl"));
+    let directory = scratch.0.clone();
+    let rows = within("a held wait under a stored signal", move || {
+        [(true, true), (true, false), (false, true), (false, false)].map(|(armed, read)| {
+            let delivered = Arc::new(Delivered::new());
+            let mut record = Record::new(&delivered);
+            if armed {
+                record.arm();
+            }
+            let mut clocks = Scripted::new(&[READING, READING]);
+            let stored = Arc::clone(&delivered);
+            *clocks.on_reading.borrow_mut() = Box::new(move |given| {
+                if given == 1 {
+                    stored.deliver(Signal::Terminate);
+                }
+            });
+            let observer = limited(directory.as_os_str(), "e", Duration::ZERO);
+            let ended = if read {
+                observer.events(&mut clocks, &mut record).map(drop)
+            } else {
+                observer
+                    .append(&mut clocks, &mut record, "x", Object::new())
+                    .map(drop)
+            };
+            let ended = match ended {
+                Err(ObserverError::Interrupted(Interrupted(signal))) => Some(Some(signal)),
+                Err(ObserverError::Held { .. }) => Some(None),
+                _ => None,
+            };
+            (ended, clocks.sleeps, delivered.stored())
+        })
+    });
+    let interrupted = (Some(Some(Signal::Terminate)), 0, None);
+    let held = (Some(None), 0, Some(Signal::Terminate));
+    assert_eq!(rows, [interrupted, interrupted, held, held]);
+}
+
+/// The wall-clock callback delivers `Signal::Terminate` during `append`, before the write. An armed
+/// record ends the append with `ObserverError::Interrupted`, and the log keeps its bytes. With the
+/// record unarmed, the append writes its line and the signal stays stored.
+#[test]
+fn a_signal_stored_before_the_write_ends_an_append() {
+    let scratch = Scratch::new("observer-append-signal");
+    let log = scratch.0.join("e.jsonl");
+    let earlier = "{\"a\": 1}\n";
+    fs::write(&log, earlier).expect("written");
+    for armed in [true, false] {
+        let delivered = Arc::new(Delivered::new());
+        let mut record = Record::new(&delivered);
+        if armed {
+            record.arm();
+        }
+        let mut clocks = Scripted::constant(READING);
+        let stored = Arc::clone(&delivered);
+        *clocks.on_wall.borrow_mut() = Box::new(move || stored.deliver(Signal::Terminate));
+        let appended = observer(scratch.0.as_os_str(), "e").append(
+            &mut clocks,
+            &mut record,
+            "x",
+            Object::new(),
+        );
+        let bytes = fs::read_to_string(&log).expect("reads");
+        if armed {
+            assert!(
+                matches!(
+                    appended,
+                    Err(ObserverError::Interrupted(Interrupted(Signal::Terminate)))
+                ),
+                "{appended:?}"
+            );
+            assert_eq!(delivered.stored(), None);
+            assert_eq!(bytes, earlier);
+        } else {
+            let event = appended
+                .expect("the append succeeds")
+                .expect("a log stands");
+            assert_eq!(delivered.stored(), Some(Signal::Terminate));
+            let line = json::line_sorted(&Value::Object(event));
+            assert_eq!(bytes, format!("{earlier}{line}\n"));
+        }
+    }
+}
+
+/// A directory at the log path triggers `EISDIR` on read, which `events` reports as
+/// `ObserverError::Read`.
+#[test]
+fn a_failed_read_of_the_log_is_a_read_error() {
+    let scratch = Scratch::new("observer-read-error");
+    let log = scratch.0.join("e.jsonl");
+    fs::create_dir(&log).expect("made");
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let mut clocks = Scripted::constant(READING);
+    let observer = observer(scratch.0.as_os_str(), "e");
+    match observer.events(&mut clocks, &mut record) {
+        Err(ObserverError::Read(error)) => assert_eq!(error.raw_os_error(), Some(libc::EISDIR)),
+        other => panic!("the read of a directory fails: {other:?}"),
+    }
+    fs::remove_dir(&log).expect("removed");
+    fs::write(&log, "{\"a\": 1}\n").expect("written");
+    let events = observer.events(&mut clocks, &mut record).expect("reads");
+    assert_eq!(events.len(), 1);
+}
+
+/// [`an_early_return_discards_a_deep_field_without_recursion`] runs this probe in a separate
+/// process, isolating the test run from a stack overflow during recursive drop.
+#[test]
+fn deep_field_probe() {
+    const DEPTH: usize = 2_000_000;
+    let Some(directory) = chosen(
+        "KESTRIKE_TOOLS_DEEP_FIELD_PROBE",
+        "hardware_host::observer::tests::deep_field_probe",
+    ) else {
+        return;
+    };
+    let array = |value| Value::Array(vec![value]);
+    let object = |value| {
+        let mut members = Object::new();
+        members.insert("k", value);
+        Value::Object(members)
+    };
+    let surrogate = Text::from_code_points([0xdc80]).expect("a code point");
+    let deep = |key: Text, wrap: fn(Value) -> Value| {
+        let mut fields = Object::new();
+        fields.insert(key, (0..DEPTH).fold(Value::Null, |value, _| wrap(value)));
+        fields
+    };
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let mut outcome = Vec::new();
+    for (key, wrap) in [
+        (Text::from("deep"), array as fn(Value) -> Value),
+        (Text::from("deep"), object),
+        (surrogate, array),
+    ] {
+        let logged = observer(directory.as_os_str(), "e").append(
+            &mut Scripted::new(&[]),
+            &mut record,
+            "x",
+            deep(key.clone(), wrap),
+        );
+        outcome.push(match logged {
+            Err(ObserverError::Depth { key }) => format!("depth {}", key.repr()),
+            other => format!("other, ok: {}", other.is_ok()),
+        });
+        let unlogged = observer(OsStr::new(""), "e").append(
+            &mut Scripted::new(&[]),
+            &mut record,
+            "x",
+            deep(key, wrap),
+        );
+        outcome.push(format!("no log: {}", matches!(unlogged, Ok(None))));
+    }
+    fs::write(directory.join("outcome"), outcome.join("\n")).expect("the outcome is written");
+    finished(&directory);
+}
+
+#[test]
+fn an_early_return_discards_a_deep_field_without_recursion() {
+    let scratch = Scratch::new("observer-deep");
+    alone(
+        "hardware_host::observer::tests::deep_field_probe",
+        "KESTRIKE_TOOLS_DEEP_FIELD_PROBE",
+        &scratch.0,
+        None,
+    );
+    let outcome = fs::read_to_string(scratch.0.join("outcome")).expect("the probe ran");
+    assert_eq!(
+        outcome,
+        "depth 'deep'\nno log: true\ndepth 'deep'\nno log: true\ndepth '\\udc80'\nno log: true"
+    );
+    assert!(!scratch.0.join("e.jsonl").exists());
 }

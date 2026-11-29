@@ -27,10 +27,14 @@ pub struct Reservation {
 /// Opens `<directory>/fis.lock`, by its spelling in the form of [`paths::pure_bytes`], for reading and
 /// writing, made with mode 0644 when absent and refused where a link stands at the name, and takes
 /// `flock(LOCK_EX | LOCK_NB)`. A `flock` that a signal interrupts runs again; every other refused
-/// attempt closes the file once and gives none. Where the open lands on descriptor 0, 1 or 2, the
-/// reservation keeps a close-on-exec duplicate of it at 3 or above, which shares the open file
-/// description and so the lock, and closes the low number, so a child's standard streams never take
-/// the reservation's number.
+/// attempt makes `reserve_host` close the file once and return `Ok(None)` if the close succeeds.
+///
+/// `reserve_host` attempts the lock before it reads the descriptor's number. If another process
+/// holds the lock, `reserve_host` takes the refusal path for every descriptor number, including 0, 1
+/// and 2. Where the lock is taken on descriptor 0, 1 or 2, `reserve_host` calls [`File::try_clone`],
+/// which duplicates the descriptor close-on-exec with `F_DUPFD_CLOEXEC` from a minimum of 3, keeps
+/// the duplicate and closes the low number. The duplicate shares the open file description and so
+/// the lock, and the low number is vacant after the close.
 ///
 /// The reservation excludes the participants that take the same lock on their own: a caller takes it
 /// before it reads the custody markers with [`held_custody`](super::held_custody) and holds it, itself
@@ -39,10 +43,12 @@ pub struct Reservation {
 ///
 /// # Errors
 ///
-/// The open's error, the duplication's error, and the close's error after a refused attempt.
+/// `reserve_host` returns the open's error, and the close's error after a refused attempt. With the
+/// lock taken on descriptor 0, 1 or 2, it returns the duplication's error or the error of closing the
+/// low descriptor, and drops the reservation's remaining descriptor, which frees the lock.
 pub fn reserve_host(directory: &Path) -> io::Result<Option<Reservation>> {
     let joined = directory.join("fis.lock");
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
@@ -51,19 +57,20 @@ pub fn reserve_host(directory: &Path) -> io::Result<Option<Reservation>> {
         .open(OsStr::from_bytes(&paths::pure_bytes(
             joined.as_os_str().as_bytes(),
         )))?;
-    if file.as_raw_fd() <= libc::STDERR_FILENO {
-        let high = file.try_clone()?;
-        fixtures::close(file)?;
-        file = high;
-    }
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(Some(Reservation { file })),
+            Ok(()) => break,
             Err(std::fs::TryLockError::Error(error))
                 if error.kind() == io::ErrorKind::Interrupted => {}
             Err(_) => return fixtures::close(file).map(|()| None),
         }
     }
+    if file.as_raw_fd() > libc::STDERR_FILENO {
+        return Ok(Some(Reservation { file }));
+    }
+    let high = file.try_clone()?;
+    fixtures::close(file)?;
+    Ok(Some(Reservation { file: high }))
 }
 
 impl Reservation {
@@ -72,9 +79,16 @@ impl Reservation {
     /// command is consumed, so no later start reuses the descriptor's number after the value drops.
     /// Every other descriptor the parent holds without close-on-exec reaches the child as well.
     ///
+    /// `spawn_holding` calls [`admitted`](super::start::admitted) after it registers its closure and
+    /// before the spawn. If `admitted` refuses, `spawn_holding` returns the error before spawning. A
+    /// `pre_exec` closure the caller registered on `command` earlier runs in the child before the
+    /// closure `spawn_holding` registers, so the caller's closures must leave the reservation's file
+    /// open at its number. The child starts with `SIGXFSZ` ignored where the caller ignores it.
+    ///
     /// # Errors
     ///
-    /// The error of the start, the flag's change in the child included.
+    /// `spawn_holding` returns the refusal of `admitted`, or the error of the spawn, which includes a
+    /// failed flag change in the child.
     pub fn spawn_holding(&self, mut command: Command) -> io::Result<Child> {
         let fd = self.file.as_raw_fd();
         // SAFETY: the closure runs in the child between fork and exec and calls `fcntl` alone, which is
@@ -82,7 +96,10 @@ impl Reservation {
         // parent for the whole of `spawn` because `self` is borrowed across it, so the child's copy
         // stands at the same number when the closure runs. `reserve_host` keeps the descriptor at 3 or
         // above, and the child's standard-stream setup, which runs before this closure, writes 0, 1 and
-        // 2 alone, so it leaves that number as it is.
+        // 2 alone, so it leaves that number as it is. A `pre_exec` closure the caller registered on
+        // `command` earlier runs before this one. If `fd` is closed, the first `fcntl` returns -1 and
+        // sets `errno` to `EBADF`. If a caller closure reuses `fd`, the flag operations target the
+        // replacement descriptor.
         unsafe {
             command.pre_exec(move || {
                 let flags = libc::fcntl(fd, libc::F_GETFD);
@@ -92,6 +109,7 @@ impl Reservation {
                 Ok(())
             });
         }
+        super::start::admitted()?;
         command.spawn()
     }
 }
