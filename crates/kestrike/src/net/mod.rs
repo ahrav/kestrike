@@ -142,6 +142,10 @@ mod frame_differential_tests;
 #[cfg(test)]
 mod frame_kind_set_tests;
 #[cfg(test)]
+mod frame_put_ack_grant_tests;
+#[cfg(test)]
+mod frame_put_begin_duration_tests;
+#[cfg(test)]
 mod frame_put_result_tests;
 #[cfg(any(test, fuzzing))]
 mod frame_reference;
