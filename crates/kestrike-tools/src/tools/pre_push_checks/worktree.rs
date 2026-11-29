@@ -16,7 +16,9 @@
 //! refuses, before the tool reads its standard input, a parent that a user other than the tool's real
 //! user and root owns, and a parent or a directory above it whose mode gives its group or every user
 //! write access without the sticky bit. The directories above are those in which the parent's path looks
-//! a name up, from the root down and through the links on the way. [`make_tree`] reads those statuses
+//! a name up, from the root down and through the links on the way. A directory in which the path looks
+//! up only `..` is exempt from the mode test: `..` resolves to the directory's parent, and moving the
+//! directory takes write access to that parent, which is judged. [`make_tree`] reads those statuses
 //! again before each directory it makes. A sticky directory passes, since only an entry's owner, the
 //! directory's owner and root can rename the entry there, so `/tmp` passes. Any user can make a link in
 //! such a directory and replace it later, so [`scratch`] also refuses a parent whose path passes through
@@ -34,7 +36,6 @@
 //! Root is unmapped when [`OVERFLOW`], which the initial namespace's root owns, reads as owned by the overflow id and no range of the map covers that id, as in a namespace that maps the pushing user alone.
 //! Root and every other unmapped account then read as one owner. A directory with that owner passes the owner test inside a directory that gives its group and other users no write access, so `/`, `/home` and `/tmp` pass on the path to a user-owned `TMPDIR`.
 //! [`scratch`] rejects that `/tmp` as the scratch directory itself.
-//! If [`OVERFLOW`] or [`MAP`] is unreadable or malformed, the owner tests use each owner's reported id directly.
 //!
 //! [`scratch`] defers a missing path and a non-directory to [`make_tree`], which makes a worktree's
 //! directory only under a directory that the walk of the same call reached, and otherwise ends the push
@@ -162,6 +163,13 @@ enum Ended {
 /// failed checks' commands. Each check starts in `environ` with the worktree as its working directory and
 /// the tool's three streams, leading a process group of its own, and fails on any status but 0.
 ///
+/// When any check satisfies `placed(*check, linux)`, `run_checks` calls `row_lock` for
+/// `top.join(TOOLS_TARGET)` before creating the worktree directory. If `row_lock` succeeds,
+/// `run_checks` retains the lock through the worktree cleanup attempt.
+/// `run_checks` releases the lock if `cancel::gone` returns true for every recorded group leader.
+/// Otherwise, it drops its descriptor so that a process holding an inherited descriptor can keep
+/// the lock held.
+///
 /// # Errors
 ///
 /// The exit code where the push ends here: `128 + n` for a recorded signal, after a line that names the
@@ -231,7 +239,7 @@ pub(super) fn run_checks(
 struct Unit<'a> {
     target: PathBuf,
     lock: Result<&'a Held, &'a str>,
-    /// The process group of each `cargo` the row started, with the lock file of the resolved build
+    /// Each `cargo` the row started, kept unreaped, with the lock file of the resolved build
     /// directory that `cargo` was given.
     groups: Vec<(Child, PathBuf)>,
 }
@@ -861,7 +869,9 @@ pub(super) fn planted(owner: u32, holder: u32, user: u32, mapping: Mapping) -> b
 }
 
 /// `owner` identifies the directory's owner; `holder` is the parent directory's mode.
-/// `barred` rejects foreign-owned path directories, with one exception for a possible root owner.
+/// `barred` holds for a directory whose owner is foreign. An owner that reads as the unmapped
+/// overflow id passes under two conditions: root reads as that id too, and `holder` has neither a
+/// group nor an other write bit.
 pub(super) fn barred(owner: u32, holder: u32, user: u32, mapping: Mapping) -> bool {
     match mapping.unmapped(owner) {
         Some(root) => holder & SHARED != 0 || !root,
@@ -1086,6 +1096,8 @@ fn under(_: Option<File>) -> impl Fn(&str) -> Option<File> {
     |_| None
 }
 
+/// For a regular `file`, `content` returns the bytes read from the current offset and the owner UID
+/// if the read succeeds within `limit` bytes.
 fn content(file: File, limit: u64) -> Option<(Vec<u8>, u32)> {
     let owner = file.metadata().ok().filter(fs::Metadata::is_file)?.uid();
     let mut bytes = Vec::new();
@@ -1263,19 +1275,6 @@ pub(super) enum Gap {
     Looped,
 }
 
-/// `foreign_entry` resolves the absolute `path` from the root with `lstat`, following each link through
-/// its target, and judges each link with [`planted`] and each directory, `/` and the final one
-/// included, with [`barred`]. Before it looks a name up in a directory, it judges that directory's
-/// mode with [`writable`].
-/// A `..` component participates only in path resolution.
-/// `foreign_entry` checks each entry's mount with [`remapped`] and each link's directory with
-/// [`procfs_holds`].
-/// `foreign_entry` passes an entry that is `trusted` or one of its ancestors.
-///
-/// # Errors
-///
-/// [`Unusable::Fault`] where an `lstat` fails with another error than an absent path's, or a link
-/// cannot be read.
 pub(super) fn foreign_entry(
     trusted: Option<&Path>,
     path: &Path,
@@ -1294,6 +1293,20 @@ pub(super) fn foreign_entry(
     )
 }
 
+/// `walked` resolves the absolute `path` from the root with `lstat` and follows each link through its
+/// target. When `lstat` succeeds for `..`, `walked` removes the last component of the resolved path;
+/// `/..` stays `/`.
+/// `walked` judges each link with [`planted`] and each directory, `/` and the last one included,
+/// with [`barred`]. Before it looks up a name other than `..` in a directory, it judges that
+/// directory's mode with [`writable`].
+/// `walked` tests each entry's mount id from `mount` with [`remapped`], and each link's two
+/// filesystems from `links` with [`linked`].
+/// `walked` accepts `trusted` and each ancestor of `trusted`.
+///
+/// # Errors
+///
+/// [`Unusable::Fault`] for a relative `path`, for an `lstat` error other than an absent path's, for
+/// a link that cannot be read, and for a `mount` error other than `EPERM` and `EACCES`.
 pub(super) fn walked(
     trusted: Option<&Path>,
     path: &Path,
@@ -1708,6 +1721,10 @@ pub(super) fn checked(chosen: &OsStr) -> Result<PathBuf, Unusable> {
     checked_under(Path::new(PROC), None, chosen)
 }
 
+/// `checked_under` pins `root` once and hands that descriptor to the reader of [`checked_with`].
+/// On Linux, if pinning fails and `fs::symlink_metadata(root)` succeeds, `checked_under` reports
+/// [`Unusable::Unmounted`] unless cancellation or failure to resolve `chosen` to an absolute path
+/// takes precedence.
 pub(super) fn checked_under(
     root: &Path,
     trusted: Option<&Path>,
@@ -1733,6 +1750,9 @@ fn unread(chosen: &OsStr, refusal: impl FnOnce(PathBuf) -> Unusable) -> Unusable
     }
 }
 
+/// `checked_with` reads [`MOUNTS`], [`OVERFLOW`] and [`MAP`] through `file` and judges `chosen` by
+/// [`Reading::owners`]. When [`Reading::blind`] holds, `checked_with` reports [`Unusable::Blind`]
+/// unless cancellation or failure to resolve `chosen` to an absolute path takes precedence.
 pub(super) fn checked_with(
     file: impl Fn(&str, u64) -> Option<(Vec<u8>, u32)>,
     trusted: Option<&Path>,

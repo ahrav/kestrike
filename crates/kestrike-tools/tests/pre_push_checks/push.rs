@@ -27,6 +27,14 @@
 //! `STUB_LOG.build`, the count of its arguments and each argument on a line of its own to
 //! `STUB_LOG.args`, and its physical working directory to `STUB_LOG.cwd`, and exits with the value of
 //! `STUB_CARGO`, or 0.
+//!
+//! [`records`] and [`cases`] supply the record and test file contents for `tests/agent_hooks.rs`.
+//! [`hunks`] returns the worktree and staged text of both files.
+//! [`split_hunks`] sets up those [`Hunks`] in a repository, adds an untracked file, and sets
+//! two index flags. [`index_and_worktree`] returns a [`State`], each part's name mapped to its bytes:
+//! `HEAD`, the index and its flags, the staged and the unstaged diff, the status, the stashes, the
+//! refs, and through [`entries`] each entry beneath the worktree root. [`changed`] returns the names of the parts
+//! that differ between two states.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -1011,6 +1019,9 @@ pub fn index_and_worktree(top: &Path, git: &dyn Fn() -> Command) -> State {
     state
 }
 
+/// `entries` adds each entry below `top` to `state` as the part `LABEL/RELATIVE`, leaving out the
+/// top-level `.git`. A part's value is the entry's mode in octal and a space, followed by a regular
+/// file's bytes or a link's target. `entries` panics if a relative path is not valid UTF-8.
 pub fn entries(top: &Path, label: &str, state: &mut State) {
     let mut dirs = vec![top.to_path_buf()];
     while let Some(dir) = dirs.pop() {

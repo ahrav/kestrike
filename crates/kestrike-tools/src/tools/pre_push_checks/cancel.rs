@@ -128,6 +128,8 @@ pub(super) fn wait(child: &mut Child, done: impl FnMut() -> bool) -> Result<Exit
     waited(child, ended, done)
 }
 
+/// `kept` returns whether `child` exited with status 0 and leaves `child` unreaped, so its process
+/// id stays reserved until `child` is reaped.
 pub(super) fn kept(child: &mut Child) -> Result<bool, Unwaited> {
     watched(child, ended, || true, false)?;
     state(child)
@@ -275,6 +277,9 @@ fn halt(child: &mut Child, exited: bool, reap: bool) -> io::Result<()> {
     grouped.and(reaped)
 }
 
+/// `gone` starts probing the group when `leader.try_wait()` returns `Ok(Some(_))` or `Err(_)`, and
+/// returns `true` when the probe reports `ESRCH`. Otherwise, `gone` returns `false` at the first
+/// elapsed-time check at or beyond [`GROUP_WAIT`].
 pub(super) fn gone(leader: &mut Child) -> bool {
     probed(leader, |group| {
         // SAFETY: `killpg` with signal 0 sends nothing and touches no memory of the caller.

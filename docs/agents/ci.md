@@ -1525,7 +1525,15 @@ it classifies as foreign, and one whose mode, or the mode of a
 directory its path is reached through, from the root down and through links,
 gives its group or every user write access without the sticky bit: such a
 user could swap a worktree or a directory on the way between the
-steps that name them. It also refuses a directory there whose path passes
+steps that name them. A directory in which the path looks up only `..` is
+not judged by its mode: `..` resolves to that directory's parent whatever
+its entries are, and moving the directory takes write access to that
+parent, which is judged. So `TMPDIR=BASE/shared/../private` passes where
+`BASE/shared` has mode 0777, and `BASE/shared/inner` is refused. The tool
+holds one path as it walks and drops that path's last name at a `..`, as
+the kernel does. A `TMPDIR` whose absolute path holds `PATH_MAX` bytes or
+more, 4096 on Linux, ends the push before any status is read, with exit 1
+and `pre-push-checks: PATH: File name too long (os error 36)`. It also refuses a directory there whose path passes
 through a link whose reported owner it classifies as foreign, in a directory
 its group or every user can write, a sticky one included, since a user who
 owns such a link can replace it. A link with such an owner is trusted where
@@ -1547,11 +1555,17 @@ that passes through a link in a directory on procfs, as
 `/proc/<pid>/fd/<n>` and `/proc/<pid>/root` are, is refused with exit 2 and
 a sentence that names the link: the kernel follows such a link to a place
 its text does not name, and the remedy is a `TMPDIR` that names the
-directory by its own path. The tool asks for the filesystem of the
+directory by its own path. `/proc/self` is itself such a link, so a path
+through it is refused too, and so is a path through an ordinary link whose
+target passes through one. The tool asks for the filesystem of the
 directory that holds a link, by the directory's path, and of the link
 itself; where either is procfs the link is refused, and where either query
 fails the link is refused with a sentence that says its filesystem cannot
-be read. The scratch walk refuses a mount it identifies as
+be read. The query of the link itself is an `fstatfs` on a descriptor
+opened with `O_PATH`, which Linux answers from 3.12. That is the oldest
+kernel the check supports: on an older one every link on a scratch path is
+refused so, and the three files of procfs, which the tool tests the same
+way, read as absent. The scratch walk refuses a mount it identifies as
 ID-mapped; where the kernel cannot report that attribute, a directory
 another account owns can still appear to belong to you or root, so choose a
 private `TMPDIR` reached only through mounts that are not ID-mapped, or push
@@ -1564,8 +1578,17 @@ only the judged mount's own line is parsed. An entry whose mount has the option 
 among its per-mount options, the line's sixth field, is refused with exit 2
 and a sentence that names the entry, and so is an entry whose mount id the
 listing does not hold on exactly one line that goes on behind its options to
-the separator `-` and three more fields, as with a
-listing that cannot be read. Inside a plain chroot whose directory is no
+the separator `-` and the filesystem's type, as with a
+listing that cannot be read. The kernel writes a line feed in a field ahead
+of the separator as an escape. Behind the type, a filesystem that prints
+its own source, as CIFS does, or its own options can write a raw line feed,
+which cuts the line there; the judged mount's line is read by its part
+ahead of the cut. Text behind such a line feed that reads as a line of the
+judged mount's id gives that id two lines, which is a refusal. The listing
+is read once, ahead of the walk, so a mount that the walk's own lookups
+bring up, an automount, is missing from it: that push is refused for a
+mount the listing does not hold, and the next push finds the mount listed
+and passes. Inside a plain chroot whose directory is no
 mount, the listing leaves out the mount that holds `/`, so every push is
 refused for `/`; the remedy is to make the chroot's directory a mount first
 (`mount --bind DIR DIR` before `chroot`), or to push outside it. The kernel reports the mount id from Linux 5.8,
@@ -1575,7 +1598,23 @@ id, no such mount exists and the walk goes on by the reported owner. Two
 mounts stay outside the test: an overlay whose lower layers are ID-mapped
 shows translated owners and its own line carries no such option, and a
 filesystem whose server chooses the owners it reports, as a FUSE mount with
-`allow_other` can, is read as it reports. The tool reads no mount's id map.
+`allow_other` can, is read as it reports: an account that mounts such a
+filesystem on a directory of its own in a sticky directory can report the
+mount's root as root's and a directory below it as the pusher's, and a
+`TMPDIR` there passes. For an account other than root, `allow_other` takes
+`user_allow_other` in `/etc/fuse.conf`, which the host's administrator
+sets (Refs #557). The tool reads no mount's id map. The tool calls `statx`
+by its system call number with the call's five arguments, the form the Rust
+standard library uses: glibc before 2.28 and musl before 1.2.5 have no
+wrapper for the call, and the call by number builds against both. musl's
+`syscall` reads a sixth argument word, which the kernel does not use for
+this call. The tool takes the mount id only where `statx` also reports the
+entry's inode number and that number is the one `lstat` gave. Where the
+kernel refuses the call with `EPERM` or `EACCES`, as a sandbox's
+system-call filter does, the tool refuses the scratch directory with exit 2
+and a sentence that names the call and the entry, and the remedy is a
+sandbox that allows `statx`; another failure of the call ends the push with
+exit 1.
 The tool
 reads the statuses again before each worktree it adds under the scratch
 directory, and makes that worktree's directory only where this second read
@@ -1584,7 +1623,10 @@ where a name on the way is absent then, where an entry on the path is a
 file, or where the path passes through more than 40 links,
 the push ends with exit 1 and a `pre-push-checks: ` line that names the
 scratch directory and the entry, and so it does where the kernel resolves
-the path to another entry than its names and links give. The comparison is of the directory's identity at the check; the
+the path to another entry than its names and links give. It ends the same
+way, with a line that names the entry and the system's error, where an
+`lstat` on the way fails with another error than an absent name's, where a
+link cannot be read, and where a relative `TMPDIR` cannot be made absolute. The comparison is of the directory's identity at the check; the
 `mkdir` that follows names the path again, through directories that passed
 the walk. A push that adds no worktree
 under the scratch directory does not end for a path that names no directory. A default `/tmp` that is sticky and reports root as its owner
@@ -1616,7 +1658,10 @@ namespace that maps the pushing user alone. The tool cannot tell root's
 directory from another unmapped account's there, and passes a directory with
 that owner where the directory that holds it gives its group and other users
 no write access: such a `/`, `/home` and `/tmp` pass on the way to a `TMPDIR`
-the user owns, and such a `/tmp` is refused as the scratch directory itself.
+the user owns, and such a `/tmp` is refused as the scratch directory itself,
+with
+`pre-push: the scratch directory /tmp reads as owned by the user id ID, which is neither your id nor one the tool takes for root's; set TMPDIR to a private directory, one that you own and only you can write`,
+where ID is the id the tool read.
 In a namespace that maps the initial namespace's root, as the map `0 0 1`
 beside the pusher's line does, the file's owner reads as the id root is
 mapped to and a directory
@@ -1639,7 +1684,15 @@ remedy is a push outside that container, or from a host or a user
 namespace whose root directory the pusher or the initial namespace's root
 owns. A pusher that is not id 0 inside a rootless container whose root
 directory belongs to the container's root is refused so. Where the map
-cannot be read, owners are compared by their reported ids, 0 included. Where a range of the map covers the overflow
+cannot be read, on Linux, a reported owner of 0 that is not the pusher's is
+root's only where the owner of the overflow file reads as 0, the rule the
+host stop row has; where that owner reads otherwise, an owner of 0 is
+another account's and is refused as one. Where neither file can be read,
+as in a tree with no procfs or under a sandbox that hides both, the tool
+refuses the scratch directory with exit 2 and
+`pre-push: the scratch directory PATH is refused: the tool can read neither /proc/self/uid_map nor /proc/sys/kernel/overflowuid, so it cannot tell whether a directory that reads as owned by 0 is root's; mount procfs at /proc, or push from a sandbox that lets the tool read one of the two files`.
+On a system that is not Linux, owners are compared by their reported ids,
+0 included. Where a range of the map covers the overflow
 id there is no exception either: a directory that reads as that id is
 refused. The tool takes its three files from procfs alone. It opens `/proc`
 itself without following a link and requires procfs's root directory there,
@@ -1647,18 +1700,28 @@ by the filesystem's type and the inode number 1. On Linux, where an entry
 stands at `/proc` and is no such directory (a link, a plain directory,
 another filesystem, or one whose query fails), the tool refuses the scratch
 directory with exit 2 and a sentence that says to mount procfs at `/proc`;
-where nothing stands at `/proc`, the three files read as absent. It opens each name
+where nothing stands at `/proc`, the three files read as absent, which on
+Linux is the refusal above for two files that cannot be read. The tool
+pins that directory once and reads the three files through it. It opens each name
 below that directory without following a link, and the process's own
-directory by the id that the link `self` holds there. A file on a
+directory by the id that the link `self` holds there. It opens a file's
+name first with `O_PATH`, requires a regular file of procfs there, and only
+then opens the name for reading, beneath the same directory descriptor, and
+repeats both tests on the descriptor it reads: a device node that stands at
+the name is refused before any open for reading. A file on a
 filesystem that does not report itself as procfs is not read, and another
-entry of procfs bound over a file's name is read as that file. Where the map
+entry of procfs bound over a file's name is read as that file. A mount over
+a directory below the pinned one (`/proc/<pid>`, `sys`, `sys/kernel`) is
+not tested either. Both take the right to mount in the pusher's mount
+namespace. Where the map
 cannot be read, is no regular file, is longer than the tool's bound for it
 (340 lines of 33 bytes, which the kernel's own text stays within), or has a
 text of another form (a missing final line feed, a line
 that is not three decimal numbers, a number written with a leading zero, a
 range of length 0, ranges that overlap
 or pass the largest id 4294967294), there is no exception, and the tool
-compares each owner with root's id and the pushing user's alone, once the
+compares each owner with root's id and the pushing user's alone, taking a
+reported 0 for root's as the rule for a map that cannot be read states, once the
 overflow id has passed the test above. A map that covers every id reads the
 same way where the owner of the overflow file reads as 0, as in the initial
 namespace; where that owner reads otherwise, an owner that reads as 0 or as
@@ -1851,7 +1914,14 @@ require:
   every such descriptor, where the row started no `cargo` or the process
   group of each `cargo` it started is gone: the tool asks `killpg` with
   signal 0 for at most one second and takes the group as gone where the
-  answer is `ESRCH`. It reads no listing of `/proc` for this. Where a group
+  answer is `ESRCH`. It reads no listing of `/proc` for this. The tool keeps
+  each `cargo` it started unreaped until this probe, also where a recorded
+  signal ended it, so the group's number names no other group before the
+  probe: the probe reaps that `cargo` and asks at once. From the reap on,
+  the number stays taken while another member of the group stands; where the
+  last one goes within the probe's second and another group takes the
+  number, the probe reads that group as the row's and the tool closes
+  without an unlock. Where a group
   still answers then, the tool closes its own descriptor without an unlock
   and then prints, unless a signal is recorded,
   `pre-push: TIP: a process of the row's process group PGID may still run, and the lock PATH stays held while it or a process it started holds the lock's descriptor; a later push that builds into that directory waits for it`
@@ -1959,7 +2029,10 @@ require:
   where nothing stands at `/proc`, the row fails with
   `the row can read neither /proc/self/uid_map nor /proc/sys/kernel/overflowuid, so it cannot tell whether a directory above the tip's worktree that reads as owned by 0 is root's; push from a sandbox that lets the tool read one of the two files`.
   An entry at `/proc` that is no procfs does not reach this test: the
-  scratch check refuses it first.
+  scratch check refuses it first. A file of procfs that is bound over the
+  name `sys/kernel/overflowuid` is read as that file, since the reader tests
+  the file system's type and the entry's kind and not which file of procfs
+  it opened; that takes the right to mount in the pusher's mount namespace.
   On a system that is not Linux the row compares the reported ids. The
   row reads no mount's options, so an ID-mapped mount is the scratch
   check's test alone (Refs #557). A Cargo or rustup entry (`.cargo`, `.cargo/config.toml`,
@@ -1984,11 +2057,19 @@ require:
   asks for the attribute `system.nfs4_acl` too, and only the answer that
   the file system takes no such attribute, or that the file has none, reads
   as no list. The check shows the absence of those two attributes
-  and of no other access model a server may keep. The allowance has three limits. A mount of the
-  same device between the top and an entry is not seen. Group ids are
-  compared as the user namespace shows them, so two groups of the host that
-  both read as the overflow id compare equal (Refs #557). And the snapshot
-  limit above holds for it. So a checkout made under a umask of 002, whose
+  and of no other access model a server may keep. The allowance has two limits: a mount of the
+  same device between the top and an entry is not seen, and the snapshot
+  limit above holds for it. Group ids are
+  compared as the user namespace shows them, where two groups of the host
+  that both read as the overflow group id would compare equal. So on Linux
+  the row gives no group write bit this allowance, on an entry or on a
+  directory below the top, where the top's group id is the id in
+  `/proc/sys/kernel/overflowgid`, which it reads through the procfs it
+  opened at `/proc`, or where that file cannot be read, and fails with
+  `its group can write PATHS, and the group id of the checkout's top TOP is the kernel's overflow group id or that id cannot be read from /proc/sys/kernel/overflowgid, so the id can stand for more than one group of the host; clear the group write bit of each named path, or give the checkout a group that this user namespace maps`.
+  The row reads no map of group ids, so a checkout whose group is the
+  host's own group of that id, `nobody` or `nogroup` under the default
+  65534, fails so too. So a checkout made under a umask of 002, whose
   top, `target`, `.cargo` and tracked configuration files carry the group's
   write bit and one group, runs the row, where the directories above its top
   pass too: a `.cargo` or a configuration file above the top that its group
