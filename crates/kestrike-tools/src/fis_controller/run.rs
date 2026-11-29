@@ -43,29 +43,36 @@
 //! window has passed, and else makes the target check with the window's deadline and ends where a
 //! failure stands, the case has exited or the window has passed.
 //!
+//! Each failure the run records goes through [`Episode::fail`], which reads the signal record first:
+//! where a signal stands under a record that is armed and not held, the run returns the interruption
+//! and records nothing, neither the failure nor the signal.
+//!
 //! The run stops nothing: each end leaves the case, the tag, the template and the reading in the
-//! episode's state for the phases after it. A token's 16 bytes come from `/dev/urandom`, with the
-//! bits of a version 4 UUID set.
+//! episode's state for the phases after it, with one exception: where the close of the case's log
+//! fails behind a start that succeeded, the run returns the close's error and the episode holds no
+//! case. A start a signal interrupted returns the interruption, whatever the close gives. A token's 16 bytes come from `/dev/urandom`, with the bits of a version 4 UUID set.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use super::aws::words;
 use super::bounds::{phase_bound, run_bound};
-use super::deadline::{call, now, start};
-use super::episode::{Episode, Invocation, Stopped, field, lane, linked};
+use super::deadline::{now, start};
+use super::episode::{Episode, Invocation, Stopped, field, linked};
+use super::error::Error;
 use super::failure::{Failure, SystemError, observer_failure};
 use super::marker::Moment;
-use super::replies::acknowledged;
+use super::replies::{acknowledged, ask};
 use super::seam::{Case, Launch, Seam};
 use super::seconds::{Seconds, whole_float};
 use super::section::{Status, Verdict};
 use super::targets::{Target, Targets, check_targets};
 use super::template::Template;
-use super::whole::{is_symlink, make_directory};
+use super::whole::{episode_file, is_symlink, make_directory};
 use crate::environ;
 use crate::fixtures::close;
 use crate::hardware_host::{
@@ -74,31 +81,41 @@ use crate::hardware_host::{
 use crate::host_stop::{Files, Record};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths;
+use crate::process::refuse_ignored_sigchld;
 use crate::python::{hex, str_of, truthy};
 use crate::shell;
 use crate::text::{Text, text};
-
-const MULTI_ATTACH_ONE: &str = "multi-attach-one";
 
 const RANDOM: &str = "/dev/urandom";
 
 impl<C: Case> Episode<'_, C> {
     /// Runs the episode from its first target check to the start's acknowledgement, as the module
-    /// states.
+    /// states. An episode runs once: a second call is refused and changes nothing. The run starts
+    /// children whose exits it reads, the calls', the revision's `git` and the case, so it is refused
+    /// at its entry where SIGCHLD is ignored or set with `SA_NOCLDWAIT`.
     ///
     /// # Errors
     ///
+    /// [`Failure::Refused`] for a second call, and for SIGCHLD ignored or set with `SA_NOCLDWAIT` or
+    /// a disposition that cannot be read, each before any call or start and with nothing recorded;
     /// [`Stopped::Rejected`] for a link at a mark's name, before the case starts; [`Stopped::Bound`]
-    /// for a bound past the largest float; [`Stopped::Failed`] for a step's failure: a call's or a
-    /// sleep's signal, a read of the clock, the observer log, the mappings file or `/dev/urandom`
-    /// that fails, the revision's `git`, the case's start or a look at its end, a `--lane` the shell
-    /// cannot split, the case log's open or close, and the marker's write.
+    /// for a bound past the largest float; [`Stopped::Failed`] for a step's failure, among them: a
+    /// call's or a sleep's signal, a read of the clock, of the observer log or of `/dev/urandom`
+    /// that fails, a profile whose `ready_seconds` or `duration_seconds` is absent or no number, the
+    /// revision's `git`, the case's start or a look at its end, a `--lane` the shell cannot split,
+    /// the case log's open or close, and the marker's write. A mappings file that cannot be read is
+    /// a refusal the target check records in the section and null in the launch identity.
     pub fn run<S: Seam<Case = C>>(
         &mut self,
         seam: &mut S,
         files: &impl Files,
         record: &mut Record<'_>,
     ) -> Result<(), Stopped> {
+        if self.ran {
+            return Err(Failure::Refused(Text::from("the episode has run once")).into());
+        }
+        self.ran = true;
+        refuse_ignored_sigchld().map_err(|reason| Failure::Refused(Text::from(reason)))?;
         if !self.checked(seam, record)? {
             return Ok(());
         }
@@ -135,7 +152,8 @@ impl<C: Case> Episode<'_, C> {
             self.template_id.clone().map_or(Value::Null, Value::String),
         );
         let Some(template) = self.template_id.clone() else {
-            self.section.fail(
+            self.fail(
+                record,
                 Verdict::Inconclusive,
                 text!(
                     "the experiment template was not created; one tagged ",
@@ -143,7 +161,7 @@ impl<C: Case> Episode<'_, C> {
                     " may remain"
                 ),
                 Some(Status::FailedToInject),
-            );
+            )?;
             return Ok(());
         };
         if self.failed() || !self.checked(seam, record)? {
@@ -163,11 +181,12 @@ impl<C: Case> Episode<'_, C> {
             } else {
                 "the experiment did not start"
             };
-            self.section.fail(
+            self.fail(
+                record,
                 Verdict::Inconclusive,
                 Text::from(reason),
                 Some(Status::FailedToInject),
-            );
+            )?;
             return Ok(());
         };
         self.insert("experiment_id", Value::String(experiment.clone()));
@@ -185,8 +204,8 @@ impl<C: Case> Episode<'_, C> {
     ) -> Result<Value, Stopped> {
         let invocation = self.invocation;
         let profile = self.profile;
-        let (lane_profile, lane_role) = lane(profile)?;
-        let patience = phase_bound(profile, self.operator, invocation.aws_seconds)?;
+        let (lane_profile, lane_role) = (self.lane_profile.clone(), self.lane_role.clone());
+        let patience = bound(phase_bound(profile, self.operator, invocation.aws_seconds))?;
         let environment = vec![
             variable(
                 "KESTRIKE_FIS_TIMEOUT_US",
@@ -205,11 +224,7 @@ impl<C: Case> Episode<'_, C> {
             if is_symlink(files, mark)? {
                 return Err(linked("the mark ", mark));
             }
-            if let Err(error) = fs::remove_file(mark)
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                return Err(SystemError::of(&error, &[mark]).into());
-            }
+            remove_mark(mark)?;
         }
         let argv = case_words(&invocation, &lane_profile, &lane_role)?;
         let mappings = environ::get(invocation.environ, "KESTRIKE_MAPPINGS")
@@ -236,14 +251,10 @@ impl<C: Case> Episode<'_, C> {
             reservation: invocation.reservation,
         };
         let started = start(seam, record, &launch);
-        let closed = close(log).map_err(|error| Failure::System(SystemError::of(&error, &[])));
-        // The case is recorded only behind a close that succeeded: a failed close returns its error
-        // with the started case unrecorded, whichever way the start ended.
-        closed?;
-        self.case = Some(started?);
+        self.case = Some(behind_close(started, close(log))?);
         let reading = now(seam.clocks())?;
-        let bound = run_bound(profile, self.operator, invocation.aws_seconds)?;
-        self.deadlines.set_run(Some(reading + bound));
+        let run = bound(run_bound(profile, self.operator, invocation.aws_seconds))?;
+        self.deadlines.set_run(Some(reading + run));
         Ok(frontier)
     }
 
@@ -253,10 +264,11 @@ impl<C: Case> Episode<'_, C> {
     fn open_case_log(&mut self, files: &impl Files) -> Result<File, Stopped> {
         let resolved = paths::resolve(Path::new(self.invocation.artifacts))
             .map_err(|error| SystemError::of(&error, &[]))?;
-        let mut name = OsString::from("fis-");
-        name.push(self.invocation.episode);
-        name.push(".case.log");
-        let path = resolved.join(name);
+        let path = episode_file(
+            resolved.as_os_str().as_bytes(),
+            self.invocation.episode,
+            ".case.log",
+        );
         self.case_log = Some(path.clone());
         make_directory(files, &resolved)?;
         let log = OpenOptions::new()
@@ -270,9 +282,9 @@ impl<C: Case> Episode<'_, C> {
         Ok(log)
     }
 
-    /// The target check with no deadline, then whether the section records no failure. The run
-    /// reads the section and not the check's answer, so a check the run's deadline cut, which
-    /// records nothing, lets the run go on.
+    /// The target check with no deadline, then whether the section records no failure. With no
+    /// deadline no check is cut: a describe with no reply, one the run's deadline left no time for
+    /// among them, is recorded as `INCONCLUSIVE`, and the run ends there.
     fn checked<S: Seam>(&mut self, seam: &mut S, record: &mut Record<'_>) -> Result<bool, Failure> {
         self.validate(seam, record, None)?;
         Ok(!self.failed())
@@ -286,8 +298,10 @@ impl<C: Case> Episode<'_, C> {
         self.deadlines.window(seam.clocks(), effect)
     }
 
-    /// The highest `ordinal` of the observer log's events, compared as Python's `max` compares them,
-    /// or 0 for a log with no event.
+    /// The highest `ordinal` of the observer log's events, or 0 for a log with no event. Each
+    /// ordinal behind the first is compared with the highest so far by [`past`], which orders two
+    /// strings and two numbers, a boolean as 0 or 1, and refuses every other pair; a log's one
+    /// ordinal is its highest whatever its kind.
     fn frontier<S: Seam>(&self, seam: &mut S, record: &mut Record<'_>) -> Result<Value, Failure> {
         let observer = &self.observer;
         let refused = |error: EventError| observer_failure(ObserverError::Event(error), observer);
@@ -323,8 +337,8 @@ impl<C: Case> Episode<'_, C> {
         deadline: f64,
         frontier: &Value,
     ) -> Result<bool, Failure> {
-        let (_, role) = lane(self.profile)?;
-        let multi = matches!(field(self.profile, "attachment")?, Value::String(mode) if *mode == MULTI_ATTACH_ONE);
+        let role = self.lane_role.clone();
+        let multi = self.multi_attach;
         let mut unverified = false;
         loop {
             let found = self
@@ -335,11 +349,12 @@ impl<C: Case> Episode<'_, C> {
                 break;
             }
             if self.case_exited()? || now(seam.clocks())? > deadline {
-                self.section.fail(
+                self.fail(
+                    record,
                     Verdict::Inconclusive,
                     Text::from("the case ended or stalled before its readiness"),
                     None,
-                );
+                )?;
                 return Ok(false);
             }
             if multi && !unverified {
@@ -349,11 +364,12 @@ impl<C: Case> Episode<'_, C> {
                 .nap(seam.clocks(), record, &[Some(deadline)])?;
         }
         if unverified {
-            self.section.fail(
+            self.fail(
+                record,
                 Verdict::Inconclusive,
                 Text::from("the volumes were not described before the readiness deadline"),
                 None,
-            );
+            )?;
             return Ok(false);
         }
         Ok(true)
@@ -382,11 +398,45 @@ impl<C: Case> Episode<'_, C> {
         Ok(match checked {
             Target::Eligible => true,
             Target::Refused(verdict, reason) => {
-                self.section.fail(verdict, reason, None);
+                self.fail(record, verdict, reason, None)?;
                 false
             }
             Target::Cut => false,
         })
+    }
+
+    /// Behind a request no reply acknowledged: false where the window of `deadline` has passed, else
+    /// one poll's sleep cut at the deadline, then true.
+    fn napped<S: Seam>(
+        &self,
+        seam: &mut S,
+        record: &mut Record<'_>,
+        deadline: f64,
+    ) -> Result<bool, Failure> {
+        if now(seam.clocks())? > deadline {
+            return Ok(false);
+        }
+        self.deadlines
+            .nap(seam.clocks(), record, &[Some(deadline)])?;
+        Ok(true)
+    }
+
+    /// Reads the signal record, then records a failure in the section as [`Section::fail`] does. A
+    /// signal that stands under a record that is armed and not held returns with nothing recorded, as
+    /// [`Record::read`] raises it, so a failure the interrupted step was about
+    /// to record never stands beside the interruption, which the caller records once.
+    ///
+    /// [`Section::fail`]: super::section::Section::fail
+    pub(super) fn fail(
+        &mut self,
+        record: &mut Record<'_>,
+        verdict: Verdict,
+        reason: Text,
+        status: Option<Status>,
+    ) -> Result<(), Failure> {
+        record.read()?;
+        self.section.fail(verdict, reason, status);
+        Ok(())
     }
 
     /// Whether the section's `first_failure` is truthy.
@@ -414,12 +464,14 @@ impl<C: Case> Episode<'_, C> {
     /// Creates the experiment template under the client token `tag`: `fis create-experiment-template
     /// --cli-input-json <document> --client-token <tag>`, the document as [`json::line`] writes the
     /// template, sent in one effect window until a reply acknowledges a template, whose ID it returns;
-    /// none once the window has passed. FIS answers a repeated token with the template it created.
+    /// none once the window has passed. Each request goes through [`ask`], so words that no OS
+    /// argument can carry read the record and are no reply. FIS answers a repeated token with the
+    /// template it created.
     ///
     /// # Errors
     ///
     /// [`Failure::Unreadable`] for a profile the template cannot be built from; a clock's read, and
-    /// a call's or a sleep's signal.
+    /// a call's, a record read's or a sleep's signal.
     fn create<S: Seam>(
         &mut self,
         seam: &mut S,
@@ -442,21 +494,22 @@ impl<C: Case> Episode<'_, C> {
         );
         let deadline = self.effect_window(seam)?;
         loop {
-            let created = match &words {
-                Some(words) => call(seam, &self.deadlines, record, words, Some(deadline))?,
-                None => None,
-            };
+            let created = ask(
+                seam,
+                &self.deadlines,
+                record,
+                words.as_deref(),
+                Some(deadline),
+            )?;
             if let Some(id) = created
                 .as_ref()
                 .and_then(|reply| acknowledged(reply, "experimentTemplate"))
             {
                 return Ok(Some(id.clone()));
             }
-            if now(seam.clocks())? > deadline {
+            if !self.napped(seam, record, deadline)? {
                 return Ok(None);
             }
-            self.deadlines
-                .nap(seam.clocks(), record, &[Some(deadline)])?;
         }
     }
 
@@ -465,14 +518,16 @@ impl<C: Case> Episode<'_, C> {
     /// --experiment-template-id <template> --client-token <token> --tags request=<token>`, sent in
     /// one effect window until a reply acknowledges an experiment, whose ID it returns. It returns
     /// none where the case has exited before a request, clearing the start's reading before the
-    /// first; and, before a resend, where the window has passed, or where the target check with the
-    /// window's deadline leaves a failure standing, the case exited or the window passed. FIS answers
-    /// a repeated token with the experiment it started.
+    /// first, which a look that fails there clears too; and, before a resend, where the window has passed, or where the target check with the
+    /// window's deadline leaves a failure standing, the case exited or the window passed. Each
+    /// request goes through [`ask`], so words that no OS argument can carry read the record and are
+    /// no reply. FIS answers a repeated token with the experiment it started.
     ///
     /// # Errors
     ///
     /// [`Failure::Unreadable`] for a section with no `start_token`, before any request; a clock's
-    /// read, a look at the case's end, the target check's errors, and a call's or a sleep's signal.
+    /// read, a look at the case's end, the target check's errors, and a call's, a record read's or a
+    /// sleep's signal.
     fn start_experiment<S: Seam<Case = C>>(
         &mut self,
         seam: &mut S,
@@ -504,10 +559,11 @@ impl<C: Case> Episode<'_, C> {
         let deadline = self.effect_window(seam)?;
         let mut first = true;
         loop {
-            if self.case_exited()? {
-                if first {
-                    self.requested_ns = None;
-                }
+            let exited = self.case_exited();
+            if first && !matches!(exited, Ok(false)) {
+                self.requested_ns = None;
+            }
+            if exited? {
                 return Ok(None);
             }
             if !first {
@@ -520,23 +576,60 @@ impl<C: Case> Episode<'_, C> {
                 }
             }
             first = false;
-            let started = match &words {
-                Some(words) => call(seam, &self.deadlines, record, words, Some(deadline))?,
-                None => None,
-            };
+            let started = ask(
+                seam,
+                &self.deadlines,
+                record,
+                words.as_deref(),
+                Some(deadline),
+            )?;
             if let Some(id) = started
                 .as_ref()
                 .and_then(|reply| acknowledged(reply, "experiment"))
             {
                 return Ok(Some(id.clone()));
             }
-            if now(seam.clocks())? > deadline {
+            if !self.napped(seam, record, deadline)? {
                 return Ok(None);
             }
-            self.deadlines
-                .nap(seam.clocks(), record, &[Some(deadline)])?;
         }
     }
+}
+
+/// The started case behind the close of its log: a start a signal interrupted stays the
+/// interruption whatever the close gave, so the caller records the interruption; else the close's
+/// error where the close failed, whichever way the start ended; else the start's result.
+fn behind_close<C>(started: Result<C, Failure>, closed: io::Result<()>) -> Result<C, Failure> {
+    if let Err(Failure::Interrupted(signal)) = started {
+        return Err(Failure::Interrupted(signal));
+    }
+    closed.map_err(|error| Failure::System(SystemError::of(&error, &[])))?;
+    started
+}
+
+/// Removes the mark at `mark` by its name. A mark that stands nowhere passes.
+///
+/// # Errors
+///
+/// Any other error of the removal, as a [`SystemError`] that names `mark`.
+pub(super) fn remove_mark(mark: &Path) -> Result<(), SystemError> {
+    match fs::remove_file(mark) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            Err(SystemError::of(&error, &[mark]))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A bound of the run: a profile member the bound cannot read is a step's failure, and a whole
+/// number past the largest float stays the bound's error.
+fn bound(bound: Result<f64, Error>) -> Result<f64, Stopped> {
+    bound.map_err(|error| match error {
+        Error::Rejected(rejected) => {
+            Stopped::Failed(Failure::Unreadable(rejected.sentence().clone()))
+        }
+        other => Stopped::Bound(other),
+    })
 }
 
 /// The 32 lowercase hexadecimal digits of a version 4 UUID from 16 bytes of `/dev/urandom`.
@@ -623,3 +716,7 @@ fn revision_failure(error: RevisionError) -> Failure {
         RevisionError::Undecodable => Failure::Unreadable(Text::from(error.to_string())),
     }
 }
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;

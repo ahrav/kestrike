@@ -27,17 +27,17 @@ use crate::production_text::blanked;
 use crate::python::{hexdigest, repr, returncode, str_of, truthy};
 use crate::text::text;
 
-/// The paths whose difference from `HEAD` refuses a run: the tools crate, the build's configuration,
-/// the launcher and the workflow whose `STABLE` pin it builds with, and the scripts the GenMC lane
-/// judges with.
-const JUDGING: [&str; 7] = [
+/// The paths whose difference from `HEAD` refuses a run: the tools crate, which holds the judgments the
+/// run makes, the build's configuration, the launcher and the workflow whose `STABLE` pin it builds
+/// with. The launcher builds the tool from the working tree, so these are the files a report's revision
+/// must name. A lane the run starts runs in the copy, which holds the tree of `HEAD` whatever the
+/// working tree holds.
+const JUDGING: [&str; 5] = [
     "crates/kestrike-tools",
     "Cargo.toml",
     ".cargo/config.toml",
     "scripts/tool.sh",
     ".github/workflows/agent-checks.yml",
-    "scripts/judge-genmc.py",
-    "scripts/judge-rc11.py",
 ];
 
 fn texts(items: &[Text]) -> String {
@@ -46,7 +46,8 @@ fn texts(items: &[Text]) -> String {
 
 /// `differs` holds where `git status` in `top` names a path of [`JUDGING`]: a change against `HEAD`,
 /// staged or not, or an untracked file that no ignore rule covers; a status that exits nonzero counts as
-/// a difference, and its standard error is written to `err`.
+/// a difference, and its standard error is written to `err`. Git reads each object as the repository
+/// stores it, as the copy's Git calls do.
 ///
 /// # Errors
 ///
@@ -56,7 +57,8 @@ fn differs(top: &Path, err: &mut impl Write) -> Result<bool, Halt> {
     git.args(["--no-optional-locks", "-C"])
         .arg(top)
         .args(["status", "--porcelain", "-z", "--untracked-files=all", "--"])
-        .args(JUDGING);
+        .args(JUDGING)
+        .env("GIT_NO_REPLACE_OBJECTS", "1");
     with_defaults(&mut git);
     let listed = capture(&mut git, &INTERRUPT)??;
     if !listed.status.success() {

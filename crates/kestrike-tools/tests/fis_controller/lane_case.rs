@@ -1,8 +1,9 @@
 //! The real start of the lane's case over a stand-in named by its whole path: `/bin/sh` with a script
 //! the case writes, which records its words, the five variables, its `PATH` and the paths of its open
 //! descriptors, writes to both streams, which go to the start's log, and waits for a signal for at
-//! most a minute, so a case that fails leaves no stand-in behind for long. The shell reads the
-//! script, so no start waits on another thread's child that still holds the script open for writing.
+//! most a minute; a case that fails kills and reaps its stand-in as it drops what it started. The
+//! shell reads the script, so no start waits on another thread's child that still holds the script
+//! open for writing.
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -11,11 +12,14 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kestrike_tools::fis_controller::{Case, LaneCase, LaneStart, Launch};
+use kestrike_tools::environ::Environ;
+use kestrike_tools::fis_controller::{Case, Failure, LaneCase, LaneStart, Launch};
 use kestrike_tools::hardware_host::{Reservation, reserve_host};
 use kestrike_tools::host_stop::{Delivered, Record};
 
-use crate::fis_support::Scratch;
+use crate::fis_support::starts::{Gives, unlaunchable};
+use crate::fis_support::window::{ignores, nocldwait, passed, role, window, window_with_input};
+use crate::fis_support::{Scratch, absent};
 
 const VARIABLES: [&str; 5] = [
     "KESTRIKE_FIS_TIMEOUT_US",
@@ -25,7 +29,8 @@ const VARIABLES: [&str; 5] = [
     "KESTRIKE_FIS_DEADLINE_SECONDS",
 ];
 
-/// The stand-in: `$1` is its state directory and `$2` says whether it ends at SIGTERM.
+/// The stand-in: `$1` is its state directory and `$2` is `stays` for a stand-in that ignores
+/// SIGTERM, else the code it exits with at SIGTERM.
 const STAND_IN: &str = r#"#!/bin/sh
 state="$1"
 printf '%s\n' "$@" > "$state/words"
@@ -34,10 +39,13 @@ for name in KESTRIKE_FIS_TIMEOUT_US KESTRIKE_FIS_STARTED KESTRIKE_FIS_ENDED KEST
 done > "$state/variables"
 printf '%s\n' "$PATH" > "$state/path"
 for fd in /proc/$$/fd/*; do /usr/bin/readlink "$fd"; done > "$state/descriptors"
-if [ "$2" = ends ]; then
-    trap '/usr/bin/touch "$state/terminated"; exit 4' TERM
-else
+/usr/bin/readlink /proc/$$/fd/0 > "$state/stdin"
+read -r stat < /proc/$$/stat
+printf '%s\n' "$stat" > "$state/stat"
+if [ "$2" = stays ]; then
     trap '' TERM
+else
+    trap '/usr/bin/touch "$state/terminated"; exit '"$2" TERM
 fi
 echo "to standard output"
 echo "to standard error" >&2
@@ -65,10 +73,17 @@ fn stands(path: &Path) -> bool {
 }
 
 struct Started {
-    scratch: Scratch,
+    _scratch: Scratch,
     state: PathBuf,
     log: PathBuf,
     case: LaneCase,
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        let delivered = Delivered::new();
+        let _ = self.case.kill(&mut Record::new(&delivered));
+    }
 }
 
 fn started(
@@ -77,7 +92,29 @@ fn started(
     reservation: Option<&Reservation>,
     scratch: Scratch,
 ) -> Started {
-    let program = stand_in(&scratch);
+    let (case, state, log) = begin(label, mode, reservation, &scratch);
+    let started = Started {
+        _scratch: scratch,
+        state,
+        log,
+        case: case.expect("the case starts"),
+    };
+    assert!(
+        stands(&started.state.join("standing")),
+        "the stand-in stands"
+    );
+    started
+}
+
+/// Starts the stand-in in `mode` under `scratch`: the start's result, the stand-in's state directory
+/// and the start's log.
+fn begin(
+    label: &str,
+    mode: &str,
+    reservation: Option<&Reservation>,
+    scratch: &Scratch,
+) -> (std::io::Result<LaneCase>, PathBuf, PathBuf) {
+    let program = stand_in(scratch);
     let state = scratch.path().join("state");
     fs::create_dir(&state).expect("the state directory is made");
     let log = scratch.path().join("case.log");
@@ -107,15 +144,18 @@ fn started(
         log: &file,
         reservation,
     };
-    let case = LaneStart.start(&launch).expect("the case starts");
+    let case = LaneStart::new(std::env::vars_os().collect()).start(&launch);
     drop(file);
-    assert!(stands(&state.join("standing")), "the stand-in stands");
-    Started {
-        scratch,
-        state,
-        log,
-        case,
-    }
+    (case, state, log)
+}
+
+/// The process group and the session of a `/proc/<pid>/stat` line: the third and the fourth field
+/// behind the command's closing parenthesis.
+fn group_and_session(stat: &str) -> (String, String) {
+    let behind = &stat[stat.rfind(')').expect("the line names its command") + 1..];
+    let mut fields = behind.split_whitespace().skip(2);
+    let mut next = || fields.next().expect("the line holds the field").to_owned();
+    (next(), next())
 }
 
 /// The case starts with the launch's words, its five variables added to the environment and both
@@ -123,7 +163,7 @@ fn started(
 #[test]
 fn the_real_case_starts_with_its_words_variables_and_log_and_ends_at_sigterm() {
     let scratch = Scratch::new("lane-case");
-    let mut run = started("e1", "ends", None, scratch);
+    let mut run = started("e1", "4", None, scratch);
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
     assert_eq!(
@@ -131,8 +171,15 @@ fn the_real_case_starts_with_its_words_variables_and_log_and_ends_at_sigterm() {
         None,
         "the case runs"
     );
+    let stat = fs::read_to_string(run.state.join("stat")).expect("the stat reads");
+    let own = fs::read_to_string("/proc/self/stat").expect("the test's own stat reads");
+    assert_eq!(
+        group_and_session(&stat),
+        group_and_session(&own),
+        "the case gets no process group and no session of its own"
+    );
     let words = fs::read_to_string(run.state.join("words")).expect("the words read");
-    assert_eq!(words, format!("{}\nends\ne1\n", run.state.display()));
+    assert_eq!(words, format!("{}\n4\ne1\n", run.state.display()));
     let variables = fs::read_to_string(run.state.join("variables")).expect("the variables read");
     let expected: String = VARIABLES
         .iter()
@@ -159,7 +206,6 @@ fn the_real_case_starts_with_its_words_variables_and_log_and_ends_at_sigterm() {
         .expect("a reaped case gets no signal and no error");
     let log = fs::read_to_string(&run.log).expect("the log reads");
     assert_eq!(log, "to standard output\nto standard error\n");
-    drop(run.scratch);
 }
 
 /// A case that ignores SIGTERM outlives a bounded wait, which returns none, and SIGKILL ends it with
@@ -171,11 +217,17 @@ fn the_real_case_outlives_a_bounded_wait_and_ends_at_sigkill() {
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
     run.case.terminate().expect("SIGTERM is sent");
+    let begun = Instant::now();
     let code = run
         .case
         .wait(&mut record, Duration::from_millis(300))
         .expect("the wait reads");
     assert_eq!(code, None, "the bound passed with the case standing");
+    assert!(
+        begun.elapsed() >= Duration::from_millis(300),
+        "the wait returned none only once its bound had passed: {:?}",
+        begun.elapsed()
+    );
     assert_eq!(
         run.case.kill(&mut record).expect("SIGKILL ends the case"),
         -9
@@ -194,7 +246,7 @@ fn the_real_case_holds_the_reservation_only_where_the_start_passes_it() {
         let reservation = reserve_host(&custody)
             .expect("the reservation opens")
             .expect("the host is free");
-        let mut run = started("e1", "ends", reserved.then_some(&reservation), scratch);
+        let mut run = started("e1", "4", reserved.then_some(&reservation), scratch);
         let descriptors = fs::read_to_string(run.state.join("descriptors")).expect("reads");
         let lock = custody.join("fis.lock").display().to_string();
         assert_eq!(
@@ -211,6 +263,469 @@ fn the_real_case_holds_the_reservation_only_where_the_start_passes_it() {
                 .expect("the wait reads"),
             Some(4)
         );
+        drop(run);
         drop(reservation);
     }
+}
+
+/// The real case keeps the contract of a phase's case: one that ignores SIGTERM outlives a bounded
+/// wait and ends at SIGKILL with `-9`, one set to exit 7 at SIGTERM does so, and one that ended with
+/// 3 keeps its code through a kill, with the record read ahead of an ended case's code.
+#[test]
+fn the_real_case_keeps_the_case_contract() {
+    let mut case = started("e1", "stays", None, Scratch::new("lane-contract"));
+    let mut closing = started("e1", "7", None, Scratch::new("lane-contract"));
+    let mut ended = started("e1", "3", None, Scratch::new("lane-contract"));
+    super::fakes::case_contract(
+        &mut case.case,
+        &mut closing.case,
+        &mut ended.case,
+        |ended| {
+            ended.terminate().expect("SIGTERM is sent");
+        },
+    );
+}
+
+/// Starts `words` under `base` with `added` and the reservation or without, the log in `scratch`; a
+/// start that fails because another thread's forked child still holds the program open for writing
+/// is made again.
+fn start_under(
+    base: Environ,
+    words: &[OsString],
+    added: &[(OsString, OsString)],
+    reservation: Option<&Reservation>,
+    scratch: &Scratch,
+    log: &str,
+) -> std::io::Result<LaneCase> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(scratch.path().join(log))
+        .expect("the log opens");
+    let launch = Launch {
+        words,
+        environment: added,
+        log: &file,
+        reservation,
+    };
+    let begun = Instant::now();
+    loop {
+        match LaneStart::new(base.clone()).start(&launch) {
+            Err(error)
+                if error.raw_os_error() == Some(libc::ETXTBSY)
+                    && begun.elapsed() < Duration::from_secs(20) =>
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Starts `words` under the test process's environment, as [`start_under`] does.
+fn start_of(
+    words: &[OsString],
+    reservation: Option<&Reservation>,
+    scratch: &Scratch,
+    log: &str,
+) -> std::io::Result<LaneCase> {
+    start_under(
+        std::env::vars_os().collect(),
+        words,
+        &[],
+        reservation,
+        scratch,
+        log,
+    )
+}
+
+/// A program file with no interpreter line starts under `/bin/sh` where the start goes through
+/// `execvp`: where the start passes the reservation, and where the program is a bare name found on
+/// the environment's `PATH`. Named by its path and started without the reservation, it fails with
+/// `ENOEXEC` and nothing runs. The same file behind an interpreter line starts in every arm.
+#[test]
+fn a_program_with_no_interpreter_line_starts_only_through_execvp() {
+    for (interpreter, reserved, bare) in [
+        (true, true, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, false),
+        (true, false, true),
+        (false, false, true),
+        (false, true, true),
+    ] {
+        let scratch = Scratch::new("lane-enoexec");
+        let custody = scratch.path().join("custody");
+        fs::create_dir(&custody).expect("the custody directory is made");
+        let reservation = reserve_host(&custody)
+            .expect("the reservation opens")
+            .expect("the host is free");
+        let body = "/usr/bin/touch \"$1/ran\"\n";
+        let text = if interpreter {
+            format!("#!/bin/sh\n{body}")
+        } else {
+            body.to_owned()
+        };
+        let program = scratch.file("program", text.as_bytes());
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).expect("it runs");
+        let first = if bare {
+            OsString::from("program")
+        } else {
+            program.into_os_string()
+        };
+        let words = [first, scratch.path().as_os_str().to_os_string()];
+        let base: Environ = vec![(
+            OsString::from("PATH"),
+            scratch.path().as_os_str().to_os_string(),
+        )];
+        let case = start_under(
+            base,
+            &words,
+            &[],
+            reserved.then_some(&reservation),
+            &scratch,
+            "log",
+        );
+        let ran = scratch.path().join("ran");
+        let arm = format!("interpreter line {interpreter}, reserved {reserved}, bare {bare}");
+        if interpreter || reserved || bare {
+            let mut case = case.unwrap_or_else(|error| panic!("{arm}: {error}"));
+            let delivered = Delivered::new();
+            let code = case
+                .wait(&mut Record::new(&delivered), Duration::from_secs(20))
+                .expect("the wait reads");
+            assert_eq!(code, Some(0), "{arm}");
+            assert!(ran.exists(), "{arm}: the program's body ran");
+        } else {
+            let error = case.expect_err("the start fails");
+            assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC), "{arm}");
+            assert!(absent(&ran), "{arm}: nothing ran");
+        }
+    }
+}
+
+/// Whether this process has no child, running or unreaped: a wait for any child fails with `ECHILD`.
+fn childless() -> bool {
+    let mut status = 0;
+    // SAFETY: `waitpid` writes the status through a pointer to a local `c_int`, which lives across
+    // the call; `WNOHANG` returns at once.
+    let reaped = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
+    reaped == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
+}
+
+/// Under SIGCHLD ignored, or set with `SA_NOCLDWAIT`, the start is refused with and without the
+/// reservation and no stand-in runs: the window holds no child, and the stand-in, which writes its
+/// words first and then waits a minute, wrote none. Under the default disposition the same starts
+/// run the stand-in. Each arm is a window of its own, so the test executable's other cases keep
+/// their SIGCHLD.
+#[test]
+fn a_start_under_an_auto_reaping_sigchld_is_refused_and_starts_no_case() {
+    let name = "fis_controller::lane_case::a_start_under_an_auto_reaping_sigchld_is_refused_and_starts_no_case";
+    let Some(role) = role() else {
+        for (role, option) in [
+            ("ignored", "--ignore-signal=CHLD"),
+            ("nocldwait", "--default-signal=CHLD"),
+            ("default", "--default-signal=CHLD"),
+        ] {
+            passed(role, &window(name, role, &[option], &[]));
+        }
+        return;
+    };
+    if role == "nocldwait" {
+        nocldwait();
+    }
+    assert_eq!(
+        ignores(libc::SIGCHLD),
+        role == "ignored",
+        "the window starts with SIGCHLD as its role names"
+    );
+    for reserved in [false, true] {
+        let scratch = Scratch::new("lane-chld");
+        let custody = scratch.path().join("custody");
+        fs::create_dir(&custody).expect("the custody directory is made");
+        let reservation = reserve_host(&custody)
+            .expect("the reservation opens")
+            .expect("the host is free");
+        if role == "default" {
+            let run = started("e1", "4", reserved.then_some(&reservation), scratch);
+            assert!(!childless(), "reserved {reserved}: the stand-in runs");
+            drop(run);
+            continue;
+        }
+        let (case, state, _) = begin("e1", "4", reserved.then_some(&reservation), &scratch);
+        let error = case.expect_err("the start is refused");
+        assert!(error.to_string().contains("SIGCHLD"), "{error}");
+        assert!(childless(), "reserved {reserved}: no child was started");
+        assert!(
+            absent(&state.join("words")),
+            "reserved {reserved}: no stand-in ran: it writes its words first"
+        );
+    }
+}
+
+/// A shell program that writes its process id to `$1/id`, then waits up to a minute for `$1/go` to
+/// stand and exits 0.
+const GATED: &str = r#"printf '%s\n' "$$" > "$1/id"
+turns=0
+while [ ! -e "$1/go" ] && [ "$turns" -lt 3000 ]; do /bin/sleep 0.02; turns=$((turns + 1)); done
+"#;
+
+/// A case the kernel reaped, because SIGCHLD came to carry `SA_NOCLDWAIT` behind its start, is lost
+/// at the look that fails with `ECHILD`: each later look returns `ECHILD`, SIGTERM is not sent,
+/// though the id names no process and a signal to it would fail, and a kill returns `ECHILD` with no
+/// wait. The case is sent no signal while it may be reaped: it ends by itself once the case makes its
+/// gate file, and the looks run until the first fails.
+#[test]
+fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
+    let name = "fis_controller::lane_case::a_case_the_kernel_reaped_is_lost_and_gets_no_signal";
+    let Some(role) = role() else {
+        passed(
+            "lost",
+            &window(name, "lost", &["--default-signal=CHLD"], &[]),
+        );
+        return;
+    };
+    assert_eq!(role, "lost", "the window's one role");
+    let scratch = Scratch::new("lane-lost");
+    let words: Vec<OsString> = [
+        OsString::from("/bin/sh"),
+        OsString::from("-c"),
+        OsString::from(GATED),
+        OsString::from("sh"),
+        scratch.path().as_os_str().to_os_string(),
+    ]
+    .into();
+    let mut case = start_of(&words, None, &scratch, "log").expect("the case starts");
+    let id_file = scratch.path().join("id");
+    assert!(stands(&id_file), "the case writes its id");
+    let id: libc::pid_t = fs::read_to_string(&id_file)
+        .expect("the id reads")
+        .trim()
+        .parse()
+        .expect("the id is a number");
+    assert_eq!(case.ended().expect("the look reads"), None, "the case runs");
+    nocldwait();
+    fs::write(scratch.path().join("go"), "").expect("the gate opens");
+    let begun = Instant::now();
+    let error = loop {
+        match case.ended() {
+            Ok(None) => {
+                assert!(
+                    begun.elapsed() < Duration::from_secs(20),
+                    "the kernel reaps the case"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(Some(code)) => panic!("the case was reaped by the look with {code}"),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
+    let again = case.ended().expect_err("the look finds no child");
+    assert_eq!(again.raw_os_error(), Some(libc::ECHILD));
+    // SAFETY: `kill` with the signal 0 sends nothing and touches no memory; `id` is above zero.
+    let probe = unsafe { libc::kill(id, 0) };
+    assert_eq!(
+        (probe, std::io::Error::last_os_error().raw_os_error()),
+        (-1, Some(libc::ESRCH)),
+        "a signal to the id would fail"
+    );
+    case.terminate()
+        .expect("no signal is sent to a lost case, so none fails");
+    let delivered = Delivered::new();
+    let begun = Instant::now();
+    let Err(Failure::System(error)) = case.kill(&mut Record::new(&delivered)) else {
+        panic!("a kill of a lost case returns the look's error");
+    };
+    assert_eq!(error.errno(), Some(libc::ECHILD));
+    assert!(
+        begun.elapsed() < Duration::from_secs(5),
+        "the kill does not wait"
+    );
+}
+
+/// The case runs under the environment the start holds and nothing of the process's own: a
+/// `KESTRIKE_MAPPINGS` that differs from the test process's reaches it, a name held twice gives its
+/// first entry, the launch's variable is added and takes the place of the base's entry of the same
+/// name, and a variable of the test process alone is absent. A held name with `=` behind its first
+/// byte refuses the start, and the case's report is not written.
+#[test]
+fn the_real_case_runs_under_the_start_s_environment_alone() {
+    for held_bad in [false, true] {
+        let scratch = Scratch::new("lane-environment");
+        let out = scratch.path().join("seen");
+        let script = "printf '%s|%s|%s|%s\\n' \"$KESTRIKE_MAPPINGS\" \"$TWICE\" \"$KESTRIKE_FIS_STARTED\" \"${CARGO_MANIFEST_DIR-unset}\" > \"$1\"\n";
+        assert!(
+            std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
+            "the test process holds a variable the base lacks"
+        );
+        let words: Vec<OsString> = [
+            OsString::from("/bin/sh"),
+            OsString::from("-c"),
+            OsString::from(script),
+            OsString::from("sh"),
+            out.as_os_str().to_os_string(),
+        ]
+        .into();
+        let mut base: Environ = [
+            ("PATH", "/usr/bin:/bin"),
+            ("KESTRIKE_MAPPINGS", "/the/base/mappings"),
+            ("TWICE", "first"),
+            ("TWICE", "second"),
+            ("KESTRIKE_FIS_STARTED", "stale"),
+        ]
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+        .into();
+        if held_bad {
+            base.push((OsString::from("BAD=KEY"), OsString::from("v")));
+        }
+        let added = [(
+            OsString::from("KESTRIKE_FIS_STARTED"),
+            OsString::from("mark"),
+        )];
+        let case = start_under(base, &words, &added, None, &scratch, "case.log");
+        if held_bad {
+            let error = case.expect_err("the start is refused");
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            assert!(absent(&out), "no case ran");
+            continue;
+        }
+        let mut case = case.expect("the case starts");
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let code = case
+            .wait(&mut record, Duration::from_secs(20))
+            .expect("the wait reads");
+        assert_eq!(code, Some(0));
+        assert_eq!(
+            fs::read_to_string(&out).expect("the case reports"),
+            "/the/base/mappings|first|mark|unset\n"
+        );
+    }
+}
+
+/// Each launch of the table the fake start's case shares gives the real start the same result: the
+/// refused ones start nothing, and the control runs its program.
+#[test]
+fn the_real_start_refuses_the_launches_the_fake_start_refuses() {
+    for (label, words, environment, gives) in unlaunchable(&[
+        OsString::from("/bin/sh"),
+        OsString::from("-c"),
+        OsString::from("/usr/bin/touch \"$0\""),
+    ]) {
+        let scratch = Scratch::new("lane-unlaunchable");
+        let marker = scratch.path().join("ran");
+        let mut words = words;
+        if words.len() == 3 {
+            words.push(marker.as_os_str().to_os_string());
+        } else if words.len() == 4 {
+            words.insert(3, marker.as_os_str().to_os_string());
+        }
+        let case = start_under(
+            vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))],
+            &words,
+            &environment,
+            None,
+            &scratch,
+            "log",
+        );
+        let got = match case {
+            Ok(mut case) => {
+                let delivered = Delivered::new();
+                let code = case
+                    .wait(&mut Record::new(&delivered), Duration::from_secs(20))
+                    .expect("the wait reads");
+                assert_eq!(code, Some(0), "{label}");
+                assert!(marker.exists(), "{label}: the program ran");
+                Gives::Starts
+            }
+            Err(error) => {
+                assert!(absent(&marker), "{label}: nothing ran");
+                match error.raw_os_error() {
+                    Some(errno) => Gives::Errno(errno),
+                    None => Gives::Kind(error.kind()),
+                }
+            }
+        };
+        assert_eq!(got, gives, "{label}");
+    }
+}
+
+/// The case takes the controller's standard input, with the reservation and without: a window fed
+/// from a file of its own starts the stand-in, which reads that file as its standard input.
+#[test]
+fn the_real_case_inherits_the_controller_s_standard_input() {
+    let name = "fis_controller::lane_case::the_real_case_inherits_the_controller_s_standard_input";
+    let Some(role) = role() else {
+        let scratch = Scratch::new("lane-stdin");
+        let input = scratch.file("input", b"");
+        let file = fs::File::open(&input).expect("the input opens");
+        let output = window_with_input(
+            name,
+            "stdin",
+            &[],
+            &[("KESTRIKE_FIS_STDIN", input.to_str().expect("a UTF-8 path"))],
+            std::process::Stdio::from(file),
+        );
+        passed("stdin", &output);
+        return;
+    };
+    assert_eq!(role, "stdin", "the window's one role");
+    let input = std::env::var("KESTRIKE_FIS_STDIN").expect("the window names its input");
+    for reserved in [false, true] {
+        let scratch = Scratch::new("lane-stdin");
+        let custody = scratch.path().join("custody");
+        fs::create_dir(&custody).expect("the custody directory is made");
+        let reservation = reserve_host(&custody)
+            .expect("the reservation opens")
+            .expect("the host is free");
+        let run = started("e1", "4", reserved.then_some(&reservation), scratch);
+        let stdin = fs::read_to_string(run.state.join("stdin")).expect("the stdin reads");
+        assert_eq!(
+            stdin.trim_end_matches('\n'),
+            input,
+            "reserved {reserved}: the case reads the window's input"
+        );
+        drop(run);
+    }
+}
+
+/// A start's debug text names how many variables it holds and none of their values.
+#[test]
+fn a_start_s_debug_text_holds_no_value_of_its_environment() {
+    let start = LaneStart::new(vec![(
+        OsString::from("AWS_SECRET_ACCESS_KEY"),
+        OsString::from("sentinel-value-4711"),
+    )]);
+    let text = format!("{start:?}");
+    assert!(!text.contains("sentinel-value-4711"), "{text}");
+    assert!(text.contains("variables: 1"), "{text}");
+}
+
+/// An invocation's debug text names how many variables its environment holds and none of their
+/// values.
+#[test]
+fn an_invocation_s_debug_text_holds_no_value_of_its_environment() {
+    let environ = vec![(
+        OsString::from("AWS_SECRET_ACCESS_KEY"),
+        OsString::from("sentinel-value-4711"),
+    )];
+    let lane = kestrike_tools::json::Text::from("/usr/bin/env lane");
+    let invocation = kestrike_tools::fis_controller::Invocation {
+        episode: "e1".as_ref(),
+        observer: "observer".as_ref(),
+        artifacts: "artifacts".as_ref(),
+        custody: "custody".as_ref(),
+        hardware_manifest: Path::new("manifest.json"),
+        lane: &lane,
+        aws_seconds: 60.0,
+        poll: 0.05,
+        top: Path::new("."),
+        environ: &environ,
+        reservation: None,
+    };
+    let text = format!("{invocation:?}");
+    assert!(!text.contains("sentinel-value-4711"), "{text}");
+    assert!(text.contains("variables: 1"), "{text}");
+    assert!(text.contains("e1"), "{text}");
 }

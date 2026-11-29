@@ -3,6 +3,7 @@
 
 use std::ffi::OsString;
 use std::io;
+use std::os::unix::ffi::OsStringExt;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,7 +19,9 @@ use crate::fis_support::case::Case;
 use crate::fis_support::clock::Clock;
 use crate::fis_support::plane::Plane;
 use crate::fis_support::stand_in::{StandIn, gone};
-use crate::fis_support::window::{PATH, ignores, passed, role, window};
+use crate::fis_support::window::{
+    PATH, ignores, nocldwait, passed, role, window, window_with_input,
+};
 use crate::fis_support::{delivered, operator, value};
 
 struct Real {
@@ -121,7 +124,7 @@ fn an_aws_call_never_outlives_the_run_deadline() {
         "the call ends with the run"
     );
     assert!(
-        gone(&stand_in.pid()),
+        gone(stand_in.pid()),
         "the child was killed at its limit and reaped"
     );
 }
@@ -138,10 +141,8 @@ fn a_call_gives_the_stand_in_its_words_and_the_caller_s_environment() {
         return;
     }
     let stand_in = StandIn::new("aws-words");
-    let quoted = Text::from(format!(
-        "{} 'a b' \"c\"",
-        stand_in.aws().to_str().expect("UTF-8")
-    ));
+    let mut quoted = stand_in.aws();
+    quoted.push_str(" 'a b' \"c\"");
     let aws = Aws::new(&quoted).expect("the command splits");
     let store = Delivered::new();
     let mut record = Record::new(&store);
@@ -206,6 +207,63 @@ fn an_ignored_sigchld_gives_no_reply_before_the_stand_in_runs() {
         usize::from(!ignored),
         "{role}"
     );
+    if ignored {
+        let hang = call_words(&["ec2", "hang"]);
+        assert_eq!(
+            aws.call(&mut record, &hang, Duration::from_secs(30)),
+            Ok(None)
+        );
+        thread::sleep(Duration::from_secs(1));
+        assert!(
+            stand_in.logged("pid").is_empty() && stand_in.logged("calls.log").is_empty(),
+            "no stand-in wrote its process ID within 1 s of the refusal"
+        );
+    }
+}
+
+/// In a process whose SIGCHLD has its default action with `SA_NOCLDWAIT`, a call gives no reply
+/// before the stand-in runs: its call log stays empty and a hanging verb writes no process ID. In a
+/// window without the flag the same call starts the stand-in and returns its reply.
+#[test]
+fn a_sigchld_action_with_sa_nocldwait_gives_no_reply_before_the_stand_in_runs() {
+    let name = "fis_controller::aws::a_sigchld_action_with_sa_nocldwait_gives_no_reply_before_the_stand_in_runs";
+    let Some(role) = role() else {
+        for role in ["nocldwait", "waitable"] {
+            passed(role, &window(name, role, &["--default-signal=CHLD"], &[]));
+        }
+        return;
+    };
+    let flagged = role == "nocldwait";
+    let stand_in = StandIn::new("aws-nocldwait");
+    let aws = Aws::new(&stand_in.aws()).expect("the command splits");
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    let describe = call_words(&["ec2", "describe-volumes"]);
+    let start = call_words(&["fis", "start-experiment"]);
+    let hang = call_words(&["ec2", "hang"]);
+    if flagged {
+        nocldwait();
+    }
+    for words in [&describe, &start] {
+        let reply = aws.call(&mut record, words, Duration::from_secs(30));
+        assert_eq!(reply, Ok((!flagged).then(ok)), "{role}");
+    }
+    assert_eq!(
+        stand_in.logged("calls.log").len(),
+        if flagged { 0 } else { 2 },
+        "{role}"
+    );
+    if flagged {
+        assert_eq!(
+            aws.call(&mut record, &hang, Duration::from_secs(30)),
+            Ok(None)
+        );
+        thread::sleep(Duration::from_secs(1));
+        assert!(
+            stand_in.logged("pid").is_empty() && stand_in.logged("calls.log").is_empty(),
+            "no stand-in wrote its process ID within 1 s of the refusal"
+        );
+    }
 }
 
 #[test]
@@ -230,8 +288,7 @@ fn a_reply_is_the_json_of_an_exit_0_and_every_other_end_is_none() {
         5,
         "each call started the stand-in"
     );
-    let missing = Text::from(format!("{}/absent", stand_in.scratch.path().display()));
-    let absent = Aws::new(&missing).expect("the command splits");
+    let absent = Aws::new(&stand_in.absent()).expect("the command splits");
     assert_eq!(
         absent.call(&mut record, &call_words(&["ec2", "x"]), limit),
         Ok(None)
@@ -262,28 +319,7 @@ fn a_limit_kills_the_child_and_a_limit_of_zero_starts_none() {
         took >= Duration::from_secs(2) && took < Duration::from_secs(8),
         "the call ends at its limit: {took:?}"
     );
-    assert!(gone(&stand_in.pid()), "the child was killed and reaped");
-
-    let late = call_words(&["ec2", "late", "3"]);
-    for (limit, reply) in [(2, None), (30, Some(ok()))] {
-        assert_eq!(
-            aws.call(&mut record, &late, Duration::from_secs(limit)),
-            Ok(reply),
-            "a reply whose child ends 3 s after the start, under a limit of {limit} s"
-        );
-    }
-    for (left, reply) in [(2.0, None), (30.0, Some(ok()))] {
-        let mut real = Real::over(&stand_in);
-        let mut deadlines = Deadlines::new(0.05, 60.0).expect("the seconds are admitted");
-        deadlines.set_run(Some(
-            fis_controller::now(&System).expect("the clock reads") + left,
-        ));
-        assert_eq!(
-            fis_controller::call(&mut real, &deadlines, &mut record, &late, None),
-            Ok(reply),
-            "the same reply under a run deadline {left} s away"
-        );
-    }
+    assert!(gone(stand_in.pid()), "the child was killed and reaped");
 
     for (seconds, deadline, started) in [
         (0.0, None, false),
@@ -382,7 +418,7 @@ fn a_signal_ends_an_armed_call_and_a_stored_one_ends_it_before_the_stand_in_runs
         ended
     });
     assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
-    assert!(gone(&stand_in.pid()), "the child was killed and reaped");
+    assert!(gone(stand_in.pid()), "the child was killed and reaped");
 
     let mut unstartable = stand_in.aws();
     unstartable.push_str(" ");
@@ -427,4 +463,182 @@ fn a_signal_ends_an_armed_call_and_a_stored_one_ends_it_before_the_stand_in_runs
             assert_eq!(stand_in.logged("calls.log"), ["ec2 describe-volumes"]);
         }
     }
+}
+
+/// `late_direct` asks the stand-in for a reply whose child ends `seconds` after its start, under a
+/// direct `limit`.
+fn late_direct(label: &str, seconds: &str, limit: Duration) -> Result<Option<Value>, Interrupted> {
+    let stand_in = StandIn::new(label);
+    let aws = Aws::new(&stand_in.aws()).expect("the command splits");
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    aws.call(&mut record, &call_words(&["ec2", "late", seconds]), limit)
+}
+
+/// `late_run` asks for the same reply through [`fis_controller::call`] under a run deadline `left`
+/// seconds away.
+fn late_run(label: &str, seconds: &str, left: f64) -> Result<Option<Value>, Failure> {
+    let stand_in = StandIn::new(label);
+    let mut real = Real::over(&stand_in);
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    let mut deadlines = Deadlines::new(0.05, 60.0).expect("the seconds are admitted");
+    deadlines.set_run(Some(
+        fis_controller::now(&System).expect("the clock reads") + left,
+    ));
+    let late = call_words(&["ec2", "late", seconds]);
+    fis_controller::call(&mut real, &deadlines, &mut record, &late, None)
+}
+
+#[test]
+fn a_reply_that_ends_past_a_direct_limit_is_none() {
+    assert_eq!(
+        late_direct("aws-late-direct", "3", Duration::from_secs(2)),
+        Ok(None)
+    );
+}
+
+#[test]
+fn a_reply_that_ends_within_a_direct_limit_is_read() {
+    assert_eq!(
+        late_direct("aws-late-direct-control", "3", Duration::from_secs(30)),
+        Ok(Some(ok()))
+    );
+}
+
+#[test]
+fn a_reply_that_ends_past_the_run_deadline_is_none() {
+    assert_eq!(late_run("aws-late-run", "3", 2.0), Ok(None));
+}
+
+#[test]
+fn a_reply_that_ends_within_the_run_deadline_is_read() {
+    assert_eq!(late_run("aws-late-run-control", "3", 30.0), Ok(Some(ok())));
+}
+
+/// A child that ends 0.6 s after its start gives no reply under a direct limit of 200 ms and a run
+/// deadline 250 ms away; a limit raised to 1 s, or by 500 ms, would read it.
+#[test]
+fn a_sub_second_limit_reaches_the_child_as_it_is_given() {
+    assert_eq!(
+        late_direct("aws-sub-second", "0.6", Duration::from_millis(200)),
+        Ok(None)
+    );
+    assert_eq!(late_run("aws-sub-second-run", "0.6", 0.25), Ok(None));
+    assert_eq!(
+        late_direct("aws-sub-second-control", "0.6", Duration::from_secs(30)),
+        Ok(Some(ok()))
+    );
+}
+
+#[test]
+fn a_nul_in_the_command_or_a_word_starts_no_child() {
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    let describe = call_words(&["ec2", "describe-volumes"]);
+    let stand_in = StandIn::new("aws-nul-command");
+    let mut command = stand_in.aws();
+    command.push_str(" ");
+    command.push_code_point(0).expect("a code point");
+    let aws = Aws::new(&command).expect("the command splits");
+    assert_eq!(
+        aws.call(&mut record, &describe, Duration::from_secs(30)),
+        Ok(None)
+    );
+    assert!(stand_in.logged("calls.log").is_empty());
+
+    for (id, started) in [(&b"EXP\0"[..], false), (&b"EXP1"[..], true)] {
+        let stand_in = StandIn::new("aws-nul-word");
+        let aws = Aws::new(&stand_in.aws()).expect("the command splits");
+        let mut get = call_words(&["fis", "get-experiment", "--id", "EXP1"]);
+        get[3] = OsString::from_vec(id.to_vec());
+        let reply = aws.call(&mut record, &get, Duration::from_secs(30));
+        assert_eq!(reply, Ok(started.then(ok)), "{id:?}");
+        assert_eq!(
+            stand_in.logged("calls.log").len(),
+            usize::from(started),
+            "{id:?}"
+        );
+    }
+}
+
+#[test]
+fn the_aws_child_reads_the_caller_s_standard_input() {
+    let name = "fis_controller::aws::the_aws_child_reads_the_caller_s_standard_input";
+    if role().as_deref() != Some("stdin") {
+        let scratch = crate::fis_support::Scratch::new("aws-stdin");
+        let input = scratch.file("input", b"{\"stdin\": 1}\n");
+        let output = window_with_input(
+            name,
+            "stdin",
+            &[],
+            &[],
+            std::fs::File::open(&input).expect("the input opens").into(),
+        );
+        passed("stdin", &output);
+        return;
+    }
+    let stand_in = StandIn::new("aws-stdin-child");
+    let aws = Aws::new(&stand_in.aws()).expect("the command splits");
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    let reply = aws.call(
+        &mut record,
+        &call_words(&["ec2", "stdin"]),
+        Duration::from_secs(30),
+    );
+    assert_eq!(reply, Ok(Some(value(r#"{"stdin": 1}"#))));
+}
+
+/// The child starts with SIGXFSZ ignored where the calling process ignores it, and with its default
+/// action where the calling process keeps that.
+#[test]
+fn the_aws_child_starts_with_the_caller_s_disposition_of_sigxfsz() {
+    let name = "fis_controller::aws::the_aws_child_starts_with_the_caller_s_disposition_of_sigxfsz";
+    let Some(role) = role() else {
+        for (role, option) in [
+            ("ignored", "--ignore-signal=XFSZ"),
+            ("default", "--default-signal=XFSZ"),
+        ] {
+            passed(role, &window(name, role, &[option], &[]));
+        }
+        return;
+    };
+    let ignored = role == "ignored";
+    assert_eq!(ignores(libc::SIGXFSZ), ignored, "{role}");
+    let stand_in = StandIn::new("aws-xfsz");
+    let aws = Aws::new(&stand_in.aws()).expect("the command splits");
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    let reply = aws.call(
+        &mut record,
+        &call_words(&["ec2", "ignored"]),
+        Duration::from_secs(30),
+    );
+    let Ok(Some(Value::Object(reply))) = reply else {
+        panic!("the stand-in replies with its mask: {reply:?}");
+    };
+    let Some(Value::String(mask)) = reply.get("ignored") else {
+        panic!("the reply holds the mask: {reply:?}");
+    };
+    let mask = u64::from_str_radix(mask.to_str().expect("hexadecimal"), 16).expect("hexadecimal");
+    assert_eq!(mask & (1 << (libc::SIGXFSZ - 1)) != 0, ignored, "{role}");
+}
+
+/// The stand-in's command and the mappings refusal hold under a temporary directory whose name holds
+/// an apostrophe, a space, a backslash and a double quotation mark.
+#[test]
+fn the_stand_in_and_the_mappings_sentence_hold_under_a_temporary_directory_of_any_name() {
+    let scratch = crate::fis_support::Scratch::new("aws-quoted");
+    let quoted = scratch.path().join("it's a \\ \"dir");
+    std::fs::create_dir(&quoted).expect("the directory is made");
+    let tmpdir = quoted.to_str().expect("the scratch path is UTF-8");
+    for name in [
+        "fis_controller::aws::a_reply_is_the_json_of_an_exit_0_and_every_other_end_is_none",
+        "fis_controller::aws::a_call_gives_the_stand_in_its_words_and_the_caller_s_environment",
+        "fis_controller::targets::the_mappings_file_is_a_regular_file_within_the_binder_s_byte_bound",
+    ] {
+        passed(name, &window(name, "quoted", &[], &[("TMPDIR", tmpdir)]));
+    }
+    std::fs::remove_dir(&quoted).expect("the directory is empty");
 }

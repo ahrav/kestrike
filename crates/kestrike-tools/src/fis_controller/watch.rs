@@ -418,7 +418,7 @@ impl<C: Case> Episode<'_, C> {
         name: &str,
         after: &Value,
     ) -> Result<Option<Object>, Failure> {
-        let (profile, role) = lane(self.profile)?;
+        let (profile, role) = (lane(self.profile, "profile")?, lane(self.profile, "role")?);
         let found = event(
             &self.observer,
             seam.clocks(),

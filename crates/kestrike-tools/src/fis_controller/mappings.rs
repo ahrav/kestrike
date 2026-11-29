@@ -1,13 +1,14 @@
 //! [`mapped_volume`] reads the target volume from the mappings file `KESTRIKE_MAPPINGS` names.
 
 use std::ffi::OsStr;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use super::error::Rejected;
 use super::failure::SystemError;
+use crate::fixtures::close;
 use crate::text::{Text, text};
 
 /// The binder's byte bound on a mappings file: 65,535 peers' next hops of at most 34 bytes each, plus 1 MiB.
@@ -54,11 +55,28 @@ pub fn mapped_volume(mappings: Option<&OsStr>) -> Result<Text, Rejected> {
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, SystemError> {
+    read_closing(path, close)
+}
+
+/// `read_closing` opens `path`, reads it through the open descriptor and then hands the file to `close`.
+/// A failed close takes the place of the read's outcome, its error naming no file.
+fn read_closing(
+    path: &Path,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<Vec<u8>, SystemError> {
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
         .map_err(|error| SystemError::of(&error, &[path]))?;
+    let read = contents(&mut file, path);
+    close(file).map_err(|error| SystemError::of(&error, &[]))?;
+    read
+}
+
+/// `contents` refuses a file that is no regular file by its open descriptor, then makes one read of up to
+/// [`MAPPINGS_BYTES`] plus one bytes.
+fn contents(file: &mut File, path: &Path) -> Result<Vec<u8>, SystemError> {
     let regular = file
         .metadata()
         .map_err(|error| SystemError::of(&error, &[]))?
@@ -83,9 +101,15 @@ fn read(path: &Path) -> Result<Vec<u8>, SystemError> {
 }
 
 fn partition(line: &Text) -> (String, Text) {
-    let decoded = line.to_str().unwrap_or_default();
+    let decoded = line
+        .to_str()
+        .expect("a line of bytes decoded with replacement holds no surrogate");
     match decoded.split_once('=') {
         Some((key, value)) => (key.to_owned(), Text::from(value.to_owned())),
         None => (decoded.to_owned(), Text::new()),
     }
 }
+
+#[cfg(test)]
+#[path = "mappings_tests.rs"]
+mod tests;

@@ -24,10 +24,16 @@ const MULTI_ATTACH_ONE: &str = ATTACHMENT_MODES[1];
 /// profiles, each an object whose `attachment` is one of [`ATTACHMENT_MODES`].
 #[derive(Clone, Copy, Debug)]
 pub struct Manifest<'a> {
+    document: &'a Value,
     profiles: &'a Object,
 }
 
 impl<'a> Manifest<'a> {
+    /// The whole document [`check_manifest`] admitted.
+    pub fn document(&self) -> &'a Value {
+        self.document
+    }
+
     /// The declared profiles, in document order.
     pub fn profiles(&self) -> &'a Object {
         self.profiles
@@ -109,7 +115,10 @@ pub fn check_manifest(manifest: &Value) -> Result<Manifest<'_>, Rejected> {
             None => return Err(of_profile(name, " holds no action")),
         }
     }
-    Ok(Manifest { profiles })
+    Ok(Manifest {
+        document: manifest,
+        profiles,
+    })
 }
 
 fn check_latency(name: &Text, fields: &Object) -> Result<(), Rejected> {

@@ -2,12 +2,15 @@
 //! its added environment and whether it takes the host reservation), and a start whose launch differs
 //! stops the case before the case is taken. A start gives the case a copy of the start's log
 //! descriptor for its output and is logged with its words, its added environment and whether it
-//! passed the host reservation, byte for byte. A start whose words or environment hold a NUL byte,
-//! whose program is empty or missing, or whose added environment names a variable with `=` in its
-//! name fails with `InvalidInput` before a case is taken, as a real start cannot run it.
+//! passed the host reservation, byte for byte. A start refuses before a case is taken by the real
+//! start's rules, which [`unlaunchable`] lists: `InvalidInput` for no words, a NUL byte in the words
+//! or the added environment, and an added name with `=` behind its first byte; `ENOENT` for an empty
+//! program.
 //!
 //! Where a case sets [`Starts::appends`], a start that hands out a case first appends those bytes to
-//! that file, as a case that writes an event the moment it starts does.
+//! that file, as a case that writes an event the moment it starts does. Where a case names watched
+//! paths, each start records whether an entry stood at each of them when the start came, so a case
+//! reads what the started case could have found there.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -48,6 +51,12 @@ pub(crate) struct Starts {
     pub(crate) log: Vec<Started>,
     /// A file and the bytes each start that hands out a case appends to it.
     pub(crate) appends: Option<(std::path::PathBuf, Vec<u8>)>,
+    /// The paths each start looks at.
+    pub(crate) watched: Vec<std::path::PathBuf>,
+    /// For each start, whether an entry, a link included, stood at each watched path when it came.
+    pub(crate) stood: Vec<Vec<bool>>,
+    /// The time a start that hands out a case takes on the plane's clock; zero unless a case sets it.
+    pub(crate) takes: std::time::Duration,
 }
 
 impl Starts {
@@ -81,17 +90,25 @@ impl Starts {
             reserved: launch.reservation.is_some(),
         };
         self.log.push(started.clone());
+        self.stood.push(
+            self.watched
+                .iter()
+                .map(|path| !super::absent(path))
+                .collect(),
+        );
         let nul = |word: &OsString| word.as_bytes().contains(&0);
-        if launch
-            .words
-            .first()
-            .is_none_or(|program| program.is_empty())
+        if launch.words.is_empty()
             || launch.words.iter().any(nul)
-            || launch.environment.iter().any(|(name, value)| {
-                nul(name) || name.is_empty() || name.as_bytes().contains(&b'=') || nul(value)
-            })
+            || launch
+                .environment
+                .iter()
+                .any(|(name, value)| nul(name) || nul(value))
         {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        kestrike_tools::environ::check(launch.environment)?;
+        if launch.words[0].is_empty() {
+            return Err(io::Error::from_raw_os_error(libc::ENOENT));
         }
         let (_, expected) = self
             .cases
@@ -103,16 +120,80 @@ impl Starts {
         );
         let (case, _) = self.cases.pop_front().expect("a case is held");
         if let Some((path, bytes)) = &self.appends {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut file = std::fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(path)?;
-            std::io::Write::write_all(&mut file, bytes)?;
+            super::clock::append(path, bytes)?;
         }
         case.attach(launch.log.try_clone()?);
         Ok(case)
     }
+}
+
+/// What a start of one row of [`unlaunchable`] gives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Gives {
+    /// The start runs the program.
+    Starts,
+    /// The start fails with this kind, before any program runs.
+    Kind(io::ErrorKind),
+    /// The start fails with this error number, and no program runs.
+    Errno(i32),
+}
+
+/// One launch a start is asked for: its name, its words, its added environment and what a start gives.
+pub(crate) type Row = (
+    &'static str,
+    Vec<OsString>,
+    Vec<(OsString, OsString)>,
+    Gives,
+);
+
+/// The launches the fake start and the real start refuse alike, with the control that starts:
+/// `program` is the words of a launch that runs.
+pub(crate) fn unlaunchable(program: &[OsString]) -> Vec<Row> {
+    let pair = |name: &[u8], value: &[u8]| {
+        use std::os::unix::ffi::OsStringExt;
+        (
+            OsString::from_vec(name.to_vec()),
+            OsString::from_vec(value.to_vec()),
+        )
+    };
+    let mut nul_word = program.to_vec();
+    nul_word.push(OsString::from("a\0b"));
+    vec![
+        (
+            "no words",
+            Vec::new(),
+            Vec::new(),
+            Gives::Kind(io::ErrorKind::InvalidInput),
+        ),
+        (
+            "an empty program",
+            vec![OsString::new()],
+            Vec::new(),
+            Gives::Errno(libc::ENOENT),
+        ),
+        (
+            "a NUL in a word",
+            nul_word,
+            Vec::new(),
+            Gives::Kind(io::ErrorKind::InvalidInput),
+        ),
+        (
+            "an added name with = behind its first byte",
+            program.to_vec(),
+            vec![pair(b"BAD=KEY", b"v")],
+            Gives::Kind(io::ErrorKind::InvalidInput),
+        ),
+        (
+            "a NUL in an added value",
+            program.to_vec(),
+            vec![pair(b"GOOD", b"v\0w")],
+            Gives::Kind(io::ErrorKind::InvalidInput),
+        ),
+        (
+            "the control",
+            program.to_vec(),
+            vec![pair(b"GOOD", b"v")],
+            Gives::Starts,
+        ),
+    ]
 }

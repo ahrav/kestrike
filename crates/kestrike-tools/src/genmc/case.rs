@@ -3,18 +3,25 @@
 //! line of a declared `check!` of its kernel file and the run's own error graph.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use super::refusal::{
-    Code, Error, Refusal, lines, listed, lookup, member, open_file, openable, read_json,
-    read_strict, replaced, single, string, strings, tool_failure,
+    Code, Error, Refusal, lines, listed, lookup, member, open_file, openable, read_error,
+    read_json, replaced, single, string, strings, tool_failure,
 };
 use crate::classes::{SPACE, compiled};
 use crate::json::{Integer, Text, Value};
-use crate::python::{decimal, equal, repr, str_of};
+use crate::orderings::sources::{Unsited, check_site};
+use crate::ownership::status;
+use crate::paths::{confined, plain, pure_bytes};
+use crate::python::{DIGIT, decimal, equal, less, repr, str_of};
 
 const EXPECTED: &str = "verification/genmc/expected.json";
 
@@ -27,27 +34,40 @@ static ABORTS: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-static ERROR_EVENT: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"^\((\d+), (\d+)\): ERROR ({NONSPACE}+):(\d+)$")));
+static ERROR_EVENT: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"^\(({d}+), ({d}+)\): ERROR ({NONSPACE}+):({d}+)$",
+        d = *DIGIT
+    ))
+});
 
-static GRAPH_EVENT: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r#"(?m)^{SPACE}*"\((\d+), (\d+)\)" \[label="#)));
+static GRAPH_EVENT: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r#"(?m)^{SPACE}*"\(({d}+), ({d}+)\)" \[label="#,
+        d = *DIGIT
+    ))
+});
 
 static GRAPH_ERROR: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r#"(?m)^{SPACE}*"\((\d+), (\d+)\)" \[label=<ERROR <FONT COLOR="gray"> ({NONSPACE}+):(\d+)</FONT>>"#
+        r#"(?m)^{SPACE}*"\(({d}+), ({d}+)\)" \[label=<ERROR <FONT COLOR="gray"> ({NONSPACE}+):({d}+)</FONT>>"#,
+        d = *DIGIT
     ))
 });
 
 static TEXT_EVENT: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"(?m)^{SPACE}*\((\d+), (\d+)\): ")));
+    LazyLock::new(|| compiled(&format!(r"(?m)^{SPACE}*\(({d}+), ({d}+)\): ", d = *DIGIT)));
 
 static COMPILATION: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"^\*\*\* Compilation complete\.$"));
 static TRANSFORMATION: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"^\*\*\* Transformation complete\.$"));
-static EXECUTIONS: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"^Number of complete executions explored: (\d+)$"));
+static EXECUTIONS: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"^Number of complete executions explored: ({d}+)$",
+        d = *DIGIT
+    ))
+});
 static COMPLETE: LazyLock<Regex> = LazyLock::new(|| compiled(r"^\*\*\* Verification complete\.$"));
 static NO_ERRORS: LazyLock<Regex> = LazyLock::new(|| compiled(r"^No errors were detected\.$"));
 static SAFETY: LazyLock<Regex> = LazyLock::new(|| compiled(r"^Error: Safety violation!$"));
@@ -67,52 +87,63 @@ fn tuple(items: &[&str]) -> String {
     format!("({})", items.join(", "))
 }
 
-/// The line of the `check!` invocation that carries `message` in the kernel file `declared` names. The
-/// package is read from the declaration file under `root`. Lines are numbered as `str.splitlines`
-/// splits them, and the message is found as the text `c"<message>"` anywhere on a line, a comment
-/// included; the invocation is the nearest line at or above it that holds `check!(`.
+/// The line of the one `check!` invocation that carries `message` as its last argument in the kernel
+/// file `declared` names, counted by the line feeds before the macro's name. The package is read from
+/// the declaration file under `root`. The invocations are those outside comments and literals, as
+/// [`check_site`] finds them, in the file's text as its bytes decode, with no line end rewritten.
+///
+/// The kernel file stands under `root`: a declared package that is absolute or holds a `..` component,
+/// and a kernel file that is absolute, holds one or leaves `root` through a link, is refused before the
+/// file is read, as [`plain`] and [`confined`] decide it. The package and the file are read as UTF-8
+/// text, so a name with a byte outside UTF-8 names no kernel file here.
 ///
 /// # Errors
 ///
-/// `check_line` returns a tool failure when the message stands on other than one line or no line at or
-/// above it holds `check!(`, [`Error::Value`] for a kernel path that holds a NUL byte or bytes that are
-/// no UTF-8, and [`Error::Os`] for a failed read.
+/// `check_line` returns a tool failure when other than one such invocation carries the message, when
+/// its line holds another `check!` invocation, when the file starts with `#!` and not with `#![`,
+/// when the file gives `check` another name with `as`,
+/// and when the declared path names no file under `root`, [`Error::Value`] for a kernel path that holds a NUL
+/// byte or bytes that are no UTF-8, and [`Error::Os`] for a failed read.
 pub fn check_line(root: &Path, declared: &Value, message: &Value) -> Result<usize, Error> {
     let expected = read_json(&root.join(EXPECTED))?;
     let package = string(member(&expected, "package")?, "the declared package")?;
     let file = member(declared, "file")?;
-    let path: PathBuf = root
-        .join(package)
-        .join(string(file, "the declared kernel file")?)
-        .components()
-        .collect();
-    let source = lines(&read_strict(openable(&path)?)?);
-    let needle = str_of(message)
-        .to_str()
-        .map(|message| format!("c\"{message}\""));
-    let lines: Vec<usize> = source
-        .iter()
-        .enumerate()
-        .filter(|(_, text)| needle.as_ref().is_some_and(|needle| text.contains(needle)))
-        .map(|(index, _)| index + 1)
-        .collect();
-    if lines.len() != 1 {
-        return Err(tool_failure(format!(
-            "the check {} appears {} times in {}",
-            crate::python::repr(message),
-            lines.len(),
-            str_of(file)
-        )));
-    }
-    (1..=lines[0])
-        .rev()
-        .find(|&number| source[number - 1].contains("check!("))
-        .ok_or_else(|| {
-            tool_failure(format!(
-                "the message {} sits in no check! invocation",
-                crate::python::repr(message)
-            ))
+    let named = string(file, "the declared kernel file")?;
+    let relative: PathBuf = Path::new(package).join(named).components().collect();
+    openable(&relative)?;
+    plain(Path::new(package)).map_err(|outside| {
+        let named = format!("the declared package {}", Text::from(package).repr());
+        tool_failure(outside.named(named).to_string())
+    })?;
+    let path = confined(root, &relative).map_err(|outside| {
+        tool_failure(
+            outside
+                .named(format!("the declared kernel file {}", repr(file)))
+                .to_string(),
+        )
+    })?;
+    let source = std::fs::read_to_string(&path).map_err(read_error)?;
+    let wanted = str_of(message);
+    let sited = check_site(&source, wanted.to_str());
+    let (check, file) = (repr(message), str_of(file));
+    sited.map_err(|unsited| {
+        tool_failure(match unsited {
+            Unsited::Interpreter => format!(
+                "{file} starts with #! and not with #![, a line the scan of check! \
+                 invocations does not read"
+            ),
+            Unsited::Renamed(line) => format!(
+                "{file} gives check another name with as on line {line}, a name whose calls the \
+                 scan of check! invocations does not read"
+            ),
+            Unsited::Count(count) => {
+                format!("the check {check} is the message of {count} check! invocations in {file}")
+            }
+            Unsited::Shared(line) => format!(
+                "the check {check} stands on line {line} of {file} with another check! invocation"
+            ),
         })
+    })
 }
 
 fn events(pattern: &Regex, text: &str, skipped: [&str; 2]) -> BTreeSet<(String, String)> {
@@ -126,13 +157,44 @@ fn events(pattern: &Regex, text: &str, skipped: [&str; 2]) -> BTreeSet<(String, 
         .collect()
 }
 
-/// Checks that the graph file at `graph` is the run's own: it is a nonempty regular file, its one
-/// `ERROR` node is `event` at `at`, and its events are the events `text` prints after its violation
-/// line.
+/// The text of the graph file at `graph`, decoded with each ill-formed sequence as U+FFFD and read
+/// through the file `open` gives. The path is taken with its empty and `.` components dropped. The
+/// graph is a nonempty regular file: the lookup of the path decides it first, and `open` is called
+/// only for a path the lookup reports as one, so an empty file is no graph whether or not it can be
+/// opened; the opened file must be nonempty too, since the name can lead elsewhere by then.
 ///
 /// # Errors
 ///
-/// `check_graph` returns a tool failure for a graph that differs, and [`Error::Os`] for a failed read.
+/// `graph_text` returns the tool failure `<name> left no error graph` for a path that names no nonempty
+/// regular file, and [`Error::Os`] for a failed lookup, open or read.
+fn graph_text(
+    name: &str,
+    graph: &Path,
+    open: impl FnOnce(&Path) -> io::Result<Option<File>>,
+) -> Result<String, Error> {
+    let absent = || tool_failure(format!("{name} left no error graph"));
+    let graph = PathBuf::from(OsStr::from_bytes(&pure_bytes(graph.as_os_str().as_bytes())));
+    let nonempty = status(&graph)
+        .map_err(|error| Error::Os(error.into_error()))?
+        .is_some_and(|found| found.is_file() && found.len() > 0);
+    if !nonempty {
+        return Err(absent());
+    }
+    let file = open(&graph).map_err(Error::Os)?.ok_or_else(absent)?;
+    if file.metadata().map_err(Error::Os)?.len() == 0 {
+        return Err(absent());
+    }
+    replaced(file).map_err(Error::Os)
+}
+
+/// Checks that the graph file at `graph` is the run's own: it is a nonempty regular file, as
+/// [`graph_text`] reads it, its one `ERROR` node is `event` at `at`, and its events are the events
+/// `text` prints after its violation line.
+///
+/// # Errors
+///
+/// `check_graph` returns a tool failure for a graph that differs, and [`Error::Os`] for a failed lookup
+/// and for a failed open or read of a nonempty regular file.
 pub fn check_graph(
     name: &str,
     text: &str,
@@ -140,11 +202,7 @@ pub fn check_graph(
     event: (&str, &str),
     at: (&str, &Integer),
 ) -> Result<(), Error> {
-    let file = match open_file(graph).map_err(Error::Os)? {
-        Some(file) if file.metadata().map_err(Error::Os)?.len() > 0 => file,
-        _ => return Err(tool_failure(format!("{name} left no error graph"))),
-    };
-    let dot = replaced(file).map_err(Error::Os)?;
+    let dot = graph_text(name, graph, open_file)?;
     let errors: Vec<[String; 4]> = GRAPH_ERROR
         .captures_iter(&dot)
         .map(|found| [1, 2, 3, 4].map(|group| found[group].to_owned()))
@@ -207,61 +265,61 @@ fn integer(digits: &str) -> Result<Integer, Error> {
     decimal(digits).map_err(Error::Value)
 }
 
-/// `sorted_values` is the members a Python iteration over `value` gives, `what` naming it, in the order
-/// Python's `sorted` gives them: texts by code point, numbers (a boolean as 0 or 1) by value, and arrays
-/// member by member.
+/// `sorted_values` is the members a Python iteration over `value` gives, `what` naming it, sorted by
+/// [`less`]: texts by code point, numbers (a boolean as 0 or 1) by exact value, and arrays member by
+/// member. Where the members have one order the result is the list Python's `sorted` gives, equal
+/// members in their first order.
+///
+/// A `NaN` is below and above no number, so with one among the members the result depends on which
+/// pairs are compared, and so does whether two members without an order ever meet. The members compare
+/// in the sequence CPython's sort compares a list of fewer than 64: the run at the start, which is
+/// reversed where it strictly descends, then each later member placed by a binary search for the last
+/// position it is not below. A list of fewer than 64 members therefore gets CPython's result, `NaN`
+/// or not. CPython merges runs from 64 members on, so a longer list that holds a `NaN` can get another
+/// order here, and where its members are arrays a type error CPython's merge passes by, or the reverse.
 ///
 /// # Errors
 ///
-/// [`Error::Type`] for a value Python cannot iterate, as [`listed`] says, and for two or more members
+/// [`Error::Type`] for a value Python cannot iterate, as [`listed`] says, and for two compared members
 /// Python cannot order: an object, null, or members of two of the kinds above, here or inside arrays.
 fn sorted_values(value: &Value, what: &str) -> Result<Vec<Value>, Error> {
-    let mut sorted: Vec<Value> = Vec::new();
-    for item in listed(value, what)?.iter() {
-        let mut at = sorted.len();
-        while at > 0 {
-            match python_less(item, &sorted[at - 1]) {
-                Some(true) => at -= 1,
-                Some(false) => break,
-                None => {
-                    return Err(Error::Type(format!(
-                        "{what} cannot be sorted: {} and {} have no order",
-                        repr(item),
-                        repr(&sorted[at - 1])
-                    )));
-                }
+    let mut sorted = listed(value, what)?.into_owned();
+    let below = |left: &Value, right: &Value| {
+        less(left, right).ok_or_else(|| {
+            Error::Type(format!(
+                "{what} cannot be sorted: {} and {} have no order",
+                repr(left),
+                repr(right)
+            ))
+        })
+    };
+    if sorted.len() < 2 {
+        return Ok(sorted);
+    }
+    let mut run = 2;
+    if below(&sorted[1], &sorted[0])? {
+        while run < sorted.len() && below(&sorted[run], &sorted[run - 1])? {
+            run += 1;
+        }
+        sorted[..run].reverse();
+    } else {
+        while run < sorted.len() && !below(&sorted[run], &sorted[run - 1])? {
+            run += 1;
+        }
+    }
+    for placed in run..sorted.len() {
+        let (mut low, mut high) = (0, placed);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if below(&sorted[placed], &sorted[middle])? {
+                high = middle;
+            } else {
+                low = middle + 1;
             }
         }
-        sorted.insert(at, item.clone());
+        sorted[low..=placed].rotate_right(1);
     }
     Ok(sorted)
-}
-
-/// `number` is a JSON number or a boolean as Python's comparison reads it.
-fn number(value: &Value) -> Option<f64> {
-    match value {
-        Value::Bool(flag) => Some(f64::from(u8::from(*flag))),
-        Value::Integer(integer) => integer.to_string().parse().ok(),
-        Value::Float(float) => Some(*float),
-        _ => None,
-    }
-}
-
-/// `python_less` is Python's `left < right` for JSON values, `None` where Python raises its type error.
-fn python_less(left: &Value, right: &Value) -> Option<bool> {
-    match (left, right) {
-        (Value::String(left), Value::String(right)) => Some(left < right),
-        (Value::Integer(left), Value::Integer(right)) => Some(left < right),
-        (Value::Array(left), Value::Array(right)) => {
-            for (left, right) in left.iter().zip(right) {
-                if left != right {
-                    return python_less(left, right);
-                }
-            }
-            Some(left.len() < right.len())
-        }
-        _ => Some(number(left)? < number(right)?),
-    }
 }
 
 /// The result of one complete case run whose text, exit and graph match `declared`, a case's

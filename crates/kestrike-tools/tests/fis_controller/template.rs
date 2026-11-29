@@ -26,11 +26,9 @@ fn built(function: &str, row: &Object) -> Value {
     let contract = changed(&operator("2"), row, "operator");
     let operator = check_operator(&contract).expect("the row's contract is admitted");
     let file = changed(&profiles(), row, "profiles");
-    let profile_name = Text::from(row.get("profile").map_or("fis-read-latency", text));
-    let profile = member(
-        &file,
-        &["profiles", text(&Value::String(profile_name.clone()))],
-    );
+    let name = row.get("profile").map_or("fis-read-latency", text);
+    let profile = member(&file, &["profiles", name]);
+    let profile_name = Text::from(name);
     let episode = Text::from(row.get("episode").map_or("unit", text));
     let default = least_latency(&profiles()).expect("the checked-in file holds the default");
     let least = row.get("least").unwrap_or(&default);
@@ -159,8 +157,10 @@ fn unbound_targets_that_are_arrays_are_recorded_as_an_empty_list() {
     assert_eq!(section.get("unbound_targets"), Some(&value("[]")));
 }
 
+/// A profile whose action is the number 1 binds an observed `actionId` that Python counts equal to
+/// 1, the boolean `true` and the float 1.0 included, and no other value.
 #[test]
-fn an_action_id_binds_by_its_kind_and_its_value() {
+fn an_action_id_binds_by_its_value_across_numbers_and_booleans() {
     let contract = operator("2");
     let operator = check_operator(&contract).expect("the contract is admitted");
     let file = profiles();
@@ -176,17 +176,29 @@ fn an_action_id_binds_by_its_kind_and_its_value() {
         .document(&Text::new(), &least)
         .expect("the template is built");
     assert!(template.bound(&least, &own));
-    let Value::Object(mut other) = own.clone() else {
-        panic!("a template is an object");
-    };
-    let Some(Value::Object(actions)) = other.get_mut("actions") else {
-        panic!("a template holds its actions");
-    };
-    let Some(Value::Object(fault)) = actions.get_mut("fault") else {
-        panic!("a template holds its fault");
-    };
-    fault.insert("actionId", Value::Bool(true));
-    assert!(!template.bound(&least, &Value::Object(other)));
+    for (observed, bound) in [
+        (Value::Bool(true), true),
+        (value("1.0"), true),
+        (value("2"), false),
+        (Value::Bool(false), false),
+        (value("\"1\""), false),
+    ] {
+        let Value::Object(mut other) = own.clone() else {
+            panic!("a template is an object");
+        };
+        let Some(Value::Object(actions)) = other.get_mut("actions") else {
+            panic!("a template holds its actions");
+        };
+        let Some(Value::Object(fault)) = actions.get_mut("fault") else {
+            panic!("a template holds its fault");
+        };
+        fault.insert("actionId", observed.clone());
+        assert_eq!(
+            template.bound(&least, &Value::Object(other)),
+            bound,
+            "{observed:?}"
+        );
+    }
 }
 
 #[test]
@@ -213,6 +225,33 @@ fn the_binding_compares_with_the_least_latency_it_is_given() {
         assert_eq!(
             binding.unbound(&mut section, &template, &later, sample),
             unbound
+        );
+    }
+}
+
+#[test]
+fn a_template_member_the_profile_lacks_fails_the_step_with_its_sentence() {
+    let contract = operator("2");
+    let operator = check_operator(&contract).expect("the contract is admitted");
+    let file = profiles();
+    let (name, episode) = (Text::from("fis-read-latency"), Text::from("unit"));
+    let least = least_latency(&file).expect("the checked-in file holds the default");
+    for key in ["duration_seconds", "action", "read", "write", "latency_ms"] {
+        let Value::Object(mut profile) = member(&file, &["profiles", "fis-read-latency"]).clone()
+        else {
+            panic!("a profile is an object");
+        };
+        profile
+            .remove(key)
+            .unwrap_or_else(|| panic!("the profile holds {key}"));
+        let profile = Value::Object(profile);
+        let template = Template::new(&operator, &profile, &name, &episode);
+        assert_eq!(
+            template.document(&Text::from("request"), &least),
+            Err(Failure::Unreadable(Text::from(format!(
+                "the FIS profile holds no {key}"
+            )))),
+            "{key}"
         );
     }
 }

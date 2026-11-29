@@ -496,8 +496,12 @@
 //! documentation.
 
 mod block_order;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod blocked_reading_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod blocks;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod blocks_push_full_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod blocks_tests;
 mod budget;
@@ -509,6 +513,8 @@ mod builder;
 mod builder_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod certify_pass_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod claim_preflight_tests;
 mod config;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod coverage_rejected_write_tests;
@@ -585,8 +591,14 @@ mod writable_model;
 mod acquire;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod admission;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod admit_claim_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod allocation;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod anchor_certificate_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod anchor_grace_ledger_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod arena_owner_refusal_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -604,11 +616,21 @@ mod barrier_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod batch;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod batch_elements_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod batch_lookahead_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod batch_prepayment_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod batch_spent_budget_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod batch_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod begin_fill_gate_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod boundary_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod budget_exhaustion_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod cache;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -675,6 +697,8 @@ mod grace_tests;
 mod hit_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod image;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod incarnation_retire_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod init;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -785,6 +809,8 @@ mod retire_tests;
 mod return_phase_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod seeded;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod service_malformed_row_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod service_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

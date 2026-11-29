@@ -778,7 +778,7 @@ impl Scene {
         let early = fis.lane.plan.pre_observe.len() as u64;
         fis.lane.before(&mut self.plane.clock.clone());
         self.ready_at(T0 + 0.01, early + 1);
-        if self.handle.is_none() {
+        if !self.held {
             self.case();
         }
         self.with_episode(|episode, plane, record| {

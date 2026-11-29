@@ -1082,3 +1082,31 @@ pub fn defaults(command: &mut Command) {
         });
     }
 }
+
+/// `limit_file_size` makes the process `command` starts run with SIGXFSZ at its default action,
+/// unblocked, and a soft file size limit of `bytes`, or of the hard limit where that is lower.
+pub fn limit_file_size(command: &mut Command, bytes: u64) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: the hook runs in the forked child before `exec`. `signal`, `sigemptyset`, `sigaddset`
+    // and `sigprocmask` are async-signal-safe; `getrlimit` and `setrlimit` are in glibc each one
+    // system call that takes no lock and allocates nothing. The hook writes only locals that it
+    // initializes first.
+    unsafe {
+        command.pre_exec(move || {
+            libc::signal(libc::SIGXFSZ, libc::SIG_DFL);
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGXFSZ);
+            libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            if libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            limit.rlim_cur = bytes.min(limit.rlim_max);
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
