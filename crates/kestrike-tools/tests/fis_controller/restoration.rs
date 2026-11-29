@@ -195,6 +195,10 @@ fn a_malformed_telemetry_sample_reads_as_unanswered_and_cleanup_still_settles() 
         assert!(got.contains(reason), "{name}: {got}");
         assert!(watched.unconfirmed(), "{name}");
         assert_eq!(watched.get("volume_status").cloned(), statuses, "{name}");
+        if name == "every experiment sample" {
+            assert_eq!(fis.sent("stop-experiment", "--id"), ["EXP1"], "{name}");
+            assert_eq!(watched.text("abort"), "issued", "{name}");
+        }
     }
 }
 

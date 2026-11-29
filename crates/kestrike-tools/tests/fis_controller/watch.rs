@@ -1093,3 +1093,64 @@ fn an_episode_with_no_acknowledged_start_refuses_each_phase() {
     assert!(matches!(awaited, Err(Failure::Refused(_))), "{awaited:?}");
     assert!(fis.log.is_empty(), "no call: {:?}", fis.calls());
 }
+
+/// The fresh reading alone decides the last condition of a proven stop: the ordinary reading of the
+/// terminal window shows the action running with the case's stop below the lift, and only the fresh
+/// reading behind it differs. Where its action has completed, no credit and no stop follow, and the
+/// experiment completes; the control arm's fresh reading shows the action running, so the stop is
+/// credited and sent behind that reading.
+#[test]
+fn a_proven_stop_takes_its_action_from_the_fresh_reading() {
+    let run = ("running", "running");
+    for fresh in ["completed", "running"] {
+        let mut scene = Scene::new("watch-fresh", "fis-family-stop");
+        scene.profile_set("duration_seconds", "10");
+        let plan = Plan {
+            gets: vec![
+                run,
+                run,
+                run,
+                ("running", fresh),
+                ("completed", "completed"),
+            ],
+            ..Plan::default()
+        };
+        let lane = LanePlan {
+            observe: vec!["timeout", "stop"],
+            seconds: 0.0,
+            ..LanePlan::default()
+        };
+        let mut fis = scene.fis(plan, lane);
+        let watched = scene.watch(&mut fis);
+        assert_eq!(watched.watched, Ok(()), "{fresh}");
+        let calls = fis.calls();
+        let gets: Vec<usize> = calls
+            .iter()
+            .enumerate()
+            .filter(|(_, call)| *call == GET)
+            .map(|(at, _)| at)
+            .collect();
+        assert!(
+            gets.len() >= 4,
+            "{fresh}: the fresh reading was taken: {calls:?}"
+        );
+        let stops = fis.sent("stop-experiment", "--id");
+        if fresh == "completed" {
+            assert!(stops.is_empty(), "{fresh}: {stops:?}");
+            assert!(watched.get("stop_under_fault").is_none());
+            assert_eq!(watched.outcome().1, "COMPLETED");
+        } else {
+            assert_eq!(stops, ["EXP1"]);
+            assert!(
+                last(&calls, STOP) > gets[3],
+                "the stop follows the fresh reading"
+            );
+            let events = scene.events();
+            let stop = &events[position(&events, "stop")];
+            assert_eq!(
+                watched.get("stop_under_fault"),
+                Some(crate::fis_support::member(stop, &["ordinal"]))
+            );
+        }
+    }
+}
