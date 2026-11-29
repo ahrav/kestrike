@@ -7854,11 +7854,13 @@ const I1_SWEEP_EXPIRY_S: u64 = 3;
 /// The expiry steps one step of a history makes at most.
 const I1_SWEEPS: usize = 64;
 
-/// Publishes the written fill with a deadline at a whole second, more than
-/// two seconds ahead.
-fn i1_sweep_publish(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+/// Publishes the written fill with a deadline at a whole second, `ahead_s`
+/// whole seconds past the second of world time, and drops the publication's
+/// lease, so nothing but the deadline keeps the sweep from the version.
+/// Returns whether it was published with that deadline ahead of world time.
+fn i1_sweep_published(world: &mut Mixed<'_, '_, '_>, now: u64, ahead_s: u64) -> bool {
     let fill = world.history.fill.take().expect("a written fill");
-    let deadline = (ticks(now) / NANOS + I1_SWEEP_EXPIRY_S) * NANOS;
+    let deadline = (ticks(now) / NANOS + ahead_s) * NANOS;
     world.history.deadline = deadline;
     let published = world
         .scene
@@ -7866,8 +7868,14 @@ fn i1_sweep_publish(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         .publish_fill(fill, deadline, 2, &mut budget())
         .is_ok();
     world.owner_due = now;
-    let whole = deadline.is_multiple_of(NANOS) && ticks(now) < deadline;
-    premised(world, published && whole, I1_SWEEP_PUBLISHED)
+    published && deadline.is_multiple_of(NANOS) && ticks(now) < deadline
+}
+
+/// Publishes the written fill with a deadline at a whole second, more than
+/// two seconds ahead.
+fn i1_sweep_publish(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let formed = i1_sweep_published(world, now, I1_SWEEP_EXPIRY_S);
+    premised(world, formed, I1_SWEEP_PUBLISHED)
 }
 
 /// Whether world time is more than a second below the deadline, so that no
@@ -8042,6 +8050,214 @@ const I1_SWEEP_AT_WITNESSES: &[&str] = &[
 ];
 
 const I1_SWEEP: &[Obligation] = &[Obligation::History];
+
+/// Whole seconds from the publication's second to the deadline of the
+/// sweep held two whole seconds below it, so that the held tick is still
+/// ahead of the publication.
+const SWEPT_EXPIRY_S: u64 = 4;
+
+const SWEPT_BELOW: &str = "the sweep ran under the sample held below the deadline";
+const KEPT_BELOW: &str = "a sweep below the deadline kept the version";
+const SWEPT_AT: &str = "the sweep ran under the sample held at the deadline";
+const HELD_SECONDS_BELOW: &str = "owner clock held two seconds below the deadline";
+const HELD_TICK_BELOW: &str = "owner clock held one tick below the deadline";
+
+/// A binding's slot and incarnation as one word, for the history's state.
+fn packed((slot, incarnation): (u32, u32)) -> u64 {
+    u64::from(slot) << 32 | u64::from(incarnation)
+}
+
+/// Whether key 1 is bound to the version [`publish_swept`] recorded.
+fn still_bound(world: &mut Mixed<'_, '_, '_>) -> bool {
+    world.binding(1).map(packed) == Some(world.history.kept)
+}
+
+/// Publishes as [`i1_sweep_publish`] does, [`SWEPT_EXPIRY_S`] seconds
+/// ahead, and records the binding the publication made.
+fn publish_swept(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let published = i1_sweep_published(world, now, SWEPT_EXPIRY_S);
+    let binding = world.binding(1);
+    world.history.kept = binding.map_or(0, packed);
+    premised(
+        world,
+        published && binding.is_some(),
+        "replacement published with a finite expiry",
+    )
+}
+
+/// Holds the owner's clock at `held` when that tick is below the deadline in
+/// whole seconds and not behind world time.
+fn hold_below(world: &mut Mixed<'_, '_, '_>, now: u64, held: u64, witness: &'static str) -> u64 {
+    let formed = ticks(now) <= held && held / NANOS < world.history.deadline / NANOS;
+    if formed {
+        world.history.clock = Some(held);
+    }
+    premised(world, formed, witness)
+}
+
+/// Every later owner turn samples a tick two whole seconds below the
+/// deadline.
+fn hold_seconds_below(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let held = world.history.deadline - 2 * NANOS;
+    hold_below(world, now, held, HELD_SECONDS_BELOW)
+}
+
+/// Every later owner turn samples the last tick below the deadline, the last
+/// sample at which the version is live.
+fn hold_tick_below(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let held = world.history.deadline - 1;
+    hold_below(world, now, held, HELD_TICK_BELOW)
+}
+
+/// One sweep of the owner's storage by [`i1_sweep`], in a turn the world
+/// armed with the held sample: whether it removed a resident. `None` when
+/// the sweep did not settle or the storage's last sample is not the held
+/// tick.
+fn sweep(world: &Mixed<'_, '_, '_>) -> Option<bool> {
+    let held = world.history.clock?;
+    let swept = match i1_sweep(world) {
+        I1Swept::Removed => Some(true),
+        I1Swept::Passed => Some(false),
+        I1Swept::Unsettled => None,
+    };
+    swept.filter(|_| crate::storage::owner_fixture::last_sample(world.storage()) == Some(held))
+}
+
+/// Judges a sweep under the sample held below the deadline, where `swept`
+/// is what [`sweep`] returned: it removed nothing, and key 1 stays bound to
+/// the published version.
+fn kept_below(world: &mut Mixed<'_, '_, '_>, swept: Option<bool>) -> u64 {
+    let below = world
+        .history
+        .clock
+        .is_some_and(|held| held / NANOS < world.history.deadline / NANOS);
+    if premised(world, below && swept.is_some(), SWEPT_BELOW) == 0 {
+        return 0;
+    }
+    if swept == Some(true) || !still_bound(world) {
+        return fail(
+            world,
+            Obligation::History,
+            "expiry removed a label before its deadline",
+        );
+    }
+    mark(world, KEPT_BELOW)
+}
+
+fn sweep_below(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let swept = sweep(world);
+    kept_below(world, swept)
+}
+
+/// A control: the judged step reads the sweep that ran below the deadline
+/// as one that removed a resident.
+fn sweep_below_removed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let swept = sweep(world).map(|_| true);
+    kept_below(world, swept)
+}
+
+/// A control: the judged step compares key 1's binding with a word other
+/// than the one the publication recorded, as it would read a key the sweep
+/// left unbound or bound to another version.
+fn sweep_below_unbound(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let swept = sweep(world);
+    world.history.kept = !world.history.kept;
+    kept_below(world, swept)
+}
+
+/// The witness that the sample alone kept the version: with the clock held
+/// at the deadline, a sweep leaves key 1 no longer bound to it.
+fn sweep_at_deadline(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let at = world.history.clock == Some(world.history.deadline);
+    let swept = sweep(world);
+    if premised(world, at && swept.is_some(), SWEPT_AT) == 0 {
+        return 0;
+    }
+    let gone = !still_bound(world);
+    premised(world, gone, "the version was removed at the deadline")
+}
+
+/// I1 for the expiry sweep, two whole seconds below the deadline: the sweep
+/// removes no version while the owner's clock sample is below the second
+/// the version's deadline rounds down to. It stands beside
+/// `I1_SWEEP_BELOW`, whose sweep is one tick below the deadline, and shares
+/// its publication and its sweep loop. It differs in three ways. Its rule
+/// is the oracle's "expiry removed a label before its deadline"
+/// (`narrate/rules.rs`), which `oracle/key_model.rs` raises for an expiry
+/// whose clock has not reached the label's deadline. The hold and the sweep
+/// are two steps, so the sweep runs in a later turn that the world arms
+/// with the held sample, and that sample must be the storage's last. And
+/// key 1 is compared with the slot and incarnation the publication bound,
+/// so a key left bound to another version fails as an unbound one does.
+///
+/// The owner publishes the replacement of key 1 through a local fill with a
+/// deadline at a whole second. A step holds the owner's clock two whole
+/// seconds below the deadline, and the next step runs the storage's expiry
+/// step until a call removes a resident or finds nothing to visit: nothing
+/// may be removed and key 1 must stay bound to the published version. The
+/// last pair of steps holds the clock at the deadline and sweeps again, and
+/// requires that key 1 is no longer bound to the version, so the sample
+/// alone kept it.
+///
+/// The publication and its binding, a held sample not behind world time,
+/// and a sweep that settled with the held tick as the storage's last sample
+/// are premises: a run in which one does not form ends unsuccessful under
+/// its name.
+const I1_HELD_SWEEP_SECONDS: [Step; 7] = [
+    step("fill-replacement", always, fill_b),
+    step("publish-expiring", fill_written, publish_swept),
+    step("hold-below-deadline", always, hold_seconds_below),
+    step("sweep-below-deadline", always, sweep_below),
+    step("hold-at-deadline", always, hold_clock_deadline),
+    step("sweep-at-deadline", always, sweep_at_deadline),
+    JUDGE,
+];
+
+/// The sibling one tick below the deadline: the same steps with the clock
+/// held at the last tick of the deadline's last second. `I1_SWEEP_BELOW`
+/// sweeps at that tick in the step that sets the sample; here the sweep
+/// runs in a later turn, so the sample the world arms for that turn is the
+/// one compared with the deadline.
+const I1_HELD_SWEEP_TICK: [Step; 7] = replaced(
+    I1_HELD_SWEEP_SECONDS,
+    "hold-below-deadline",
+    step("hold-below-deadline", always, hold_tick_below),
+);
+
+const I1_HELD_SWEEP_REMOVED: [Step; 7] = replaced(
+    I1_HELD_SWEEP_SECONDS,
+    "sweep-below-deadline",
+    step("sweep-below-deadline", always, sweep_below_removed),
+);
+
+const I1_HELD_SWEEP_UNBOUND: [Step; 7] = replaced(
+    I1_HELD_SWEEP_SECONDS,
+    "sweep-below-deadline",
+    step("sweep-below-deadline", always, sweep_below_unbound),
+);
+
+const I1_HELD_SWEEP_SECONDS_WITNESSES: &[&str] = &[
+    "replacement published with a finite expiry",
+    HELD_SECONDS_BELOW,
+    SWEPT_BELOW,
+    KEPT_BELOW,
+    "owner clock held at the deadline",
+    SWEPT_AT,
+    "the version was removed at the deadline",
+];
+
+const I1_HELD_SWEEP_TICK_WITNESSES: &[&str] = &[
+    "replacement published with a finite expiry",
+    HELD_TICK_BELOW,
+    SWEPT_BELOW,
+    KEPT_BELOW,
+    "owner clock held at the deadline",
+    SWEPT_AT,
+    "the version was removed at the deadline",
+];
+
+/// The marks the sweep's step holds before it judges the sweep.
+const I1_HELD_SWEEP_PREMISE: &[&str] = &[HELD_SECONDS_BELOW, SWEPT_BELOW];
 
 const I17_DELAY_ARMED: &str = "a DATA delay armed";
 const I17_TAP_ARMED: &str = "the link records its frames";
@@ -10235,9 +10451,12 @@ pub(crate) const SOURCES_PAST_A_LOST_SEND: [History; 3] = [
     ),
 ];
 
-/// The histories of an expiry sweep one tick below a version's deadline and
-/// at it. They stand apart from `INCIDENTS`, as `PROVEN_STOP_CLOSES` does.
-pub(crate) const SWEEPS_BELOW_A_DEADLINE: [History; 3] = [
+/// The histories of an expiry sweep below a version's deadline and at it:
+/// one tick below, judged in the step that holds the clock, and one tick
+/// and two whole seconds below, judged in a later turn through the rule of
+/// an expiry before the deadline. They stand apart from `INCIDENTS`, as
+/// `PROVEN_STOP_CLOSES` does.
+pub(crate) const SWEEPS_BELOW_A_DEADLINE: [History; 7] = [
     history(
         "i1-sweep-below-deadline",
         &I1_SWEEP_BELOW,
@@ -10261,6 +10480,46 @@ pub(crate) const SWEEPS_BELOW_A_DEADLINE: [History; 3] = [
             Expect::Violation(Obligation::History, I1_SWEEP_EARLY_END),
         ),
         I1_SWEEP_BELOW_PREMISE,
+    ),
+    history(
+        "i1-sweep-below",
+        &I1_HELD_SWEEP_TICK,
+        I1_HELD_SWEEP_TICK_WITNESSES,
+        I1_SWEEP,
+        Expect::Pass,
+    ),
+    history(
+        "i1-sweep-seconds-below",
+        &I1_HELD_SWEEP_SECONDS,
+        I1_HELD_SWEEP_SECONDS_WITNESSES,
+        I1_SWEEP,
+        Expect::Pass,
+    ),
+    control(
+        history(
+            "i1-sweep-removed",
+            &I1_HELD_SWEEP_REMOVED,
+            I1_HELD_SWEEP_SECONDS_WITNESSES,
+            I1_SWEEP,
+            Expect::Violation(
+                Obligation::History,
+                "expiry removed a label before its deadline",
+            ),
+        ),
+        I1_HELD_SWEEP_PREMISE,
+    ),
+    control(
+        history(
+            "i1-sweep-unbound",
+            &I1_HELD_SWEEP_UNBOUND,
+            I1_HELD_SWEEP_SECONDS_WITNESSES,
+            I1_SWEEP,
+            Expect::Violation(
+                Obligation::History,
+                "expiry removed a label before its deadline",
+            ),
+        ),
+        I1_HELD_SWEEP_PREMISE,
     ),
 ];
 
@@ -10365,6 +10624,25 @@ mod tests {
         for name in ["i1-sweep-below-deadline", "i1-sweep-at-deadline"] {
             for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
                 passes_at(name, root);
+            }
+        }
+    }
+
+    /// Under each sampled root an expiry sweep in a turn after the hold,
+    /// whose sample is one tick, or two whole seconds, below the published
+    /// version's deadline, removes nothing and leaves the key bound to it,
+    /// and a sweep at the deadline unbinds it: each run ends as its history
+    /// declares, complete with a pass, and replays to an equal digest.
+    #[test]
+    fn a_sweep_below_the_deadline_removes_nothing() {
+        use super::super::tests::ends_as_declared_at;
+        for name in ["i1-sweep-below", "i1-sweep-seconds-below"] {
+            let history = SWEEPS_BELOW_A_DEADLINE
+                .iter()
+                .find(|history| history.name == name)
+                .expect(name);
+            for root in [1, 250, 500] {
+                ends_as_declared_at(history, root);
             }
         }
     }
@@ -11288,7 +11566,7 @@ mod tests {
                 violates_at(control.name, root, &Failure::Violation(obligation, rule));
             }
         }
-        assert_eq!(controls, 4);
+        assert_eq!(controls, 6);
     }
 
     #[test]
@@ -11314,6 +11592,16 @@ mod tests {
                 "i1-put-published",
                 History,
                 "a timed-out upload claimed publication before its RESULT",
+            ),
+            (
+                "i1-sweep-removed",
+                History,
+                "expiry removed a label before its deadline",
+            ),
+            (
+                "i1-sweep-unbound",
+                History,
+                "expiry removed a label before its deadline",
             ),
             (
                 "i3-get-data-never-resent",

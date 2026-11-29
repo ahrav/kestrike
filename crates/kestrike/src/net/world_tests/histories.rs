@@ -137,9 +137,10 @@ pub(super) struct State<'s, 'm> {
     cancelled: Option<(PeerId, u32)>,
     /// The owner's live requests when a cancel or stop began, the volume's
     /// count of reads that waited when SS2's peer GET was issued, the table
-    /// slot of the one PUT the owner held when LW's waiter began, or the
+    /// slot of the one PUT the owner held when LW's waiter began, the
     /// length of the volume's record of bound commands when the fill-serial
-    /// histories' upload began.
+    /// histories' upload began, or, for I1's sweep, the slot and incarnation
+    /// its publication bound, as one word.
     kept: u64,
     /// Frames the owner had sent when it closed.
     sent: u64,
@@ -807,7 +808,7 @@ const I10_HELD_COUNT_READ: &str =
     "every ready upload's held count equalled its lane ring's entries at both reads";
 
 /// The obligation each check's mark judges.
-const CHECKS: [(&str, Obligation); 67] = [
+const CHECKS: [(&str, Obligation); 68] = [
     ("old right returned its version", Obligation::Bytes),
     (INCOMPLETE_OVER_PREFIX, Obligation::Contain),
     ("fresh GET missed", Obligation::History),
@@ -839,6 +840,10 @@ const CHECKS: [(&str, Obligation); 67] = [
     ),
     ("a held sample served before its expiry", Obligation::Bytes),
     ("a sample at the deadline missed", Obligation::History),
+    (
+        "a sweep below the deadline kept the version",
+        Obligation::History,
+    ),
     (
         "the client deadline passed with the write held",
         Obligation::Custody,
