@@ -56,7 +56,10 @@ impl Seam for Plane {
         &mut self.clock
     }
 
+    /// The start of [`Starts::start`], which then moves the clock by [`Starts::takes`].
     fn start(&mut self, launch: &Launch<'_>) -> io::Result<Case> {
-        self.starts.start(launch)
+        let case = self.starts.start(launch)?;
+        self.clock.advance(self.starts.takes);
+        Ok(case)
     }
 }
