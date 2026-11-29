@@ -476,7 +476,8 @@ fn a_failed_or_partial_fault_still_confirms_the_volume_s_restoration() {
         "the fault injected partially",
     );
     let failed = |reason| ("INCONCLUSIVE", "FAILED_TO_INJECT", reason);
-    let paths: [(&str, Plan, LanePlan, (&str, &str, &str)); 5] = [
+    type Outcome = (&'static str, &'static str, &'static str);
+    let paths: [(&str, Plan, LanePlan, Outcome); 5] = [
         (
             "partial before the timeout",
             Plan {
