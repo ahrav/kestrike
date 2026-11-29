@@ -1,18 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
+use super::held_tests::{drop_rel, read_at};
 use crate::gameday::constants::{ATTEMPTS_MAX, FILE_LIMIT};
 use crate::gameday::test_support::{
-    Edit, Fixture, Judging, Plant, Stale, aborted, at, blocked_catalog, clock_error, control,
-    detail, entry, field, field_mut, flood, gd2, guardrail, held, int, list_mut, names,
-    origin_rows, planted, profiles, receipt, restored, result, results, reviewed, strings, text,
-    tree, unenrolled, update, value, within_deadline, witness_rows,
+    Edit, Fixture, Judging, OUTSIDE_REASONS, Plant, Stale, aborted, at, blocked_catalog,
+    clock_error, control, detail, entry, field, field_mut, flood, gd2, guardrail, held, int,
+    list_mut, names, origin_rows, planted, profiles, receipt, restored, result, results, reviewed,
+    strings, text, tree, unenrolled, update, value, within_deadline, witness_rows,
 };
 use crate::gameday::{
     Decimal, Evidence, FleetBounds, ReadError, Refusal, VERSION_FIELDS, decode, exact, finite,
-    judge, load_evidence, read_evidence, read_file,
+    judge, load_evidence, open_dir, read_evidence, read_file,
 };
 use crate::json::{Integer, Object, Value};
 use crate::paths::tests::Scratch;
@@ -220,8 +222,8 @@ fn a_collection_shortened_after_the_seal_with_its_count_lowered_is_refused() {
     );
     let first = judging.record(&planted(&[&created])).1;
     let shortened = without_row_at("provider.jsonl", 200);
-    let resealed = planted(&[&created, &shortened]);
-    let again = judging.assert_pair(&resealed, "COMPLETED", "HELD");
+    let sealed_again = planted(&[&created, &shortened]);
+    let again = judging.assert_pair(&sealed_again, "COMPLETED", "HELD");
     let (first, again) = (field(&first, "seal"), field(&again, "seal"));
     assert_eq!((time_of(first), time_of(again)), (int(430), int(430)));
     assert_ne!(field(first, "sha256"), field(again, "sha256"));
@@ -264,10 +266,7 @@ fn a_collection_shortened_after_the_seal_with_its_count_lowered_is_refused() {
         (Box::new(listed), "files is no object"),
     ];
     for (edit, words) in &rows {
-        let mut fixture = Fixture::held();
-        fixture.refresh();
-        fixture.apply(Edit::Keep(Stale::Seal));
-        edit(fixture.file(SEAL));
+        let fixture = resealed(&[], &|fixture: &mut Fixture| edit(fixture.file(SEAL)));
         judging.assert_refused(&fixture, words, None);
     }
     let past_the_seal = Fixture::with(&[Edit::Set("coverage.json", "witness.jsonl:to", "431")]);
@@ -296,12 +295,9 @@ fn mark(rel: &'static str, key: &'static str, new: Value) -> impl Fn(&mut Fixtur
     move |fixture: &mut Fixture| update(fixture.file(rel), &[(key, new.clone())])
 }
 
-fn drop_restoration(fixture: &mut Fixture) {
-    fixture.drop_file("injection/restoration.json");
-}
-
 fn restored_after_the_seal(stamp: i64, plants: &[Plant<'_>]) -> Fixture {
-    let mut before: Vec<Plant<'_>> = vec![&drop_restoration];
+    let dropped = drop_rel("injection/restoration.json");
+    let mut before: Vec<Plant<'_>> = vec![&dropped];
     before.extend_from_slice(plants);
     let restoration = row(&[
         ("instance", text("i-h1")),
@@ -333,7 +329,7 @@ fn the_seal_binds_every_mark_that_stood_when_it_was_written() {
             "injection/collected.json seals injection/abort.json, which is missing",
         ),
         (
-            resealed(&[&at_390], &drop_restoration),
+            resealed(&[&at_390], &drop_rel("injection/restoration.json")),
             "injection/collected.json seals injection/restoration.json, which is missing",
         ),
         (
@@ -434,8 +430,11 @@ fn stop_at(stamp: i64) -> Boxed {
     })
 }
 
-fn package_set(key: &'static str, json: &'static str) -> Boxed {
-    edit(Edit::Set("package.json", key, json))
+fn package_set(key: &'static str, json: &str) -> Boxed {
+    let new = value(json);
+    Box::new(move |fixture: &mut Fixture| {
+        update(fixture.package(), &[(key, new.clone())]);
+    })
 }
 
 fn s2_out_of_order(fixture: &mut Fixture) {
@@ -511,7 +510,8 @@ fn incomplete_or_inconsistent_evidence_is_refused() {
     });
     let s1_reversed: Boxed = Box::new(|fixture: &mut Fixture| fixture.records("s1").reverse());
     let at_80 = at("s5", &[&[("time", int(80)), ("attempts", int(2))]], None);
-    let outside = r#"{"origin": "the simulated world runs no origin"}"#;
+    let (_, origin) = OUTSIDE_REASONS[0];
+    let outside = format!("{{\"origin\": \"{origin}\"}}");
     let more: Vec<(Boxed, &str)> = vec![
         (
             pushed("package.json", "hosts", "null"),
@@ -538,7 +538,7 @@ fn incomplete_or_inconsistent_evidence_is_refused() {
             pushed("package.json", "witness", &k4),
             "the target did not own",
         ),
-        (package_set("outside", outside), "a staging package names"),
+        (package_set("outside", &outside), "a staging package names"),
         (s9, "no file of the layout"),
         (
             Box::new(mark("injection/stop.json", "reason", text("planned"))),
@@ -864,7 +864,12 @@ fn the_reader_waits_on_no_fifo_follows_no_link_and_reads_no_file_outside_the_lay
         .expect("the package stands")
         .len();
     let past = vec![b'x'; usize::try_from(limit + 1).expect("a size fits")];
-    fs::write(root.join("activations.jsonl"), &past).expect("the activations grow");
+    for rel in Fixture::held().bytes().into_keys() {
+        if rel != "package.json" {
+            let rel = rel.to_str().expect("a fixture name is UTF-8").to_owned();
+            fs::write(root.join(rel), &past).expect("the file grows");
+        }
+    }
     let refusal = read_refusal(read_evidence(&root, limit, &bounds()), "the listing");
     assert_eq!(
         refusal,
@@ -874,19 +879,46 @@ fn the_reader_waits_on_no_fifo_follows_no_link_and_reads_no_file_outside_the_lay
     let refusal = read_refusal(read_evidence(&root, limit, &bounds()), "the unlisted file");
     assert_eq!(refusal, "records/s9.jsonl is no file of the layout");
 
+    let top = Scratch::new("gameday-edges-swapped");
+    let root = written(&top.0, "evidence");
+    let takeover = control("takeover");
+    planted(&[&takeover]).write(&top.0.join("other"));
+    let what = Text::from("evidence");
+    let root_fd = open_dir(&root, None, &what).expect("the evidence opens");
+    let records_fd =
+        open_dir(Path::new("records"), Some(root_fd.as_fd()), &what).expect("the records open");
+    fs::rename(root.join("records"), top.0.join("listed")).expect("the records move");
+    symlink(top.0.join("other/records"), root.join("records")).expect("the link is made");
+    let s1 = Text::from("records/s1.jsonl");
+    let parsed = |data: Vec<u8>| crate::gameday::parsed(&data, &s1).expect("the records parse");
+    let through = |dir: &OwnedFd, name: &str| {
+        let data = read_file(Path::new(name), Some(dir.as_fd()), &s1, FILE_LIMIT, false);
+        parsed(data.expect("the records read"))
+    };
+    assert_eq!(through(&records_fd, "s1.jsonl"), held_records("s1"));
+    let swapped = through(&root_fd, "records/s1.jsonl");
+    let theirs = Value::Array(planted(&[&takeover]).records("s1").clone());
+    assert_eq!(swapped, theirs);
+    assert_ne!(swapped, held_records("s1"));
+
     let top = Scratch::new("gameday-edges-deep");
     let mut deep = top.0.clone();
-    while deep.as_os_str().len() < 4080 - 201 {
-        deep.push("d".repeat(200));
+    while deep.as_os_str().len() < DEEP - SEGMENT - 1 {
+        deep.push("d".repeat(SEGMENT));
         fs::create_dir(&deep).expect("the directory is made");
     }
-    let last = 4080 - deep.as_os_str().len() - 1;
+    let last = DEEP - deep.as_os_str().len() - 1;
     deep.push("e".repeat(last));
     fs::rename(written(&top.0, "evidence"), &deep).expect("the evidence moves");
-    assert!(deep.join("records/s1.jsonl").as_os_str().len() > 4095);
+    assert_eq!(deep.as_os_str().len(), DEEP);
+    assert!(deep.join("records").as_os_str().len() > 4095);
     let evidence = read_evidence(&deep, FILE_LIMIT, &bounds()).expect("the deep copy loads");
     assert_eq!(evidence.file("records/s1.jsonl"), Some(&held_records("s1")));
 }
+
+const DEEP: usize = 4090;
+
+const SEGMENT: usize = 200;
 
 type Changes = Vec<(&'static str, Value)>;
 
@@ -898,10 +930,6 @@ fn with(base: &Value, changes: &[(&'static str, Value)]) -> Value {
 
 fn s5_pinned(fixture: &mut Fixture) -> &mut Value {
     field_mut(field_mut(fixture.roles(), "shards"), "s5")
-}
-
-fn read_at(stamp: i64) -> impl Fn(&mut Fixture) {
-    move |fixture: &mut Fixture| update(fixture.roles(), &[("time", int(stamp))])
 }
 
 fn late_read(versions: Vec<Changes>, pinned: Changes) -> impl Fn(&mut Fixture) {
@@ -1088,7 +1116,6 @@ fn joined(base: Changes, more: &[(&'static str, Value)]) -> Changes {
 fn a_late_read_leaves_a_version_within_the_clock_error_of_the_stop_undecided() {
     let judging = Judging::blocked_alone();
     let error = clock_error(int(1));
-    let late = |versions: Vec<Changes>, pinned: Changes| late_read(versions, pinned);
     for (stamp, expected) in [
         (float(110.75), "held"),
         (int(111), "unobserved"),
@@ -1097,7 +1124,7 @@ fn a_late_read_leaves_a_version_within_the_clock_error_of_the_stop_undecided() {
         (int(113), "unobserved"),
         (float(113.25), "disproven"),
     ] {
-        let changed = late(
+        let changed = late_read(
             vec![vec![("time", stamp.clone()), ("generation", int(6))]],
             vec![("generation", int(6))],
         );
@@ -1131,12 +1158,17 @@ fn a_late_read_leaves_a_version_within_the_clock_error_of_the_stop_undecided() {
     ];
     for versions in kept {
         let last = versions.last().expect("a version").clone();
-        let of = |key: &str| last.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone());
         let pinned = vec![
-            ("generation", of("generation").expect("a generation")),
-            ("attempts", of("attempts").unwrap_or_else(|| int(1))),
+            (
+                "generation",
+                change(&last, "generation").expect("a generation"),
+            ),
+            (
+                "attempts",
+                change(&last, "attempts").unwrap_or_else(|| int(1)),
+            ),
         ];
-        let plant = late(versions.clone(), pinned);
+        let plant = late_read(versions.clone(), pinned);
         let rules = ["no-generation-change"];
         judging.assert_disproven(&planted(&[&error, &plant]), &rules, "HALTED");
     }
@@ -1148,7 +1180,7 @@ fn a_late_read_leaves_a_version_within_the_clock_error_of_the_stop_undecided() {
             ("attempts", int(3)),
         ],
     ];
-    let undecided = late(
+    let undecided = late_read(
         vec![
             joined(vec![("time", float(112.5))], &twice[0]),
             joined(vec![("time", int(115))], &twice[1]),
@@ -1165,7 +1197,7 @@ fn a_late_read_leaves_a_version_within_the_clock_error_of_the_stop_undecided() {
         guard_of(&record, "others-keep-owner"),
         named("others-keep-owner")
     );
-    let decided = late(
+    let decided = late_read(
         vec![
             joined(vec![("time", float(113.5))], &twice[0]),
             joined(vec![("time", int(115))], &twice[1]),
@@ -1174,18 +1206,18 @@ fn a_late_read_leaves_a_version_within_the_clock_error_of_the_stop_undecided() {
     );
     let rules = ["changes-hands-once"];
     judging.assert_disproven(&planted(&[&error, &decided]), &rules, "HALTED");
-    let near = late(
+    let near = late_read(
         vec![joined(vec![("time", float(112.5))], &other_owner())],
         other_owner(),
     );
     let tenure = "one-owner-per-tenure";
     assert_eq!(word(&judging, tenure, &[&error, &near]), text("unobserved"));
-    let after = late(
+    let after = late_read(
         vec![joined(vec![("time", float(113.5))], &other_owner())],
         other_owner(),
     );
     judging.assert_disproven(&planted(&[&error, &after]), &[tenure], "HALTED");
-    let gained = late(
+    let gained = late_read(
         vec![
             vec![
                 ("time", float(111.5)),
@@ -1215,7 +1247,7 @@ fn a_late_read_leaves_a_version_within_the_clock_error_of_the_stop_undecided() {
         "INCONCLUSIVE",
     );
     assert_eq!(guard_of(&record, "others-keep-owner"), Value::Null);
-    let keyless = late(
+    let keyless = late_read(
         vec![
             vec![("time", int(100)), ("owner", text("h1"))],
             vec![
@@ -1252,17 +1284,24 @@ fn a_late_read_leaves_a_version_within_the_clock_error_of_the_stop_undecided() {
         let pinned: Changes = ["owner", "standby", "attempts"]
             .into_iter()
             .map(|key| {
-                let given = last.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone());
+                let given = change(&last, key);
                 (key, given.unwrap_or_else(|| field(first, key).clone()))
             })
             .collect();
-        let plant = late(versions, pinned);
+        let plant = late_read(versions, pinned);
         judging.assert_pair(
             &planted(&[&error, &plant]),
             "FAILED_TO_INJECT",
             "INCONCLUSIVE",
         );
     }
+}
+
+fn change(changes: &[(&'static str, Value)], key: &str) -> Option<Value> {
+    changes
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v.clone())
 }
 
 fn list_of(value: &Value) -> &Vec<Value> {
@@ -1277,13 +1316,13 @@ fn judged_at(
     inputs: &(Value, Value),
     first: &Value,
     error: i64,
-    times: [Value; 4],
+    times: &[Value; 4],
     versions: &[Changes],
 ) -> Vec<Value> {
     loaded.replace_member("clock_error_seconds", int(error));
     let mut rows = vec![first.clone()];
-    for (i, v) in versions.iter().enumerate() {
-        rows.push(with(&with(first, v), &[("time", times[i].clone())]));
+    for (v, stamp) in versions.iter().zip(times) {
+        rows.push(with(&with(first, v), &[("time", stamp.clone())]));
     }
     let pinned = version_values(rows.last().expect("s5 holds a version"));
     loaded.replace_file("records/s5.jsonl", Value::Array(rows));
@@ -1352,14 +1391,10 @@ fn a_late_reads_result_is_that_of_every_place_of_the_stop_among_the_undecided_ve
                 versions.extend(tail.iter().cloned());
                 let each: Vec<Vec<Value>> = places
                     .iter()
-                    .map(|times| {
-                        judged_at(&mut loaded, &inputs, &first, 0, times.clone(), &versions)
-                    })
+                    .map(|times| judged_at(&mut loaded, &inputs, &first, 0, times, &versions))
                     .collect();
                 let agreed = |i: usize, otherwise: Value| {
-                    let all: BTreeSet<String> =
-                        each.iter().map(|e| format!("{:?}", e[i])).collect();
-                    if all.len() == 1 {
+                    if each.iter().all(|e| e[i] == each[0][i]) {
                         each[0][i].clone()
                     } else {
                         otherwise
@@ -1368,14 +1403,7 @@ fn a_late_reads_result_is_that_of_every_place_of_the_stop_among_the_undecided_ve
                 let mut expected: Vec<Value> =
                     (0..3).map(|i| agreed(i, text("unobserved"))).collect();
                 expected.push(agreed(3, Value::Null));
-                let judged = judged_at(
-                    &mut loaded,
-                    &inputs,
-                    &first,
-                    1,
-                    places[1].clone(),
-                    &versions,
-                );
+                let judged = judged_at(&mut loaded, &inputs, &first, 1, &places[1], &versions);
                 assert_eq!(judged, expected, "{versions:?}");
                 seen.push(expected);
             }
