@@ -10,12 +10,17 @@ autotests = false
 
 [dependencies]
 libc = "0.2.190"
+proc-macro2 = { version = "=1.0.107", default-features = false, features = ["span-locations"] }
 regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode-perl", "unicode-case", "unicode-gencat"] }
 regex-automata = { version = "=0.4.19", default-features = false }
 regex-syntax = { version = "=0.8.12", default-features = false, features = ["unicode-perl", "unicode-gencat"] }
 sha1 = { version = "=0.11.0", default-features = false }
 sha2 = "0.11.0"
 signal-hook = { version = "0.3.18", default-features = false }
+unicode-ident = "=1.0.27"
+
+[dev-dependencies]
+ra-ap-rustc_lexer = "=0.186.0"
 
 # The binary and the library would both get a unit-test target named
 # `kestrike_tools`; the library's holds the unit tests.

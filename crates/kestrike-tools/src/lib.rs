@@ -42,6 +42,7 @@ pub mod production_text;
 pub mod python;
 pub mod red_green;
 pub mod rust_text;
+pub mod rust_tokens;
 pub mod shell;
 pub mod stream;
 #[cfg(target_os = "linux")]
