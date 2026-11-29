@@ -109,7 +109,7 @@ impl Aws {
             if let Some((_, seconds)) = self.hang.iter().find(|(hung, _)| *hung == verb) {
                 let takes = Duration::from_secs_f64(*seconds);
                 clock.advance(takes.min(limit));
-                if takes > limit {
+                if takes >= limit {
                     return Some(None);
                 }
             }

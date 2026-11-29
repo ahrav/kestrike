@@ -2107,3 +2107,26 @@ fn a_template_with_no_start_request_gets_no_discovery_and_no_stop() {
         }
     }
 }
+
+#[test]
+fn a_hung_call_that_takes_exactly_its_limit_is_cut() {
+    for (hang, cut) in [(0.5, true), (0.49, false)] {
+        let mut scene = Scene::new("clean-hung-equal", LATENCY);
+        scene.aws_seconds = 0.5;
+        let cleaned = scene.cleaned(Run {
+            aws: Aws {
+                hang: vec![("delete-experiment-template", hang)],
+                ..Aws::default()
+            },
+            ..Run::default()
+        });
+        settled(&cleaned);
+        assert_eq!(cleaned.limits(DELETE)[0], Duration::from_millis(500));
+        assert_eq!(
+            cleaned.get("template_retained").is_some(),
+            cut,
+            "{hang} s: {:?}",
+            cleaned.section
+        );
+    }
+}
