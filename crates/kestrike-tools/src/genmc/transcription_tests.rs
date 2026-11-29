@@ -1031,25 +1031,28 @@ fn a_digit_assigned_after_unicode_13_is_no_word_character_of_an_ordering_or_a_co
 /// A site's call is normalized as its source is, with a lone surrogate as a code point: a comment of
 /// the call goes with what it holds, so the call it leaves is found, and a surrogate that stays stands
 /// in no source, so the call appears 0 times. The kind's rule reads the last segment of the call as it
-/// is declared, comment and surrogate included. A drift line writes a surrogate as `\ud800`.
+/// is declared, comment and surrogate included. A drift line writes a surrogate as `\ud800`, and a
+/// source that spells those six characters holds no surrogate.
 #[test]
 fn a_site_s_call_is_normalized_with_its_surrogates_as_code_points() {
     let scratch = Scratch::new("transcription-call");
     fs::create_dir_all(scratch.0.join("src")).expect("the directory is made");
     fs::write(
         scratch.0.join("src/h.rs"),
-        "fn h() {\n    self.observers.fetch_sub(1, Ordering::Release);\n}\n",
+        "fn h() {\n    self.observers.fetch_sub(1, Ordering::Release);\n}\n\n\
+         fn escaped() {\n    self.observers\\ud800.fetch_sub(1, Ordering::Release);\n}\n",
     )
     .expect("the source writes");
-    let drift = |kind: &str, call: &str| {
+    let drift_in = |scope: &str, kind: &str, call: &str| {
         let declared = parse(&format!(
             r#"{{"package": "kernels", "transcribed": ["src/h.rs"], "strengths": [], "bindings": [
                 {{"id": "h", "kind": "{kind}", "operands": ["1"], "orderings": ["Release"],
-                  "production": {{"file": "src/h.rs", "scope": ["fn h"], "call": {call}}}}}]}}"#
+                  "production": {{"file": "src/h.rs", "scope": ["fn {scope}"], "call": {call}}}}}]}}"#
         ))
         .expect("JSON");
         transcription_drift(&declared, &scratch.0)
     };
+    let drift = |kind: &str, call: &str| drift_in("h", kind, call);
     let absent = |call: &str| vec![format!("h: the production {call} appears 0 times in fn h")];
     let none = Vec::<String>::new;
     #[rustfmt::skip]
@@ -1078,6 +1081,14 @@ fn a_site_s_call_is_normalized_with_its_surrogates_as_code_points() {
             "{row}"
         );
     }
+    // Over a source that spells the six ASCII characters of the escape, the call that spells them
+    // is found and the call that holds the surrogate is not.
+    let escaped = |call: &str| drift_in("escaped", "rmw", call).expect("the source reads");
+    assert_eq!(escaped(r#""self.observers\\ud800.fetch_sub""#), none());
+    assert_eq!(
+        escaped(r#""self.observers\ud800.fetch_sub""#),
+        [r"h: the production self.observers\ud800.fetch_sub appears 0 times in fn escaped"]
+    );
     let number = drift("rmw", "7");
     assert!(matches!(number, Err(Error::Type(_))), "{number:?}");
 }
