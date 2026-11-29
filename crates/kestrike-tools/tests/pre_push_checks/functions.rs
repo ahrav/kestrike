@@ -118,6 +118,22 @@ fn literal_strings(path: &str, name: &str) -> Vec<String> {
     )
 }
 
+const MUTATORS: [&str; 13] = [
+    "append",
+    "extend",
+    "insert",
+    "remove",
+    "pop",
+    "clear",
+    "update",
+    "setdefault",
+    "sort",
+    "reverse",
+    "popitem",
+    "add",
+    "discard",
+];
+
 /// `literals` is [`literal_strings`] over `text`, the file `path` holds.
 fn literals(path: &str, text: &str, name: &str) -> Vec<String> {
     let word = |c: char| c.is_alphanumeric() || c == '_';
@@ -147,8 +163,32 @@ fn literals(path: &str, text: &str, name: &str) -> Vec<String> {
             if top && plain {
                 values.push(at + line.len() - rest.trim_start().len() + 1);
             } else {
+                let behind = rest.trim_start();
+                let keyword = |keyword: &str| {
+                    before
+                        .trim_end()
+                        .strip_suffix(keyword)
+                        .is_some_and(|ahead| !ahead.ends_with(word))
+                };
+                let stored = behind
+                    .strip_prefix('[')
+                    .and_then(|inner| inner.split_once(']'))
+                    .is_some_and(|(_, after)| assigns(after));
+                let called = behind.strip_prefix('.').is_some_and(|method| {
+                    MUTATORS.iter().any(|mutator| {
+                        method
+                            .strip_prefix(mutator)
+                            .is_some_and(|after| after.trim_start().starts_with('('))
+                    })
+                });
+                let written = assigns(rest)
+                    || keyword("del")
+                    || keyword("for")
+                    || stored
+                    || called
+                    || leads && behind.starts_with(['.', '[', ',', ':']);
                 assert!(
-                    !leads && !assigns(rest) && !before.trim_end().ends_with("del"),
+                    !written,
                     "{path} writes {name} outside its one top-level assignment: {line:?}"
                 );
             }
@@ -227,7 +267,16 @@ fn the_table_read_fails_on_a_member_it_does_not_read() {
         ),
         strings(&["a", "own"])
     );
+    assert_eq!(
+        read(
+            "\"\"\"\nT names the members.\n\"\"\"\nT = (\"a\",)  # the model T holds\nU = T.count(\"a\")\n"
+        ),
+        strings(&["a"])
+    );
     for refused in [
+        "T = [\"a\"]\nif U: T[0] = \"b\"\n",
+        "T = [\"a\"]\nU = 1; T.append(\"b\")\n",
+        "T = (\"a\",)\nfor T in U:\n    pass\n",
         "T = (\"a\", 'b')\n",
         "T = (\"a\", NAME)\n",
         "T = (\"a\",); T = ()\n",

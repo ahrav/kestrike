@@ -95,7 +95,7 @@ fn logging(dir: &Path, program: &str, name: &str, real: &Path) {
     executable(
         &dir.join(program),
         &format!(
-            "#!/bin/sh\nprintf '%s %s %s\\n' {program} {name} \"${{PATH%%:*}}\" >> \"$STUB_LOG.which\"\n\
+            "#!/bin/sh\nprintf '%s %s %s\\n' {program} {name} \"$PATH\" >> \"$STUB_LOG.which\"\n\
              exec \"{}\" \"$@\"\n",
             real.display()
         ),
@@ -171,8 +171,13 @@ fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
         logging(dir, "git", name, &git);
         logging(dir, "python3", name, &python);
     }
-    let line = |program: &str| format!("{program} a {}", a.display());
     for environ in [searched(&fx, &[&a, &b]), searched(&fx, &[&a])] {
+        let first = environ
+            .iter()
+            .find(|(name, _)| name == "PATH")
+            .map(|(_, value)| value.to_string_lossy().into_owned())
+            .expect("the environment holds PATH");
+        let line = |program: &str| format!("{program} a {first}");
         let run = scan(&fx, &environ, &fx.base, &head);
         assert_eq!(run.code, Some(0), "{}", run.stderr);
         let ran = which_log(&fx);
@@ -228,6 +233,25 @@ fn a_git_without_an_interpreter_line_in_the_first_path_entry_fails_the_start() {
             "pre-push-checks: git: Exec format error (os error 8)\n"
         );
         assert_eq!(which_log(&fx), Vec::<String>::new());
+    }
+    let checked = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
+    let unread = directory(&fx, "unread");
+    executable(
+        &unread.join("python3"),
+        "printf 'shell\\n' >> \"$STUB_LOG.which\"\n",
+    );
+    for environ in [searched(&fx, &[&unread, &b]), searched(&fx, &[&unread])] {
+        let run = push(&fx, &environ, &checked, &head);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert!(
+            run.stderr
+                .ends_with("pre-push-checks: python3: Exec format error (os error 8)\n"),
+            "{}",
+            run.stderr
+        );
+        assert_eq!(which_log(&fx), Vec::<String>::new());
+        assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+        assert_eq!(fx.worktrees(), 1);
     }
     let shell = fx
         .command("/bin/sh")

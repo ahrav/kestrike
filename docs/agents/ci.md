@@ -1932,8 +1932,13 @@ one. Where the environment holds `PATH` twice, which a shell never builds,
 each child receives the first value, and the tool finds the program along that
 value itself and starts it by its path: the program is the one the child's own
 `PATH` names, a file the kernel refuses ends the push the same way, and no
-shell runs it. The tool reads a relative entry of such a `PATH` against its
-own working directory. The scan started alone starts Git by the same rule,
+shell runs it. That start attempt is the only one: where the selected file
+cannot start for another reason, such as a `#!` interpreter that is missing,
+the start fails, where the standard library's search goes on to the next
+`PATH` directory. The tool reads a relative entry of such a `PATH` against its
+own working directory, where the standard library's search reads it in the
+child's directory, the tip's worktree for a check. These statements were
+measured on Linux with glibc 2.34; the start on Apple's systems is unmeasured. The scan started alone starts Git by the same rule,
 and a refused file ends it with exit 2.
 
 Any other Rust change runs no worktree check here, with three exceptions: a
@@ -2013,8 +2018,9 @@ the scan ends the tool with 101.
 
 The tool catches SIGXFSZ with a handler that does nothing, from its start. A
 write that a soft file size limit (`ulimit -f`) keeps from transferring any
-byte then returns an error where the default action would end the tool with
-status 153: on standard error it is exit 120, and on the step summary it is a
+byte then returns an error where the default action of an unblocked SIGXFSZ
+would end the tool by that signal, which a shell on Linux reports as status
+153: on standard error it is exit 120, and on the step summary it is a
 failed scan, printed as `pre-push: failed: ` and its command with exit 1. Git
 and each check start with SIGXFSZ at its default action, whatever disposition
 the tool inherited. The scan started alone catches the signal the same way:

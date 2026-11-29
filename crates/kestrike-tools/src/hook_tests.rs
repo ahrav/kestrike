@@ -493,7 +493,7 @@ fn the_attributes_before_one_fn_share_its_search() {
 const PLAN_ROLE: &str = "KESTRIKE_HOOK_PLAN_ROLE";
 
 #[test]
-fn a_plan_reads_git_in_the_push_environment_and_debug_leaves_it_out() {
+fn a_plan_holds_the_push_environment_and_debug_leaves_it_out() {
     const MARK: &str = "a-value-the-plan-holds";
     if std::env::var_os(PLAN_ROLE).is_some() {
         let plan =
@@ -515,8 +515,7 @@ fn a_plan_reads_git_in_the_push_environment_and_debug_leaves_it_out() {
     let (_, module) = module_path!()
         .split_once("::")
         .expect("the module lies under the crate");
-    let name =
-        format!("{module}::a_plan_reads_git_in_the_push_environment_and_debug_leaves_it_out");
+    let name = format!("{module}::a_plan_holds_the_push_environment_and_debug_leaves_it_out");
     let output = Command::new(std::env::current_exe().expect("the test executable"))
         .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
         .env_clear()

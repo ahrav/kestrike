@@ -399,14 +399,22 @@ fn an_ignore_added_to_a_file_outside_utf8_runs_selection_checks() {
     let before = write(b"// \xff\nfn t() {}\n");
     let after = write(b"// \xff\n#[ignore = \"\xff\"]\nfn t() {}\n");
     let swapped = write(b"// \xff\n#[ignore = \"\xfe\"]\nfn t() {}\n");
+    let replaced = write("// \u{fffd}\n#[ignore = \"\u{fffd}\"]\nfn t() {}\n".as_bytes());
+    let emptied = write(b"// \xff\n#[ignore = \"\"]\nfn t() {}\n");
     assert_plan(
         &repository,
         &id(
             module_path!(),
             "an_ignore_added_to_a_file_outside_utf8_runs_selection_checks",
         ),
-        &[(&before, &base), (&after, &before), (&swapped, &after)],
-        &[(&after, &SELECTION)],
+        &[
+            (&before, &base),
+            (&after, &before),
+            (&swapped, &after),
+            (&replaced, &swapped),
+            (&emptied, &swapped),
+        ],
+        &[(&after, &SELECTION), (&emptied, &SELECTION)],
     );
 }
 

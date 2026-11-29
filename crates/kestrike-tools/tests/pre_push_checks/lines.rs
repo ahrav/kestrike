@@ -389,11 +389,13 @@ fn an_unreadable_history_without_origin_main_still_notes_the_skipped_scan() {
         let head = row.get("HEAD");
         let mut plan = Plan::new("origin".as_ref(), || Ok(())).expect("the plan starts");
         let mut note = None;
+        let before = format!("{plan:?}");
         let error = plan
             .line(&line(&head, ZERO), |skipped| {
                 note = Some(skipped.to_string())
             })
             .expect_err("the history cannot be read");
+        assert_eq!(format!("{plan:?}"), before);
         assert!(
             matches!(&error, Failure::Git(_)) && error.to_string().starts_with("git rev-list "),
             "{error}"
@@ -445,9 +447,11 @@ fn a_line_whose_last_read_fails_leaves_no_scan_no_check_and_no_guarded_tip() {
     if let Some(row) = child() {
         let (base, head) = (row.get("BASE"), row.get("HEAD"));
         let mut plan = Plan::new("origin".as_ref(), || Ok(())).expect("the plan starts");
+        let before = format!("{plan:?}");
         let error = plan
             .line(&line(&head, &base), |_| panic!("a based line has no note"))
             .expect_err("the pushed commits cannot be listed");
+        assert_eq!(format!("{plan:?}"), before);
         assert!(
             matches!(&error, Failure::Git(_)) && error.to_string().starts_with("git rev-list "),
             "{error}"

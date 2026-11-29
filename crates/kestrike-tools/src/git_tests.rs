@@ -440,6 +440,13 @@ fn a_program_is_found_along_the_child_s_path_where_the_process_s_differs_or_repe
             "{state}"
         );
     }
+    let under = prepared(
+        &vec![path("two")],
+        OsStr::new("tool"),
+        &vec![path(one)],
+        || Some(scratch.0.clone()),
+    );
+    assert_eq!(under.get_program(), second.as_os_str());
     let removed = prepared(&Vec::new(), OsStr::new("sh"), &vec![path(one)], || None);
     assert_eq!(removed.get_program(), "/bin/sh");
     assert_eq!(changes(&removed), [("PATH".to_owned(), None)]);

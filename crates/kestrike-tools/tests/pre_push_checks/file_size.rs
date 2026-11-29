@@ -7,7 +7,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use super::push::{BINARY, Fixture, Run, finished, spawn_with_input};
+use super::push::{BINARY, Fixture, Run, Tool, finished, spawn_with_input};
 
 const LIMIT: u64 = 1024;
 const TOO_LARGE: &str = "scan-weakened-tests: step summary: File too large (os error 27)\n";
@@ -15,8 +15,9 @@ const REPORT: &str =
     "reports assertions-removed:crates/plain.rs assert lines: 1 removed -> 0 added\n";
 
 fn started(command: &mut Command, disposition: libc::sighandler_t, soft: Option<u64>) {
-    // SAFETY: the hook calls `signal`, `sigemptyset`, `sigaddset`, `sigprocmask`, `getrlimit` and
-    // `setrlimit`, each async-signal-safe, on values of its own stack.
+    // SAFETY: the hook calls `signal`, `sigemptyset`, `sigaddset` and `sigprocmask`, which are
+    // async-signal-safe, and `getrlimit` and `setrlimit`, each a single system call in the C library
+    // that takes no lock and allocates nothing. It reads values it captured and writes its own locals.
     unsafe {
         command.pre_exec(move || {
             let mut set: libc::sigset_t = std::mem::zeroed();
@@ -99,12 +100,13 @@ fn appending(mut command: Command, input: &str, errors: &Path) -> Run {
         .spawn()
         .expect("the tool starts");
     let mut stdin = child.stdin.take().expect("standard input is piped");
+    let tool = Tool::from(child);
     match stdin.write_all(input.as_bytes()) {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {}
         written => written.expect("the ref lines are written"),
     }
     drop(stdin);
-    finished(child.into())
+    finished(tool)
 }
 
 #[test]

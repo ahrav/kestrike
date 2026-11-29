@@ -3,13 +3,13 @@
 
 use std::fs::{self, File};
 use std::os::unix::process::CommandExt;
-use std::process::Stdio;
+use std::process::{Child, Stdio};
 
 use super::push::{BINARY, Fixture, Run, Tool, ZERO, finished};
 
 const SYSCALL_STOP: libc::c_int = libc::SIGTRAP | 0x80;
 
-fn validating(fx: &Fixture, input: &str) -> (Tool, u64) {
+fn validating(fx: &Fixture, input: &str) -> (Traced, u64) {
     let lines = fx.temp.join("lines");
     fs::write(&lines, input).expect("the ref lines are written");
     let mut command = fx.command(BINARY);
@@ -19,8 +19,8 @@ fn validating(fx: &Fixture, input: &str) -> (Tool, u64) {
         .stdin(File::open(&lines).expect("the ref lines open"))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // SAFETY: the hook makes one `ptrace` request with integer operands and reads `errno`, both
-    // async-signal-safe.
+    // SAFETY: the hook makes one `PTRACE_TRACEME` request, a single system call in glibc that takes
+    // no lock and allocates nothing, and reads `errno`.
     unsafe {
         command.pre_exec(|| {
             let none = std::ptr::null_mut::<libc::c_void>();
@@ -30,15 +30,15 @@ fn validating(fx: &Fixture, input: &str) -> (Tool, u64) {
             Ok(())
         });
     }
-    let tool = Tool::from(command.spawn().expect("the tool starts"));
-    let pid = libc::pid_t::try_from(tool.id()).expect("a process id fits pid_t");
-    assert_eq!(stop(pid), libc::SIGTRAP, "the tool stops at its exec");
+    let mut tool = Traced(Some(command.spawn().expect("the tool starts")));
+    let pid = tool.id();
+    assert_eq!(stop(&mut tool), libc::SIGTRAP, "the tool stops at its exec");
     let options = libc::PTRACE_O_TRACESYSGOOD | libc::PTRACE_O_EXITKILL;
-    trace(libc::PTRACE_SETOPTIONS, pid, libc::c_long::from(options));
+    trace(libc::PTRACE_SETOPTIONS, pid, options as usize);
     let (mut deliver, mut reading, mut ended) = (0, false, false);
     loop {
-        trace(libc::PTRACE_SYSCALL, pid, libc::c_long::from(deliver));
-        let signal = stop(pid);
+        trace(libc::PTRACE_SYSCALL, pid, deliver as usize);
+        let signal = stop(&mut tool);
         if signal != SYSCALL_STOP {
             deliver = if signal == libc::SIGTRAP { 0 } else { signal };
             continue;
@@ -62,7 +62,7 @@ fn validating(fx: &Fixture, input: &str) -> (Tool, u64) {
 }
 
 fn released(fx: &Fixture, input: &str, signal: Option<libc::c_int>) -> Run {
-    let (tool, entered) = validating(fx, input);
+    let (mut tool, entered) = validating(fx, input);
     let memory = [
         libc::SYS_brk,
         libc::SYS_mmap,
@@ -74,17 +74,26 @@ fn released(fx: &Fixture, input: &str, signal: Option<libc::c_int>) -> Run {
         "the tool's first system call behind its input's end is {entered}, where its allocation of \
          the lines was expected"
     );
-    let pid = libc::pid_t::try_from(tool.id()).expect("a process id fits pid_t");
+    let pid = tool.id();
     if let Some(signal) = signal {
-        super::push::signal(tool.id(), signal);
+        // SAFETY: `kill` takes two integers; the tool is this process's stopped, unreaped child.
+        assert_eq!(unsafe { libc::kill(pid, signal) }, 0, "the signal is sent");
     }
     trace(libc::PTRACE_DETACH, pid, 0);
-    finished(tool)
+    finished(Tool::from(tool.0.take().expect("the tool is held")))
 }
 
-fn trace(request: libc::c_uint, pid: libc::pid_t, data: libc::c_long) {
-    // SAFETY: the request takes the tracee's id, a null address and an integer by value.
-    let done = unsafe { libc::ptrace(request, pid, std::ptr::null_mut::<libc::c_void>(), data) };
+fn trace(request: libc::c_uint, pid: libc::pid_t, data: usize) {
+    // SAFETY: glibc reads the two operands behind the tracee's id as `void *`; the request takes a
+    // null address and `data` as an integer value in that slot, and dereferences neither.
+    let done = unsafe {
+        libc::ptrace(
+            request,
+            pid,
+            std::ptr::null_mut::<libc::c_void>(),
+            data as *mut libc::c_void,
+        )
+    };
     assert_eq!(
         done,
         0,
@@ -93,16 +102,37 @@ fn trace(request: libc::c_uint, pid: libc::pid_t, data: libc::c_long) {
     );
 }
 
-fn stop(pid: libc::pid_t) -> libc::c_int {
+/// The traced tool, which drop ends with SIGKILL and reaps while this process has not reaped it.
+struct Traced(Option<Child>);
+
+impl Traced {
+    fn id(&self) -> libc::pid_t {
+        let child = self.0.as_ref().expect("the tool is held");
+        libc::pid_t::try_from(child.id()).expect("a process id fits pid_t")
+    }
+}
+
+impl Drop for Traced {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn stop(tool: &mut Traced) -> libc::c_int {
+    let pid = tool.id();
     let mut status = 0;
     // SAFETY: `waitpid` writes the status of this process's own child into `status`, which outlives
     // the call.
     let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
     assert_eq!(waited, pid, "{}", std::io::Error::last_os_error());
-    assert!(
-        libc::WIFSTOPPED(status),
-        "the tool ended while its system calls were followed: status {status:#x}"
-    );
+    if !libc::WIFSTOPPED(status) {
+        // The wait reaped the tool, so its id may name another process: the guard lets go of it.
+        drop(tool.0.take());
+        panic!("the tool ended while its system calls were followed: status {status:#x}");
+    }
     libc::WSTOPSIG(status)
 }
 
@@ -114,8 +144,8 @@ fn system_call(pid: libc::pid_t) -> libc::ptrace_syscall_info {
         let written = libc::ptrace(
             libc::PTRACE_GET_SYSCALL_INFO,
             pid,
-            std::mem::size_of::<libc::ptrace_syscall_info>(),
-            &mut info as *mut libc::ptrace_syscall_info,
+            std::mem::size_of::<libc::ptrace_syscall_info>() as *mut libc::c_void,
+            (&mut info as *mut libc::ptrace_syscall_info).cast::<libc::c_void>(),
         );
         assert!(written > 0, "{}", std::io::Error::last_os_error());
         info
@@ -128,7 +158,7 @@ fn a_signal_while_the_ref_lines_are_checked_ends_the_push_before_git_starts_or_a
     fx.wrap_git_around(r#"printf '%s\n' "$1" >> "$STUB_LOG.git""#);
     let deletion = format!("refs/heads/x {ZERO} refs/heads/x {}\n", "1".repeat(40));
     let formed = deletion.repeat(8192);
-    let malformed = format!("{formed}ref-update\n");
+    let malformed = format!("ref-update\n{formed}");
     let started = || fs::read_to_string(fx.logged(".git")).unwrap_or_default();
 
     let run = released(&fx, &formed, Some(libc::SIGTERM));
