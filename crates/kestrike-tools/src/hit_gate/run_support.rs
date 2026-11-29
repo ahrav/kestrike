@@ -11,6 +11,7 @@ use crate::text::Text;
 
 pub(crate) use super::campaign::tests::text as as_text;
 pub(crate) use super::statistics::tests::member as at;
+use super::statistics::tests::number;
 
 pub(crate) const ADDRESS: [(&str, &str); 2] = [("owner", "10.0.1.5"), ("client", "10.0.1.7")];
 
@@ -65,11 +66,17 @@ pub(crate) fn weights(q: &Value) -> Vec<u64> {
     numbers(at(at(at(q, "workloads"), CELL.0), "weights"))
 }
 
+pub(crate) const LARGE: &str = "large-object";
+
 pub(crate) const OWN: &str = "[3, 1, 0, 2]";
 
-pub(crate) fn own_plan(q: &mut Value) {
+pub(crate) fn three_a_second(q: &mut Value) {
     as_object_mut(q).insert("offered_rate", integer_value(3));
     as_object_mut(at_mut(q, "protocol")).insert("requests", integer_value(5));
+}
+
+pub(crate) fn own_plan(q: &mut Value) {
+    three_a_second(q);
     let workload = at_mut(at_mut(q, "workloads"), CELL.0);
     assert_ne!(
         *at(workload, "weights"),
@@ -85,7 +92,7 @@ pub(crate) fn recorded_records(samples: &Value) -> Vec<u64> {
     };
     rows.iter()
         .map(|row| match row {
-            Value::Array(fields) => numbers(&Value::Array(vec![fields[4].clone()]))[0],
+            Value::Array(fields) => number(&fields[4]),
             other => panic!("a recorded sample is a list, not {other:?}"),
         })
         .collect()
@@ -99,13 +106,19 @@ pub(crate) fn strata(samples: &str) -> String {
     format!("{}\n", lines.join("\n"))
 }
 
-pub(crate) fn printed_hits(observed: &mut Object, count: u64) {
-    let detail = as_text(observed.get("detail").expect("the line holds its detail")).replacen(
-        &format!("hits {REQUESTS} "),
-        &format!("hits {count} "),
-        1,
+pub(crate) fn printed_as(observed: &mut Object, word: &str, count: &str) {
+    let found = as_text(observed.get("detail").expect("the line holds its detail"));
+    let from = format!("{word} {REQUESTS} ");
+    assert!(
+        found.contains(&from),
+        "the printed line {found:?} holds {from:?}"
     );
+    let detail = found.replacen(&from, &format!("{word} {count} "), 1);
     observed.insert("detail", text(&detail));
+}
+
+pub(crate) fn printed_hits(observed: &mut Object, count: u64) {
+    printed_as(observed, "hits", &count.to_string());
 }
 
 pub(crate) fn body(weights: &[u64], latency: u64, shift: u64) -> String {
@@ -128,6 +141,10 @@ impl Arranged {
     pub(crate) fn new() -> Self {
         let scratch = Scratch::new("hit-gate-run");
         let path = scratch.0.to_str().expect("the scratch path is UTF-8");
+        assert!(
+            !path.contains('"'),
+            "the fixtures write the scratch path inside a JSON text"
+        );
         assert_eq!(
             Text::from(path).repr().to_string(),
             format!("'{path}'"),
@@ -154,6 +171,24 @@ impl Arranged {
             ("slots", integer_value(7)),
             ("source", integer_value(3)),
             ("started_unix_ms", integer_value(11)),
+        ];
+        self.samples_text(200, text("none"), Some(&rows), &header)
+    }
+
+    pub(crate) fn large_samples(&self, plan: &str) -> String {
+        let spec = at(at(self.q(), "workloads"), plan);
+        let weights = numbers(at(spec, "weights"));
+        let rows: String = (0..REQUESTS)
+            .map(|i| {
+                let t = i * 1_000_000 / RATE;
+                let record = draw(SEED, i, &weights).expect("the weights draw");
+                format!("[{t},{t},{t},{},{record},\"hit\",0]\n", t + 200)
+            })
+            .collect();
+        let header = [
+            ("workload", text(LARGE)),
+            ("records", at(spec, "records").clone()),
+            ("weights", at(spec, "weights").clone()),
         ];
         self.samples_text(200, text("none"), Some(&rows), &header)
     }

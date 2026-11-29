@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use super::{Admitted, admit};
 use crate::hit_gate::run_support::{
-    Arranged, EPISODE, address, as_object_mut, as_text, assert_prefix, assert_refusal,
+    Arranged, EPISODE, LARGE, address, as_object_mut, as_text, assert_prefix, assert_refusal,
     assert_samples, at, at_mut, integer_value, own_plan, parsed, printed_hits, recorded_records,
     stand_in, strata, text,
 };
@@ -169,8 +169,8 @@ fn a_run_whose_receipts_credit_and_bind_is_admitted() {
     let admitted = check("a_run_whose_receipts_credit_and_bind_is_admitted", &SETUP)
         .expect("the run is admitted");
     assert_eq!(admitted.samples().len(), 25_000);
-    let first = admitted.samples()[0];
-    assert_eq!(admitted.into_samples()[0], first);
+    let lent = admitted.samples().to_vec();
+    assert_eq!(admitted.into_samples(), lent);
 }
 
 #[test]
@@ -362,7 +362,7 @@ fn a_receipt_that_cannot_be_read_or_is_no_json_is_refused() {
 #[test]
 fn receipts_are_iterated_whatever_their_kind() {
     let (result, run) = arranged(&Setup {
-        run: &|written, _| written.insert("receipts", text("\0")),
+        run: &|written, _| written.insert("receipts", text("\0\0")),
         ..SETUP
     });
     let name = "receipts_are_iterated_whatever_their_kind/a text";
@@ -549,7 +549,10 @@ fn the_client_is_the_first_role_that_holds_the_cell() {
         (
             "a number",
             &owner_number,
-            Some("qualification.interface.roles holds a value in which no cell can be sought: 3"),
+            Some(
+                "the role at place 0 of qualification.interface.roles holds a value in which no \
+                 cell can be sought: 3",
+            ),
         ),
     ];
     for (name, edit, fault) in rows {
@@ -565,6 +568,46 @@ fn the_client_is_the_first_role_that_holds_the_cell() {
                 result.expect(&name);
             }
         }
+    }
+    let cell_of = |value: &'static str| {
+        move |run: &mut Arranged| as_object_mut(run.q_mut()).insert("cell", parsed(value))
+    };
+    let (cell_number, cell_list) = (cell_of("3"), cell_of("[1]"));
+    let client_three = roles_edit("client", parsed("[3]"));
+    let in_text = [&owner_text as Arrange<'_>, &cell_number];
+    let in_object = [&owner_object as Arrange<'_>, &cell_list];
+    let as_key = [&owner_object as Arrange<'_>, &client_three, &cell_number];
+    let (in_text, in_object, as_key) = (both(&in_text), both(&in_object), both(&as_key));
+    let rows: [(&str, Arrange<'_>, Kind, &str); 3] = [
+        (
+            "a number sought in a text",
+            &in_text,
+            Kind::Fault,
+            "the role at place 0 of qualification.interface.roles holds a text, in which the cell \
+             is sought, and the cell is no text: 3",
+        ),
+        (
+            "a list sought in an object",
+            &in_object,
+            Kind::Fault,
+            "the role at place 0 of qualification.interface.roles holds an object, in which the \
+             cell is sought as a key, and the cell is no key: list",
+        ),
+        (
+            "a number sought as a key",
+            &as_key,
+            Kind::Refused,
+            "the client receipt ran no hit-gate cell",
+        ),
+    ];
+    for (name, edit, kind, sentence) in rows {
+        let name = format!("the_client_is_the_first_role_that_holds_the_cell/{name}");
+        let refusal = check(&name, &Setup { edit, ..SETUP }).expect_err(&name);
+        assert_eq!(
+            (refusal.kind(), refusal.sentence().to_string()),
+            (kind, sentence.to_owned()),
+            "{name}"
+        );
     }
 }
 
@@ -592,13 +635,27 @@ fn a_manifest_that_lacks_a_key_is_a_fault() {
     let platforms = |run: &mut Arranged| {
         as_object_mut(&mut run.document).remove("platforms");
     };
-    let rows: [(&str, Arrange<'_>, &str); 2] = [
+    let listed = |run: &mut Arranged| run.document = Value::Array(Vec::new());
+    let number = |run: &mut Arranged| {
+        as_object_mut(&mut run.document).insert("qualification", integer_value(3))
+    };
+    let rows: [(&str, Arrange<'_>, &str); 4] = [
         (
             "another profile",
             &other,
             "the manifest's profiles hold no profile of qualification.profile",
         ),
         ("platforms", &platforms, "the manifest.platforms is missing"),
+        (
+            "a manifest that is a list",
+            &listed,
+            "the manifest is no object: list",
+        ),
+        (
+            "a qualification that is a number",
+            &number,
+            "qualification is no object: 3",
+        ),
     ];
     for (name, edit, sentence) in rows {
         let name = format!("a_manifest_that_lacks_a_key_is_a_fault/{name}");
@@ -654,6 +711,15 @@ fn a_case_or_an_observed_entry_that_is_no_object_is_a_fault() {
         let fault = check(&name, &Setup { edit, ..SETUP }).expect_err(&name);
         assert_eq!(fault.sentence().to_string(), sentence, "{name}");
     }
+    let empty = set("owner", "cases", parsed("{}"));
+    refused_as(
+        "a_case_or_an_observed_entry_that_is_no_object_is_a_fault/owner cases an empty object",
+        &Setup {
+            edit: &empty,
+            ..SETUP
+        },
+        "run r0 role owner records no ENI address",
+    );
 }
 
 /// `admit` accepts an integer of 64 ones in `previous` because its text consists of 64 lowercase hex
@@ -846,22 +912,35 @@ fn the_lane_judges_the_manifests_rows_and_the_decoded_receipts() {
 
 #[test]
 fn the_first_reason_of_the_lane_is_the_refusals() {
+    let reasons = std::cell::Cell::new(0_u32);
     let lane = |_: &Value, _: &Text, _: &Value, _: &[Value], _: &Text, _: &Text| {
-        Ok(vec![Text::from("first"), Text::from("second")])
+        reasons.set(reasons.get() + 1);
+        match reasons.get() {
+            1 => Ok(vec![Text::from("first"), Text::from("second")]),
+            _ => Ok(Vec::new()),
+        }
     };
     let (result, _) = admitted_by(&lane, MAIN);
     assert_eq!(
         result.expect_err("a reason refuses").sentence().to_string(),
         "run r0 is uncredited: first"
     );
-    let erring =
-        |_: &Value, _: &Text, _: &Value, _: &[Value], _: &Text, _: &Text| Err(Text::from("unread"));
+    assert_eq!(reasons.get(), 1, "the lane is asked once");
+    let errors = std::cell::Cell::new(0_u32);
+    let erring = |_: &Value, _: &Text, _: &Value, _: &[Value], _: &Text, _: &Text| {
+        errors.set(errors.get() + 1);
+        match errors.get() {
+            1 => Err(Text::from("unread")),
+            _ => Ok(Vec::new()),
+        }
+    };
     let (result, _) = admitted_by(&erring, MAIN);
     let fault = result.expect_err("an error refuses");
     assert_eq!(
         (fault.kind(), fault.sentence().to_string()),
         (Kind::Fault, "unread".to_owned())
     );
+    assert_eq!(errors.get(), 1, "the lane is asked once");
 }
 
 fn both<'a>(edits: &'a [Arrange<'a>]) -> impl Fn(&mut Arranged) + 'a {
@@ -1545,6 +1624,55 @@ fn the_first_of_two_broken_rules_of_the_admission_is_the_refusal() {
             sentence,
         );
     }
+    let volume_late = two_cases(|case, later| {
+        case.insert("mappings_after", text(&"e".repeat(64)));
+        of(later, "mappings").insert("volume", text(""));
+    });
+    let digest_late = two_cases(|case, later| {
+        later.insert("mappings_after", text(&"e".repeat(64)));
+        of(case, "mappings").insert("address", text(""));
+    });
+    let rows: [(&str, Arrange<'_>, &str); 2] = [
+        (
+            "a later case's volume before an earlier case's digest",
+            &volume_late,
+            "run r0 role owner records a malformed volume ['vol-1', '']",
+        ),
+        (
+            "a later case's digest before an earlier case's address",
+            &digest_late,
+            "run r0 role owner's mappings file has another digest at its case's end than before it, or none",
+        ),
+    ];
+    for (name, edit, sentence) in rows {
+        refused_as(
+            &format!("{case}/{name}"),
+            &Setup { edit, ..SETUP },
+            sentence,
+        );
+    }
+    let no_key = set("owner", "role", parsed("[1]"));
+    refused_as(
+        &format!("{case}/uncredited before a role that is no key"),
+        &Setup {
+            written: CANDIDATE,
+            edit: &no_key,
+            ..SETUP
+        },
+        &format!("run r0 is uncredited: receipts name ['{CANDIDATE}']"),
+    );
+}
+
+fn two_cases(edit: impl Fn(&mut Object, &mut Object) + 'static) -> impl Fn(&mut Arranged) {
+    role("owner", move |hardware| {
+        let first = first_case(hardware);
+        let mut later = first.clone();
+        edit(first, &mut later);
+        let Value::Array(cases) = at_mut(hardware, "cases") else {
+            panic!("the section holds its cases");
+        };
+        cases.push(Value::Object(later));
+    })
 }
 
 #[test]
@@ -1667,5 +1795,212 @@ fn profiles_that_are_a_text_are_a_fault() {
     assert!(
         matches!(at(recorded(name), "samples"), Value::Object(_)),
         "the gate admits the run"
+    );
+}
+
+fn superseded(written: &mut Object, run: &Arranged) {
+    run.edit_receipt(EPISODE, "owner", |hardware| {
+        as_object_mut(hardware).insert("revision", text(CANDIDATE));
+    });
+    let again = extra_receipt(run, "again", |hardware| {
+        hardware.insert("revision", text(MAIN));
+    });
+    receipts(written).push(again);
+}
+
+#[test]
+fn a_superseded_receipt_is_judged_by_the_lane() {
+    refused_as(
+        "a_superseded_receipt_is_judged_by_the_lane",
+        &Setup {
+            run: &superseded,
+            ..SETUP
+        },
+        &format!("run r0 is uncredited: receipts name ['{MAIN}', '{CANDIDATE}']"),
+    );
+    let asked: RefCell<Vec<Vec<Value>>> = RefCell::new(Vec::new());
+    let spy = |_: &Value, _: &Text, _: &Value, receipts: &[Value], _: &Text, _: &Text| {
+        asked.borrow_mut().push(receipts.to_vec());
+        Ok(Vec::new())
+    };
+    let (result, run) = arranged(&Setup {
+        run: &superseded,
+        lane: &spy,
+        ..SETUP
+    });
+    result.expect("a lane that gives no reason credits the run");
+    let calls = asked.take();
+    assert_eq!(calls.len(), 1, "the lane is asked once");
+    let files: Vec<Value> = ["owner", "client", "again"]
+        .iter()
+        .map(|role| {
+            parsed(&fs::read_to_string(run.receipt_path(EPISODE, role)).expect("the receipt reads"))
+        })
+        .collect();
+    assert_eq!(calls[0], files, "the lane judges every receipt in order");
+}
+
+#[test]
+fn receipts_listed_client_first_are_checked_alike() {
+    let case = "receipts_listed_client_first_are_checked_alike";
+    let reordered = |written: &mut Object, _: &Arranged| receipts(written).reverse();
+    let admitted = check(
+        &format!("{case}/admitted"),
+        &Setup {
+            run: &reordered,
+            ..SETUP
+        },
+    )
+    .expect("the reordered receipts are admitted");
+    let keys: Vec<&Value> = admitted.identity().iter().map(|(key, _)| key).collect();
+    assert_eq!(
+        keys,
+        [&text("toolchain"), &text("client"), &text("owner")],
+        "the identity follows the receipts"
+    );
+    let unbound = mapping("owner", "volume", Value::Null);
+    let moved = mapping("owner", "address", text("10.0.1.6"));
+    let listing = inputs("owner", text("x"));
+    let episode = set("client", "episode", text("r9"));
+    let rows: [(&str, Arrange<'_>, &str); 4] = [
+        (
+            "no bound volume",
+            &unbound,
+            "run r0 role owner records no bound volume",
+        ),
+        (
+            "a client routed elsewhere",
+            &moved,
+            "run r0's client routes to '10.0.1.5', not role owner's address '10.0.1.6'",
+        ),
+        (
+            "an owner listing another peer",
+            &listing,
+            "run r0 role owner lists peers ['x'], not the one client '10.0.1.7'",
+        ),
+        (
+            "the client's section of another episode",
+            &episode,
+            "run r0 ran in another episode",
+        ),
+    ];
+    for (name, edit, sentence) in rows {
+        refused_as(
+            &format!("{case}/{name}"),
+            &Setup {
+                edit,
+                run: &reordered,
+                ..SETUP
+            },
+            sentence,
+        );
+    }
+}
+
+#[test]
+fn roles_past_two_to_the_53_are_distinct_keys() {
+    let case = "roles_past_two_to_the_53_are_distinct_keys";
+    let (integer, float) = (parsed("9007199254740993"), parsed("9007199254740992.0"));
+    let neighbours = |written: &mut Object, run: &Arranged| {
+        for (name, key) in [("int", &integer), ("float", &float)] {
+            let added = extra_receipt(run, name, |hardware| {
+                hardware.insert("role", key.clone());
+                hardware.insert("host", parsed(r#"{"instance": "i-big"}"#));
+            });
+            receipts(written).push(added);
+        }
+    };
+    refused_as(
+        &format!("{case}/two neighbours share a host"),
+        &Setup {
+            run: &neighbours,
+            ..SETUP
+        },
+        "run r0's roles share the host 'i-big'; the gate measures a remote client",
+    );
+    let owner = set("owner", "role", integer.clone());
+    let admitted = check(
+        &format!("{case}/an integer role is admitted"),
+        &Setup {
+            edit: &owner,
+            ..SETUP
+        },
+    )
+    .expect("an integer role is admitted");
+    assert!(
+        admitted.identity_of(&integer).is_some(),
+        "the integer's entry"
+    );
+    assert!(
+        admitted.identity_of(&float).is_none(),
+        "the float beside the integer names no entry"
+    );
+}
+
+#[test]
+fn the_cell_case_is_sought_past_another_case() {
+    let ahead = role("client", |hardware| {
+        let first = first_case(hardware).clone();
+        let mut other = Object::new();
+        other.insert("id", text("another"));
+        other.insert(
+            "observed",
+            parsed(r#"[{"name": "hit-gate", "detail": "x"}]"#),
+        );
+        for key in ["inputs", "mappings", "mappings_after"] {
+            other.insert(
+                key,
+                first.get(key).expect("the case holds the member").clone(),
+            );
+        }
+        let Value::Array(cases) = at_mut(hardware, "cases") else {
+            panic!("the section holds its cases");
+        };
+        cases.insert(0, Value::Object(other));
+    });
+    check(
+        "the_cell_case_is_sought_past_another_case",
+        &Setup {
+            edit: &ahead,
+            ..SETUP
+        },
+    )
+    .expect("the cell's case is admitted behind another case");
+}
+
+#[test]
+fn a_run_of_another_declared_workload_is_admitted() {
+    let own = |run: &Arranged| run.large_samples(LARGE);
+    let admitted = check(
+        "a_run_of_another_declared_workload_is_admitted",
+        &Setup {
+            text: Some(&own),
+            run: &|written, _| written.insert("workload", text(LARGE)),
+            ..SETUP
+        },
+    )
+    .expect("the run is admitted under its own workload");
+    assert_eq!(admitted.samples().len(), 25_000);
+}
+
+#[test]
+fn a_fault_names_the_receipt_that_holds_the_section() {
+    let later = |written: &mut Object, run: &Arranged| {
+        let again = extra_receipt(run, "again", |hardware| {
+            hardware.insert("host", text("x"));
+        });
+        receipts(written).push(again);
+    };
+    let fault = check(
+        "a_fault_names_the_receipt_that_holds_the_section",
+        &Setup {
+            run: &later,
+            ..SETUP
+        },
+    )
+    .expect_err("a host that is a text");
+    assert_eq!(
+        fault.sentence().to_string(),
+        "receipt 2.hardware.host is no object: str"
     );
 }

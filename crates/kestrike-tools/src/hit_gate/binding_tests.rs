@@ -3,9 +3,9 @@ use std::sync::LazyLock;
 
 use super::{Bound, bound_samples};
 use crate::hit_gate::run_support::{
-    Arranged, EPISODE, as_object, as_object_mut, as_text, assert_prefix, assert_refusal,
-    assert_samples, at, at_mut, body, integer_value, own_plan, parsed, printed_hits,
-    recorded_records, strata, text, weights,
+    Arranged, EPISODE, LARGE, as_object, as_object_mut, as_text, assert_prefix, assert_refusal,
+    assert_samples, at, at_mut, body, integer_value, own_plan, parsed, printed_as, printed_hits,
+    recorded_records, strata, text, three_a_second, weights,
 };
 use crate::hit_gate::statistics::tests::granting;
 use crate::hit_gate::test_support::{RATE, REQUESTS, SEED, document};
@@ -30,6 +30,7 @@ struct Setup<'a> {
     observed: usize,
     section: Edit<'a, Object>,
     run: Edit<'a, Object>,
+    late: QEdit<'a>,
 }
 
 fn standard(run: &Arranged) -> String {
@@ -43,6 +44,7 @@ const SETUP: Setup<'static> = Setup {
     observed: 1,
     section: &|_, _| {},
     run: &|_, _| {},
+    late: &|_| {},
 };
 
 fn arranged(setup: &Setup<'_>) -> (Result<Bound, Refusal>, Arranged) {
@@ -52,6 +54,7 @@ fn arranged(setup: &Setup<'_>) -> (Result<Bound, Refusal>, Arranged) {
     let (mut section, mut written) = run.bind(&samples, setup.count, setup.observed);
     (setup.section)(&mut section, &run);
     (setup.run)(&mut written, &run);
+    (setup.late)(run.q_mut());
     let result = bound_samples(&section, &written, as_object(run.q()), SEED);
     (result, run)
 }
@@ -114,6 +117,31 @@ fn manifest_weights() -> Vec<u64> {
     weights(at(&document(), "qualification"))
 }
 
+fn manifest_records() -> usize {
+    let q = document();
+    let Value::Array(records) = at(
+        at(
+            at(at(&q, "qualification"), "workloads"),
+            crate::hit_gate::test_support::CELL.0,
+        ),
+        "records",
+    ) else {
+        panic!("the workload's records are a list");
+    };
+    assert!(records.len() >= 2, "the rows need two records or more");
+    records.len()
+}
+
+fn other_weights() -> Value {
+    let other = parsed("[0, 0, 1, 0]");
+    let manifest = Value::Array(manifest_weights().into_iter().map(integer_value).collect());
+    assert_ne!(
+        other, manifest,
+        "the row needs weights other than the manifest's"
+    );
+    other
+}
+
 fn spaced(rate: u64, n: u64) -> String {
     let weights = manifest_weights();
     (0..n)
@@ -123,11 +151,6 @@ fn spaced(rate: u64, n: u64) -> String {
             format!("[{t},{t},{t},{},{record},\"hit\",0]\n", t + 200)
         })
         .collect()
-}
-
-fn three_a_second(q: &mut Value) {
-    as_object_mut(q).insert("offered_rate", integer_value(3));
-    as_object_mut(at_mut(q, "protocol")).insert("requests", integer_value(5));
 }
 
 #[test]
@@ -351,7 +374,11 @@ fn a_malformed_or_off_schedule_sample_is_refused() {
         ),
         (
             "a record past the workload",
-            format!("[{t}, {t}, {t}, {}, 4, \"hit\", 0]", t + 5),
+            format!(
+                "[{t}, {t}, {t}, {}, {}, \"hit\", 0]",
+                t + 5,
+                manifest_records()
+            ),
             "is not",
         ),
         (
@@ -361,7 +388,11 @@ fn a_malformed_or_off_schedule_sample_is_refused() {
         ),
         (
             "a record other than the draw",
-            format!("[{t}, {t}, {t}, {}, {}, \"hit\", 0]", t + 5, (d + 1) % 4),
+            format!(
+                "[{t}, {t}, {t}, {}, {}, \"hit\", 0]",
+                t + 5,
+                (d + 1) % manifest_records()
+            ),
             "seeded draw",
         ),
     ];
@@ -660,15 +691,7 @@ fn a_sample_sent_before_the_first_is_off_the_schedule() {
 }
 
 fn printed(count: String) -> impl Fn(&mut Object, &Arranged) {
-    move |section, _| {
-        let observed = first_observed(section);
-        let detail = as_text(observed.get("detail").expect("the line holds its detail")).replacen(
-            &format!("samples {REQUESTS} "),
-            &format!("samples {count} "),
-            1,
-        );
-        observed.insert("detail", text(&detail));
-    }
+    move |section, _| printed_as(first_observed(section), "samples", &count)
 }
 
 #[test]
@@ -902,7 +925,22 @@ fn a_case_or_an_observed_entry_that_is_no_object_is_a_fault() {
         };
         cases.insert(0, text("x"));
     };
-    let rows: [(&str, Edit<'_, Object>, Option<&str>); 6] = [
+    let rows: [(&str, Edit<'_, Object>, Option<&str>); 9] = [
+        (
+            "cases an empty object",
+            &|section, _| section.insert("cases", parsed("{}")),
+            None,
+        ),
+        (
+            "cases an object",
+            &|section, _| section.insert("cases", parsed(r#"{"a": 1}"#)),
+            Some("the client section's cases[0] is no object: str"),
+        ),
+        (
+            "observed an empty object",
+            &|section, _| first_case(section).insert("observed", parsed("{}")),
+            Some("the cell printed 0 hit-gate sample lines"),
+        ),
         (
             "observed",
             &observed,
@@ -972,18 +1010,14 @@ fn a_qualification_that_lacks_a_key_is_a_fault() {
         let fault = check(&name, &setup).expect_err(&name);
         assert_eq!(fault.sentence().to_string(), sentence, "{name}");
     }
-    for key in ["cell", "workloads"] {
-        let mut run = Arranged::new();
-        let samples = standard(&run);
-        let (section, written) = run.bind(&samples, REQUESTS, 1);
-        as_object_mut(run.q_mut()).remove(key);
-        let fault = bound_samples(&section, &written, as_object(run.q()), SEED).expect_err(key);
-        let name = format!("a_qualification_that_lacks_a_key_is_a_fault/{key}");
-        assert_refusal(&fault, recorded(&name), run.dir(), &name);
-        assert_eq!(
-            fault.sentence().to_string(),
-            format!("qualification.{key} is missing")
-        );
+    let cell = drop("cell");
+    let workloads = drop("workloads");
+    for (name, late) in [("cell", &cell), ("workloads", &workloads)] {
+        let setup = Setup { late, ..SETUP };
+        let sentence = format!("qualification.{name} is missing");
+        let name = format!("a_qualification_that_lacks_a_key_is_a_fault/{name}");
+        let fault = check(&name, &setup).expect_err(&name);
+        assert_eq!(fault.sentence().to_string(), sentence, "{name}");
     }
 }
 
@@ -1101,7 +1135,13 @@ fn header_values_written_as_floats_bind() {
         match value {
             Value::Array(items) => Value::Array(items.iter().map(floats).collect()),
             Value::Integer(integer) => {
-                Value::Float(integer.to_string().parse().expect("an integer has a float"))
+                let float =
+                    Value::Float(integer.to_string().parse().expect("an integer has a float"));
+                assert!(
+                    crate::python::equal(&float, value),
+                    "the manifest's {value:?} is a float exactly"
+                );
+                float
             }
             other => panic!("a list or an integer, not {other:?}"),
         }
@@ -1145,11 +1185,12 @@ fn each_part_of_the_plan_is_compared() {
 fn the_first_rule_broken_is_the_refusal() {
     let case = "the_first_rule_broken_is_the_refusal";
     let both = header_edit(|head| {
-        head.insert("weights", parsed("[0, 0, 1, 0]"));
+        head.insert("weights", other_weights());
         head.insert("seed", integer_value(SEED + 1));
     });
     refused_as(case, "the workload before the seed", &both, WORKLOAD);
-    let d = (draw(SEED, 1, &manifest_weights()).expect("the manifest's weights draw") + 1) % 4;
+    let d = (draw(SEED, 1, &manifest_weights()).expect("the manifest's weights draw") + 1)
+        % manifest_records();
     let line = format!("[501,501,501,701,{d},\"hit\",0]");
     let late = |run: &Arranged| replaced(&standard(run), 2, &line);
     refused_as(
@@ -1229,6 +1270,29 @@ fn the_weights_and_the_rate_are_read_after_sample_0_is_shaped() {
     };
     check(&format!("{case}/text weights and no sample"), &setup)
         .expect("no sample reads no weight");
+    let no_length = workload_edit("records", integer_value(5));
+    let setup = Setup {
+        q: &no_length,
+        text: &malformed,
+        ..SETUP
+    };
+    let name = format!("{case}/records with no length and a sample that is no list");
+    let refusal = check(&name, &setup).expect_err(&name);
+    assert_eq!(refusal.sentence().to_string(), SHAPE, "{name}");
+    let setup = Setup {
+        q: &|q| {
+            no_length(q);
+            as_object_mut(at_mut(q, "protocol")).insert("requests", integer_value(0));
+        },
+        text: &none,
+        count: 0,
+        ..SETUP
+    };
+    check(
+        &format!("{case}/records with no length and no sample"),
+        &setup,
+    )
+    .expect("no sample reads the records' length");
 }
 
 #[test]
@@ -1560,7 +1624,7 @@ fn the_first_of_two_broken_rules_of_the_binding_is_the_refusal() {
     refused_as(case, "the header's keys before its fields", &keys, KEYS);
     let field = header_edit(|head| {
         head.insert("slots", text("x"));
-        head.insert("weights", parsed("[0, 0, 1, 0]"));
+        head.insert("weights", other_weights());
     });
     refused_as(
         case,
@@ -1577,7 +1641,8 @@ fn the_first_of_two_broken_rules_of_the_binding_is_the_refusal() {
         PLAN,
     );
     let t = 1_000_000 / RATE;
-    let d = (draw(SEED, 1, &manifest_weights()).expect("the manifest's weights draw") + 1) % 4;
+    let d = (draw(SEED, 1, &manifest_weights()).expect("the manifest's weights draw") + 1)
+        % manifest_records();
     let line = format!("[{t},{t},{t},{},{d},\"hit\",0]", t + 200);
     let drawn = |run: &Arranged| replaced(&replaced(&standard(run), 2, &line), 4, "[]");
     refused_as(
@@ -1586,10 +1651,74 @@ fn the_first_of_two_broken_rules_of_the_binding_is_the_refusal() {
         &drawn,
         "sample 1's record is not the seeded draw",
     );
+    let header_first = Setup {
+        text: &no_header,
+        run: &|written, _| {
+            written.remove("workload");
+        },
+        ..SETUP
+    };
+    let name = format!("{case}/a header that is no JSON before a run with no workload");
+    let (result, run) = arranged(&header_first);
+    assert_prefix(
+        &result.expect_err(&name),
+        recorded(&name),
+        run.dir(),
+        "is not JSON: ",
+        "the samples header is not JSON: expected a value at byte 0",
+        &name,
+    );
+    let other_file = |_: &mut Object, run: &Arranged| {
+        fs::write(run.dir().join(format!("{EPISODE}.samples")), "[]\n")
+            .expect("the file is written");
+    };
+    let no_protocol = |q: &mut Value| {
+        as_object_mut(q).remove("protocol");
+    };
+    let null_requests =
+        |q: &mut Value| as_object_mut(at_mut(q, "protocol")).insert("requests", Value::Null);
+    for (name, q) in [
+        (
+            "a file other than the printed one before a qualification with no protocol",
+            &no_protocol as QEdit<'_>,
+        ),
+        (
+            "a file other than the printed one before a null request count",
+            &null_requests,
+        ),
+    ] {
+        let setup = Setup {
+            q,
+            section: &other_file,
+            ..SETUP
+        };
+        let name = format!("{case}/{name}");
+        let refusal = check(&name, &setup).expect_err(&name);
+        assert_eq!(refusal.kind(), Kind::Refused, "{name}");
+    }
+    let line_more = |run: &Arranged| format!("{}x\n", no_header(run));
+    let bytes_after = |run: &Arranged| format!("{}x", no_header(run));
+    for (name, samples) in [
+        (
+            "a line more before a header that is no JSON",
+            &line_more as Samples<'_>,
+        ),
+        (
+            "bytes after the last line feed before a header that is no JSON",
+            &bytes_after,
+        ),
+    ] {
+        refused_as(
+            case,
+            name,
+            samples,
+            "the samples file holds another count than the protocol's 25000 requests",
+        );
+    }
 }
 
 #[test]
-fn a_samples_file_past_the_read_limit_is_refused_unread() {
+fn a_samples_file_past_the_read_limit_is_refused() {
     let sparse = |written: &mut Object, run: &Arranged| {
         let path = run.dir().join("big");
         let file = fs::File::create(&path).expect("the file is made");
@@ -1662,15 +1791,112 @@ fn a_samples_path_of_escaped_bytes_names_the_file_those_bytes_spell() {
         "samples file '{dir}/absent\u{e9}' is unreadable: No such file or directory"
     );
     assert!(
-        as_text_lossy(at(recorded(&name), "refused"))
+        as_text(at(recorded(&name), "refused"))
             .starts_with("samples file '{dir}/absent\\udcc3\\udca9' is"),
         "the gate writes the path as given"
     );
 }
 
-fn as_text_lossy(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.to_string(),
-        other => panic!("a text, not {other:?}"),
-    }
+#[test]
+fn a_run_of_another_declared_workload_binds_to_its_own_plan() {
+    let q = document();
+    let workloads = at(at(&q, "qualification"), "workloads");
+    assert_ne!(
+        at(at(workloads, LARGE), "weights"),
+        at(
+            at(workloads, crate::hit_gate::test_support::CELL.0),
+            "weights"
+        ),
+        "the rows need a second workload of other weights"
+    );
+    let case = "a_run_of_another_declared_workload_binds_to_its_own_plan";
+    let named = |written: &mut Object, _: &Arranged| written.insert("workload", text(LARGE));
+    let own = |run: &Arranged| run.large_samples(LARGE);
+    let bound = check(
+        &format!("{case}/its own plan"),
+        &Setup {
+            text: &own,
+            run: &named,
+            ..SETUP
+        },
+    )
+    .expect("the run binds to its own workload's plan");
+    assert_eq!(bound.header().get("workload"), Some(&text(LARGE)));
+    let nominal = |run: &Arranged| run.large_samples(crate::hit_gate::test_support::CELL.0);
+    let name = format!("{case}/the nominal plan under its name");
+    let refusal = check(
+        &name,
+        &Setup {
+            text: &nominal,
+            run: &named,
+            ..SETUP
+        },
+    )
+    .expect_err(&name);
+    assert_eq!(
+        refusal.sentence().to_string(),
+        "the samples ran another workload than large-object"
+    );
+}
+
+#[test]
+fn the_cell_case_is_sought_past_another_case() {
+    let ahead = |section: &mut Object, _: &Arranged| {
+        let Some(Value::Array(cases)) = section.get_mut("cases") else {
+            panic!("the section holds its cases");
+        };
+        cases.insert(
+            0,
+            parsed(r#"{"id": "another", "observed": [{"name": "hit-gate", "detail": "x"}]}"#),
+        );
+    };
+    check(
+        "the_cell_case_is_sought_past_another_case",
+        &Setup {
+            section: &ahead,
+            ..SETUP
+        },
+    )
+    .expect("the cell's case binds behind another case");
+}
+
+fn padded(run: &Arranged) -> String {
+    let standard = standard(run);
+    let (head, rest) = standard
+        .split_once('\n')
+        .expect("the samples hold a header line");
+    format!("{head} \n{rest}")
+}
+
+#[test]
+fn a_file_that_differs_from_the_printed_one_in_one_byte() {
+    let case = "a_file_that_differs_from_the_printed_one_in_one_byte";
+    let rewritten = |_: &mut Object, run: &Arranged| {
+        fs::write(run.dir().join(format!("{EPISODE}.samples")), padded(run))
+            .expect("the file is written");
+    };
+    let name = format!("{case}/refused");
+    let refusal = check(
+        &name,
+        &Setup {
+            section: &rewritten,
+            ..SETUP
+        },
+    )
+    .expect_err(&name);
+    assert!(
+        refusal
+            .sentence()
+            .to_string()
+            .ends_with("/r0.samples' is not the one the cell printed"),
+        "{refusal}"
+    );
+    check(
+        &format!("{case}/bound under its own digest"),
+        &Setup {
+            text: &padded,
+            ..SETUP
+        },
+    )
+    .expect("the padded file binds under its own digest");
 }
