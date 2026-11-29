@@ -50,15 +50,16 @@
 //! `episode_name` in [`check_manifest`].
 //!
 //! The call and what a phase reads from it: [`Aws::call`] starts the `--aws` command as a child
-//! process and stops it at the call's limit; [`paged`], [`acknowledged`], [`readable`], [`observed`]
-//! and [`listed`] check a reply's shape; [`mapped_volume`] reads the target volume from the mappings
-//! file the caller names; [`check_targets`] reads that file and describes the contract's volumes
-//! through the seam, and returns a [`Target`] or a [`Failure`]; [`Template`] builds the experiment
+//! process, sends it SIGKILL at the call's limit and returns once it is reaped; [`paged`],
+//! [`acknowledged`], [`readable`], [`observed`] and [`listed`] check a reply's shape;
+//! [`mapped_volume`] reads the target volume from the mappings file the caller names;
+//! [`check_targets`] reads that file, asks the seam at most once to describe the contract's volumes,
+//! and returns a [`Target`] or a [`Failure`]; [`Template`] builds the experiment
 //! template, and [`Binding::unbound`] compares the first observed experiment with it.
 //!
 //! The run of one episode to its start's acknowledgement: [`Episode::new`] builds an episode's state
-//! from the profiles file, the contract and the [`Invocation`], rejecting a link at the observer
-//! log's or the receipt's name; [`Episode::run`] makes the target check, starts the lane's case,
+//! from the profiles file, the contract and the [`Invocation`], rejecting a profile name the file
+//! declares no profile under and a link at the observer log's or the receipt's name; [`Episode::run`] makes the target check, starts the lane's case,
 //! waits for its readiness, arms the custody marker, creates the template and starts the experiment
 //! under one client token, and ends there or at the first failure, which it records in the section
 //! or returns as [`Stopped`]. The run stops nothing itself. [`LaneStart`] starts the real case and
@@ -68,8 +69,10 @@
 //! fault's start once the fault action runs, waits for the case's first timeout behind that mark and
 //! then for the experiment's end, and stops early on a stop the case proves under the fault;
 //! [`Episode::stop`] stops the acknowledged experiment and [`Episode::await_end`] waits for its end;
-//! [`Episode::restored`] polls once an episode for each target's `ok` row, and the fault-end mark
-//! follows a confirmed restoration alone. The episode holds the [`Binding`] its phases share.
+//! [`Episode::restored`] polls for each target's `ok` row and keeps a completed poll's result, true
+//! or false, once the episode has observed its end, so a later caller makes no call; a poll that
+//! fails or is interrupted leaves no result, and a later call polls again. The fault-end mark follows
+//! a confirmed restoration alone. The episode holds the [`Binding`] its phases share.
 
 mod arguments;
 mod aws;

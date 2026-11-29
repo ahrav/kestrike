@@ -339,7 +339,7 @@ fn relaunch_under<R>(
 
 /// One tick of `volume`, after which the parked helpers release the terminals of the jobs they ran, so the next tick
 /// adopts them and a conversion spans at least one tick.
-pub(super) fn tick<D: super::super::super::device::Disk>(
+pub(in crate::storage::volume) fn tick<D: super::super::super::device::Disk>(
     volume: &mut super::super::Volume<'_, '_, TestPlatform, D>,
     control: &SimControl,
 ) {

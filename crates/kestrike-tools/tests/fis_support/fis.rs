@@ -24,6 +24,7 @@ use kestrike_tools::hardware_host::Observer;
 use kestrike_tools::host_stop::{Delivered, Disk, Interrupted, Record, Signal};
 use kestrike_tools::json::{self, Object, Text, Value};
 
+use super::calls::Called;
 use super::case::Case;
 use super::clock::{Clock, nanoseconds};
 use super::episode::{CREATED, STARTED, Scene, T0, create, describes, start, volume};
@@ -53,8 +54,6 @@ pub(crate) struct Plan {
     /// The fault action reports `failed` once the experiment ends `completed` or `stopped`.
     pub(crate) partial_on_terminal: bool,
     pub(crate) lost: Option<Lost>,
-    /// The first reading is lost.
-    pub(crate) flaky: bool,
     /// The first readings, by count, answer `get_raw`.
     pub(crate) raw_first_gets: usize,
     pub(crate) get_raw: Value,
@@ -71,14 +70,14 @@ pub(crate) struct Plan {
     pub(crate) stop_refused: bool,
     /// A stop is accepted and its reply lost.
     pub(crate) stop_lost: bool,
+    /// A stop is accepted and answers this reply.
+    pub(crate) stop_raw: Option<Value>,
     /// Fields of the snapshot another principal's update changed: `actionId`, `parameters` (merged
     /// into the fault's), `resourceArns` (of the `Volumes` group), or any field of the experiment.
     pub(crate) mutated: Vec<(&'static str, Value)>,
     /// The first status samples, by count, read `impaired`.
     pub(crate) impaired_samples: usize,
     pub(crate) volume_status: &'static str,
-    /// A status reply holds no row.
-    pub(crate) no_status: bool,
     /// Every status reply is this, none for a call that gives no reply.
     pub(crate) status_raw: Option<Option<Value>>,
     pub(crate) stopping_seconds: f64,
@@ -94,7 +93,6 @@ impl Default for Plan {
             partial: false,
             partial_on_terminal: false,
             lost: None,
-            flaky: false,
             raw_first_gets: 0,
             get_raw: Value::Null,
             lost_first_gets: 0,
@@ -104,10 +102,10 @@ impl Default for Plan {
             action_lag_seconds: 0.0,
             stop_refused: false,
             stop_lost: false,
+            stop_raw: None,
             mutated: Vec::new(),
             impaired_samples: 0,
             volume_status: "ok",
-            no_status: false,
             status_raw: None,
             stopping_seconds: 0.0,
             terminal_on_timeout: false,
@@ -323,23 +321,20 @@ pub(crate) struct Fis {
     stopped: Option<u64>,
     alarmed: bool,
     gets: usize,
-    flaked: bool,
     gets_after_stop: usize,
     samples: usize,
     /// Every call's words, in order.
     pub(crate) log: Vec<Vec<OsString>>,
     /// Each call's time on the clock, in nanoseconds, in order.
     times: Vec<u64>,
+    /// Each call's limit, in order.
+    limits: Vec<Duration>,
     /// The count of readings the plan lost.
     pub(crate) lost: usize,
     /// At each status sample, whether the fault-end mark stood.
     pub(crate) ended_at_samples: Vec<bool>,
     /// A signal to store during the call of this count, by verb, into this store.
     pub(crate) signal: Option<(&'static str, usize, &'static Delivered)>,
-    /// A signal to store during the first reading that answers a terminal state.
-    pub(crate) signal_at_end: Option<&'static Delivered>,
-    /// During the reading of this count, the clock moves on to this time in nanoseconds.
-    pub(crate) jump: Option<(usize, u64)>,
 }
 
 impl Fis {
@@ -352,16 +347,14 @@ impl Fis {
             stopped: None,
             alarmed: false,
             gets: 0,
-            flaked: false,
             gets_after_stop: 0,
             samples: 0,
             log: Vec::new(),
             times: Vec::new(),
+            limits: Vec::new(),
             lost: 0,
             ended_at_samples: Vec::new(),
             signal: None,
-            signal_at_end: None,
-            jump: None,
         }
     }
 
@@ -380,6 +373,16 @@ impl Fis {
             .zip(&self.times)
             .filter(|(made, _)| *made == call)
             .map(|(_, at)| *at)
+            .collect()
+    }
+
+    /// The limit of each call whose service and verb are `call`, in order.
+    pub(crate) fn limits(&self, call: &str) -> Vec<Duration> {
+        self.calls()
+            .iter()
+            .zip(&self.limits)
+            .filter(|(made, _)| *made == call)
+            .map(|(_, limit)| *limit)
             .collect()
     }
 
@@ -439,10 +442,6 @@ impl Fis {
             }
             _ => {}
         }
-        if plan.flaky && !self.flaked {
-            self.flaked = true;
-            return None;
-        }
         let mut duration = plan.run_seconds.unwrap_or_else(|| declared(&template));
         if plan.terminal_on_timeout && self.lane.observed("timeout") {
             duration = 0.0;
@@ -494,6 +493,9 @@ impl Fis {
         if self.plan.stop_lost {
             return None;
         }
+        if let Some(raw) = &self.plan.stop_raw {
+            return Some(raw.clone());
+        }
         Some(value(r#"{"experiment": {"id": "EXP1"}}"#))
     }
 
@@ -513,31 +515,11 @@ impl Fis {
         let requested = at.map_or(Value::Null, |at| {
             Value::String(Text::from(shown(&words[at + 1])))
         });
-        let volume = requested;
-        let rows = if self.plan.no_status {
-            "[]".to_owned()
-        } else {
-            format!(
-                r#"[{{"VolumeId": {}, "VolumeStatus": {{"Status": "{status}"}}}}]"#,
-                json::line(&volume)
-            )
-        };
+        let rows = format!(
+            r#"[{{"VolumeId": {}, "VolumeStatus": {{"Status": "{status}"}}}}]"#,
+            json::line(&requested)
+        );
         Some(value(&format!(r#"{{"VolumeStatuses": {rows}}}"#)))
-    }
-}
-
-/// The `experiment.state.status` of a reading, where it is a string.
-fn experiment_status(got: &Value) -> Option<String> {
-    let mut at = got;
-    for key in ["experiment", "state", "status"] {
-        let Value::Object(fields) = at else {
-            return None;
-        };
-        at = fields.get(key)?;
-    }
-    match at {
-        Value::String(status) => status.to_str().map(str::to_owned),
-        _ => None,
     }
 }
 
@@ -657,6 +639,7 @@ impl Seam for Stage<'_> {
         let now = self.plane.clock.now();
         fis.log.push(words.to_vec());
         fis.times.push(now);
+        fis.limits.push(limit);
         let verb = shown(&words[1]);
         if verb == "create-experiment-template" {
             let at = words.iter().position(|word| word == "--cli-input-json");
@@ -669,6 +652,12 @@ impl Seam for Stage<'_> {
         fis.lane.tick(&mut self.plane.clock, fis.started);
         let answer = match verb.as_str() {
             "get-experiment" | "stop-experiment" | "describe-volume-status" => {
+                self.plane.calls.log.push(Called {
+                    words: words.to_vec(),
+                    limit,
+                    seen: None,
+                    at: now,
+                });
                 record.read()?;
                 let count = fis
                     .log
@@ -685,27 +674,6 @@ impl Seam for Stage<'_> {
                     "get-experiment" => {
                         let got = fis.get(now);
                         fis.lost += usize::from(got.is_none());
-                        let ended =
-                            got.as_ref()
-                                .and_then(experiment_status)
-                                .is_some_and(|status| {
-                                    ["completed", "stopped", "failed", "cancelled"]
-                                        .iter()
-                                        .any(|state| status == *state)
-                                });
-                        if ended && let Some(delivered) = fis.signal_at_end.take() {
-                            delivered.deliver(Signal::Terminate);
-                        }
-                        if let Some((at, to)) = fis.jump
-                            && at == count
-                        {
-                            let quiet = Delivered::new();
-                            let left = Duration::from_nanos(to.saturating_sub(now));
-                            self.plane
-                                .clock
-                                .pass(&mut Record::new(&quiet), left)
-                                .expect("an unarmed pass raises nothing");
-                        }
                         got
                     }
                     "stop-experiment" => fis.stop(now),
@@ -744,7 +712,7 @@ pub(crate) struct Watched {
     pub(crate) watched: Result<(), Failure>,
     pub(crate) terminal: bool,
     pub(crate) restoration: Option<bool>,
-    pub(crate) bound: bool,
+    pub(crate) binding_checked: bool,
     pub(crate) started: Option<String>,
     pub(crate) ended: Option<String>,
 }
@@ -768,7 +736,7 @@ impl Watched {
             watched,
             terminal: episode.terminal(),
             restoration: episode.restoration(),
-            bound: episode.binding().checked(),
+            binding_checked: episode.binding().checked(),
             started: read(&scene_marks.0),
             ended: read(&scene_marks.1),
         }
@@ -844,7 +812,7 @@ impl Scene {
         let early = fis.lane.plan.pre_observe.len() as u64;
         fis.lane.before(&mut self.plane.clock.clone());
         self.ready_at(T0 + 0.01, early + 1);
-        if self.handle.is_none() {
+        if !self.held {
             self.case();
         }
         self.with_episode(|episode, plane, record| {

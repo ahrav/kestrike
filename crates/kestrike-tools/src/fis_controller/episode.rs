@@ -1,7 +1,8 @@
 //! [`Episode`], one FIS episode's state, which the run of [`Episode::run`] and the phases after it
 //! read and record.
 //!
-//! [`Episode::new`] rejects a link at the observer log's path or at the receipt's path and resolves
+//! [`Episode::new`] rejects a profile name the profiles file declares no profile under, then a link
+//! at the observer log's path or at the receipt's path, and resolves
 //! the artifacts directory once, so each mark keeps its own name under the resolved directory and a
 //! link at that name reads as a link. It reads the profiles file, the kernel's NVMe timeout and the
 //! hardware manifest, and makes and changes no file.
@@ -14,6 +15,7 @@ use std::fmt;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::constants::ATTACHMENT_MODES;
 use super::deadline::Deadlines;
 use super::error::{Error, Rejected};
 use super::failure::{Failure, SystemError};
@@ -21,19 +23,19 @@ use super::lane_role::close_seconds;
 use super::marker::{Marker, Progress};
 use super::marks::{Marks, observer};
 use super::operator::Operator;
+use super::profiles::Manifest;
 use super::section::{NVME_IO_TIMEOUT, Opening, Section, kernel_timeout};
 use super::targets::least_latency;
 use super::template::Binding;
-use super::whole::is_symlink;
+use super::whole::{episode_file, is_symlink};
 use crate::environ::Environ;
 use crate::hardware_host::{BOOT_ID, Observer, Reservation};
 use crate::host_stop::Files;
 use crate::json::Value;
-use crate::paths;
 use crate::text::{Text, text};
 
 /// The controller's arguments and environment that an episode reads.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Invocation<'a> {
     /// One file name component, which the caller admits with
     /// [`episode_name`](crate::hardware_lane::episode_name).
@@ -51,23 +53,49 @@ pub struct Invocation<'a> {
     /// revision.
     pub top: &'a Path,
     /// The controller's own environment, as the process holds it: `KESTRIKE_MAPPINGS` names the
-    /// mappings file of the target check and of the launch identity, the revision's `git` starts
-    /// with these variables alone, and the case inherits the process's environment, so a caller
-    /// that passes other variables records an identity the case does not run under.
+    /// mappings file of the target check and of the launch identity, and the revision's `git` starts
+    /// with these variables alone. The case runs under the environment its
+    /// [`LaneStart`](super::LaneStart) holds, so the caller gives [`LaneStart::new`] this same value;
+    /// one that gives another records an identity the case does not run under.
+    ///
+    /// [`LaneStart::new`]: super::LaneStart::new
     pub environ: &'a Environ,
     /// The host reservation, where the controller holds one; the case starts holding it.
     pub reservation: Option<&'a Reservation>,
     pub profiles_sha256: Option<&'a str>,
 }
 
+/// The environment's count of variables in place of its values, which can hold credentials.
+impl fmt::Debug for Invocation<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Invocation")
+            .field("episode", &self.episode)
+            .field("observer", &self.observer)
+            .field("artifacts", &self.artifacts)
+            .field("custody", &self.custody)
+            .field("hardware_manifest", &self.hardware_manifest)
+            .field("lane", &self.lane)
+            .field("aws_seconds", &self.aws_seconds)
+            .field("poll", &self.poll)
+            .field("top", &self.top)
+            .field("variables", &self.environ.len())
+            .field("reservation", &self.reservation)
+            .field("profiles_sha256", &self.profiles_sha256)
+            .finish()
+    }
+}
+
 /// Why an episode's construction or run ended before its end. The state stands as the step that
 /// failed left it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stopped {
-    /// The controller's rejection: a link at a name the episode writes or removes.
+    /// The controller's rejection: a link at a name the episode writes or removes, or, at the
+    /// construction, a profile name the profiles file declares no profile under, or a profile or a
+    /// hardware manifest the lane's close seconds cannot be read from.
     Rejected(Rejected),
     /// A bound that converts a whole number past the largest float, or a lane that names no item of
-    /// a list of the hardware manifest.
+    /// a list of the hardware manifest. A conversion from [`Error`] gives a rejection as
+    /// [`Stopped::Rejected`], never under this variant.
     Bound(Error),
     /// A step's failure.
     Failed(Failure),
@@ -94,12 +122,6 @@ impl From<Error> for Stopped {
     }
 }
 
-impl From<Rejected> for Stopped {
-    fn from(rejected: Rejected) -> Self {
-        Self::Rejected(rejected)
-    }
-}
-
 impl From<Failure> for Stopped {
     fn from(failure: Failure) -> Self {
         Self::Failed(failure)
@@ -122,6 +144,10 @@ pub struct Episode<'a, C> {
     pub(super) profiles: &'a Value,
     pub(super) profile: &'a Value,
     pub(super) name: &'a Text,
+    pub(super) lane_profile: Text,
+    pub(super) lane_role: Text,
+    /// Whether the profile's attachment mode is `multi-attach-one`.
+    pub(super) multi_attach: bool,
     pub(super) section: Section,
     pub(super) observer: Observer,
     pub(super) receipt: PathBuf,
@@ -140,40 +166,42 @@ pub struct Episode<'a, C> {
     pub(super) experiment_id: Option<Text>,
     pub(super) terminal: bool,
     pub(super) restoration: Option<bool>,
+    /// Whether [`Episode::run`] has been called.
+    pub(super) ran: bool,
+    pub(super) watched: bool,
     pub(super) binding: Binding,
 }
 
 impl<'a, C> Episode<'a, C> {
-    /// The state of the profile `name` of `profiles` before its run: the section with the profile's
+    /// The state of the profile `name` of `manifest` before its run: the section with the profile's
     /// name, the episode, the profile's action and attachment, the contract's volumes and the three
     /// timeouts; the observer log of the role `fis` under the lane's profile; the receipt's path
     /// `<artifacts>/fis-<name>-<episode>.json`; the marks and the marker; the deadline rules of the
     /// poll and the call's seconds; the lane's close seconds; and the profiles file's least latency.
+    /// A kernel timeout that cannot be read is null in the section.
+    ///
+    /// `manifest` is the profiles file [`check_manifest`](super::check_manifest) admitted: the
+    /// profile, the production timeout and the least latency are read from that one document, which
+    /// the target check reads too.
     ///
     /// # Errors
     ///
     /// [`Stopped::Rejected`] for a link at the observer log's path, then at the receipt's path;
-    /// [`close_seconds`]'s errors; [`Failure::Unreadable`] for a profiles file without the profile,
-    /// or a member the section, the lane or [`least_latency`] reads; the system error of a link's
-    /// check, of the kernel timeout's read or of the resolve; [`Failure::Refused`] for seconds that
-    /// [`Deadlines::new`] refuses.
+    /// [`close_seconds`]'s errors, a rejection among them as [`Stopped::Rejected`];
+    /// [`Stopped::Rejected`] for a name the file declares no profile under;
+    /// [`Failure::Unreadable`] for a profiles file without a member the section, the
+    /// lane or [`least_latency`] reads, or a kernel timeout that is no UTF-8; the system error of a
+    /// link's check or of the resolve; [`Failure::Refused`] for seconds that [`Deadlines::new`]
+    /// refuses.
     pub fn new(
         files: &impl Files,
         invocation: Invocation<'a>,
-        profiles: &'a Value,
+        manifest: Manifest<'a>,
         name: &'a Text,
         operator: &'a Operator,
     ) -> Result<Self, Stopped> {
-        let profile = match field(profiles, "profiles")? {
-            Value::Object(declared) => declared.get_text(name),
-            _ => None,
-        }
-        .ok_or_else(|| {
-            Failure::Unreadable(text!(
-                "the FIS profiles file declares no profile ",
-                name.repr()
-            ))
-        })?;
+        let profiles = manifest.document();
+        let profile = manifest.profile(name).map_err(Stopped::Rejected)?;
         let opening = Opening {
             profile: name.clone(),
             episode: Text::from_os(invocation.episode),
@@ -190,8 +218,10 @@ impl<'a, C> Episode<'a, C> {
             production_timeout_io_us: field(profiles, "production_timeout_io_us")?.clone(),
             kernel_nvme_io_timeout: kernel_timeout(Path::new(NVME_IO_TIMEOUT))?,
         };
+        let multi_attach =
+            matches!(&opening.attachment, Value::String(mode) if *mode == ATTACHMENT_MODES[1]);
         let section = Section::new(opening);
-        let (lane_profile, lane_role) = lane(profile)?;
+        let lane_profile = lane(profile, "profile")?;
         let observer = observer(
             invocation.observer,
             invocation.episode,
@@ -202,29 +232,24 @@ impl<'a, C> Episode<'a, C> {
         {
             return Err(linked("the observer log ", log));
         }
-        let mut file = b"fis-".to_vec();
-        let shown = name.to_os().ok_or_else(|| {
+        let mut stem = name.to_os().ok_or_else(|| {
             Failure::Unreadable(text!("the profile name ", name.repr(), " names no file"))
         })?;
-        file.extend_from_slice(shown.as_bytes());
-        file.push(b'-');
-        file.extend_from_slice(invocation.episode.as_bytes());
-        file.extend_from_slice(b".json");
-        let receipt = PathBuf::from(OsStr::from_bytes(&paths::pure_bytes(&paths::join(
-            invocation.artifacts.as_bytes(),
-            &file,
-        ))));
+        stem.push("-");
+        stem.push(invocation.episode);
+        let receipt = episode_file(invocation.artifacts.as_bytes(), &stem, ".json");
         if is_symlink(files, &receipt)? {
             return Err(linked("the receipt path ", &receipt));
         }
         let close_seconds = close_seconds(profile, invocation.hardware_manifest)?;
+        let lane_role = lane(profile, "role")?;
         let least = least_latency(profiles)?;
         let marks = Marks::new(Path::new(invocation.artifacts), invocation.episode)?;
         let marker = Marker::new(
             invocation.custody,
             invocation.episode,
-            lane_profile,
-            lane_role,
+            lane_profile.clone(),
+            lane_role.clone(),
             PathBuf::from(BOOT_ID),
         );
         let deadlines = Deadlines::new(invocation.poll, invocation.aws_seconds)?;
@@ -234,6 +259,9 @@ impl<'a, C> Episode<'a, C> {
             profiles,
             profile,
             name,
+            lane_profile,
+            lane_role,
+            multi_attach,
             section,
             observer,
             receipt,
@@ -252,6 +280,8 @@ impl<'a, C> Episode<'a, C> {
             experiment_id: None,
             terminal: false,
             restoration: None,
+            ran: false,
+            watched: false,
             binding: Binding::new(),
         })
     }
@@ -260,20 +290,8 @@ impl<'a, C> Episode<'a, C> {
         &self.section
     }
 
-    pub fn observer(&self) -> &Observer {
-        &self.observer
-    }
-
     pub fn receipt(&self) -> &Path {
         &self.receipt
-    }
-
-    pub fn marks(&self) -> &Marks {
-        &self.marks
-    }
-
-    pub fn marker(&self) -> &Marker {
-        &self.marker
     }
 
     pub fn deadlines(&self) -> &Deadlines {
@@ -282,10 +300,6 @@ impl<'a, C> Episode<'a, C> {
 
     pub fn close_seconds(&self) -> f64 {
         self.close_seconds
-    }
-
-    pub fn least(&self) -> &Value {
-        &self.least
     }
 
     pub fn case(&self) -> Option<&C> {
@@ -320,22 +334,6 @@ impl<'a, C> Episode<'a, C> {
         self.experiment_id.as_ref()
     }
 
-    /// Whether the episode observed its experiment's end.
-    pub fn terminal(&self) -> bool {
-        self.terminal
-    }
-
-    /// The restoration poll's result, once one ran.
-    pub fn restoration(&self) -> Option<bool> {
-        self.restoration
-    }
-
-    /// The binding of the episode's experiment to its template, which every phase that reads the
-    /// experiment shares.
-    pub fn binding(&self) -> &Binding {
-        &self.binding
-    }
-
     /// What the custody marker reads of the episode's progress as it stands.
     pub fn progress(&self) -> Progress {
         Progress {
@@ -349,6 +347,25 @@ impl<'a, C> Episode<'a, C> {
     }
 }
 
+impl<C> Episode<'_, C> {
+    /// Whether the episode observed its experiment's end.
+    pub fn terminal(&self) -> bool {
+        self.terminal
+    }
+
+    /// The restoration poll's result, once a poll completed behind the experiment's observed end;
+    /// none before that, and none behind a poll that failed or was interrupted.
+    pub fn restoration(&self) -> Option<bool> {
+        self.restoration
+    }
+
+    /// The binding of the episode's experiment to its template, which every phase that reads the
+    /// experiment shares.
+    pub fn binding(&self) -> &Binding {
+        &self.binding
+    }
+}
+
 /// The member `key` of an object of the profiles file.
 pub(super) fn field<'v>(value: &'v Value, key: &str) -> Result<&'v Value, Failure> {
     match value {
@@ -358,10 +375,10 @@ pub(super) fn field<'v>(value: &'v Value, key: &str) -> Result<&'v Value, Failur
     .ok_or_else(|| Failure::Unreadable(text!("the FIS profiles file holds no ", key)))
 }
 
-/// The lane's profile and role of `profile`, each a string.
-pub(super) fn lane(profile: &Value) -> Result<(Text, Text), Failure> {
-    let lane = field(profile, "lane")?;
-    let named = |key: &str| match field(lane, key)? {
+/// The member `key` of the lane of `profile`, a string: the construction reads the lane's profile
+/// where it names the observer log, and its role behind the lane's close seconds.
+pub(super) fn lane(profile: &Value, key: &str) -> Result<Text, Failure> {
+    match field(field(profile, "lane")?, key)? {
         Value::String(name) => Ok(name.clone()),
         other => Err(Failure::Unreadable(text!(
             "the profile's lane ",
@@ -370,8 +387,7 @@ pub(super) fn lane(profile: &Value) -> Result<(Text, Text), Failure> {
             crate::python::repr(other),
             " is no string"
         ))),
-    };
-    Ok((named("profile")?, named("role")?))
+    }
 }
 
 /// The controller's rejection of a link at `path`, which `what` names.

@@ -266,7 +266,7 @@ fn the_limit_kills_and_reaps_a_child_that_never_reads_with_the_write_unended() {
             broken,
             "{label}: {why}"
         );
-        assert!(gone(&bench.pid()), "{label}");
+        assert!(gone(bench.pid().parse().expect("a process id")), "{label}");
         assert!(!bench.path("input").exists(), "{label}");
     }
 }
@@ -296,7 +296,7 @@ fn a_signal_while_the_child_runs_ends_the_judge_with_the_child_killed_and_reaped
         judge(&mut record, &bench.judgment(b"{}", Duration::from_secs(25)))
     });
     assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
-    assert!(gone(&bench.pid()));
+    assert!(gone(bench.pid().parse().expect("a process id")));
 
     for armed in [true, false] {
         let bench = Bench::new("judge-stored", "answer", "[]");

@@ -371,7 +371,7 @@ impl Scene {
             .unwrap_or(0);
         let now = self.plane.clock.now() as f64 / 1e9;
         self.ready_at(now + 0.01, highest + 1);
-        if self.handle.is_none() {
+        if !self.held {
             self.case();
         }
         self.with_episode(|episode, plane, record| {

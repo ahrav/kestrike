@@ -43,7 +43,7 @@ fn tenure(g: u64, a: u32, x: u8) -> Tenure {
 }
 
 /// A serving ownership reply for `shard` in which the host of `tenure` names itself as the responder.
-fn serving_reply(shard: Shard, tenure: Tenure) -> OwnershipBody<'static> {
+pub(super) fn serving_reply(shard: Shard, tenure: Tenure) -> OwnershipBody<'static> {
     OwnershipBody {
         shard,
         volume: Some(Volume {

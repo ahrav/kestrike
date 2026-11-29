@@ -87,7 +87,10 @@ impl Told {
         assert_eq!(asked.hardware_manifest, hardware_manifest());
         assert_eq!(asked.top, crate::fis_support::tree());
         assert_eq!(asked.limit, Duration::from_secs_f64(self.scene.aws_seconds));
-        assert_eq!(asked.path.as_deref(), Some("/usr/bin:/bin"));
+        let path = self.scene.environ.iter().find(|(name, _)| name == "PATH");
+        let path = path.map(|(_, value)| value.to_string_lossy().into_owned());
+        assert!(path.is_some());
+        assert_eq!(asked.path, path);
         assert_eq!(ended.digests(), DIGESTS, "{:?}", ended.section);
         assert_eq!(ended.text("lane_receipt_sha256"), hexdigest(&bytes));
         let manifest = fs::read(hardware_manifest()).expect("the hardware manifest reads");

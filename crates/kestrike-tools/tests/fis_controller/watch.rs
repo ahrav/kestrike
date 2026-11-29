@@ -8,8 +8,8 @@ use kestrike_tools::fis_controller::Failure;
 use kestrike_tools::host_stop::{Disk, Interrupted, Record, Signal};
 use kestrike_tools::json::Value;
 
-use crate::fis_support::episode::Scene;
-use crate::fis_support::fis::{LanePlan, Lost, Plan, Watched};
+use crate::fis_support::episode::{STARTED, Scene};
+use crate::fis_support::fis::{LanePlan, Lost, Plan, Stage, Watched};
 use crate::fis_support::{delivered, value};
 
 const GET: &str = "fis get-experiment";
@@ -53,7 +53,7 @@ fn an_episode_with_its_timeout_and_restoration_reaches_the_fault_end_mark() {
         "{:?}",
         watched.section
     );
-    assert!(watched.terminal && watched.bound);
+    assert!(watched.terminal && watched.binding_checked);
     assert_eq!(watched.restoration, Some(true));
     assert!(!watched.unconfirmed());
     assert!(watched.started.is_some() && watched.ended.is_some());
@@ -301,7 +301,7 @@ fn lost_telemetry_failed_restoration_partial_injection_and_failed_start_earn_no_
         (
             "no volume status",
             Plan {
-                no_status: true,
+                status_raw: Some(Some(value(r#"{"VolumeStatuses": []}"#))),
                 ..Plan::default()
             },
             "not restored",
@@ -450,7 +450,8 @@ fn an_experiment_that_failed_with_a_failed_action_is_a_partial_injection() {
 }
 
 /// Every reading and every stop names the experiment the start acknowledged, `EXP7` here: on the
-/// window's halt, and on a stop the case proves under the fault.
+/// window's halt, and on a stop the case proves under the fault. The stop goes under the call's own
+/// 60 s limit, and every reading and listing under what its window leaves.
 #[test]
 fn a_stop_goes_only_to_the_experiment_the_start_acknowledged() {
     let halted = (
@@ -498,12 +499,33 @@ fn a_stop_goes_only_to_the_experiment_the_start_acknowledged() {
         assert_eq!(watched.text("abort"), "stopped", "{profile}");
         let proof = watched.get("stop_under_fault").is_some();
         assert_eq!(proof, profile == "fis-family-stop", "{profile}");
+        let allowance = std::time::Duration::from_secs(60);
+        assert_eq!(
+            fis.limits(STOP),
+            [allowance],
+            "{profile}: the call's own limit"
+        );
+        let window = std::time::Duration::from_secs(if proof { 12 } else { 2 });
+        for verb in [GET, STATUS] {
+            let limits = fis.limits(verb);
+            assert!(
+                limits.iter().all(|limit| *limit <= window),
+                "{profile} {verb}: {limits:?}"
+            );
+        }
+        assert_eq!(
+            scene.sent("stop-experiment", "--id"),
+            ["EXP7"],
+            "{profile}: the plane's log holds the stage's calls"
+        );
     }
 }
 
 /// A signal stored during the last call of the reading that returns no experiment raises behind that
 /// reading, in the reading's last wait: the watch returns the interruption with no failure of lost
-/// telemetry and no stop. The control arm, the same lost readings with no signal, records the loss and stops.
+/// telemetry and no stop, and a second watch of that episode, with the record armed again, refuses
+/// before any call and records nothing. The control arm, the same lost readings with no signal,
+/// records the loss and stops.
 #[test]
 fn a_signal_stored_during_a_lost_reading_records_no_failure_of_it() {
     for signalled in [true, false] {
@@ -520,16 +542,25 @@ fn a_signal_stored_during_a_lost_reading_records_no_failure_of_it() {
             fis.signal = Some(("get-experiment", 3, store));
         }
         let marks = (scene.mark("started"), scene.mark("ended"));
-        let watched = scene.staged(
-            &mut fis,
-            r#"{"experiment": {"id": "EXP1"}}"#,
-            |episode, stage, _| {
-                let mut record = Record::new(store);
-                record.arm();
-                let watched = episode.watch(stage, &Disk, &mut record);
-                Watched::of(marks, episode, watched)
-            },
-        );
+        let (watched, again) = scene.staged(&mut fis, STARTED, |episode, stage, _| {
+            let mut record = Record::new(store);
+            record.arm();
+            let watched = episode.watch(stage, &Disk, &mut record);
+            let watched = Watched::of(marks.clone(), episode, watched);
+            let (calls, section) = (stage.fis.log.len(), episode.section().clone());
+            let mut record = Record::new(store);
+            record.arm();
+            let again = signalled.then(|| episode.watch(stage, &Disk, &mut record));
+            let unchanged = stage.fis.log.len() == calls && *episode.section() == section;
+            (watched, again.map(|again| (again, unchanged)))
+        });
+        if let Some((again, unchanged)) = again {
+            assert!(matches!(again, Err(Failure::Refused(_))), "{again:?}");
+            assert!(
+                unchanged,
+                "the refused watch makes no call and records nothing"
+            );
+        }
         if signalled {
             let interrupted = Err(Failure::Interrupted(Interrupted(Signal::Terminate)));
             assert_eq!(watched.watched, interrupted);
@@ -590,7 +621,8 @@ const RUN_DEADLINE: f64 = 1491.0;
 /// request's reading plus the ten-second duration and a fresh reading shows the fault action
 /// running: a reading one nanosecond under that bound is credited and stops the experiment, a reading
 /// at it or past it is not, and a fresh reading whose action has completed while the experiment
-/// still runs is not, beside the same arrangement with the action still running, which is.
+/// still runs is not, beside the same arrangement with the action still running, which is. Each arm
+/// runs under a whole duration and under the same duration written as a float.
 #[test]
 fn a_stop_counts_as_proven_under_the_fault_only_below_the_lift_and_with_the_action_running() {
     let lift = REQUESTED + 10_000_000_000;
@@ -601,9 +633,13 @@ fn a_stop_counts_as_proven_under_the_fault_only_below_the_lift_and_with_the_acti
         ("the action completed", None, 0.0, false),
         ("the action running", None, 2.0, true),
     ];
-    for (name, reading, action_lag, credited) in arms {
+    for ((name, reading, action_lag, credited), duration) in arms
+        .into_iter()
+        .flat_map(|arm| [(arm, "10"), (arm, "10.0")])
+    {
+        let name = format!("{name} under {duration}");
         let mut scene = Scene::new("watch-proven", "fis-family-stop");
-        scene.profile_set("duration_seconds", "10");
+        scene.profile_set("duration_seconds", duration);
         let plan = match reading {
             Some(_) => Plan::default(),
             None => Plan {
@@ -621,7 +657,7 @@ fn a_stop_counts_as_proven_under_the_fault_only_below_the_lift_and_with_the_acti
         };
         let mut fis = scene.fis(plan, lane);
         let marks = (scene.mark("started"), scene.mark("ended"));
-        let watched = scene.staged(&mut fis, STARTED_EXP1, |episode, stage, record| {
+        let watched = scene.staged(&mut fis, STARTED, |episode, stage, record| {
             assert_eq!(episode.requested_ns(), Some(REQUESTED), "the run's reading");
             let watched = episode.watch(stage, &Disk, record);
             Watched::of(marks, episode, watched)
@@ -648,8 +684,6 @@ fn a_stop_counts_as_proven_under_the_fault_only_below_the_lift_and_with_the_acti
         }
     }
 }
-
-const STARTED_EXP1: &str = r#"{"experiment": {"id": "EXP1"}}"#;
 
 /// A case that ends inside the first-timeout window, with no timeout observed, halts the watch and
 /// stops the experiment at the next turn, well before the window's end; the control arm keeps the
@@ -696,10 +730,10 @@ fn a_case_that_ends_before_its_timeout_halts_the_watch() {
     }
 }
 
-/// The terminal window ends with the run: the clock moves to 0.3 s before the run's deadline while
-/// the watch reads the experiment that brings the first timeout, so the terminal window opens cut at
-/// the run's deadline, every later reading comes at or before it, and the experiment outlives the
-/// window.
+/// The terminal window ends with the run: the clock stands 2.5 s before the run's deadline as the
+/// watch begins, so the terminal window of 3 s opens cut at the run's deadline, every reading comes
+/// at or before it, and the experiment outlives the window, where an uncut window would lose its
+/// readings past the run's deadline as the controller's loss.
 #[test]
 fn the_terminal_window_ends_with_the_run_deadline() {
     let mut scene = Scene::new("watch-terminal-run", "fis-read-latency");
@@ -708,13 +742,17 @@ fn the_terminal_window_ends_with_the_run_deadline() {
         ..Plan::default()
     };
     let mut fis = scene.fis(plan, LanePlan::default());
-    fis.jump = Some((
-        2,
-        crate::fis_support::clock::nanoseconds(RUN_DEADLINE - 0.3),
-    ));
     let marks = (scene.mark("started"), scene.mark("ended"));
-    let watched = scene.staged(&mut fis, STARTED_EXP1, |episode, stage, record| {
+    let watched = scene.staged(&mut fis, STARTED, |episode, stage, record| {
         assert_eq!(episode.deadlines().run(), Some(RUN_DEADLINE));
+        let target = crate::fis_support::clock::nanoseconds(RUN_DEADLINE - 2.5);
+        let quiet = kestrike_tools::host_stop::Delivered::new();
+        let left = std::time::Duration::from_nanos(target - stage.plane.clock.now());
+        stage
+            .plane
+            .clock
+            .pass(&mut Record::new(&quiet), left)
+            .expect("an unarmed pass raises nothing");
         let watched = episode.watch(stage, &Disk, record);
         Watched::of(marks, episode, watched)
     });
@@ -771,7 +809,7 @@ fn a_second_watch_of_one_episode_is_refused() {
     let mut scene = Scene::new("watch-twice", "fis-read-latency");
     let mut fis = scene.fis(Plan::default(), LanePlan::default());
     let (first, second, before, after, calls) =
-        scene.staged(&mut fis, STARTED_EXP1, |episode, stage, record| {
+        scene.staged(&mut fis, STARTED, |episode, stage, record| {
             let first = episode.watch(stage, &Disk, record);
             let before = episode.section().clone();
             let calls = stage.fis.log.len();
@@ -785,15 +823,6 @@ fn a_second_watch_of_one_episode_is_refused() {
     assert_eq!(calls.0, calls.1, "the refused watch makes no call");
 }
 
-/// Where to store a signal during the watch.
-#[derive(Clone, Copy, Debug)]
-enum During {
-    /// The call of this verb and count.
-    Call(&'static str, usize),
-    /// The first reading that answers a terminal state.
-    End,
-}
-
 /// A signal stored during a reading or a call that answered raises at the phase's read of the
 /// record behind it, before anything is recorded from the answer: the binding's `unbound_targets`
 /// from a mutated first reading, the `abort` from a stop, the `volume_status` from an impaired listing, and
@@ -802,7 +831,8 @@ enum During {
 #[test]
 fn a_signal_stored_during_an_answered_call_records_nothing_from_its_answer() {
     let other = || value(r#"["arn:aws:ec2:us-east-1:111122223333:volume/vol-0other"]"#);
-    let arms: [(&str, Plan, LanePlan, During); 4] = [
+    let run = ("running", "running");
+    let arms: [(&str, Plan, LanePlan, (&str, usize)); 4] = [
         (
             "the binding",
             Plan {
@@ -811,7 +841,7 @@ fn a_signal_stored_during_an_answered_call_records_nothing_from_its_answer() {
                 ..Plan::default()
             },
             LanePlan::default(),
-            During::Call("get-experiment", 1),
+            ("get-experiment", 1),
         ),
         (
             "the stop",
@@ -823,7 +853,7 @@ fn a_signal_stored_during_an_answered_call_records_nothing_from_its_answer() {
                 observe: vec!["restored"],
                 ..LanePlan::default()
             },
-            During::Call("stop-experiment", 1),
+            ("stop-experiment", 1),
         ),
         (
             "the listing",
@@ -832,23 +862,28 @@ fn a_signal_stored_during_an_answered_call_records_nothing_from_its_answer() {
                 ..Plan::default()
             },
             LanePlan::default(),
-            During::Call("describe-volume-status", 1),
+            ("describe-volume-status", 1),
         ),
-        ("the end", Plan::default(), LanePlan::default(), During::End),
+        (
+            "the end",
+            Plan {
+                gets: vec![run, run, ("completed", "completed")],
+                ..Plan::default()
+            },
+            LanePlan::default(),
+            ("get-experiment", 3),
+        ),
     ];
-    for (name, plan, lane, during) in arms {
+    for (name, plan, lane, (verb, count)) in arms {
         for signalled in [true, false] {
             let mut scene = Scene::new("watch-signal-answered", "fis-read-latency");
             let mut fis = scene.fis(plan.clone(), lane.clone());
             let store = delivered();
             if signalled {
-                match during {
-                    During::Call(verb, count) => fis.signal = Some((verb, count, store)),
-                    During::End => fis.signal_at_end = Some(store),
-                }
+                fis.signal = Some((verb, count, store));
             }
             let marks = (scene.mark("started"), scene.mark("ended"));
-            let watched = scene.staged(&mut fis, STARTED_EXP1, |episode, stage, _| {
+            let watched = scene.staged(&mut fis, STARTED, |episode, stage, _| {
                 let mut record = Record::new(store);
                 record.arm();
                 let watched = episode.watch(stage, &Disk, &mut record);
@@ -876,5 +911,294 @@ fn a_signal_stored_during_an_answered_call_records_nothing_from_its_answer() {
                 watched.section
             );
         }
+    }
+}
+
+/// A stop reads its reply by its truth: under a contract that names a stop alarm, an empty object
+/// answered by an accepted stop records `refused`, which the experiment's `stopped` end leaves as it
+/// is, where the control arm's reply naming the experiment records `issued`, made `stopped` at that
+/// end. A second stop of the episode that observed that end refuses before any call and changes
+/// nothing.
+#[test]
+fn a_falsy_stop_reply_is_refused_and_a_stop_behind_the_end_is_refused() {
+    for (reply, abort) in [("{}", "refused"), (STARTED, "stopped")] {
+        let mut scene = Scene::new("stop-reply", "fis-read-latency");
+        scene.contract = alarmed(scene.contract.clone());
+        let plan = Plan {
+            stop_raw: Some(value(reply)),
+            run_seconds: Some(100.0),
+            ..Plan::default()
+        };
+        let mut fis = scene.fis(plan, LanePlan::default());
+        let (ended, again, terminal, restoration, unchanged) =
+            scene.staged(&mut fis, STARTED, |episode, stage, record| {
+                let ended = episode.stop(stage, record);
+                let (calls, section) = (stage.fis.log.len(), episode.section().clone());
+                let again = episode.stop(stage, record);
+                let unchanged = stage.fis.log.len() == calls && *episode.section() == section;
+                let abort = episode.section().get("abort").cloned();
+                (
+                    ended.map(|ended| (ended.is_some(), abort)),
+                    again,
+                    episode.terminal(),
+                    episode.restoration(),
+                    unchanged,
+                )
+            });
+        assert_eq!(ended, Ok((true, Some(string(abort)))), "{reply}");
+        assert!(terminal, "{reply}");
+        assert_eq!(restoration, Some(true), "{reply}");
+        assert!(matches!(again, Err(Failure::Refused(_))), "{again:?}");
+        assert!(unchanged, "{reply}: the refused stop makes no call");
+        assert_eq!(fis.sent("stop-experiment", "--id"), ["EXP1"], "{reply}");
+    }
+}
+
+/// Whether the case's lane logged an observation `name`.
+fn observed(events: &[Value], name: &str) -> bool {
+    events.iter().any(
+        |event| matches!(event, Value::Object(fields) if fields.get("name") == Some(&string(name))),
+    )
+}
+
+/// A timeout the case appends behind the fault-start mark in the same turn as the experiment's end
+/// is the first timeout: the reading that first finds it in the log is terminal, so the terminal
+/// branch records it, ends the window behind its ordinal and writes both marks with no stop, while a
+/// timeout from before the mark counts for nothing. The control arm appends no timeout behind the
+/// mark: the experiment ended before the case observed one.
+#[test]
+fn a_timeout_found_at_the_terminal_reading_is_the_first_timeout() {
+    for behind in [true, false] {
+        let mut scene = Scene::new("watch-timeout-at-end", "fis-read-latency");
+        let plan = Plan {
+            gets: vec![("running", "running"), ("completed", "completed")],
+            ..Plan::default()
+        };
+        let lane = LanePlan {
+            pre_observe: vec!["timeout"],
+            observe: if behind {
+                vec!["timeout", "restored"]
+            } else {
+                vec!["restored"]
+            },
+            ..LanePlan::default()
+        };
+        let mut fis = scene.fis(plan, lane);
+        let watched = scene.watch(&mut fis);
+        assert_eq!(watched.watched, Ok(()), "{behind}");
+        assert!(!fis.calls().contains(&STOP.to_owned()), "{behind}: no stop");
+        let (verdict, status, reason) = watched.outcome();
+        if behind {
+            assert_eq!((verdict.as_str(), status.as_str()), ("HELD", "COMPLETED"));
+            let timeout = watched.get("first_timeout").expect("the first timeout");
+            let ordinal = crate::fis_support::member(timeout, &["ordinal"]).clone();
+            let window = watched.get("effect_window").expect("the window");
+            let start = crate::fis_support::member(window, &["start_ordinal"]).clone();
+            assert!(
+                matches!((&ordinal, &start), (Value::Integer(at), Value::Integer(mark)) if at > mark)
+            );
+            assert_eq!(
+                crate::fis_support::member(window, &["end_after_ordinal"]),
+                &ordinal
+            );
+            assert!(watched.started.is_some() && watched.ended.is_some());
+        } else {
+            assert_eq!(
+                (verdict.as_str(), status.as_str(), reason.as_str()),
+                (
+                    "INCONCLUSIVE",
+                    "COMPLETED",
+                    "the experiment ended completed before the case observed a timeout"
+                )
+            );
+            assert!(watched.get("first_timeout").is_none());
+            assert!(watched.ended.is_none(), "no fault-end mark");
+        }
+    }
+}
+
+/// A running experiment whose fault action is still pending writes no fault-start mark and takes no
+/// timeout, although the case logged one in the window: the window passes and the experiment is
+/// stopped. The control arm's action runs, so the mark is written and the timeout behind it is the
+/// first timeout.
+#[test]
+fn a_pending_fault_action_gets_no_fault_start_mark() {
+    for action in ["pending", "running"] {
+        let mut scene = Scene::new("watch-pending", "fis-read-latency");
+        let plan = Plan {
+            gets: vec![("running", action)],
+            ..Plan::default()
+        };
+        let lane = LanePlan {
+            observe: vec!["timeout"],
+            observe_on_started: true,
+            ..LanePlan::default()
+        };
+        let mut fis = scene.fis(plan, lane);
+        let watched = scene.watch(&mut fis);
+        assert!(
+            observed(&scene.events(), "timeout"),
+            "{action}: the case logged a timeout"
+        );
+        if action == "pending" {
+            assert!(watched.started.is_none(), "no fault-start mark");
+            assert!(watched.get("effect_window").is_none());
+            assert!(watched.get("first_timeout").is_none());
+            let (_, status, reason) = watched.outcome();
+            assert_eq!(
+                (status.as_str(), reason.as_str()),
+                ("HALTED", "the experiment ran without an observed timeout")
+            );
+            assert!(fis.calls().contains(&STOP.to_owned()));
+        } else {
+            assert!(watched.started.is_some(), "the fault-start mark");
+            assert!(
+                watched.get("first_timeout").is_some(),
+                "{:?}",
+                watched.section
+            );
+        }
+    }
+}
+
+/// A case's `stop` at or before its first timeout earns no credit, whether it stands in the log
+/// before the run or between the fault-start mark and the timeout: the terminal window searches past
+/// the first timeout alone, so the watch records the timeout, sends no stop and records no
+/// `stop_under_fault`, and the experiment completes.
+#[test]
+fn a_stop_at_or_before_the_first_timeout_earns_no_credit() {
+    let arms = [
+        ("before the run", vec!["stop"], vec!["timeout"]),
+        ("before the timeout", Vec::new(), vec!["stop", "timeout"]),
+    ];
+    for (name, pre_observe, observe) in arms {
+        let mut scene = Scene::new("watch-early-stop", "fis-family-stop");
+        scene.profile_set("duration_seconds", "10");
+        let lane = LanePlan {
+            pre_observe,
+            observe,
+            seconds: 1.0,
+            ..LanePlan::default()
+        };
+        let mut fis = scene.fis(Plan::default(), lane);
+        let watched = scene.watch(&mut fis);
+        assert_eq!(watched.watched, Ok(()), "{name}");
+        assert!(observed(&scene.events(), "stop"), "{name}");
+        assert!(watched.get("first_timeout").is_some(), "{name}");
+        assert!(watched.get("stop_under_fault").is_none(), "{name}");
+        assert!(!fis.calls().contains(&STOP.to_owned()), "{name}: no stop");
+        assert_eq!(watched.outcome().1, "COMPLETED", "{name}");
+    }
+}
+
+/// An episode whose run acknowledged no experiment refuses a watch, a stop and a wait for the end,
+/// each before any call.
+#[test]
+fn an_episode_with_no_acknowledged_start_refuses_each_phase() {
+    let mut scene = Scene::new("watch-unstarted", "fis-read-latency");
+    let mut fis = scene.fis(Plan::default(), LanePlan::default());
+    let (watched, stopped, awaited) = scene.with_episode(|episode, plane, record| {
+        let episode = episode.expect("the episode is built");
+        let mut stage = Stage {
+            plane,
+            fis: &mut fis,
+        };
+        (
+            episode.watch(&mut stage, &Disk, record),
+            episode.stop(&mut stage, record),
+            episode.await_end(&mut stage, record),
+        )
+    });
+    assert!(matches!(watched, Err(Failure::Refused(_))), "{watched:?}");
+    assert!(matches!(stopped, Err(Failure::Refused(_))), "{stopped:?}");
+    assert!(matches!(awaited, Err(Failure::Refused(_))), "{awaited:?}");
+    assert!(fis.log.is_empty(), "no call: {:?}", fis.calls());
+}
+
+/// The fresh reading alone decides the last condition of a proven stop: the ordinary reading of the
+/// terminal window shows the action running with the case's stop below the lift, and only the fresh
+/// reading behind it differs. Where its action has completed, no credit and no stop follow, and the
+/// experiment completes; the control arm's fresh reading shows the action running, so the stop is
+/// credited and sent behind that reading.
+#[test]
+fn a_proven_stop_takes_its_action_from_the_fresh_reading() {
+    let run = ("running", "running");
+    for fresh in ["completed", "running"] {
+        let mut scene = Scene::new("watch-fresh", "fis-family-stop");
+        scene.profile_set("duration_seconds", "10");
+        let plan = Plan {
+            gets: vec![
+                run,
+                run,
+                run,
+                ("running", fresh),
+                ("completed", "completed"),
+            ],
+            ..Plan::default()
+        };
+        let lane = LanePlan {
+            observe: vec!["timeout", "stop"],
+            seconds: 0.0,
+            ..LanePlan::default()
+        };
+        let mut fis = scene.fis(plan, lane);
+        let watched = scene.watch(&mut fis);
+        assert_eq!(watched.watched, Ok(()), "{fresh}");
+        let calls = fis.calls();
+        let gets: Vec<usize> = calls
+            .iter()
+            .enumerate()
+            .filter(|(_, call)| *call == GET)
+            .map(|(at, _)| at)
+            .collect();
+        assert!(
+            gets.len() >= 4,
+            "{fresh}: the fresh reading was taken: {calls:?}"
+        );
+        let stops = fis.sent("stop-experiment", "--id");
+        if fresh == "completed" {
+            assert!(stops.is_empty(), "{fresh}: {stops:?}");
+            assert!(watched.get("stop_under_fault").is_none());
+            assert_eq!(watched.outcome().1, "COMPLETED");
+        } else {
+            assert_eq!(stops, ["EXP1"]);
+            assert!(
+                last(&calls, STOP) > gets[3],
+                "the stop follows the fresh reading"
+            );
+            let events = scene.events();
+            let stop = &events[position(&events, "stop")];
+            assert_eq!(
+                watched.get("stop_under_fault"),
+                Some(crate::fis_support::member(stop, &["ordinal"]))
+            );
+        }
+    }
+}
+
+/// Under a contract that names no stop alarm, a refused stop is recorded `stopped` once the
+/// experiment ends `stopped`, whatever ended it: here FIS refuses the controller's stop and another
+/// party's stop ends the experiment a second later, and the episode still records the controller's
+/// own stop. The control arm's contract names a stop alarm, so the refused stop stays `refused`.
+#[test]
+fn a_refused_stop_takes_an_outside_stop_as_its_own_without_stop_alarms() {
+    for (alarms, abort) in [(false, "stopped"), (true, "refused")] {
+        let mut scene = Scene::new("stop-outside", "fis-read-latency");
+        if alarms {
+            scene.contract = alarmed(scene.contract.clone());
+        }
+        let plan = Plan {
+            stop_refused: true,
+            alarm_at_seconds: Some(1.0),
+            run_seconds: Some(100.0),
+            ..Plan::default()
+        };
+        let mut fis = scene.fis(plan, LanePlan::default());
+        let (ended, section) = scene.staged(&mut fis, STARTED, |episode, stage, record| {
+            let ended = episode.stop(stage, record).map(|ended| ended.is_some());
+            (ended, episode.section().clone())
+        });
+        assert_eq!(ended, Ok(true), "{alarms}: the wait saw the end");
+        assert_eq!(section.get("abort"), Some(&string(abort)), "{alarms}");
     }
 }

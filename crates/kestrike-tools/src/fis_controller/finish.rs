@@ -10,6 +10,7 @@ use super::episode::{Episode, field};
 use super::failure::{Failure, SystemError};
 use super::judge::{self, Judged};
 use super::marks::Marks;
+use super::run::remove_mark;
 use super::seam::{Case, Seam};
 use super::seconds::{Seconds, whole_float};
 use super::section::Verdict;
@@ -90,9 +91,9 @@ impl<C: Case> Episode<'_, C> {
             );
             self.insert("custody_unknown", Value::String(reason));
         }
-        unmark(self.marks.started())?;
+        remove_mark(self.marks.started())?;
         if !self.section.contains("custody_unknown") {
-            unmark(self.marks.abandoned())?;
+            remove_mark(self.marks.abandoned())?;
         }
         let receipt = self.case_log.as_deref().and_then(receipt_line);
         self.insert(
@@ -151,12 +152,17 @@ impl<C: Case> Episode<'_, C> {
     ) -> Result<Judgment, Failure> {
         let inconclusive = Verdict::Inconclusive;
         if code == i32::from(HELD) || self.section.contains("custody_unknown") {
-            self.fail_read(record, inconclusive, "the case left custody held", None)?;
+            self.fail(
+                record,
+                inconclusive,
+                Text::from("the case left custody held"),
+                None,
+            )?;
             return Ok(Judgment::Settled);
         }
         let Some(reading) = reading.filter(|reading| reading.credited != Value::Null) else {
             let reason = "the case wrote no readable lane receipt";
-            self.fail_read(record, inconclusive, reason, None)?;
+            self.fail(record, inconclusive, Text::from(reason), None)?;
             return Ok(Judgment::Settled);
         };
         if !truthy(&reading.credited) {
@@ -252,7 +258,7 @@ impl<C: Case> Episode<'_, C> {
         }
         let reason =
             "the case observed no restored bytes after the fault ended or proven stop under it";
-        self.fail_read(record, Verdict::Inconclusive, reason, None)
+        self.fail(record, Verdict::Inconclusive, Text::from(reason), None)
     }
 }
 
@@ -274,15 +280,6 @@ fn abandon<C: Case>(
 
 fn past(_: super::error::Error) -> Failure {
     Failure::Refused(Text::from("a wait's seconds pass the largest float"))
-}
-
-fn unmark(mark: &Path) -> Result<(), Failure> {
-    match fs::remove_file(mark) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            Err(Failure::System(SystemError::of(&error, &[mark])))
-        }
-        _ => Ok(()),
-    }
 }
 
 fn receipt_line(log: &Path) -> Option<Text> {

@@ -1,16 +1,15 @@
 //! This module reads input files for the GenMC judge and provides access to JSON values.
 
 use std::borrow::Cow;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use super::refusal::Error;
 use crate::genmc::read_text;
 use crate::json::{self, Text, Value};
-use crate::ownership::ignored;
+use crate::ownership::{Opened, PathError, open_regular};
 use crate::text::newlines;
 
 /// `read_error` maps invalid UTF-8 to [`Error::Value`] and other read failures to [`Error::Os`].
@@ -78,18 +77,27 @@ pub fn lookup<'v>(value: &'v Value, key: &str) -> Result<Option<&'v Value>, Erro
     }
 }
 
+/// The text of the string `value`, with every lone surrogate it holds; `what` names it in an error.
+///
+/// # Errors
+///
+/// `text` returns [`Error::Type`] for non-string values.
+pub(crate) fn text<'v>(value: &'v Value, what: &str) -> Result<&'v Text, Error> {
+    match value {
+        Value::String(text) => Ok(text),
+        _ => Err(Error::Type(format!("{what} is no string"))),
+    }
+}
+
 /// The text of the string `value`, which `what` names in an error.
 ///
 /// # Errors
 ///
 /// `string` returns [`Error::Type`] for non-string values and for a string with a lone surrogate.
 pub fn string<'v>(value: &'v Value, what: &str) -> Result<&'v str, Error> {
-    match value {
-        Value::String(text) => text
-            .to_str()
-            .ok_or_else(|| Error::Type(format!("{what} holds a lone surrogate"))),
-        _ => Err(Error::Type(format!("{what} is no string"))),
-    }
+    text(value, what)?
+        .to_str()
+        .ok_or_else(|| Error::Type(format!("{what} holds a lone surrogate")))
 }
 
 /// A path that holds a NUL byte names no file, and a read of one is [`Error::Value`] with the text
@@ -116,17 +124,16 @@ pub(crate) fn listed<'v>(value: &'v Value, what: &str) -> Result<Cow<'v, [Value]
     crate::python::iterated(value).ok_or_else(|| Error::Type(format!("{what} is not iterable")))
 }
 
-/// The strings of the members [`listed`] gives for `value`, which `what` names in an error: an array's
-/// elements, an object's keys or a text's code points.
+/// The texts of the members [`listed`] gives for `value`, which `what` names in an error: an array's
+/// elements, an object's keys or a text's code points, each with every lone surrogate it holds.
 ///
 /// # Errors
 ///
-/// `texts` returns [`Error::Type`] for a number, a boolean or null, and for a member that is no string
-/// or holds a lone surrogate.
-pub(crate) fn texts(value: &Value, what: &str) -> Result<Vec<String>, Error> {
+/// `texts` returns [`Error::Type`] for a number, a boolean or null, and for a member that is no string.
+pub(crate) fn texts(value: &Value, what: &str) -> Result<Vec<Text>, Error> {
     listed(value, what)?
         .iter()
-        .map(|item| string(item, what).map(str::to_owned))
+        .map(|item| text(item, what).cloned())
         .collect()
 }
 
@@ -147,20 +154,19 @@ pub(crate) fn strings(items: &[String]) -> Value {
     )
 }
 
+/// The regular file at `path`, open for reading, as [`open_regular`] opens it, or `None` for a path that
+/// names no regular file with links followed: an absent path or a directory, a FIFO, a socket or a
+/// device, none of which is opened.
+///
+/// # Errors
+///
+/// `open_file` returns the error of the lookup, of the open of a regular file and of the opened
+/// descriptor's type check.
 pub(crate) fn open_file(path: &Path) -> io::Result<Option<File>> {
-    if path.as_os_str().as_bytes().contains(&0) {
-        return Ok(None);
+    match open_regular(path).map_err(PathError::into_error)? {
+        Opened::File(file) => Ok(Some(file)),
+        Opened::Absent | Opened::Other => Ok(None),
     }
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(error) if ignored(&error) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    Ok(file.metadata()?.is_file().then_some(file))
 }
 
 pub(crate) fn replaced(mut file: File) -> io::Result<String> {
