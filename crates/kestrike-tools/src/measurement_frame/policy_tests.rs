@@ -254,15 +254,12 @@ fn of_two_neighbouring_conditions_that_fail_the_earlier_words_the_refusal() {
     assert_eq!(pairs, neighbours);
 }
 
-#[test]
-fn a_pin_of_a_float_version_writes_the_float() {
+fn written_version(name: &str) -> String {
     let row = rows("refusals")
         .iter()
         .map(items)
-        .find(|row| {
-            string(&row[1]) == "a frame whose version is written as a float, beside a digest off"
-        })
-        .expect("the row is recorded");
+        .find(|row| string(&row[1]) == name)
+        .unwrap_or_else(|| panic!("{name} is recorded"));
     let sentence = filled(string(&row[4]), &built(&row[2], boolean(&row[3])));
     let (_, pinned) = sentence
         .split_once("than the committed one, {'version': ")
@@ -270,14 +267,29 @@ fn a_pin_of_a_float_version_writes_the_float() {
     let (version, rest) = pinned
         .split_once(", 'sha256': '")
         .expect("the pin writes its digest");
+    let digest = rest.strip_suffix("'}").expect("the pin ends the sentence");
     assert!(
-        version.ends_with(".0")
-            && version[..version.len() - 2]
+        digest.len() == 64
+            && digest
                 .bytes()
-                .all(|b| b.is_ascii_digit()),
-        "{version}"
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "{digest}"
     );
-    assert_eq!(rest.len(), 64 + 2, "{rest}");
+    version.to_owned()
+}
+
+#[test]
+fn a_pin_writes_a_float_version_and_a_null_version_as_python_does() {
+    let float = written_version("a frame whose version is written as a float, beside a digest off");
+    let whole = float.strip_suffix(".0").expect("the float ends in .0");
+    assert!(
+        !whole.is_empty() && whole.bytes().all(|b| b.is_ascii_digit()),
+        "{float}"
+    );
+    assert_eq!(
+        written_version("a frame whose version is null, without relog"),
+        "None"
+    );
 }
 
 fn member<'a>(object: &'a Object, key: &str) -> &'a Value {
@@ -721,9 +733,13 @@ fn a_frame_without_a_members_unit_faults_where_the_unit_is_read() {
 fn outcome_faults_on_a_policy_without_the_budget_it_reads() {
     let policy = committed().0.get(RecordKind::Policy).document();
     assert!(outcome(policy, WARM, "rto").is_ok());
-    let mut bare = policy.clone();
-    object_mut(&mut bare).remove("budgets");
-    object_mut(&mut bare).remove("f");
+    assert!(outcome(policy, WARM, F).is_ok());
+    let without = |key: &str| {
+        let mut bare = policy.clone();
+        object_mut(&mut bare).remove(key);
+        bare
+    };
+    let (no_budgets, no_f) = (without("budgets"), without("f"));
     let sentence = |found: Result<&str, Refusal>| {
         let fault = found.expect_err("the budget is absent");
         assert_eq!(fault.kind(), Kind::Fault);
@@ -734,17 +750,20 @@ fn outcome_faults_on_a_policy_without_the_budget_it_reads() {
             .to_owned()
     };
     assert_eq!(
-        sentence(outcome(&bare, WARM, "rto")),
+        sentence(outcome(&no_budgets, WARM, "rto")),
         format!("the policy record holds no budgets.{WARM}.rto")
     );
+    assert!(outcome(&no_budgets, WARM, F).is_ok());
     assert_eq!(
-        sentence(outcome(&bare, WARM, F)),
+        sentence(outcome(&no_f, WARM, F)),
         "the policy record holds no f.budget_ms"
     );
+    assert!(outcome(&no_f, WARM, "rto").is_ok());
     assert_eq!(
         sentence(outcome(&Value::Array(Vec::new()), WARM, "rto")),
         format!("the policy record holds no budgets.{WARM}.rto")
     );
+    let bare = Value::Object(Object::new());
     assert_eq!(outcome(&bare, WARM, H).ok(), Some("inconclusive"));
     assert_eq!(outcome(&bare, COLD, RETAINED).ok(), Some("inconclusive"));
 }
