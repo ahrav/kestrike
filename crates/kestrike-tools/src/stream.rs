@@ -1,5 +1,7 @@
 //! [`emit`] writes a tool's text to a standard stream so that every failed write reaches the caller, and
 //! [`writable`] waits until a stream can take a write while its caller's signal record is read.
+//! [`catch_file_size_signal`] lets a writer receive `EFBIG` when the soft file size limit keeps a write
+//! from transferring any byte.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -12,6 +14,32 @@ pub const SLICE: usize = 512;
 
 /// The time one poll of [`writable`] waits before its caller's check runs again.
 const PAUSE: Duration = Duration::from_millis(20);
+
+/// `catch_file_size_signal` installs a SIGXFSZ handler that does nothing, for the whole process. When
+/// the soft file size limit keeps a write from transferring any byte, the kernel sends the signal and
+/// fails the write with `EFBIG`, and the process runs on. `execve` resets a caught signal, so each
+/// program the process starts takes SIGXFSZ at its default action.
+///
+/// # Errors
+///
+/// `sigaction` fails.
+pub fn catch_file_size_signal() -> io::Result<()> {
+    extern "C" fn nothing(_signal: libc::c_int) {}
+    // SAFETY: all-zero bytes are a valid `sigaction`, and `sigemptyset` initializes its mask. The handler
+    // is a function with an empty body, which is async-signal-safe. `sigaction` reads the action, which
+    // outlives the call, and accepts a null old action.
+    let status = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = nothing as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGXFSZ, &action, std::ptr::null_mut())
+    };
+    if status != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
 
 /// `writable` returns once `stream` can take a write, polling it every 20 ms and calling `check`
 /// between polls. A stream that reports an error or a hang-up, a failed poll, and a descriptor opened

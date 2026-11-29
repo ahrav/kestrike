@@ -1,0 +1,146 @@
+{
+  "models": [
+    {
+      "path": "tla/Lifecycle.tla",
+      "kinds": [
+        "action"
+      ]
+    },
+    {
+      "path": "tla/Identity.tla",
+      "kinds": [
+        "action"
+      ]
+    },
+    {
+      "path": "tla/Recovery.tla",
+      "kinds": [
+        "action"
+      ]
+    }
+  ],
+  "rows": [
+    {
+      "model": "tla/Lifecycle.tla",
+      "kind": "action",
+      "name": "CBegin",
+      "anchors": [
+        {
+          "path": "docs/anchors.txt",
+          "quote": "CBegin site"
+        }
+      ],
+      "note": "The case tree's row for CBegin."
+    },
+    {
+      "model": "tla/Lifecycle.tla",
+      "kind": "action",
+      "name": "CSend",
+      "abstraction": "CSend stands for a step of the case's own tree",
+      "note": "The case tree's row for CSend."
+    },
+    {
+      "model": "tla/Lifecycle.tla",
+      "kind": "action",
+      "name": "CNicReturn",
+      "abstraction": "CNicReturn stands for a step of the case's own tree",
+      "note": "The case tree's row for CNicReturn."
+    },
+    {
+      "model": "tla/Lifecycle.tla",
+      "kind": "action",
+      "name": "CExpire",
+      "abstraction": "CExpire stands for a step of the case's own tree",
+      "note": "The case tree's row for CExpire."
+    },
+    {
+      "model": "tla/Lifecycle.tla",
+      "kind": "action",
+      "name": "CAbandon",
+      "anchors": [
+        {
+          "path": "docs/anchors.txt",
+          "quote": "CAbandon site"
+        }
+      ],
+      "note": "The case tree's row for CAbandon."
+    },
+    {
+      "model": "tla/Lifecycle.tla",
+      "kind": "action",
+      "name": "CClose",
+      "abstraction": "CClose stands for a step of the case's own tree",
+      "note": "The case tree's row for CClose."
+    },
+    {
+      "model": "tla/Lifecycle.tla",
+      "kind": "action",
+      "name": "DTerminal",
+      "abstraction": "DTerminal stands for a step of the case's own tree",
+      "note": "The case tree's row for DTerminal."
+    },
+    {
+      "model": "tla/Lifecycle.tla",
+      "kind": "action",
+      "name": "RChunk",
+      "abstraction": "RChunk stands for a step of the case's own tree",
+      "note": "The case tree's row for RChunk."
+    },
+    {
+      "model": "tla/Lifecycle.tla",
+      "kind": "action",
+      "name": "RDone",
+      "abstraction": "RDone stands for a step of the case's own tree",
+      "note": "The case tree's row for RDone."
+    },
+    {
+      "model": "tla/Lifecycle.tla",
+      "kind": "action",
+      "name": "Done",
+      "abstraction": "Done stands for a step of the case's own tree",
+      "note": "The case tree's row for Done."
+    },
+    {
+      "model": "tla/Identity.tla",
+      "kind": "action",
+      "name": "Admit",
+      "abstraction": "Admit stands for a step of the case's own tree",
+      "note": "The case tree's row for Admit."
+    },
+    {
+      "model": "tla/Identity.tla",
+      "kind": "action",
+      "name": "Tick",
+      "abstraction": "Tick stands for a step of the case's own tree",
+      "note": "The case tree's row for Tick."
+    },
+    {
+      "model": "tla/Identity.tla",
+      "kind": "action",
+      "name": "Done",
+      "abstraction": "Done stands for a step of the case's own tree",
+      "note": "The case tree's row for Done."
+    },
+    {
+      "model": "tla/Recovery.tla",
+      "kind": "action",
+      "name": "Fill",
+      "abstraction": "Fill stands for a step of the case's own tree",
+      "note": "The case tree's row for Fill."
+    },
+    {
+      "model": "tla/Recovery.tla",
+      "kind": "action",
+      "name": "Land",
+      "abstraction": "Land stands for a step of the case's own tree",
+      "note": "The case tree's row for Land."
+    },
+    {
+      "model": "tla/Recovery.tla",
+      "kind": "action",
+      "name": "Crash",
+      "abstraction": "Crash stands for a step of the case's own tree",
+      "note": "The case tree's row for Crash."
+    }
+  ]
+}
