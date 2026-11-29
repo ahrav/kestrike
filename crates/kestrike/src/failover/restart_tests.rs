@@ -147,7 +147,8 @@ fn foreign() -> Pair {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Fault {
     Start(Driver),
-    Ready,
+    /// The ready step ends without success: with no completion, or with the generic status `code`.
+    Ready(Option<u16>),
     HostId,
     FirstReportFails,
     /// The `nth` Report completes with the generic status `code`.
@@ -234,7 +235,9 @@ impl Device for Card {
     fn ready(&mut self) -> Result<(), Failed> {
         self.command("ready")?;
         match self.fault {
-            Some(Fault::Ready) => Err(Failed(None)),
+            Some(Fault::Ready(status)) => {
+                Err(Failed(status.map(|code| DeviceStatus::Nvme(code << 1))))
+            }
             _ => Ok(()),
         }
     }
@@ -638,6 +641,13 @@ fn device_rows() -> Vec<Case> {
         (row.flip, row.recovery) = (Flip::None, Flip::Read);
         row
     };
+    // A tenure that took its first acquisition alone: the same refusal over the record at `E = 1`.
+    let first = |mut row: Case| {
+        row.shard = shard_record(1);
+        row
+    };
+    let not_ready = Check::Ready(Failed(None));
+    let not_ready_status = Check::Ready(Failed(Some(DeviceStatus::Nvme(0x06 << 1))));
     vec![
         hold(with(
             case("live queues", 1, Check::Driver(Driver::LiveQueues)),
@@ -647,6 +657,14 @@ fn device_rows() -> Vec<Case> {
             case("kernel binding", 1, Check::Driver(Driver::KernelBinding)),
             Fault::Start(Driver::KernelBinding),
         )),
+        first(hold(with(
+            case(
+                "kernel binding, E = 1",
+                1,
+                Check::Driver(Driver::KernelBinding),
+            ),
+            Fault::Start(Driver::KernelBinding),
+        ))),
         hold(with(
             case(
                 "Report #1 reservation conflict",
@@ -656,9 +674,30 @@ fn device_rows() -> Vec<Case> {
             Fault::ReportStatus(1, 0x83),
         )),
         hold(with(
-            case("controller not ready", 2, Check::Ready(Failed(None))),
-            Fault::Ready,
+            case("controller not ready", 2, not_ready.clone()),
+            Fault::Ready(None),
         )),
+        first(hold(with(
+            case("controller not ready, E = 1", 2, not_ready),
+            Fault::Ready(None),
+        ))),
+        // The refusal carries the status the ready step completed with.
+        hold(with(
+            case(
+                "controller not ready with a status",
+                2,
+                not_ready_status.clone(),
+            ),
+            Fault::Ready(Some(0x06)),
+        )),
+        first(hold(with(
+            case(
+                "controller not ready with a status, E = 1",
+                2,
+                not_ready_status,
+            ),
+            Fault::Ready(Some(0x06)),
+        ))),
         hold(with(
             case("host ID unset", 3, Check::HostId(Failed(None))),
             Fault::HostId,
@@ -958,7 +997,8 @@ fn cases() -> Vec<Case> {
 }
 
 /// The refusal witness of every `cases()` row over `run`: the row's check, no device command after the refusal, the
-/// flip request, the recovery hint, the bumps the shard record shows and the reconciler's verdict on the flip.
+/// flip request, the recovery hint, the bumps the shard record shows, the whole shard record as the run read it where
+/// the row expects no bump, and the reconciler's verdict on the flip.
 fn refuses_every_row(
     run: impl Fn(&mut Client<Shared, MemLog>, &Stored, &mut Card) -> Result<Restarted, Refused>,
 ) {
@@ -1023,6 +1063,13 @@ fn refuses_every_row(
             "{}: the bump follows Report #1's verdict",
             row.name
         );
+        if bumps == 0 {
+            assert_eq!(
+                after, read,
+                "{}: a refusal with no bump leaves the shard record as it was",
+                row.name
+            );
+        }
         if let Some(target) = refused.flip {
             let admitted = Retirement::new(volume_id(), Role::Active, target, Trigger::Events)
                 .unwrap()
@@ -1310,6 +1357,34 @@ fn crash_at_each_step() {
     }
 }
 
+/// A plain restart over a tenure at `E = 1` issues the device commands of `FULL` once each in that order, so the one
+/// ready report follows the driver inspection and precedes the host ID. It returns the session of its acknowledged
+/// bump, `(g, owner, E + 1)`, and the stored shard record names the same target.
+#[test]
+fn a_plain_restart_returns_the_session_of_its_acknowledged_bump() {
+    let store = store(shard_record(1), volume_record());
+    let read = Target::of(&shard_now(&store));
+    let bumped = Target {
+        attempts: read.attempts + 1,
+        ..read
+    };
+    let mut card = Card::new();
+    let restarted = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .expect("the restart reaches the fencing boundary");
+    assert_eq!(card.log, FULL);
+    assert_eq!(
+        restarted.session().target(),
+        bumped,
+        "the session of the acknowledged bump"
+    );
+    assert_eq!(
+        Target::of(&shard_now(&store)),
+        bumped,
+        "the shard record after the bump"
+    );
+}
+
 /// A self Preempt-and-Abort that succeeds while unregistering its caller leaves nobody holding. Report #2 and the
 /// rerun's Report #1 each refuse `Unheld` with no flip and the bumped target as the recovery hint (NO-HOLDER-HOLD): a
 /// registration that ended without a preempt of another pair shows no volume loss, so the retained volume stays
@@ -1377,7 +1452,7 @@ fn an_unheld_hold_survives_a_rerun_whose_device_step_fails() {
     };
     let held = versions(&store);
     let reruns: [(Option<Fault>, Option<usize>, Check); 5] = [
-        (Some(Fault::Ready), None, Check::Ready(Failed(None))),
+        (Some(Fault::Ready(None)), None, Check::Ready(Failed(None))),
         (Some(Fault::HostId), None, Check::HostId(Failed(None))),
         (None, Some(3), Check::FirstReport(Failed(None))),
         (

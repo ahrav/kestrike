@@ -1098,7 +1098,8 @@ impl Wait {
     /// Whether the fleet models `exit` of a period of this kind: `Stopped`, and the role read's `Rerun(RoleChanged)`
     /// and `Rerun(Records)`, each of whose next incarnation the host loop runs; for a period with a witness also its
     /// takeover's `Rerun(Takeover)` and `Held`; for an idle period also `Fault`, which the waiting-phase rule fails
-    /// by name (`hosts::WAIT_DEVICE`).
+    /// by name (`hosts::WAIT_DEVICE`). A modeled exit may still fail its run: an idle period's rerun exit does
+    /// unless a handoff scripts it (`hosts::unscripted_wait`).
     pub(super) fn models(self, exit: &Exit) -> bool {
         use crate::host::Rerun;
         let read = matches!(
@@ -1111,6 +1112,17 @@ impl Wait {
             Self::Unnamed => false,
         }
     }
+}
+
+/// One view period of a shard's standby wait with no witness that ended other than `Exit::Stopped`
+/// (`Fleet::standby_waits`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WaitExit {
+    /// The round since the hosts started.
+    pub(crate) round: u64,
+    /// The host of the waiting process.
+    pub(crate) host: u64,
+    pub(crate) exit: Exit,
 }
 
 impl Cell {
@@ -1126,8 +1138,9 @@ impl Cell {
 thread_local! {
     /// The arena and fencer clock a standby's view period with no witness takes: such a period starts no takeover
     /// and nothing attaches over them. Its fencer connects only under `Plant::WaitDevice`, which starts the device
-    /// over these grounds before each period of the planted wait.
-    static WAITS: &'static Grounds = Box::leak(Box::new(Grounds::over(crate::storage::warm_sim::storage(1))));
+    /// over these grounds before each period of the planted wait. Each thread builds its own at its first period and
+    /// drops it when the thread ends, so a period's result leaves the borrow as an owned exit.
+    static WAITS: Grounds = Grounds::over(crate::storage::warm_sim::storage(1));
 }
 
 impl Fleet<'_> {
@@ -1137,7 +1150,8 @@ impl Fleet<'_> {
     /// client counts by key for that period ([`WaitCounts`]). `Cell::excuse` adds the period's requests on the
     /// shard's records to `Cell::waited`, by key. Each
     /// period's reads and writes join the shard's wait tally (`Cell::waits`), and a period that ended other than
-    /// `Exit::Stopped` is listed (`Cell::wait_exits`); the untouched-shard rule bounds every period at two reads and
+    /// `Exit::Stopped` is listed with its round and its host (`Cell::wait_exits`), where the host scenario's outcome
+    /// judges a rerun exit (`hosts::unscripted_wait`); the untouched-shard rule bounds every period at two reads and
     /// no write. Under [`super::Plant::StandbyExtraRead`] the standby of the shard the index names reads a shard
     /// record once more in each period: its own, or the one the index also names. A waiting process whose host the record names owner while another
     /// member holds the cell, the target of a planned handoff, keeps its period too: that period reads the restart
@@ -1197,20 +1211,21 @@ impl Fleet<'_> {
             let refused = |_| Err(AdmissionError::AttemptConsumed);
             let early = self.config.planted_at(super::Plant::WaitDevice, at);
             self.planted |= early;
-            let stood = WAITS.with(|grounds| {
-                stand_by(
+            let exit = WAITS.with(|grounds| {
+                let stood = stand_by(
                     (cell, of, pair),
                     (self.round, &self.store),
                     grounds,
                     (&mut client, &local),
                     (None, early, None),
                     refused,
-                )
+                );
+                let Stood::Ended(exit, _) = stood else {
+                    panic!("a view period with no witness acquired a tenure");
+                };
+                exit
             });
             drop(client);
-            let Stood::Ended(exit, _) = stood else {
-                panic!("a view period with no witness acquired a tenure");
-            };
             let (reads, writes) = counts.tally();
             let after = self.record_now(at);
             let cell = &mut self.cells[at];
@@ -1218,7 +1233,12 @@ impl Fleet<'_> {
             cell.waits.push((reads, writes));
             cell.note_wait_exit(Wait::Idle, &exit);
             if exit != Exit::Stopped {
-                cell.wait_exits.push(format!("{exit:?}"));
+                let round = self.round - self.host_start;
+                cell.wait_exits.push(WaitExit {
+                    round,
+                    host: of.host.get(),
+                    exit: exit.clone(),
+                });
                 cell.waiting = None;
                 let rerun = matches!(
                     exit,
@@ -1226,9 +1246,8 @@ impl Fleet<'_> {
                 );
                 if rerun && after.owner == of.host && !self.refused.contains_key(&(at, member)) {
                     if exit == Exit::Rerun(crate::host::Rerun::RoleChanged) {
-                        let since = self.round - self.host_start;
                         let shard = cell.placement.shard.get();
-                        self.log.role_changes.push((since, shard, of.host.get()));
+                        self.log.role_changes.push((round, shard, of.host.get()));
                     }
                     self.queue_rerun(at, member, &exit, false);
                     self.rerun_starts.insert((at, member), self.round);
@@ -1324,24 +1343,25 @@ impl Fleet<'_> {
             let mut client = self.enroll_client(member, &failed);
             let mut persisted = None;
             let persist = |key| Ok(persisted.insert(self.local_record(at, member, key)).clone());
-            let stood = WAITS.with(|grounds| {
-                stand_by(
+            let exit = WAITS.with(|grounds| {
+                let stood = stand_by(
                     (&self.cells[at], of, pair),
                     (self.round, &self.store),
                     grounds,
                     (&mut client, &local),
                     (None, false, None),
                     persist,
-                )
+                );
+                let Stood::Ended(exit, _) = stood else {
+                    panic!("an unnamed host's view period with no witness acquired a tenure");
+                };
+                exit
             });
             assert!(
                 !client.withdrawn(),
                 "host {member}'s enrollment client of s{at} was withdrawn"
             );
             drop(client);
-            let Stood::Ended(exit, _) = stood else {
-                panic!("an unnamed host's view period with no witness acquired a tenure");
-            };
             self.cells[at].note_wait_exit(Wait::Unnamed, &exit);
             assert!(
                 failed.borrow().is_empty(),

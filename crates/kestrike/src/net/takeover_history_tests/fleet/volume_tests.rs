@@ -129,10 +129,12 @@ fn an_impaired_volume_is_retained_through_one_takeover_that_holds_and_the_succes
     assert_eq!(report.recon.designations, []);
     assert_eq!(carried(&report, S3), Some(Blocker::VolumeImpaired));
     let (_, held) = held_by_both(&report);
+    // The scenario's second episode is the impairment.
+    let impaired = report.hosts.fired[1].expect("the impairment fired");
     let runs = runs(&report, S3);
     assert!(
-        matches!(runs[..], [(Blocker::VolumeImpaired, _, None)]),
-        "{runs:?}"
+        matches!(runs[..], [(Blocker::VolumeImpaired, from, None)] if (impaired..=first_row_by(impaired)).contains(&from)),
+        "{runs:?} after {impaired}"
     );
     assert_eq!(entered(&report, S3), [Blocker::VolumeImpaired]);
     assert_eq!(moves(&report, S3), 1);
@@ -206,6 +208,13 @@ fn no_standby_while_held(report: &Report, recovered: u64) {
     assert!(early.is_empty(), "{early:?}");
 }
 
+/// The latest round at which the status rows first name a blocker whose cause the loop reads from round `cause` on:
+/// one tick after the later of `cause` and the end of the loop's warm-up. The warm-up lasts two report periods from
+/// the loop's first tick, at the hosts' start, and its rows enter no run.
+fn first_row_by(cause: u64) -> u64 {
+    cause.max(2 * hosts::REPORT_ROUNDS) + super::reconcile::TICK_ROUNDS
+}
+
 /// `shard`'s runs of one blocker in the loop's status rows: the blocker, the round of its first row and the round of
 /// the first row that named another or none.
 fn runs(report: &Report, shard: u32) -> Vec<(Blocker, u64, Option<u64>)> {
@@ -272,8 +281,8 @@ fn a_stall_the_control_plane_reports_healthy_moves_the_shard_once_holds_and_reco
     let (freed, _) = *freed.expect("a report of H0 sealed after its recovery");
     let runs = runs(&report, S3);
     assert!(
-        matches!(runs[..], [(Blocker::DeviceFailureHold, from, Some(to))] if first <= from && from < recovered && to == freed),
-        "{runs:?}"
+        matches!(runs[..], [(Blocker::DeviceFailureHold, from, Some(to))] if (first..=first_row_by(first)).contains(&from) && from < recovered && to == freed),
+        "{runs:?} after {first}"
     );
     let settled = &report.evidence.settled[FAULTED];
     assert!(settled.served && settled.blocker.is_none(), "{settled:?}");

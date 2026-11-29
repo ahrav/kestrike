@@ -1117,20 +1117,40 @@ class Refusals(Judging):
 
         def serving(*served):
             """`fcntl.fcntl` with a change of flags refused, as tmpfs refused O_DIRECT before Linux 6.6, for every
-            descriptor of a file outside the directories `served`."""
+            descriptor of a file outside the directories `served`. The kernel names a descriptor's file with every
+            link resolved, so each directory is compared by its resolved path."""
+            inside = tuple(f"{os.path.realpath(directory)}{os.sep}" for directory in served)
+
             def control(fd, command, *argument):
-                if command == fcntl.F_SETFL and not os.readlink(f"/proc/self/fd/{fd}").startswith(served):
+                if command == fcntl.F_SETFL and not os.readlink(f"/proc/self/fd/{fd}").startswith(inside):
                     raise OSError(errno.EINVAL, "Invalid argument")
                 return real(fd, command, *argument)
             return control
         with tempfile.TemporaryDirectory(dir=SCRATCH) as top:
             own = Path(top, "target", "own")
-            with mock.patch.object(fcntl, "fcntl", serving(f"{own}{os.sep}")):
+            with mock.patch.object(fcntl, "fcntl", serving(own)):
                 self.assertEqual(direct_scratch(own), str(own))
             self.assertTrue(own.is_dir())
             with mock.patch.object(fcntl, "fcntl", serving()), self.assertRaises(SystemExit) as ended:
                 direct_scratch(own)
             self.assertIn(f"no file system under {tempfile.gettempdir()}, {own} serves O_DIRECT", str(ended.exception))
+            # The stand-in refuses the change of flags alone, as such a tmpfs does: a read of the flags of a file
+            # outside every served directory returns them.
+            with mock.patch.object(fcntl, "fcntl", serving()), tempfile.TemporaryFile(dir=top) as unserved:
+                self.assertEqual(fcntl.fcntl(unserved.fileno(), fcntl.F_GETFL), real(unserved.fileno(), fcntl.F_GETFL))
+
+    def test_the_synced_read_case_passes_with_the_temporary_directory_reached_through_a_symbolic_link(self):
+        # The case above builds its directories under the temporary directory as TMPDIR names it, and the kernel
+        # names a descriptor's file with every link resolved. A child interpreter runs that case with TMPDIR set to
+        # a link made here, so the two names differ on every host, and the case passes all the same.
+        case = self.test_a_synced_read_stands_where_o_direct_is_served_or_the_self_test_ends_naming_the_directories
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as top:
+            Path(top, "real").mkdir()
+            Path(top, "link").symlink_to("real")
+            done = subprocess.run(
+                (sys.executable, "-I", str(ROOT / "scripts/test-gameday-judge.py"), case.__func__.__qualname__),
+                env={**os.environ, "TMPDIR": str(Path(top, "link"))}, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_the_clone_top_of_a_linked_worktree_is_its_clone_and_of_a_plain_directory_the_directory(self):
         # The hook's worktree is a linked worktree under the temporary directory, which may refuse O_DIRECT; the
@@ -1170,7 +1190,9 @@ class Refusals(Judging):
 
     def test_a_fleet_bound_is_read_from_its_own_declaration_or_refused(self):
         # Planted declarations with distinct values show which constant bounds each list; the cache is cleared around
-        # each variant so neither the tree's values nor planted ones mask a read.
+        # each variant so neither the tree's values nor planted ones mask a read. The bounds are the judge's own table
+        # with each file it names replaced by its planted file, so a table that names another file or constant for a
+        # list fails here: it reads the other planted value or finds no declaration.
         gj.declared_bound.cache_clear()
         self.addCleanup(gj.declared_bound.cache_clear)
         # The scratch directory's parent holds regex metacharacters, so a path matched as a pattern fails.
@@ -1178,8 +1200,9 @@ class Refusals(Judging):
         self.addCleanup(shutil.rmtree, parent)
         with tempfile.TemporaryDirectory(dir=parent) as scratch:
             hosts, slots = Path(scratch, "hosts.rs"), Path(scratch, "slots.rs")
-            bounds = {"hosts": (str(hosts), "MAX_HOSTS"), "shards": (str(slots), "MAX_SLOTS"),
-                      "witness": (str(slots), "MAX_SLOTS")}
+            planted = {"crates/kestrike/src/failover/zone_loop/directory.rs": str(hosts),
+                       "crates/kestrike/src/failover/standbys.rs": str(slots)}
+            bounds = {field: (planted[rel], name) for field, (rel, name) in gj.FLEET_BOUNDS.items()}
             hosts.write_bytes(b"/// The most hosts.\r\npub const MAX_HOSTS: usize = 4;\r\n")
             slots.write_bytes(b"pub const MAX_SLOTS: usize = 5;\n")
             with mock.patch.dict(gj.FLEET_BOUNDS, bounds):

@@ -1480,12 +1480,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Puts every read waiting for its next command into the ready set, once, as the volume closes; later ticks end each one `Quiesced`, or `TimedOut` past its deadline or `Lost` on a lost volume, as output room allows.
     /// A record whose submit unwound has no tick work before the proven stop and stays outside the set.
+    /// Every read leaves the waiting set, one whose kept grant waited for a command ahead included: a closed volume submits nothing, so a member would count as a step no tick can take.
     fn wake_waiting(&mut self) {
         for slot in 0..self.reads.len() {
-            if let Some((_, record)) = self.reads.slot_mut(slot)
-                && record.has_work(true)
-            {
-                self.ready.set(slot, true);
+            if let Some((_, record)) = self.reads.slot_mut(slot) {
+                if record.has_work(true) {
+                    self.ready.set(slot, true);
+                }
                 self.waiting.set(slot, false);
             }
         }

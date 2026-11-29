@@ -1,0 +1,358 @@
+//! The ring pass reads the table of each thread of a process as a listing of
+//! the process's `task` directory names it, in each of its two runs
+//! (`Reader::process`). The kernel resumes a `task` listing by count once
+//! the thread it stood on has exited, so a listing during which threads
+//! exit passes over a thread that stays (bind/walk.rs, `Walker::tids`).
+//! These cases put a thread that holds a ring in a private table behind
+//! such a listing in both runs: the real `task` directory of this process,
+//! real threads and real rings, with the exits timed from the pass's own
+//! `matches` calls.
+//!
+//! One case starts as many threads as exit in each timed gap, so the
+//! listing names as many tasks as the directory's link count reports and
+//! still lacks the thread that stays. The case without exits requires the
+//! pass to answer.
+
+use std::fs::{self, File};
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::bind::fixture::{Fixture, TRACER};
+use crate::exact_child;
+
+/// Bounds a case's fresh child, which starts as many threads as two
+/// [`READDIR_BUFFER`] calls list: about 2,050 where a thread ID has five to
+/// twelve digits.
+const CHILD_DEADLINE: Duration = Duration::from_secs(180);
+/// The bytes one `getdents64` call of `fs::read_dir` asks for: glibc's
+/// directory buffer for a directory whose block size is below it.
+const READDIR_BUFFER: usize = 32 * 1024;
+/// The registered file of the ring the staying thread holds.
+const HELD: &str = "listing-held";
+/// The registered file of a ring in the listing's first batch.
+const FIRST: &str = "listing-first-batch";
+/// The registered file of a ring in the listing's second batch.
+const SECOND: &str = "listing-second-batch";
+
+const SYS_IO_URING_SETUP: libc::c_long = 425;
+const SYS_IO_URING_REGISTER: libc::c_long = 427;
+const IORING_REGISTER_FILES: libc::c_uint = 2;
+
+/// A thread of this process that stays until released.
+struct Staying {
+    tid: u32,
+    release: mpsc::Sender<()>,
+    thread: thread::JoinHandle<()>,
+}
+
+/// A ring with the file at `path` registered, and that file.
+fn ring_holding(path: &Path) -> (OwnedFd, File) {
+    let file = File::create(path).unwrap();
+    let mut params = [0u64; 15];
+    // SAFETY: `params` is writable for the 120 bytes of `io_uring_params`.
+    let ring = unsafe { libc::syscall(SYS_IO_URING_SETUP, 1 as libc::c_uint, params.as_mut_ptr()) };
+    assert!(
+        ring >= 0,
+        "premise: io_uring_setup: {}",
+        io::Error::last_os_error()
+    );
+    // SAFETY: a nonnegative result is a descriptor this thread now owns.
+    let ring = unsafe { OwnedFd::from_raw_fd(libc::c_int::try_from(ring).unwrap()) };
+    let files = [file.as_raw_fd()];
+    // SAFETY: `files` holds the one descriptor the count names.
+    let registered = unsafe {
+        libc::syscall(
+            SYS_IO_URING_REGISTER,
+            ring.as_raw_fd(),
+            IORING_REGISTER_FILES,
+            files.as_ptr(),
+            1 as libc::c_uint,
+        )
+    };
+    assert_eq!(
+        registered,
+        0,
+        "premise: register: {}",
+        io::Error::last_os_error()
+    );
+    (ring, file)
+}
+
+/// Starts a thread that stays until released. With `registered`, it takes a
+/// descriptor table of its own and holds there a ring with the file of that
+/// name, under `dir`, registered.
+fn staying(registered: Option<&'static str>, dir: &Path) -> Staying {
+    let (release, released) = mpsc::channel::<()>();
+    let (started, start) = mpsc::channel();
+    let dir = dir.to_owned();
+    let thread = thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let ring = registered.map(|name| {
+                // SAFETY: `unshare` takes no memory arguments.
+                assert_eq!(
+                    unsafe { libc::unshare(libc::CLONE_FILES) },
+                    0,
+                    "premise: unshare"
+                );
+                ring_holding(&dir.join(name))
+            });
+            // SAFETY: `gettid` takes no arguments.
+            started
+                .send(u32::try_from(unsafe { libc::gettid() }).unwrap())
+                .unwrap();
+            let _ = released.recv();
+            drop(ring);
+        })
+        .expect("premise: the host starts the thread");
+    let tid = start.recv().expect("premise: the thread holds its ring");
+    Staying {
+        tid,
+        release,
+        thread,
+    }
+}
+
+/// Ends `threads` and returns once the host lists none of them.
+fn end(threads: Vec<Staying>) {
+    let mut tids = Vec::new();
+    for Staying {
+        tid,
+        release,
+        thread,
+    } in threads
+    {
+        drop(release);
+        thread.join().unwrap();
+        tids.push(tid);
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    for tid in tids {
+        while fs::symlink_metadata(format!("/proc/self/task/{tid}")).is_ok() {
+            assert!(
+                Instant::now() < deadline,
+                "premise: thread {tid} leaves the listing"
+            );
+            thread::yield_now();
+        }
+    }
+}
+
+/// The thread IDs each `getdents64` call of one listing of this process's
+/// `task` directory returns, with `buffer` bytes a call.
+fn listing(buffer: usize) -> Vec<Vec<u32>> {
+    let dir = File::open("/proc/self/task").unwrap();
+    let mut records = vec![0u8; buffer];
+    let mut calls = Vec::new();
+    loop {
+        // SAFETY: `records` is writable for its length.
+        let filled = unsafe {
+            libc::syscall(
+                libc::SYS_getdents64,
+                dir.as_raw_fd(),
+                records.as_mut_ptr(),
+                records.len(),
+            )
+        };
+        let filled = usize::try_from(filled).expect("premise: the task directory lists");
+        if filled == 0 {
+            return calls;
+        }
+        let mut tids = Vec::new();
+        let mut at = 0;
+        while at < filled {
+            let length = usize::from(u16::from_ne_bytes([records[at + 16], records[at + 17]]));
+            let name = &records[at + 19..at + length];
+            let name = &name[..name.iter().position(|byte| *byte == 0).unwrap()];
+            tids.extend(
+                std::str::from_utf8(name)
+                    .ok()
+                    .and_then(|name| name.parse::<u32>().ok()),
+            );
+            at += length;
+        }
+        calls.push(tids);
+    }
+}
+
+/// Whether thread `tid`'s own table shows a ring whose `fdinfo` lists `name`.
+fn shows(tid: u32, name: &str) -> bool {
+    let task = PathBuf::from(format!("/proc/self/task/{tid}"));
+    fs::read_dir(task.join("fd")).unwrap().any(|fd| {
+        let fd = fd.unwrap();
+        fs::read_link(fd.path()).is_ok_and(|link| link.as_os_str() == "anon_inode:[io_uring]")
+            && fs::read_to_string(task.join("fdinfo").join(fd.file_name()))
+                .is_ok_and(|info| info.lines().any(|line| line.trim_end().ends_with(name)))
+    })
+}
+
+/// Runs the ring pass over this process alone, through its real `task`
+/// directory, while a thread that started before the pass and stays to its
+/// end holds a ring with [`HELD`] registered in a table of its own. With
+/// `exits` set, threads the listing has already named exit while it stands
+/// between two `getdents64` calls, in each of the pass's two runs. With
+/// `starts` set as well, as many threads start in the same gap as exited
+/// there, and stay. Returns the pass's answer and whether the staying
+/// thread's table showed the ring before and after the pass.
+fn pass_beside(exits: bool, starts: bool) -> (Option<Vec<String>>, bool) {
+    let fixture = Fixture::new(4096);
+    let pid = std::process::id();
+    fixture.file(
+        "proc/self/status",
+        &format!("Name:\ttest\nNStgid:\t{pid}\n{TRACER}"),
+    );
+    let files = fixture.root.join("listing-files");
+    fs::create_dir_all(&files).unwrap();
+    // A record's size follows the digits of its thread ID, so each batch
+    // is filled by the listing itself: threads start until the newest no
+    // longer fits the call that holds the batch. A later thread has a
+    // higher ID and no shorter a record, so it does not fit that call
+    // either.
+    let mut batch_one = vec![staying(Some(FIRST), &files)];
+    while listing(READDIR_BUFFER).len() < 2 {
+        batch_one.push(staying(None, &files));
+    }
+    end(vec![batch_one.pop().unwrap()]);
+    let trigger = staying(Some(SECOND), &files);
+    let mut exit_first = Vec::new();
+    while listing(READDIR_BUFFER).len() < 3 {
+        exit_first.push(staying(None, &files));
+    }
+    let saved = exit_first.last().unwrap().tid;
+    let holder = staying(Some(HELD), &files);
+    // The premise: the listing `fs::read_dir` makes ends its first call
+    // after the first batch and before the second ring's thread, and its
+    // second call before the thread that precedes the holder.
+    let calls = listing(READDIR_BUFFER);
+    let layout = (
+        calls.len(),
+        calls[0].last().copied(),
+        calls[1].first().copied(),
+        calls[2].clone(),
+    );
+    assert_eq!(
+        layout,
+        (
+            3,
+            batch_one.last().map(|last| last.tid),
+            Some(trigger.tid),
+            vec![saved, holder.tid]
+        ),
+        "premise: the listing's calls end where the case plans"
+    );
+    assert!(
+        batch_one.len() >= 2 && exit_first.len() >= 2,
+        "premise: each batch holds a thread to end beside its ring's thread"
+    );
+    let exit_second = vec![batch_one.pop().unwrap(), trigger];
+    let (exit_first, exit_second) = (Mutex::new(exit_first), Mutex::new(exit_second));
+    let started = Mutex::new(Vec::new());
+    // Ends the threads of `batch` and, with `starts`, starts as many.
+    let replace = |batch: &Mutex<Vec<Staying>>| {
+        let batch = std::mem::take(&mut *batch.lock().unwrap());
+        let ended = batch.len();
+        end(batch);
+        if starts {
+            let threads = (0..ended).map(|_| staying(None, &files));
+            started.lock().unwrap().extend(threads);
+        }
+    };
+    symlink(
+        format!("/proc/{pid}"),
+        fixture.host.proc.join(pid.to_string()),
+    )
+    .unwrap();
+    let before = shows(holder.tid, HELD);
+    let step = AtomicU32::new(0);
+    let advance = |from: u32| {
+        step.compare_exchange(from, from + 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    };
+    let reported = fixture.host.registered(|name| {
+        // Run one: the listing's second call has returned, and its third
+        // has not begun. Run two: the first has returned, and the second
+        // has not begun.
+        if exits && name == SECOND && advance(0) {
+            replace(&exit_first);
+        }
+        if exits && name == FIRST && advance(1) {
+            replace(&exit_second);
+        }
+        name == HELD
+    });
+    let after = shows(holder.tid, HELD);
+    assert_eq!(
+        step.load(Ordering::Acquire),
+        if exits { 2 } else { 0 },
+        "premise: the pass read both rings beside the listing, in order"
+    );
+    end(batch_one);
+    end(exit_first.into_inner().unwrap());
+    end(exit_second.into_inner().unwrap());
+    let started = started.into_inner().unwrap();
+    assert_eq!(
+        started.is_empty(),
+        !(exits && starts),
+        "premise: a thread started for each that exited beside the listing"
+    );
+    end(started);
+    end(vec![holder]);
+    (reported, before && after)
+}
+
+/// The judgment the cases share: the thread held its ring through the pass,
+/// and the pass either failed or reported the ring's registered file. A pass
+/// that no thread starts or exits beside has no reason to fail, so it must
+/// answer.
+fn judge(exits: bool, starts: bool) {
+    let (reported, held) = pass_beside(exits, starts);
+    assert!(
+        held,
+        "premise: the thread's own table shows its ring before and after the pass"
+    );
+    assert!(
+        exits || reported.is_some(),
+        "no thread started or exited beside the ring pass, and it failed"
+    );
+    assert!(
+        reported
+            .as_ref()
+            .is_none_or(|names| names.iter().any(|name| name == HELD)),
+        "a thread held a ring with {HELD} registered, in a table of its own, from before \
+         the ring pass to after it, and the pass answered {reported:?} without it"
+    );
+}
+
+#[test]
+fn a_ring_in_a_staying_thread_s_table_is_reported_while_listed_threads_exit() {
+    exact_child::run(
+        "bind::rings::thread_listing_tests::a_ring_in_a_staying_thread_s_table_is_reported_while_listed_threads_exit",
+        CHILD_DEADLINE,
+        || judge(true, false),
+    );
+}
+
+#[test]
+fn a_ring_in_a_staying_thread_s_table_is_reported_while_as_many_threads_start_as_exit() {
+    exact_child::run(
+        "bind::rings::thread_listing_tests::a_ring_in_a_staying_thread_s_table_is_reported_while_as_many_threads_start_as_exit",
+        CHILD_DEADLINE,
+        || judge(true, true),
+    );
+}
+
+#[test]
+fn a_ring_in_a_staying_thread_s_table_is_reported_while_no_thread_exits() {
+    exact_child::run(
+        "bind::rings::thread_listing_tests::a_ring_in_a_staying_thread_s_table_is_reported_while_no_thread_exits",
+        CHILD_DEADLINE,
+        || judge(false, false),
+    );
+}
