@@ -620,14 +620,17 @@ fn sip_round(v: &mut State) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::cell::Cell;
 
     use super::*;
     use crate::index::geometry::{IndexConfig, Ratio, ShardLimits};
+    use crate::index::{SCALAR_PASSES, VECTOR_PASSES};
     use crate::storage::StorageConfig;
 
-    fn geometry(limits: &[usize]) -> ValidatedIndex {
+    /// A validated index with one shard per entry of `limits`, a zero limit
+    /// leaving its shard disabled.
+    pub(in crate::index) fn geometry(limits: &[usize]) -> ValidatedIndex {
         let storage = StorageConfig {
             page_size: 4096,
             engine_budget: usize::MAX,
@@ -1012,6 +1015,14 @@ mod tests {
     /// A multi-key pass of any length up to [`LANES`] gives each key the
     /// fingerprint its own route has and charges nothing; under a seam each
     /// word is the seam's; both count one derivation per key.
+    ///
+    /// The pass hashes exactly the keys it is given, on every mechanism this
+    /// CPU runs and under two fixed key pairs: a group's words are its keys'
+    /// own fingerprints, each word past the group still holds the marker the
+    /// caller left there, a group of fewer than eight keys runs one scalar
+    /// pass per key, and only a full group on a mechanism eight keys wide
+    /// runs the vector kernel, once. The eight keys are distinct and no
+    /// fingerprint equals a marker, so a marker left in place is not a hash.
     #[test]
     fn a_multi_key_pass_gives_each_key_its_route_fingerprint() {
         let hasher = KeyHasher::seeded();
@@ -1029,6 +1040,64 @@ mod tests {
                 let route = hasher.route_unpaid(key, &index, Prefetch::NONE).unwrap();
                 assert_eq!(word, route.fingerprint());
                 assert_eq!(hasher.reroute_unpaid(word, &index), Some(route));
+            }
+        }
+        let index = geometry(&[16]);
+        let keys: [Key; LANES] = std::array::from_fn(|lane| {
+            let mut key = [0u8; 32];
+            key[lane * 3] = 1 + lane as u8;
+            key[31 - lane] = 0x80 | lane as u8;
+            key
+        });
+        assert!(
+            (0..LANES).all(|a| (0..a).all(|b| keys[a] != keys[b])),
+            "premise: the eight keys are distinct"
+        );
+        // The word the caller leaves at output position `at`: a different one per position.
+        let marker = |at: usize| 0xD5D5_0000_0000_0000 | at as u64;
+        let passes = || (SCALAR_PASSES.with(Cell::get), VECTOR_PASSES.with(Cell::get));
+        for lanes in Lanes::available() {
+            for (k0, k1) in [
+                (0x0706_0504_0302_0100, 0x0f0e_0d0c_0b0a_0908),
+                (0x9e37_79b9_7f4a_7c15, 0xc2b2_ae3d_27d4_eb4f),
+            ] {
+                let hasher = KeyHasher::with_key_pair(k0, k1).with_lanes(lanes);
+                // Each key's own fingerprint, derived one key at a time.
+                let own = keys.map(|key| {
+                    hasher
+                        .route_unpaid(&key, &index, Prefetch::NONE)
+                        .unwrap()
+                        .fingerprint()
+                });
+                assert!(
+                    own.iter()
+                        .all(|word| (0..LANES).all(|at| *word != marker(at))),
+                    "premise: a fingerprint under ({k0:#x}, {k1:#x}) equals a marker"
+                );
+                for len in 0..=LANES {
+                    let case = format!("{lanes:?}, key pair ({k0:#x}, {k1:#x}), {len} keys");
+                    let mut words: [u64; LANES] = std::array::from_fn(marker);
+                    let (scalar_before, vector_before) = passes();
+                    hasher.fingerprints(&keys[..len], &mut words);
+                    let (scalar_after, vector_after) = passes();
+                    let full = lanes.width() == LANES && len == LANES;
+                    assert_eq!(words[..len], own[..len], "{case}");
+                    assert_eq!(
+                        words[len..],
+                        std::array::from_fn::<u64, LANES, _>(marker)[len..],
+                        "{case}: a word past the group changed"
+                    );
+                    assert_eq!(
+                        scalar_after - scalar_before,
+                        if full { 0 } else { len },
+                        "{case}: scalar passes"
+                    );
+                    assert_eq!(
+                        vector_after - vector_before,
+                        usize::from(full),
+                        "{case}: vector passes"
+                    );
+                }
             }
         }
         let seamed = KeyHasher::with_seam(counting);

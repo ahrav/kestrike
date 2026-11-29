@@ -66,6 +66,11 @@ pub enum Trigger {
     /// `Layout::check_floor` refuses the volume record's layout with this refusal.
     Layout(LayoutRefusal),
     Activation,
+    /// The attach refused the volume's stored format: a root pair whose whole root another encoding version wrote
+    /// (`MetadataOutcome::ForeignFormat`, STORED-FORMAT-RETIRES in `host::serve`).
+    Format {
+        version: u16,
+    },
 }
 
 impl Trigger {
@@ -79,7 +84,8 @@ impl Trigger {
             | Self::Events
             | Self::Modification
             | Self::Layout(_)
-            | Self::Activation => true,
+            | Self::Activation
+            | Self::Format { .. } => true,
         }
     }
 }

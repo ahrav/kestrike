@@ -46,3 +46,15 @@ runs [the pre-push checks](ci.md#pre-push-checks) through the tool
 pre-push hook. Inspect existing hooks before
 changing the hook path and keep their checks. Workstation steering hooks review
 comments and prose; they can fail open, so follow the policy when none runs.
+When the tracked hooks refuse a commit or push, they leave the index and the
+worktree as they were. A
+global pre-push hook answers for its own changes: the tracked hook runs it and
+returns its status. Edits lost in an agent session come from tooling outside
+the repository, such as a steering hook that refuses a whole shell command so
+that the edits and the `git add` before its `git commit` never run. Staged
+content that no commit holds stays in the object store after a later reset
+until `git gc` prunes it. `git fsck --lost-found` writes each dangling blob as
+a file, and the ID of each dangling tree, under `lost-found/other/` in
+`git rev-parse --git-common-dir`. A refused commit leaves such a tree, which
+holds the staged blobs: `git ls-tree -r <ID>` lists them by path and
+`git cat-file -p <blob ID>` prints one.

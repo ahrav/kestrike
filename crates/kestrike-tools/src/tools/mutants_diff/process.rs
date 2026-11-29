@@ -20,7 +20,7 @@ use crate::process::{
     GroupStop, GroupStopped, Interrupted, Leader, POLL, child_defaults, file_size_signal_default,
     handled_set, leader_left_within, stop_group,
 };
-pub use crate::process::{INTERRUPT, Interrupt, SIGNALS, install_handlers};
+pub use crate::process::{INTERRUPT, Interrupt, ignore_signals, install_handlers};
 pub(super) use crate::process::{capture, exit_code};
 
 use super::stop::{Fault, Stop};
@@ -29,28 +29,6 @@ impl From<Interrupted> for Stop {
     fn from(Interrupted(signal): Interrupted) -> Self {
         Self::interrupted(signal)
     }
-}
-
-/// `ignore_signals` sets each of [`SIGNALS`] to be ignored, so the children started after it inherit that
-/// disposition.
-///
-/// # Errors
-///
-/// Setting a disposition fails.
-pub fn ignore_signals() -> io::Result<()> {
-    for signal in SIGNALS {
-        // SAFETY: all-zero bytes are a valid `sigaction`; with `SIG_IGN` as its handler and an empty mask
-        // it is a disposition that ignores the signal, and the old action is not read.
-        let status = unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = libc::SIG_IGN;
-            libc::sigaction(signal, &action, std::ptr::null_mut())
-        };
-        if status != 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(())
 }
 
 /// The stop of a supervised child's group: two graces of 10 s, a reap of up to 10 s and pauses of up to
@@ -71,7 +49,7 @@ pub(super) fn file_size_default(command: &mut Command) -> &mut Command {
     unsafe { command.pre_exec(file_size_signal_default) }
 }
 
-/// `lead_new_session` makes the child started by `command` lead a new session, return each of [`SIGNALS`]
+/// `lead_new_session` makes the child started by `command` lead a new session, return each of [`SIGNALS`](crate::process::SIGNALS)
 /// that has a handler and SIGXFSZ to their default actions, unblock the three and receive SIGTERM when the
 /// starting thread ends. A failed `setsid`, signal-mask change or `prctl` fails the start; a child whose parent already
 /// changed exits 1 before it runs the program.

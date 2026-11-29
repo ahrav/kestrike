@@ -1,8 +1,10 @@
 //! The zone loop reads sealed host reports, the zone's instance listing and its volume listing through these
-//! traits, and requests attachments through [`Attacher`]. The instance and volume sources return `Unlisted` when any
-//! page of a listing fails, so a listing is whole or absent.
+//! traits, requests attachments through [`Attacher`] and hands planned requests to owner hosts through
+//! [`RequestSink`]. The instance and volume sources return `Unlisted` when any page of a listing fails, so a listing
+//! is whole or absent.
 
 use crate::failover::attachments::{InstanceId, Unlisted};
+use crate::failover::planned::REQUEST_LEN;
 use crate::failover::reconcile::{Detachable, Relisted};
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::standbys::Zone;
@@ -121,4 +123,17 @@ pub enum DetachReply {
     AlreadyDetached,
     /// The control plane may have detached the volume.
     Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// The transport accepted the request for the host.
+    Delivered,
+    /// The transport returned an error or timed out; the host may hold the request.
+    Unknown,
+}
+
+/// `deliver` returns `Delivery::Unknown` on a transport error or timeout.
+pub trait RequestSink {
+    fn deliver(&mut self, host: Host, request: &[u8; REQUEST_LEN]) -> Delivery;
 }

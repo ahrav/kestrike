@@ -70,10 +70,15 @@ impl Observed {
 }
 
 impl From<SuffixBacklog> for Backlog {
+    /// The blocks of the queue bound and the age in whole microseconds. The source's age is 0 when it holds no block,
+    /// so a positive age beside no block contradicts the source and the lag reads unavailable. The result is one the
+    /// entry codec accepts.
     fn from(backlog: SuffixBacklog) -> Self {
         Self {
             blocks: Gauge::known(backlog.blocks, backlog.limit),
-            flush_lag_us: backlog.age_ns.map(|age| age / 1_000),
+            flush_lag_us: (backlog.age_ns)
+                .filter(|age| backlog.blocks != 0 || *age == 0)
+                .map(|age| age / 1_000),
         }
     }
 }
@@ -174,7 +179,7 @@ impl RecoveryTimes {
     /// clock, which the owner's poll passes the volume; the conversion subtracts them as they are and rescales none. A
     /// milestone out of the recorder's order, as a backward clock step leaves it, reads unavailable: live, retained
     /// readiness, first hit and fill each follow the load, the first hit and the fill follow live, and retained
-    /// readiness equals live. The result is one the entry codec accepts.
+    /// readiness equals live, so it reads unavailable while live does. The result is one the entry codec accepts.
     pub fn of(report: &RecoveryReport) -> Self {
         let Some(base) = report.phase(RecoveryPhase::Initialization).start else {
             return Self::UNAVAILABLE;
@@ -192,8 +197,8 @@ impl RecoveryTimes {
         let loaded_us = since(report.phase(RecoveryPhase::Initialization).end);
         let live_us = after(loaded_us, since(live.map(|transition| transition.at)));
         let retained_us = after(loaded_us, start(RecoveryPhase::RetainedReadiness))
-            .filter(|retained| live_us.is_none_or(|live| live == *retained));
-        let floor = live_us.or(retained_us).or(loaded_us);
+            .filter(|retained| live_us == Some(*retained));
+        let floor = live_us.or(loaded_us);
         Self {
             loaded_us,
             live_us,

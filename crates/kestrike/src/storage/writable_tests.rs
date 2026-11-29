@@ -1957,6 +1957,113 @@ fn a_refused_submit_stays_staged_and_copies_nothing_further() {
     assert_eq!(dev.read(&lease), payload);
 }
 
+/// What one `receive` returned and left: its result, the operations and
+/// bytes its own budget spent, the fill's submitted units and the write
+/// commands the volume has submitted.
+type Received = (Result<usize, ReceiveError>, (usize, usize), u32, u64);
+
+/// One `receive` of `input` under a fresh budget no command exhausts.
+fn metered<'s, 'a>(
+    dev: &mut Device<'s, 'a>,
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+    input: &[u8],
+) -> Received {
+    let mut turn = ample_io();
+    let result = fill.receive(&mut dev.volume, input, &mut turn);
+    (
+        result,
+        (turn.operations_used(), turn.bytes_used()),
+        fill.progress(&dev.volume).submitted_units,
+        dev.volume.report().writes_submitted,
+    )
+}
+
+/// Stages the one segment of a fill whose record is one I/O unit, then
+/// makes three [`metered`] calls: the call that takes the last byte and
+/// submits the segment, and two empty calls. With `refuse` the device
+/// queue refuses the next submit before each of the first two, so each
+/// refusal follows a successful debit. Returns what the three calls left.
+///
+/// # Panics
+///
+/// If the record is not one unit, staging submits or spends anything, or
+/// the published record reads back other than the payload.
+fn one_unit_submit(refuse: bool) -> [Received; 3] {
+    const LEN: usize = 1000;
+    let storage = wide(2, 8);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let payload = bytes(LEN, 5);
+    let mut fill = reserve(&storage, &key(1), 0, LEN).unwrap();
+    assert_eq!(
+        dev.volume.report().writes_submitted,
+        0,
+        "premise: the volume has submitted no write"
+    );
+    assert_eq!(
+        metered(&mut dev, &mut fill, &payload[..LEN - 1]),
+        (Ok(LEN - 1), (0, 0), 0, 0),
+        "premise: the segment is staged, not submitted"
+    );
+    if refuse {
+        dev.control.refuse_next(queue_full());
+    }
+    let last_byte = metered(&mut dev, &mut fill, &payload[LEN - 1..]);
+    if refuse {
+        dev.control.refuse_next(queue_full());
+    }
+    let retry = metered(&mut dev, &mut fill, &[]);
+    let later = metered(&mut dev, &mut fill, &[]);
+    assert_eq!(
+        fill.progress(&dev.volume).len_units,
+        1,
+        "premise: the record is one I/O unit"
+    );
+    settle(&mut dev.volume, &dev.control);
+    let lease = fill
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .expect("the record publishes");
+    assert_eq!(dev.read(&lease), payload, "the record reads back");
+    [last_byte, retry, later]
+}
+
+/// A device refusal after a successful debit keeps the debit spent: each
+/// submit the device refuses, by the call that first finishes the segment
+/// and by its retry, leaves one operation and the segment's aligned bytes
+/// used on the budget of its own call. The segment stays staged and
+/// submits on a later call.
+#[test]
+fn a_refused_segment_submit_keeps_its_command_and_bytes_spent() {
+    let [last_byte, retry, later] = one_unit_submit(true);
+    assert_eq!(
+        last_byte,
+        (Ok(1), (1, IO_UNIT), 0, 0),
+        "the refused submit of the call that took the last byte keeps its debit"
+    );
+    assert_eq!(
+        retry,
+        (Err(ReceiveError::TableFull), (1, IO_UNIT), 0, 0),
+        "the refused retry keeps its debit"
+    );
+    assert_eq!(
+        later,
+        (Ok(0), (1, IO_UNIT), 1, 1),
+        "the staged segment submits on a later call"
+    );
+}
+
+/// The same steps with no refusal: the call that takes the last byte
+/// submits the segment for one operation and its aligned bytes, and the
+/// later calls have nothing to submit and spend nothing.
+#[test]
+fn an_accepted_segment_submit_spends_one_command_and_its_bytes() {
+    let [last_byte, retry, later] = one_unit_submit(false);
+    assert_eq!(last_byte, (Ok(1), (1, IO_UNIT), 1, 1));
+    let idle = (Ok(0), (0, 0), 1, 1);
+    assert_eq!(retry, idle);
+    assert_eq!(later, idle);
+}
+
 /// `s4n-ready-gate`, `s4n-completed-on-success-only`: publication
 /// refuses `Incomplete`, with the index and the shard's sequence unchanged,
 /// while the header's command is held, after its completion is dropped, and

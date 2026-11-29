@@ -592,30 +592,54 @@ fn a_full_shard_refuses_while_another_accepts() {
     assert_eq!(spent.counters().hashes, 1);
 }
 
-/// A tiny sequence maximum drives the terminal transition: the commit that
-/// would land on the final value makes the shard terminal instead,
-/// publication refuses `IndexFull`, snapshots return `Contended`, the lost
-/// capacity is reported, nothing is reissued and the other shard serves; a
-/// poisoned gate refuses every later publication with `Contended`.
-#[test]
-fn the_terminal_sequence_stops_one_shard_and_a_poisoned_gate_refuses() {
-    let slot_count = 16;
+/// A storage of two index shards of four keys each and one link a chain,
+/// with keys below 128 routed to shard 0 and the rest to shard 1, whose
+/// shard 0 sequence is set to `start`.
+fn two_shards_at(start: u64) -> Storage<TestPlatform> {
     let limits = [4usize, 4];
     let config = index_config(&limits, (1, 1), 1);
-    let mut storage = storage(slot_count, &config);
+    let mut storage = storage(16, &config);
     install_seam(&mut storage, by_first_byte);
     let index = storage.index.as_ref().unwrap();
     let shard = index.image.shard(ShardIndex(0)).unwrap();
     // SAFETY: the index mapping is live.
     let control = unsafe { shard.control(&index.mapping) };
+    control.sequence.store(start, Ordering::SeqCst);
+    storage
+}
+
+/// What a shard reports: its sequence, whether it is terminal, `V`,
+/// `P_index` and the lost capacity.
+fn reported(storage: &Storage<TestPlatform>, shard: usize) -> (u64, bool, usize, usize, usize) {
+    let report = report(storage, shard);
+    (
+        report.sequence,
+        report.terminal,
+        report.visible,
+        report.reserved,
+        report.lost_capacity,
+    )
+}
+
+/// A tiny sequence maximum drives the terminal transition: the commit that
+/// would land on the final value makes the shard terminal instead,
+/// publication refuses `IndexFull` with no anchor installed and no claim
+/// kept, snapshots return `Contended` for a published key, for the refused
+/// key and for a key never published, the lost capacity is reported, a
+/// further refusal leaves the report unchanged, nothing is reissued and the
+/// other shard serves; a poisoned gate refuses every later publication with
+/// `Contended`.
+#[test]
+fn the_terminal_sequence_stops_one_shard_and_a_poisoned_gate_refuses() {
     // Two commits from here: the first lands on TERMINAL - 2, the second
     // would land on TERMINAL and transitions instead.
-    control.sequence.store(TERMINAL - 4, Ordering::SeqCst);
+    let storage = two_shards_at(TERMINAL - 4);
+    let index = storage.index.as_ref().unwrap();
     let mut reader = storage.register().unwrap();
     let first = completed(&storage, key(1))
         .publish(TRIES, &mut budget())
         .unwrap();
-    assert_eq!(report(&storage, 0).sequence, TERMINAL - 2);
+    assert_eq!(reported(&storage, 0), (TERMINAL - 2, false, 1, 0, 0));
     assert_eq!(
         reader
             .enter()
@@ -637,6 +661,7 @@ fn the_terminal_sequence_stops_one_shard_and_a_poisoned_gate_refuses() {
     assert_eq!(after.sequence, TERMINAL);
     assert_eq!(after.visible, 1);
     assert_eq!(after.lost_capacity, 4 - 1);
+    assert_eq!(after.reserved, 0, "{after:?}");
     assert_eq!(refs(&storage, owner.id()), 0);
     discard(&storage, owner);
     // The published key is no longer readable: the snapshot is contended,
@@ -651,6 +676,20 @@ fn the_terminal_sequence_stops_one_shard_and_a_poisoned_gate_refuses() {
         Ok(None)
     );
     let depth = storage.index_geometry().unwrap().depth();
+    assert_eq!(spent.counters().visits, RETRIES * (1 + depth));
+    assert_eq!(
+        spent.counters().comparisons,
+        RETRIES * (14 * (1 + depth) + 2)
+    );
+    // The refused key is contended at the same cost.
+    let mut spent = budget();
+    assert_eq!(
+        reader
+            .enter()
+            .unwrap()
+            .snapshot(&key(2), RETRIES, &mut spent),
+        Ok(None)
+    );
     assert_eq!(spent.counters().visits, RETRIES * (1 + depth));
     assert_eq!(
         spent.counters().comparisons,
@@ -671,7 +710,9 @@ fn the_terminal_sequence_stops_one_shard_and_a_poisoned_gate_refuses() {
         .unwrap();
     assert_eq!(error, PublishError::IndexFull);
     assert_eq!(report(&storage, 0).sequence, TERMINAL);
+    assert_eq!(refs(&storage, owner.id()), 0);
     discard(&storage, owner);
+    assert_eq!(reported(&storage, 0), (TERMINAL, true, 1, 0, 4 - 1));
     let served = completed(&storage, key(200))
         .publish(TRIES, &mut budget())
         .unwrap();
@@ -687,6 +728,7 @@ fn the_terminal_sequence_stops_one_shard_and_a_poisoned_gate_refuses() {
         Some(served)
     );
     assert!(!report(&storage, 1).terminal);
+    assert_eq!(reported(&storage, 1), (2, false, 1, 0, 0));
 
     // A holder that unwinds under shard one's gate poisons it: later
     // publications refuse `Contended` and the sequence stays even.
@@ -717,6 +759,55 @@ fn the_terminal_sequence_stops_one_shard_and_a_poisoned_gate_refuses() {
         .unwrap();
     assert_eq!(spent.counters().coordination_attempts, 1);
     discard(&storage, owner);
+}
+
+/// The same history two brackets further from the reserved value: both
+/// commits land, readers find both keys, and the shard is not terminal and
+/// has lost nothing; the third commit is the one that would land on
+/// `TERMINAL`, and it is refused with the two keys visible and two
+/// admissions lost, while the other shard serves.
+#[test]
+fn two_brackets_further_from_terminal_both_commits_land_and_only_the_third_is_refused() {
+    let storage = two_shards_at(TERMINAL - 6);
+    let first = completed(&storage, key(1))
+        .publish(TRIES, &mut budget())
+        .unwrap();
+    assert_eq!(reported(&storage, 0), (TERMINAL - 4, false, 1, 0, 0));
+    assert!(
+        candidates(&storage, &key(1)).contains(&first),
+        "a reader finds key 1"
+    );
+    // The second commit lands on TERMINAL - 2, which is not reserved, so it
+    // is an ordinary commit.
+    let second = completed(&storage, key(2))
+        .publish(TRIES, &mut budget())
+        .unwrap();
+    assert_eq!(
+        reported(&storage, 0),
+        (TERMINAL - 2, false, 2, 0, 0),
+        "the shard is not terminal and has lost nothing"
+    );
+    assert!(
+        candidates(&storage, &key(1)).contains(&first)
+            && candidates(&storage, &key(2)).contains(&second),
+        "readers find both keys"
+    );
+    let (owner, error) = completed(&storage, key(3))
+        .publish(TRIES, &mut budget())
+        .err()
+        .unwrap();
+    assert_eq!(error, PublishError::IndexFull);
+    assert_eq!(refs(&storage, owner.id()), 0);
+    discard(&storage, owner);
+    assert_eq!(reported(&storage, 0), (TERMINAL, true, 2, 0, 4 - 2));
+    let other = completed(&storage, key(200))
+        .publish(TRIES, &mut budget())
+        .unwrap();
+    assert!(
+        candidates(&storage, &key(200)).contains(&other),
+        "a reader finds key 200"
+    );
+    assert_eq!(reported(&storage, 1), (2, false, 1, 0, 0));
 }
 
 /// The index mapping is placed after every pool mapping, its extent is the

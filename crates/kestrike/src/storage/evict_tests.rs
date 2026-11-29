@@ -13,12 +13,19 @@
 //! Joined reads replay through a fill a follower joined: a successful join
 //! records one hit on the incarnation it read, the replacement the fill
 //! published; a failed, expired or detached join records none.
+//!
+//! A commit removes its victim by exact identity. Over a simulated device, a
+//! victim replaced under its key between its selection and its commit is
+//! `Absent`, and a lookup of the key leases the successor and reads the
+//! successor's bytes; the same step with no replacement evicts the victim
+//! and the lookup misses.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Barrier};
 
 use super::budget::WorkBudget;
 use super::config::StorageConfig;
+use super::device::BufferArena;
 use super::evict::{
     COMMIT_TRIES, Commit, EvictError, EvictReport, INTERPOSE_BEFORE_COMMIT, SELECT_CONTROLS,
     SELECT_MIN, SELECT_PER_VISIT,
@@ -27,14 +34,16 @@ use super::gate::GateError;
 use super::lookup_tests::hit_key;
 use super::lookup_tests::{body, key, lookup};
 use super::owner::Storage;
+use super::owner_fixture;
 use super::policy::{Node, POLICY_NONE, PolicySlot, check_domain, check_in_flight_units};
 use super::probe::{self, Event};
 use super::publish_tests::{PAGE, RETRIES, index_config, storage_config, storage_from};
 use super::remove::RemoveError;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::TestPlatform;
+use super::volume_fixture::Device;
 use super::word::{DETACHED, EVICTED, LINKED};
-use super::{AllocationId, ExtentLease, RetireOutcome};
+use super::{AllocationId, ExtentLease, LookupError, RetireOutcome};
 use crate::index::IndexConfig;
 
 const DEADLINE: u64 = u64::MAX;
@@ -1100,6 +1109,185 @@ fn a_candidate_replaced_before_commit_leaves_the_new_identity() {
     let mut reader = storage.register().unwrap();
     let lease = lookup(&mut reader, &key(1), RETRIES).unwrap();
     assert_eq!(hit_key(&lease), key(1));
+}
+
+/// The metadata bytes at the head of each payload [`step_over_a_device`]
+/// publishes.
+const DEVICE_META: usize = 16;
+
+/// The payload of the first publication of [`step_over_a_device`].
+fn first_payload() -> Vec<u8> {
+    (0..48u8).collect()
+}
+
+/// The payload of the successor, which differs from [`first_payload`] in
+/// every byte.
+fn successor_payload() -> Vec<u8> {
+    (0..48u8).map(|byte| 0xA0 ^ byte).collect()
+}
+
+/// The fixtures of one [`step_over_a_device`], which its commit hook reaches
+/// through [`DEVICE_SCENE`].
+struct DeviceScene {
+    storage: &'static Storage<TestPlatform>,
+    device: Device<'static, 'static>,
+    /// Whether production acknowledged the hook's invalidation.
+    invalidated: bool,
+    /// The identity a lookup named after the hook published the successor.
+    successor: Option<AllocationId>,
+}
+
+thread_local! {
+    /// The commit hook is a `fn()`, so the step reaches its fixtures here.
+    static DEVICE_SCENE: std::cell::RefCell<Option<DeviceScene>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The identity a lookup of key 1 names now, its lease returned at once.
+fn resident(storage: &Storage<TestPlatform>) -> Option<AllocationId> {
+    let mut reader = storage.register().unwrap();
+    lookup(&mut reader, &key(1), RETRIES)
+        .ok()
+        .map(|lease| lease.id())
+}
+
+/// Runs between the step's selection and its commit: invalidates key 1 and
+/// completes the successor's publication under it through the device.
+fn replace_through_the_device() {
+    DEVICE_SCENE.with(|scene| {
+        let mut scene = scene.borrow_mut();
+        let scene = scene.as_mut().unwrap();
+        scene.invalidated = owner_fixture::invalidate(scene.storage, &key(1)).is_ok();
+        owner_fixture::publish(
+            scene.storage,
+            &mut scene.device,
+            &key(1),
+            DEVICE_META,
+            &successor_payload(),
+        );
+        scene.successor = resident(scene.storage);
+    });
+}
+
+/// What one [`step_over_a_device`] showed.
+struct DeviceStep {
+    /// The identity of the first publication, the victim the step selects.
+    first: AllocationId,
+    invalidated: bool,
+    successor: Option<AllocationId>,
+    commit: Option<Commit>,
+    /// The state and incarnation of the successor's slot right after the
+    /// step.
+    successor_slot: Option<(SlotState, u32)>,
+    /// The lookup after the step: the identity its lease names and the bytes
+    /// the lease reads back through the device, or the refusal.
+    lookup: Result<(AllocationId, Vec<u8>), LookupError>,
+}
+
+/// Publishes key 1 through a simulated device, runs one eviction step, with
+/// [`replace_through_the_device`] between the step's selection and its
+/// commit when `replaced`, and reads the successor's slot and one lookup of
+/// the key.
+fn step_over_a_device(replaced: bool) -> DeviceStep {
+    let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(owner_fixture::storage(8)));
+    let arena: &'static BufferArena<TestPlatform> = Box::leak(Box::new(owner_fixture::arena(4)));
+    let mut device = Device::new(storage, arena);
+    owner_fixture::publish(storage, &mut device, &key(1), DEVICE_META, &first_payload());
+    let first = resident(storage).expect("the first publication is visible");
+    DEVICE_SCENE.with(|scene| {
+        scene.replace(Some(DeviceScene {
+            storage,
+            device,
+            invalidated: false,
+            successor: None,
+        }))
+    });
+    if replaced {
+        INTERPOSE_BEFORE_COMMIT.with(|hook| hook.set(Some(replace_through_the_device)));
+    }
+    let report = storage.evict_step(&mut generous(), |_, _| true);
+    INTERPOSE_BEFORE_COMMIT.with(|hook| hook.set(None));
+    let DeviceScene {
+        storage,
+        mut device,
+        invalidated,
+        successor,
+    } = DEVICE_SCENE
+        .with(|scene| scene.borrow_mut().take())
+        .unwrap();
+    let commit = report.ok().and_then(|report| report.commit);
+    let successor_slot = successor.and_then(|id| storage.slot_state(SlotIndex(id.slot_index())));
+    let mut reader = storage.register().unwrap();
+    let lookup = lookup(&mut reader, &key(1), RETRIES).map(|lease| {
+        let bytes = device.read(&lease);
+        (lease.id(), bytes)
+    });
+    DeviceStep {
+        first,
+        invalidated,
+        successor,
+        commit,
+        successor_slot,
+        lookup,
+    }
+}
+
+/// A victim replaced under its key through a device between its selection
+/// and its commit is `Absent`: the successor's slot is `Resident` at the
+/// successor's incarnation right after the step, and a lookup of the key
+/// leases the successor and reads its bytes. A commit that matched the key's
+/// current pair for the stale victim would report `Evicted`, retire the
+/// successor's slot and leave the key missing.
+#[test]
+fn a_commit_of_a_victim_replaced_before_it_is_absent_and_spares_the_successor() {
+    let step = step_over_a_device(true);
+    assert!(step.invalidated, "the hook's invalidation was acknowledged");
+    let successor = step.successor.expect("the hook published the successor");
+    assert_ne!(
+        step.first.slot_index(),
+        successor.slot_index(),
+        "the successor lies in another slot than the victim"
+    );
+    assert_eq!(
+        step.commit,
+        Some(Commit::Absent),
+        "the commit of the replaced victim {:?} is Absent",
+        step.first
+    );
+    assert_eq!(
+        step.successor_slot,
+        Some((SlotState::Resident, successor.incarnation())),
+        "the successor {successor:?} stays resident at its incarnation"
+    );
+    assert_eq!(
+        step.lookup,
+        Ok((successor, successor_payload())),
+        "a lookup leases the successor and reads its bytes"
+    );
+}
+
+/// The same step with no replacement evicts the selected victim by its own
+/// identity, and a lookup of its key misses.
+#[test]
+fn a_commit_of_a_victim_nobody_replaced_evicts_it() {
+    let step = step_over_a_device(false);
+    assert!(!step.invalidated, "nothing invalidated the key");
+    assert_eq!(step.successor, None, "nothing published a successor");
+    let victim = match step.commit {
+        Some(Commit::Evicted { victim, .. }) => Some(victim),
+        _ => None,
+    };
+    assert_eq!(
+        victim,
+        Some(step.first),
+        "the commit evicts the selected victim: {:?}",
+        step.commit
+    );
+    assert_eq!(
+        step.lookup,
+        Err(LookupError::Missing),
+        "the evicted key misses"
+    );
 }
 
 /// A held shard gate makes the commit `Contended`: the candidate stays

@@ -12,7 +12,7 @@
 //! then publishes to the journal words' prefix word (HOLD-UNTIL-DURABLE).
 //!
 //! Prefix unit `u` lies at byte `u * UNIT_LEN` of the metadata area, and the possibly-named set's recorded layout
-//! maps unit `j` of slot `k` to prefix unit `1 + k * S + j`.
+//! maps unit `j` of slot `k` to prefix unit `9 + k * S + j` (`FIRST_SLOT_UNIT + k * S + j`).
 //!
 //! A capture's whole-cut encode runs as one recovery-helper job ([`Volume::encode`]). The owner thread reserves the
 //! stage's slot in the tenure's possibly-named set before the dispatch, and the job carries that reservation and
