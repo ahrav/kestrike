@@ -7,10 +7,7 @@ const USAGE: &str = "usage: gameday-judge [-h] --evidence EVIDENCE --record RECO
 [--profiles PROFILES] [--identity]";
 
 #[cfg(target_os = "linux")]
-const HELP: &str = "usage: gameday-judge [-h] --evidence EVIDENCE --record RECORD [--catalog CATALOG] \
-[--profiles PROFILES] [--identity]
-
-Judge one run of GD-2 from its evidence directory.
+const DESCRIPTION: &str = "Judge one run of GD-2 from its evidence directory.
 
 optional arguments:
   -h, --help           show this help message and exit
@@ -69,7 +66,8 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io::{self, Write};
 
     use crate::args::{Parsed, Prefixes, Reader};
-    use crate::gameday::{CATALOG, Command, PROFILES, RecordDisk, command};
+    use crate::gameday::{CATALOG, Command, PROFILES, command};
+    use crate::host_stop::Disk;
 
     let (mut out, mut err) = (io::stdout(), io::stderr());
     if let Err(error) = crate::process::ignore_file_size_signal() {
@@ -77,7 +75,8 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         let _ = err.write_all(line.as_bytes());
         return 2;
     }
-    let reader = Reader::new(NAME, USAGE, HELP, Prefixes::Select, &OPTIONS);
+    let help = format!("{USAGE}\n\n{DESCRIPTION}");
+    let reader = Reader::new(NAME, USAGE, &help, Prefixes::Select, &OPTIONS);
     let values = match reader.parse(args) {
         Parsed::Run(values) => values,
         Parsed::Help(help) => {
@@ -88,8 +87,8 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
             return 120;
         }
         Parsed::Refused { code, text } => {
-            let _ = err.write_all(text.as_bytes()).and_then(|()| err.flush());
-            return code;
+            let written = err.write_all(text.as_bytes()).and_then(|()| err.flush());
+            return if written.is_ok() { code } else { 120 };
         }
     };
     let given = |name: &str, tracked: &str| {
@@ -106,7 +105,7 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         identity: values.flag("--identity"),
     };
     std::panic::set_hook(Box::new(|_| {}));
-    command(top, &request, &RecordDisk, &mut out, &mut err)
+    command(top, &request, &Disk, &mut out, &mut err)
 }
 
 #[cfg(not(target_os = "linux"))]

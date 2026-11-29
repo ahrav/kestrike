@@ -933,7 +933,9 @@ tool `gameday-judge` of `crates/kestrike-tools`, derives the
 verdict of one run of GD-2 from an evidence directory and writes the run
 record that `scripts/readiness.py judge` reads under `gamedays`. It reads GD-2
 from `verification/readiness/gamedays.json` and the fleet bounds below from
-two Rust files, all of its own tree, and makes no git or network call. It creates FILE and replaces no entry, and exits 0 on a
+two Rust files, all of its own tree, and makes no git or network call; the
+launcher first builds the tool with the pinned toolchain, and a first build
+in a clone may resolve dependencies, as `docs/agents/tools.md` states. It creates FILE and replaces no entry, and exits 0 on a
 `HELD` record, 1 on any other record and 2 when the run delivers no record.
 Exit 2 acknowledges no record of this run, and an entry at FILE after it is
 no judged record: one that stood before the run, one another writer made
@@ -1009,13 +1011,17 @@ starts the binary Cargo built; the `workspace` job runs both with every case of
 the crate. The pre-push hook runs both, built into `target/tools`, at a tip
 that holds `crates/kestrike-tools/tests/gameday_judge.rs`, for a push that
 changes a file at or under `crates/kestrike-tools/src/gameday/`,
-`crates/kestrike-tools/src/tools/gameday_judge.rs`, that file of cases, a path
+`crates/kestrike-tools/src/tools/gameday_judge.rs`,
+`crates/kestrike-tools/src/host_stop/files.rs`, that file of cases, a path
 under `scripts/gameday-fixtures/`, `scripts/fis-profiles.json`,
 `verification/readiness/gamedays.json` or a file that declares one of its
 `FLEET_BOUNDS`. `python3 scripts/test-readiness.py` starts the tool through
 the launcher for the cases of the readiness rerun.
 
-Exit 2 writes its reason as one line `gameday-judge: <reason>`, which ends in
+A refused command line exits 2 with the usage line and
+`gameday-judge: error: <words>`, and a host other than Linux exits 2 with
+`gameday-judge: error: the judge needs Linux`; neither writes a record.
+Every other exit 2 writes its reason as one line `gameday-judge: <reason>`, which ends in
 `; no record written` except where this run's record was linked at FILE, the
 directory sync failed and the record's removal is not known to be durable.
 The tool publishes the record as a new file of a random name in FILE's
@@ -1182,7 +1188,8 @@ unsealed one. While GD-2 is blocked, `readiness.py judge` grades
 a `HELD` staging record UNVERIFIED.
 
 GD-2's texts. The judge holds the five hypothesis clauses with their bound names, the eight guardrail texts, and the
-SHA-256 of `oracle.reach` and of `oracle.expected` its rules were written from (WRITTEN), and a catalog that holds any other text, or
+SHA-256 of `oracle.reach` and of `oracle.expected` its rules were written from (`WRITTEN_CLAUSES`, `WRITTEN_GUARDRAILS`, `WRITTEN_REACH` and
+`WRITTEN_EXPECTED` of `crates/kestrike-tools/src/gameday/`), and a catalog that holds any other text, or
 GD-2 under another mode, is exit 2. `prerequisites`, `runbooks` and the budget values are read as they stand. A bound is
 the catalog's budget value, null or a positive number; where that is null, the package's working value; with neither, a
 rule it bounds reads unobserved.
@@ -1318,9 +1325,9 @@ byte-equal:
                           DISPROVEN with a rule disproven, else INCONCLUSIVE. A rule disproven: COMPLETED, DISPROVEN.
                           A rule unobserved: COMPLETED, INCONCLUSIVE. Else COMPLETED, HELD.
   package_sha256          the SHA-256 of `package.json`'s bytes.
-  catalog_sha256          `package_digest` of `scripts/readiness.py`, loaded by path, over GD-2 with the catalog's run
-                          rule and budgets as committed, the digest `readiness.py check` reports; a working budget
-                          leaves it unchanged.
+  catalog_sha256          the library's `package_digest` over GD-2 with the run rule and budgets of the catalog the
+                          tool read, the digest `package_digest` of `scripts/readiness.py` gives and
+                          `readiness.py check` reports; a working budget leaves it unchanged.
   rules                   {rule: {result, text, guardrail, past_stop_condition, detail}}: `text` the GD-2 text the rule
                           judges, `guardrail` the guardrail text whose condition the evidence meets or null,
                           `past_stop_condition` true when that guardrail is met and `abort.json` names another cause or
@@ -1351,7 +1358,7 @@ a FLEET_BOUNDS file that cannot be read, is not UTF-8 or declares its constant o
 usize = N;` (a CRLF read as LF) or as a value past a 64-bit `usize`; a `simulation`
 package with a clock error other than 0; a `staging` package naming an observation as outside; a file of an outside
 observation present; a GD-2 text other
-than WRITTEN or a catalog budget other than null or a positive number; a record path at which an entry exists or whose
+than those texts or a catalog budget other than null or a positive number; a record path at which an entry exists or whose
 directory lies inside DIR; and a failed write. The record's directory is opened once, before the evidence is read, as
 the kernel resolves the path given (a missing or non-directory component before `..` is refused), and every check and
 entry acts on that descriptor: the containment check on the directory it names, then a new file created there with
@@ -1703,13 +1710,12 @@ own entries under `TMPDIR` ahead of the tool's check, each created by the
 process that uses it: on the pinned toolchain the linker driver creates three
 files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
-A tip whose checks include the game-day judge's cases, or on Linux the host
-stop controller's cases, gets
+A tip whose checks include, on Linux, the game-day judge's cases or the host
+stop controller's cases gets
 its worktree under `target/pre-push.d` of the checkout in place of the scratch
 directory, and every check of that tip runs there; the bullet on those cases
-below states that directory's rules. On another host the host stop row is
-skipped, and a tip without the game-day judge's cases keeps its worktree under
-the scratch directory. CI
+below states that directory's rules. On another host both rows are skipped,
+and the tip keeps its worktree under the scratch directory. CI
 runs the selection and reconciliation checks on every PR; the model links check
 and its self-test run in the hook. The chaos contract check, the receipt
 replay and the judges' test run in the hook and by hand; no CI job runs
@@ -1769,12 +1775,15 @@ require:
   built into `target/tools` as the host stop controller's row below is, at a
   tip that holds `crates/kestrike-tools/tests/gameday_judge.rs`, for a change
   at or under `crates/kestrike-tools/src/gameday/`, to
-  `crates/kestrike-tools/src/tools/gameday_judge.rs`, that file of cases, a
+  `crates/kestrike-tools/src/tools/gameday_judge.rs`,
+  `crates/kestrike-tools/src/host_stop/files.rs`, that file of cases, a
   path under `scripts/gameday-fixtures/`, `scripts/fis-profiles.json`,
   `verification/readiness/gamedays.json` or a file that declares one of the
   tool's `FLEET_BOUNDS` (`crates/kestrike/src/failover/zone_loop/directory.rs`,
   `crates/kestrike/src/failover/standbys.rs`). A push that removes the cases
-  runs no row for them, and the weakened-test scan blocks the removal;
+  runs no row for them, and the weakened-test scan blocks the removal. On a
+  host other than Linux the row prints that the cases run on Linux alone and
+  runs nothing;
 - the host stop controller's Rust cases,
   `cargo test --package kestrike-tools --test tools -- host_stop:: host_stop_checks:: host_stop_controller:: host_stop_support::`,
   built with `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` set to
@@ -1908,7 +1917,7 @@ require:
   `crates/kestrike-tools/tests/host_stop_controller/mod.rs`, so a branch cut
   before the cases runs nothing for this row.
 
-The four checks above that start as `python3 -I` take their imports from the
+The three checks above that start as `python3 -I` take their imports from the
 interpreter's installation, so a file beside the program at the pushed tip and
 the `PYTHON*` variables have no effect on them. Each check starts with the
 push's environment, the tool's three streams and the worktree as its working
@@ -2028,7 +2037,7 @@ default disposition before it starts any child. It reads the record after
 reading the scratch directory's status, after
 reading standard input, after each Git read of a ref line's plan and of the
 guard, after each scan, after each line it prints, and while it waits for
-`git worktree add`, a check or the host stop row's lock; once it reads a record it starts no further
+`git worktree add`, a check or the lock of `target/pre-push.d`; once it reads a record it starts no further
 Git read, scan or check. Each check,
 `git worktree add` and `git worktree remove` leads a process group of its own.
 On a record the tool sends SIGKILL to the group of the running check or add

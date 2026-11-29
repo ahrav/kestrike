@@ -222,6 +222,7 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
         "crates/kestrike-tools/src/gameday",
         "crates/kestrike-tools/src/gameday/read.rs",
         "crates/kestrike-tools/src/gameday/record_tests.rs",
+        "crates/kestrike-tools/src/host_stop/files.rs",
         "crates/kestrike-tools/src/tools/gameday_judge.rs",
         "crates/kestrike-tools/tests/gameday_judge.rs",
         "scripts/fis-profiles.json",
@@ -272,6 +273,7 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
     for path in [
         "verification/readiness/failover.json",
         "crates/kestrike-tools/src/gameday_other.rs",
+        "crates/kestrike-tools/src/host_stop/mark.rs",
         "crates/kestrike-tools/tests/gameday_judge.rs.orig",
     ] {
         assert!(

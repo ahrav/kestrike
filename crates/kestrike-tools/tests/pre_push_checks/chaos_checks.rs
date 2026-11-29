@@ -120,6 +120,17 @@ fn a_game_day_input_push_runs_the_isolated_self_test_and_its_failure_blocks() {
             .collect();
         assert_eq!(cargo, [GAMEDAY_RUN]);
         assert_eq!(fx.targets(), [target.as_str()]);
+        let own = fs::canonicalize(fx.top.join("target/pre-push.d"))
+            .expect("the tool's directory under the checkout resolves");
+        let dirs = fx.cargo_dirs();
+        assert_eq!(dirs.len(), 1, "{dirs:?}");
+        let dir = Path::new(&dirs[0]);
+        assert_eq!(dir.parent(), Some(own.as_path()), "{dirs:?}");
+        assert!(
+            dir.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("kestrike-pre-push-")),
+            "{dirs:?}"
+        );
         assert!(
             run.stderr.contains(&format!("failed: {GAMEDAY_RUN}")),
             "{}",

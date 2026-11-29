@@ -299,12 +299,19 @@ fn checks_in(
     Ok(failures)
 }
 
-/// On non-Linux hosts, the push skips the `HostStop` row and reports that the workspace job runs its
-/// cases, which run only on Linux.
+/// On non-Linux hosts, the push skips the `HostStop` and `Gameday` rows and reports that the workspace job runs
+/// their Linux-only cases.
 fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
-    (check == Check::HostStop && !linux).then_some(
-        "the host stop controller's cases run on Linux alone, so this host runs none of them; the workspace job runs them",
-    )
+    match check {
+        _ if linux => None,
+        Check::HostStop => Some(
+            "the host stop controller's cases run on Linux alone, so this host runs none of them; the workspace job runs them",
+        ),
+        Check::Gameday => Some(
+            "the game-day judge's cases run on Linux alone, so this host runs none of them; the workspace job runs them",
+        ),
+        _ => None,
+    }
 }
 
 /// `placed` identifies rows that run Cargo on this host.

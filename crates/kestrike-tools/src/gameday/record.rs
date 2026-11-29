@@ -13,11 +13,12 @@ use super::judge::{encode, judge, parse_input};
 use super::package::FleetBounds;
 use super::read::{ReadError, read_file};
 use super::refusal::{Refusal, said};
-use crate::host_stop::{Files, Links};
+use crate::host_stop::{Disk, Files, Links};
 use crate::json::Value;
 use crate::plants::files::strerror;
-use crate::python::{hex, hexdigest};
+use crate::python::hex;
 use crate::text::Text;
+use sha2::{Digest, Sha256};
 
 /// A test implements `RecordFiles` to fail or observe one step of a record's publication, and keeps
 /// the system's call for every other step.
@@ -47,12 +48,7 @@ pub trait RecordFiles: Files {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct RecordDisk;
-
-impl Files for RecordDisk {}
-
-impl RecordFiles for RecordDisk {}
+impl RecordFiles for Disk {}
 
 fn descriptor_path(directory: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()))
@@ -221,6 +217,7 @@ fn inside(root: &[u8], parent: &[u8]) -> Option<bool> {
     Some(common == root)
 }
 
+/// On an error, `Unrecorded::written` is true where this run's entry may remain at the target's name.
 pub fn write_record(
     target: &Target,
     data: &[u8],
@@ -441,11 +438,18 @@ fn identity(out: &mut dyn Write) -> Result<(), Unrecorded> {
             strerror(&error)
         ))
     };
-    let mut image = Vec::new();
-    File::open("/proc/self/exe")
-        .and_then(|mut file| file.read_to_end(&mut image))
-        .map_err(unread)?;
-    let line = format!("sha256 {}\n", hexdigest(&image));
+    let mut image = File::open("/proc/self/exe").map_err(unread)?;
+    let mut hash = Sha256::new();
+    let mut block = vec![0_u8; 1 << 16];
+    loop {
+        match image.read(&mut block) {
+            Ok(0) => break,
+            Ok(taken) => hash.update(&block[..taken]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(unread(error)),
+        }
+    }
+    let line = format!("sha256 {}\n", hex(&hash.finalize()));
     out.write_all(line.as_bytes())
         .and_then(|()| out.flush())
         .map_err(|error| Unrecorded::fault(said!("standard output: ", strerror(&error))))

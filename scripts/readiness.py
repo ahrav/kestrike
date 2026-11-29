@@ -400,6 +400,7 @@ import os
 import posixpath
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -2511,8 +2512,12 @@ def rerun(evidence, catalog, fis):
     if not os.path.lexists(evidence):
         return {"missing": f"the evidence directory {evidence!r} is absent, so no rerun of the game-day judge confirms "
                            "the record"}
+    if signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
+        return {"missing": "SIGCHLD is ignored, so the game-day judge's exit status cannot be read and no rerun "
+                           "confirms the record"}
     scratch = tempfile.mkdtemp(prefix="readiness-rerun-")
     try:
+        os.chmod(scratch, 0o700)
         named = {}
         for name, value in (("catalog", catalog), ("profiles", fis)):
             named[name] = os.path.join(scratch, f"{name}.json")
@@ -2521,10 +2526,12 @@ def rerun(evidence, catalog, fis):
         written = os.path.join(scratch, "record.json")
         done = subprocess.run((*GAMEDAY_COMMAND, f"--evidence={evidence}", f"--record={written}",
                                f"--catalog={named['catalog']}", f"--profiles={named['profiles']}", "--identity"),
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+                              stdin=subprocess.DEVNULL, capture_output=True, check=False)
         printed = IMAGE_LINE.fullmatch(done.stdout)
         image = {"image_sha256": printed.group(1).decode() if printed else None}
-        lines = done.stderr.decode("utf-8", "backslashreplace").splitlines()
+        lines = done.stderr.decode("utf-8", "backslashreplace").split("\n")
+        if lines[-1] == "":
+            lines.pop()
         last = lines[-1] if lines else ""
         if done.returncode == 2:
             refused = REFUSAL_LINE.fullmatch(last)
@@ -2544,12 +2551,12 @@ def judged_record(path):
     """The run record the tool wrote at `path`, or None when it is unreadable, no JSON object, or lacks the seal's
     digest, `run_status` or `verdict` as text."""
     try:
-        record = parse(gate.read_file(path, "the game-day judge's record"), "the game-day judge's record")
+        record = parse(gate.read_file(path, "the game-day judge's record", sys.maxsize), "the game-day judge's record")
     except FAULTS:
         return None
-    texts = (record.get("run_status"), record.get("verdict"),
-             record["seal"].get("sha256") if isinstance(record.get("seal"), dict) else None) \
-        if isinstance(record, dict) else (None,)
+    if not isinstance(record, dict) or not isinstance(record.get("seal"), dict):
+        return None
+    texts = (record.get("run_status"), record.get("verdict"), record["seal"].get("sha256"))
     return record if all(isinstance(t, str) for t in texts) else None
 
 

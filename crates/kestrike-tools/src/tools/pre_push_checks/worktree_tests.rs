@@ -375,13 +375,19 @@ fn off_linux_the_host_stop_row_alone_is_skipped_with_its_line() {
         let skipped = unrunnable(row.check, false);
         assert_eq!(
             skipped.is_some(),
-            row.check == Check::HostStop,
+            matches!(row.check, Check::HostStop | Check::Gameday),
             "{:?}",
             row.check
         );
     }
     let line = unrunnable(Check::HostStop, false).expect("the row is skipped off Linux");
     assert!(line.contains("run on Linux alone"), "{line}");
+    assert!(line.contains("the workspace job runs them"), "{line}");
+    let line = unrunnable(Check::Gameday, false).expect("the row is skipped off Linux");
+    assert!(
+        line.starts_with("the game-day judge's cases run on Linux alone"),
+        "{line}"
+    );
     assert!(line.contains("the workspace job runs them"), "{line}");
 }
 
@@ -2217,11 +2223,6 @@ fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host()
     for row in ORDER {
         let cargo = matches!(row.check, Check::HostStop | Check::Gameday);
         assert_eq!(placed(row.check, true), cargo, "{:?}", row.check);
-        assert_eq!(
-            placed(row.check, false),
-            row.check == Check::Gameday,
-            "{:?}",
-            row.check
-        );
+        assert!(!placed(row.check, false), "{:?}", row.check);
     }
 }

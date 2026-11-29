@@ -227,8 +227,10 @@ pub(super) const JUDGES_SOURCES: [&str; 4] = [
     "crates/campaign-supervisor/src/protocol/summary.rs",
 ];
 
-pub(super) const JUDGE_READS: [&str; 7] = [
-    "crates/kestrike-tools/src/gameday/",
+const JUDGE_DIRS: [&str; 1] = ["crates/kestrike-tools/src/gameday/"];
+
+const JUDGE_READS: [&str; 7] = [
+    "crates/kestrike-tools/src/host_stop/files.rs",
     "crates/kestrike-tools/src/tools/gameday_judge.rs",
     GAMEDAY,
     "scripts/fis-profiles.json",
@@ -262,13 +264,9 @@ const HOST_STOP_READS: [&str; 3] = [
 ];
 
 pub(super) fn gameday_input(path: &str) -> bool {
-    JUDGE_READS.iter().any(|read| {
-        if read.ends_with('/') {
-            at_or_under(&[read], path)
-        } else {
-            path == *read
-        }
-    }) || path.starts_with(GAMEDAY_FIXTURES)
+    at_or_under(&JUDGE_DIRS, path)
+        || JUDGE_READS.contains(&path)
+        || path.starts_with(GAMEDAY_FIXTURES)
 }
 
 /// `host_stop_own` holds for a path at or under a directory of [`HOST_STOP_OWN`], a change to which runs

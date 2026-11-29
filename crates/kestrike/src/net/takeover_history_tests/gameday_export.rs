@@ -1229,24 +1229,27 @@ fn pinned_seal(files: &Files) -> String {
 }
 
 fn tool_image() -> String {
-    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tools");
-    let images: Vec<String> = std::fs::read_dir(&tools)
-        .expect("the launcher's target directory is listed")
-        .map(|entry| {
-            entry
-                .expect("an entry is read")
-                .path()
-                .join("debug/kestrike-tools")
-        })
-        .filter(|binary| binary.is_file())
-        .map(|binary| {
-            hex(&Sha256::digest(
-                std::fs::read(&binary).expect("the binary is read"),
-            ))
-        })
+    let shown = Command::new("rustup")
+        .arg("show")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .expect("rustup starts");
+    let shown = String::from_utf8(shown.stdout).expect("rustup writes UTF-8");
+    let hosts: Vec<&str> = shown
+        .lines()
+        .filter_map(|line| line.strip_prefix("Default host: "))
         .collect();
-    assert_eq!(images.len(), 1, "one binary under {}", tools.display());
-    images.into_iter().next().expect("one binary")
+    let [host] = hosts[..] else {
+        panic!("rustup names one default host: {shown}");
+    };
+    let binary = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tools")
+        .join(host)
+        .join("debug/kestrike-tools");
+    hex(&Sha256::digest(
+        std::fs::read(&binary).expect("the binary is read"),
+    ))
 }
 
 /// The readiness judge admits a GD-2 run record on the seal its inputs entry pins and on the game-day judge's own

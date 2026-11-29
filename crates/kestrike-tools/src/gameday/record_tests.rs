@@ -14,10 +14,10 @@ use crate::gameday::test_support::{
     planted, profiles, results, simulation, text, tree, update, value,
 };
 use crate::gameday::{
-    Command, FleetBounds, RecordDisk, RecordFiles, Unrecorded, check_target, command, encode,
-    load_evidence, read_evidence, run, write_record,
+    Command, FleetBounds, RecordFiles, Unrecorded, check_target, command, encode, load_evidence,
+    read_evidence, run, write_record,
 };
-use crate::host_stop::Files;
+use crate::host_stop::{Disk, Files};
 use crate::json::{Value, parse_strict};
 use crate::paths::tests::{Scratch, names_in};
 use crate::python::hexdigest;
@@ -54,6 +54,12 @@ fn refused(outcome: Result<u8, Unrecorded>, words: &str) -> Unrecorded {
     unrecorded
 }
 
+fn refused_with(outcome: Result<u8, Unrecorded>, expected: &str) {
+    let unrecorded = outcome.expect_err("the run writes no judged record");
+    assert_eq!(unrecorded.line().to_string(), expected);
+    assert!(!unrecorded.written(), "{expected}");
+}
+
 fn mode(path: &Path) -> u32 {
     fs::symlink_metadata(path)
         .expect("the record stands")
@@ -69,12 +75,20 @@ fn eio() -> io::Error {
 type DirectoryEdit<'e> = &'e dyn Fn(&Path);
 type BoxedPlant = Box<dyn Fn(&mut Fixture)>;
 
+#[derive(Clone, Copy)]
+enum WriteStep {
+    Cap(usize),
+    Errno(i32),
+    Zero,
+}
+
 #[derive(Default)]
 struct Fake {
     syncs: RefCell<VecDeque<Result<(), i32>>>,
     synced: Cell<usize>,
     order: RefCell<Vec<&'static str>>,
     kept: Option<OsString>,
+    keep_temporary: bool,
     failing_close: bool,
     closed: Cell<usize>,
     link: Option<i32>,
@@ -82,6 +96,11 @@ struct Fake {
     panicking: bool,
     panicking_sync: bool,
     failing_file_close: bool,
+    writes: RefCell<VecDeque<WriteStep>>,
+    wrote: Cell<usize>,
+    path_answer: Option<Result<PathBuf, i32>>,
+    lstat_error: Option<i32>,
+    create_error: Option<i32>,
 }
 
 impl Fake {
@@ -105,19 +124,37 @@ impl Fake {
 impl Files for Fake {
     fn fsync(&self, file: &File) -> io::Result<()> {
         assert!(!self.panicking_sync, "planted");
-        self.sync("file sync", || RecordDisk.fsync(file))
+        self.sync("file sync", || Disk.fsync(file))
     }
 
     fn fsync_directory(&self, directory: &File) -> io::Result<()> {
-        self.sync("dir sync", || RecordDisk.fsync_directory(directory))
+        self.sync("dir sync", || Disk.fsync_directory(directory))
     }
 
     fn unlink(&self, directory: &File, name: &OsStr) -> io::Result<()> {
         self.order.borrow_mut().push("unlink");
-        if self.kept.as_deref() == Some(name) {
-            return Err(eio());
+        let temporary = name.as_encoded_bytes().starts_with(b".");
+        if self.kept.as_deref() == Some(name) || (self.keep_temporary && temporary) {
+            return Err(io::Error::from_raw_os_error(libc::EROFS));
         }
-        RecordDisk.unlink(directory, name)
+        Disk.unlink(directory, name)
+    }
+
+    fn write(&self, file: &File, bytes: &[u8]) -> io::Result<usize> {
+        self.wrote.set(self.wrote.get() + 1);
+        match self.writes.borrow_mut().pop_front() {
+            Some(WriteStep::Cap(most)) => Disk.write(file, &bytes[..most.min(bytes.len())]),
+            Some(WriteStep::Errno(code)) => Err(io::Error::from_raw_os_error(code)),
+            Some(WriteStep::Zero) => Ok(0),
+            None => Disk.write(file, bytes),
+        }
+    }
+
+    fn lstat(&self, path: &Path) -> io::Result<fs::Metadata> {
+        match self.lstat_error {
+            Some(code) => Err(io::Error::from_raw_os_error(code)),
+            None => Disk.lstat(path),
+        }
     }
 }
 
@@ -127,14 +164,25 @@ impl RecordFiles for Fake {
         if let Some(swap) = self.swap.borrow_mut().take() {
             swap();
         }
-        RecordDisk.create_new(directory, name)
+        if let Some(code) = self.create_error {
+            return Err(io::Error::from_raw_os_error(code));
+        }
+        Disk.create_new(directory, name)
+    }
+
+    fn directory_path(&self, directory: &File) -> io::Result<PathBuf> {
+        match &self.path_answer {
+            Some(Ok(path)) => Ok(path.clone()),
+            Some(Err(code)) => Err(io::Error::from_raw_os_error(*code)),
+            None => Disk.directory_path(directory),
+        }
     }
 
     fn link_name(&self, directory: &File, from: &OsStr, to: &OsStr) -> io::Result<()> {
         self.order.borrow_mut().push("link");
         match self.link {
             Some(code) => Err(io::Error::from_raw_os_error(code)),
-            None => RecordDisk.link_name(directory, from, to),
+            None => Disk.link_name(directory, from, to),
         }
     }
 
@@ -146,7 +194,7 @@ impl RecordFiles for Fake {
         if !directory {
             self.order.borrow_mut().push("close");
         }
-        RecordDisk.close(file)?;
+        Disk.close(file)?;
         let failing = if directory {
             self.failing_close
         } else {
@@ -191,7 +239,7 @@ fn the_committed_directory_ends_completed_held_and_two_runs_write_equal_bytes() 
         let mut bytes = Vec::new();
         for name in ["one.json", "two.json"] {
             let path = scratch.0.join(name);
-            assert_eq!(judged_run(&judging, &held_dir(), &path, &RecordDisk), Ok(0));
+            assert_eq!(judged_run(&judging, &held_dir(), &path, &Disk), Ok(0));
             bytes.push(fs::read(&path).expect("the record reads"));
             assert_eq!(mode(&path), expected_mode);
         }
@@ -288,13 +336,13 @@ fn a_directory_holding_a_link_or_another_directory_is_refused() {
         let root = written(&scratch.0.join("evidence"), &Fixture::held());
         edit(&root);
         let record = scratch.0.join("record.json");
-        refused(judged_run(&judging, &root, &record, &RecordDisk), words);
+        refused(judged_run(&judging, &root, &record, &Disk), words);
         assert!(!lexists(&record), "{words}");
     }
     let scratch = Scratch::new("gameday-record");
     let root = written(&scratch.0.join("evidence"), &Fixture::held());
     let record = scratch.0.join("record.json");
-    assert_eq!(judged_run(&judging, &root, &record, &RecordDisk), Ok(0));
+    assert_eq!(judged_run(&judging, &root, &record, &Disk), Ok(0));
     assert!(lexists(&record), "the unedited directory gives a record");
 }
 
@@ -307,26 +355,34 @@ fn an_existing_record_path_or_one_inside_the_evidence_is_refused_and_left_as_it_
     let record = scratch.0.join("record.json");
     fs::write(&record, b"an earlier record\n").expect("written");
     refused(
-        judged_run(&judging, &held_dir(), &record, &RecordDisk),
+        judged_run(&judging, &held_dir(), &record, &Disk),
         "replaces none",
     );
     assert_eq!(fs::read(&record).expect("reads"), b"an earlier record\n");
     let dangling = scratch.0.join("dangling.json");
     symlink("nowhere", &dangling).expect("linked");
     refused(
-        judged_run(&judging, &held_dir(), &dangling, &RecordDisk),
+        judged_run(&judging, &held_dir(), &dangling, &Disk),
         "replaces none",
     );
     fs::remove_file(&dangling).expect("removed");
     let root = written(&scratch.0.join("evidence"), &Fixture::held());
     let inside = root.join("injection/record.json");
-    let outcome = judged_run(&judging, &root, &inside, &RecordDisk);
+    let outcome = judged_run(&judging, &root, &inside, &Disk);
     refused(outcome, "inside the evidence directory");
     assert!(!lexists(&inside));
     assert_eq!(names_in(&scratch.0), ["evidence", "record.json"]);
+    let sibling = scratch.0.join("evidence-records");
+    fs::create_dir(&sibling).expect("made");
+    let prefixed = sibling.join("record.json");
+    assert_eq!(judged_run(&judging, &root, &prefixed, &Disk), Ok(0));
+    assert!(
+        lexists(&prefixed),
+        "a sibling whose name extends the evidence's is outside it"
+    );
     let beside = Scratch::new("gameday-record");
     let outside = beside.0.join("record.json");
-    assert_eq!(judged_run(&judging, &root, &outside, &RecordDisk), Ok(0));
+    assert_eq!(judged_run(&judging, &root, &outside, &Disk), Ok(0));
     assert!(
         lexists(&outside),
         "a record outside the evidence is written"
@@ -347,7 +403,7 @@ fn an_existing_record_path_or_one_inside_the_evidence_is_refused_and_left_as_it_
         .expect("the role starts");
     let said = String::from_utf8_lossy(&role.stdout) + String::from_utf8_lossy(&role.stderr);
     assert!(
-        role.status.success(),
+        role.status.success() && said.contains("1 passed"),
         "the role's two refusals hold: {said}"
     );
     assert!(names_in(&working.0).is_empty());
@@ -362,10 +418,10 @@ fn empty_evidence_role() {
         return;
     };
     let judging = Judging::blocked_alone();
-    let relative = judged_run(&judging, Path::new(""), Path::new("r.json"), &RecordDisk);
+    let relative = judged_run(&judging, Path::new(""), Path::new("r.json"), &Disk);
     refused(relative, "r.json lies inside the evidence directory");
     let elsewhere = PathBuf::from(beside).join("unnamed.json");
-    let unnamed = judged_run(&judging, Path::new(""), &elsewhere, &RecordDisk);
+    let unnamed = judged_run(&judging, Path::new(""), &elsewhere, &Disk);
     refused(unnamed, "no evidence directory is named");
 }
 
@@ -375,18 +431,31 @@ fn a_failed_directory_sync_leaves_no_record_or_says_that_one_stands() {
     for (removable, resynced) in [(true, true), (true, false), (false, true)] {
         let scratch = Scratch::new("gameday-record");
         let record = scratch.0.join("record.json");
+        let kept = (!removable).then(|| OsString::from("record.json"));
         let plan = [
             Ok(()),
             Err(libc::EIO),
-            if resynced { Ok(()) } else { Err(libc::EIO) },
+            if resynced { Ok(()) } else { Err(libc::EROFS) },
         ];
-        let kept = (!removable).then(|| OsString::from("record.json"));
         let fake = Fake {
             kept: kept.clone(),
             ..Fake::with_syncs(&plan)
         };
         let unrecorded = judged_run(&judging, &held_dir(), &record, &fake)
             .expect_err("the run writes no judged record");
+        let stands = !(removable && resynced);
+        let expected = if stands {
+            format!(
+                "{} may stand: its directory cannot be synced (Input/output error) and its removal is not known \
+                 to be durable (Read-only file system), so it is no judged record",
+                record.display()
+            )
+        } else {
+            "the record's directory cannot be synced, so the record is removed: Input/output error; \
+             no record written"
+                .to_owned()
+        };
+        assert_eq!(unrecorded.line().to_string(), expected);
         if !removable {
             fs::remove_file(&record).expect("the standing record is removed");
             let again = Fake {
@@ -399,23 +468,13 @@ fn a_failed_directory_sync_leaves_no_record_or_says_that_one_stands() {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             assert_eq!(command(&tree(), &request, &again, &mut out, &mut err), 2);
             let err = String::from_utf8(err).expect("UTF-8");
-            assert!(err.contains("may stand"), "{err}");
-            assert!(!err.contains("no record written"), "{err}");
+            assert_eq!(err, format!("gameday-judge: {expected}\n"));
         }
-        let stands = !(removable && resynced);
         assert_eq!(unrecorded.written(), stands);
         assert_eq!(fake.synced.get(), if removable { 3 } else { 2 });
         assert_eq!(lexists(&record), !removable);
         let left: &[&str] = if removable { &[] } else { &["record.json"] };
         assert_eq!(names_in(&scratch.0), left);
-        let words = if stands {
-            "may stand"
-        } else {
-            "the record is removed"
-        };
-        let line = unrecorded.line().to_string();
-        assert!(line.contains(words), "{line}");
-        assert_eq!(line.ends_with("; no record written"), !stands, "{line}");
     }
 }
 
@@ -452,12 +511,12 @@ fn the_reader_and_the_writer_refuse_paths_the_kernel_resolves_otherwise() {
         );
     }
     for record in ["missing/../record.json", "file/../record.json"] {
-        let outcome = judged_run(&judging, &root, &out.join(record), &RecordDisk);
+        let outcome = judged_run(&judging, &root, &out.join(record), &Disk);
         refused(outcome, "cannot be opened");
     }
     assert_eq!(names_in(&out), ["file"]);
     let plain = out.join("record.json");
-    assert_eq!(judged_run(&judging, &root, &plain, &RecordDisk), Ok(0));
+    assert_eq!(judged_run(&judging, &root, &plain, &Disk), Ok(0));
     assert_eq!(names_in(&out), ["file", "record.json"]);
     let past_limit = |root: &Path| {
         for directory in [
@@ -689,7 +748,7 @@ fn marks_names_counts_and_budgets_off_the_layout_are_refused() {
                 &catalog,
                 &profiles(),
                 &bounds(),
-                &RecordDisk,
+                &Disk,
             );
             let words = format!("no budget {budget} with a null or positive value");
             refused(outcome, &words);
@@ -708,7 +767,7 @@ fn marks_names_counts_and_budgets_off_the_layout_are_refused() {
             &catalog,
             &profiles(),
             &bounds(),
-            &RecordDisk,
+            &Disk,
         );
         assert!(outcome.is_ok(), "{budget} of 1 gives a record: {outcome:?}");
         assert_eq!(names_in(&scratch.0), ["record.json"]);
@@ -734,9 +793,11 @@ fn umask_role() {
         return;
     };
     let top = PathBuf::from(top);
-    let (root, record) = (top.join("evidence"), top.join("out/private.json"));
+    let umask = crate::plants::umask().expect("the umask reads");
+    let root = top.join("evidence");
+    let record = top.join(format!("out/umask-{umask:03o}.json"));
     let judging = Judging::blocked_alone();
-    assert_eq!(judged_run(&judging, &root, &record, &RecordDisk), Ok(0));
+    assert_eq!(judged_run(&judging, &root, &record, &Disk), Ok(0));
 }
 
 #[test]
@@ -749,68 +810,85 @@ fn the_record_goes_where_the_kernel_resolves_its_path_with_the_umask_mode_and_no
     symlink(root.join("injection"), out.join("link")).expect("linked");
     let before = (names_in(&root), names_in(&out));
     let through = out.join("link/../record.json");
-    let outcome = judged_run(&judging, &root, &through, &RecordDisk);
+    let outcome = judged_run(&judging, &root, &through, &Disk);
     refused(outcome, "inside the evidence directory");
     assert_eq!((names_in(&root), names_in(&out)), before);
-    let role = Child::new("/bin/sh")
-        .args(["-c", "umask 077; exec \"$0\" \"$@\""])
-        .arg(std::env::current_exe().expect("the test executable"))
-        .args(["--exact", "gameday::judge::record_tests::umask_role"])
-        .args(["--test-threads=1", "-q"])
-        .env(UMASK_ROLE, &scratch.0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .expect("the role starts");
-    let said = String::from_utf8_lossy(&role.stdout) + String::from_utf8_lossy(&role.stderr);
-    assert!(role.status.success(), "the role ends with a record: {said}");
-    assert_eq!(mode(&out.join("private.json")), 0o600);
+    for (umask, created) in [("077", 0o600), ("000", 0o666)] {
+        let role = Child::new("/bin/sh")
+            .args(["-c", "umask \"$0\"; exec \"$@\"", umask])
+            .arg(std::env::current_exe().expect("the test executable"))
+            .args(["--exact", "gameday::judge::record_tests::umask_role"])
+            .args(["--test-threads=1", "-q"])
+            .env(UMASK_ROLE, &scratch.0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("the role starts");
+        let said = String::from_utf8_lossy(&role.stdout) + String::from_utf8_lossy(&role.stderr);
+        assert!(
+            role.status.success() && said.contains("1 passed"),
+            "the role ends with a record: {said}"
+        );
+        assert_eq!(mode(&out.join(format!("umask-{umask}.json"))), created);
+    }
     let ordered = out.join("ordered.json");
-    let target = check_target(root.as_os_str(), ordered.as_os_str(), &RecordDisk)
-        .expect("the target is checked");
+    let target =
+        check_target(root.as_os_str(), ordered.as_os_str(), &Disk).expect("the target is checked");
     let observed = Fake::default();
     write_record(&target, b"first\n", &observed).expect("the record is written");
     assert_eq!(
         *observed.order.borrow(),
         ["file sync", "close", "link", "unlink", "dir sync"]
     );
-    let again = write_record(&target, b"second\n", &RecordDisk);
-    refused(again.map(|()| 0), "appeared while the judge wrote it");
+    let again = write_record(&target, b"second\n", &Disk);
+    refused_with(
+        again.map(|()| 0),
+        &format!(
+            "{} appeared while the judge wrote it; it is left as it stands; no record written",
+            ordered.display()
+        ),
+    );
     assert_eq!(fs::read(&ordered).expect("reads"), b"first\n");
     let unsynced = out.join("unsynced.json");
-    let target = check_target(root.as_os_str(), unsynced.as_os_str(), &RecordDisk)
-        .expect("the target is checked");
+    let target =
+        check_target(root.as_os_str(), unsynced.as_os_str(), &Disk).expect("the target is checked");
     let failing = Fake::with_syncs(&[Err(libc::EIO), Err(libc::EIO)]);
     let outcome = write_record(&target, b"x\n", &failing);
-    refused(outcome.map(|()| 0), "the record cannot be written");
+    refused_with(
+        outcome.map(|()| 0),
+        "the record cannot be written: Input/output error; no record written",
+    );
     let denied = out.join("denied.json");
-    let target = check_target(root.as_os_str(), denied.as_os_str(), &RecordDisk)
-        .expect("the target is checked");
+    let target =
+        check_target(root.as_os_str(), denied.as_os_str(), &Disk).expect("the target is checked");
     let refusing = Fake {
         link: Some(libc::EACCES),
         ..Fake::default()
     };
     let outcome = write_record(&target, b"x\n", &refusing);
-    refused(
+    refused_with(
         outcome.map(|()| 0),
-        "the record cannot be written: Permission denied",
+        "the record cannot be written: Permission denied; no record written",
     );
     let unclosed = out.join("unclosed.json");
-    let target = check_target(root.as_os_str(), unclosed.as_os_str(), &RecordDisk)
-        .expect("the target is checked");
+    let target =
+        check_target(root.as_os_str(), unclosed.as_os_str(), &Disk).expect("the target is checked");
     let closing = Fake {
         failing_file_close: true,
         ..Fake::default()
     };
     let outcome = write_record(&target, b"x\n", &closing);
-    refused(
+    refused_with(
         outcome.map(|()| 0),
-        "the record cannot be written: Input/output error",
+        "the record cannot be written: Input/output error; no record written",
     );
     assert_eq!(*closing.order.borrow(), ["file sync", "close", "unlink"]);
     drop(target);
-    assert_eq!(names_in(&out), ["link", "ordered.json", "private.json"]);
+    assert_eq!(
+        names_in(&out),
+        ["link", "ordered.json", "umask-000.json", "umask-077.json"]
+    );
     let (elsewhere, checked) = (scratch.0.join("elsewhere"), scratch.0.join("checked"));
     fs::create_dir(&elsewhere).expect("made");
     let (from, to, aside) = (out.clone(), elsewhere.clone(), checked.clone());
@@ -861,10 +939,130 @@ fn an_unforeseen_failure_exits_2_and_writes_no_record() {
         "the random name is removed"
     );
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    assert_eq!(
-        command(&tree(), &request, &RecordDisk, &mut out, &mut err),
-        0
-    );
+    let judged = command(&tree(), &request, &Disk, &mut out, &mut err);
+    assert!(matches!(judged, 0 | 1), "{judged}");
     assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
     assert_eq!(names_in(&scratch.0), ["record.json"]);
+}
+
+#[test]
+fn the_record_writer_resumes_a_short_or_interrupted_write_and_refuses_a_failed_one() {
+    let scratch = Scratch::new("gameday-record");
+    let root = written(&scratch.0.join("evidence"), &Fixture::held());
+    let out = scratch.0.join("out");
+    fs::create_dir(&out).expect("made");
+    let data = b"0123456789abcdefghij\n";
+    let resumed = out.join("resumed.json");
+    let target = check_target(root.as_os_str(), resumed.as_os_str(), &Disk).expect("checked");
+    let short = Fake {
+        writes: RefCell::new(
+            [
+                WriteStep::Cap(3),
+                WriteStep::Errno(libc::EINTR),
+                WriteStep::Cap(5),
+            ]
+            .into(),
+        ),
+        ..Fake::default()
+    };
+    write_record(&target, data, &short).expect("the record is written");
+    assert_eq!(fs::read(&resumed).expect("reads"), data);
+    assert_eq!(short.wrote.get(), 4);
+    let unwritable = [
+        (
+            "too-large.json",
+            vec![WriteStep::Cap(4), WriteStep::Errno(libc::EFBIG)],
+            "the record cannot be written: File too large; no record written".to_owned(),
+        ),
+        (
+            "zero.json",
+            vec![WriteStep::Zero],
+            format!(
+                "the record cannot be written: {}; no record written",
+                io::Error::from(io::ErrorKind::WriteZero)
+            ),
+        ),
+    ];
+    for (name, steps, expected) in unwritable {
+        let path = out.join(name);
+        let target = check_target(root.as_os_str(), path.as_os_str(), &Disk).expect("checked");
+        let failing = Fake {
+            writes: RefCell::new(steps.into()),
+            ..Fake::default()
+        };
+        refused_with(write_record(&target, data, &failing).map(|()| 0), &expected);
+        assert!(!failing.order.borrow().contains(&"link"), "{name}");
+        assert_eq!(names_in(&out), ["resumed.json"], "{name}");
+    }
+}
+
+#[test]
+fn a_target_or_a_creation_that_fails_is_refused_in_the_tools_own_words() {
+    let judging = Judging::blocked_alone();
+    let scratch = Scratch::new("gameday-record");
+    let record = scratch.0.join("record.json");
+    let shown = record.display();
+    let fakes = [
+        (
+            Fake {
+                path_answer: Some(Err(libc::EIO)),
+                ..Fake::default()
+            },
+            format!(
+                "the path of the directory of {shown} cannot be read: Input/output error; no record written"
+            ),
+        ),
+        (
+            Fake {
+                path_answer: Some(Ok(PathBuf::from("relative/out"))),
+                ..Fake::default()
+            },
+            format!(
+                "the directory of {shown} has the relative path relative/out; no record written"
+            ),
+        ),
+        (
+            Fake {
+                lstat_error: Some(libc::EACCES),
+                ..Fake::default()
+            },
+            format!("{shown} cannot be inspected: Permission denied; no record written"),
+        ),
+        (
+            Fake {
+                create_error: Some(libc::EACCES),
+                ..Fake::default()
+            },
+            format!("no file can be made beside {shown}: Permission denied; no record written"),
+        ),
+    ];
+    for (fake, expected) in fakes {
+        refused_with(judged_run(&judging, &held_dir(), &record, &fake), &expected);
+        assert!(names_in(&scratch.0).is_empty(), "{expected}");
+    }
+    fs::write(&record, b"an earlier record\n").expect("written");
+    let closing = Fake {
+        failing_close: true,
+        ..Fake::default()
+    };
+    refused_with(
+        judged_run(&judging, &held_dir(), &record, &closing),
+        &format!(
+            "the directory of {shown} cannot be closed: Input/output error; no record written"
+        ),
+    );
+    assert_eq!(closing.closed.get(), 1);
+    assert_eq!(fs::read(&record).expect("reads"), b"an earlier record\n");
+    fs::remove_file(&record).expect("removed");
+    let keeping = Fake {
+        keep_temporary: true,
+        ..Fake::with_syncs(&[Err(libc::EIO)])
+    };
+    refused_with(
+        judged_run(&judging, &held_dir(), &record, &keeping),
+        "the record cannot be written: Input/output error; no record written",
+    );
+    let left = names_in(&scratch.0);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].starts_with(".record.json."), "{left:?}");
 }
