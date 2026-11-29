@@ -459,7 +459,7 @@ fn member<'a>(event: &'a Object, name: &'static str) -> Result<&'a Value, Observ
 
 /// `past` holds when `ordinal` is greater than `after`, comparing two strings by code point and two
 /// numbers by value; it returns `Ok(false)` when either numeric operand is a NaN.
-fn past(ordinal: &Value, after: &Value) -> Result<bool, ObserverError> {
+pub(crate) fn past(ordinal: &Value, after: &Value) -> Result<bool, ObserverError> {
     if let (Value::String(ordinal), Value::String(after)) = (ordinal, after) {
         return Ok(ordinal > after);
     }

@@ -6318,6 +6318,169 @@ fn a_prepare_that_placed_an_extent_and_then_finds_no_run_waits() {
     });
 }
 
+/// The additional-key claims `P_index` the shards of `storage` report.
+fn reserved_keys(storage: &Storage<TestPlatform>) -> usize {
+    (0..1 << 10)
+        .filter_map(|shard| storage.shard_report(crate::index::ShardIndex(shard)))
+        .map(|report| report.reserved)
+        .sum()
+}
+
+/// Begins a fill of key 2 on `storage` and promises its object of three
+/// extents, with no extent placed.
+fn promised(storage: &Storage<TestPlatform>) -> crate::storage::PlacingFill<'_, TestPlatform> {
+    let (metadata_len, body_len) = THREE_EXTENT_LENGTHS;
+    let lengths = (Some(metadata_len as usize), Some(body_len as usize));
+    let crate::storage::Decision::Admit(admitted) = storage.decide_admission(lengths.0, lengths.1)
+    else {
+        panic!("the caps admit the object");
+    };
+    assert_eq!(admitted.extents(), 3);
+    let placing = storage
+        .begin_fill(
+            &key(2),
+            crate::storage::CacheVersion(0),
+            3,
+            &mut WorkBudget::new(1 << 10),
+        )
+        .unwrap()
+        .promise_storage(
+            admitted,
+            lengths.0,
+            lengths.1,
+            &mut WorkBudget::new(1 << 20),
+        )
+        .unwrap();
+    assert_eq!(placing.placed(), 0);
+    placing
+}
+
+/// Where a closed owner answered a placement promised before its close.
+#[derive(Debug, PartialEq, Eq)]
+enum Answered {
+    /// The placement call refused, with no extent placed.
+    Placement(crate::storage::FillReserveError),
+    /// The placement call completed the placement and the shard hold
+    /// answered; a granted fill is aborted.
+    Hold(Result<(), crate::storage::FillReserveError>),
+}
+
+/// Runs `call`, a placement call, on `placing` with a funded budget; when it
+/// completes the placement, takes the shard hold. Asserts that a refused call
+/// leaves the escrowed charge as it stood, read before the abort refunds it,
+/// and that the additional-key claims stand as they were before the call.
+fn answered_after_close<'s>(
+    storage: &'s Storage<TestPlatform>,
+    mut placing: crate::storage::PlacingFill<'s, TestPlatform>,
+    call: fn(
+        &mut crate::storage::PlacingFill<'s, TestPlatform>,
+        &mut WorkBudget,
+    ) -> Result<bool, crate::storage::FillReserveError>,
+) -> Answered {
+    let claims = reserved_keys(storage);
+    let escrowed = storage.pool_report().unwrap().escrow_units;
+    let mut budget = WorkBudget::new(1 << 20);
+    let answer = match call(&mut placing, &mut budget) {
+        Ok(true) => Answered::Hold(
+            placing
+                .reserve_storage(3, &mut budget)
+                .map(crate::storage::WritableFill::abort),
+        ),
+        Ok(false) => panic!("a funded call places every extent or refuses"),
+        Err(refusal) => {
+            assert_eq!(placing.placed(), 0, "a refused call places nothing");
+            assert_eq!(
+                storage.pool_report().unwrap().escrow_units,
+                escrowed,
+                "a refused call leaves the escrowed charge as it stood: {refusal:?}"
+            );
+            placing.abort();
+            Answered::Placement(refusal)
+        }
+    };
+    assert_eq!(
+        reserved_keys(storage),
+        claims,
+        "the closed owner's answer keeps no additional-key claim: {answer:?}"
+    );
+    answer
+}
+
+/// A placement promised before `Owner::close` places no extent after it: a
+/// call short of one extent's steps refuses `BudgetExhausted` with nothing
+/// placed, as on an open owner, and a funded `place` refuses `Closed` with
+/// nothing placed and the additional-key claims and the escrowed charge as
+/// they stood.
+#[test]
+fn a_placement_promised_before_the_owner_closes_is_refused_closed_by_place() {
+    scene_over(fragmentable_storage(), OWNER, &PRINCIPALS, |mut scene| {
+        let mut placing = promised(scene.storage);
+        let charge = escrow(&scene);
+        assert!(charge > 0);
+        let _ = scene.owner.close(scene.turn * 100);
+        let short = placing.place_steps() - 1;
+        assert_eq!(
+            placing.place(&mut WorkBudget::new(short)),
+            Err(crate::storage::FillReserveError::BudgetExhausted)
+        );
+        assert_eq!(placing.placed(), 0);
+        assert_eq!(escrow(&scene), charge);
+        assert_eq!(
+            answered_after_close(scene.storage, placing, crate::storage::PlacingFill::place),
+            Answered::Placement(crate::storage::FillReserveError::Closed)
+        );
+    });
+}
+
+/// A placement that waits for a free run when `Owner::close` runs is refused
+/// `Closed` by the `retry` that finds a run after it. While no run holds its
+/// extent the retry still refuses `PayloadFull`, the proven no-run refusal
+/// that precedes the gate; once three pins return and runs form, the retry
+/// refuses `Closed` with nothing placed and the additional-key claims and the
+/// escrowed charge as they stood.
+#[test]
+fn a_waiting_placement_is_refused_closed_by_retry_once_runs_form_after_the_owner_closes() {
+    scene_over(fragmentable_storage(), OWNER, &PRINCIPALS, |mut scene| {
+        let mut pins = pin_holes(scene.storage, 8);
+        let mut placing = promised(scene.storage);
+        assert_eq!(
+            placing.place(&mut WorkBudget::new(1 << 20)),
+            Err(crate::storage::FillReserveError::PayloadFull)
+        );
+        assert!(placing.waiting());
+        let _ = scene.owner.close(scene.turn * 100);
+        assert_eq!(
+            placing.retry(&mut WorkBudget::new(1 << 20)),
+            Err(crate::storage::FillReserveError::PayloadFull)
+        );
+        assert_eq!(placing.placed(), 0);
+        for pin in pins.drain(..3) {
+            pin.cancel().unwrap();
+        }
+        assert_eq!(
+            answered_after_close(scene.storage, placing, crate::storage::PlacingFill::retry),
+            Answered::Placement(crate::storage::FillReserveError::Closed)
+        );
+        drop(pins);
+    });
+}
+
+/// A placement completed before `Owner::close` is refused its shard hold
+/// after it: `reserve_storage` refuses `Closed` with the additional-key
+/// claims as they stood.
+#[test]
+fn a_placement_completed_before_the_owner_closes_is_refused_closed_by_its_shard_hold() {
+    scene_over(fragmentable_storage(), OWNER, &PRINCIPALS, |mut scene| {
+        let mut placing = promised(scene.storage);
+        assert_eq!(placing.place(&mut WorkBudget::new(1 << 20)), Ok(true));
+        let _ = scene.owner.close(scene.turn * 100);
+        assert_eq!(
+            answered_after_close(scene.storage, placing, crate::storage::PlacingFill::place),
+            Answered::Hold(Err(crate::storage::FillReserveError::Closed))
+        );
+    });
+}
+
 /// Fragmentation held past the deadline ends the wait with storage pressure
 /// on the first polls at the deadline, counted once in the total, the payload
 /// part and `failed_other`, with the escrow refunded once and the waiter
@@ -9790,6 +9953,13 @@ fn a_submit_refused_inside_a_receive_gives_the_next_command_to_the_peer_below_it
                 );
                 return;
             }
+            // Once peer 0 holds a command, its receive waits for a free buffer and lending stalls. `scene.turns(1)` completes writes and frees buffers so both uploads can progress.
+            for _ in 0..40 {
+                if ordinals(&scene, borrower).len() >= 4 {
+                    break;
+                }
+                scene.turns(1);
+            }
             assert_eq!(
                 (trace[1].0, trace[2].0, trace[2].1),
                 (2, 3, 0),
@@ -9806,6 +9976,234 @@ fn a_submit_refused_inside_a_receive_gives_the_next_command_to_the_peer_below_it
             );
         });
     }
+}
+
+/// What one poll of [`refused_lending`] showed: peer 1's write commands,
+/// peer 0's, whether the turn lent, the device refusals and the refused
+/// receives counted in it, and whether its copies ended inside a fragment.
+type Lent = (usize, usize, bool, usize, u64, bool);
+
+/// Two uploads under a budget of one write command a turn over four write
+/// slots, two a peer, and six receive-write buffers: peer 1's of six
+/// fragments, admitted first and holding one command, and peer 0's of
+/// `waiter` fragments. The first poll sends peer 1's last two fragments,
+/// poll `sent` sends peer 0's, and the device refuses one submit
+/// (`QueueFull`) in each poll of `refused`. The disk is never ticked, so no
+/// command ends. Returns what each of `polls` polls showed.
+fn refused_lending(waiter: u32, sent: usize, refused: &[usize], polls: usize) -> Vec<Lent> {
+    let at = request(1, 1);
+    let config = OwnerConfig {
+        put: PutConfig {
+            commands: 1,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    let held = |scene: &Scene<'_, '_>, serial: u64| {
+        super::adapters::written_commands(
+            scene.owner.volume_bound(),
+            &scene.control.capture(),
+            serial,
+        )
+        .len()
+    };
+    let mut trace = Vec::new();
+    // Four read records leave the writes four slots, two a peer, and the metadata share one more while no metadata command claims it; three fill records give the scene six receive-write buffers.
+    let storage = crate::storage::owner_fixture::storage_filling(4, 3);
+    scene_over(storage, config, &PRINCIPALS, |mut scene| {
+        let large = payload(6 * FRAGMENT_LEN as usize, 41);
+        let small = payload((waiter * FRAGMENT_LEN) as usize, 42);
+        let borrower = ready_upload_from(&mut scene, 1, at, 5, &large);
+        let waiting = ready_upload_from(&mut scene, 0, at, 6, &small);
+        for index in 0..4 {
+            let (header, body) = scene.fragment_from(1, at, borrower, 5, &large, index);
+            scene.inject_edited(1, &header, &body, |_| {});
+        }
+        scene.polls(1);
+        assert_eq!(
+            (held(&scene, borrower), held(&scene, waiting)),
+            (1, 0),
+            "premise: peer 1's first four fragments filled one segment"
+        );
+        let script = crate::storage::device::sim::Origin::Script;
+        for poll in 0..polls {
+            let batches = [(poll == 0, 1, 4..6), (poll == sent, 0, 0..waiter)];
+            for (_, peer, fragments) in batches.into_iter().filter(|batch| batch.0) {
+                let (serial, name, object) = if peer == 1 {
+                    (borrower, 5, &large)
+                } else {
+                    (waiting, 6, &small)
+                };
+                for index in fragments {
+                    let (header, body) = scene.fragment_from(peer, at, serial, name, object, index);
+                    scene.inject_edited(peer, &header, &body, |_| {});
+                }
+            }
+            if refused.contains(&poll) {
+                scene.control.refuse_next(SubmitRefusal {
+                    reason: RefusalReason::QueueFull,
+                    code: None,
+                });
+            }
+            let (refusals, waits) = (
+                scene.control.refused(script),
+                scene.owner.put_report().receive_waits,
+            );
+            scene.polls(1);
+            trace.push((
+                held(&scene, borrower),
+                held(&scene, waiting),
+                scene.owner.put_lends(),
+                scene.control.refused(script) - refusals,
+                scene.owner.put_report().receive_waits - waits,
+                !scene
+                    .owner
+                    .put_turn_copy_bytes()
+                    .is_multiple_of(FRAGMENT_LEN as usize),
+            ));
+        }
+    });
+    trace
+}
+
+/// The write-command rule of the PUT core's module documentation, for a
+/// submit the device refuses: a turn in which a PUT of a peer below its
+/// share has a write to submit and finds no command it may take, because
+/// the device refused the submit, is followed by a turn that lends nothing.
+/// [`refused_lending`] sets peer 1 at its share of two after the first poll
+/// and at three after the second, which lends, while peer 0's upload finds
+/// the turn's one command spent. In the third poll, which lends nothing, the
+/// device refuses peer 0's submit. With one fragment, the refusal lands
+/// inside the receive that takes it, and the same pass finds the budget
+/// spent; the device refuses again in the fourth poll, on the retry of the
+/// staged segment, a refused receive. With four fragments sent in the second
+/// poll, the third poll's receive copies up to the end of peer 0's second
+/// segment, inside its last fragment, and returns the bytes it took after
+/// the refusal. Either way the poll after the last refusal lends nothing,
+/// and peer 0 writes before peer 1 takes a fourth command.
+#[test]
+fn a_submit_the_device_refuses_for_the_peer_below_its_share_ends_the_lending() {
+    // (fragments of peer 0's upload, the poll that sends them, the polls whose submit the device refuses)
+    for (waiter, sent, refused) in [(1, 1, &[2, 3][..]), (4, 1, &[2])] {
+        let trace = refused_lending(waiter, sent, refused, 6);
+        let last = refused[refused.len() - 1];
+        let premise: &[Lent] = if waiter == 1 {
+            &[
+                (2, 0, true, 0, 0, false),
+                (3, 0, true, 0, 1, false),
+                (3, 0, false, 1, 0, false),
+                (3, 0, false, 1, 1, false),
+            ]
+        } else {
+            &[
+                (2, 0, true, 0, 0, false),
+                (3, 0, true, 0, 1, false),
+                (3, 0, false, 1, 0, true),
+            ]
+        };
+        assert_eq!(
+            &trace[..=last],
+            premise,
+            "premise: peer 1 held three commands and peer 0 none when the device refused peer 0's submit in a turn that lent nothing; (peer 1's commands, peer 0's commands, the turn lent, device refusals, refused receives, copies inside a fragment) by poll"
+        );
+        let fourth = trace.iter().position(|lent| lent.0 > 3);
+        let wrote = trace.iter().position(|lent| lent.1 > 0);
+        assert!(
+            !trace[last + 1].2
+                && fourth.is_none_or(|fourth| wrote.is_some_and(|wrote| wrote < fourth)),
+            "the turn after the refusal lends nothing and peer 0 writes before peer 1 takes a fourth command; {waiter} fragments; (peer 1's commands, peer 0's commands, the turn lent, device refusals, refused receives, copies inside a fragment) by poll: {trace:?}"
+        );
+    }
+}
+
+/// The write-command rule of the PUT core's module documentation, for an
+/// empty buffer pool: a turn in which a PUT of a peer below its share has a
+/// write to submit and finds no buffer for it is followed by a turn that
+/// lends nothing. [`refused_lending`] sends peer 0's four fragments with
+/// peer 1's last two. Peer 1 holds its share of two after the first poll.
+/// In the second poll, which lends nothing, peer 0 writes its second
+/// segment and its receive stops inside its last fragment for want of a
+/// third buffer. Peer 1 takes a third command in the third poll, which
+/// lends, and peer 0's receive finds the turn's command spent. Peer
+/// 1 then holds four of the six buffers and peer 0 the other two, so in the
+/// fourth poll, which lends nothing and has its command to spare, peer 0's
+/// receive of its last fragment's tail is refused for an empty pool. While
+/// peer 0 waits below its share for that buffer no turn lends, and peer 1
+/// takes no fourth command.
+#[test]
+fn a_receive_refused_for_an_empty_pool_for_the_peer_below_its_share_ends_the_lending() {
+    let trace = refused_lending(4, 0, &[], 6);
+    assert_eq!(
+        trace[..4],
+        [
+            (2, 0, true, 0, 0, false),
+            (2, 1, false, 0, 0, true),
+            (3, 1, true, 0, 1, false),
+            (3, 1, false, 0, 1, false),
+        ],
+        "premise: in a turn that lent nothing peer 0's receive was refused with no device refusal, peer 1 holding three commands and peer 0 one of the four write slots; (peer 1's commands, peer 0's commands, the turn lent, device refusals, refused receives, copies inside a fragment) by poll"
+    );
+    assert!(
+        trace[4..]
+            .iter()
+            .all(|&(borrowed, waited, lent, ..)| (borrowed, waited, lent) == (3, 1, false)),
+        "while peer 0 waits below its share for a buffer, no turn lends and peer 1 takes no fourth command; (peer 1's commands, peer 0's commands, the turn lent, device refusals, refused receives, copies inside a fragment) by poll: {trace:?}"
+    );
+}
+
+/// The write-command rule of the PUT core's module documentation, for a
+/// buffer wait at the end of an extent's first segment: a receive that
+/// copies to that end, which submits nothing until the extent's payload is
+/// complete, and finds no buffer for the next segment returns the bytes it
+/// took with no write command, and the next turn lends nothing. Two fill
+/// records give the scene four receive-write buffers. Peer 1's first four
+/// fragments leave its first segment staged, its second submitted and its
+/// third receiving, three buffers. Peer 0's upload of two fragments primes
+/// with the fourth and, in the second poll, copies to the end of its first
+/// segment inside its second fragment.
+#[test]
+fn a_receive_that_stops_for_a_buffer_at_the_end_of_a_first_segment_ends_the_lending() {
+    let at = request(1, 1);
+    let storage = crate::storage::owner_fixture::storage_filling(4, 2);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let large = payload(6 * FRAGMENT_LEN as usize, 43);
+        let small = payload(2 * FRAGMENT_LEN as usize, 44);
+        let borrower = ready_upload_from(&mut scene, 1, at, 5, &large);
+        let waiter = ready_upload_from(&mut scene, 0, at, 6, &small);
+        for index in 0..4 {
+            let (header, body) = scene.fragment_from(1, at, borrower, 5, &large, index);
+            scene.inject_edited(1, &header, &body, |_| {});
+        }
+        scene.polls(1);
+        assert_eq!(
+            (written_by(&scene, borrower).len(), scene.owner.put_lends()),
+            (1, true),
+            "premise: peer 1's first four fragments submitted one segment in a turn that lent"
+        );
+        for index in 0..2 {
+            let (header, body) = scene.fragment_from(0, at, waiter, 6, &small, index);
+            scene.inject_edited(0, &header, &body, |_| {});
+        }
+        let waits = scene.owner.put_report().receive_waits;
+        scene.polls(1);
+        assert_eq!(
+            (
+                written_by(&scene, waiter).len(),
+                scene.owner.put_report().receive_waits - waits,
+                scene
+                    .owner
+                    .put_turn_copy_bytes()
+                    .is_multiple_of(FRAGMENT_LEN as usize),
+            ),
+            (0, 0, false),
+            "premise: peer 0's receive stopped inside its second fragment with no write command and no refused receive"
+        );
+        scene.polls(1);
+        assert!(
+            !scene.owner.put_lends(),
+            "the turn after peer 0's receive stopped for a buffer below its share lends nothing"
+        );
+    });
 }
 
 /// The write-command rule of the PUT core's module documentation: a turn in

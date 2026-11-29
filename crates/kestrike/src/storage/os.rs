@@ -1047,11 +1047,12 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "Miri cannot call syscall(SYS_pread64)")]
     fn positioned_reads_count_their_bytes_and_refuse_failed_calls() {
-        let path = std::env::temp_dir().join(format!("os-read-at-{}", std::process::id()));
+        let dir = crate::scratch::own_dir(&std::env::temp_dir(), "os-read-at", 0o777);
+        let path = dir.join("file");
         std::fs::write(&path, b"0123456789").unwrap();
         let file = std::fs::File::open(&path).unwrap();
         let write_only = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
         let mut bytes = [0; 4];
         assert_eq!(read_at(&file, &mut bytes, 3), Some(4));
         assert_eq!(&bytes, b"3456");

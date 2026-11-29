@@ -85,13 +85,23 @@ impl Bounds {
         self.registrant_max
     }
 
+    /// These bounds with `N_reg` one higher, or `None` when `N_reg + 1` overflows: the bounds the restart judges a
+    /// Report #1 one row above `N_reg` under, a judgment that ends in a refusal.
+    pub(crate) fn one_above(&self) -> Option<Self> {
+        Some(Self {
+            registrant_max: self.registrant_max.checked_add(1)?,
+            ..*self
+        })
+    }
+
     /// Whether a Report listing every recorded pair of a volume record is conclusive: `N_reg` is at least
     /// [`MAX_REGISTRANTS`]. Under a smaller bound, [`Report::registrants`](super::evidence::Report::registrants)
     /// reads an over-bound Report as no observation when the caller read no volume record, or when the recorded pairs
     /// and the own pair account for every listed pair and the count; every other over-bound Report is `Excess`. The
     /// second case needs a parse under reservation limits above `N_reg`: attach requires the two equal, and the
     /// parser then refuses the count before reading the entries, which [`NotSole::unparsed`](super::evidence::NotSole::unparsed)
-    /// keeps `Excess` unless the volume record is unread.
+    /// keeps `Excess` unless the volume record is unread. The restart's Report #1 alone reads one row above `N_reg`
+    /// (FULL-ABOVE-HOLDS in `failover::restart`).
     pub fn covers_recorded_pairs(&self) -> bool {
         usize::try_from(self.registrant_max).is_ok_and(|max| max >= MAX_REGISTRANTS)
     }

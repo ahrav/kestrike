@@ -1,0 +1,125 @@
+//! [`Calls`], the plane's AWS calls: each call takes its reply, in order, from the list a case gives,
+//! and is logged with its words and its limit. A reply names the whole request it answers, byte for
+//! byte, and a call whose words differ stops the case before the reply is taken. A reply of JSON
+//! `null` is no reply. A call under an armed record with a
+//! signal stored raises before it is logged, as a call raises before its child starts. A call whose
+//! words hold a NUL byte starts no child and gives no reply, as a real start fails on such an
+//! argument.
+//!
+//! A reply takes the time the case sets for it on the plane's clock. A reply that takes longer than
+//! its call's limit is no reply, and the call takes its limit and then the reply's teardown, the time
+//! a cut child takes to be stopped and reaped, zero unless a case sets it; a call the record
+//! interrupts also takes the teardown, where the record lets it pass.
+//! A cut call uses an unarmed record during teardown and reads the caller's record only if teardown
+//! and the preceding wait both succeed.
+
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStrExt;
+use std::time::Duration;
+
+use kestrike_tools::host_stop::{Delivered, Interrupted, Record};
+use kestrike_tools::json::Value;
+
+use super::clock::Clock;
+
+/// One reply: the words of the request it answers, its value, or none for a call that ended without
+/// one, and the time it takes.
+pub(crate) struct Reply {
+    pub(crate) request: Vec<OsString>,
+    pub(crate) value: Option<Value>,
+    pub(crate) takes: Duration,
+    pub(crate) teardown: Duration,
+}
+
+impl Reply {
+    /// A reply to the call of `words`, the region `r-1` and JSON output appended, as a phase ends
+    /// each call.
+    pub(crate) fn to(words: &[&str], value: Option<Value>, takes: Duration) -> Self {
+        let mut request: Vec<OsString> = words.iter().map(OsString::from).collect();
+        request.extend(["--region", "r-1", "--output", "json"].map(OsString::from));
+        Self {
+            request,
+            value,
+            takes,
+            teardown: Duration::ZERO,
+        }
+    }
+
+    /// The reply with `teardown` as the time its cut child takes to be stopped and reaped.
+    pub(crate) fn torn_down_in(self, teardown: Duration) -> Self {
+        Self { teardown, ..self }
+    }
+}
+
+/// One call the plane received: its words and its limit.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Called {
+    pub(crate) words: Vec<OsString>,
+    pub(crate) limit: Duration,
+}
+
+/// The replies still to give and the calls received.
+#[derive(Default)]
+pub(crate) struct Calls {
+    replies: VecDeque<Reply>,
+    pub(crate) log: Vec<Called>,
+}
+
+impl Calls {
+    pub(crate) fn new(replies: Vec<Reply>) -> Self {
+        Self {
+            replies: replies.into(),
+            log: Vec::new(),
+        }
+    }
+
+    /// The count of replies no call took.
+    pub(crate) fn left(&self) -> usize {
+        self.replies.len()
+    }
+
+    /// Answers one call of `words` within `limit` on `clock`.
+    ///
+    /// # Errors
+    ///
+    /// The signal the record raised before the call or while its time passed.
+    pub(crate) fn call(
+        &mut self,
+        clock: &Clock,
+        record: &mut Record<'_>,
+        words: &[OsString],
+        limit: Duration,
+    ) -> Result<Option<Value>, Interrupted> {
+        record.read()?;
+        self.log.push(Called {
+            words: words.to_vec(),
+            limit,
+        });
+        if words.iter().any(|word| word.as_bytes().contains(&0)) {
+            return Ok(None);
+        }
+        let expected = &self
+            .replies
+            .front()
+            .unwrap_or_else(|| panic!("the plane holds a reply for the call {words:?}"))
+            .request;
+        assert_eq!(
+            words,
+            expected.as_slice(),
+            "the reply answers the call's request"
+        );
+        let reply = self.replies.pop_front().expect("the matched reply stands");
+        let cut = reply.takes > limit;
+        let waited = clock.pass(record, if cut { limit } else { reply.takes });
+        if cut || waited.is_err() {
+            let quiet = Delivered::new();
+            let mut unarmed = Record::new(&quiet);
+            clock.pass(&mut unarmed, reply.teardown)?;
+            waited?;
+            record.read()?;
+            return Ok(None);
+        }
+        Ok(reply.value.filter(|value| *value != Value::Null))
+    }
+}

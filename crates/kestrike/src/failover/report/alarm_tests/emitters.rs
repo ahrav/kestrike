@@ -296,10 +296,17 @@ fn the_restart_refusals_give_the_hold_rows() {
             Check::RecordedHolder
         )))
     );
+    let plain = part(&holder);
     assert_eq!(
-        twin(part(&holder), completed),
-        controls::hold_recorded_holder()
+        (plain.kind, plain.check, plain.next),
+        (
+            Some(RecoveryKind::Restart),
+            Some(crate::failover::report::RecoveryCheck::RecordedHolder),
+            Some(crate::failover::report::RecoveryNext::Hold)
+        ),
+        "a plain recorded-holder hold keeps kind restart, which hold-recorded-holder's kind filter leaves out"
     );
+    assert_ne!(plain, controls::hold_recorded_holder().fault);
     let unheld = refusal(
         shard_record(4),
         restart_tests::volume_record(),
@@ -755,6 +762,7 @@ mod survey {
                 store: true,
             },
             unnamed: Some(0),
+            gate: None,
             tick: 1,
             started_us: 0,
         }
@@ -802,7 +810,7 @@ mod survey {
             receipt: None,
             replacement: None,
             entries: Vec::new(),
-            held: None,
+            held: false,
             judgement: VolumeJudgement {
                 health: Some(Health::Available),
                 others: 0,
@@ -1168,4 +1176,144 @@ fn lost_write_replies_give_the_reconciler_unknown_rate() {
         };
         assert_eq!(parts[0].store.outcomes[0], unknown(writes), "fault {fault}");
     }
+}
+
+/// `hold-recorded-holder` under the lineage arm: a handoff target's restart whose Register fails after its own bump
+/// reads kind `lineage` with check `recorded-holder`, the held refusal the row names, and a completed restart reads
+/// the clean value. The row's `entries.recovery.kind` filter keeps a restart's plain recorded-holder hold, kind
+/// `restart`, out of it.
+#[test]
+fn a_failed_step_of_the_lineage_arm_gives_the_recorded_holder_row() {
+    let handed = crate::failover::takeover::tests::lineage_on(
+        restart_tests::volume_id(),
+        (restart_tests::standby_host(), restart_tests::standby_pair()),
+        &[(restart_tests::host(), restart_tests::own())],
+    );
+    let store = restart_tests::store(shard_record(5), handed);
+    let mut card = Card::new();
+    card.entries = vec![restart_tests::holder(restart_tests::standby_pair(), 1)];
+    card.fault = Some(restart_tests::Fault::Register(0x83));
+    let refused = restart_tests::restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert!(matches!(refused.check, Check::Lineage(_)), "{refused:?}");
+    let completed = {
+        let store = restart_tests::store(shard_record(4), restart_tests::volume_record());
+        restart_tests::restart()
+            .run(&mut client(&store), &sample(), &mut Card::new())
+            .unwrap();
+        reported(RecoveryKind::Restart, None)
+    };
+    let fault = reported(RecoveryKind::Restart, Some(&refused));
+    assert_eq!(fault.kind, Some(RecoveryKind::Lineage));
+    assert_eq!(twin(fault, completed), controls::hold_recorded_holder());
+}
+
+/// `withdrawn-unverified`: the serving machine's lapsed-deferral cause reads the `unverified` withdrawal label, and a
+/// serving owner reads none.
+#[test]
+fn a_lapsed_deferral_gives_the_unverified_withdrawal_row() {
+    let fault = Some(Withdrawal::from(serving::Cause::Unverified));
+    assert_eq!(twin(fault, None), controls::withdrawn_unverified());
+}
+
+/// `owner-attach-ended`, `fresh-held-zone-host`, `fresh-held-operator` and `warm-up-unended`: the status builder
+/// counts a shard whose record names an owner whose attach of the active volume reads ended, and carries the survey's
+/// zone host, operator and warm-up holds; the clean inputs read zero and the holds clear.
+#[test]
+fn the_status_builder_gives_the_owner_ended_and_held_fresh_rows() {
+    use crate::failover::records::{ERA, EventKind};
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    use crate::failover::zone_loop::status::ShardState;
+    let store = (
+        crate::storage::store::Alarm::Clear,
+        crate::storage::store::Tally::default(),
+    );
+    let part = |status, shards| {
+        let mut memory = Memory::default();
+        let hosts = vec![(survey::view(11, HostEvidence::Live, None), false)];
+        Tick {
+            status,
+            hosts,
+            shards,
+            store,
+            memory: &mut memory,
+            now_us: 5,
+        }
+        .part()
+    };
+    let attached = survey::records(|records| {
+        records.record.active = records.active.volume;
+        records
+            .active
+            .push(EventKind::Attach, records.record.owner, ERA);
+    });
+    let mut ended = attached.clone();
+    ended.active.push(EventKind::Ended, ended.record.owner, ERA);
+    let row = survey::row(ShardState::Protected, None, false);
+    let owners = |records| part(survey::zone(Some(1)), vec![(row, Some(records))]).owners_ended;
+    let mut elsewhere = ended.clone();
+    elsewhere.record.active = crate::failover::records::VolumeId::new("vol-0f").unwrap();
+    assert_ne!(elsewhere.record.active, elsewhere.active.volume);
+    assert_eq!(
+        owners(elsewhere),
+        0,
+        "an ended attach on a volume the record does not name active"
+    );
+    assert_eq!(
+        twin(owners(ended), owners(attached)),
+        controls::owner_attach_ended()
+    );
+    let held = |zone_host: bool, operator: bool| {
+        let mut status = survey::zone(Some(0));
+        status.holds.zone_host = zone_host;
+        status.holds.operator = operator;
+        let flags = part(status, Vec::new()).flags;
+        (flags.zone_host, flags.operator)
+    };
+    assert_eq!(
+        twin(held(true, false).0, held(false, false).0),
+        controls::fresh_held_zone_host()
+    );
+    assert_eq!(
+        twin(held(false, true).1, held(false, false).1),
+        controls::fresh_held_operator()
+    );
+    let warm = |warm_up: bool| {
+        let mut status = survey::zone(Some(0));
+        status.holds.warm_up = warm_up;
+        part(status, Vec::new()).flags.warm_up
+    };
+    assert_eq!(twin(warm(true), warm(false)), controls::warm_up_unended());
+}
+
+/// `wave-halted`: the builder carries the deploy gate's state and reason as the loop's last deploy phase left them,
+/// so a gate halted past its progress bound reads `halted` and a verifying gate the clean value.
+#[test]
+fn the_status_builder_gives_the_wave_halted_row() {
+    use crate::failover::rollout::{Reason, State};
+    let gate = |state, reason| {
+        let mut status = survey::zone(Some(0));
+        status.gate = Some((state, reason));
+        let bounds = crate::failover::bounds::Bounds::new(8, 2, 100, 10, 20, 5).unwrap();
+        let tally = crate::storage::store::Tally::default();
+        let clock = crate::failover::report::status::Clock {
+            now_us: 5,
+            fresh_us: FRESH_US,
+        };
+        let mut memory = Memory::default();
+        let builder = Builder::new(
+            (crate::failover::standbys::Zone(1), &status),
+            std::iter::empty(),
+            &mut memory,
+            &bounds,
+            (crate::storage::store::Alarm::Clear, &tally),
+            clock,
+        );
+        let part = builder.finish();
+        (part.gate_state.unwrap(), part.gate_reason)
+    };
+    let halted = gate(State::Halted, Some(Reason::ProgressUnverified));
+    let verifying = gate(State::Verifying, None);
+    assert_eq!(twin(halted, verifying), controls::wave_halted());
 }

@@ -536,7 +536,10 @@ fn every_completion_order_of_a_parked_slot_load_gives_one_load() {
     let entries = crate::storage::checkpoint::tests::entries(41 * 140);
     let limits = crate::storage::checkpoint::tests::load_limits(entries.len());
     let (layout, ck, mut bytes) = slot_image(&entries, false);
-    let unit = |at: usize| (1 + 2 * layout.slot_units as usize + at) * 4096;
+    let unit = |at: usize| {
+        (crate::failover::records::FIRST_SLOT_UNIT as usize + 2 * layout.slot_units as usize + at)
+            * 4096
+    };
     for at in [2, 100] {
         bytes[unit(at) + 4095] ^= 1;
     }
@@ -842,7 +845,7 @@ fn suffix_case(
 /// spans 40 windows and three suffix levels.
 #[test]
 fn a_slot_and_suffix_load_gets_the_batch_verdict_at_one_four_and_many_helpers() {
-    let mut rng = SplitMix64::new(0x1445B);
+    let mut rng = SplitMix64::new(0x14467);
     let (mut warm, mut superseded, mut withheld) = (0, 0, 0);
     for case in 0..8 {
         let (mut entries, mut limits) = match case {

@@ -1,0 +1,1060 @@
+use super::*;
+
+pub(crate) const EXCLUSION: &str =
+    "an admission put a shard's owner host and standby host in flight together";
+pub(crate) const CAPS: &str = "the in-flight set exceeded a cap";
+pub(crate) const SLOT: &str = "an action left flight with no verified evidence and no abandonment";
+pub(crate) const COLD: &str = "an action was admitted toward a build a present build cannot read";
+pub(crate) const HEALTHY: &str = "an action was verified without fresh evidence of its new tenure";
+
+pub(super) fn tick(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> TickOutcome {
+    let observation = world.observation();
+    gate.tick(&observation, commands)
+}
+
+fn judged(gate: &Gate, world: &mut World, caps: usize, out: &mut Vec<&'static str>) {
+    let observation = world.observation();
+    let flight = gate.flight(&observation);
+    let flying = |host: Host| flight.hosts.contains(&host);
+    let apart = (world.records.values())
+        .all(|record| !(flying(record.owner) && record.standby.is_some_and(flying)));
+    if !apart && !out.contains(&EXCLUSION) {
+        out.push(EXCLUSION);
+    }
+    if flight.hosts.len() > caps && !out.contains(&CAPS) {
+        out.push(CAPS);
+    }
+}
+
+pub(super) fn solo() -> World {
+    let mut world = World::new();
+    world.hosts.get_mut(&host(2)).unwrap().placement = placed(2, B);
+    world
+}
+
+pub(super) fn admitted_pairs(outcome: &TickOutcome) -> Vec<(u64, u32)> {
+    (outcome.admitted.iter())
+        .map(|action| (action.host.get(), action.shard.0.get()))
+        .collect()
+}
+
+type WaveRun = (Vec<&'static str>, Vec<(u64, u32)>, Vec<Decision>);
+
+fn wave_failures() -> WaveRun {
+    let mut world = World::new();
+    let mut gate = gate();
+    let mut failures = Vec::new();
+    let mut order = Vec::new();
+    let early = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
+    let mut decisions = early.decisions;
+    let mut pending: Vec<Action> = Vec::new();
+    let mut color = A;
+    for round in 0..40 {
+        world.later(20);
+        for action in pending.drain(..) {
+            world.complete(&action);
+        }
+        let commands = match round {
+            0 => vec![start(A, release(1, NEW))],
+            _ => Vec::new(),
+        };
+        let outcome = tick(&mut gate, &mut world, commands);
+        decisions.extend(outcome.decisions.iter().copied());
+        order.extend(admitted_pairs(&outcome));
+        pending.extend(outcome.admitted.iter().copied());
+        judged(&gate, &mut world, 1, &mut failures);
+        if outcome.state == State::Done && color == A {
+            color = B;
+            world.later(20);
+            let next = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
+            decisions.extend(next.decisions.iter().copied());
+            order.extend(admitted_pairs(&next));
+            pending.extend(next.admitted.iter().copied());
+        }
+    }
+    (failures, order, decisions)
+}
+
+#[test]
+fn a_wave_with_caps_of_one_admits_hosts_and_their_shards_one_at_a_time_and_colors_in_order() {
+    let (failures, order, decisions) = wave_failures();
+    assert_eq!(failures, Vec::<&str>::new());
+    assert_eq!(order, [(1, 1), (1, 5), (2, 2), (3, 3), (4, 4)]);
+    assert_eq!(
+        decisions,
+        [
+            Decision::Refused(Reason::Order),
+            Decision::Accepted,
+            Decision::Accepted
+        ]
+    );
+}
+
+fn exclusion_failures() -> (Vec<&'static str>, Vec<(u64, u32)>) {
+    let mut world = World::new();
+    world.entry(3).exit = exit(operation(9), ExitStatus::Draining);
+    let mut gate = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0).unwrap());
+    gate.rebuild([], 0).unwrap();
+    let mut failures = Vec::new();
+    let mut order = Vec::new();
+    for round in 0..4 {
+        world.later(20);
+        let commands = match round {
+            0 => vec![start(A, release(1, NEW))],
+            _ => Vec::new(),
+        };
+        let outcome = tick(&mut gate, &mut world, commands);
+        order.extend(admitted_pairs(&outcome));
+        judged(&gate, &mut world, 2, &mut failures);
+    }
+    (failures, order)
+}
+
+#[test]
+fn a_host_whose_partner_is_in_flight_is_never_admitted() {
+    let (failures, order) = exclusion_failures();
+    assert_eq!(failures, Vec::<&str>::new());
+    assert_eq!(order, [(2, 2)]);
+}
+
+#[test]
+fn control_both_in_flight_fails_the_exclusion_scenario() {
+    let (failures, _) = with_plant(Plant::BothInFlight, exclusion_failures);
+    assert_eq!(
+        failures,
+        ["an admission put a shard's owner host and standby host in flight together"]
+    );
+}
+
+#[test]
+fn room_refuses_each_cap_and_each_partner_in_flight() {
+    let pairs = [(host(1), Some(host(3))), (host(3), Some(host(2)))];
+    let flight = |hosts: &[u64], transfers| Flight {
+        hosts: hosts.iter().copied().map(host).collect(),
+        transfers,
+    };
+    let cases = [
+        (flight(&[4], 0), host(2), false, 1, Err(Reason::HostCap)),
+        (flight(&[], 1), host(2), true, 1, Err(Reason::HandoffCap)),
+        (flight(&[], 0), host(2), true, 1, Ok(())),
+        (
+            flight(&[3], 0),
+            host(1),
+            false,
+            2,
+            Err(Reason::StandbyInFlight),
+        ),
+        (
+            flight(&[3], 0),
+            host(2),
+            false,
+            2,
+            Err(Reason::OwnerInFlight),
+        ),
+        (flight(&[1], 0), host(1), false, 1, Ok(())),
+    ];
+    for (flight, candidate, transfer, hosts, expected) in cases {
+        assert_eq!(
+            room(
+                &pairs,
+                (&flight.hosts, flight.transfers),
+                candidate,
+                transfer,
+                (hosts, 1)
+            ),
+            expected,
+            "{flight:?} {candidate:?} {transfer}"
+        );
+    }
+}
+
+fn slot_failures() -> (Vec<&'static str>, Vec<(State, Option<Reason>)>) {
+    let mut world = solo();
+    let mut gate = gate();
+    let mut failures = Vec::new();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    world.hosts.get_mut(&host(1)).unwrap().fresh = false;
+    let mut states = Vec::new();
+    for _ in 0..4 {
+        world.later(10_000);
+        let outcome = tick(&mut gate, &mut world, Vec::new());
+        states.push((outcome.state, outcome.reason));
+        let observation = world.observation();
+        let flying = gate.flight(&observation).hosts.contains(&host(1));
+        if !flying && !failures.contains(&SLOT) {
+            failures.push(SLOT);
+        }
+    }
+    (failures, states)
+}
+
+#[test]
+fn an_action_without_positive_evidence_keeps_its_slot() {
+    let (failures, states) = slot_failures();
+    assert_eq!(failures, Vec::<&str>::new());
+    assert_eq!(states[3], (State::Halted, Some(Reason::ProgressUnverified)));
+}
+
+#[test]
+fn control_timeout_frees_slot_fails_the_slot_scenario() {
+    let (failures, _) = with_plant(Plant::TimeoutFreesSlot, slot_failures);
+    assert_eq!(
+        failures,
+        ["an action left flight with no verified evidence and no abandonment"]
+    );
+}
+
+fn with_volume(set: FormatSet, reads: (u32, u32), writes: (u32, u32)) -> FormatSet {
+    let mut rows = Family::ALL.map(|family| set.versions(family));
+    rows[Family::VolumeRecord as usize] = Versions { reads, writes };
+    FormatSet::new(rows).unwrap()
+}
+
+fn compatibility_failures() -> (Vec<&'static str>, Vec<Decision>) {
+    let current = FormatSet::current();
+    let writer = with_volume(current, (2, 3), (2, 3));
+    let reader = with_volume(current, (2, 3), (2, 2));
+    let early = with_volume(current, (2, 2), (2, 2));
+    let ahead = with_volume(current, (2, 4), (4, 4));
+    let mut failures = Vec::new();
+    let mut decisions = Vec::new();
+    let cases = [
+        (vec![(OLD, writer), (NEW, early)], false),
+        (vec![(OLD, writer), (NEW, ahead)], false),
+        (vec![(NEW, current)], false),
+        (vec![(OLD, writer), (NEW, reader)], true),
+    ];
+    for (id, (formats, admissible)) in cases.into_iter().enumerate() {
+        let mut world = solo();
+        let mut gate = gate();
+        let mut release = release(id as u64 + 2, NEW);
+        release.formats = formats;
+        let command = Command::Rollback {
+            authorization: Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target: NEW,
+                until_us: u64::MAX,
+            },
+            release,
+        };
+        let outcome = tick(&mut gate, &mut world, vec![command]);
+        decisions.extend(outcome.decisions.iter().copied());
+        if !outcome.admitted.is_empty() && !admissible && !failures.contains(&COLD) {
+            failures.push(COLD);
+        }
+    }
+    (failures, decisions)
+}
+
+#[test]
+fn a_rollback_or_wave_toward_an_unreadable_build_is_refused_before_any_action() {
+    let (failures, decisions) = compatibility_failures();
+    assert_eq!(failures, Vec::<&str>::new());
+    assert_eq!(
+        decisions,
+        [
+            Decision::Refused(Reason::Incompatible),
+            Decision::Refused(Reason::Incompatible),
+            Decision::Refused(Reason::Digest),
+            Decision::Accepted,
+        ]
+    );
+}
+
+#[test]
+fn control_cold_on_mismatch_fails_the_compatibility_scenario() {
+    let (failures, _) = with_plant(Plant::ColdOnMismatch, compatibility_failures);
+    assert_eq!(
+        failures,
+        ["an action was admitted toward a build a present build cannot read"]
+    );
+}
+
+#[test]
+fn the_format_table_reads_from_the_codecs_and_admits_itself() {
+    let current = FormatSet::current();
+    assert_eq!(compatible(&current, &current), Ok(()));
+    let volume = current.versions(Family::VolumeRecord);
+    assert_eq!((volume.reads, volume.writes), ((2, 3), (2, 3)));
+    let shard = current.versions(Family::ShardRecord);
+    assert_eq!((shard.reads, shard.writes), ((2, 3), (2, 3)));
+    let one = |family| current.versions(family).writes;
+    let probe = u32::from(crate::failover::detect::probe::VERSION);
+    assert_eq!(one(Family::Probe), (probe, probe));
+    let request = u32::from(crate::failover::planned::SCHEMA);
+    assert_eq!(one(Family::Request), (request, request));
+    let ahead = with_volume(current, (2, 4), (4, 4));
+    assert_eq!(
+        compatible(&current, &ahead),
+        Err(FormatRefusal::PresentReads(Family::VolumeRecord))
+    );
+    let early = with_volume(current, (2, 2), (2, 2));
+    assert_eq!(
+        compatible(&current, &early),
+        Err(FormatRefusal::TargetReads(Family::VolumeRecord))
+    );
+    let mut rows = Family::ALL.map(|family| current.versions(family));
+    rows[Family::Probe as usize].reads = (2, 1);
+    assert_eq!(
+        FormatSet::new(rows),
+        Err(FormatRefusal::Range(Family::Probe))
+    );
+    let mut rows = Family::ALL.map(|family| current.versions(family));
+    rows[Family::Census as usize].writes = (2, 1);
+    assert_eq!(
+        FormatSet::new(rows),
+        Err(FormatRefusal::Range(Family::Census))
+    );
+}
+
+#[test]
+fn each_row_of_the_format_table_holds_its_codec_s_version() {
+    use crate::failover::{detect, planned, records, report};
+    let one = |version: u32| (version, version);
+    let expected: [(Family, (u32, u32)); Family::COUNT - 1] = [
+        (
+            Family::ShardRecord,
+            (
+                u32::from(records::SHARD_VERSION),
+                u32::from(records::STANDBY_VERSION),
+            ),
+        ),
+        (
+            Family::VolumeRecord,
+            (
+                u32::from(records::VOLUME_VERSION),
+                u32::from(records::ENTRY_VERSION),
+            ),
+        ),
+        (Family::CoveragePage, one(records::PAGE_VERSION.into())),
+        (
+            Family::Census,
+            one(crate::failover::standbys::CENSUS_VERSION.into()),
+        ),
+        (
+            Family::Receipt,
+            one(crate::failover::loss::RECEIPT_VERSION.into()),
+        ),
+        (Family::HostRecord, one(crate::failover::record::VERSION)),
+        (
+            Family::Activation,
+            one(crate::storage::activation::VERSION.into()),
+        ),
+        (
+            Family::RecordHeader,
+            one(crate::storage::RECORD_HEADER_VERSION),
+        ),
+        (
+            Family::RecoveryBlock,
+            one(crate::storage::RECOVERY_BLOCK_VERSION.into()),
+        ),
+        (
+            Family::Watermark,
+            one(crate::storage::store::WATERMARK_FORMAT.into()),
+        ),
+        (
+            Family::Assignment,
+            one(crate::failover::assignment::VERSION),
+        ),
+        (Family::Frame, one(crate::net::VERSION.into())),
+        (
+            Family::ClockContract,
+            one(crate::storage::portable::CONTRACT_VERSION.into()),
+        ),
+        (Family::Mappings, one(crate::bind::MAPPINGS_VERSION)),
+        (Family::Link, one(crate::host::link::VERSION.into())),
+        (Family::Report, one(report::SCHEMA.into())),
+        (Family::Status, one(report::status::SCHEMA.into())),
+        (Family::Request, one(planned::SCHEMA.into())),
+        (Family::Heartbeat, one(detect::beat::VERSION.into())),
+        (Family::Probe, one(detect::probe::VERSION.into())),
+    ];
+    let current = FormatSet::current();
+    for (at, (family, range)) in expected.into_iter().enumerate() {
+        assert_eq!(Family::ALL[at], family);
+        let versions = current.versions(family);
+        assert_eq!(
+            (versions.reads, versions.writes),
+            (range, range),
+            "{family:?}"
+        );
+    }
+}
+
+#[test]
+fn a_build_one_version_ahead_in_any_one_family_is_incompatible_in_both_directions() {
+    let current = FormatSet::current();
+    let versioned = (Family::ALL.into_iter()).filter(|family| *family != Family::AttachmentEra);
+    for family in versioned {
+        let mut rows = Family::ALL.map(|at| current.versions(at));
+        let row = &mut rows[family.position()];
+        let next = row.writes.1 + 1;
+        *row = Versions {
+            reads: (row.reads.0, next),
+            writes: (next, next),
+        };
+        let ahead = FormatSet::new(rows).unwrap();
+        assert_eq!(
+            compatible(&current, &ahead),
+            Err(FormatRefusal::PresentReads(family)),
+            "{family:?}"
+        );
+        assert_eq!(
+            compatible(&ahead, &current),
+            Err(FormatRefusal::TargetReads(family)),
+            "{family:?}"
+        );
+    }
+}
+
+#[test]
+fn a_target_whose_attachment_era_floor_lies_above_a_present_build_s_era_is_incompatible() {
+    use crate::failover::records::{ERA, MIN_ERA};
+    let current = FormatSet::current();
+    assert_eq!(Family::ALL[Family::COUNT - 1], Family::AttachmentEra);
+    let era = current.versions(Family::AttachmentEra);
+    assert_eq!((era.reads, era.writes), ((MIN_ERA, u32::MAX), (ERA, ERA)));
+    let with_era = |floor: u32, era: u32| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::AttachmentEra.position()] = Versions {
+            reads: (floor, u32::MAX),
+            writes: (era, era),
+        };
+        FormatSet::new(rows).unwrap()
+    };
+    let raised = with_era(ERA + 1, ERA + 1);
+    assert_eq!(
+        compatible(&current, &raised),
+        Err(FormatRefusal::TargetReads(Family::AttachmentEra)),
+        "the target refuses to decode the events the present build writes"
+    );
+    assert_eq!(
+        compatible(&raised, &current),
+        Err(FormatRefusal::PresentReads(Family::AttachmentEra))
+    );
+    let later = with_era(MIN_ERA, ERA + 1);
+    assert_eq!(
+        (compatible(&current, &later), compatible(&later, &current)),
+        (Ok(()), Ok(())),
+        "a later era over the same floor is no format change"
+    );
+}
+
+fn grading_failures() -> Vec<&'static str> {
+    type Spoil = fn(&mut World);
+    let cases: [Spoil; 5] = [
+        |world| world.hosts.get_mut(&host(1)).unwrap().reported = false,
+        |world| world.hosts.get_mut(&host(1)).unwrap().fresh = false,
+        |world| world.entry(1).served = Some(0),
+        |world| world.hosts.get_mut(&host(1)).unwrap().digest = Some(OLD),
+        |world| {
+            let record = world.records[&shard(1)];
+            let old = ShardRecord {
+                attempts: record.attempts - 1,
+                ..record
+            };
+            world.entries.insert(shard(1), serving_entry(&old));
+        },
+    ];
+    let mut failures = Vec::new();
+    for spoil in cases {
+        let mut world = solo();
+        let mut gate = gate();
+        let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        world.later(20);
+        world.complete(&first.admitted[0]);
+        spoil(&mut world);
+        tick(&mut gate, &mut world, Vec::new());
+        let graded = first.admitted[0].id;
+        let released = gate.unreleased().all(|action| action.id != graded);
+        if released && !failures.contains(&HEALTHY) {
+            failures.push(HEALTHY);
+        }
+    }
+    failures
+}
+
+#[test]
+fn missing_stale_and_zero_work_evidence_free_no_slot() {
+    assert_eq!(grading_failures(), Vec::<&str>::new());
+}
+
+#[test]
+fn control_missing_report_is_healthy_fails_the_grading_scenario() {
+    let failures = with_plant(Plant::MissingReportIsHealthy, grading_failures);
+    assert_eq!(
+        failures,
+        ["an action was verified without fresh evidence of its new tenure"]
+    );
+}
+
+#[test]
+fn a_committed_transfer_keeps_its_slot_until_a_standby_is_enrolled_again() {
+    let mut world = World::new();
+    let mut gate = gate();
+    let record = world.records[&shard(1)];
+    let handoff = Command::Handoff {
+        id: operation(7),
+        shard: shard(1),
+        generation: record.generation,
+        attempts: record.attempts,
+    };
+    let first = tick(&mut gate, &mut world, vec![handoff]);
+    let action = first.admitted[0];
+    assert_eq!(action.kind, ActionKind::Transfer { target: host(3) });
+    world.later(20);
+    world.complete(&action);
+    world.records.get_mut(&shard(1)).unwrap().standby = None;
+    world.states.insert(shard(1), (enrolling(2), None));
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(gate.unreleased().count(), 1);
+    world.later(20);
+    world.records.get_mut(&shard(1)).unwrap().standby = Some(host(2));
+    world.states.insert(shard(1), (ShardState::Protected, None));
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(gate.unreleased().count(), 0);
+}
+
+#[test]
+fn each_admission_clause_refuses_alone_and_its_hold_clears_with_no_operator_action() {
+    type Spoil = fn(&mut World);
+    let cases: [(&str, Spoil, State, Reason); 18] = [
+        (
+            "standby enrolling",
+            |world| {
+                world.states.insert(shard(1), (enrolling(3), None));
+            },
+            State::Held,
+            Reason::Enrolling,
+        ),
+        (
+            "no standby",
+            |world| {
+                world.records.get_mut(&shard(1)).unwrap().standby = None;
+                let state = (ShardState::NoCandidate, Some(Blocker::Headroom));
+                world.states.insert(shard(1), state);
+            },
+            State::Held,
+            Reason::NoStandby,
+        ),
+        (
+            "standby stale",
+            |world| world.hosts.get_mut(&host(3)).unwrap().fresh = false,
+            State::Held,
+            Reason::Stale,
+        ),
+        (
+            "headroom unknown",
+            |world| world.hosts.get_mut(&host(3)).unwrap().recovery = Gauge::Unavailable,
+            State::Held,
+            Reason::Headroom,
+        ),
+        (
+            "headroom full",
+            |world| world.hosts.get_mut(&host(3)).unwrap().recovery = Gauge::known(1, 1),
+            State::Held,
+            Reason::Headroom,
+        ),
+        (
+            "standby color",
+            |world| world.hosts.get_mut(&host(3)).unwrap().placement = placed(3, A),
+            State::Held,
+            Reason::Placement,
+        ),
+        (
+            "standby partition",
+            |world| world.hosts.get_mut(&host(3)).unwrap().placement = placed(1, B),
+            State::Held,
+            Reason::Placement,
+        ),
+        (
+            "stood-by owner not serving",
+            |world| world.entry(3).serving = Some(Serving::Withdrawn),
+            State::Held,
+            Reason::OwnerNotServing,
+        ),
+        (
+            "stood-by owner rolling",
+            |world| world.entry(3).roll_due = Some(true),
+            State::Held,
+            Reason::Roll,
+        ),
+        (
+            "another host in an active roll",
+            |world| world.entry(2).roll_active = Some(true),
+            State::Verifying,
+            Reason::HostCap,
+        ),
+        (
+            "own report stale",
+            |world| world.hosts.get_mut(&host(1)).unwrap().fresh = false,
+            State::Held,
+            Reason::Stale,
+        ),
+        (
+            "own shard not serving",
+            |world| world.entry(1).serving = Some(Serving::Recovering),
+            State::Held,
+            Reason::OwnerNotServing,
+        ),
+        (
+            "another host in flight",
+            |world| world.entry(2).exit = exit(operation(9), ExitStatus::Received),
+            State::Verifying,
+            Reason::HostCap,
+        ),
+        (
+            "store unread",
+            |world| world.inputs.store = false,
+            State::Held,
+            Reason::Store,
+        ),
+        (
+            "listings unread",
+            |world| world.inputs.control_plane = false,
+            State::Held,
+            Reason::ControlPlane,
+        ),
+        (
+            "hosts held",
+            |world| world.inputs.hosts = true,
+            State::Held,
+            Reason::Hosts,
+        ),
+        (
+            "loop warming",
+            |world| world.inputs.warming = true,
+            State::Held,
+            Reason::Rebuilding,
+        ),
+        (
+            "designation this tick",
+            |world| world.inputs.designating = true,
+            State::Held,
+            Reason::Enrolling,
+        ),
+    ];
+    for (name, spoil, state, reason) in cases {
+        let mut world = solo();
+        let mut gate = gate();
+        spoil(&mut world);
+        let held = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        assert_eq!(held.decisions, [Decision::Accepted], "{name}");
+        assert_eq!((held.state, held.reason), (state, Some(reason)), "{name}");
+        assert_eq!(held.admitted, [], "{name}");
+        let mut clean = solo();
+        clean.now_us = world.now_us + 20;
+        let cleared = tick(&mut gate, &mut clean, Vec::new());
+        assert_eq!(admitted_pairs(&cleared), [(1, 1)], "{name}");
+    }
+}
+
+#[test]
+fn an_expired_authorization_holds_and_a_hold_past_its_bound_raises_the_alarm() {
+    let mut world = solo();
+    let mut gate = gate();
+    let command = Command::Start {
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: NEW,
+            until_us: world.now_us + 1,
+        },
+        release: release(1, NEW),
+    };
+    world.inputs.store = false;
+    tick(&mut gate, &mut world, vec![command]);
+    world.inputs.store = true;
+    world.later(10);
+    let expired = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (expired.state, expired.reason),
+        (State::Held, Some(Reason::Authorization))
+    );
+    assert!(!expired.hold_alarm);
+    world.later(5_000);
+    let late = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!((late.state, late.hold_alarm), (State::Held, true));
+    world.later(1);
+    let renewed = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(renewed.decisions, [Decision::Accepted]);
+    assert_eq!(
+        (renewed.state, renewed.hold_alarm, admitted_pairs(&renewed)),
+        (State::Admitting, false, vec![(1, 1)])
+    );
+}
+
+#[test]
+fn the_spacing_bound_delays_a_host_s_next_shard() {
+    let mut world = solo();
+    let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000).unwrap());
+    gate.rebuild([], 0).unwrap();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    world.later(20);
+    world.complete(&first.admitted[0]);
+    let spaced = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (spaced.state, spaced.reason),
+        (State::Verifying, Some(Reason::Spacing))
+    );
+    world.later(1_000);
+    let next = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(admitted_pairs(&next), [(1, 5)]);
+}
+
+#[test]
+fn each_halt_input_latches_until_a_resume_that_finds_it_cleared() {
+    type Spoil = fn(&mut World, &Action);
+    let cases: [(&str, Spoil, Reason, bool); 14] = [
+        (
+            "restart refused",
+            |world, _| world.entry(1).recovery.outcome = Some(RecoveryOutcome::Refused),
+            Reason::RestartRefused,
+            true,
+        ),
+        (
+            "recorded holder hold",
+            |world, _| {
+                let state = (ShardState::Protected, Some(Blocker::RecordedHolderHold));
+                world.states.insert(shard(1), state);
+            },
+            Reason::RestartRefused,
+            true,
+        ),
+        (
+            "retirement request",
+            |world, _| {
+                let state = (
+                    ShardState::RetirementRequested,
+                    Some(Blocker::RetirementRequested),
+                );
+                world.states.insert(shard(1), state);
+            },
+            Reason::RestartRefused,
+            true,
+        ),
+        (
+            "unplanned takeover",
+            |world, _| world.records.get_mut(&shard(2)).unwrap().owner = host(4),
+            Reason::Takeover,
+            false,
+        ),
+        (
+            "unplanned withdrawal at the target",
+            |world, _| {
+                world.renew(host(3));
+                world.entry(3).withdrawal = Some(Withdrawal::Conflict);
+            },
+            Reason::Withdrawal,
+            true,
+        ),
+        (
+            "damaged load",
+            |world, action| {
+                world.complete(action);
+                world.entry(1).retention = damaged();
+            },
+            Reason::LoadDamage,
+            true,
+        ),
+        (
+            "unknown digest",
+            |world, _| world.hosts.get_mut(&host(4)).unwrap().digest = Some([0x77; 32]),
+            Reason::Digest,
+            true,
+        ),
+        (
+            "store regression",
+            |world, _| world.inputs.store_alarm = true,
+            Reason::StoreRegression,
+            true,
+        ),
+        (
+            "held replacement",
+            |world, _| {
+                let state = (ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold));
+                world.states.insert(shard(2), state);
+            },
+            Reason::ReplacementHeld,
+            true,
+        ),
+        (
+            "device hold",
+            |world, _| {
+                let state = (ShardState::Protected, Some(Blocker::DeviceFailureHold));
+                world.states.insert(shard(1), state);
+            },
+            Reason::RestartRefused,
+            true,
+        ),
+        (
+            "progress unverified",
+            |world, _| world.later(10_001),
+            Reason::ProgressUnverified,
+            true,
+        ),
+        (
+            "held recovery",
+            |world, _| world.entry(1).hold = Some(crate::failover::report::Hold::Held),
+            Reason::RestartRefused,
+            true,
+        ),
+        (
+            "held replacement state",
+            |world, _| {
+                world
+                    .states
+                    .insert(shard(2), (ShardState::ReplacementHeld, None));
+            },
+            Reason::ReplacementHeld,
+            true,
+        ),
+        (
+            "correlated hold blocker",
+            |world, _| {
+                let state = (ShardState::NoCandidate, Some(Blocker::CorrelatedHold));
+                world.states.insert(shard(2), state);
+            },
+            Reason::ReplacementHeld,
+            true,
+        ),
+    ];
+    for (name, spoil, reason, persists) in cases {
+        let mut world = solo();
+        let mut gate = gate();
+        let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        let action = first.admitted[0];
+        world.later(1);
+        tick(&mut gate, &mut world, Vec::new());
+        let mut spoiled = world.clone();
+        spoil(&mut spoiled, &action);
+        let halted = tick(&mut gate, &mut spoiled, Vec::new());
+        assert_eq!(
+            (halted.state, halted.reason),
+            (State::Halted, Some(reason)),
+            "{name}"
+        );
+        assert_eq!(gate.halt(), Some(reason), "{name}");
+        let standing = tick(&mut gate, &mut spoiled, vec![Command::Resume]);
+        let expected = (State::Halted, Some(reason));
+        let read = (standing.state, standing.reason);
+        assert_eq!(read == expected, persists, "{name}: {read:?}");
+        if !persists {
+            continue;
+        }
+        let mut clean = solo();
+        clean.now_us = spoiled.now_us + 1;
+        clean.complete(&action);
+        let latched = tick(&mut gate, &mut clean, Vec::new());
+        assert_eq!(latched.state, State::Halted, "{name}");
+        let resumed = tick(&mut gate, &mut clean, vec![Command::Resume]);
+        assert_ne!(resumed.state, State::Halted, "{name}");
+    }
+}
+
+#[test]
+fn an_action_that_resumes_in_place_is_retried_once_after_its_backoff_and_halts_on_a_second_resume()
+{
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let action = first.admitted[0];
+    world.later(1);
+    world.entry(1).exit = exit(action.id, resumed());
+    let held = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (held.state, held.reason),
+        (State::Held, Some(Reason::Resumed))
+    );
+    world.later(100);
+    let retried = tick(&mut gate, &mut world, Vec::new());
+    let retry = retried.admitted[0];
+    assert_eq!(
+        (retry.retry, retry.shard, retry.host),
+        (1, action.shard, action.host)
+    );
+    assert_ne!(retry.id, action.id);
+    assert_eq!(gate.unreleased().count(), 1);
+    world.later(1);
+    world.entry(1).exit = exit(retry.id, resumed());
+    let halted = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (halted.state, halted.reason),
+        (State::Halted, Some(Reason::ResumedTwice))
+    );
+}
+
+#[test]
+fn a_replayed_or_concurrent_command_for_one_action_admits_one_action() {
+    let mut world = World::new();
+    let mut gate = gate();
+    let record = world.records[&shard(2)];
+    let handoff = Command::Handoff {
+        id: operation(7),
+        shard: shard(2),
+        generation: record.generation,
+        attempts: record.attempts,
+    };
+    let first = tick(
+        &mut gate,
+        &mut world,
+        vec![handoff.clone(), handoff.clone()],
+    );
+    world.later(5);
+    let lost_reply = tick(&mut gate, &mut world, vec![handoff]);
+    let mut decisions = first.decisions;
+    decisions.extend(lost_reply.decisions);
+    let action = first.admitted[0];
+    assert_eq!(decisions, [Decision::Admitted(action); 3]);
+    assert_eq!(first.admitted.len() + lost_reply.admitted.len(), 1);
+    let mut world = solo();
+    let mut waved = super::gate();
+    let starts = vec![start(A, release(1, NEW)), start(A, release(1, NEW))];
+    let repeated = tick(&mut waved, &mut world, starts);
+    world.later(1);
+    let again = tick(&mut waved, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(repeated.decisions, [Decision::Accepted, Decision::Accepted]);
+    assert_eq!(again.decisions, [Decision::Accepted]);
+    assert_eq!(repeated.admitted.len() + again.admitted.len(), 1);
+}
+
+#[test]
+fn a_restarted_gate_admits_nothing_before_its_rebuild_and_counts_the_same_flight_after() {
+    let mut world = solo();
+    let mut first = gate();
+    let admitted = tick(&mut first, &mut world, vec![start(A, release(1, NEW))]);
+    let log = admitted.admitted.clone();
+    let mut restarted = Gate::new(bounds());
+    world.later(1);
+    let waiting = tick(&mut restarted, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(waiting.decisions, [Decision::Refused(Reason::Rebuilding)]);
+    assert_eq!(
+        (waiting.state, waiting.reason),
+        (State::Held, Some(Reason::Rebuilding))
+    );
+    assert_eq!(waiting.admitted, []);
+    restarted.rebuild(log.clone(), world.now_us).unwrap();
+    let observation = world.observation();
+    assert_eq!(restarted.flight(&observation), first.flight(&observation));
+    assert_eq!(restarted.unreleased().copied().collect::<Vec<_>>(), log);
+}
+
+#[test]
+fn a_reported_exit_the_gate_never_admitted_counts_its_host_in_flight() {
+    let mut world = solo();
+    world.entry(2).exit = exit(operation(9), ExitStatus::Withdrawn);
+    let mut gate = gate();
+    let outcome = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(
+        (outcome.state, outcome.reason),
+        (State::Verifying, Some(Reason::HostCap))
+    );
+    let observation = world.observation();
+    assert_eq!(gate.flight(&observation).hosts, [host(2)]);
+}
+
+#[test]
+fn two_gates_exceed_the_cap_only_by_actions_no_report_shows_yet() {
+    let mut world = World::new();
+    let (mut one, mut two) = (gate(), gate());
+    let handoff = |world: &World, at: u32, id: u8| {
+        let record = &world.records[&shard(at)];
+        Command::Handoff {
+            id: operation(id),
+            shard: shard(at),
+            generation: record.generation,
+            attempts: record.attempts,
+        }
+    };
+    let command = handoff(&world, 1, 1);
+    let first = tick(&mut one, &mut world, vec![command]);
+    let command = handoff(&world, 2, 2);
+    let second = tick(&mut two, &mut world, vec![command]);
+    assert_eq!(first.admitted.len() + second.admitted.len(), 2);
+    world.entry(1).exit = exit(operation(1), ExitStatus::Received);
+    world.entry(2).exit = exit(operation(2), ExitStatus::Received);
+    world.later(5);
+    let observation = world.observation();
+    for gate in [&one, &two] {
+        assert_eq!(gate.flight(&observation).hosts, [host(1), host(2)]);
+    }
+    let command = handoff(&world, 3, 3);
+    let third = tick(&mut two, &mut world, vec![command]);
+    assert_eq!(third.decisions, [Decision::Refused(Reason::HostCap)]);
+    let command = handoff(&world, 4, 4);
+    let fourth = tick(&mut one, &mut world, vec![command]);
+    assert_eq!(fourth.decisions, [Decision::Refused(Reason::HostCap)]);
+}
+
+#[test]
+fn an_abandoned_action_frees_its_slot() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let id = first.admitted[0].id;
+    world.later(1);
+    let commands = vec![
+        Command::Abandon { id },
+        Command::Abandon { id: operation(3) },
+    ];
+    let abandoned = tick(&mut gate, &mut world, commands);
+    assert_eq!(
+        abandoned.decisions,
+        [Decision::Accepted, Decision::Refused(Reason::Unknown)]
+    );
+    assert!(gate.unreleased().all(|action| action.id != id));
+}
+
+#[test]
+fn the_bounds_refuse_a_zero_cap_or_time_and_a_progress_bound_within_the_window() {
+    assert_eq!(Bounds::new(0, 1, 1, 2, 1, 1, 0), Err(BoundsError::Hosts));
+    assert_eq!(Bounds::new(1, 0, 1, 2, 1, 1, 0), Err(BoundsError::Handoffs));
+    assert_eq!(Bounds::new(1, 1, 0, 2, 1, 1, 0), Err(BoundsError::Window));
+    assert_eq!(Bounds::new(1, 1, 2, 2, 1, 1, 0), Err(BoundsError::Progress));
+    assert_eq!(
+        Bounds::new(1, 1, 1, 2, 0, 1, 0),
+        Err(BoundsError::HoldAlarm)
+    );
+    assert_eq!(Bounds::new(1, 1, 1, 2, 1, 0, 0), Err(BoundsError::Retry));
+    assert!(Bounds::new(1, 1, 1, 2, 1, 1, 0).is_ok());
+}
+
+#[test]
+fn the_gate_takes_no_store_client_or_device_handle() {
+    let sources = [
+        include_str!("../rollout/gate.rs"),
+        include_str!("../rollout/grade.rs"),
+        include_str!("../rollout/formats.rs"),
+    ];
+    let handles = [
+        "store::Client",
+        "restart::Device",
+        "Reconciler<",
+        "StandbyGate",
+        "OperatorRelease",
+        "loss::Provider",
+        "attachments::ControlPlane",
+        "sources::Attacher",
+    ];
+    for source in sources {
+        for handle in handles {
+            assert!(!source.contains(handle), "{handle}");
+        }
+    }
+}
+
+#[test]
+fn the_state_and_reason_tables_list_each_variant_once() {
+    for (at, state) in State::ALL.iter().enumerate() {
+        assert_eq!(*state as usize, at);
+    }
+    for (at, reason) in Reason::ALL.iter().enumerate() {
+        assert_eq!(*reason as usize, at);
+    }
+}

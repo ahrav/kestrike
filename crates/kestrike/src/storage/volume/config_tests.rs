@@ -13,7 +13,7 @@ const VOLUME_UNITS: u64 = 1 << 31;
 #[test]
 fn below_floor_refuses_and_retires() {
     let floor = prefix_floor(3, 1 << 25).expect("a floor");
-    assert_eq!(floor, 2_455_207);
+    assert_eq!(floor, 2_455_215);
     let at_floor = Layout {
         units: floor,
         slots: 3,
@@ -83,6 +83,7 @@ fn below_floor_refuses_and_retires() {
             &holder,
             target,
             own_pair(),
+            crate::failover::records::attachment_seq(own_pair().key),
             Ok(&held),
             &poll_reads(&kept),
             &wide()
@@ -94,6 +95,7 @@ fn below_floor_refuses_and_retires() {
             &holder,
             target,
             own_pair(),
+            crate::failover::records::attachment_seq(own_pair().key),
             Ok(&held),
             &poll_reads(&refused),
             &wide()
@@ -190,12 +192,12 @@ fn the_floor_follows_the_entry_cap_at_every_multiple_of_41_and_each_slot_count()
         assert_eq!(slot_units(entries), units, "{entries} entries");
     }
     for (entries, slots, slot, floor) in [
-        (0, 3, 1, 4),
-        (41, 3, 2, 7),
-        (42, 4, 3, 13),
-        (82, 5, 3, 16),
-        (83, 3, 4, 13),
-        (64, 7, 3, 22),
+        (0, 3, 1, 12),
+        (41, 3, 2, 15),
+        (42, 4, 3, 21),
+        (82, 5, 3, 24),
+        (83, 3, 4, 21),
+        (64, 7, 3, 30),
     ] {
         let layout = Layout {
             units: floor,

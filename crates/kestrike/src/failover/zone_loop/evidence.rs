@@ -3,30 +3,38 @@
 //! - LOST-NEEDS-TWO-CLASSES: [`host_evidence`] returns [`HostEvidence::Lost`] only for a directory retirement,
 //!   or for report silence together with control-plane instance evidence: the instance terminated or shutting down,
 //!   stopping or stopped for the stopped dwell, its status checks impaired for the impaired dwell, or absent from
-//!   consecutive complete listings. Silence alone gives [`HostEvidence::Unknown`], as does a silent host whose
-//!   running instance shows no impaired dwell. A nonretired host also reads `Unknown` when the tick lacks instance
-//!   evidence for it, fresh report or not. A fresh report beside an instance that is ended, stopping, stopped or
-//!   absent gives [`HostEvidence::Conflict`].
+//!   `max(1, absent_ticks)` consecutive complete listings, with `absent_ticks` from the zone's configuration.
+//!   Silence alone gives [`HostEvidence::Unknown`], as does a silent host whose running instance shows no impaired
+//!   dwell. A nonretired host also reads `Unknown` when the tick lacks instance evidence for it, fresh report or
+//!   not: no complete listing on the tick, or an absence counted over zero complete listings. A fresh report, an
+//!   advance stamped at most the fresh window back, gives [`HostEvidence::Conflict`] beside an instance that is
+//!   ended, stopping, stopped or absent from at least one complete listing, and [`HostEvidence::Live`] beside an
+//!   instance listed in any other state, impaired checks included.
 //! - Silence is the elapsed loop time since the host's last stamped advance or, before the first advance, since its
 //!   baseline: the host's first accepted report, or the start of tracking until one arrives. A host the directory
 //!   adds and a host whose first report arrives late each get the whole silent window; a stale first read
 //!   postpones a loss by up to one silent window. The loop stamps each advance with its own time at intake.
-//! - After the host's first accepted report, an advance is a higher sequence of the host's current boot, a report
-//!   of a boot new to the memory's record, or the second higher sequence of a returning boot; the new boot and the
-//!   returning boot each become current. A recorded earlier boot becomes the returning boot on a higher sequence,
-//!   and that report preserves the current boot and the last stamp. An advance clears the returning mark, and a
-//!   higher sequence from another earlier boot moves it. Reports alternating between two recorded boots stamp on
-//!   each advance of the current boot. A delayed report of a boot the memory dropped or never recorded stamps once.
-//! - The memories track the hosts of the directory's own zone. A host of another zone reads as unknown, or as lost
-//!   when the directory retired it.
+//! - The memory keeps each host's boots in the slots the `report::Reader` keeps them in, each with the highest
+//!   sequence the memory recorded from it, and takes each report with the [`BootAdmission`] that
+//!   `Reader::accept_boot` returned for it. After the host's first accepted report, an advance is a higher sequence
+//!   of the current boot, a report of a boot the reader admitted as [`BootAdmission::New`], or the second higher
+//!   sequence since the last advance of another boot the reader keeps; the new boot and the promoted boot each
+//!   become current. The first such higher sequence marks its boot and restarts `answered_us`, and leaves the
+//!   current boot and the last stamp. Each kept boot holds its own mark, and every advance clears them all, so
+//!   between two higher sequences of one boot the memory stamps an advance, on the second at the latest. A report of
+//!   a boot the reader already kept stamps no advance on its first higher sequence, after a restart of the memory
+//!   too; a delayed report of a boot the reader admits as new stamps once.
+//! - [`ReportMemory::track`] keeps a record for every host of the directory's own zone and drops the rest. A host of
+//!   another zone reads as unknown, or as lost when the directory retired it.
 //! - Every dwell restarts on a contrary observation. A listing that shows the instance in a state other than
 //!   stopping or stopped clears its stopped dwell, as does one that shows it stopping after it showed it stopped;
 //!   one whose status checks read other than impaired clears its impaired dwell; one that leaves the instance out
 //!   clears both and counts an absence; one that lists it clears its absence count. A failed listing, a listing
-//!   with two differing rows for one tracked instance, and a listing later than [`LISTING_GAP_TICKS`] ticks of
-//!   elapsed time after the previous one clear all three. A dwell spans consecutive complete listings at most
-//!   [`LISTING_GAP_TICKS`] ticks apart. While listings keep failing or arrive more than [`LISTING_GAP_TICKS`] ticks
-//!   apart, loss based on a dwell or an absence count stays unknown. Retirement establishes loss, and an ended
+//!   with two differing rows for one tracked instance, and a listing outside the listing gap of the previous one
+//!   clear all three. A listing is inside the gap when its tick number is at most [`LISTING_GAP_TICKS`] above the
+//!   previous listing's and its loop time at most [`LISTING_GAP_TICKS`] tick periods after it, neither below; a
+//!   dwell spans consecutive complete listings inside the gap. While listings keep failing or arrive outside the
+//!   gap, loss based on a dwell or an absence count stays unknown. Retirement establishes loss, and an ended
 //!   instance establishes loss when the host meets the silence condition. A directory that names another instance
 //!   for the host restarts its dwells and its silence.
 //! - Each tick, the caller passes its tick number and loop time to every observation, and reads the memories with
@@ -54,11 +62,12 @@ use std::sync::Arc;
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::Health;
 use crate::failover::records::{Host, VolumeId};
-use crate::failover::report::{BOOTS, HostReport};
+use crate::failover::report::{BOOTS, BootAdmission, HostReport};
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, DirectoryState, HostEntry};
 
-/// Dwells and error runs continue across complete listings at most `LISTING_GAP_TICKS` ticks apart.
+/// Dwells and error runs continue across complete listings at most `LISTING_GAP_TICKS` numbered ticks and at most
+/// `LISTING_GAP_TICKS` tick periods of loop time apart, the later listing at no lower tick number or loop time.
 pub const LISTING_GAP_TICKS: u64 = 2;
 
 /// `volume_health` requires at least `max(loss_ticks, LOSS_TICKS_MIN)` consecutive complete observations of
@@ -351,7 +360,10 @@ struct Sample {
 
 impl Sample {
     fn continued_by(self, tick: u64, now_us: u64, gap_us: u64) -> bool {
-        tick >= self.tick && now_us.saturating_sub(self.at_us) <= gap_us
+        let ticks = tick.checked_sub(self.tick);
+        let elapsed_us = now_us.checked_sub(self.at_us);
+        ticks.is_some_and(|ticks| ticks <= LISTING_GAP_TICKS)
+            && elapsed_us.is_some_and(|elapsed_us| elapsed_us <= gap_us)
     }
 }
 
@@ -368,14 +380,23 @@ pub struct ReportMemory {
 struct Seen {
     instance: InstanceId,
     baseline_us: u64,
-    // The last boot is current: each higher sequence of it stamps an advance.
-    boots: Vec<([u8; 16], u64)>,
-    // The recorded earlier boot that most recently sent a higher sequence since the last stamp. Its next higher
-    // sequence makes it current and stamps.
-    returning: Option<[u8; 16]>,
+    // The host's boots in the slots the `report::Reader` keeps them in.
+    boots: [Option<Boot>; BOOTS],
+    // The slot of the current boot: each higher sequence of it stamps an advance.
+    current: Option<usize>,
     latest: Option<Arc<HostReport>>,
     advanced_us: Option<u64>,
     unanswered_us: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Boot {
+    boot: [u8; 16],
+    /// The highest sequence recorded from the boot.
+    sequence: u64,
+    /// The boot sent a higher sequence since the last stamp while another boot was current. Its next higher
+    /// sequence makes it current and stamps.
+    rose: bool,
 }
 
 impl ReportMemory {
@@ -387,8 +408,8 @@ impl ReportMemory {
             let untracked = || Seen {
                 instance: entry.instance,
                 baseline_us: now_us,
-                boots: Vec::with_capacity(BOOTS),
-                returning: None,
+                boots: [None; BOOTS],
+                current: None,
                 latest: None,
                 advanced_us: None,
                 unanswered_us: None,
@@ -398,12 +419,18 @@ impl ReportMemory {
         self.hosts = directory.zone_hosts().map(&mut seen).collect();
     }
 
-    pub fn accepted(&mut self, report: HostReport, now_us: u64) {
+    /// Records `report`, which a `report::Reader` accepted with `admission`. The caller tracks the report's host
+    /// with [`ReportMemory::track`] before the reader admits the report: the reader records the report's sequence in
+    /// any case, and the memory records nothing of a report of an untracked host.
+    pub fn accepted(&mut self, report: HostReport, admission: BootAdmission, now_us: u64) {
         let Some(seen) = self.hosts.get_mut(&report.writer.host) else {
             return;
         };
-        Self::advance(seen, &report, now_us);
-        if seen.boots.last() == Some(&(report.writer.boot, report.sequence)) {
+        Self::advance(seen, &report, admission, now_us);
+        let current = seen.current.and_then(|slot| seen.boots[slot]);
+        if current
+            .is_some_and(|kept| (kept.boot, kept.sequence) == (report.writer.boot, report.sequence))
+        {
             seen.latest = Some(Arc::new(report));
         }
     }
@@ -431,42 +458,52 @@ impl ReportMemory {
         now_us.saturating_sub(since.max(seen.unanswered_us.unwrap_or(0)))
     }
 
-    fn advance(seen: &mut Seen, report: &HostReport, now_us: u64) {
+    fn advance(seen: &mut Seen, report: &HostReport, admission: BootAdmission, now_us: u64) {
         let (boot, sequence) = (report.writer.boot, report.sequence);
-        let Some((current, earlier)) = seen.boots.split_last_mut() else {
-            seen.boots.push((boot, sequence));
+        let (BootAdmission::New { slot } | BootAdmission::Kept { slot }) = admission;
+        let Some(held) = seen.boots.get_mut(slot) else {
+            return;
+        };
+        let arrived = Boot {
+            boot,
+            sequence,
+            rose: false,
+        };
+        let recorded = held.filter(|kept| kept.boot == boot);
+        if let Some(kept) = recorded
+            && sequence <= kept.sequence
+        {
+            return;
+        }
+        *held = Some(arrived);
+        for (other, kept) in seen.boots.iter_mut().enumerate() {
+            if other != slot && kept.is_some_and(|kept| kept.boot == boot) {
+                *kept = None;
+            }
+        }
+        let Some(current) = seen.current else {
+            seen.current = Some(slot);
             seen.baseline_us = now_us;
             return;
         };
-        if current.0 == boot {
-            if sequence > current.1 {
-                current.1 = sequence;
-                seen.returning = None;
-                seen.advanced_us = Some(now_us);
+        let promoted = match (admission, recorded) {
+            (BootAdmission::New { .. }, _) => true,
+            (BootAdmission::Kept { .. }, _) if slot == current => recorded.is_some(),
+            (BootAdmission::Kept { .. }, Some(kept)) => kept.rose,
+            (BootAdmission::Kept { .. }, None) => false,
+        };
+        if promoted {
+            seen.current = Some(slot);
+            for kept in seen.boots.iter_mut().flatten() {
+                kept.rose = false;
             }
-            return;
-        }
-        match earlier.iter().position(|&(earlier, _)| earlier == boot) {
-            Some(at) if sequence <= earlier[at].1 => {}
-            Some(at) if seen.returning == Some(boot) => {
-                seen.boots.remove(at);
-                seen.boots.push((boot, sequence));
-                seen.returning = None;
-                seen.advanced_us = Some(now_us);
-            }
-            Some(at) => {
-                earlier[at].1 = sequence;
-                seen.returning = Some(boot);
-                seen.unanswered_us = Some(now_us);
-            }
-            None => {
-                if seen.boots.len() == BOOTS {
-                    seen.boots.remove(0);
-                }
-                seen.boots.push((boot, sequence));
-                seen.returning = None;
-                seen.advanced_us = Some(now_us);
-            }
+            seen.advanced_us = Some(now_us);
+        } else {
+            seen.boots[slot] = Some(Boot {
+                rose: true,
+                ..arrived
+            });
+            seen.unanswered_us = Some(now_us);
         }
     }
 
@@ -643,7 +680,9 @@ pub struct VolumeJudgement {
     pub others: usize,
     /// The tick's listing is complete and every volume in `named` outside the shard's own has a health value.
     /// `ZoneLoop::observe` also requires the tick to read the census, every shard's records and the record of every
-    /// listed volume it looks up, and to find a shard record for every census slot of a directory shard. A looked-up
+    /// listed volume it looks up, and to find a shard record for every census slot of a directory shard, on a call
+    /// that makes the lookups: one where a read shard's active volume has an error run on the tick or a read shard
+    /// holds a later-generation receipt. A call that makes no lookup judges every shard incomplete. A looked-up
     /// volume the store holds no record of leaves a judgement incomplete while a receipt reads `Issued`, until that
     /// receipt leaves `Issued`: for every shard of the zone but the issuer of a later-generation receipt, whose own
     /// create may have made the volume and whose retry of the same token settles it. With no such receipt the volume
@@ -665,8 +704,8 @@ pub struct VolumeJudgement {
     /// `ZoneLoop::observe` found the active volume lost on a complete judgement whose `streak` reached
     /// [`loss_run`], and lost on every judgement of the same active volume since, on consecutive ticks. A
     /// confirmation first earned on a tick lasts on that tick only through complete judgements; one carried from the
-    /// tick before lasts through the tick. A call that could not judge the shard and a call whose directory admission
-    /// failed end it. [`VolumeMemory::judge`] and [`VolumeMemory::judge_each`] return `false`.
+    /// tick before lasts through the tick's judgements while each reads the volume lost. A call that could not judge
+    /// the shard and a call whose directory admission failed end it. [`VolumeMemory::judge`] and [`VolumeMemory::judge_each`] return `false`.
     pub confirmed: bool,
 }
 
@@ -681,7 +720,8 @@ pub(crate) struct ViewRun {
     pub(crate) views: u32,
     /// [`VolumeJudgement::confirmed`] of the last judgement.
     pub(crate) confirmed: bool,
-    /// The confirmation the run carried into `tick` from the tick before.
+    /// The confirmation the run carried into `tick` from the tick before, while every judgement on `tick` since
+    /// read the volume lost; it implies `confirmed`.
     pub(crate) entered: bool,
 }
 
@@ -727,7 +767,7 @@ impl ViewRun {
             tick,
             views,
             confirmed: lost && ((complete && views >= needed) || entered),
-            entered,
+            entered: entered && lost,
         }
     }
 }

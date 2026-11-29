@@ -228,8 +228,7 @@ fn a_dropped_supervisor_kills_and_reaps_its_running_child() {
 
 #[test]
 fn a_child_holds_no_descriptor_of_a_lock_its_parent_holds() {
-    let dir = std::env::temp_dir().join(format!("exact-child-locks-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "exact-child-locks", 0o700);
     let lock = DeviceLock::acquire(&dir, "0000:00:1f.0").unwrap();
     let outcome = ExactChild::spawn(
         CONTROL,

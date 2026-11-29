@@ -201,6 +201,16 @@ def model_digests():
     return {str(path.relative_to(ROOT)): sha256(path) for path in model_files()}
 
 
+def write_output(path, text):
+    """Write `text` to `path` through `scripts/hit-gate.py`'s `write_receipt`, which replaces a regular file by a
+    renamed sibling and refuses a destination that is a link or special file or whose directory is a link."""
+    gate = load("hit_gate", ROOT / "scripts/hit-gate.py")
+    try:
+        gate.write_receipt(path, text)
+    except gate.Refusal as error:
+        raise Refusal(TOOL_FAILURE, str(error)) from error
+
+
 def load(name, path):
     """Execute the module at `path` as `name` and return it; a module that cannot be loaded, or that raises while it
     executes, is a tool failure."""
@@ -370,8 +380,8 @@ def identity(args):
         record["shard"] = {"index": args.shard, "ci": shard_attempt(),
                            "output": str((evidence / "quint").resolve()),
                            "executable": str(Path(args.quint).resolve())}
-    (evidence / "identity.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
-    (evidence / "pins.txt").write_text("\n".join([
+    write_output(evidence / "identity.json", json.dumps(record, indent=2, sort_keys=True) + "\n")
+    write_output(evidence / "pins.txt", "\n".join([
         f"- {record['java']['version']} at {args.java}; install sha256 {record['java']['install']['sha256']}",
         f"- node {record['node']['version']} at {args.node}; install sha256 {record['node']['install']['sha256']}",
         f"- apalache at {record['apalache']['path']}; install sha256 {record['apalache']['install']['sha256']}",
@@ -502,8 +512,9 @@ def judge(evidence, expected, record, revision=None, *, pinned=True):
     return mark_blocked(outcomes, expected)
 
 
-def judge_cases(evidence, expected, record, revision, check, cases, *, pinned, shard=None, evidence_digest=None):
-    """Judge one exact case set; read imported artifacts only under the evidence directory."""
+def judge_cases(evidence, expected, record, revision, check, cases, *, pinned, shard=None, evidence_digest=None, ci=None):
+    """Judge one exact case set; read imported artifacts only under the evidence directory. A shard's records must name
+    `ci`, the run and attempt the join judges."""
     check_identity(expected, record)
     try:
         argv = (evidence / "quint.argv").read_text().splitlines()
@@ -522,7 +533,7 @@ def judge_cases(evidence, expected, record, revision, check, cases, *, pinned, s
     else:
         marker = record.get("shard")
         if not isinstance(marker, dict) or type(marker.get("index")) is not int or marker["index"] != shard \
-                or marker.get("ci") != shard_attempt():
+                or marker.get("ci") != ci:
             raise Refusal(TOOL_FAILURE, f"Quint shard {shard} records another shard, run or attempt")
         output = producer_path(marker.get("output"))
         executable = producer_path(marker.get("executable"))
@@ -547,7 +558,7 @@ def judge_cases(evidence, expected, record, revision, check, cases, *, pinned, s
     results = read_json(evidence / "results.json")
     if results.get("revision") != revision:
         raise Refusal(TOOL_FAILURE, f"runner revision {results.get('revision')!r} differs from receipt revision {revision!r}")
-    if shard is not None and results.get("ci") != shard_attempt():
+    if shard is not None and results.get("ci") != ci:
         raise Refusal(TOOL_FAILURE, f"Quint shard {shard}'s results record another run or attempt")
     if results.get("failure") is not None:
         raise Refusal(MISMATCH, f"the runner's record names a failure: {results.get('failure')}")
@@ -575,10 +586,11 @@ def mark_blocked(outcomes, expected):
     return outcomes
 
 
-def judge_shards(evidence, expected, revision, shards, *, pinned):
-    """Rejudge every artifact for the same attempt before forming a full Quint receipt. Each shard that passes adds
-    its manifest entry to `shards`, in index order, so a refusal leaves the entries of the shards judged before it."""
-    ci = shard_attempt()
+def judge_shards(evidence, expected, revision, shards, *, pinned, ci=None):
+    """Rejudge every artifact of the attempt `ci`, this assembly's `shard_attempt()` by default, before forming a full
+    Quint receipt. Each shard that passes adds its manifest entry to `shards`, in index order, so a refusal leaves the
+    entries of the shards judged before it."""
+    ci = shard_attempt() if ci is None else ci
     directory = evidence / "shards"
     names = {index: f"quint-shard-{index}-{ci['GITHUB_RUN_ID']}-{ci['GITHUB_RUN_ATTEMPT']}" for index in SHARDS}
     if directory.is_symlink() or {path.name for path in directory.iterdir()} != set(names.values()):
@@ -594,7 +606,7 @@ def judge_shards(evidence, expected, revision, shards, *, pinned):
         record = read_json(raw / "identity.json")
         digest = hashlib.sha256()
         judged = judge_cases(raw, expected, record, revision, check, shard_cases(cases, index),
-                             pinned=pinned, shard=index, evidence_digest=digest)
+                             pinned=pinned, shard=index, evidence_digest=digest, ci=ci)
         if outcomes.keys() & judged.keys():
             raise Refusal(TOOL_FAILURE, "Quint shard results overlap")
         outcomes.update(judged)
@@ -632,16 +644,17 @@ def pins(evidence, revision):
     return ",\n".join(lines)
 
 
-def derive(evidence, revision, *, pinned=True):
+def derive(evidence, revision, *, pinned=True, ci=None):
     """Judge the evidence directory and return the report and the receipt it supports, writing neither. `pinned` false
-    leaves out the comparisons with the `cases` map."""
+    leaves out the comparisons with the `cases` map; `ci` names the run and attempt whose shards the join judges, this
+    assembly's `shard_attempt()` by default."""
     code, reason, results, expected, completion = CREDITED, None, {}, {}, "completed"
     shards = None
     try:
         expected = read_json(EXPECTED)
         if (evidence / "shards").is_dir():
             shards = {}
-            results = judge_shards(evidence, expected, revision, shards, pinned=pinned)
+            results = judge_shards(evidence, expected, revision, shards, pinned=pinned, ci=ci)
         else:
             results = judge(evidence, expected, read_json(evidence / "identity.json"), revision, pinned=pinned)
     except Refusal as refusal:
@@ -768,11 +781,11 @@ def main(argv=None):
             return print_pins(evidence, revision)
         report, receipt = derive(evidence, revision)
         if "shards" in report:
-            (evidence / "quint-shards.json").write_text(shard_manifest(report["shards"]))
-            (evidence / "pins.txt").write_text("\n".join(receipt["tool"]["provenance"]) + "\n")
-        (evidence / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+            write_output(evidence / "quint-shards.json", shard_manifest(report["shards"]))
+            write_output(evidence / "pins.txt", "\n".join(receipt["tool"]["provenance"]) + "\n")
+        write_output(evidence / "report.json", json.dumps(report, indent=2, sort_keys=True) + "\n")
         receipt["inputs"]["report.json"] = sha256(evidence / "report.json")
-        (evidence / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+        write_output(evidence / "receipt.json", json.dumps(receipt, indent=2, sort_keys=True) + "\n")
     except (Refusal, OSError, KeyError) as error:
         print(f"judge-quint: {error}", file=sys.stderr)
         return TOOL_FAILURE

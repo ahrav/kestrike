@@ -4,17 +4,17 @@
 //! - DERIVED-KEYS-ONLY: each projection holds one key of each of its own kinds per listed host. The host projection
 //!   ([`HostProjection`]) holds the heartbeat key and the probe key of every listed host, which a host's agent
 //!   verifies its peers' heartbeats and probe messages with; the reconciler projection ([`ReconcilerProjection`])
-//!   holds the report key of every listed host, which reports are verified with. Each projection refuses a key
-//!   tagged with the other's kinds and a key value an earlier key of the same listing holds, and neither type has a
-//!   field for a host key. The directory checks tags and values within one listing, not derivation and not key
-//!   history: the distribution that builds each [`DerivedKey`] derives it from the listed host's own host key
-//!   ([`BeatKey::derive`], [`ProbeKey::derive`], [`ReportKey::derive`]), never gives one host's key to another host
-//!   in any version, and hands each holder only its projection. Under that premise a host holds no other host's
-//!   report key and cannot seal that host's reports, and the reconciler holds no heartbeat or probe key. The keys
-//!   are symmetric, so a projection's holder can seal the messages its own key set authenticates: the reconciler
-//!   projection's holder can seal reports of every listed host, those of other zones included, and a host agent can
-//!   seal heartbeats and probe messages of every listed host. A projection's `Debug` lists host numbers and prints
-//!   no key.
+//!   holds the report key of every listed host, which reports are verified with, and its planned-request key, which
+//!   the deploy phase seals each request with. Each projection refuses a key tagged with the other's kinds and a
+//!   key value an earlier key of the same listing holds, and neither type has a field for a host key. The directory
+//!   checks tags and values within one listing, not derivation and not key history: the distribution that builds
+//!   each [`DerivedKey`] derives it from the listed host's own host key ([`BeatKey::derive`], [`ProbeKey::derive`],
+//!   [`ReportKey::derive`], [`RequestKey::value`]), never gives one host's key to another host in any version, and
+//!   hands each holder only its projection. Under that premise a host holds no other host's report key and cannot
+//!   seal that host's reports, and the reconciler holds no heartbeat or probe key. The keys are symmetric, so a
+//!   projection's holder can seal the messages its own key set authenticates: the reconciler projection's holder
+//!   can seal reports of every listed host, those of other zones included, and a host agent can seal heartbeats and
+//!   probe messages of every listed host. A projection's `Debug` lists host numbers and prints no key.
 //! - ONE-IDENTITY: a directory lists each host number, each instance and each shard once, and every shard in the
 //!   directory's zone. [`Directory::succeeds`] admits a later directory only at a higher version of the same zone
 //!   that lists every host the earlier one listed, each with the instance and the zone it named before and a retired
@@ -40,6 +40,7 @@ use crate::failover::arbiter::Partition;
 use crate::failover::attachments::InstanceId;
 use crate::failover::detect::beat::BeatKey;
 use crate::failover::detect::probe::ProbeKey;
+use crate::failover::planned::RequestKey;
 use crate::failover::records::{Host, Layout, LayoutRefusal};
 use crate::failover::report::{MAX_ENTRIES, ReportKey};
 use crate::failover::standbys::{MAX_SLOTS, Zone};
@@ -98,6 +99,8 @@ pub enum DerivedKey {
     Heartbeat(BeatKey),
     Probe(ProbeKey),
     Report(ReportKey),
+    /// The derived value of a host's planned-request key, [`RequestKey::value`].
+    Request([u8; 32]),
 }
 
 /// A directory's contents before [`Directory::new`] checks them.
@@ -164,6 +167,7 @@ impl DerivedKey {
             Self::Heartbeat(key) => key.0,
             Self::Probe(key) => key.0,
             Self::Report(key) => key.0,
+            Self::Request(value) => *value,
         }
     }
 }
@@ -230,10 +234,12 @@ pub struct HostProjection {
     probes: BTreeMap<Host, ProbeKey>,
 }
 
-/// The reconciler's projection: every listed host's report key. Its `Debug` lists host numbers only.
+/// The reconciler's projection: every listed host's report key and planned-request key. Its `Debug` lists host
+/// numbers only.
 #[derive(Clone)]
 pub struct ReconcilerProjection {
     reports: BTreeMap<Host, ReportKey>,
+    requests: BTreeMap<Host, [u8; 32]>,
 }
 
 /// Checks `keys` in list order: `place` keeps each key or refuses it, then a key value an earlier key holds is
@@ -253,6 +259,20 @@ fn collect_keys(
     Ok(())
 }
 
+fn paired<A, B>(
+    left: &BTreeMap<Host, A>,
+    right: &BTreeMap<Host, B>,
+) -> Result<(), DirectoryRefusal> {
+    let unpaired = (left.keys())
+        .filter(|host| !right.contains_key(host))
+        .chain(right.keys().filter(|host| !left.contains_key(host)))
+        .min();
+    match unpaired {
+        Some(host) => Err(DirectoryRefusal::MissingKey(*host)),
+        None => Ok(()),
+    }
+}
+
 /// Keeps `key` as `host`'s key of one kind, refusing a second one.
 fn first<K>(held: &mut BTreeMap<Host, K>, host: Host, key: K) -> Result<(), DirectoryRefusal> {
     match held.insert(host, key) {
@@ -268,16 +288,12 @@ impl sealed::Sealed for HostProjection {
         collect_keys(keys, |host, key| match key {
             DerivedKey::Heartbeat(key) => first(&mut heartbeats, host, key),
             DerivedKey::Probe(key) => first(&mut probes, host, key),
-            DerivedKey::Report(_) => Err(DirectoryRefusal::ForeignKey(host)),
+            DerivedKey::Report(_) | DerivedKey::Request(_) => {
+                Err(DirectoryRefusal::ForeignKey(host))
+            }
         })?;
-        let unpaired = (heartbeats.keys())
-            .filter(|host| !probes.contains_key(host))
-            .chain(probes.keys().filter(|host| !heartbeats.contains_key(host)))
-            .min();
-        match unpaired {
-            Some(host) => Err(DirectoryRefusal::MissingKey(*host)),
-            None => Ok(Self { heartbeats, probes }),
-        }
+        paired(&heartbeats, &probes)?;
+        Ok(Self { heartbeats, probes })
     }
 }
 
@@ -288,16 +304,18 @@ impl Projection for HostProjection {
 }
 
 impl sealed::Sealed for ReconcilerProjection {
-    const KINDS: usize = 1;
+    const KINDS: usize = 2;
     fn project(keys: Vec<(Host, DerivedKey)>, _: sealed::Permit) -> Result<Self, DirectoryRefusal> {
-        let mut reports = BTreeMap::new();
+        let (mut reports, mut requests) = (BTreeMap::new(), BTreeMap::new());
         collect_keys(keys, |host, key| match key {
             DerivedKey::Report(key) => first(&mut reports, host, key),
+            DerivedKey::Request(value) => first(&mut requests, host, value),
             DerivedKey::Heartbeat(_) | DerivedKey::Probe(_) => {
                 Err(DirectoryRefusal::ForeignKey(host))
             }
         })?;
-        Ok(Self { reports })
+        paired(&reports, &requests)?;
+        Ok(Self { reports, requests })
     }
 }
 
@@ -323,9 +341,21 @@ impl ReconcilerProjection {
         self.reports.get(&host).copied()
     }
 
-    fn same_key(&self, other: &Self, host: Host) -> bool {
+    /// The planned-request key of `host`.
+    pub fn request(&self, host: Host) -> Option<RequestKey> {
+        self.requests.get(&host).map(RequestKey::of)
+    }
+
+    fn same_report_key(&self, other: &Self, host: Host) -> bool {
         match (self.reports.get(&host), other.reports.get(&host)) {
             (Some(key), Some(other)) => bool::from(key.0.ct_eq(&other.0)),
+            _ => false,
+        }
+    }
+
+    fn same_request_key(&self, other: &Self, host: Host) -> bool {
+        match (self.requests.get(&host), other.requests.get(&host)) {
+            (Some(value), Some(other)) => bool::from(value.ct_eq(other)),
             _ => false,
         }
     }
@@ -529,7 +559,7 @@ impl<P> Directory<P> {
 }
 
 impl Directory<ReconcilerProjection> {
-    /// Whether this directory repeats `held`, report keys included.
+    /// Whether this directory repeats `held`, report and request keys included.
     pub fn repeats(&self, held: &Self) -> bool {
         let Self {
             version,
@@ -546,13 +576,14 @@ impl Directory<ReconcilerProjection> {
             && *host_roles_max == held.host_roles_max
             && *hosts == held.hosts
             && *shards == held.shards
-            && hosts
-                .iter()
-                .all(|entry| keys.same_key(&held.keys, entry.host))
+            && hosts.iter().all(|entry| {
+                keys.same_report_key(&held.keys, entry.host)
+                    && keys.same_request_key(&held.keys, entry.host)
+            })
     }
 
     pub fn rekeyed(&self, prior: &Self) -> Vec<Host> {
-        let changed = |entry: &&HostEntry| !self.keys.same_key(&prior.keys, entry.host);
+        let changed = |entry: &&HostEntry| !self.keys.same_report_key(&prior.keys, entry.host);
         (prior.hosts.iter())
             .filter(changed)
             .map(|entry| entry.host)

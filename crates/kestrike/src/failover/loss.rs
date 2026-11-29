@@ -127,7 +127,7 @@ pub trait Provider {
     fn create(&mut self, token: &str, layout: Layout) -> Result<VolumeId, CreateError>;
 }
 
-const RECEIPT_VERSION: u16 = 1;
+pub(crate) const RECEIPT_VERSION: u16 = 1;
 /// A receipt's encoded length.
 pub const RECEIPT_LEN: usize = 4 + 2 + 16 + 4 + 4 + 4 + 20 + 1 + 1 + 1 + VOLUME;
 

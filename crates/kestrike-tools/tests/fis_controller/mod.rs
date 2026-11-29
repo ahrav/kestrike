@@ -3,15 +3,26 @@
 //! reads the checks make without a check of their own in [`reads`], each bound in [`bounds`], the lane's
 //! close over hardware manifests in [`close`], the campaign budget of the checked-in profiles in
 //! [`budget`], and the module's source in [`source`].
+//!
+//! The cases of the FIS controller's library: the section's rules, the whole-file write, the custody
+//! marker, the marks, the deadline rules, the fakes of the seam, and the named cases of the write's
+//! and the poll's rules. Each expected value is the rule's on the row's input.
 
 #![cfg(target_os = "linux")]
 
 mod bounds;
 mod budget;
 mod close;
+mod deadlines;
+mod fakes;
+mod marker;
+mod marks;
 mod reads;
 mod rejections;
+mod section;
+mod self_test;
 mod source;
+mod whole;
 
 use std::path::Path;
 
