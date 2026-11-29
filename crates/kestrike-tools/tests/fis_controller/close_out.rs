@@ -65,10 +65,7 @@ fn the_quarantine_marker_is_armed_before_the_start_and_lifted_by_a_confirmed_end
     assert!(closed.get("quarantine").is_none(), "{closed:?}");
 
     let mut scene = Scene::new("close-unknown", LATENCY);
-    let aws = Aws {
-        start: false,
-        ..Aws::default()
-    };
+    let aws = unstarted();
     let closed = scene.closed(Run {
         aws,
         ..Run::default()
@@ -110,7 +107,7 @@ fn an_arming_that_fails_sends_no_start_and_discovers_none() {
     assert!(closed.get("start_unconfirmed").is_none());
     assert!(closed.get("quarantine").is_none(), "{closed:?}");
     assert!(
-        fs::symlink_metadata(&closed.marker_path).is_err(),
+        crate::fis_support::absent(&closed.marker_path),
         "the planted link is gone"
     );
     assert_eq!(fs::read_to_string(&elsewhere).expect("reads"), "kept");
@@ -126,7 +123,15 @@ fn a_marker_that_cannot_be_lifted_keeps_the_host_quarantined_and_exits_held() {
     });
     assert_eq!(closed.code(), 4, "{closed:?}");
     assert_eq!(closed.text("verdict"), "INVALID");
-    assert!(closed.text("quarantine").contains(" stays: "), "{closed:?}");
+    assert_eq!(
+        closed.text("quarantine"),
+        format!(
+            "{} stays: [Errno 21] Is a directory: '{}'",
+            scene.marker().display(),
+            scene.marker().display()
+        ),
+        "{closed:?}"
+    );
     assert!(closed.marker_path.is_dir());
 }
 
@@ -200,6 +205,19 @@ fn a_cleanup_that_fails_partway_still_leaves_the_quarantine_marker_and_the_recei
     );
     assert_eq!(closed.code(), 4, "{closed:?}");
     assert!(closed.get("fault_end_unconfirmed").is_none(), "{closed:?}");
+    assert_eq!(
+        (
+            closed.written_text("verdict"),
+            closed.written_text("first_failure"),
+            closed.written_text("status")
+        ),
+        (
+            "INVALID".to_owned(),
+            "vol-0123456789abcdef0 is not tagged disposable".to_owned(),
+            "CONTROLLER_LOST".to_owned()
+        ),
+        "the escaped arm sets the status over the earlier refusal, which stays first"
+    );
     let record = closed.marker_record();
     let custody = closed.marker_text();
     assert!(custody.contains("may still hold the devices"), "{custody}");
@@ -302,14 +320,8 @@ fn written_twice(label: &str, signals: Vec<(usize, Signal)>) -> (Closed, usize) 
     let delivered = store();
     let mut writes = scene.writes(Some(delivered));
     writes.signals = signals;
-    let closed = scene.closed_over(
-        Run {
-            signal: Some(("none", 0, delivered)),
-            ..Run::default()
-        },
-        Vec::new(),
-        &writes,
-    );
+    scene.signals = Some(delivered);
+    let closed = scene.closed_over(Run::default(), Vec::new(), &writes);
     let count = writes.receipt_writes();
     assert_eq!(
         delivered.stored(),
@@ -537,10 +549,10 @@ const SIGNALLED: &str = "the controller was interrupted by signal 15";
 fn signalled(label: &str, aws: Aws, taps: Vec<Tap>) -> Closed {
     let mut scene = Scene::new(label, LATENCY);
     let delivered = store();
+    scene.signals = Some(delivered);
     scene.closed_with(
         Run {
             aws,
-            signal: Some(("none", 0, delivered)),
             ..Run::default()
         },
         taps,
@@ -561,10 +573,10 @@ fn interrupted(closed: &Closed, point: &str, during: bool) {
         "{point}: the confirmed end lifts the marker"
     );
     assert!(closed.get("quarantine").is_none(), "{point}");
-    assert!(
-        closed.err.contains("receipt: "),
-        "{point}: {:?}",
-        closed.err
+    assert_eq!(
+        closed.err,
+        format!("receipt: {}\n", closed.receipt_path.display()),
+        "{point}"
     );
 }
 
@@ -777,10 +789,9 @@ fn each_exit_code_follows_the_section_and_the_marker() {
         (closed.code(), closed.out.as_str()),
         (0, "fis-read-latency: HELD\n")
     );
-    assert!(
-        closed.err.ends_with("fis-fis-read-latency-e1.json\n"),
-        "{:?}",
-        closed.err
+    assert_eq!(
+        closed.err,
+        format!("receipt: {}\n", closed.receipt_path.display())
     );
 
     let lane = LanePlan {
@@ -811,10 +822,7 @@ fn each_exit_code_follows_the_section_and_the_marker() {
         format!("fis-read-latency: DISPROVEN: {}\n", first_failure(&closed))
     );
 
-    let aws = Aws {
-        start: false,
-        ..Aws::default()
-    };
+    let aws = unstarted();
     let closed = ended(
         "close-code-inconclusive",
         Run {
@@ -870,11 +878,11 @@ fn each_exit_code_follows_the_section_and_the_marker() {
         exit: -9,
         ..Closing::of(&lane)
     };
+    scene.signals = Some(delivered);
     let closed = scene.closed_with(
         Run {
             lane,
             closing: Some(closing),
-            signal: Some(("none", 0, delivered)),
             ..Run::default()
         },
         vec![Tap::signal("delete-experiment-template", 1, When::Before)],
@@ -903,13 +911,13 @@ fn a_phase_s_interruption_is_the_first_failure_and_a_failure_recorded_before_it_
 
     let mut scene = Scene::new("close-phase-standing", LATENCY);
     let delivered = store();
+    scene.signals = Some(delivered);
     let closed = scene.closed_with(
         Run {
             plan: Plan {
                 run_seconds: Some(100.0),
                 ..Plan::default()
             },
-            signal: Some(("none", 0, delivered)),
             ..Run::default()
         },
         vec![Tap::signal("stop-experiment", 1, When::Before)],
@@ -935,10 +943,8 @@ fn a_signal_stored_behind_a_return_of_the_run_is_recorded_ahead_of_its_error() {
         .plane
         .clock
         .signal_at(at, Signal::Terminate, delivered);
-    let closed = scene.closed(Run {
-        signal: Some(("none", 0, delivered)),
-        ..Run::default()
-    });
+    scene.signals = Some(delivered);
+    let closed = scene.closed(Run::default());
     let looks = handle.failed_looks();
     let first = looks.first().copied().expect("a look at the case failed");
     assert_eq!(
@@ -1016,13 +1022,8 @@ fn a_late_start_whose_stop_returns_an_error_leaves_the_fault_end_unconfirmed() {
         if panics {
             taps.push(Tap::panic("stop-experiment", 1));
         }
-        let closed = scene.closed_with(
-            Run {
-                signal: Some(("none", 0, delivered)),
-                ..Run::default()
-            },
-            taps,
-        );
+        scene.signals = Some(delivered);
+        let closed = scene.closed_with(Run::default(), taps);
         assert_eq!(
             closed.flag("fault_end_unconfirmed"),
             panics,
@@ -1042,15 +1043,7 @@ fn a_late_start_whose_stop_returns_an_error_leaves_the_fault_end_unconfirmed() {
 #[test]
 fn a_signal_behind_the_marker_s_end_is_taken_before_the_receipt_s_one_write() {
     for (label, aws, code, stands) in [
-        (
-            "close-marker-signal-kept",
-            Aws {
-                start: false,
-                ..Aws::default()
-            },
-            5,
-            true,
-        ),
+        ("close-marker-signal-kept", unstarted(), 5, true),
         ("close-marker-signal-quiet", Aws::default(), 0, false),
     ] {
         let mut scene = Scene::new(label, LATENCY);
@@ -1059,10 +1052,10 @@ fn a_signal_behind_the_marker_s_end_is_taken_before_the_receipt_s_one_write() {
         if stands {
             writes.marker_signal = Some((2, Signal::Terminate));
         }
+        scene.signals = Some(delivered);
         let closed = scene.closed_over(
             Run {
                 aws,
-                signal: Some(("none", 0, delivered)),
                 ..Run::default()
             },
             Vec::new(),
@@ -1097,14 +1090,8 @@ fn a_second_write_that_fails_behind_a_signal_leaves_no_receipt_and_the_interrupt
     let mut writes = scene.writes(Some(delivered));
     writes.signals = vec![(1, Signal::Terminate)];
     writes.refused = vec![2];
-    let closed = scene.unwritten_over(
-        Run {
-            signal: Some(("none", 0, delivered)),
-            ..Run::default()
-        },
-        Vec::new(),
-        &writes,
-    );
+    scene.signals = Some(delivered);
+    let closed = scene.unwritten_over(Run::default(), Vec::new(), &writes);
     assert_eq!(writes.receipt_writes(), 2);
     assert!(
         closed.receipt.is_none(),
@@ -1123,17 +1110,46 @@ fn a_second_write_that_fails_behind_a_signal_leaves_no_receipt_and_the_interrupt
         first_failure(&closed),
         "the controller was interrupted by signal 15 during cleanup"
     );
+
+    let mut scene = Scene::new("close-second-unsynced", LATENCY);
+    let delivered = store();
+    let mut writes = scene.writes(Some(delivered));
+    writes.signals = vec![(1, Signal::Terminate)];
+    writes.refused = vec![2];
+    writes.unsynced = vec![2];
+    scene.signals = Some(delivered);
+    let closed = scene.unwritten_over(Run::default(), Vec::new(), &writes);
+    assert!(
+        closed.receipt.is_none(),
+        "the removal stands though its sync failed"
+    );
+    let log = writes.log.borrow();
+    let from = log
+        .iter()
+        .position(|logged| logged == "receipt 2")
+        .expect("the second write");
+    assert_eq!(
+        log[from + 1..]
+            .iter()
+            .filter(|logged| *logged == "refused")
+            .count(),
+        1,
+        "the removal's sync is refused once and passed over: {log:?}"
+    );
+    assert_eq!(closed.code(), 5, "{closed:?}");
+    assert_eq!(
+        first_failure(&closed),
+        "the controller was interrupted by signal 15 during cleanup"
+    );
 }
 
 #[test]
 fn a_signal_in_cleanup_stands_ahead_of_a_failure_that_escapes_cleanup() {
     let mut scene = Scene::new("close-signal-escape", LATENCY);
     let delivered = store();
+    scene.signals = Some(delivered);
     let closed = scene.closed_with(
-        Run {
-            signal: Some(("none", 0, delivered)),
-            ..Run::default()
-        },
+        Run::default(),
         vec![
             Tap::signal("delete-experiment-template", 1, When::Before),
             Tap::panic("list-experiments", 1),
@@ -1148,6 +1164,17 @@ fn a_signal_in_cleanup_stands_ahead_of_a_failure_that_escapes_cleanup() {
         "panic: a planted panic at list-experiments 1"
     );
     assert_eq!(closed.code(), 5, "{closed:?}");
+    assert_eq!(closed.deleted, ["EXT1"], "the deletion was confirmed");
+    assert_eq!(
+        closed.written().get("fault_end_unconfirmed").cloned(),
+        Some(Value::Bool(true)),
+        "a restored experiment behind a confirmed deletion: the panic leaves the end unconfirmed"
+    );
+    assert!(closed.marker_text().contains("after the episode"));
+    assert_eq!(
+        closed.text("quarantine"),
+        closed.marker_path.display().to_string()
+    );
 }
 
 #[test]
@@ -1183,14 +1210,8 @@ fn a_signal_behind_the_last_write_or_within_a_failed_write_leaves_the_exit_and_t
         (2, Signal::Interrupt),
         (3, Signal::Terminate),
     ];
-    let closed = scene.closed_over(
-        Run {
-            signal: Some(("none", 0, delivered)),
-            ..Run::default()
-        },
-        Vec::new(),
-        &writes,
-    );
+    scene.signals = Some(delivered);
+    let closed = scene.closed_over(Run::default(), Vec::new(), &writes);
     assert_eq!(
         (closed.code(), writes.receipt_writes()),
         (5, 3),
@@ -1207,16 +1228,26 @@ fn a_signal_behind_the_last_write_or_within_a_failed_write_leaves_the_exit_and_t
     let mut writes = scene.writes(Some(delivered));
     writes.signals = vec![(1, Signal::Terminate)];
     writes.refused = vec![1];
-    let closed = scene.unwritten_over(
-        Run {
-            signal: Some(("none", 0, delivered)),
-            ..Run::default()
-        },
-        Vec::new(),
-        &writes,
-    );
+    scene.signals = Some(delivered);
+    let closed = scene.unwritten_over(Run::default(), Vec::new(), &writes);
     assert_eq!(closed.code(), 1, "the section's code: {closed:?}");
-    assert!(first_failure(&closed).contains("could not be written"));
+    let receipt = scene.receipt_path();
+    let sentence = format!(
+        "the receipt {} could not be written: [Errno 28] No space left on device",
+        receipt.display()
+    );
+    assert_eq!(first_failure(&closed), sentence);
+    assert_eq!(
+        closed.err,
+        format!(
+            "receipt unwritten: {}: [Errno 28] No space left on device\n",
+            receipt.display()
+        )
+    );
+    assert_eq!(
+        closed.out,
+        format!("fis-read-latency: INCONCLUSIVE: {sentence}\n")
+    );
     assert_eq!(delivered.stored(), Some(Signal::Terminate));
 }
 
@@ -1319,6 +1350,31 @@ fn a_bound_past_the_largest_float_passes_out_behind_cleanup_with_no_receipt() {
         1,
         "cleanup's template step read the clock once"
     );
+
+    let mut scene = Scene::new("close-bound-late", LATENCY);
+    scene.profile_set("duration_seconds", &format!("1{}", "0".repeat(400)));
+    let delivered = store();
+    let clock = &scene.plane.clock;
+    clock.step(std::time::Duration::from_secs(1));
+    let now = clock.now() as f64 / 1e9;
+    clock.signal_at(now + 0.5, Signal::Terminate, delivered);
+    scene.signals = Some(delivered);
+    let closed = scene.closed_unheld(Run::default(), Vec::new(), &kestrike_tools::host_stop::Disk);
+    assert!(
+        matches!(closed.result, Err(Stopped::Bound(_))),
+        "a signal the late rule takes in cleanup leaves the bound's error: {closed:?}"
+    );
+    assert!(closed.receipt.is_none() && closed.marker.is_none());
+    assert_eq!(
+        scene.plane.clock.readings(),
+        1,
+        "the signal was delivered at cleanup's one reading"
+    );
+    assert_eq!(
+        delivered.stored(),
+        None,
+        "the late rule took the signal out of the record"
+    );
 }
 
 #[test]
@@ -1376,11 +1432,9 @@ fn a_signal_stored_beside_a_bound_s_error_ends_in_the_marker_and_the_receipt() {
         .expect("the custody directory is made");
     fs::write(&marker, "{}").expect("a marker stands before the episode");
     let delivered = store();
+    scene.signals = Some(delivered);
     let closed = scene.closed_unheld(
-        Run {
-            signal: Some(("none", 0, delivered)),
-            ..Run::default()
-        },
+        Run::default(),
         vec![Tap::signal(DESCRIBE, 1, When::After)],
         &kestrike_tools::host_stop::Disk,
     );
@@ -1425,9 +1479,10 @@ fn a_rejection_of_the_run_is_invalid_with_its_sentence_and_one_of_the_state_pass
         "{closed:?}"
     );
     let sentence = closed.written_text("first_failure");
-    assert!(
-        sentence.contains(&scene.mark("started").display().to_string()),
-        "the rejection names the mark: {sentence}"
+    assert_eq!(
+        sentence,
+        format!("the mark {} is a symlink", scene.mark("started").display()),
+        "the rejection names the mark"
     );
     assert_eq!(
         closed.out,
@@ -1481,14 +1536,8 @@ fn a_third_write_that_fails_leaves_no_receipt_and_the_interrupted_exit() {
     let mut writes = scene.writes(Some(delivered));
     writes.signals = vec![(1, Signal::Terminate), (2, Signal::Interrupt)];
     writes.unsynced = vec![3];
-    let closed = scene.unwritten_over(
-        Run {
-            signal: Some(("none", 0, delivered)),
-            ..Run::default()
-        },
-        Vec::new(),
-        &writes,
-    );
+    scene.signals = Some(delivered);
+    let closed = scene.unwritten_over(Run::default(), Vec::new(), &writes);
     assert_eq!(writes.receipt_writes(), 3);
     assert_eq!(writes.syncs_behind("refused"), 1, "the removal is synced");
     let path = scene.receipt_path();
@@ -1541,11 +1590,27 @@ fn a_final_marker_that_cannot_be_written_makes_the_exit_held_with_no_other_cause
                 closed.written_text("quarantine"),
                 "unwritten: [Errno 28] No space left on device"
             );
+            assert!(
+                closed
+                    .marker_text()
+                    .contains("armed before the template's creation"),
+                "the armed marker stands: {}",
+                closed.marker_text()
+            );
+            assert_eq!(
+                crate::fis_support::member(&closed.marker_record(), &["durable"]),
+                &Value::Bool(true)
+            );
         } else {
             assert_eq!(closed.code(), 1, "{closed:?}");
             assert_eq!(
                 closed.written_text("quarantine"),
                 closed.marker_path.display().to_string()
+            );
+            assert!(
+                closed.marker_text().contains("after the episode"),
+                "{}",
+                closed.marker_text()
             );
         }
     }
@@ -1573,11 +1638,11 @@ fn each_held_cause_alone_comes_ahead_of_a_recorded_interruption() {
         exit: 4,
         ..Closing::of(&lane)
     };
+    scene.signals = Some(store());
     let closed = scene.closed_with(
         Run {
             lane,
             closing: Some(closing),
-            signal: Some(("none", 0, store())),
             ..Run::default()
         },
         late(),
@@ -1588,16 +1653,23 @@ fn each_held_cause_alone_comes_ahead_of_a_recorded_interruption() {
     let mut scene = Scene::new("close-held-unwritten", LATENCY);
     let mut writes = scene.writes(None);
     writes.marker_refused_at = Some(2);
+    scene.signals = Some(store());
     let closed = scene.closed_over(
         Run {
             aws: unstarted(),
-            signal: Some(("none", 0, store())),
             ..Run::default()
         },
         late(),
         &writes,
     );
     recorded(&closed, "a final marker unwritten");
+    assert!(
+        closed
+            .marker_text()
+            .contains("armed before the template's creation"),
+        "the armed marker stands: {}",
+        closed.marker_text()
+    );
     assert_ne!(
         closed.get("case_exit"),
         Some(&crate::fis_support::value("4"))
@@ -1605,16 +1677,24 @@ fn each_held_cause_alone_comes_ahead_of_a_recorded_interruption() {
 
     let mut scene = Scene::new("close-held-stays", LATENCY);
     fs::create_dir_all(scene.marker()).expect("a directory stands at the marker's name");
+    scene.signals = Some(store());
     let closed = scene.closed_with(
         Run {
             aws: refused_target(),
-            signal: Some(("none", 0, store())),
             ..Run::default()
         },
         vec![Tap::signal(DESCRIBE, 1, When::After)],
     );
     recorded(&closed, "a marker that stays");
-    assert!(closed.text("quarantine").contains(" stays: "), "{closed:?}");
+    assert_eq!(
+        closed.text("quarantine"),
+        format!(
+            "{} stays: [Errno 21] Is a directory: '{}'",
+            scene.marker().display(),
+            scene.marker().display()
+        ),
+        "{closed:?}"
+    );
 }
 
 fn piped(closed: &Closed) {
@@ -1695,10 +1775,10 @@ fn a_run_ended_by_a_signal_past_its_deadline_is_cleaned_up_as_interrupted_and_on
         if signalled {
             taps.push(Tap::signal("get-experiment", 1, When::Before));
         }
+        scene.signals = Some(store());
         let closed = scene.closed_with(
             Run {
                 plan: lasting(),
-                signal: Some(("none", 0, store())),
                 ..Run::default()
             },
             taps,
@@ -1768,6 +1848,60 @@ fn a_case_whose_look_panics_in_cleanup_and_behind_it_leaves_custody_unknown_and_
         "cleanup failed before the case ended; it may still hold the devices"
     );
     assert!(closed.marker_text().contains("after the episode"));
+    assert!(
+        closed
+            .written()
+            .get("fault_end_unconfirmed")
+            .cloned()
+            .is_none(),
+        "no creation was requested, so the panic leaves no fault in doubt"
+    );
+    let record = closed.marker_record();
+    let Value::Object(fields) = &record else {
+        panic!("the marker is an object: {record:?}");
+    };
+    assert!(
+        fields.get("durable").is_none(),
+        "a case in doubt alone: {record:?}"
+    );
+    assert!(
+        !closed.marker_text().contains("fault's end is unconfirmed"),
+        "{}",
+        closed.marker_text()
+    );
+}
+
+#[test]
+fn a_panic_between_the_case_s_start_and_its_handle_leaves_custody_unknown_and_the_marker() {
+    let mut scene = Scene::new("close-start-panics", LATENCY);
+    let closed = scene.closed_with(
+        Run::default(),
+        vec![Tap::on("lane-start", 1, When::After, Act::Panic)],
+    );
+    assert_eq!(closed.code(), 4, "{closed:?}");
+    assert_eq!(
+        closed.written_text("first_failure"),
+        "the controller failed: panic: a planted panic at lane-start 1"
+    );
+    assert_eq!(
+        closed.written_text("custody_unknown"),
+        "the case's start panicked; it may still hold the devices"
+    );
+    assert!(closed.marker_text().contains("after the episode"));
+    assert!(closed.get("case_exit").is_none(), "{closed:?}");
+
+    let mut scene = Scene::new("close-start-held", LATENCY);
+    let closed = scene.closed_with(Run::default(), vec![Tap::panic("get-experiment", 1)]);
+    assert_eq!(
+        closed.written_text("first_failure"),
+        "the controller failed: panic: a planted panic at get-experiment 1"
+    );
+    assert!(
+        closed.get("custody_unknown").is_none(),
+        "a panic behind the stored handle: cleanup ends the case: {closed:?}"
+    );
+    assert!(closed.get("case_exit").is_some(), "cleanup ended the case");
+    assert_eq!(closed.code(), 1, "{closed:?}");
 }
 
 #[test]
@@ -1837,15 +1971,8 @@ fn a_receipt_whose_removal_fails_behind_a_failed_write_stays_with_the_earlier_ve
         stale: true,
         ..Served::default()
     };
-    let closed = scene.served_over(
-        Run {
-            signal: Some(("none", 0, delivered)),
-            ..Run::default()
-        },
-        Vec::new(),
-        &writes,
-        served,
-    );
+    scene.signals = Some(delivered);
+    let closed = scene.served_over(Run::default(), Vec::new(), &writes, served);
     writes.unbar();
     assert_eq!(writes.receipt_writes(), 2);
     assert_eq!(closed.code(), 5, "{:?}", closed.result);
@@ -1873,5 +2000,33 @@ fn a_receipt_whose_removal_fails_behind_a_failed_write_stays_with_the_earlier_ve
         writes.syncs_behind("receipt 2"),
         0,
         "a removal that failed is not synced"
+    );
+}
+
+#[test]
+fn an_interrupt_alone_is_named_by_its_own_number() {
+    let mut scene = Scene::new("close-interrupt-run", LATENCY);
+    let delivered = store();
+    scene.signals = Some(delivered);
+    let closed = scene.closed_with(
+        Run::default(),
+        vec![Tap::on(
+            CREATE,
+            1,
+            When::Before,
+            Act::Deliver(Signal::Interrupt),
+        )],
+    );
+    assert_eq!(closed.code(), 5, "{closed:?}");
+    assert_eq!(
+        closed.written_text("first_failure"),
+        "the controller was interrupted by signal 2"
+    );
+
+    let (closed, writes) = written_twice("close-interrupt-receipt", vec![(1, Signal::Interrupt)]);
+    assert_eq!((closed.code(), writes), (5, 2), "{closed:?}");
+    assert_eq!(
+        closed.written_text("first_failure"),
+        "the controller was interrupted by signal 2 during cleanup"
     );
 }

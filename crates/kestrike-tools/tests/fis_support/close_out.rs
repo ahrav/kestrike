@@ -90,11 +90,11 @@ impl Tapped<'_> {
         let mut due = Vec::new();
         for (at, tap) in self.taps.iter().enumerate() {
             if tap.verb == verb && tap.count == count && tap.when == when {
-                self.fired[at] = true;
-                due.push(tap.act.clone());
+                due.push((at, tap.act.clone()));
             }
         }
-        for act in due {
+        for (at, act) in due {
+            self.fired[at] = true;
             match act {
                 Act::Deliver(signal) => self.delivered.deliver(signal),
                 Act::Panic => panic!("a planted panic at {verb} {count}"),
@@ -138,7 +138,11 @@ impl Seam for Tapped<'_> {
     }
 
     fn start(&mut self, launch: &Launch<'_>) -> io::Result<Case> {
-        self.stage.start(launch)
+        *self.counts.entry("lane-start".to_owned()).or_insert(0) += 1;
+        self.act("lane-start", When::Before);
+        let case = self.stage.start(launch);
+        self.act("lane-start", When::After);
+        case
     }
 
     fn judge(
@@ -308,6 +312,7 @@ pub(crate) struct Closed {
     pub(crate) receipt: Option<Vec<u8>>,
     pub(crate) marker: Option<Vec<u8>>,
     pub(crate) marker_path: PathBuf,
+    pub(crate) receipt_path: PathBuf,
     pub(crate) calls: Vec<String>,
     pub(crate) seen: Seen,
     pub(crate) stopped: Vec<String>,
@@ -344,9 +349,13 @@ impl Closed {
 
     pub(crate) fn written(&self) -> Object {
         let bytes = self.receipt.as_ref().expect("the receipt stands");
-        let receipt = value(std::str::from_utf8(bytes).expect("the receipt is UTF-8"));
-        match super::member(&receipt, &["fis"]) {
-            Value::Object(section) => section.clone(),
+        let Value::Object(mut receipt) =
+            value(std::str::from_utf8(bytes).expect("the receipt is UTF-8"))
+        else {
+            panic!("the receipt is an object");
+        };
+        match receipt.remove("fis") {
+            Some(Value::Object(section)) => section,
             other => panic!("the receipt holds its section, not {other:?}"),
         }
     }
@@ -414,13 +423,40 @@ impl io::Write for Sink {
     }
 }
 
+/// The bytes of the regular file at `path`, a stand-in text for a directory or a link that stands
+/// there, and none where no entry stands.
 fn standing(path: &Path) -> Option<Vec<u8>> {
-    match fs::read(path) {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(_) if path.is_dir() => None,
+    let kind = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata.file_type(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
         Err(error) => panic!("the entry at {} reads: {error}", path.display()),
+    };
+    if kind.is_symlink() {
+        let target = fs::read_link(path).expect("the link reads");
+        return Some(format!("<a link to {}>", target.display()).into_bytes());
     }
+    if kind.is_dir() {
+        return Some(b"<a directory>".to_vec());
+    }
+    Some(fs::read(path).unwrap_or_else(|error| panic!("{} reads: {error}", path.display())))
+}
+
+/// The names of the final receipts under `directory`: `fis-*.json`, partials excluded.
+fn finals(directory: &Path) -> Vec<OsString> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => panic!("the directory {} lists: {error}", directory.display()),
+    };
+    let mut names: Vec<OsString> = entries
+        .map(|entry| entry.expect("the entry reads").file_name())
+        .filter(|name| {
+            let name = name.to_string_lossy();
+            name.starts_with("fis-") && name.ends_with(".json")
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 fn partials(directory: &Path) -> Vec<OsString> {
@@ -460,12 +496,7 @@ impl Scene {
     }
 
     pub(crate) fn closed_over(&mut self, run: Run, taps: Vec<Tap>, files: &impl Files) -> Closed {
-        let closing = run
-            .closing
-            .clone()
-            .unwrap_or_else(|| Closing::of(&run.lane));
-        self.close(closing);
-        self.closed_unheld(run, taps, files)
+        self.served_over(run, taps, files, Served::default())
     }
 
     pub(crate) fn unwritten_over(
@@ -514,9 +545,7 @@ impl Scene {
         };
         let mut fis: Fis = self.fis(run.plan, run.lane);
         fis.signal = run.signal;
-        let (seen, mut inner) = run
-            .aws
-            .service(self.plane.clock.clone(), self.receipt_path());
+        let (seen, mut inner) = run.aws.service(self.plane.clock.clone(), self.receipt());
         let held = Rc::clone(&seen);
         let Served {
             mut hook,
@@ -529,6 +558,18 @@ impl Scene {
         let service: Service = Box::new(
             move |record: &mut Record<'_>, words: &[OsString], limit: Duration| {
                 let verb = words[1].to_string_lossy().into_owned();
+                if verb == "list-experiments" {
+                    let at = words
+                        .iter()
+                        .position(|word| word == "--experiment-template-id");
+                    assert_eq!(
+                        at.and_then(|at| words.get(at + 1))
+                            .map(|word| word.to_string_lossy().into_owned())
+                            .as_deref(),
+                        Some("EXT1"),
+                        "a listing of the created template"
+                    );
+                }
                 let looked = match hook.as_mut() {
                     Some(hook) => hook(&verb, words, limit, &held.borrow()),
                     None => None,
@@ -620,13 +661,13 @@ impl Scene {
             let mut text = kestrike_tools::json::indented(&receipt).unwrap_or_default();
             text.push('\n');
             expected = Some(text);
-            let Value::Object(receipt) = receipt else {
+            let Value::Object(mut receipt) = receipt else {
                 unreachable!("a receipt is an object");
             };
-            let Some(Value::Object(members)) = receipt.get("fis") else {
+            let Some(Value::Object(members)) = receipt.remove("fis") else {
                 unreachable!("a receipt holds its section");
             };
-            (code, members.clone())
+            (code, members)
         });
         let looked = std::mem::take(&mut tapped.looked);
         let unfired: Vec<&Tap> = tapped
@@ -650,13 +691,39 @@ impl Scene {
             receipt: standing(&receipt_path),
             marker: standing(&marker_path),
             marker_path,
+            receipt_path: receipt_path.clone(),
             calls: fis.calls(),
             seen: seen.borrow().clone(),
             stopped: fis.sent("stop-experiment", "--id"),
             deleted: fis.sent("delete-experiment-template", "--id"),
             looked,
         };
+        if let Ok((_, section)) = &closed.result {
+            for key in ["first_failure", "cleanup_failure"] {
+                if let Some(Value::String(text)) = section.get(key) {
+                    let text = text.to_string();
+                    assert!(
+                        !text.contains("panic: ") || text.contains("a planted panic"),
+                        "{key}: a panic no row planted, from a fake: {text}"
+                    );
+                }
+            }
+        }
         if closed.result.is_ok() && !stale {
+            let standing = finals(&self.path("artifacts"));
+            let canonical = receipt_path
+                .file_name()
+                .expect("the receipt has a name")
+                .to_owned();
+            let expected_names = if unwritten {
+                Vec::new()
+            } else {
+                vec![canonical]
+            };
+            assert_eq!(
+                standing, expected_names,
+                "one final receipt stands at its name, or none after a failed write"
+            );
             if unwritten {
                 assert!(
                     closed.receipt.is_none(),

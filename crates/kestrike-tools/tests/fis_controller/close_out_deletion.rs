@@ -84,7 +84,7 @@ fn leaves(scene: &Scene, leaves: Vec<Leaf>, tokens: Rc<RefCell<Vec<String>>>) ->
         };
         let takes = Duration::from_secs_f64(page.sleep);
         clock.advance(takes.min(limit));
-        if takes > limit || page.fail {
+        if takes >= limit || page.fail {
             return Some(None);
         }
         if page.malformed {
@@ -285,7 +285,7 @@ fn chain() -> Vec<Leaf> {
 #[test]
 fn an_incomplete_experiment_listing_keeps_the_quarantine() {
     let first = || leaf("", &["own"], r#"{"nextToken": "p2"}"#);
-    let rows: [(&str, Vec<Leaf>); 7] = [
+    let rows: [(&str, Vec<Leaf>); 8] = [
         (
             "late error",
             vec![
@@ -335,6 +335,16 @@ fn an_incomplete_experiment_listing_keeps_the_quarantine() {
                 },
             ],
         ),
+        (
+            "a page at the call's limit",
+            vec![
+                first(),
+                Leaf {
+                    sleep: 1.0,
+                    ..leaf("p2", &[], "")
+                },
+            ],
+        ),
         ("deadline", chain()),
     ];
     for (name, pages) in rows {
@@ -344,6 +354,24 @@ fn an_incomplete_experiment_listing_keeps_the_quarantine() {
         assert!(closed.marker.is_some(), "{name}: the quarantine stays");
         assert_eq!(tokens[..2], ["-", "p2"], "{name}");
     }
+
+    let (closed, tokens) = paged(
+        "close-under-limit",
+        1.0,
+        vec![
+            first(),
+            Leaf {
+                sleep: 0.9,
+                ..leaf("p2", &[], "")
+            },
+        ],
+    );
+    assert_eq!(tokens, ["-", "p2"]);
+    assert!(
+        closed.get("template_experiments_unconfirmed").is_none(),
+        "a page just under the call's limit is answered: {closed:?}"
+    );
+    assert!(closed.marker.is_none(), "a confirmed end lifted it");
 }
 
 fn lost_creation(label: &str, aws: Aws, hook: Option<Hook>) -> Closed {
@@ -541,7 +569,12 @@ fn a_lost_deletion_response_leaves_a_deleted_template_unrecorded() {
         assert!(closed.marker.is_some(), "{more}: the custody marker stays");
     }
     let mut scene = staged("close-null-tokens", 60.0);
-    let nulls = templates(|_, own| {
+    let behind = Rc::new(std::cell::Cell::new(0));
+    let counted = Rc::clone(&behind);
+    let nulls = templates(move |_, own| {
+        if own.is_none() {
+            counted.set(counted.get() + 1);
+        }
         let found: Vec<Value> = own.into_iter().collect();
         Some(listing(&found, r#"{"nextToken": null, "NextToken": null}"#))
     });
@@ -553,6 +586,11 @@ fn a_lost_deletion_response_leaves_a_deleted_template_unrecorded() {
     );
     assert_eq!(verdict(&closed), (0, "HELD".to_owned()), "{closed:?}");
     assert!(closed.get("template_retained").is_none(), "{closed:?}");
+    assert!(
+        behind.get() > 0,
+        "the hook answered a listing behind the lost deletion"
+    );
+    assert!(closed.marker.is_none(), "a confirmed end lifted it");
 }
 
 #[test]
