@@ -13,7 +13,7 @@ use super::execute::{Launch, holding, seconds, with_defaults};
 use super::files::{fresh_write, regular_digest, save, save_through, sha256};
 use super::halt::Halt;
 use super::pins::{lane_env, pin};
-use super::runner::{Checked, Runner, Runs, json_path, os_of, text_of};
+use super::runner::{Checked, Runner, Runs, json_path, os_of, replayed, text_of};
 use crate::genmc::package_sources;
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::orderings::check::{CATALOG, check, row_entries};
@@ -166,7 +166,7 @@ pub(super) fn run_command(
             let path = work.join("report.json");
             publish_report(&path, &report, &INTERRUPT)?;
             INTERRUPT.check()?;
-            announce(&path, &report, code, &INTERRUPT, &mut out)
+            announce(&path, &report, code, &INTERRUPT, out)
         });
     match ran.map_err(|halt| settled(halt, &INTERRUPT)) {
         Ok(code) => code,
@@ -641,13 +641,13 @@ struct Recorded<'r> {
 }
 
 impl Recorded<'_> {
+    /// `read` gives the result of the one backing read of `path`, made at its first request.
     fn read(&self, path: &str) -> io::Result<String> {
-        let text = (self.read)(path);
-        self.seen
-            .borrow_mut()
-            .entry(path.to_owned())
-            .or_insert_with(|| text.as_ref().ok().cloned());
-        text
+        let mut seen = self.seen.borrow_mut();
+        let result = seen.entry(path.to_owned()).or_insert_with(|| {
+            (self.read)(path).map_err(|error| (error.kind(), error.to_string()))
+        });
+        replayed(result)
     }
 }
 
@@ -682,8 +682,7 @@ fn checked_catalog(
     let seen = recorded.seen.into_inner();
     let source = seen
         .get(CATALOG)
-        .cloned()
-        .flatten()
+        .and_then(|result| result.clone().ok())
         .ok_or_else(|| Halt::failed("the check read no catalog"))?;
     let catalog = json::parse(&source).map_err(Halt::failed)?;
     Ok((catalog, seen))

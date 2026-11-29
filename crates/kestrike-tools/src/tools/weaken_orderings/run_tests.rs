@@ -966,13 +966,19 @@ fn a_signal_recorded_after_the_report_is_staged_leaves_the_report_that_stood() {
     assert_eq!(names_in(&scratch.0), ["report.json"]);
 }
 
+/// The check's reader makes one backing read of each path, a failed one included, and gives that
+/// read's result on every later request of the path: the second request of a path whose first read
+/// failed fails with the same kind and text, though the backing reader would now give a text.
 #[test]
 fn the_check_s_reader_keeps_the_first_result_of_each_path() {
-    let calls = std::cell::Cell::new(0);
+    let calls = std::cell::RefCell::new(Vec::new());
     let read = |path: &str| {
-        calls.set(calls.get() + 1);
-        match (path, calls.get()) {
-            ("gone", 1) => Err(std::io::Error::other("unreadable")),
+        calls.borrow_mut().push(path.to_owned());
+        match (path, calls.borrow().len()) {
+            ("gone", 1) => Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "unreadable",
+            )),
             (path, call) => Ok(format!("{path} at read {call}")),
         }
     };
@@ -980,21 +986,77 @@ fn the_check_s_reader_keeps_the_first_result_of_each_path() {
         read: &read,
         seen: std::cell::RefCell::new(super::Checked::new()),
     };
-    assert!(recorded.read("gone").is_err());
-    assert_eq!(
-        recorded.read(CATALOG).expect("reads"),
-        format!("{CATALOG} at read 2")
+    let failed = |result: std::io::Result<String>| {
+        let error = result.expect_err("the first read failed");
+        (error.kind(), error.to_string())
+    };
+    let refused = (
+        std::io::ErrorKind::PermissionDenied,
+        "unreadable".to_owned(),
     );
-    assert_eq!(
-        recorded.read(CATALOG).expect("reads"),
-        format!("{CATALOG} at read 3")
-    );
-    assert_eq!(recorded.read("gone").expect("reads"), "gone at read 4");
+    assert_eq!(failed(recorded.read("gone")), refused);
+    for _ in 0..2 {
+        assert_eq!(
+            recorded.read(CATALOG).expect("reads"),
+            format!("{CATALOG} at read 2")
+        );
+    }
+    assert_eq!(failed(recorded.read("gone")), refused);
+    assert_eq!(*calls.borrow(), ["gone", CATALOG]);
     let seen = recorded.seen.into_inner();
-    assert_eq!(
-        seen.get(CATALOG),
-        Some(&Some(format!("{CATALOG} at read 2")))
-    );
-    assert_eq!(seen.get("gone"), Some(&None));
+    assert_eq!(seen.get(CATALOG), Some(&Ok(format!("{CATALOG} at read 2"))));
+    assert_eq!(seen.get("gone"), Some(&Err(refused)));
     assert_eq!(seen.len(), 2);
+}
+
+/// A reader that gives a model file a second text, with each panic line moved down by one, reaches the
+/// check and the run through one read of that file: the check accepts the seeded catalog, the file's
+/// first text is the one text the reader handed out for it, and the model the run judges the entry's
+/// test against is that text.
+#[test]
+fn a_model_file_that_changes_between_reads_is_judged_from_the_text_the_check_read() {
+    let scratch = Scratch::new("weaken-model-twice");
+    fs::create_dir(scratch.0.join("copy")).expect("made");
+    fs::create_dir(scratch.0.join("evidence")).expect("made");
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let runner = Runner::new(&top(), &scratch.0, Vec::new(), &launch).expect("the copy is made");
+    seed(&runner.copy, None);
+    let test = Text::from(FIRST);
+    let name = crate::orderings::check::lookup_name(&test).expect("a lookup name");
+    let (path, first) =
+        crate::orderings::sources::module_file(&name, &runner.copy, &|path| runner.read(path))
+            .expect("inside the copy")
+            .expect("the model stands");
+    let moved = format!("// a line that moves each panic\n{first}");
+    let given = std::cell::RefCell::new(Vec::new());
+    let read = |asked: &str| {
+        let text = runner.read(asked)?;
+        if asked != path {
+            return Ok(text);
+        }
+        let text = if given.borrow().is_empty() {
+            text
+        } else {
+            moved.clone()
+        };
+        given.borrow_mut().push(text.clone());
+        Ok(text)
+    };
+    let (catalog, checked) = match checked_catalog(&read, &runner.copy) {
+        Ok(checked) => checked,
+        Err(halt) => panic!("the check accepts the seeded catalog: {halt:?}"),
+    };
+    runner
+        .remember_models(&catalog, &checked)
+        .expect("remembered");
+    assert_eq!(
+        *given.borrow(),
+        std::slice::from_ref(&first),
+        "one read of {path}"
+    );
+    assert_eq!(
+        runner.model(&test).expect("inside the copy"),
+        Some((path, first))
+    );
 }

@@ -891,10 +891,17 @@ fn the_models_remembered_come_from_the_texts_the_check_read() {
     let failure = r#""the record holds""#;
     let rows: [(super::Checked, Option<usize>); 3] = [
         (
-            [(MODEL.to_owned(), Some(WITH_LITERAL.to_owned()))].into(),
+            [(MODEL.to_owned(), Ok(WITH_LITERAL.to_owned()))].into(),
             Some(3),
         ),
-        ([(MODEL.to_owned(), None)].into(), None),
+        (
+            [(
+                MODEL.to_owned(),
+                Err((std::io::ErrorKind::Other, "unreadable".to_owned())),
+            )]
+            .into(),
+            None,
+        ),
         (super::Checked::new(), Some(4)),
     ];
     for (at, (checked, line)) in rows.into_iter().enumerate() {
@@ -948,7 +955,7 @@ fn a_surrogate_named_kill_test_with_a_model_outside_the_copy_is_refused() {
             WITH_LITERAL,
         )
         .expect("written");
-        let checked: super::Checked = [(MODEL.to_owned(), Some(declaration.clone()))].into();
+        let checked: super::Checked = [(MODEL.to_owned(), Ok(declaration.clone()))].into();
         let remembered = runner.remember_models(&catalog, &checked);
         match found {
             None => {

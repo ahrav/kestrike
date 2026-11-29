@@ -62,8 +62,16 @@ pub(super) struct Ran {
 /// The runs of one plant, by lane and test.
 pub(super) type Runs = BTreeMap<(&'static str, Text), Ran>;
 
-/// `Checked` maps each path the check read to its text on success or `None` on failure.
-pub(super) type Checked = BTreeMap<String, Option<String>>;
+/// `Checked` maps each path the check read to the result of its one read: the text, or the kind and the
+/// text of the error.
+pub(super) type Checked = BTreeMap<String, Result<String, (io::ErrorKind, String)>>;
+
+/// `replayed` gives a recorded read's result again, an error with the kind and the text it held.
+pub(super) fn replayed(result: &Result<String, (io::ErrorKind, String)>) -> io::Result<String> {
+    result
+        .clone()
+        .map_err(|(kind, text)| io::Error::new(kind, text))
+}
 
 pub(super) struct Runner<'l> {
     pub(super) work: PathBuf,
@@ -344,8 +352,7 @@ impl<'l> Runner<'l> {
     /// yields `ValueError: ` followed by the error reason. A lookup halts as [`Runner::model`] says.
     pub(super) fn remember_models(&self, catalog: &Value, checked: &Checked) -> Result<(), Halt> {
         let read = |path: &str| match checked.get(path) {
-            Some(Some(text)) => Ok(text.clone()),
-            Some(None) => Err(io::Error::other("the check's read of it failed")),
+            Some(result) => replayed(result),
             None => self.read(path),
         };
         let Some(Value::Array(rows)) = json_path(catalog, &["rows"]) else {
