@@ -502,7 +502,7 @@ struct Selection {
     baseline: Vec<(Text, Text)>,
 }
 
-/// `selection` reads the copy's catalog: every row, or each row `selected` names, each row's label from
+/// `selection` reads `catalog`: every row, or each row `selected` names, each row's label from
 /// its catalog position, and the scoped files with their texts and digests.
 ///
 /// # Errors
