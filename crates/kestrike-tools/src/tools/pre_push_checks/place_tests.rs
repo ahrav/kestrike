@@ -1,9 +1,10 @@
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
+use super::super::worktree::{Mapping, Root, host_mapping, mapping};
 use super::{Facts, Fault, Kind, Place, Seen, Stand, allowed, directory, entry, sentence};
-use crate::ownership::real_uid;
+use crate::ownership::{SHARED, real_uid};
 use crate::paths::tests::Scratch;
 
 const USER: u32 = 1000;
@@ -165,13 +166,19 @@ fn a_directory_is_judged_by_the_rule_of_where_it_stands() {
         ),
     ] {
         assert_eq!(
-            directory(stand, found, top, USER),
+            directory(stand, found, top, USER, Mapping::Whole),
             expected,
             "{stand:?} {found:?} under {top:?}"
         );
     }
     assert_eq!(
-        directory(Stand::Outside, facts(0, 0, 0o040_755), top, 0),
+        directory(
+            Stand::Outside,
+            facts(0, 0, 0o040_755),
+            top,
+            0,
+            Mapping::Whole
+        ),
         None
     );
 }
@@ -331,7 +338,7 @@ impl Layout {
 
     fn faults(&self) -> Vec<(String, Fault)> {
         self.place()
-            .faults(real_uid())
+            .faults(real_uid(), Mapping::Whole)
             .expect("the layout reads")
             .into_iter()
             .filter_map(|(path, fault)| {
@@ -576,5 +583,61 @@ fn the_sentence_names_each_path_with_its_fault_and_its_remedy() {
              top lacks from each named path"
         ),
         "{both}"
+    );
+}
+
+#[test]
+fn a_directory_that_reads_as_owned_by_0_is_root_s_only_where_the_initial_root_reads_as_0() {
+    let me = real_uid();
+    let above = fs::metadata("/").expect("the root directory reads");
+    if me == 0 || above.uid() != 0 || above.mode() & SHARED != 0 {
+        eprintln!(
+            "skipped: the case needs a root directory that reads as owned by 0, read by another user"
+        );
+        return;
+    }
+    let layout = Layout::new("place-remapped");
+    let place = layout.place();
+    let names_root = |mapping: Mapping| {
+        place
+            .faults(me, mapping)
+            .expect("the layout reads")
+            .contains(&(PathBuf::from("/"), Fault::Foreign))
+    };
+    let remapped = mapping(
+        "65534\n",
+        Some(&format!("0 4242 1\n{me} {me} 1\n")),
+        65_534,
+        me,
+    );
+    assert_eq!(
+        remapped,
+        Mapping::Partial {
+            overflow: 65_534,
+            root: Root::Overflow
+        }
+    );
+    assert!(
+        names_root(remapped),
+        "a 0 that the map gives to another account of the host is no root"
+    );
+    let verified = Mapping::Partial {
+        overflow: 65_534,
+        root: Root::Zero,
+    };
+    assert!(!names_root(verified));
+    assert!(!names_root(Mapping::Whole));
+    let here = host_mapping();
+    assert!(
+        !names_root(here),
+        "this host's own reading, {here:?}, passes its root directory"
+    );
+    let unmapped = Mapping::Partial {
+        overflow: 0,
+        root: Root::Overflow,
+    };
+    assert!(
+        names_root(unmapped),
+        "the row passes no owner that reads as the overflow id"
     );
 }

@@ -2228,3 +2228,59 @@ fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host()
         assert!(!placed(row.check, false), "{:?}", row.check);
     }
 }
+
+#[test]
+fn a_reading_that_cannot_tell_root_from_an_unmapped_account_refuses_the_row() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::super::place::Place;
+    use super::refusal;
+
+    let scratch = crate::paths::tests::Scratch::new("row-indistinct");
+    let top = scratch.0.join("top");
+    let tree = top.join("target/pre-push.d/tree");
+    let target = top.join("target/tools");
+    for (path, mode) in [
+        (&top, 0o700),
+        (&top.join("target"), 0o755),
+        (&target, 0o755),
+        (&top.join("target/pre-push.d"), 0o700),
+        (&tree, 0o700),
+    ] {
+        std::fs::create_dir(path).expect("the directory is made");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("the mode is set");
+    }
+    std::fs::write(tree.join("Cargo.toml"), "[workspace]\n").expect("the manifest is written");
+    let place = Place::read(&top, &tree, &target).expect("the layout resolves");
+    let read = |mapping| match refusal(&place, &tree, &target, mapping) {
+        Ok(reason) => reason,
+        Err(_) => panic!("the layout reads"),
+    };
+    let cannot = "the row cannot tell which owner root or an unmapped account reads as";
+    for (overflow, named) in [
+        (
+            Some(0),
+            "kernel.overflowuid is 0, the id root or you read as",
+        ),
+        (None, "/proc/sys/kernel/overflowuid cannot be read"),
+    ] {
+        let reason = read(Mapping::Indistinct { overflow }).expect("the reading refuses the row");
+        assert!(reason.starts_with(cannot), "{reason}");
+        assert!(reason.contains(named), "{reason}");
+    }
+    for distinct in [
+        Mapping::Whole,
+        Mapping::Unread,
+        Mapping::Partial {
+            overflow: 65_534,
+            root: Root::Zero,
+        },
+    ] {
+        let reason = read(distinct);
+        assert!(
+            !reason.is_some_and(|reason| reason.starts_with(cannot)),
+            "{distinct:?}"
+        );
+    }
+}

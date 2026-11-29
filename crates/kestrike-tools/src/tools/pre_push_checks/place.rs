@@ -9,6 +9,7 @@ use crate::ownership::{PathError, SHARED, TOOLCHAIN_FILES, traversed};
 use crate::text::Text;
 
 use super::shown;
+use super::worktree::Mapping;
 
 #[cfg(test)]
 #[path = "place_tests.rs"]
@@ -68,7 +69,13 @@ pub(super) enum Stand {
     Outside,
 }
 
-pub(super) fn directory(stand: Stand, found: Facts, top: Facts, user: u32) -> Option<Fault> {
+pub(super) fn directory(
+    stand: Stand,
+    found: Facts,
+    top: Facts,
+    user: u32,
+    mapping: Mapping,
+) -> Option<Fault> {
     match stand {
         Stand::Top if found.owner != user => Some(Fault::Owned),
         Stand::Top if found.mode & OTHERS != 0 => Some(Fault::Others),
@@ -79,7 +86,7 @@ pub(super) fn directory(stand: Stand, found: Facts, top: Facts, user: u32) -> Op
         Stand::Below if found.owner != user => Some(Fault::Owned),
         Stand::Below if found.mode & SHARED & !top.mode != 0 => Some(Fault::Wider),
         Stand::Below => (found.group != top.group).then_some(Fault::Grouped),
-        Stand::Outside => (![user, 0].contains(&found.owner) || found.mode & SHARED != 0)
+        Stand::Outside => (mapping.foreign(found.owner, user) || found.mode & SHARED != 0)
             .then_some(Fault::Foreign),
     }
 }
@@ -236,7 +243,11 @@ impl Place {
         }
     }
 
-    pub(super) fn faults(&self, user: u32) -> Result<Vec<(PathBuf, Fault)>, PathError> {
+    pub(super) fn faults(
+        &self,
+        user: u32,
+        mapping: Mapping,
+    ) -> Result<Vec<(PathBuf, Fault)>, PathError> {
         let top = fs::metadata(&self.top).map_err(|error| PathError::new(&self.top, error))?;
         let top = Facts::from(&top);
         let mut directories: Vec<PathBuf> = Vec::new();
@@ -252,7 +263,7 @@ impl Place {
         }
         let mut found = Vec::new();
         for at in directories {
-            if let Some(fault) = self.judged(&at, top, user)? {
+            if let Some(fault) = self.judged(&at, top, user, mapping)? {
                 found.push((at, fault));
             }
         }
@@ -277,7 +288,7 @@ impl Place {
                         Err(_) => Some(Fault::Foreign),
                         Ok(target) => match self::entry(facts, (&target).into(), user) {
                             Some(fault) => Some(fault),
-                            None => self.reached(&entry, top, user)?,
+                            None => self.reached(&entry, top, user, mapping)?,
                         },
                     }
                 };
@@ -308,18 +319,36 @@ impl Place {
         allowed(top, &way, user)
     }
 
-    fn judged(&self, at: &Path, top: Facts, user: u32) -> Result<Option<Fault>, PathError> {
+    fn judged(
+        &self,
+        at: &Path,
+        top: Facts,
+        user: u32,
+        mapping: Mapping,
+    ) -> Result<Option<Fault>, PathError> {
         match fs::metadata(at) {
-            Ok(found) => Ok(directory(self.stand(at), (&found).into(), top, user)),
+            Ok(found) => Ok(directory(
+                self.stand(at),
+                (&found).into(),
+                top,
+                user,
+                mapping,
+            )),
             Err(error) if absent(&error) => Ok(None),
             Err(error) => Err(PathError::new(at, error)),
         }
     }
 
-    fn reached(&self, entry: &Path, top: Facts, user: u32) -> Result<Option<Fault>, PathError> {
+    fn reached(
+        &self,
+        entry: &Path,
+        top: Facts,
+        user: u32,
+        mapping: Mapping,
+    ) -> Result<Option<Fault>, PathError> {
         for at in traversed(entry)? {
             let outside = match fs::metadata(&at) {
-                Ok(found) => directory(Stand::Outside, (&found).into(), top, user),
+                Ok(found) => directory(Stand::Outside, (&found).into(), top, user, mapping),
                 Err(error) if absent(&error) => None,
                 Err(error) => return Err(PathError::new(&at, error)),
             };

@@ -306,7 +306,7 @@ fn checks_in(
                 let place = Place::read(top, tree, &unit.target).map_err(|error| {
                     Ended::Fault(format!("{}: {}", shown(error.path()), error.error()))
                 })?;
-                if let Some(reason) = refusal(&place, tree, &unit.target)? {
+                if let Some(reason) = refusal(&place, tree, &unit.target, host_mapping())? {
                     failures.push(format!("{command}: {reason}"));
                     continue;
                 }
@@ -408,9 +408,25 @@ fn row_lock(target: &Path, tip: &Text) -> Result<Result<Held, String>, Exit> {
 ///
 /// [`Place::faults`] fails, or an `lstat` of the manifest or of the lockfile fails with an error for
 /// which [`ignored`] is false.
-fn refusal(place: &Place, tree: &Path, target: &Path) -> Result<Option<String>, Ended> {
+fn refusal(
+    place: &Place,
+    tree: &Path,
+    target: &Path,
+    mapping: Mapping,
+) -> Result<Option<String>, Ended> {
+    if let Mapping::Indistinct { overflow } = mapping {
+        let named = overflow.map_or_else(
+            || "/proc/sys/kernel/overflowuid cannot be read".to_owned(),
+            |id| format!("kernel.overflowuid is {id}, the id root or you read as"),
+        );
+        return Ok(Some(format!(
+            "the row cannot tell which owner root or an unmapped account reads as in this user \
+             namespace ({named}), so it cannot judge the directories above the tip's worktree; \
+             push from a host or a user namespace that maps your user id and where the ids differ"
+        )));
+    }
     let faults = place
-        .faults(real_uid())
+        .faults(real_uid(), mapping)
         .map_err(|error| Ended::Fault(format!("{}: {}", shown(error.path()), error.error())))?;
     if let Some(sentence) = place::sentence(place.top(), &faults) {
         return Ok(Some(sentence));
@@ -695,7 +711,7 @@ impl Mapping {
         }
     }
 
-    fn foreign(self, owner: u32, user: u32) -> bool {
+    pub(super) fn foreign(self, owner: u32, user: u32) -> bool {
         let zero = match self {
             Self::Unread | Self::Whole => true,
             Self::Partial { root, .. } => root == Root::Zero,
@@ -810,6 +826,10 @@ fn disjoint(ranges: &mut [(u32, u32)]) -> bool {
         free = first + length;
         apart && free <= u64::from(LARGEST) + 1
     })
+}
+
+pub(super) fn host_mapping() -> Mapping {
+    read(kernel(under(Path::new(PROC))), real_uid())
 }
 
 fn read(file: impl Fn(&str, u64) -> Option<(Vec<u8>, u32)>, user: u32) -> Mapping {

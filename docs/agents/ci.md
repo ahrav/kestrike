@@ -1868,18 +1868,21 @@ require:
   the tool changes no mode. `pre-push.d` is the pushing user's own with no
   group or other write bit. Every other directory, those above the top and
   those a link leads to outside the checkout, is the pushing user's or
-  root's with no group or other write bit, a sticky one included; this test
-  compares the owner ids `stat` reports by number, 0
-  included, and reads neither `/proc/self/uid_map`, the overflow id nor a
-  mount's options, so it differs from the scratch check inside a user
-  namespace: under a map that gives id 0 to another account of the host, a
-  directory above the worktree that reads as owned by 0 and has no group or
-  other write bit passes, though that account can still change what Cargo
-  reads there; and in a namespace that leaves the initial root unmapped,
+  root's with no group or other write bit, a sticky one included; the row
+  reads the owner of such a directory as the scratch check does, through
+  one reading of `/proc/self/uid_map` and the overflow id for each row: an
+  owner of 0 that is not the pushing user is root's only where the initial
+  root is verified as 0, so under a map that gives id 0 to another account
+  of the host a directory that reads as owned by 0 fails the row. The
+  scratch check's exception for an owner that reads as the overflow id is
+  not the row's: in a namespace that leaves the initial root unmapped,
   root's directories, `/` among them, read as the overflow id and fail the
-  row, with no remedy inside that namespace. Start a push that runs this row
-  from a checkout whose directories above it belong to you or to the initial
-  namespace's root (#557). A Cargo or rustup entry (`.cargo`, `.cargo/config.toml`,
+  row, and the remedy is to push from a host or a namespace in which the
+  directories above the checkout read as the pushing user's or as the
+  initial root's. A reading that cannot tell which owner root or an
+  unmapped account reads as fails the row with a sentence of its own. The
+  row reads no mount's options, so an ID-mapped mount is the scratch
+  check's test alone (Refs #557). A Cargo or rustup entry (`.cargo`, `.cargo/config.toml`,
   `.cargo/config`, `rust-toolchain`, `rust-toolchain.toml`) in a directory
   above the worktree is judged too, by the full test: the pushing user owns
   it, and it has no group or other write bit. An entry that is a link, its
