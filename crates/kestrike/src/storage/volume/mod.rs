@@ -120,7 +120,11 @@ mod queue_full_tick_tests;
 mod raw_read_damage_tests;
 mod read;
 #[cfg(test)]
+mod read_ahead_hold_bound_tests;
+#[cfg(test)]
 mod read_ahead_tests;
+#[cfg(test)]
+mod read_closed_refusal_tests;
 #[cfg(test)]
 mod read_end_tests;
 #[cfg(test)]

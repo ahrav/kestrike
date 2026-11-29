@@ -52,6 +52,8 @@ mod key_bits_tests;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
+#[cfg(test)]
+mod layout_total_tests;
 mod predicate;
 #[cfg(test)]
 mod predicate_tests;

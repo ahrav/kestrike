@@ -74,6 +74,8 @@ pub use load_guard::{
 };
 mod block;
 #[cfg(test)]
+mod capture_membership_tests;
+#[cfg(test)]
 pub(crate) mod capture_tests;
 #[cfg(test)]
 #[path = "capture_trace_tests.rs"]
@@ -96,6 +98,8 @@ pub(crate) mod delta_tests;
 mod durable;
 #[cfg(test)]
 mod first_landing_tests;
+#[cfg(test)]
+mod guarded_load_cold_tests;
 pub(crate) mod io_share;
 #[cfg(test)]
 mod io_share_tests;
@@ -114,6 +118,8 @@ mod root;
 #[cfg(test)]
 mod root_tests;
 mod session;
+#[cfg(test)]
+mod session_move_tests;
 #[cfg(test)]
 mod session_tests;
 #[cfg(test)]

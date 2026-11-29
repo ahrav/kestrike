@@ -678,6 +678,8 @@ mod evict;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod evict_departed_attempt_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod evict_invalidated_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod evict_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod expire;
@@ -713,6 +715,8 @@ mod capture_tests;
 mod check_bound_policy_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod checkpoint;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod chunk_defect_page_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod claim_reserve_bound_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -752,6 +756,8 @@ mod grace_reader_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod grace_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod hand_refused_commit_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod header_mismatch_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod hit_tests;
@@ -767,6 +773,8 @@ mod incarnation_retire_tests;
 mod init;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod insert_summary_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod invalidate_full_key_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod invalidate_refusal_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -841,6 +849,8 @@ mod omitted_read_custody_tests;
 mod oracle_custody_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod os;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod outstanding_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod owner;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -906,6 +916,8 @@ mod publish_refund_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod publish_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod read_lease_credit_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod read_refusal_lease_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod read_right_bound_tests;
@@ -916,6 +928,8 @@ mod readiness_table_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod readiness_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod ready_held_command_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reclaim_certified_era_tests;
 #[cfg(not(test))]
 mod record;
@@ -925,8 +939,12 @@ pub(crate) mod record;
 mod recovery;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod refund_bound_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod refused_unmap_retained_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod register;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod register_close_pin_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod register_replay_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -937,6 +955,12 @@ mod release_tests;
 mod release_unwind_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod remove;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod remove_absent_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod remove_fingerprint_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod remove_overflow_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod remove_pool_gate_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -949,6 +973,8 @@ mod reservation_pinned_extent_tests;
 mod reservation_refusal_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod reserve;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod reserve_clean_first_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reserve_readiness_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
