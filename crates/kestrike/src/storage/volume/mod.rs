@@ -36,6 +36,8 @@ mod attach;
 #[cfg(test)]
 mod attach_charge_registrant_tests;
 #[cfg(test)]
+mod attach_claim_order_tests;
+#[cfg(test)]
 mod attach_gate_tests;
 mod authority;
 #[cfg(test)]
@@ -71,6 +73,8 @@ mod done_info_tests;
 #[cfg(test)]
 mod ended_read_custody_tests;
 #[cfg(test)]
+mod ended_read_sweep_tests;
+#[cfg(test)]
 mod expired_report_tests;
 mod fence;
 #[cfg(test)]
@@ -79,6 +83,8 @@ mod fenced_invalidation_tests;
 pub(crate) mod gate_fixture;
 #[cfg(test)]
 mod generation_tests;
+#[cfg(test)]
+mod grant_exhausted_tests;
 #[cfg(test)]
 mod grant_tests;
 #[cfg(test)]
@@ -109,6 +115,8 @@ mod metadata_submit_clock_tests;
 mod metadata_tests;
 #[cfg(test)]
 pub(crate) use metadata::{PLANT, Plant};
+#[cfg(test)]
+mod no_room_order_tests;
 mod placement;
 pub use placement::PlacementRefusal;
 pub(crate) use placement::place;
@@ -120,11 +128,15 @@ mod queue_full_tick_tests;
 mod raw_read_damage_tests;
 mod read;
 #[cfg(test)]
+mod read_ahead_bound_tests;
+#[cfg(test)]
 mod read_ahead_hold_bound_tests;
 #[cfg(test)]
 mod read_ahead_tests;
 #[cfg(test)]
 mod read_closed_refusal_tests;
+#[cfg(test)]
+mod read_drained_tests;
 #[cfg(test)]
 mod read_end_tests;
 #[cfg(test)]
@@ -144,6 +156,8 @@ mod ready_kani;
 #[cfg(test)]
 mod ready_read_done_bound_tests;
 #[cfg(test)]
+mod release_driver_tests;
+#[cfg(test)]
 mod removed_slot_tests;
 #[cfg(test)]
 mod replay_subscription_tests;
@@ -160,6 +174,8 @@ mod suffix_remove_tests;
 mod suffix_retry_tests;
 #[cfg(test)]
 mod suffix_rewrite_tests;
+#[cfg(test)]
+mod terminal_burst_tests;
 mod tick;
 #[cfg(test)]
 mod tick_room_tests;
@@ -167,6 +183,8 @@ mod tick_room_tests;
 mod tick_tests;
 #[cfg(test)]
 mod unit_command_failure_tests;
+#[cfg(test)]
+mod unit_staging_tests;
 #[cfg(test)]
 mod unwound_submit_tests;
 #[cfg(test)]

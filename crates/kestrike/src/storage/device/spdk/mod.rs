@@ -81,6 +81,8 @@ mod outstanding_tests;
 #[cfg(test)]
 mod record_tests;
 #[cfg(test)]
+mod report_share_tests;
+#[cfg(test)]
 mod reservation_tests;
 mod staging;
 #[cfg(test)]

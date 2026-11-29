@@ -14,7 +14,7 @@ use crate::storage::{
     parse_extended_report, report_exhid,
 };
 
-fn bounds() -> ReservationLimits {
+pub(super) fn bounds() -> ReservationLimits {
     ReservationLimits::new(3, 2, 10, 20).unwrap()
 }
 
@@ -875,9 +875,23 @@ fn attach_refuses_when_read_metadata_and_report_shares_reach_depth() {
         1 << 30,
         128 << 10,
     ));
+    assert_eq!(
+        crate::storage::Disk::reservation_limits(&disk).map(ReservationLimits::commands),
+        Some(2),
+        "premise: the driver's Report share"
+    );
+    assert_eq!(
+        storage.metadata_commands, 1,
+        "premise: the storage reserves one metadata slot"
+    );
+    assert_eq!(
+        arena.report(PoolKind::Reservation).free,
+        8,
+        "premise: every reserve buffer is free before the attach"
+    );
     let mut budget = EngineBudget::new(usize::MAX);
     let before = budget;
-    let (error, _) = crate::storage::Volume::attach(
+    let (error, refused) = crate::storage::Volume::attach(
         &storage,
         &arena,
         disk,
@@ -899,8 +913,14 @@ fn attach_refuses_when_read_metadata_and_report_shares_reach_depth() {
         }
     );
     assert_eq!(budget, before);
-    assert_eq!(arena.report(PoolKind::Reservation).free, 8);
+    assert_eq!(
+        arena.report(PoolKind::Reservation).free,
+        8,
+        "a refused attach holds no reserve buffer while its returned driver lives"
+    );
     assert!(!super::disk_tests::calls().contains(&Call::Submit));
+    drop(refused);
+    assert_eq!(arena.report(PoolKind::Reservation).free, 8);
 }
 
 #[test]

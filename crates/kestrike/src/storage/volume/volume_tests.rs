@@ -1386,13 +1386,26 @@ fn held_chunks_exhaust_the_response_pool_and_a_live_read_waits_without_failing()
     assert_eq!(delivered.bytes, first.payload[start as usize..]);
 }
 
+/// Requires that `disk`, which a refused attach returned, is the driver half of `control`'s device: a call on it reaches that control.
+fn returned_driver(disk: &mut SimDisk, control: &SimControl) {
+    let calls = control.driver_calls();
+    super::super::device::Disk::service(disk);
+    assert_eq!(
+        control.driver_calls(),
+        calls + 1,
+        "the refusal returns the driver it was given"
+    );
+}
+
 #[test]
 fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
     let arena = arena();
+    // Whether the storage under attach is claimed: no refusal changes the attach bit.
+    let claimed = std::cell::Cell::new(false);
     let refuse = |storage: &Storage<TestPlatform>, depth: u16, tick: TickConfig| {
         // A device every storage here fits, so the geometry checks past the
         // device's capacity are the ones refused.
-        let (disk, _control) = device_sized(1, 1 << 30);
+        let (disk, control) = device_sized(1, 1 << 30);
         let mut budget = EngineBudget::new(1 << 24);
         let before = budget;
         let refused = Volume::attach(
@@ -1406,11 +1419,20 @@ fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
             &mut budget,
         )
         .err()
-        .map(|(error, _)| error);
+        .map(|(error, mut disk)| {
+            returned_driver(&mut disk, &control);
+            error
+        });
         assert_eq!(budget, before);
+        assert_eq!(
+            storage.volume_attached(),
+            claimed.get(),
+            "a refusal leaves the attach bit as it was"
+        );
         refused
     };
     let storage = storage(2);
+    assert!(!storage.volume_attached(), "a fresh storage is unclaimed");
     for zero in [
         TickConfig {
             submit_burst: 0,
@@ -1471,7 +1493,7 @@ fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
     );
     // Read-response buffers of half a window cannot hold the window that
     // carries the local header and the first payload chunk.
-    let (disk, _control) = device_sized(1, 1 << 30);
+    let (disk, control) = device_sized(1, 1 << 30);
     let mut budget = EngineBudget::new(1 << 24);
     let half_reads = arena_with_read_len(CHUNK / 2);
     let refused = Volume::attach(
@@ -1484,15 +1506,20 @@ fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
         TICK,
         &mut budget,
     );
+    let refused = refused.err().map(|(error, mut disk)| {
+        returned_driver(&mut disk, &control);
+        error
+    });
     assert_eq!(
-        refused.err().map(|(error, _)| error),
+        refused,
         Some(AttachError::ReadCommandFit {
             needed: u64::from(CHUNK),
             limit: u64::from(CHUNK / 2)
         })
     );
     assert_eq!(budget, EngineBudget::new(1 << 24));
-    let (disk, _control) = device(1);
+    assert!(!storage.volume_attached());
+    let (disk, control) = device(1);
     let mut tight = EngineBudget::new(64);
     let refused = Volume::attach(
         &storage,
@@ -1504,18 +1531,58 @@ fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
         TICK,
         &mut tight,
     );
-    let refused = refused.err().map(|(error, _)| error);
+    let refused = refused.err().map(|(error, mut disk)| {
+        returned_driver(&mut disk, &control);
+        error
+    });
     assert!(matches!(refused, Some(AttachError::Envelope(_))));
-    assert_eq!(tight.used(), 0);
-    let (volume, _control) = attach(&storage, &arena, TICK);
+    assert_eq!(tight, EngineBudget::new(64));
+    assert!(
+        !storage.volume_attached(),
+        "the refused attaches left the storage unclaimed"
+    );
+    // The attach `attach` makes, with its budget read before the bootstrap.
+    let (disk, control) = device(7);
+    let mut budget = EngineBudget::new(1 << 24);
+    let mut volume = Volume::attach(
+        &storage,
+        &arena,
+        disk,
+        crate::storage::portable::scripted::ScriptedClock::trusted(),
+        crate::storage::ServingAuthority::fixture(),
+        DEPTH,
+        TICK,
+        &mut budget,
+    )
+    .map_err(|(error, _)| error)
+    .expect("valid inputs attach an unclaimed storage");
+    assert!(budget.used() > 0, "the attach charges the budget");
+    assert!(storage.volume_attached(), "the attach claims the storage");
+    claimed.set(true);
+    bootstrap(&mut volume, &control);
+    // On a claimed storage a check of the inputs still comes first, and the claim last.
+    let zero_tick = TickConfig {
+        submit_burst: 0,
+        ..TICK
+    };
     assert_eq!(
         refuse(&storage, DEPTH, TICK),
         Some(AttachError::AlreadyAttached)
+    );
+    assert_eq!(
+        refuse(&storage, DEPTH, zero_tick),
+        Some(AttachError::ZeroTickField),
+        "while the volume lives"
     );
     assert_eq!(volume.release().map_err(|_| ()), Ok(Quiesced::AllReturned));
     assert_eq!(
         refuse(&storage, DEPTH, TICK),
         Some(AttachError::AlreadyAttached)
+    );
+    assert_eq!(
+        refuse(&storage, DEPTH, zero_tick),
+        Some(AttachError::ZeroTickField),
+        "after the release"
     );
     assert!(
         storage.volume_attached(),

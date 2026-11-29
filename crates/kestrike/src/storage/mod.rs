@@ -802,6 +802,8 @@ mod locator_start_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod lookup;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod lookup_excluded_charge_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_excluded_tag_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_missing_tests;
@@ -1034,9 +1036,15 @@ mod tables;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod tables_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod terminal_era_pin_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod terminal_invalidate_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod terminal_replace_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod test_platform;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod timed_out_terminal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod visited_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

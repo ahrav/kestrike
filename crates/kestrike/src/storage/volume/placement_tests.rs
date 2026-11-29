@@ -329,7 +329,7 @@ fn checkpoint_units_only_to_unnamed_slots() {
 }
 
 /// Steps the device until the staged unit command ends and returns its result, with a read-back recorded in `stage`.
-fn finish_for(
+pub(super) fn finish_for(
     dev: &mut super::super::volume_fixture::Device<'_, '_>,
     stage: &mut super::super::checkpoint::StagedCheckpoint,
 ) -> super::checkpoint::UnitDone {

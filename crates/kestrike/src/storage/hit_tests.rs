@@ -1023,8 +1023,8 @@ fn seeded_misses_take_no_lease_and_submit_no_read() {
     settle(&mut dev.volume, &dev.control);
 }
 
-/// Ticks until the device holds no command, returning every `Done` delivered.
-fn settle_dones(dev: &mut Device<'_, '_>, now: u64) -> Vec<(ReadOp, ReadStatus)> {
+/// Sixteen rounds of a device tick and a volume tick at `now`, returning every `Done` delivered.
+pub(super) fn settle_dones(dev: &mut Device<'_, '_>, now: u64) -> Vec<(ReadOp, ReadStatus)> {
     let mut out = Vec::with_capacity(8);
     let mut ended = Vec::new();
     for _ in 0..16 {
