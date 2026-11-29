@@ -63,12 +63,20 @@ impl Evidence {
 /// Each replacement preserves the existing digests and anchors.
 #[cfg(test)]
 impl Evidence {
-    pub(crate) fn replace_file(&mut self, rel: &str, value: Value) {
-        self.files.insert(Text::from(rel), value);
+    pub(super) fn replace_file(&mut self, rel: &str, value: Value) {
+        let slot = self
+            .files
+            .get_mut(&Text::from(rel))
+            .unwrap_or_else(|| panic!("{rel} is no loaded file"));
+        *slot = value;
     }
 
-    pub(crate) fn replace_member(&mut self, key: &str, value: Value) {
-        self.package.insert(key, value);
+    pub(super) fn replace_member(&mut self, key: &str, value: Value) {
+        let slot = self
+            .package
+            .get_mut(key)
+            .unwrap_or_else(|| panic!("{key} is no package member"));
+        *slot = value;
     }
 }
 
