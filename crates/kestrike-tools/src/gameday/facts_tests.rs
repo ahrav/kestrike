@@ -60,7 +60,7 @@ fn generation(shard: &Text, base: &Value, later: &[Value]) -> Vec<Text> {
         .collect()
 }
 
-fn verdict((word_of, detail, met): (super::Word, Vec<Text>, bool)) -> String {
+fn rule_result((word_of, detail, met): super::RuleResult) -> String {
     let name = Text::from(word_of.as_str()).repr();
     format!("({name}, {}, {})", texts(&detail), word(met))
 }
@@ -166,25 +166,27 @@ fn said_of(read: &Result<Reading<'_>, Refusal>, expression: &str) -> String {
             let (sure, unsure) = placed(facts, generation);
             format!("({}, {})", texts(&sure), texts(&unsure))
         }
-        r#"found_or_held(["a finding"], "held", True, ["an unknown"])"# => verdict(found_or_held(
-            vec![Text::from("a finding")],
-            Text::from("held"),
-            true,
-            vec![Text::from("an unknown")],
-        )),
-        r#"found_or_held([], "held", True, ["an unknown"])"# => verdict(found_or_held(
+        r#"found_or_held(["a finding"], "held", True, ["an unknown"])"# => {
+            rule_result(found_or_held(
+                vec![Text::from("a finding")],
+                Text::from("held"),
+                true,
+                vec![Text::from("an unknown")],
+            ))
+        }
+        r#"found_or_held([], "held", True, ["an unknown"])"# => rule_result(found_or_held(
             Vec::new(),
             Text::from("held"),
             true,
             vec![Text::from("an unknown")],
         )),
-        r#"found_or_held([], "held", True)"# => verdict(found_or_held(
+        r#"found_or_held([], "held", True)"# => rule_result(found_or_held(
             Vec::new(),
             Text::from("held"),
             true,
             Vec::new(),
         )),
-        r#"found_or_held(["a finding"], "held")"# => verdict(found_or_held(
+        r#"found_or_held(["a finding"], "held")"# => rule_result(found_or_held(
             vec![Text::from("a finding")],
             Text::from("held"),
             false,

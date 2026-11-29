@@ -517,9 +517,9 @@ impl Word {
 }
 
 /// A rule's result, its details, and whether its guardrail was met.
-pub type Verdict = (Word, Vec<Text>, bool);
+pub type RuleResult = (Word, Vec<Text>, bool);
 
-pub fn found_or_held(found: Vec<Text>, held: Text, met: bool, unknown: Vec<Text>) -> Verdict {
+pub fn found_or_held(found: Vec<Text>, held: Text, met: bool, unknown: Vec<Text>) -> RuleResult {
     if !found.is_empty() {
         (Word::Disproven, found, met)
     } else if !unknown.is_empty() {
