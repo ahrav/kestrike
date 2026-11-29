@@ -783,10 +783,6 @@ impl Running {
         assert_eq!(unsafe { libc::kill(pid, number) }, 0);
     }
 
-    pub fn id(&self) -> u32 {
-        self.0.id()
-    }
-
     pub fn ended(&mut self) -> Option<ExitStatus> {
         self.0.try_wait().expect("the wait succeeds")
     }

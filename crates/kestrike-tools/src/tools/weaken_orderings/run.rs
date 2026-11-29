@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
-use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -15,7 +14,6 @@ use super::files::{fresh_write, regular_digest, save, save_through, sha256};
 use super::halt::Halt;
 use super::pins::{lane_env, pin};
 use super::runner::{Checked, Runner, Runs, json_path, os_of, text_of};
-use super::stdout::Patient;
 use crate::genmc::package_sources;
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::orderings::check::{CATALOG, check, row_entries};
@@ -153,14 +151,10 @@ pub(super) fn run_command(
     top: &Path,
     work: &OsStr,
     selected: &[OsString],
+    out: &mut impl Write,
     err: &mut impl Write,
 ) -> u8 {
     let launch = Launch::new(&INTERRUPT);
-    let stdout = io::stdout();
-    let mut out = Patient {
-        fd: stdout.as_fd(),
-        interrupt: &INTERRUPT,
-    };
     let ran = refuse_ignored_sigchld()
         .map_err(|refusal| Halt::stop(2, refusal))
         .and_then(|()| crate::paths::resolve(Path::new(work)).map_err(Halt::failed))

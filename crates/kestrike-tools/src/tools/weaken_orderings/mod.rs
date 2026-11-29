@@ -32,8 +32,6 @@ mod pins;
 mod run;
 #[cfg(target_os = "linux")]
 mod runner;
-#[cfg(target_os = "linux")]
-mod stdout;
 
 #[cfg(target_os = "linux")]
 pub use command::run;
