@@ -6,6 +6,7 @@ use super::Sources;
 use crate::environ::{Environ, remove, set};
 use crate::fixtures::tests::script;
 use crate::git::REPOSITORY_VARIABLES;
+use crate::hit_gate::{Kind, Refusal};
 use crate::paths::tests::Scratch;
 
 /// The test environment isolates repository selection from inherited Git settings and bypasses the
@@ -21,7 +22,13 @@ pub(crate) fn environ() -> Environ {
         .canonicalize()
         .expect("the temporary directory resolves");
     set(&mut environ, "GIT_CEILING_DIRECTORIES", scratch_root.into());
+    set(&mut environ, "LC_ALL", "C".into());
     environ
+}
+
+pub(crate) fn refused(result: Result<impl std::fmt::Debug, Refusal>) -> (Kind, String) {
+    let refusal = result.expect_err("the call refuses");
+    (refusal.kind(), refusal.sentence().to_string())
 }
 
 pub(crate) fn git(root: &Path, args: &[&str]) -> Output {

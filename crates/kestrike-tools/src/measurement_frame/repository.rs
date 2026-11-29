@@ -11,11 +11,11 @@ use std::time::Duration;
 
 use super::lister::Listed;
 use super::vocabulary::{KINDS, RECORDS_PATH};
-use crate::environ::{Environ, first_of_each};
+use crate::environ::{self, Environ, first_of_each};
 use crate::git::{self, GitError};
 use crate::hit_gate::{self, READ_LIMIT, Refusal};
-use crate::json::Value;
-use crate::python::returncode;
+use crate::json::{Integer, Value};
+use crate::python::{int, returncode};
 use crate::text::{Text, text};
 
 /// `Tracked` groups tracked file names by directory.
@@ -98,8 +98,8 @@ impl Sources {
     }
 }
 
-/// `git_show` returns the bytes of the blob at `path` in `revision`'s tree, or `Ok(None)` when that tree
-/// has no entry at `path`. Both `rev-parse` calls pass `--end-of-options` so Git treats a leading `-` in
+/// `git_show` returns the bytes of the blob at `path` in `revision`'s tree, or `Ok(None)` when Git's lookup
+/// of `revision:path` exits other than 0 after the commit check. Both `rev-parse` calls pass `--end-of-options` so Git treats a leading `-` in
 /// `revision` as part of the revision name.
 pub fn git_show(
     sources: &Sources,
@@ -116,23 +116,18 @@ pub fn git_show(
     if revision.is_empty() {
         return Err(unnamed());
     }
-    let commit = argument(&text!(revision, "^{commit}"))?;
-    if !shown(
-        sources,
-        &["rev-parse", "--verify", "--quiet", "--end-of-options"],
-        &commit,
-    )?
-    .status
-    .success()
-    {
+    let parsed = |name: &Text| {
+        let name = argument(name)?;
+        shown(
+            sources,
+            &["rev-parse", "--verify", "--quiet", "--end-of-options"],
+            &name,
+        )
+    };
+    if !parsed(&text!(revision, "^{commit}"))?.status.success() {
         return Err(unnamed());
     }
-    let named = argument(&text!(revision, ":", path))?;
-    let entry = shown(
-        sources,
-        &["rev-parse", "--verify", "--quiet", "--end-of-options"],
-        &named,
-    )?;
+    let entry = parsed(&text!(revision, ":", path))?;
     if !entry.status.success() {
         return Ok(None);
     }
@@ -153,17 +148,21 @@ pub fn git_show(
     if stripped(&kind.stdout) != b"blob" || !sized.status.success() {
         return Err(at(" is no readable blob"));
     }
-    let Some(bytes) = decimal(stripped(&sized.stdout)) else {
+    let size = std::str::from_utf8(&sized.stdout)
+        .ok()
+        .filter(|size| size.is_ascii())
+        .and_then(|size| int(&Value::String(Text::from(size))).ok());
+    let Some(size) = size else {
         return Err(Refusal::fault(text!(
             "the size of ",
             path,
             " at ",
             revision,
             " is no decimal number: ",
-            String::from_utf8_lossy(&sized.stdout).into_owned()
+            lossy(&sized.stdout).repr()
         )));
     };
-    if bytes.is_none_or(|bytes| bytes > sources.blob_limit) {
+    if size > Integer::from(sources.blob_limit) {
         return Err(at(&format!(" exceeds {} bytes", sources.blob_limit)));
     }
     let read = shown(sources, &["cat-file", "blob"], &blob)?;
@@ -211,6 +210,7 @@ pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
     }
     let unlisted =
         |reason: Text| Refusal::refused(text!("the tracked files cannot be listed: ", reason));
+    environ::check(&sources.environ).map_err(|error| unlisted(Text::from(error.to_string())))?;
     let args = [
         OsStr::new("--no-optional-locks"),
         OsStr::new("-C"),
@@ -254,10 +254,10 @@ pub fn test_code(parts: &[Text]) -> Result<bool, Refusal> {
     let tested = parts.iter().any(|part| {
         *part == "tests"
             || *part == "tests.rs"
-            || part.ends_with(&Text::from("_tests"))
-            || part.ends_with(&Text::from("_tests.rs"))
+            || part.as_bytes().ends_with(b"_tests")
+            || part.as_bytes().ends_with(b"_tests.rs")
     });
-    Ok(tested || last.starts_with(&Text::from("test-")))
+    Ok(tested || last.as_bytes().starts_with(b"test-"))
 }
 
 pub(super) fn lossy(bytes: &[u8]) -> Text {
@@ -272,6 +272,8 @@ fn shown(sources: &Sources, args: &[&str], last: &OsStr) -> Result<Output, Refus
     ];
     full.extend(args.iter().map(OsStr::new));
     full.push(last);
+    environ::check(&sources.environ)
+        .map_err(|error| Refusal::fault(text!("git: ", error.to_string())))?;
     git::output(&sources.environ, &full)
         .map_err(|error| Refusal::fault(Text::from(error.to_string())))
 }
@@ -299,15 +301,6 @@ fn stripped(bytes: &[u8]) -> &[u8] {
         .rposition(|byte| !space(byte))
         .map_or(start, |at| at + 1);
     &bytes[start..end]
-}
-
-/// `decimal` reads ASCII digits: `None` for any other byte or no digit, and `Some(None)` for a number past
-/// `u64::MAX`.
-fn decimal(digits: &[u8]) -> Option<Option<u64>> {
-    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    Some(std::str::from_utf8(digits).ok()?.parse().ok())
 }
 
 #[cfg(test)]

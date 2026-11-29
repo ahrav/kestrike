@@ -2,8 +2,9 @@
 //! streams captured whole.
 
 use std::ffi::OsStr;
+use std::fmt;
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::path::Path;
 use std::process::{
     Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Output, Stdio,
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::environ::{self, Environ};
 use crate::hit_gate::Refusal;
+use crate::process::refuse_ignored_sigchld;
 use crate::text::text;
 
 #[derive(Debug)]
@@ -41,15 +43,17 @@ const LAST_PAUSE: Duration = Duration::from_millis(50);
 /// it with no bound. A write that fails because the child closed its input or exited ends the input, and
 /// the call goes on reading.
 ///
-/// Signaling the child by its process id requires the call to be the child's one waiter, with SIGCHLD at
-/// its default disposition or a handler and `SA_NOCLDWAIT` clear. A write to a closed input returns an
-/// error when the process ignores SIGPIPE (Rust's default before `main`).
+/// Signaling the child by its process id requires the call to be the child's one waiter. When
+/// `environ::check` returns an error, the call returns [`Ended::Unstarted`] before the spawn, and when
+/// `refuse_ignored_sigchld` does, a [`Refusal::fault`]. A write to a closed input returns an error when the
+/// process ignores SIGPIPE (Rust's default before `main`).
+///
+/// If adding `limit` to the first clock reading overflows [`Instant`], the call runs without a deadline.
 ///
 /// # Errors
 ///
 /// A [`Refusal::fault`] for a failed poll, read or write of a pipe, output that cannot be held in memory,
-/// a failed kill, or a failed wait. The call returns immediately after a failed kill or wait. For other
-/// faults, the call attempts SIGKILL and waits to reap the child.
+/// a failed kill, or a failed wait. A failed kill in `stopped` still leads to a wait with no bound.
 pub(crate) fn output_within<S: AsRef<OsStr>>(
     program: &OsStr,
     args: &[S],
@@ -79,6 +83,17 @@ fn within<S: AsRef<OsStr>>(
     limit: Duration,
     mut now: impl FnMut() -> Instant,
 ) -> Result<Ended, Refusal> {
+    if let Err(error) = environ::check(environ) {
+        return Ok(Ended::Unstarted(error));
+    }
+    if let Err(reason) = refuse_ignored_sigchld() {
+        return Err(Refusal::fault(text!(
+            "`",
+            program,
+            "` is not started: ",
+            reason
+        )));
+    }
     let mut command = Command::new(program);
     command.env_clear();
     environ::give(&mut command, environ);
@@ -98,7 +113,15 @@ fn within<S: AsRef<OsStr>>(
     };
     let deadline = now().checked_add(limit);
     let pipes = Pipes::of(&mut child, input.unwrap_or_default());
-    let (stdout, stderr) = match pipes.drain(program, deadline, &mut now) {
+    let drained = match pipes.nonblocking() {
+        Ok(()) => pipes.drain(program, deadline, &mut now),
+        Err(error) => Drained::Failed(fault(
+            program,
+            "its pipes cannot be set nonblocking",
+            &error,
+        )),
+    };
+    let (stdout, stderr) = match drained {
         Drained::Ended(stdout, stderr) => (stdout, stderr),
         Drained::Passed => return stopped(&mut child, program).map(Ended::Passed),
         Drained::Failed(fault) => {
@@ -130,20 +153,34 @@ fn within<S: AsRef<OsStr>>(
     }
 }
 
-/// `stopped` requests SIGKILL for `child`. On success it waits without a timeout; a failed kill returns
-/// before the wait, which could otherwise last as long as the child runs.
+/// `stopped` returns a status or an error from `try_wait` at once. `Ok(None)` leads to a SIGKILL request
+/// and a wait with no timeout, which runs whether or not the kill succeeded.
 fn stopped(child: &mut Child, program: &OsStr) -> Result<ExitStatus, Refusal> {
-    child
+    match child.try_wait() {
+        Ok(Some(status)) => return Ok(status),
+        Ok(None) => {}
+        Err(error) => return Err(unwaited(program, &error)),
+    }
+    let killed = child
         .kill()
-        .map_err(|error| fault(program, "it cannot be killed", &error))?;
-    child.wait().map_err(|error| unwaited(program, &error))
+        .map_err(|error| fault(program, "it cannot be killed", &error));
+    let waited = child.wait().map_err(|error| unwaited(program, &error));
+    match (killed, waited) {
+        (Ok(()), waited) => waited,
+        (Err(kill), Ok(_)) => Err(kill),
+        (Err(kill), Err(wait)) => Err(Refusal::fault(text!(
+            kill.sentence(),
+            "; ",
+            wait.sentence()
+        ))),
+    }
 }
 
 fn unwaited(program: &OsStr, error: &io::Error) -> Refusal {
     fault(program, "it cannot be waited for", error)
 }
 
-fn fault(program: &OsStr, what: &str, error: &io::Error) -> Refusal {
+fn fault(program: &OsStr, what: &str, error: &dyn fmt::Display) -> Refusal {
     Refusal::fault(text!("`", program, "`: ", what, ": ", error.to_string()))
 }
 
@@ -174,6 +211,18 @@ impl<'a> Pipes<'a> {
         }
     }
 
+    /// `nonblocking` sets `O_NONBLOCK` on this call's end of each pipe. If a read or a write would block
+    /// after `poll` reports readiness, it returns `WouldBlock`, and `drain` checks the deadline on its next
+    /// iteration.
+    fn nonblocking(&self) -> io::Result<()> {
+        let ends = [
+            self.stdin.as_ref().map(AsRawFd::as_raw_fd),
+            self.stdout.as_ref().map(AsRawFd::as_raw_fd),
+            self.stderr.as_ref().map(AsRawFd::as_raw_fd),
+        ];
+        ends.into_iter().flatten().try_for_each(nonblocking)
+    }
+
     /// `drain` takes `self` by value, so each pipe still open closes when it returns.
     fn drain(
         mut self,
@@ -181,6 +230,7 @@ impl<'a> Pipes<'a> {
         deadline: Option<Instant>,
         now: &mut impl FnMut() -> Instant,
     ) -> Drained {
+        let mut chunk = vec![0; CHUNK];
         while self.stdin.is_some() || self.stdout.is_some() || self.stderr.is_some() {
             let left = deadline.map(|deadline| deadline.saturating_duration_since(now()));
             if left == Some(Duration::ZERO) {
@@ -202,11 +252,32 @@ impl<'a> Pipes<'a> {
                 }
                 return Drained::Failed(fault(program, "its pipes cannot be polled", &error));
             }
+            if deadline.is_some_and(|deadline| now() >= deadline) {
+                return Drained::Passed;
+            }
             let step = self
                 .write(polled[0].revents)
                 .map_err(|error| fault(program, "its input cannot be written", &error))
-                .and_then(|()| read(&mut self.stdout, &mut self.out, polled[1].revents, program))
-                .and_then(|()| read(&mut self.stderr, &mut self.err, polled[2].revents, program));
+                .and_then(|()| {
+                    let into = &mut self.out;
+                    read(
+                        &mut self.stdout,
+                        into,
+                        polled[1].revents,
+                        program,
+                        &mut chunk,
+                    )
+                })
+                .and_then(|()| {
+                    let into = &mut self.err;
+                    read(
+                        &mut self.stderr,
+                        into,
+                        polled[2].revents,
+                        program,
+                        &mut chunk,
+                    )
+                });
             if let Err(fault) = step {
                 return Drained::Failed(fault);
             }
@@ -222,7 +293,11 @@ impl<'a> Pipes<'a> {
         match stdin.write(slice) {
             Ok(written) => self.input = &self.input[written..],
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => self.input = &[],
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                ) => {}
             Err(error) => return Err(error),
         }
         if self.input.is_empty() {
@@ -237,26 +312,37 @@ fn read(
     into: &mut Vec<u8>,
     revents: libc::c_short,
     program: &OsStr,
+    chunk: &mut [u8],
 ) -> Result<(), Refusal> {
     let Some(reader) = stream.as_mut().filter(|_| revents != 0) else {
         return Ok(());
     };
-    let mut chunk = [0; CHUNK];
-    match reader.read(&mut chunk) {
+    match reader.read(chunk) {
         Ok(0) => *stream = None,
         Ok(count) => {
-            into.try_reserve(count).map_err(|error| {
-                Refusal::fault(text!(
-                    "`",
-                    program,
-                    "`: its output cannot be held: ",
-                    error.to_string()
-                ))
-            })?;
+            into.try_reserve(count)
+                .map_err(|error| fault(program, "its output cannot be held", &error))?;
             into.extend_from_slice(&chunk[..count]);
         }
-        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+            ) => {}
         Err(error) => return Err(fault(program, "its output cannot be read", &error)),
+    }
+    Ok(())
+}
+
+fn nonblocking(fd: RawFd) -> io::Result<()> {
+    // SAFETY: `Pipes` keeps `fd` open during the call, and `F_GETFL` returns its flags as an integer.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` stays open, and `F_SETFL` takes its flags as an integer.
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(io::Error::last_os_error());
     }
     Ok(())
 }

@@ -1,16 +1,18 @@
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use super::child::{Ended, output_within};
 use super::repository::{Sources, lossy};
-use crate::environ;
+use crate::environ::{self, Environ};
 use crate::hit_gate::Refusal;
 use crate::json::{self, Value};
 use crate::text::{Text, text};
 
+/// `--target host-tuple` overrides `build.target` and `CARGO_BUILD_TARGET` because the lister runs on the
+/// build host.
 const BUILD: [&str; 8] = [
     "build",
     "--quiet",
@@ -22,6 +24,8 @@ const BUILD: [&str; 8] = [
     "host-tuple",
 ];
 
+/// `Declaration` holds the three tab-separated fields of one row the lister prints: `build`, `kind` and
+/// `text`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Declaration {
     build: Text,
@@ -50,7 +54,9 @@ pub(super) struct Listed {
 }
 
 /// Each `Sources` caches the first successful listing for each distinct `content` string. The lister
-/// reads `content` on standard input and prints one row of three tab-separated fields a line.
+/// reads `content` from standard input and writes three tab-separated fields per line. On a lister-path
+/// cache miss, `rust_declarations` builds the lister with the Cargo program and build directory from
+/// `sources`. Both Cargo and the lister run under `sources.limit()`.
 pub fn rust_declarations(
     sources: &mut Sources,
     content: &str,
@@ -60,33 +66,34 @@ pub fn rust_declarations(
     }
     let lister = lister(sources)?;
     let named = Text::from_os(lister.as_os_str());
-    let ended = output_within(
+    let output = started(
+        sources,
         lister.as_os_str(),
-        &[] as &[&str],
-        sources.build(),
+        &[],
         sources.environ(),
         Some(content.as_bytes()),
-        sources.limit(),
+        &named,
     )?;
-    let output = ran(ended, &named, sources.limit())?;
-    let listed = std::str::from_utf8(&output).map_err(|error| {
+    let listed = String::from_utf8(output).map_err(|error| {
         Refusal::fault(text!(
             "`",
             named,
             "` listed output that is not UTF-8: ",
-            error.to_string()
+            error.utf8_error().to_string()
         ))
     })?;
     let mut rows = Vec::new();
     for line in Text::from(listed).splitlines() {
         let line = line.to_str().expect("a line cut from UTF-8 text is UTF-8");
-        let fields: Vec<&str> = line.split('\t').collect();
-        let [build, kind, text] = fields[..] else {
+        let mut fields = line.split('\t');
+        let (Some(build), Some(kind), Some(text), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
             return Err(Refusal::fault(text!(
                 "`",
                 named,
                 "` listed a row of ",
-                fields.len(),
+                line.split('\t').count(),
                 " fields: ",
                 Text::from(line).repr()
             )));
@@ -110,17 +117,11 @@ fn lister(sources: &mut Sources) -> Result<PathBuf, Refusal> {
         return Ok(lister.clone());
     }
     let mut environ = sources.environ().clone();
+    // An empty `CARGO_ENCODED_RUSTFLAGS` overrides `RUSTFLAGS`, `build.rustflags` and
+    // `target.*.rustflags`.
     environ::set(&mut environ, "CARGO_ENCODED_RUSTFLAGS", OsString::new());
     let command = text!(Text::from_os(sources.cargo()), " ", BUILD.join(" "));
-    let ended = output_within(
-        sources.cargo(),
-        &BUILD,
-        sources.build(),
-        &environ,
-        None,
-        sources.limit(),
-    )?;
-    let output = ran(ended, &command, sources.limit())?;
+    let output = started(sources, sources.cargo(), &BUILD, &environ, None, &command)?;
     let found = artifacts(&output, &command)?;
     let [executable] = &found[..] else {
         return Err(Refusal::refused(text!(
@@ -131,22 +132,34 @@ fn lister(sources: &mut Sources) -> Result<PathBuf, Refusal> {
             " source-anchors executables, not one"
         )));
     };
-    let lister = PathBuf::from(executable.to_os().ok_or_else(|| {
-        Refusal::fault(text!(
-            "`",
-            command,
-            "` named the executable ",
-            executable.repr(),
-            ", which cannot be encoded as a path"
-        ))
-    })?);
+    let lister = executable
+        .to_os()
+        .filter(|path| !path.as_bytes().contains(&0))
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            Refusal::fault(text!(
+                "`",
+                command,
+                "` named the executable ",
+                executable.repr(),
+                ", which cannot be encoded as a path"
+            ))
+        })?;
     sources.listed().lister = Some(lister.clone());
     Ok(lister)
 }
 
-fn ran(ended: Ended, named: &Text, limit: Duration) -> Result<Vec<u8>, Refusal> {
+fn started(
+    sources: &Sources,
+    program: &OsStr,
+    args: &[&str],
+    environ: &Environ,
+    input: Option<&[u8]>,
+    named: &Text,
+) -> Result<Vec<u8>, Refusal> {
+    let limit = sources.limit();
     let unrun = |reason: String| Refusal::refused(text!("`", named, "` did not run: ", reason));
-    let output = match ended {
+    let output = match output_within(program, args, sources.build(), environ, input, limit)? {
         Ended::Exited(output) => output,
         Ended::Unstarted(error) => return Err(unrun(error.to_string())),
         Ended::Passed(_) => {

@@ -1,18 +1,22 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Ended, output_within, within};
+use super::{Ended, milliseconds, nonblocking, output_within, read, within};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::paths::tests::Scratch;
 
 const LONG: Duration = Duration::from_secs(60);
+
+const ROLE: &str = "KESTRIKE_MEASUREMENT_CHILD_ROLE";
 
 fn caller() -> Environ {
     std::env::vars_os().collect()
@@ -28,6 +32,50 @@ fn run(program: &Path, input: Option<&[u8]>, limit: Duration) -> Ended {
         limit,
     )
     .expect("the start returns an outcome")
+}
+
+fn run_on(program: &Path, limit: Duration, now: impl FnMut() -> Instant) -> Ended {
+    within(
+        program.as_os_str(),
+        &[] as &[&OsStr],
+        program.parent().expect("a stand-in stands in a directory"),
+        &caller(),
+        None,
+        limit,
+        now,
+    )
+    .expect("the start returns an outcome")
+}
+
+fn from_pid(recorded: &Path) -> impl FnMut() -> Instant + '_ {
+    let origin = Instant::now();
+    let mut seen: Option<Instant> = None;
+    move || {
+        if seen.is_none()
+            && fs::read_to_string(recorded).is_ok_and(|text| text.trim().parse::<u32>().is_ok())
+        {
+            seen = Some(Instant::now());
+        }
+        seen.map_or(origin, |seen| origin + seen.elapsed())
+    }
+}
+
+fn released(release: &Path) -> String {
+    format!(
+        "n=0; while [ ! -e '{}' ] && [ $n -lt 400 ]; do /usr/bin/sleep 0.05; n=$((n+1)); done",
+        release.display()
+    )
+}
+
+fn awaited(marker: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !marker.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the descendant ends by itself and writes its marker"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn exited(ended: Ended) -> std::process::Output {
@@ -143,7 +191,7 @@ fn a_child_past_its_limit_ends_by_signal_9_and_is_reaped_beside_one_that_exits_i
     );
     let limit = Duration::from_secs(1);
     let start = Instant::now();
-    let ended = run(&program, None, limit);
+    let ended = run_on(&program, limit, from_pid(&recorded));
     let elapsed = start.elapsed();
     match ended {
         Ended::Passed(status) => assert_eq!(status.signal(), Some(libc::SIGKILL)),
@@ -184,10 +232,12 @@ fn a_child_that_waits_on_its_descendant_is_killed_at_the_limit_and_the_descendan
     let scratch = Scratch::new("child-descendant");
     let program = scratch.0.join("program");
     let marker = scratch.0.join("marker");
+    let release = scratch.0.join("release");
     script(
         &program,
         &format!(
-            "#!/bin/sh\n(/usr/bin/sleep 3; echo lived > '{}') &\nwait\n",
+            "#!/bin/sh\n({}; echo lived > '{}') &\nwait\n",
+            released(&release),
             marker.display()
         ),
     );
@@ -201,21 +251,11 @@ fn a_child_that_waits_on_its_descendant_is_killed_at_the_limit_and_the_descendan
     }
     assert!(elapsed >= limit, "the call returned after {elapsed:?}");
     assert!(
-        elapsed < Duration::from_secs(3),
-        "the call returned after {elapsed:?}, at its limit"
-    );
-    assert!(
         !marker.exists(),
-        "the descendant still sleeps when the call returns"
+        "the descendant still waits when the call returns"
     );
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !marker.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "the descendant ends by itself and writes its marker"
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
+    fs::write(&release, b"").expect("the release is written");
+    awaited(&marker);
 }
 
 #[test]
@@ -378,59 +418,66 @@ fn the_child_starts_in_the_given_directory() {
 }
 
 #[test]
-fn a_child_that_exits_while_its_descendant_holds_a_stream_is_reaped_at_the_limit() {
+fn a_child_that_exits_while_its_descendant_holds_one_stream_is_reaped_at_the_limit() {
     let scratch = Scratch::new("child-held-stream");
     let program = scratch.0.join("program");
-    let marker = scratch.0.join("marker");
-    let status = scratch.0.join("status");
-    script(
-        &program,
-        &format!(
-            "#!/bin/sh\n(trap '' PIPE; /usr/bin/sleep 2; echo late; echo $? > '{}'; echo lived > '{}') &\nexit 0\n",
-            status.display(),
-            marker.display()
-        ),
-    );
-    let limit = Duration::from_millis(500);
-    let start = Instant::now();
-    let ended = run(&program, None, limit);
-    let elapsed = start.elapsed();
-    match ended {
-        Ended::Passed(status) => assert_eq!(status.code(), Some(0)),
-        other => panic!("the limit passed, not {other:?}"),
-    }
-    assert!(elapsed >= limit, "the call returned after {elapsed:?}");
-    assert!(
-        elapsed < Duration::from_secs(2),
-        "the call returned after {elapsed:?}, at its limit"
-    );
-    assert!(
-        !marker.exists(),
-        "the descendant still sleeps when the call returns"
-    );
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !marker.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "the descendant ends by itself and writes its marker"
+    let recorded = scratch.0.join("pid");
+    for (other, to) in [("2", ""), ("1", " >&2")] {
+        let marker = scratch.0.join(format!("marker{other}"));
+        let status = scratch.0.join(format!("status{other}"));
+        let release = scratch.0.join(format!("release{other}"));
+        script(
+            &program,
+            &format!(
+                "#!/bin/sh\necho $$ > '{}'\n(exec {other}>/dev/null; trap '' PIPE; {}; echo late{to}; echo $? > '{}'; echo lived > '{}') &\nexit 0\n",
+                recorded.display(),
+                released(&release),
+                status.display(),
+                marker.display()
+            ),
         );
-        thread::sleep(Duration::from_millis(20));
-    }
-    let written = fs::read_to_string(&status).expect("the descendant records its write");
-    assert_ne!(written.trim(), "0", "the call's end of the pipe is closed");
+        let limit = Duration::from_millis(500);
+        let start = Instant::now();
+        let ended = run(&program, None, limit);
+        let elapsed = start.elapsed();
+        match ended {
+            Ended::Passed(status) => assert_eq!(status.code(), Some(0), "{other}"),
+            other => panic!("the limit passed, not {other:?}"),
+        }
+        assert!(elapsed >= limit, "the call returned after {elapsed:?}");
+        assert!(
+            !unreaped(read_pid(&recorded)),
+            "the exited child was reaped"
+        );
+        assert!(
+            !marker.exists(),
+            "the descendant still waits when the call returns"
+        );
+        fs::write(&release, b"").expect("the release is written");
+        awaited(&marker);
+        let written = fs::read_to_string(&status).expect("the descendant records its write");
+        assert_ne!(written.trim(), "0", "the call's end of the pipe is closed");
 
-    let early = scratch.0.join("early");
-    script(
-        &program,
-        &format!(
-            "#!/bin/sh\n(trap '' PIPE; echo early; echo $? > '{}') &\nexit 0\n",
-            early.display()
-        ),
-    );
-    let output = exited(run(&program, None, LONG));
-    assert_eq!(output.stdout, b"early\n");
-    let written = fs::read_to_string(&early).expect("the descendant records its write");
-    assert_eq!(written.trim(), "0", "a write the call still reads succeeds");
+        let early = scratch.0.join(format!("early{other}"));
+        script(
+            &program,
+            &format!(
+                "#!/bin/sh\n(exec {other}>/dev/null; trap '' PIPE; echo early{to}; echo $? > '{}') &\nexit 0\n",
+                early.display()
+            ),
+        );
+        let output = exited(run(&program, None, LONG));
+        let (held, closed) = if other == "2" {
+            (output.stdout, output.stderr)
+        } else {
+            (output.stderr, output.stdout)
+        };
+        assert_eq!(held, b"early\n", "{other}");
+        assert_eq!(closed, b"", "{other}");
+        awaited(&early);
+        let written = fs::read_to_string(&early).expect("the descendant records its write");
+        assert_eq!(written.trim(), "0", "a write the call still reads succeeds");
+    }
 }
 
 #[test]
@@ -447,7 +494,7 @@ fn a_child_that_closes_both_streams_and_outlives_its_limit_is_killed_and_reaped(
     );
     let limit = Duration::from_secs(1);
     let start = Instant::now();
-    let ended = run(&program, None, limit);
+    let ended = run_on(&program, limit, from_pid(&recorded));
     let elapsed = start.elapsed();
     match ended {
         Ended::Passed(status) => assert_eq!(status.signal(), Some(libc::SIGKILL)),
@@ -502,4 +549,249 @@ fn the_limit_ends_the_call_at_the_clock_reading_that_reaches_it() {
         "{:?}",
         start.elapsed()
     );
+}
+
+#[test]
+fn an_end_of_both_streams_first_read_at_the_limit_passes_it_beside_one_read_before() {
+    for late in [true, false] {
+        let scratch = Scratch::new("child-late-end");
+        let program = scratch.0.join("program");
+        let recorded = scratch.0.join("pid");
+        script(
+            &program,
+            &format!("#!/bin/sh\necho $$ > '{}'\nexit 0\n", recorded.display()),
+        );
+        let origin = Instant::now();
+        let mut readings = 0_u32;
+        let ended = run_on(&program, LONG, || {
+            readings += 1;
+            match readings {
+                1 => origin,
+                2 => {
+                    exited_unreaped(read_pid(&recorded));
+                    origin
+                }
+                _ if late => origin + LONG,
+                _ => origin,
+            }
+        });
+        match (late, ended) {
+            (true, Ended::Passed(status)) => assert_eq!(status.code(), Some(0)),
+            (false, Ended::Exited(output)) => assert!(output.status.success()),
+            (late, other) => panic!("late {late}: {other:?}"),
+        }
+        assert!(!unreaped(read_pid(&recorded)), "the child was reaped");
+    }
+}
+
+#[test]
+fn both_streams_are_read_whole_while_either_passes_a_pipes_capacity() {
+    let scratch = Scratch::new("child-capacity");
+    let program = scratch.0.join("program");
+    let big = 200_000;
+    for (text, stdout, stderr) in [
+        (
+            format!("/usr/bin/head -c {big} /dev/zero | /usr/bin/tr '\\0' e >&2; printf out"),
+            b"out".to_vec(),
+            vec![b'e'; big],
+        ),
+        (
+            format!("/usr/bin/head -c {big} /dev/zero | /usr/bin/tr '\\0' o; printf err >&2"),
+            vec![b'o'; big],
+            b"err".to_vec(),
+        ),
+    ] {
+        script(&program, &format!("#!/bin/sh\n{text}\nexit 5\n"));
+        let output = exited(run(&program, None, LONG));
+        assert_eq!(output.status.code(), Some(5), "{text}");
+        assert!(output.stdout == stdout, "{text}: stdout");
+        assert!(output.stderr == stderr, "{text}: stderr");
+    }
+}
+
+struct Scripted {
+    answers: Vec<io::Result<Vec<u8>>>,
+    calls: usize,
+}
+
+impl Read for Scripted {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        self.calls += 1;
+        let bytes = self.answers.remove(0)?;
+        into[..bytes.len()].copy_from_slice(&bytes);
+        Ok(bytes.len())
+    }
+}
+
+fn scripted(answers: Vec<io::Result<Vec<u8>>>) -> Option<Scripted> {
+    Some(Scripted { answers, calls: 0 })
+}
+
+#[test]
+fn a_read_appends_ends_passes_over_or_faults_by_what_the_pipe_answers() {
+    let program = OsStr::new("prog");
+    let mut chunk = vec![0; 16];
+    let mut into = Vec::new();
+    let mut stream = scripted(vec![Ok(b"never".to_vec())]);
+    read(&mut stream, &mut into, 0, program, &mut chunk).expect("no event reads nothing");
+    assert_eq!(stream.as_ref().map(|stream| stream.calls), Some(0));
+    for kind in [io::ErrorKind::Interrupted, io::ErrorKind::WouldBlock] {
+        let mut stream = scripted(vec![Err(kind.into())]);
+        read(&mut stream, &mut into, libc::POLLIN, program, &mut chunk).expect("passed over");
+        assert!(stream.is_some(), "{kind:?} keeps the stream");
+        assert!(into.is_empty(), "{kind:?} appends nothing");
+    }
+    let mut stream = scripted(vec![Ok(b"bytes".to_vec()), Ok(Vec::new())]);
+    read(&mut stream, &mut into, libc::POLLIN, program, &mut chunk).expect("read");
+    assert_eq!(into, b"bytes");
+    read(&mut stream, &mut into, libc::POLLHUP, program, &mut chunk).expect("ended");
+    assert!(stream.is_none(), "an empty read ends the stream");
+    let mut stream = scripted(vec![Err(io::Error::other("boom"))]);
+    let fault = read(&mut stream, &mut into, libc::POLLIN, program, &mut chunk)
+        .expect_err("a failed read is a fault");
+    assert_eq!(fault.kind(), crate::hit_gate::Kind::Fault);
+    assert_eq!(
+        fault.sentence().to_string(),
+        "`prog`: its output cannot be read: boom"
+    );
+}
+
+#[test]
+fn a_poll_timeout_rounds_up_to_a_millisecond_and_saturates_at_the_largest_int() {
+    for (left, expected) in [
+        (Duration::ZERO, 0),
+        (Duration::from_nanos(1), 1),
+        (Duration::from_millis(1), 1),
+        (Duration::from_millis(1) + Duration::from_nanos(1), 2),
+        (Duration::from_secs(u64::MAX), libc::c_int::MAX),
+    ] {
+        assert_eq!(milliseconds(left), expected, "{left:?}");
+    }
+}
+
+fn flags(fd: i32) -> libc::c_int {
+    // SAFETY: The caller's pipe keeps `fd` open, and `F_GETFL` returns its flags as an integer.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    assert_ne!(flags, -1, "fcntl: {}", io::Error::last_os_error());
+    flags
+}
+
+#[test]
+fn nonblocking_sets_the_flag_on_the_one_end_it_is_given() {
+    let (reader, writer) = io::pipe().expect("a pipe is made");
+    assert_eq!(flags(reader.as_raw_fd()) & libc::O_NONBLOCK, 0);
+    nonblocking(reader.as_raw_fd()).expect("the flag is set");
+    assert_ne!(flags(reader.as_raw_fd()) & libc::O_NONBLOCK, 0);
+    assert_eq!(flags(writer.as_raw_fd()) & libc::O_NONBLOCK, 0);
+}
+
+fn in_role(mode: &str, stdin: Stdio) -> (Scratch, std::process::Output) {
+    let scratch = Scratch::new("child-role");
+    fs::write(scratch.0.join("mode"), mode).expect("the mode is written");
+    let marker = scratch.0.join("marker");
+    script(
+        &scratch.0.join("program"),
+        &format!("#!/bin/sh\necho started > '{}'\n", marker.display()),
+    );
+    let output = Command::new(std::env::current_exe().expect("the test executable is named"))
+        .args([
+            "--exact",
+            "measurement_frame::child::tests::role_of_the_isolated_cases",
+            "--test-threads=1",
+        ])
+        .env(ROLE, &scratch.0)
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("the role starts");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    (scratch, output)
+}
+
+fn result(scratch: &Scratch) -> String {
+    fs::read_to_string(scratch.0.join("result")).expect("the role ran and wrote its result")
+}
+
+#[test]
+fn role_of_the_isolated_cases() {
+    let Some(directory) = std::env::var_os(ROLE) else {
+        return;
+    };
+    let directory = PathBuf::from(directory);
+    let mode = fs::read_to_string(directory.join("mode")).expect("the mode is read");
+    let outcome = match mode.as_str() {
+        "stdin" => {
+            let own = fs::read_link("/proc/self/fd/0").expect("standard input is named");
+            fs::write(directory.join("own"), own.as_os_str().as_encoded_bytes())
+                .expect("the role's own input is recorded");
+            output_within(
+                OsStr::new("/usr/bin/readlink"),
+                &["/proc/self/fd/0"],
+                &directory,
+                &caller(),
+                None,
+                LONG,
+            )
+        }
+        ignored => {
+            if ignored == "ignored" {
+                // SAFETY: This process runs the role alone, and `SIG_IGN` is a valid signal disposition.
+                let previous = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+                assert_ne!(previous, libc::SIG_ERR);
+            }
+            output_within(
+                directory.join("program").as_os_str(),
+                &[] as &[&str],
+                &directory,
+                &caller(),
+                None,
+                LONG,
+            )
+        }
+    };
+    let written = match outcome {
+        Ok(Ended::Exited(output)) => String::from_utf8(output.stdout).expect("UTF-8"),
+        Ok(other) => format!("{other:?}"),
+        Err(refusal) => format!("{:?}: {}", refusal.kind(), refusal.sentence()),
+    };
+    fs::write(directory.join("result"), written).expect("the result is written");
+}
+
+#[test]
+fn an_ignored_sigchld_is_a_fault_before_the_spawn_beside_the_default_that_starts() {
+    let (scratch, _) = in_role("ignored", Stdio::null());
+    let program = scratch.0.join("program");
+    assert_eq!(
+        result(&scratch),
+        format!(
+            "Fault: `{}` is not started: {}",
+            program.display(),
+            crate::process::SIGCHLD_IGNORED
+        )
+    );
+    assert!(!scratch.0.join("marker").exists(), "no child started");
+    let (scratch, _) = in_role("default", Stdio::null());
+    assert_eq!(result(&scratch), "");
+    assert!(scratch.0.join("marker").exists(), "the child started");
+}
+
+#[test]
+fn a_caller_whose_input_is_a_file_gives_a_child_without_input_the_null_device() {
+    let holder = Scratch::new("child-role-input");
+    let file = holder.0.join("input");
+    fs::write(&file, b"bytes").expect("the input is written");
+    let opened = fs::File::open(&file).expect("the input opens");
+    let (scratch, _) = in_role("stdin", Stdio::from(opened));
+    let own = fs::read_to_string(scratch.0.join("own")).expect("the role recorded its input");
+    assert_eq!(
+        own,
+        file.display().to_string(),
+        "the role's input is the file"
+    );
+    assert_eq!(result(&scratch), "/dev/null\n");
 }

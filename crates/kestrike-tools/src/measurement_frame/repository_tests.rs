@@ -9,7 +9,9 @@ use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::hit_gate::Kind;
 use crate::hit_gate::test_support::top;
-use crate::measurement_frame::tracked_tree::{commit, environ, git, repository, sources};
+use crate::measurement_frame::tracked_tree::{
+    commit, environ, git, refused, repository, sources, starts,
+};
 use crate::paths::tests::Scratch;
 
 fn committed_log() -> Vec<u8> {
@@ -20,11 +22,6 @@ fn committed_log() -> Vec<u8> {
 fn parsed_log() -> Value {
     hit_gate::parse(&committed_log(), &Text::from("revision log"))
         .expect("the committed log parses")
-}
-
-fn refused(result: Result<impl std::fmt::Debug, Refusal>) -> (Kind, String) {
-    let refusal = result.expect_err("the call refuses");
-    (refusal.kind(), refusal.sentence().to_string())
 }
 
 fn written(root: &Path, path: &str, bytes: &[u8]) {
@@ -52,7 +49,6 @@ fn the_base_log_is_read_from_the_named_commit() {
     );
     written(root, "verification/revisions.json", &committed_log());
     let elsewhere = commit(root, "Hold the log beside the records directory");
-    assert_eq!(prior_log(&reader, &Text::from(elsewhere)), Ok(None));
     removed(root, "verification/revisions.json");
     written(
         root,
@@ -60,16 +56,17 @@ fn the_base_log_is_read_from_the_named_commit() {
         &committed_log(),
     );
     let copied = commit(root, "Hold a copy of the committed log");
-    assert_eq!(
-        prior_log(&reader, &Text::from(copied)),
-        Ok(Some(parsed_log()))
-    );
     written(
         root,
         "verification/measurement/revisions.json",
         br#"{"frame": [], "policy": []}"#,
     );
     let short = commit(root, "Hold a log that lists two kinds");
+    assert_eq!(prior_log(&reader, &Text::from(elsewhere)), Ok(None));
+    assert_eq!(
+        prior_log(&reader, &Text::from(copied)),
+        Ok(Some(parsed_log()))
+    );
     assert_eq!(
         refused(prior_log(&reader, &Text::from(short.as_str()))),
         (
@@ -122,25 +119,6 @@ fn the_base_log_is_read_by_blob_from_a_real_commit() {
 }
 
 #[test]
-fn a_blob_at_its_limit_is_read_and_one_byte_over_is_refused() {
-    let scratch = repository(
-        "blob-limit",
-        &[("ten", b"0123456789"), ("eleven", b"0123456789a")],
-    );
-    commit(&scratch.0, "Hold a file of ten bytes and one of eleven");
-    let limited = sources(&scratch.0).with_blob_limit(10);
-    let head = Text::from("HEAD");
-    assert_eq!(
-        git_show(&limited, &head, &Text::from("ten")),
-        Ok(Some(b"0123456789".to_vec()))
-    );
-    assert_eq!(
-        refused(git_show(&limited, &head, &Text::from("eleven"))),
-        (Kind::Refused, "eleven at HEAD exceeds 10 bytes".to_owned())
-    );
-}
-
-#[test]
 fn a_tree_id_or_a_revision_spelled_as_an_option_names_no_commit_beside_a_commit_id() {
     let scratch = repository("tree-id", &[("file", b"bytes\n")]);
     let id = commit(&scratch.0, "Hold one file");
@@ -164,8 +142,14 @@ fn a_tree_id_or_a_revision_spelled_as_an_option_names_no_commit_beside_a_commit_
         );
     }
     assert_eq!(
-        git_show(&reader, &Text::from(id), &Text::from("file")),
+        git_show(&reader, &Text::from(id.as_str()), &Text::from("file")),
         Ok(Some(b"bytes\n".to_vec()))
+    );
+    git(&scratch.0, &["update-ref", "refs/heads/-x", &id]);
+    assert_eq!(
+        git_show(&reader, &Text::from("-x"), &Text::from("file")),
+        Ok(Some(b"bytes\n".to_vec())),
+        "a branch whose name begins with a dash is read as a revision"
     );
 }
 
@@ -348,10 +332,25 @@ fn test_code_holds_for_each_test_form_of_a_component_and_faults_on_no_component(
 }
 
 fn git_stand_in(directory: &Path, log: &Path, answers: &str) -> Environ {
+    let real = String::from_utf8(
+        Command::new("/bin/sh")
+            .args(["-c", "command -v git"])
+            .env_clear()
+            .envs(environ())
+            .output()
+            .expect("the shell starts")
+            .stdout,
+    )
+    .expect("the path of Git is UTF-8");
+    let real = real.trim();
+    assert!(
+        real.starts_with('/') && !real.contains('\''),
+        "Git is found by a whole path that needs no escape: {real}"
+    );
     script(
         &directory.join("git"),
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n{answers}\nesac\nexec /usr/bin/git \"$@\"\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n{answers}\nesac\nexec '{real}' \"$@\"\n",
             log.display()
         ),
     );
@@ -367,9 +366,10 @@ fn git_stand_in(directory: &Path, log: &Path, answers: &str) -> Environ {
 }
 
 fn logged(log: &Path) -> Vec<String> {
-    let text = fs::read_to_string(log).unwrap_or_default();
-    let lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    fs::remove_file(log).ok();
+    let lines = starts(log);
+    if !lines.is_empty() {
+        fs::remove_file(log).expect("the log is emptied");
+    }
     lines
 }
 
@@ -427,7 +427,7 @@ fn each_answer_git_gives_a_read_of_a_blob_has_its_own_outcome() {
             "*\"cat-file -s\"*) echo 5x; exit 0;;",
             (
                 Kind::Fault,
-                "the size of file at HEAD is no decimal number: 5x\n",
+                "the size of file at HEAD is no decimal number: '5x\\n'",
             ),
         ),
         (
@@ -538,4 +538,186 @@ fn a_repeated_variable_reaches_git_with_its_first_value() {
         refused(git_show(&blind, &Text::from("HEAD"), &Text::from("file"))).0,
         Kind::Fault
     );
+}
+
+#[test]
+fn a_size_int_reads_is_compared_with_the_limit_and_one_it_refuses_is_a_fault() {
+    let scratch = repository("show-sizes", &[("ten", b"0123456789")]);
+    commit(&scratch.0, "Hold a file of ten bytes");
+    let head = Text::from("HEAD");
+    let ten = Text::from("ten");
+    for (size, limit, expected) in [
+        ("+10", 10, Ok(Some(b"0123456789".to_vec()))),
+        ("1_0", 10, Ok(Some(b"0123456789".to_vec()))),
+        (" 10 ", 10, Ok(Some(b"0123456789".to_vec()))),
+        ("-5", 10, Ok(Some(b"0123456789".to_vec()))),
+        (
+            "+11",
+            10,
+            Err((Kind::Refused, "ten at HEAD exceeds 10 bytes".to_owned())),
+        ),
+        (
+            "1__0",
+            10,
+            Err((
+                Kind::Fault,
+                "the size of ten at HEAD is no decimal number: '1__0\\n'".to_owned(),
+            )),
+        ),
+    ] {
+        let bin = Scratch::new("show-sizes-bin");
+        let log = bin.0.join("git.log");
+        let answers = format!("*\"cat-file -s\"*) echo '{size}'; exit 0;;");
+        let reader = Sources::new(
+            scratch.0.clone(),
+            scratch.0.clone(),
+            git_stand_in(&bin.0, &log, &answers),
+        )
+        .with_blob_limit(limit);
+        let shown = git_show(&reader, &head, &ten);
+        match expected {
+            Ok(bytes) => assert_eq!(shown, Ok(bytes), "{size}"),
+            Err(refusal) => assert_eq!(refused(shown), refusal, "{size}"),
+        }
+        let blob_read = logged(&log)
+            .iter()
+            .any(|start| start.contains("cat-file blob"));
+        assert_eq!(
+            blob_read,
+            !size.starts_with("+11") && size != "1__0",
+            "{size}"
+        );
+    }
+}
+
+#[test]
+fn a_text_git_cannot_be_given_is_a_fault_before_any_start() {
+    let scratch = repository("show-surrogate", &[("file", b"bytes\n")]);
+    commit(&scratch.0, "Hold one file");
+    let bin = Scratch::new("show-surrogate-bin");
+    let log = bin.0.join("git.log");
+    let reader = Sources::new(
+        scratch.0.clone(),
+        scratch.0.clone(),
+        git_stand_in(&bin.0, &log, ""),
+    );
+    let lone = Text::from_code_points([u32::from('a'), 0xd800]).expect("code points");
+    assert_eq!(
+        refused(git_show(&reader, &lone, &Text::from("file"))),
+        (
+            Kind::Fault,
+            "the argument 'a\\ud800^{commit}' cannot be encoded for git".to_owned()
+        )
+    );
+    assert!(logged(&log).is_empty(), "no Git starts");
+    assert_eq!(
+        refused(git_show(&reader, &Text::from("HEAD"), &lone)),
+        (
+            Kind::Fault,
+            "the argument 'HEAD:a\\ud800' cannot be encoded for git".to_owned()
+        )
+    );
+    assert_eq!(logged(&log).len(), 1, "the commit check alone starts");
+    assert_eq!(
+        git_show(&reader, &Text::from("HEAD"), &Text::from("file")),
+        Ok(Some(b"bytes\n".to_vec()))
+    );
+}
+
+#[test]
+fn a_variable_name_holding_an_equals_sign_starts_no_git_beside_a_value_that_holds_one() {
+    let scratch = repository("show-names", &[("file", b"bytes\n")]);
+    commit(&scratch.0, "Hold one file");
+    let bin = Scratch::new("show-names-bin");
+    let log = bin.0.join("git.log");
+    let mut named = git_stand_in(&bin.0, &log, "");
+    named.push(("CASE=NAME".into(), "1".into()));
+    let mut illegal = Sources::new(scratch.0.clone(), scratch.0.clone(), named);
+    let head = Text::from("HEAD");
+    let file = Text::from("file");
+    assert_eq!(
+        refused(git_show(&illegal, &head, &file)),
+        (
+            Kind::Fault,
+            "git: illegal environment variable name".to_owned()
+        )
+    );
+    assert_eq!(
+        refused(tracked(&mut illegal)),
+        (
+            Kind::Refused,
+            "the tracked files cannot be listed: illegal environment variable name".to_owned()
+        )
+    );
+    assert!(logged(&log).is_empty(), "no Git starts");
+    let mut valued = git_stand_in(&bin.0, &log, "");
+    valued.push(("CASE".into(), "NAME=1".into()));
+    let mut legal = Sources::new(scratch.0.clone(), scratch.0.clone(), valued);
+    assert_eq!(
+        git_show(&legal, &head, &file),
+        Ok(Some(b"bytes\n".to_vec()))
+    );
+    assert!(
+        tracked(&mut legal)
+            .expect("listed")
+            .contains_key(&Text::new())
+    );
+    assert_eq!(logged(&log).len(), 6, "five reads and one listing start");
+}
+
+#[test]
+fn a_failed_listing_gives_gits_code_and_its_stripped_standard_error_whole() {
+    let scratch = repository("tracked-failed", &[("file", b"bytes\n")]);
+    let bin = Scratch::new("tracked-failed-bin");
+    let log = bin.0.join("git.log");
+    let environ = git_stand_in(
+        &bin.0,
+        &log,
+        "*\"ls-files\"*) printf '  fatal: \\377 broke  \\n\\n' >&2; exit 3;;",
+    );
+    let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), environ);
+    assert_eq!(
+        refused(tracked(&mut reader)),
+        (
+            Kind::Refused,
+            "the tracked files cannot be listed: git ls-files exited 3: fatal: \u{fffd} broke"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        logged(&log),
+        [format!(
+            "--no-optional-locks -C {} ls-files -z",
+            scratch.0.display()
+        )]
+    );
+}
+
+#[test]
+fn a_fresh_value_holds_the_defaults_and_a_setting_drops_the_kept_listing() {
+    let scratch = repository("defaults", &[("kept.rs", b"")]);
+    let mut reader = sources(&scratch.0);
+    assert_eq!(reader.cargo(), OsStr::new("cargo"));
+    assert_eq!(reader.limit(), Duration::from_secs(600));
+    assert_eq!(reader.blob_limit(), READ_LIMIT);
+    assert_eq!(reader.root(), scratch.0.as_path());
+    assert_eq!(reader.build(), scratch.0.as_path());
+    let first = tracked(&mut reader).expect("listed");
+    written(&scratch.0, "added.rs", b"");
+    git(&scratch.0, &["add", "added.rs"]);
+    assert_eq!(tracked(&mut reader).expect("kept"), first);
+    for reset in [
+        |sources: Sources| sources.with_limit(Duration::from_secs(600)),
+        |sources: Sources| sources.with_blob_limit(READ_LIMIT),
+        |sources: Sources| sources.with_cargo("cargo".into()),
+    ] {
+        let mut again = reset(sources(&scratch.0));
+        tracked(&mut again).expect("listed");
+        written(&scratch.0, "later.rs", b"");
+        git(&scratch.0, &["add", "later.rs"]);
+        let mut again = reset(again);
+        let listed = tracked(&mut again).expect("listed again");
+        assert!(names(&listed, "").contains(&Text::from("later.rs")));
+        git(&scratch.0, &["rm", "--cached", "--quiet", "later.rs"]);
+    }
 }

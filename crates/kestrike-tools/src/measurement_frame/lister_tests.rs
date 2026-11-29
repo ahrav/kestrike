@@ -8,7 +8,9 @@ use super::*;
 use crate::environ::{Environ, get, set};
 use crate::fixtures::tests::script;
 use crate::hit_gate::Kind;
-use crate::measurement_frame::tracked_tree::{StandIns, environ, sources, stand_ins, starts};
+use crate::measurement_frame::tracked_tree::{
+    StandIns, environ, refused, sources, stand_ins, starts,
+};
 use crate::paths::tests::Scratch;
 
 fn rows(listed: &[Declaration]) -> Vec<(String, String, String)> {
@@ -26,11 +28,6 @@ fn rows(listed: &[Declaration]) -> Vec<(String, String, String)> {
 
 fn item(text: &str) -> Vec<(String, String, String)> {
     vec![("production".to_owned(), "item".to_owned(), text.to_owned())]
-}
-
-fn refused(result: Result<impl std::fmt::Debug, Refusal>) -> (Kind, String) {
-    let refusal = result.expect_err("the call refuses");
-    (refusal.kind(), refusal.sentence().to_string())
 }
 
 fn command(cargo: &Path) -> String {
@@ -139,11 +136,12 @@ fn the_lister_is_a_host_executable_whatever_target_the_environment_names() {
     let scratch = Scratch::new("lister-target");
     let (cargo, args, recorded, listed_in) = recording(&scratch.0);
     let mut caller = environ();
-    set(
-        &mut caller,
-        "CARGO_BUILD_TARGET",
-        "x86_64-unknown-linux-gnu".into(),
-    );
+    let foreign = if std::env::consts::ARCH == "x86_64" {
+        "aarch64-unknown-linux-gnu"
+    } else {
+        "x86_64-unknown-linux-gnu"
+    };
+    set(&mut caller, "CARGO_BUILD_TARGET", foreign.into());
     let mut reader =
         Sources::new(scratch.0.clone(), scratch.0.clone(), caller.clone()).with_cargo(cargo.into());
     let listed = rows(&rust_declarations(&mut reader, "pub fn one() {}\n").expect("listed"));
@@ -280,6 +278,10 @@ fn a_build_that_names_no_executable_or_two_is_refused_beside_one_that_names_one(
         r#"{"reason":"compiler-artifact","target":{"name":"source-anchors"},"executable":""}"#
             .to_owned(),
         r#"{"reason":"compiler-artifact","executable":"/x"}"#.to_owned(),
+        format!(
+            r#"{{"reason":"compiler-message","target":{{"name":"source-anchors"}},"executable":"{shown}"}}"#
+        ),
+        r#"{"reason":"build-script-executed","target":[]}"#.to_owned(),
     ];
     for (lines, count) in [
         (passed_over.to_vec(), 0),
@@ -449,6 +451,7 @@ fn a_lister_that_fails_or_passes_its_limit_is_refused() {
     );
     let mut slow =
         lister_printing(&scratch, "exec /usr/bin/sleep 30").with_limit(Duration::from_millis(300));
+    slow.listed().lister = Some(lister.clone());
     assert_eq!(
         refused(rust_declarations(&mut slow, "pub fn one() {}\n")),
         (
@@ -582,4 +585,132 @@ fn the_build_output_is_cut_at_every_line_break_a_text_holds() {
     let listed =
         rows(&rust_declarations(&mut with(&scratch, &cargo), "pub fn one() {}\n").expect("listed"));
     assert_eq!(listed, item("pub fn one"));
+}
+
+fn first_then(directory: &Path, name: &str, first: &str, then: &str) -> PathBuf {
+    let program = directory.join(name);
+    let flag = directory.join(format!("{name}.ran"));
+    script(
+        &program,
+        &format!(
+            "#!/bin/sh\necho {name} >> '{}'\nif [ ! -e '{}' ]; then\n: > '{}'\n{first}\nfi\n{then}\n",
+            directory.join("starts.log").display(),
+            flag.display(),
+            flag.display()
+        ),
+    );
+    program
+}
+
+#[test]
+fn an_executable_path_holding_a_nul_is_a_fault_and_the_next_call_builds_again() {
+    let scratch = Scratch::new("lister-nul");
+    let StandIns { lister, log, .. } = stand_ins(&scratch.0);
+    let cargo = first_then(
+        &scratch.0,
+        "cargo",
+        &format!("echo '{}'; exit 0", artifact("/x\\u0000y")),
+        &format!("echo '{}'", artifact(&lister.display().to_string())),
+    );
+    let mut reader = with(&scratch, &cargo);
+    assert_eq!(
+        refused(rust_declarations(&mut reader, "pub fn one() {}\n")),
+        (
+            Kind::Fault,
+            format!(
+                "`{}` named the executable '/x\\x00y', which cannot be encoded as a path",
+                command(&cargo)
+            )
+        )
+    );
+    let listed = rows(&rust_declarations(&mut reader, "pub fn one() {}\n").expect("listed"));
+    assert_eq!(listed, item("pub fn one"));
+    assert_eq!(starts(&log), ["cargo", "cargo", "lister"]);
+}
+
+#[test]
+fn a_build_that_prints_an_artifact_and_fails_keeps_nothing_and_the_next_call_builds_again() {
+    let scratch = Scratch::new("lister-build-retry");
+    let StandIns { lister, log, .. } = stand_ins(&scratch.0);
+    let stale = scratch.0.join("stale-lister");
+    let cargo = first_then(
+        &scratch.0,
+        "cargo",
+        &format!(
+            "echo '{}'; echo failed >&2; exit 1",
+            artifact(&stale.display().to_string())
+        ),
+        &format!("echo '{}'", artifact(&lister.display().to_string())),
+    );
+    let mut reader = with(&scratch, &cargo);
+    assert_eq!(
+        refused(rust_declarations(&mut reader, "pub fn one() {}\n")),
+        (Kind::Refused, "failed".to_owned())
+    );
+    let listed = rows(&rust_declarations(&mut reader, "pub fn one() {}\n").expect("listed"));
+    assert_eq!(listed, item("pub fn one"));
+    assert_eq!(starts(&log), ["cargo", "cargo", "lister"]);
+}
+
+#[test]
+fn a_lister_that_prints_rows_and_fails_keeps_none_and_the_next_call_lists_again() {
+    let scratch = Scratch::new("lister-rows-retry");
+    let StandIns {
+        cargo, lister, log, ..
+    } = stand_ins(&scratch.0);
+    first_then(
+        &scratch.0,
+        "lister",
+        "/usr/bin/cat > /dev/null; printf 'production\\titem\\tpub fn stale\\n'; echo failed >&2; exit 1",
+        "/usr/bin/cat > /dev/null; printf 'production\\titem\\tpub fn fresh\\n'",
+    );
+    assert!(lister.ends_with("lister"));
+    let mut reader = with(&scratch, &cargo);
+    assert_eq!(
+        refused(rust_declarations(&mut reader, "pub fn one() {}\n")),
+        (Kind::Refused, "failed".to_owned())
+    );
+    let listed = rows(&rust_declarations(&mut reader, "pub fn one() {}\n").expect("listed"));
+    assert_eq!(listed, item("pub fn fresh"));
+    assert_eq!(starts(&log), ["cargo", "lister", "lister"]);
+}
+
+#[test]
+fn a_setting_replaced_on_a_warmed_value_drops_the_lister_and_its_rows() {
+    let scratch = Scratch::new("lister-reset");
+    let StandIns { cargo, log, .. } = stand_ins(&scratch.0);
+    let mut reader = with(&scratch, &cargo);
+    rust_declarations(&mut reader, "pub fn one() {}\n").expect("listed");
+    rust_declarations(&mut reader, "pub fn one() {}\n").expect("kept");
+    assert_eq!(starts(&log), ["cargo", "lister"]);
+    let mut reader = reader.with_limit(Duration::from_secs(600));
+    rust_declarations(&mut reader, "pub fn one() {}\n").expect("listed again");
+    assert_eq!(starts(&log), ["cargo", "lister", "cargo", "lister"]);
+}
+
+#[test]
+fn a_variable_name_holding_an_equals_sign_starts_no_build_beside_a_value_that_holds_one() {
+    let scratch = Scratch::new("lister-names");
+    let StandIns { cargo, log, .. } = stand_ins(&scratch.0);
+    let mut named = environ();
+    named.push(("CASE=NAME".into(), "1".into()));
+    let mut reader =
+        Sources::new(scratch.0.clone(), scratch.0.clone(), named).with_cargo(cargo.clone().into());
+    assert_eq!(
+        refused(rust_declarations(&mut reader, "pub fn one() {}\n")),
+        (
+            Kind::Refused,
+            format!(
+                "`{}` did not run: illegal environment variable name",
+                command(&cargo)
+            )
+        )
+    );
+    assert!(starts(&log).is_empty(), "no child starts");
+    let mut valued = environ();
+    valued.push(("CASE".into(), "NAME=1".into()));
+    let mut reader =
+        Sources::new(scratch.0.clone(), scratch.0.clone(), valued).with_cargo(cargo.into());
+    rust_declarations(&mut reader, "pub fn one() {}\n").expect("listed");
+    assert_eq!(starts(&log), ["cargo", "lister"]);
 }
