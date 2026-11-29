@@ -139,6 +139,7 @@ impl<C: Case> Episode<'_, C> {
         let progress = self.progress();
         self.marker.write(
             files,
+            record,
             &mut self.section,
             &progress,
             "armed before the template's creation",

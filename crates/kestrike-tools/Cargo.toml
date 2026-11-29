@@ -10,6 +10,7 @@ autotests = false
 
 [dependencies]
 libc = "0.2.190"
+proc-macro2 = { version = "=1.0.107", default-features = false, features = ["span-locations"] }
 regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode-perl", "unicode-case", "unicode-gencat"] }
 regex-automata = { version = "=0.4.19", default-features = false }
 regex-syntax = { version = "=0.8.12", default-features = false, features = ["unicode-perl", "unicode-gencat"] }
@@ -20,7 +21,12 @@ signal-hook = { version = "0.3.18", default-features = false }
 toml = { version = "=1.2.3", default-features = false, features = ["std", "parse"] }
 toml_datetime = { version = "=1.1.3", default-features = false }
 toml_parser = { version = "=1.1.7", default-features = false }
+unicode-ident = "=1.0.27"
 winnow = { version = "=1.0.5", default-features = false }
+
+[dev-dependencies]
+ra-ap-rustc_lexer = "=0.186.0"
+unicode-properties = { version = "=0.1.5", default-features = false }
 
 # The binary and the library would both get a unit-test target named
 # `kestrike_tools`; the library's holds the unit tests.

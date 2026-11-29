@@ -11,8 +11,8 @@ use super::constants::{
 };
 use super::error::{Error, need};
 use super::shape::{
-    self, Fault, compare, contains, count, distinct, equals, get, holds_all, index_by, is_integer,
-    items, keys, limit, members, object, within,
+    self, Fault, Item, compare, contains, count, distinct, equals, get, index_by, is_integer,
+    items, keys, limit, members, object,
 };
 use crate::json::{self, Object, Value};
 use crate::paths;
@@ -116,17 +116,14 @@ pub fn check_manifest(document: &Value) -> Result<&Object, Error> {
             .is_none_or(|value| matches!(value, Value::Object(_)))
     };
     let names = keys(top);
-    let keyed = holds_all(&names, &["version", "platforms", "profiles"])
-        && within(
-            &names,
-            &[
-                "version",
-                "platforms",
-                "profiles",
-                "qualification",
-                "packages",
-            ],
-        )
+    let keyed = names.holds_all(&["version", "platforms", "profiles"])
+        && names.within(&[
+            "version",
+            "platforms",
+            "profiles",
+            "qualification",
+            "packages",
+        ])
         && optional_object("qualification")
         && optional_object("packages");
     if !keyed {
@@ -164,8 +161,8 @@ fn check_platform(name: &Text, row: &Value) -> Result<(), Error> {
     let at = text!("platform ", name);
     let keys = members(row).map_err(|fault| shaped(&at, &fault))?;
     need(
-        holds_all(&keys, &["machine", "supported", "owner"])
-            && within(&keys, &["machine", "supported", "owner", "envelope"]),
+        keys.holds_all(&["machine", "supported", "owner"])
+            && keys.within(&["machine", "supported", "owner", "envelope"]),
         || at.clone(),
     )?;
     let row = object(row).map_err(|fault| shaped(&at, &fault))?;
@@ -278,7 +275,7 @@ fn check_profile<'a>(
         .copied()
         .collect();
     need(
-        holds_all(&keys, &PROFILE_KEYS) && within(&keys, &optional),
+        keys.holds_all(&PROFILE_KEYS) && keys.within(&optional),
         || at.clone(),
     )?;
     let profile = object(profile).map_err(|fault| shaped(&at, &fault))?;
@@ -391,7 +388,7 @@ fn check_role<'a>(
 ) -> Result<Option<&'a Text>, Error> {
     let at = text!("role ", name, "/", role_name);
     let fault = |fault: Fault| shaped(&at, &fault);
-    need(within(&members(entry).map_err(fault)?, &ROLE_KEYS), || {
+    need(members(entry).map_err(fault)?.within(&ROLE_KEYS), || {
         at.clone()
     })?;
     let role = object(entry).map_err(fault)?;
@@ -459,10 +456,9 @@ fn check_role<'a>(
         killed.is_none() || count(cases).map_err(fault)? == 1,
         || text!(at, " kill role runs one case"),
     )?;
-    let listed = items(cases).map_err(fault)?;
-    let read = listed
-        .iter()
-        .map(|case| object(case))
+    let read = items(cases)
+        .map_err(fault)?
+        .map(Item::object)
         .collect::<Result<Vec<_>, _>>()
         .map_err(fault)?;
     let ids = read.iter().map(|case| case.get("id"));
@@ -483,7 +479,7 @@ fn check_role<'a>(
 /// Whether a case's `closes_on_sigterm` is true, read in order up to the first that is.
 fn closes_on_sigterm(cases: &Value) -> Result<bool, Fault> {
     for case in items(cases)? {
-        if get(&case, "closes_on_sigterm")?.is_some_and(truthy) {
+        if case.object()?.get("closes_on_sigterm").is_some_and(truthy) {
             return Ok(true);
         }
     }
@@ -516,7 +512,7 @@ fn predecessors<'a>(
 fn check_case(case: &Object, env: Option<&Object>) -> Result<(), Error> {
     let names = keys(case);
     need(
-        holds_all(&names, &CASE_KEYS) && within(&names, &CASE_KEYS),
+        names.holds_all(&CASE_KEYS) && names.within(&CASE_KEYS),
         || {
             let mut sorted: Vec<&Text> = case.iter().map(|(key, _)| key).collect();
             sorted.sort();
@@ -543,23 +539,16 @@ fn check_case(case: &Object, env: Option<&Object>) -> Result<(), Error> {
     let inputs = member(case, "inputs");
     let mut prefixed = true;
     for input in items(inputs).map_err(fault)? {
-        match &*input {
-            Value::String(input) if input.starts_with(&Text::from("KESTRIKE_")) => {}
-            Value::String(_) => {
-                prefixed = false;
-                break;
-            }
-            other => return Err(fault(Fault::Text(shape::kind(other)))),
+        if !input.starts_with("KESTRIKE_").map_err(fault)? {
+            prefixed = false;
+            break;
         }
     }
     need(prefixed, || text!(at, " inputs"))?;
     let read_inputs =
         "the prefix pass read the inputs as an object, a string or an array of strings";
     let names = members(inputs).expect(read_inputs);
-    let channel = CHANNEL
-        .iter()
-        .filter(|end| holds_all(&names, &[end]))
-        .count();
+    let channel = CHANNEL.iter().filter(|end| names.holds(end)).count();
     need(channel == 0 || channel == 2, || {
         text!(at, " names half a channel")
     })?;

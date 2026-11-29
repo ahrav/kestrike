@@ -373,19 +373,25 @@ fn letters_pass_over_each_byte_at_or_above_222_and_draw_across_reads() {
 }
 
 #[test]
-fn off_linux_the_host_stop_row_and_the_replay_row_are_skipped_each_with_its_line() {
+fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
     for row in ORDER {
         assert_eq!(unrunnable(row.check, true), None, "{:?}", row.check);
         let skipped = unrunnable(row.check, false);
         assert_eq!(
             skipped.is_some(),
-            matches!(row.check, Check::HostStop | Check::Replay),
+            matches!(row.check, Check::HostStop | Check::Gameday | Check::Replay),
             "{:?}",
             row.check
         );
     }
     let line = unrunnable(Check::HostStop, false).expect("the row is skipped off Linux");
     assert!(line.contains("run on Linux alone"), "{line}");
+    assert!(line.contains("the workspace job runs them"), "{line}");
+    let line = unrunnable(Check::Gameday, false).expect("the row is skipped off Linux");
+    assert!(
+        line.starts_with("the game-day judge's cases run on Linux alone"),
+        "{line}"
+    );
     assert!(line.contains("the workspace job runs them"), "{line}");
     let line = unrunnable(Check::Replay, false).expect("the row is skipped off Linux");
     assert_eq!(
@@ -2257,12 +2263,8 @@ fn the_tool_s_directory_is_used_only_as_the_user_s_own_directory_that_no_one_els
 #[test]
 fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host() {
     for row in ORDER {
-        assert_eq!(
-            placed(row.check, true),
-            row.check == Check::HostStop,
-            "{:?}",
-            row.check
-        );
+        let cargo = matches!(row.check, Check::HostStop | Check::Gameday);
+        assert_eq!(placed(row.check, true), cargo, "{:?}", row.check);
         assert!(!placed(row.check, false), "{:?}", row.check);
     }
 }

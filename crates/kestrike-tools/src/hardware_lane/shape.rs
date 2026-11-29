@@ -3,20 +3,26 @@
 //!
 //! An object acts as a dict, an array as a list and a string as a `str` of code points. A number, a
 //! boolean and null are neither iterable nor keyed, and an array or an object is no set member or key.
+//!
+//! An iteration and a test of a set read the value where it stands, one item at a time: an object's key,
+//! an array's item, a string's code point. Each runs in memory that is independent of the count of the
+//! value's items.
 
-use std::borrow::Cow;
 use std::fmt;
 
 use crate::json::{Integer, Object, Value};
 use crate::python::{self, repr};
 use crate::text::Text;
 
+/// The [`kind`] of a string.
+const STRING: &str = "a string";
+
 /// The kind of `value`, with its article, as a fault's statement names it.
-pub(super) fn kind(value: &Value) -> &'static str {
+fn kind(value: &Value) -> &'static str {
     match value {
         Value::Object(_) => "an object",
         Value::Array(_) => "an array",
-        Value::String(_) => "a string",
+        Value::String(_) => STRING,
         Value::Integer(_) => "an integer",
         Value::Float(_) => "a float",
         Value::Bool(_) => "a boolean",
@@ -63,53 +69,160 @@ impl fmt::Display for Fault {
     }
 }
 
-/// A member of a Python set built from a value: a text, or another hashable value, which equals no text.
-pub(super) enum Member {
-    Text(Text),
-    Other,
+/// A value the check iterates, read where it stands: an object by its keys, an array by its items and a
+/// string by its code points.
+#[derive(Clone, Copy)]
+enum Iterable<'a> {
+    Keys(&'a Object),
+    Entries(&'a [Value]),
+    CodePoints(&'a Text),
 }
+
+impl<'a> Iterable<'a> {
+    fn of(value: &'a Value) -> Result<Self, Fault> {
+        match value {
+            Value::Object(object) => Ok(Self::Keys(object)),
+            Value::Array(entries) => Ok(Self::Entries(entries)),
+            Value::String(text) => Ok(Self::CodePoints(text)),
+            _ => Err(Fault::Iterated(kind(value))),
+        }
+    }
+
+    fn iter(self) -> impl Iterator<Item = Item<'a>> {
+        match self {
+            Self::Keys(object) => Items::Keys(object.iter().map(|(key, _)| Item::Key(key))),
+            Self::Entries(entries) => Items::Entries(entries.iter().map(Item::Entry)),
+            Self::CodePoints(text) => Items::CodePoints(text.code_points().map(Item::CodePoint)),
+        }
+    }
+}
+
+/// The iteration of an [`Iterable`], over the one kind of value it reads.
+enum Items<Keys, Entries, CodePoints> {
+    Keys(Keys),
+    Entries(Entries),
+    CodePoints(CodePoints),
+}
+
+impl<'a, Keys, Entries, CodePoints> Iterator for Items<Keys, Entries, CodePoints>
+where
+    Keys: Iterator<Item = Item<'a>>,
+    Entries: Iterator<Item = Item<'a>>,
+    CodePoints: Iterator<Item = Item<'a>>,
+{
+    type Item = Item<'a>;
+
+    fn next(&mut self) -> Option<Item<'a>> {
+        match self {
+            Self::Keys(keys) => keys.next(),
+            Self::Entries(entries) => entries.next(),
+            Self::CodePoints(codes) => codes.next(),
+        }
+    }
+}
+
+/// One item of an iteration: an object's key, an array's item, or one code point of a string, which the
+/// check reads as a string of that code point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Item<'a> {
+    Key(&'a Text),
+    Entry(&'a Value),
+    CodePoint(u32),
+}
+
+/// The code point `text` is, where it holds exactly one.
+fn sole(text: &str) -> Option<u32> {
+    let mut codes = text.chars();
+    match (codes.next(), codes.next()) {
+        (Some(code), None) => Some(u32::from(code)),
+        _ => None,
+    }
+}
+
+impl<'a> Item<'a> {
+    /// `is` is `item == name`. An item that is no string equals no name.
+    fn is(self, name: &str) -> bool {
+        match self {
+            Self::Key(text) | Self::Entry(Value::String(text)) => text == &name,
+            Self::Entry(_) => false,
+            Self::CodePoint(code) => sole(name) == Some(code),
+        }
+    }
+
+    /// The object the item is, where the check reads it by key or calls a method of a dict.
+    pub(super) fn object(self) -> Result<&'a Object, Fault> {
+        match self {
+            Self::Entry(value) => object(value),
+            Self::Key(_) | Self::CodePoint(_) => Err(Fault::Keyed(STRING)),
+        }
+    }
+
+    /// `starts_with` is `item.startswith(prefix)`.
+    pub(super) fn starts_with(self, prefix: &str) -> Result<bool, Fault> {
+        match self {
+            Self::Key(text) | Self::Entry(Value::String(text)) => {
+                Ok(text.as_bytes().starts_with(prefix.as_bytes()))
+            }
+            Self::Entry(other) => Err(Fault::Text(kind(other))),
+            Self::CodePoint(code) => Ok(prefix.is_empty() || sole(prefix) == Some(code)),
+        }
+    }
+}
+
+/// `items` is the iteration of `value`: an object's keys, an array's items and a string's code points, each
+/// read when the iteration reaches it.
+pub(super) fn items(value: &Value) -> Result<impl Iterator<Item = Item<'_>>, Fault> {
+    Iterable::of(value).map(Iterable::iter)
+}
+
+/// `set(value)`, read where the value stands: each test of the set iterates the value's items. Every item
+/// is one a set holds, since [`members`] refuses an array that holds an array or an object.
+#[derive(Clone, Copy)]
+pub(super) struct Members<'a>(Iterable<'a>);
 
 /// `keys` is `set(object)`: an object's keys.
-pub(super) fn keys(object: &Object) -> Vec<Member> {
-    object
-        .iter()
-        .map(|(key, _)| Member::Text(key.clone()))
-        .collect()
+pub(super) fn keys(object: &Object) -> Members<'_> {
+    Members(Iterable::Keys(object))
 }
 
-/// `members` is `set(value)`: an object's keys, an array's items and a string's code points.
-pub(super) fn members(value: &Value) -> Result<Vec<Member>, Fault> {
-    items(value)?
-        .iter()
-        .map(|item| match item.as_ref() {
-            Value::String(text) => Ok(Member::Text(text.clone())),
-            Value::Array(_) | Value::Object(_) => Err(Fault::Hashed(kind(item))),
-            _ => Ok(Member::Other),
-        })
-        .collect()
-}
-
-fn code_point_texts(text: &Text) -> impl Iterator<Item = Text> + '_ {
-    text.code_points().map(|code| {
-        Text::from_code_points([code]).expect("a code point of a text is at most U+10FFFF")
-    })
-}
-
-/// Whether every name is among `members`.
-pub(super) fn holds_all(members: &[Member], names: &[&str]) -> bool {
-    names.iter().all(|name| {
-        members
+/// `members` is `set(value)`: an object's keys, an array's items and a string's code points. A number, a
+/// boolean or null is the fault [`Fault::Iterated`]. An array is read to its end, and its first item that
+/// is an array or an object is the fault [`Fault::Hashed`]; a key and a code point are strings, which a
+/// set holds.
+pub(super) fn members(value: &Value) -> Result<Members<'_>, Fault> {
+    let read = Iterable::of(value)?;
+    if let Iterable::Entries(entries) = read {
+        let unhashable = entries
             .iter()
-            .any(|member| matches!(member, Member::Text(text) if text == name))
-    })
+            .find(|entry| matches!(entry, Value::Array(_) | Value::Object(_)));
+        if let Some(entry) = unhashable {
+            return Err(Fault::Hashed(kind(entry)));
+        }
+    }
+    Ok(Members(read))
 }
 
-/// Whether every member is one of `names`.
-pub(super) fn within(members: &[Member], names: &[&str]) -> bool {
-    members.iter().all(|member| match member {
-        Member::Text(text) => names.iter().any(|name| text == name),
-        Member::Other => false,
-    })
+impl Members<'_> {
+    /// Whether `name` is a member. A string is read only for a name of one code point, since no other
+    /// name is a member of it.
+    pub(super) fn holds(self, name: &str) -> bool {
+        match self.0 {
+            Iterable::CodePoints(_) if sole(name).is_none() => false,
+            read => read.iter().any(|item| item.is(name)),
+        }
+    }
+
+    /// Whether every name is a member.
+    pub(super) fn holds_all(self, names: &[&str]) -> bool {
+        names.iter().all(|name| self.holds(name))
+    }
+
+    /// Whether every member is one of `names`.
+    pub(super) fn within(self, names: &[&str]) -> bool {
+        self.0
+            .iter()
+            .all(|item| names.iter().any(|name| item.is(name)))
+    }
 }
 
 /// The object `value` is, where the check reads it by key or calls a method of a dict.
@@ -162,21 +275,6 @@ fn substring(text: &Text, item: &str) -> bool {
             .as_bytes()
             .windows(needle.len())
             .any(|window| window == needle)
-}
-
-/// `items` is the iteration of `value`: an object's keys, an array's items and a string's code points.
-pub(super) fn items(value: &Value) -> Result<Vec<Cow<'_, Value>>, Fault> {
-    match value {
-        Value::Object(object) => Ok(object
-            .iter()
-            .map(|(key, _)| Cow::Owned(Value::String(key.clone())))
-            .collect()),
-        Value::Array(items) => Ok(items.iter().map(Cow::Borrowed).collect()),
-        Value::String(text) => Ok(code_point_texts(text)
-            .map(|text| Cow::Owned(Value::String(text)))
-            .collect()),
-        _ => Err(Fault::Iterated(kind(value))),
-    }
 }
 
 /// `count` is `len(value)`, which counts a string's code points.
@@ -248,3 +346,7 @@ pub(super) fn distinct<'a>(
     }
     Ok(kept.len())
 }
+
+#[cfg(test)]
+#[path = "shape_tests.rs"]
+mod tests;
