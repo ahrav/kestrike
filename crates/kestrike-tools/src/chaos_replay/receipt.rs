@@ -1,8 +1,9 @@
+use std::cell::Cell;
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read};
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
-use std::path::Path;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
@@ -108,6 +109,7 @@ fn get<'a>(value: &'a Value, name: &str) -> Result<Option<&'a Value>, Text> {
 
 pub(super) struct Judging<'a> {
     pub(super) scratch: &'a Path,
+    pub(super) top: &'a Top,
     pub(super) environ: &'a [(OsString, OsString)],
     pub(super) interrupt: &'a Interrupt,
     pub(super) limit: Duration,
@@ -124,6 +126,55 @@ thread_local! {
 pub(super) enum Failed {
     Reason(Text),
     Interrupted(Interrupted),
+    Scratch(String),
+}
+
+/// `Top` identifies the replay-created scratch directory by device and inode. A judge can remove the
+/// top, and in a sticky shared parent another user can then take the freed name, so `Top::stands` makes
+/// the top again only by an exclusive `mkdir` and accepts the name only while it holds the recorded
+/// directory.
+pub(super) struct Top {
+    path: PathBuf,
+    made: Cell<(u64, u64)>,
+}
+
+impl Top {
+    pub(super) fn made(path: &Path) -> io::Result<Self> {
+        let status = fs::symlink_metadata(path)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            made: Cell::new((status.dev(), status.ino())),
+        })
+    }
+
+    /// `Top::ours` checks the identity of the directory entry itself; a symlink to the recorded
+    /// directory yields `false`.
+    pub(super) fn ours(&self) -> bool {
+        fs::symlink_metadata(&self.path)
+            .is_ok_and(|status| status.is_dir() && (status.dev(), status.ino()) == self.made.get())
+    }
+
+    /// # Errors
+    ///
+    /// `Top::stands` returns an error naming the scratch path if it finds a different entry, if the
+    /// metadata read fails for a reason other than `NotFound`, or if the re-creation or its metadata read
+    /// fails.
+    pub(super) fn stands(&self) -> Result<(), String> {
+        let shown = Text::from_os(self.path.as_os_str());
+        match fs::symlink_metadata(&self.path) {
+            Ok(_) if self.ours() => Ok(()),
+            Ok(_) => Err(format!(
+                "the scratch tree {shown} holds another entry than the directory the replay made"
+            )),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => DirBuilder::new()
+                .mode(0o700)
+                .create(&self.path)
+                .and_then(|()| fs::symlink_metadata(&self.path))
+                .map(|status| self.made.set((status.dev(), status.ino())))
+                .map_err(|error| format!("the scratch tree {shown} cannot be made again: {error}")),
+            Err(error) => Err(format!("the scratch tree {shown} cannot be read: {error}")),
+        }
+    }
 }
 
 impl From<Text> for Failed {
@@ -157,6 +208,7 @@ pub(super) fn replay(
     let directory = judging
         .scratch
         .join(receipt.parent().unwrap_or(Path::new("")));
+    judging.top.stands().map_err(Failed::Scratch)?;
     fs::create_dir_all(&directory)
         .map_err(|error| Text::from(PathError::new(&directory, error).to_string()))?;
     let words = [

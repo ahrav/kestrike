@@ -135,25 +135,15 @@ fn a_missing_scratch_parent_is_one_line_on_standard_error_with_exit_1_and_no_jud
     let tree = Tree::new(COPY);
     let missing = tree.tmp.join("missing");
     let run = run_with(&tree, &[("TMPDIR", &missing.clone().into_os_string())]);
-    let start = format!(
-        "chaos-receipt-replay: the scratch tree cannot be made under {}: {}/chaos-replay-",
-        missing.display(),
+    let expected = format!(
+        "chaos-receipt-replay: the scratch tree cannot be made under {}: No such file or directory \
+         (os error 2)\n",
         missing.display()
     );
     assert_eq!(
-        (run.code, run.stdout.as_str()),
-        (Some(1), ""),
-        "{}",
-        run.stderr
+        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (Some(1), "", expected.as_str())
     );
-    assert!(run.stderr.starts_with(&start), "{}", run.stderr);
-    assert!(
-        run.stderr
-            .ends_with(": No such file or directory (os error 2)\n"),
-        "{}",
-        run.stderr
-    );
-    assert_eq!(run.stderr.lines().count(), 1, "{}", run.stderr);
     assert!(!tree.marked(".where").exists());
     let run = tree.run(&[]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);

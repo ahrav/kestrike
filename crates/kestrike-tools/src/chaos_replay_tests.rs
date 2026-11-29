@@ -22,7 +22,7 @@ const PYTHON: &str = r#"#!/bin/sh
   printf 'cwd %s\n' "$PWD"
   printf 'stdin %s\n' "$(/usr/bin/readlink /proc/$$/fd/0)"
   printf 'flags %s\n' "$(/usr/bin/sed -n 's/^flags:[[:space:]]*//p' /proc/$$/fdinfo/0)"
-  printf 'environ %s\n' "$(/usr/bin/tr '\0' '\n' < /proc/$$/environ | /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+  /usr/bin/tr '\0' '\n' < /proc/$$/environ | /usr/bin/sort | /usr/bin/sed 's/^/environ /'
   printf 'mode %s\n' "$(/usr/bin/stat -c %a "$PWD")"
   printf 'group %s\n' "$(/usr/bin/cut -d ' ' -f 5 /proc/$$/stat)"
 } >> "$REPLAY_LOG"
@@ -544,7 +544,16 @@ fn the_judge_starts_with_its_isolating_options_in_the_scratch_tree_on_the_null_d
     let tree = Tree::new("replay-start");
     tree.stored(&held());
     tree.judge(COPY);
-    assert_eq!(lines_of(&tree), Vec::<String>::new());
+    let mut environ = tree.environ();
+    environ.push(("TMPDIR".into(), tree.path("a temporary directory").into()));
+    let lines = replay_within(
+        &tree.root(),
+        &tree.under(),
+        &environ,
+        &Interrupt::new(),
+        JUDGE_WAIT,
+    );
+    assert_eq!(lines, Ok(Vec::new()));
     let log = tree.log();
     let field = |name: &str| {
         log.lines()
@@ -569,14 +578,15 @@ fn the_judge_starts_with_its_isolating_options_in_the_scratch_tree_on_the_null_d
         std::env::vars_os().any(|(name, _)| name != "PATH" && name != "REPLAY_LOG"),
         "the test process holds a variable outside the given pairs"
     );
-    let mut given: Vec<String> = tree
-        .environ()
+    let mut given: Vec<String> = environ
         .iter()
         .map(|(name, value)| format!("{}={}", name.display(), value.display()))
         .collect();
     given.sort();
     assert_eq!(
-        field("environ ").split_whitespace().collect::<Vec<_>>(),
+        log.lines()
+            .filter_map(|line| line.strip_prefix("environ "))
+            .collect::<Vec<_>>(),
         given,
         "the judge starts with the given environment alone"
     );
@@ -775,7 +785,7 @@ fn a_judge_past_the_limit_is_killed_and_reaped_and_one_inside_it_is_not() {
                 )]
             );
             assert!(
-                begun.elapsed() < Duration::from_secs(10),
+                begun.elapsed() >= limit && begun.elapsed() < Duration::from_secs(10),
                 "{:?}",
                 begun.elapsed()
             );
@@ -834,8 +844,9 @@ fn a_signal_recorded_while_a_judge_runs_kills_that_judge_and_removes_the_scratch
             while started(&tree).is_none() && begun.elapsed() < Duration::from_secs(30) {
                 std::thread::sleep(Duration::from_millis(5));
             }
+            let signalled = Instant::now();
             interrupt.record(libc::SIGTERM);
-            Instant::now()
+            signalled
         });
         let stopped = tree.replay_within(JUDGE_WAIT, &interrupt);
         let returned = Instant::now();
@@ -857,18 +868,44 @@ fn a_signal_recorded_while_a_judge_runs_kills_that_judge_and_removes_the_scratch
 
 #[test]
 fn a_signal_recorded_before_the_first_judge_starts_none() {
+    const BULK: usize = 3000;
     for recorded in [false, true] {
         let tree = Tree::new("replay-early-signal");
         tree.stored(&held());
         tree.judge(COPY);
+        for at in 0..BULK {
+            tree.write(&format!("chaos/bulk/{at}"), "x");
+        }
         LIMITS.with_borrow_mut(Vec::clear);
         let interrupt = Interrupt::new();
-        if recorded {
-            interrupt.record(libc::SIGINT);
-        }
-        let replayed = tree.replay_within(JUDGE_WAIT, &interrupt);
+        let (replayed, copied) = std::thread::scope(|scope| {
+            let signaller = scope.spawn(|| {
+                if !recorded {
+                    return None;
+                }
+                let begun = Instant::now();
+                loop {
+                    if let Some(scratch) = tree.scratch_trees().first() {
+                        interrupt.record(libc::SIGINT);
+                        let bulk = scratch.join("chaos/bulk");
+                        return Some(fs::read_dir(bulk).map_or(0, Iterator::count));
+                    }
+                    assert!(begun.elapsed() < Duration::from_secs(30), "no scratch tree");
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+            });
+            let replayed = tree.replay_within(JUDGE_WAIT, &interrupt);
+            (
+                replayed,
+                signaller.join().expect("the signalling thread ends"),
+            )
+        });
         let attempts = LIMITS.with_borrow(Vec::len);
         if recorded {
+            assert!(
+                copied.is_some_and(|copied| copied < BULK),
+                "the signal is recorded during the copy: {copied:?}"
+            );
             assert_eq!(
                 replayed,
                 Err(Stopped::Interrupted(Interrupted(libc::SIGINT)))
@@ -935,6 +972,15 @@ fn a_scratch_parent_that_is_missing_stops_the_replay_with_its_sentence() {
         )
     );
     assert!(!missing.exists());
+    let interrupt = Interrupt::new();
+    interrupt.record(libc::SIGTERM);
+    assert_eq!(
+        replay(&tree.root(), &missing, &tree.environ(), &interrupt),
+        Err(Stopped::Interrupted(Interrupted(libc::SIGTERM))),
+        "the recorded signal decides beside a parent that cannot be made"
+    );
+    assert!(!missing.exists());
+    assert_eq!(tree.calls(), 0);
 }
 
 const EMPTY_PARENT_ROLE: &str = "KESTRIKE_CHAOS_REPLAY_EMPTY_PARENT_ROLE";
@@ -1038,6 +1084,12 @@ fn rooted() -> bool {
 fn a_denied_status_read_ends_the_walk_of_the_runs_with_the_paths_found_before_it() {
     let tree = Tree::new("replay-denied-entry");
     fs::remove_dir_all(tree.root().join("chaos/runs")).expect("the runs are cleared");
+    let locked = tree.path("locked");
+    fs::create_dir_all(locked.join("inner")).expect("made");
+    let runs_dir = tree.root().join("chaos/runs");
+    fs::create_dir(&runs_dir).expect("the runs directory is made");
+    let denied = "denied".to_owned();
+    symlink(locked.join("inner"), runs_dir.join(&denied)).expect("linked");
     let runs: Vec<String> = (0..20).map(|at| format!("r{at:02}")).collect();
     for run in &runs {
         tree.write(
@@ -1045,9 +1097,18 @@ fn a_denied_status_read_ends_the_walk_of_the_runs_with_the_paths_found_before_it
             r#"{"system_build": "x"}"#,
         );
     }
-    let locked = tree.path("locked");
-    fs::create_dir_all(locked.join("inner")).expect("made");
-    symlink(locked.join("inner"), tree.root().join("chaos/runs/denied")).expect("linked");
+    let listed = || -> Vec<String> {
+        fs::read_dir(&runs_dir)
+            .expect("the runs list")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    };
     let line = |run: &str| {
         format!(
             "chaos/runs/{run}/run.json has system_build 'x', not 64 lowercase hexadecimal digits"
@@ -1060,25 +1121,21 @@ fn a_denied_status_read_ends_the_walk_of_the_runs_with_the_paths_found_before_it
         "every run is read beside a readable link"
     );
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o0)).expect("denied");
-    let order: Vec<String> = fs::read_dir(tree.root().join("chaos/runs"))
-        .expect("the runs list")
-        .map(|entry| {
-            entry
-                .expect("an entry")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
+    let order = listed();
     let lines = lines_of(&tree);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("opened again");
     if rooted() {
+        eprintln!("the denied walk is passed over: root reads the locked directory");
         return;
     }
     let before = order
         .iter()
-        .position(|name| name == "denied")
+        .position(|name| *name == denied)
         .expect("the link lists");
+    assert!(
+        before < order.len() / 2,
+        "{denied} lists ahead of runs in {order:?}"
+    );
     let mut expected: Vec<String> = order[..before].iter().map(|run| line(run)).collect();
     expected.sort();
     assert_eq!(
@@ -1106,6 +1163,8 @@ fn a_denied_listing_of_chaos_runs_gives_no_line() {
                 && lines[0].ends_with("/chaos/runs: Permission denied (os error 13)"),
             "the copy's line alone, and no run line: {lines:?}"
         );
+    } else {
+        eprintln!("the denied listing is passed over: root lists the locked directory");
     }
 }
 
@@ -1304,7 +1363,14 @@ fn a_scratch_parent_inside_the_tree_s_chaos_stops_the_replay_before_it_makes_an_
     fs::create_dir_all(&inside).expect("made");
     let alias = tree.path("alias");
     symlink(&inside, &alias).expect("linked");
+    let changed = |path: &Path| {
+        fs::metadata(path)
+            .and_then(|status| status.modified())
+            .expect("a time")
+    };
     for under in [inside.clone(), tree.root().join("chaos"), alias] {
+        let before = (changed(&inside), changed(&tree.root().join("chaos")));
+        std::thread::sleep(Duration::from_millis(20));
         let stopped = replay(&tree.root(), &under, &tree.environ(), &Interrupt::new());
         let Err(Stopped::Scratch(sentence)) = stopped else {
             panic!("{} gives {stopped:?}", under.display());
@@ -1316,14 +1382,27 @@ fn a_scratch_parent_inside_the_tree_s_chaos_stops_the_replay_before_it_makes_an_
             "no entry is made under {}",
             under.display()
         );
+        assert_eq!(
+            (changed(&inside), changed(&tree.root().join("chaos"))),
+            before,
+            "no entry was made and removed under {} at any time",
+            under.display()
+        );
     }
     assert_eq!(tree.calls(), 0);
+    let beside = changed(&tree.under());
+    std::thread::sleep(Duration::from_millis(20));
     assert_eq!(
         lines_of(&tree),
         Vec::<String>::new(),
         "a parent beside the tree replays"
     );
     assert_eq!(tree.calls(), 1);
+    assert_ne!(
+        changed(&tree.under()),
+        beside,
+        "the scratch tree made and removed under a parent beside the tree changes its time"
+    );
 }
 
 #[test]
@@ -1345,6 +1424,91 @@ fn a_judge_that_removes_its_own_scratch_tree_leaves_the_lines_and_the_runs() {
     assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new());
 }
 
+const REMOVER: &str = "/usr/bin/stat -c '%a %u' . >> \"$REPLAY_LOG.tops\"\n\
+if [ ! -e \"$REPLAY_LOG.removed\" ]; then\n\
+  : > \"$REPLAY_LOG.removed\"; top=$PWD; cd /; /bin/rm -rf \"$top\"\n\
+  if [ -n \"${PLANT-}\" ]; then /bin/mkdir -m \"$PLANT\" \"$top\" && printf '%s\\n' \"$top\" > \"$REPLAY_LOG.planted\"; fi\n\
+  exit 0\n\
+fi\n\
+/bin/cp \"$STORED\" \"$5\"\n";
+
+fn removed_then(tree: &Tree, plant: Option<&str>) -> Result<Vec<String>, Stopped> {
+    tree.stored(&held());
+    tree.write(&format!("chaos/receipts/{RUN}-b/{ROW}.json"), &held());
+    let judge = tree.path("remover.sh");
+    fs::write(&judge, REMOVER).expect("the judge is written");
+    tree.ledger(&format!(
+        r#"{{"id": "{ROW}", "judge": "{} {ROW}"}}"#,
+        judge.display()
+    ));
+    let mut environ = tree.environ();
+    environ.push((
+        "STORED".into(),
+        tree.root().join("chaos/stored.json").into(),
+    ));
+    if let Some(mode) = plant {
+        environ.push(("PLANT".into(), mode.into()));
+    }
+    replay_within(
+        &tree.root(),
+        &tree.under(),
+        &environ,
+        &Interrupt::new(),
+        JUDGE_WAIT,
+    )
+    .map(|lines| lines.iter().map(ToString::to_string).collect())
+}
+
+#[test]
+fn a_scratch_top_that_a_judge_removed_is_made_again_with_mode_700_for_the_next_judge() {
+    let tree = Tree::new("replay-top-again");
+    let lines = removed_then(&tree, None).expect("lines");
+    assert_eq!(
+        lines,
+        [path_of(&format!(
+            " has no receipt of its judge to compare with on chaos/runs/{RUN}: No such file or directory (os error 2); the judge exits 0 with ''"
+        ))],
+        "the receipt whose judge removed the tree is refused and the next one passes"
+    );
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    let tops = fs::read_to_string(tree.path("log.tops")).expect("each judge read its directory");
+    assert_eq!(
+        tops.lines().collect::<Vec<_>>(),
+        [format!("700 {uid}"), format!("700 {uid}")],
+        "the next judge runs in a top of mode 0700 that the caller owns"
+    );
+    assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_scratch_top_name_that_holds_another_directory_stops_the_replay_and_stays() {
+    let tree = Tree::new("replay-top-taken");
+    let stopped = removed_then(&tree, Some("755"));
+    let planted =
+        fs::read_to_string(tree.path("log.planted")).expect("the stand-in planted a directory");
+    let planted = PathBuf::from(planted.trim_end());
+    assert_eq!(
+        stopped,
+        Err(Stopped::Scratch(format!(
+            "the scratch tree {} holds another entry than the directory the replay made",
+            planted.display()
+        )))
+    );
+    let tops =
+        fs::read_to_string(tree.path("log.tops")).expect("the first judge read its directory");
+    assert_eq!(
+        tops.lines().count(),
+        1,
+        "no judge starts in the planted directory: {tops}"
+    );
+    assert_eq!(tree.scratch_trees(), std::slice::from_ref(&planted));
+    let status = fs::symlink_metadata(&planted).expect("the planted directory stands");
+    assert!(status.is_dir());
+    assert_eq!(status.permissions().mode() & 0o7777, 0o755);
+    assert_eq!(fs::read_dir(&planted).expect("lists").count(), 0);
+}
+
 #[test]
 fn a_locked_directory_of_the_scratch_tree_is_opened_and_removed_and_a_locked_parent_stops() {
     let tree = Tree::new("replay-locked");
@@ -1364,6 +1528,7 @@ fn a_locked_directory_of_the_scratch_tree_is_opened_and_removed_and_a_locked_par
     let stopped = tree.replay();
     fs::set_permissions(tree.under(), fs::Permissions::from_mode(0o700)).expect("opened again");
     if rooted() {
+        eprintln!("the locked parent is passed over: root removes under a locked directory");
         return;
     }
     let trees = tree.scratch_trees();
@@ -1409,7 +1574,7 @@ fn the_repair_behind_a_denied_removal_leaves_a_link_at_the_scratch_tree_s_name_a
     assert_eq!(
         stopped,
         Err(Stopped::Scratch(format!(
-            "the scratch tree {} cannot be removed: Permission denied (os error 13)",
+            "the scratch tree {} holds another entry than the directory the replay made",
             links[0].display()
         )))
     );
@@ -1564,6 +1729,23 @@ fn the_comparison_counts_every_field_but_the_judging_s_time_and_interpreter() {
         [path_of(&format!(
             " differs in extra, key.judged, run.started from the receipt its judge writes on chaos/runs/{RUN}; the judge exits 0 with ''"
         ))]
+    );
+    let tree = Tree::new("replay-nested-fields");
+    let nested = |leaf: &str| {
+        held().replace(
+            "\"mode\": \"live\"",
+            &format!(r#""figure": {{"a": {{"b": {leaf}, "c": 2}}}}, "mode": "live""#),
+        )
+    };
+    tree.stored(&nested("1"));
+    tree.write("chaos/stored.json", &nested("3"));
+    tree.judge(COPY);
+    assert_eq!(
+        lines_of(&tree),
+        [path_of(&format!(
+            " differs in key.figure from the receipt its judge writes on chaos/runs/{RUN}; the judge exits 0 with ''"
+        ))],
+        "two nested objects that differ in one leaf differ"
     );
 }
 
@@ -1729,16 +1911,25 @@ fn a_directory_497_levels_below_chaos_ends_the_copy_and_one_at_496_is_copied() {
     for (depth, copied) in [(496, true), (497, false)] {
         let tree = Tree::new("replay-depth");
         tree.stored(&held());
-        tree.judge(COPY);
+        tree.judge(&format!(
+            "{COPY}if [ -d \"$(/bin/cat chaos/deep)\" ]; then : > \"$REPLAY_LOG.deep\"; fi\n"
+        ));
         let mut deep = tree.root().join("chaos");
+        let mut relative = PathBuf::from("chaos");
         for _ in 0..depth {
             deep.push("d");
+            relative.push("d");
         }
         fs::create_dir_all(&deep).expect("the deep tree is made");
+        tree.write("chaos/deep", &relative.display().to_string());
         let lines = lines_of(&tree);
         if copied {
             assert_eq!(lines, Vec::<String>::new());
             assert_eq!(tree.calls(), 1);
+            assert!(
+                tree.path("log.deep").exists(),
+                "the directory 496 levels below chaos/ stands in the scratch tree"
+            );
         } else {
             assert_eq!(lines.len(), 1, "{lines:?}");
             assert!(
@@ -1756,6 +1947,7 @@ fn a_directory_497_levels_below_chaos_ends_the_copy_and_one_at_496_is_copied() {
 }
 
 const CLOSED_STDIN_ROLE: &str = "KESTRIKE_CHAOS_REPLAY_CLOSED_STDIN_ROLE";
+const CLOSED_STDIN_WORD: &str = "closed-stdin-role-judged";
 
 #[test]
 fn a_judge_reads_the_null_device_where_the_caller_s_standard_input_is_closed() {
@@ -1776,6 +1968,13 @@ fn a_judge_reads_the_null_device_where_the_caller_s_standard_input_is_closed() {
             && lines.is_empty()
             && stdin == Some("/dev/null")
             && flags.is_some_and(|flags| flags & 0o3 == 0o2);
+        drop(tree);
+        if good {
+            let mut out = std::io::stdout();
+            let _ =
+                std::io::Write::write_all(&mut out, format!("{CLOSED_STDIN_WORD}\n").as_bytes());
+            let _ = std::io::Write::flush(&mut out);
+        }
         std::process::exit(if good { 0 } else { 3 });
     }
     let name = module_path!()
@@ -1794,5 +1993,12 @@ fn a_judge_reads_the_null_device_where_the_caller_s_standard_input_is_closed() {
         Some(0),
         "{}",
         String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .any(|line| line.ends_with(CLOSED_STDIN_WORD)),
+        "the role ran the case: {}",
+        String::from_utf8_lossy(&output.stdout)
     );
 }
