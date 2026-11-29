@@ -14,11 +14,16 @@
 //! directory out of the child's imports, and `-B` keeps it from writing bytecode files. The module
 //! prints nothing; what the two files print reaches the standard error the caller gives.
 
+mod anchor;
 mod answer;
+mod check;
 mod child;
+mod next;
 mod question;
+mod registry;
 
 pub use answer::{Definitions, Failed, Half, Row, Source};
+pub use check::{Outcome, check};
 pub use child::{ENDING, Failure, Links, Started, start};
 
 #[cfg(test)]

@@ -40,8 +40,13 @@
 //! attempt is refused `Replacing`, attempt intact, incumbent visible):
 //! `k2-evict-beside-fill` runs one eviction step while a fill of the
 //! resident's key is current, and the incumbent stays exact and is then
-//! replaced by that fill. `k2-evict-alone` runs the step with no fill, which
-//! removes the unleased resident.
+//! replaced by that fill. `k2-evict-beside-written-fill` runs the step twice
+//! beside one fill, as the script's next step after the fill's grant, where
+//! the fill's write may or may not have completed, and again once its write
+//! completed with the fill still unpublished: each is refused `Replacing`,
+//! the incumbent stays exact and the fill then replaces it.
+//! `k2-evict-alone` runs the step with no fill, which removes the unleased
+//! resident.
 //!
 //! K3 starts from the fill grant's rule (`storage::attempt` documentation: at
 //! most one live attempt per full key per index shard):
@@ -196,6 +201,7 @@ const WRITES_RELEASED: &str = "the held writes released";
 const TERMINALS_DELIVERED: &str = "the device delivered the terminal of every fill write";
 const FAILED_REFUSED: &str = "the failed fill's publication refused";
 const EVICTION_REFUSED: &str = "the eviction refused the current fill's incumbent";
+const WRITTEN_REFUSED: &str = "the eviction refused the written fill's incumbent";
 const EVICTION_REMOVED: &str = "the eviction removed the unleased resident";
 const SECOND_REFUSED: &str = "the second fill was refused in progress";
 const LATER_GRANTED: &str = "a fill after the publication was granted";
@@ -229,7 +235,7 @@ const PLACEMENT_REFUSED: &str = "the closed owner refused the placement";
 const PROMISE_REFUSED: &str = "the closed owner refused the promise";
 
 /// The obligation each key-operation check's mark judges.
-pub(super) const CHECKS: [(&str, Obligation); 20] = [
+pub(super) const CHECKS: [(&str, Obligation); 21] = [
     (INVALIDATE_REFUSED, Obligation::History),
     (INVALIDATE_ACKNOWLEDGED, Obligation::History),
     (LIMIT_REFUSED, Obligation::History),
@@ -244,6 +250,7 @@ pub(super) const CHECKS: [(&str, Obligation); 20] = [
     (EARLY_REFUSED, Obligation::History),
     (FAILED_REFUSED, Obligation::History),
     (EVICTION_REFUSED, Obligation::History),
+    (WRITTEN_REFUSED, Obligation::History),
     (EVICTION_REMOVED, Obligation::History),
     (SECOND_REFUSED, Obligation::History),
     (LATER_GRANTED, Obligation::History),
@@ -681,25 +688,45 @@ const K1_FAILED_WRITE_JUDGED_PUBLISHED: [Step; 9] = replaced(
 );
 
 /// One eviction step on the owner's storage, judged for a resident whose
-/// key has a current fill: `Replacing` marks the refusal, a removal is the
-/// violation, and any other answer leaves the premise unformed.
-fn evict_beside_fill(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+/// key has a current fill: `Replacing` marks `refused`, a removal is the
+/// violation, and any other answer leaves the premise behind `refused`
+/// unformed.
+fn judge_eviction(world: &mut Mixed<'_, '_, '_>, refused: &'static str) -> u64 {
     match world.evict_commit() {
-        Some(Commit::Replacing) => mark(world, EVICTION_REFUSED),
+        Some(Commit::Replacing) => mark(world, refused),
         Some(Commit::Evicted { .. }) => fail(
             world,
             Obligation::History,
             "an eviction while a fill is current",
         ),
-        _ => unformed(world, EVICTION_REFUSED),
+        _ => unformed(world, refused),
     }
+}
+
+/// The eviction step the script runs next after the fill's grant; the
+/// fill's write may or may not have completed by then.
+fn evict_beside_fill(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    judge_eviction(world, EVICTION_REFUSED)
+}
+
+/// The eviction step once the kept fill's write completed, the fill still
+/// unpublished and so as current as when it began.
+fn evict_beside_written(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    judge_eviction(world, WRITTEN_REFUSED)
 }
 
 /// A control: the fill ends before the eviction step, which is judged as
 /// one beside a current fill.
-fn evict_after_abort(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+fn evict_after_abort(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     world.history.fill.take().expect("a kept fill").abort();
-    evict_beside_fill(world, now)
+    judge_eviction(world, EVICTION_REFUSED)
+}
+
+/// A control: the fill ends once its write completed and before the second
+/// eviction step, which is judged as one beside a written fill.
+fn evict_written_after_abort(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    world.history.fill.take().expect("a kept fill").abort();
+    judge_eviction(world, WRITTEN_REFUSED)
 }
 
 /// One eviction step with no fill of the resident's key: it removes the
@@ -724,10 +751,36 @@ const K2_BESIDE: [Step; 7] = [
 
 const K2_BESIDE_JUDGED: [Step; 8] = joined(K2_BESIDE, [JUDGE]);
 
+const K2_BESIDE_WRITTEN: [Step; 9] = [
+    step("fill-replacement", always, fill_b),
+    step("evict-beside-fill", always, evict_beside_fill),
+    step(
+        "evict-beside-written-fill",
+        fill_written,
+        evict_beside_written,
+    ),
+    step("incumbent-get", active_put, fresh_get),
+    step("incumbent-read", fresh_decided, incumbent_kept),
+    step("publish-replacement", fill_written, publish_fill),
+    step("qualified-get", active_put, fresh_get),
+    step("qualified-read", fresh_decided, fresh_exact_b),
+    JUDGE,
+];
+
 const K2_AFTER_ABORT: [Step; 8] = replaced(
     K2_BESIDE_JUDGED,
     "evict-beside-fill",
     step("evict-after-abort", always, evict_after_abort),
+);
+
+const K2_WRITTEN_AFTER_ABORT: [Step; 9] = replaced(
+    K2_BESIDE_WRITTEN,
+    "evict-beside-written-fill",
+    step(
+        "evict-written-after-abort",
+        fill_written,
+        evict_written_after_abort,
+    ),
 );
 
 const K2_ALONE: [Step; 6] = joined([step("evict-alone", always, evict_alone)], K1_ADMITTED);
@@ -1986,6 +2039,14 @@ const BESIDE_WITNESSES: &[&str] = &[
     "replacement published",
     "qualified exact read",
 ];
+const BESIDE_WRITTEN_WITNESSES: &[&str] = &[
+    "replacement filled",
+    EVICTION_REFUSED,
+    WRITTEN_REFUSED,
+    "the incumbent stayed exact",
+    "replacement published",
+    "qualified exact read",
+];
 const ALONE_WITNESSES: &[&str] = &[
     EVICTION_REMOVED,
     "replacement filled",
@@ -2032,7 +2093,7 @@ const fn cramped(history: History) -> History {
 
 const HALF: &[&str] = &[HALF_RECEIVED];
 
-pub(super) const KEYOPS: [History; 46] = [
+pub(super) const KEYOPS: [History; 48] = [
     keyed(
         "k1-publish-admitted",
         &K1_ADMITTED,
@@ -2139,6 +2200,12 @@ pub(super) const KEYOPS: [History; 46] = [
         BESIDE_WITNESSES,
         Expect::Pass,
     ),
+    keyed(
+        "k2-evict-beside-written-fill",
+        &K2_BESIDE_WRITTEN,
+        BESIDE_WRITTEN_WITNESSES,
+        Expect::Pass,
+    ),
     keyed("k2-evict-alone", &K2_ALONE, ALONE_WITNESSES, Expect::Pass),
     control(
         keyed(
@@ -2148,6 +2215,15 @@ pub(super) const KEYOPS: [History; 46] = [
             Expect::Violation(Obligation::History, "an eviction while a fill is current"),
         ),
         FILLED,
+    ),
+    control(
+        keyed(
+            "k2-evict-written-after-abort",
+            &K2_WRITTEN_AFTER_ABORT,
+            BESIDE_WRITTEN_WITNESSES,
+            Expect::Violation(Obligation::History, "an eviction while a fill is current"),
+        ),
+        &[EVICTION_REFUSED],
     ),
     keyed(
         "k3-second-fill-in-progress",
@@ -2473,6 +2549,11 @@ mod tests {
             ),
             (
                 "k2-evict-after-abort",
+                History,
+                "an eviction while a fill is current",
+            ),
+            (
+                "k2-evict-written-after-abort",
                 History,
                 "an eviction while a fill is current",
             ),

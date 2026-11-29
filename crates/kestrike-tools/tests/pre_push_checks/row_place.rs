@@ -1,9 +1,9 @@
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::chaos_checks::{HOST_STOP_CASES, HOST_STOP_RUN};
-use super::push::{Fixture, STUB};
+use super::push::{Fixture, HOLDS_LOCK, ROW_LOCK, STUB, directory};
 
 pub(super) const INPUT: &str = "scripts/host-stop-fixtures/operator.json";
 
@@ -32,16 +32,143 @@ pub(super) fn entries(directory: &Path) -> Vec<String> {
     names
 }
 
-fn in_own(fx: &Fixture, directory: &str) {
+fn in_own(fx: &Fixture, worktree: &str) {
     let own = fs::canonicalize(own(fx)).expect("the tool's directory resolves");
-    let directory = Path::new(directory);
-    assert_eq!(directory.parent(), Some(own.as_path()));
-    let name = directory
+    let worktree = Path::new(worktree);
+    assert_eq!(worktree.parent(), Some(own.as_path()));
+    let name = worktree
         .file_name()
         .expect("the worktree has a name")
         .to_string_lossy();
     assert!(name.starts_with("kestrike-pre-push-"), "{name}");
-    assert!(!directory.exists(), "{name} is removed");
+    assert!(!worktree.exists(), "{name} is removed");
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+        .permissions()
+        .mode()
+        & 0o7777
+}
+
+fn put(path: &Path, text: &str) {
+    fs::write(path, text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    set_mode(path, 0o644);
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+fn refused(fx: &Fixture, head: &str, held: &str, reason: &str) {
+    let stderr = refused_with(fx, head, held);
+    assert!(
+        stderr.ends_with(&format!("pre-push: failed: {HOST_STOP_RUN}: {reason}\n")),
+        "{reason}: {stderr}"
+    );
+}
+
+fn refused_with(fx: &Fixture, head: &str, held: &str) -> String {
+    fx.clear();
+    let run = fx.push(&[(head, held)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(fx.ran(), Vec::<String>::new(), "{}", run.stderr);
+    assert_eq!(fx.worktrees(), 1, "{}", run.stderr);
+    run.stderr
+}
+
+fn runs(fx: &Fixture, head: &str, held: &str) -> String {
+    fx.clear();
+    let run = fx.push(&[(head, held)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(fx.ran(), [HOST_STOP_RUN], "{}", run.stderr);
+    assert_eq!(fx.worktrees(), 1);
+    run.stderr
+}
+
+fn real(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => fs::canonicalize(parent)
+            .unwrap_or_else(|error| panic!("{}: {error}", parent.display()))
+            .join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+fn foreign(paths: &[&Path]) -> String {
+    let named: Vec<String> = paths
+        .iter()
+        .map(|path| real(path).display().to_string())
+        .collect();
+    format!(
+        "another user owns or can write {}, and so can configure Cargo or rustup in the tip's \
+         worktree or replace its build; clear the group and other write bits of each named path \
+         that you own, or push from a checkout below directories that only you can write",
+        named.join(", ")
+    )
+}
+
+fn linked(path: &Path) -> String {
+    format!(
+        "the Cargo or rustup entry {} is a link that another user owns, that names no file, or \
+         whose target or route another user owns or can write; put a file of your own in its \
+         place, or clear the group and other write bits of its target and of each directory on \
+         the way to it",
+        real(path).display()
+    )
+}
+
+fn wider(path: &Path, top: &Path) -> String {
+    format!(
+        "its group or other users can write {}, and the checkout's top {} gives them no such \
+         access; clear the write bits that the top lacks from each named path",
+        real(path).display(),
+        real(top).display()
+    )
+}
+
+fn built(fx: &Fixture, build: &Path) {
+    let build = build.display().to_string();
+    assert_eq!(fx.targets(), [build.as_str()]);
+    assert_eq!(fx.builds(), [format!("{build} 0 checkout")]);
+}
+
+fn unreported(path: &Path) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let at = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
+    let probe = |name: &std::ffi::CStr| {
+        // SAFETY: both names are NUL-terminated and outlive the call, and a null buffer of size 0
+        // asks for the value's size alone.
+        let size = unsafe { libc::lgetxattr(at.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) };
+        (size, std::io::Error::last_os_error())
+    };
+    let (posix, error) = probe(c"system.posix_acl_access");
+    if posix >= 0 {
+        return Some(format!("{} carries an access list", path.display()));
+    }
+    if error.raw_os_error() != Some(libc::ENODATA) {
+        return Some(format!(
+            "the file system of {} cannot report that an entry carries no access list: {error}",
+            path.display()
+        ));
+    }
+    let (nfs4, error) = probe(c"system.nfs4_acl");
+    let absent = [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENODATA].map(Some);
+    if nfs4 < 0 && absent.contains(&error.raw_os_error()) {
+        return None;
+    }
+    Some(format!(
+        "the file system of {} may keep an NFSv4 access list: {}",
+        path.display(),
+        if nfs4 >= 0 {
+            "the attribute system.nfs4_acl is found".to_owned()
+        } else {
+            error.to_string()
+        }
+    ))
 }
 
 fn above(directory: &Path, entry: &Path) -> bool {
@@ -67,12 +194,10 @@ fn a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout() {
         let dirs = fx.cargo_dirs();
         assert_eq!(dirs.len(), 1, "{dirs:?}");
         in_own(&fx, &dirs[0]);
-        let mode = fs::symlink_metadata(own(&fx))
-            .expect("the tool's directory stands")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o7777, 0o700, "{mode:o}");
-        assert_eq!(entries(&own(&fx)), ["lock"]);
+        assert_eq!(mode(&own(&fx)), 0o700);
+        assert_eq!(entries(&own(&fx)), Vec::<String>::new());
+        assert_eq!(entries(&fx.top.join("target/tools")), ["pre-push.lock"]);
+        assert_eq!(mode(&fx.top.join(ROW_LOCK)), 0o600);
         assert_eq!(fx.worktrees(), 1);
     }
 }
@@ -81,8 +206,8 @@ fn a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout() {
 fn a_cargo_configuration_planted_in_the_scratch_parent_is_not_above_the_row_s_worktree() {
     let fx = Fixture::new();
     let planted = fx.tmp.join(".cargo/config.toml");
-    fs::create_dir(fx.tmp.join(".cargo")).expect("the directory is made");
-    fs::write(&planted, "[alias]\nplanted = \"version\"\n").expect("the entry is planted");
+    directory(&fx.tmp.join(".cargo"), 0o755);
+    put(&planted, "[alias]\nplanted = \"version\"\n");
     let (held, head) = row(&fx);
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
@@ -136,6 +261,9 @@ fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout
         ("scripts/test-inventory.json", r#"{"rows": []}"#),
         ("scripts/test-select-tests.py", &format!("# env\n{STUB}")),
     ]);
+    fx.wrap_git_around(&format!(
+        "{HOLDS_LOCK}if [ \"$1\" = worktree ]; then printf '%s %s\\n' \"$2\" \"$(holds_lock)\" >> \"$STUB_LOG.git\"; fi"
+    ));
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(
@@ -145,6 +273,21 @@ fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout
             "verify-receipts.py admit",
             HOST_STOP_RUN
         ]
+    );
+    assert_eq!(
+        fx.lines(".lock"),
+        ["yes"],
+        "the row's cargo holds the lock's descriptor"
+    );
+    assert_eq!(
+        fx.lines(".fds"),
+        ["no"],
+        "a check of another row holds no descriptor of the lock"
+    );
+    assert_eq!(
+        fx.lines(".git"),
+        ["add no", "remove no"],
+        "Git's children hold no descriptor of the lock"
     );
     let logged = fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
     let mut lines = logged.lines();
@@ -160,10 +303,10 @@ fn an_entry_in_the_place_of_the_tool_s_directory_is_refused_with_its_line() {
     let fx = Fixture::new();
     let (held, head) = row(&fx);
     let tools = fx.top.join("target");
-    fs::create_dir_all(&tools).expect("the build directory is made");
+    directory(&tools, 0o755);
     let own = own(&fx);
     let elsewhere = fx.temp.join("elsewhere");
-    fs::create_dir(&elsewhere).expect("the directory is made");
+    directory(&elsewhere, 0o700);
     type Step = fn(&Path, &Path);
     let states: [(&str, Step, Step); 4] = [
         (
@@ -183,11 +326,7 @@ fn an_entry_in_the_place_of_the_tool_s_directory_is_refused_with_its_line() {
         ),
         (
             "is writable by its group or by other users",
-            |own, _| {
-                fs::create_dir(own).expect("the directory is made");
-                fs::set_permissions(own, fs::Permissions::from_mode(0o770))
-                    .expect("the mode is set");
-            },
+            |own, _| directory(own, 0o770),
             |own, _| fs::remove_dir(own).expect("the directory is removed"),
         ),
     ];
@@ -197,8 +336,8 @@ fn an_entry_in_the_place_of_the_tool_s_directory_is_refused_with_its_line() {
         assert_eq!(run.code, Some(2), "{state}: {}", run.stderr);
         assert!(
             run.stderr.ends_with(&format!(
-                "pre-push: the worktree directory {} {state}; remove it, and the next push makes \
-                 it\n",
+                "pre-push: the worktree directory {} {state}; remove it with no push of this \
+                 checkout running, and the next push makes it\n",
                 own.display()
             )),
             "{state}: {}",
@@ -217,7 +356,7 @@ fn an_entry_in_the_place_of_the_tool_s_directory_is_refused_with_its_line() {
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), [HOST_STOP_RUN]);
-    assert_eq!(entries(&own), ["lock"]);
+    assert_eq!(entries(&own), Vec::<String>::new());
 }
 
 #[test]
@@ -248,25 +387,24 @@ fn a_configuration_file_that_differs_from_the_tip_s_is_named_and_the_row_still_r
     };
     let config = fx.top.join(".cargo/config.toml");
     assert_eq!(noted(&fx), [note(".cargo/config.toml")]);
-    fs::create_dir(fx.top.join(".cargo")).expect("the directory is made");
-    fs::write(&config, "[alias]\ntip = \"version\"\n").expect("the file is written");
+    directory(&fx.top.join(".cargo"), 0o755);
+    put(&config, "[alias]\ntip = \"version\"\n");
     assert_eq!(noted(&fx), Vec::<String>::new());
-    fs::write(&config, "[alias]\ntip = \"version\"\nown = \"version\"\n")
-        .expect("the file is written");
+    put(&config, "[alias]\ntip = \"version\"\nown = \"version\"\n");
     assert_eq!(noted(&fx), [note(".cargo/config.toml")]);
-    fs::write(fx.top.join("rust-toolchain.toml"), "[toolchain]\n").expect("the file is written");
+    put(&fx.top.join("rust-toolchain.toml"), "[toolchain]\n");
     assert_eq!(
         noted(&fx),
         [note(".cargo/config.toml"), note("rust-toolchain.toml")]
     );
-    fs::write(&config, "[alias]\ntip = \"version\"\n").expect("the file is written");
+    put(&config, "[alias]\ntip = \"version\"\n");
     assert_eq!(noted(&fx), [note("rust-toolchain.toml")]);
     fs::remove_file(fx.top.join("rust-toolchain.toml")).expect("the file is removed");
-    fs::create_dir(fx.top.join("rust-toolchain")).expect("the directory is made");
+    directory(&fx.top.join("rust-toolchain"), 0o755);
     assert_eq!(noted(&fx), [note("rust-toolchain")]);
     fs::remove_dir(fx.top.join("rust-toolchain")).expect("the directory is removed");
     let long = "#".repeat((1 << 20) + 1);
-    fs::write(fx.top.join(".cargo/config"), &long).expect("the file is written");
+    put(&fx.top.join(".cargo/config"), &long);
     let both = fx.commit(&[(".cargo/config", &long), (INPUT, "{\"x\": 1}\n")]);
     fx.clear();
     let run = fx.push(&[(&both, &head)]);
@@ -346,69 +484,120 @@ fn a_tip_whose_manifest_is_a_link_fails_the_row_before_cargo_starts() {
     assert_eq!(fx.ran(), [HOST_STOP_RUN]);
 }
 
+fn volumes(fx: &Fixture) -> (PathBuf, PathBuf) {
+    let shared = fx.temp.join("shared");
+    let private = fx.temp.join("private");
+    for (at, mode) in [(&shared, 0o1777), (&private, 0o700)] {
+        directory(&at.join("volume/target"), 0o755);
+        set_mode(at, mode);
+    }
+    (shared, private)
+}
+
 #[test]
 fn a_build_directory_linked_below_a_shared_directory_fails_the_row_by_its_physical_lineage() {
     let fx = Fixture::new();
     let (held, head) = row(&fx);
-    let shared = fx.temp.join("shared");
-    let private = fx.temp.join("private");
-    for (directory, mode) in [(&shared, 0o1777), (&private, 0o700)] {
-        fs::create_dir_all(directory.join("volume/target")).expect("the directories are made");
-        fs::set_permissions(directory, fs::Permissions::from_mode(mode)).expect("the mode is set");
-    }
+    let (shared, private) = volumes(&fx);
     let target = fx.top.join("target");
     symlink(private.join("volume/target"), &target).expect("the link is made");
-    let run = fx.push(&[(&head, &held)]);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [HOST_STOP_RUN]);
+    runs(&fx, &head, &held);
     let dirs = fx.cargo_dirs();
     let physical = fs::canonicalize(&private).expect("the private directory resolves");
+    built(&fx, &physical.join("volume/target/tools"));
     assert!(
         Path::new(&dirs[0]).starts_with(physical.join("volume/target/pre-push.d")),
         "{dirs:?}"
     );
-    fx.clear();
     fs::remove_file(&target).expect("the link is removed");
     symlink(shared.join("volume/target"), &target).expect("the link is made");
-    let run = fx.push(&[(&head, &held)]);
-    assert_eq!(run.code, Some(1), "{}", run.stderr);
     let physical = fs::canonicalize(&shared).expect("the shared directory resolves");
-    assert!(
-        run.stderr.contains(&format!(
-            "failed: {HOST_STOP_RUN}: another user owns or can write {}, and so can configure Cargo \
-             or rustup in the tip's worktree",
-            physical.display()
-        )),
-        "{}",
-        run.stderr
-    );
-    assert_eq!(fx.ran(), Vec::<String>::new());
-    assert_eq!(fx.worktrees(), 1);
+    refused(&fx, &head, &held, &foreign(&[&physical]));
 }
 
 #[test]
-fn a_checkout_that_its_group_can_write_fails_the_row_with_the_remedy() {
+fn a_configuration_file_above_a_linked_target_is_named_and_the_top_s_is_not() {
     let fx = Fixture::new();
     let (held, head) = row(&fx);
-    fs::set_permissions(&fx.top, fs::Permissions::from_mode(0o775)).expect("the mode is set");
-    let run = fx.push(&[(&head, &held)]);
-    assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert!(
-        run.stderr.ends_with(&format!(
-            "pre-push: failed: {HOST_STOP_RUN}: another user owns or can write {}, and so can \
-             configure Cargo or rustup in the tip's worktree, which stands under the checkout; \
-             clear the group and other write bits of each named path that you own, or push from a \
-             checkout below directories that only you can write\n",
-            fx.top.display()
-        )),
-        "{}",
-        run.stderr
+    let (_, private) = volumes(&fx);
+    put(&fx.top.join("rust-toolchain.toml"), "[toolchain]\n");
+    let differs = format!(
+        "pre-push: {}: the working copy's rust-toolchain.toml differs from the tip's; the row's \
+         build reads the working copy's configuration beside the tip's\n",
+        &head[..12]
     );
-    assert_eq!(fx.ran(), Vec::<String>::new());
-    fs::set_permissions(&fx.top, fs::Permissions::from_mode(0o700)).expect("the mode is set");
-    let run = fx.push(&[(&head, &held)]);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [HOST_STOP_RUN]);
+    let temp = fs::canonicalize(&fx.temp).expect("the fixture's directory resolves");
+    let stands = |stderr: &str| -> Vec<String> {
+        let prefix = format!("pre-push: {}: {}/", &head[..12], temp.display());
+        stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix(&prefix))
+            .filter_map(|rest| {
+                rest.strip_suffix(
+                    " stands above the tip's worktree, where the row's Cargo and rustup look \
+                     for configuration",
+                )
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+    let stderr = runs(&fx, &head, &held);
+    assert!(stderr.contains(&differs), "{stderr}");
+    assert_eq!(stands(&stderr), Vec::<String>::new(), "{stderr}");
+    put(&fx.top.join("target/rust-toolchain"), "stable\n");
+    put(&own(&fx).join("rust-toolchain.toml"), "[toolchain]\n");
+    let stderr = runs(&fx, &head, &held);
+    assert!(stderr.contains(&differs), "{stderr}");
+    assert_eq!(
+        stands(&stderr),
+        [
+            "top/target/pre-push.d/rust-toolchain.toml",
+            "top/target/rust-toolchain"
+        ],
+        "{stderr}"
+    );
+    fs::remove_dir_all(fx.top.join("target")).expect("the build directory is removed");
+    symlink(private.join("volume/target"), fx.top.join("target")).expect("the link is made");
+    let physical = fs::canonicalize(&private).expect("the private directory resolves");
+    let above = physical.join("volume/.cargo/config.toml");
+    directory(above.parent().expect("the file has a parent"), 0o755);
+    put(&above, "[alias]\nown = \"version\"\n");
+    let stderr = runs(&fx, &head, &held);
+    built(&fx, &physical.join("volume/target/tools"));
+    assert_eq!(
+        stands(&stderr),
+        ["private/volume/.cargo/config.toml"],
+        "{stderr}"
+    );
+    assert!(!stderr.contains("the working copy's"), "{stderr}");
+}
+
+#[test]
+fn a_checkout_whose_top_and_target_its_group_can_write_runs_the_row() {
+    let mut fx = Fixture::new();
+    let (held, head) = row(&fx);
+    set_mode(&fx.top, 0o775);
+    fx.umask = 0o002;
+    let mut expected = vec![
+        ("", 0o775),
+        ("target", 0o775),
+        ("target/tools", 0o775),
+        ("target/pre-push.d", 0o700),
+    ];
+    match unreported(&fx.top) {
+        None => {
+            let config = fx.top.join(".cargo/config.toml");
+            directory(config.parent().expect("the file has a parent"), 0o775);
+            put(&config, "[alias]\nown = \"version\"\n");
+            set_mode(&config, 0o664);
+            expected.extend([(".cargo", 0o775), (".cargo/config.toml", 0o664)]);
+        }
+        Some(reason) => eprintln!("skipped: the layout's group-writable Cargo entry: {reason}"),
+    }
+    runs(&fx, &head, &held);
+    for (name, expected) in expected {
+        assert_eq!(mode(&fx.top.join(name)), expected, "{name}");
+    }
 }
 
 #[test]
@@ -427,4 +616,503 @@ fn a_build_directory_that_cannot_be_made_ends_the_push_with_exit_1_and_its_path(
     );
     assert_eq!(fx.ran(), Vec::<String>::new());
     assert_eq!(fx.worktrees(), 1);
+}
+
+#[test]
+fn a_target_or_a_build_directory_with_a_write_bit_the_top_lacks_fails_the_row() {
+    let fx = Fixture::new();
+    let (held, head) = row(&fx);
+    set_mode(&fx.top, 0o755);
+    let target = fx.top.join("target");
+    let tools = target.join("tools");
+    directory(&tools, 0o755);
+    for (at, wide) in [(&target, 0o775), (&tools, 0o777), (&tools, 0o757)] {
+        set_mode(at, wide);
+        refused(&fx, &head, &held, &wider(at, &fx.top));
+        set_mode(at, 0o755);
+        runs(&fx, &head, &held);
+    }
+    set_mode(&fx.top, 0o775);
+    set_mode(&target, 0o775);
+    set_mode(&tools, 0o775);
+    runs(&fx, &head, &held);
+    set_mode(&tools, 0o777);
+    refused(&fx, &head, &held, &wider(&tools, &fx.top));
+    assert_eq!(mode(&tools), 0o777);
+}
+
+fn second_group(top: &Path) -> Option<u32> {
+    let of_top = fs::metadata(top).expect("the top reads").gid();
+    let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+    let mut groups = vec![0 as libc::gid_t; usize::try_from(count).ok()?];
+    let read = unsafe { libc::getgroups(count, groups.as_mut_ptr()) };
+    groups.truncate(usize::try_from(read).ok()?);
+    groups.push(unsafe { libc::getegid() });
+    groups.into_iter().find(|group| *group != of_top)
+}
+
+fn regroup(path: &Path, group: u32, differs: bool, top: &Path) {
+    std::os::unix::fs::chown(path, None, Some(group)).expect("the group is set");
+    let of = |path: &Path| fs::metadata(path).expect("the path reads").gid();
+    assert_eq!(of(path) != of(top), differs, "{}", path.display());
+}
+
+#[test]
+fn a_target_of_another_group_than_the_top_s_fails_the_row() {
+    let fx = Fixture::new();
+    let Some(other) = second_group(&fx.top) else {
+        eprintln!(
+            "skipped: the test's user is in one group, so no directory can get another group \
+             than the top's"
+        );
+        return;
+    };
+    let (held, head) = row(&fx);
+    let target = fx.top.join("target");
+    directory(&target.join("tools"), 0o755);
+    let own = fs::metadata(&fx.top).expect("the top reads").gid();
+    for at in [target.clone(), target.join("tools")] {
+        regroup(&at, other, true, &fx.top);
+        let reason = format!(
+            "another group than that of the checkout's top {} holds {}; give each named path the \
+             top's group",
+            real(&fx.top).display(),
+            real(&at).display()
+        );
+        refused(&fx, &head, &held, &reason);
+        regroup(&at, own, false, &fx.top);
+        runs(&fx, &head, &held);
+    }
+}
+
+#[test]
+fn a_top_that_other_users_can_write_fails_the_row() {
+    let fx = Fixture::new();
+    let (held, head) = row(&fx);
+    for wide in [0o777, 0o757, 0o702] {
+        set_mode(&fx.top, wide);
+        let reason = format!(
+            "every user can write the checkout's top {}; clear its write bit for other users",
+            real(&fx.top).display()
+        );
+        refused(&fx, &head, &held, &reason);
+    }
+    set_mode(&fx.top, 0o775);
+    runs(&fx, &head, &held);
+}
+
+#[test]
+fn a_directory_above_the_top_that_its_group_can_write_fails_the_row() {
+    let mut fx = Fixture::new();
+    let (held, head) = row(&fx);
+    let above = fx.temp.join("above");
+    fx.top = above.join("top");
+    directory(&fx.top, 0o775);
+    fs::write(fx.top.join("Cargo.lock"), "# the checkout's lock\n").expect("the lock is written");
+    fx.set("STUB_TOP", fx.top.clone());
+    fx.umask = 0o002;
+    set_mode(&above, 0o775);
+    refused(&fx, &head, &held, &foreign(&[&above]));
+    set_mode(&above, 0o755);
+    runs(&fx, &head, &held);
+}
+
+#[test]
+fn a_linked_target_is_judged_by_the_route_to_it_as_by_its_physical_lineage() {
+    let fx = Fixture::new();
+    let (held, head) = row(&fx);
+    let (_, private) = volumes(&fx);
+    let physical = fs::canonicalize(&private).expect("the private directory resolves");
+    let target = fx.top.join("target");
+    symlink(private.join("volume/target"), &target).expect("the link is made");
+    runs(&fx, &head, &held);
+    built(&fx, &physical.join("volume/target/tools"));
+    set_mode(&fx.top, 0o777);
+    let reason = format!(
+        "every user can write the checkout's top {}; clear its write bit for other users",
+        real(&fx.top).display()
+    );
+    refused(&fx, &head, &held, &reason);
+    set_mode(&fx.top, 0o700);
+    fs::remove_file(&target).expect("the link is removed");
+    directory(&target, 0o755);
+    let build = physical.join("volume/build");
+    directory(&build, 0o755);
+    symlink(&build, target.join("tools")).expect("the link is made");
+    runs(&fx, &head, &held);
+    built(&fx, &build);
+    assert_eq!(entries(&build), ["pre-push.lock"]);
+    set_mode(&physical.join("volume"), 0o775);
+    refused(&fx, &head, &held, &foreign(&[&physical.join("volume")]));
+    set_mode(&physical.join("volume"), 0o755);
+    set_mode(&target, 0o775);
+    refused(&fx, &head, &held, &wider(&target, &fx.top));
+}
+
+#[test]
+fn a_worktree_inside_the_build_directory_fails_the_row() {
+    let fx = Fixture::new();
+    let (held, head) = row(&fx);
+    let target = fx.top.join("target");
+    directory(&target, 0o755);
+    symlink(".", target.join("tools")).expect("the link is made");
+    let stderr = refused_with(&fx, &head, &held);
+    let reason = format!(
+        "stands inside the build directory {}, where Cargo records a source file by its path; \
+         make {} a directory of its own beside pre-push.d\n",
+        real(&target).display(),
+        target.join("tools").display()
+    );
+    assert!(stderr.ends_with(&reason), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "failed: {HOST_STOP_RUN}: the worktree {}/kestrike-pre-push-",
+            own(&fx).display()
+        )),
+        "{stderr}"
+    );
+    fs::remove_file(target.join("tools")).expect("the link is removed");
+    runs(&fx, &head, &held);
+}
+
+#[test]
+fn a_tip_whose_lockfile_is_a_link_fails_the_row_before_cargo_starts() {
+    let mut fx = Fixture::new();
+    fx.set("STUB_RELOCK", "1");
+    let held = fx.commit(&[(HOST_STOP_CASES, ""), ("Cargo.lock", "# the tip's lock\n")]);
+    let head = fx.commit(&[(INPUT, "{}\n")]);
+    let checkout = fx.top.join("Cargo.lock");
+    let before = fs::read(&checkout).expect("the checkout's lock reads");
+    runs(&fx, &head, &held);
+    assert_eq!(fx.lines(".relocked"), ["# the tip's lock", "# relocked"]);
+    assert_eq!(
+        fs::read(&checkout).expect("the checkout's lock reads"),
+        before
+    );
+    let linked = fx.link("Cargo.lock", "../../../Cargo.lock");
+    refused(
+        &fx,
+        &linked,
+        &held,
+        "the tip's Cargo.lock is a link, and Cargo would write the file the link names in place \
+         of a lockfile in the tip's worktree",
+    );
+    assert!(!fx.logged(".relocked").exists());
+    assert_eq!(
+        fs::read(&checkout).expect("the checkout's lock reads"),
+        before
+    );
+    let dangling = fx.link("Cargo.lock", "../../../absent.lock");
+    refused(
+        &fx,
+        &dangling,
+        &held,
+        "the tip's Cargo.lock is a link, and Cargo would write the file the link names in place \
+         of a lockfile in the tip's worktree",
+    );
+    assert!(!fx.logged(".relocked").exists());
+    assert!(
+        fs::symlink_metadata(fx.top.join("absent.lock")).is_err(),
+        "the file the link names is not made"
+    );
+}
+
+#[test]
+fn a_cargo_entry_that_cannot_be_read_ends_the_push_with_exit_1_and_its_path() {
+    let fx = Fixture::new();
+    let (held, head) = row(&fx);
+    let cargo = fx.top.join(".cargo");
+    symlink(".cargo", &cargo).expect("the link is made");
+    fx.clear();
+    let run = fx.push(&[(&head, &held)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let line = run.stderr.lines().last().expect("the fault has a line");
+    assert!(
+        line.starts_with(&format!(
+            "pre-push-checks: {}: ",
+            real(&fx.top).join(".cargo/config.toml").display()
+        )),
+        "{}",
+        run.stderr
+    );
+    assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
+    assert_eq!(fx.ran(), Vec::<String>::new());
+    assert_eq!(fx.worktrees(), 1);
+    assert_eq!(entries(&own(&fx)), Vec::<String>::new());
+    fs::remove_file(&cargo).expect("the link is removed");
+    runs(&fx, &head, &held);
+}
+
+#[test]
+fn a_directory_that_only_the_route_to_the_build_directory_passes_is_judged() {
+    let fx = Fixture::new();
+    let (held, head) = row(&fx);
+    let (_, private) = volumes(&fx);
+    let physical = fs::canonicalize(&private).expect("the private directory resolves");
+    let (hop, build) = (physical.join("hop"), physical.join("build"));
+    directory(&hop, 0o755);
+    directory(&build, 0o755);
+    symlink(&build, hop.join("to-build")).expect("the link is made");
+    let target = fx.top.join("target");
+    directory(&target, 0o755);
+    symlink(hop.join("to-build"), target.join("tools")).expect("the link is made");
+    runs(&fx, &head, &held);
+    built(&fx, &build);
+    assert_eq!(entries(&build), ["pre-push.lock"]);
+    set_mode(&hop, 0o775);
+    refused(&fx, &head, &held, &foreign(&[&hop]));
+    set_mode(&hop, 0o755);
+    runs(&fx, &head, &held);
+    let open = physical.join("open");
+    directory(&open, 0o777);
+    symlink(open.join("absent"), build.join("entry")).expect("the link is made");
+    runs(&fx, &head, &held);
+    built(&fx, &build);
+}
+
+#[test]
+fn a_build_directory_linked_to_a_name_that_holds_a_brace_fails_the_row() {
+    let fx = Fixture::new();
+    let (held, head) = row(&fx);
+    let (_, private) = volumes(&fx);
+    let physical = fs::canonicalize(&private).expect("the private directory resolves");
+    let (plain, braced) = (physical.join("build"), physical.join("build{0}"));
+    directory(&plain, 0o755);
+    directory(&braced, 0o755);
+    let target = fx.top.join("target");
+    directory(&target, 0o755);
+    let tools = target.join("tools");
+    symlink(&plain, &tools).expect("the link is made");
+    runs(&fx, &head, &held);
+    built(&fx, &plain);
+    fs::remove_file(&tools).expect("the link is removed");
+    symlink(&braced, &tools).expect("the link is made");
+    let reason = format!(
+        "{} holds a brace, which Cargo reads in a build directory as a template",
+        braced.display()
+    );
+    refused(&fx, &head, &held, &reason);
+}
+
+#[test]
+fn a_build_directory_whose_resolved_path_is_no_utf_8_fails_the_row() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let fx = Fixture::new();
+    let (held, head) = row(&fx);
+    let (_, private) = volumes(&fx);
+    let physical = fs::canonicalize(&private).expect("the private directory resolves");
+    let (plain, coded) = (
+        physical.join("build"),
+        physical.join(std::ffi::OsStr::from_bytes(b"build\xff")),
+    );
+    directory(&plain, 0o755);
+    if let Err(error) = fs::create_dir(&coded) {
+        eprintln!("skipped: the file system takes no name outside UTF-8: {error}");
+        return;
+    }
+    set_mode(&coded, 0o755);
+    let target = fx.top.join("target");
+    directory(&target, 0o755);
+    let tools = target.join("tools");
+    symlink(&plain, &tools).expect("the link is made");
+    runs(&fx, &head, &held);
+    built(&fx, &plain);
+    fs::remove_file(&tools).expect("the link is removed");
+    symlink(&coded, &tools).expect("the link is made");
+    let reason = format!(
+        "the path of the build directory {}/build\\udcff is no UTF-8 text, which Cargo requires \
+         of a build directory; link {} to a directory whose path is UTF-8",
+        physical.display(),
+        tools.display()
+    );
+    refused(&fx, &head, &held, &reason);
+    assert_eq!(entries(&coded), ["pre-push.lock"]);
+}
+
+fn unallowed(paths: &[&Path], top: &Path) -> String {
+    let named: Vec<String> = paths
+        .iter()
+        .map(|path| real(path).display().to_string())
+        .collect();
+    format!(
+        "its group can write {}, and the row passes a group's write bit on a Cargo or rustup entry \
+         only where the entry is your own file with one link or your own directory, has the group \
+         of the checkout's top {} and no access list, and is reached from the top through no link \
+         and no mount point, under a top that gives that group write and search access, is not \
+         sticky and has no access list; clear the group write bit of each named path",
+        named.join(", "),
+        real(top).display()
+    )
+}
+
+fn barred(top: &Path) -> String {
+    format!(
+        "the checkout's top {} gives its group write access and is sticky or gives that group no \
+         search access; clear the sticky bit and give the group search access, or clear the \
+         group's write bit",
+        real(top).display()
+    )
+}
+
+/// `.cargo` gets mode 0775 and its `config.toml` mode 0664, the modes a clone under a umask of 002
+/// gives them.
+fn entries_layout(fx: &Fixture) -> (PathBuf, PathBuf) {
+    let cargo = fx.top.join(".cargo");
+    let config = cargo.join("config.toml");
+    directory(&cargo, 0o775);
+    put(&config, "[alias]\nown = \"version\"\n");
+    set_mode(&config, 0o664);
+    (cargo, config)
+}
+
+#[test]
+fn a_group_writable_cargo_entry_passes_only_under_a_top_that_gives_its_group_write_and_search() {
+    let fx = Fixture::new();
+    let (held, head) = row(&fx);
+    if let Some(reason) = unreported(&fx.top) {
+        eprintln!("skipped: the row gives no entry its group's write bit here: {reason}");
+        return;
+    }
+    let (cargo, config) = entries_layout(&fx);
+    set_mode(&fx.top, 0o755);
+    refused(&fx, &head, &held, &unallowed(&[&cargo, &config], &fx.top));
+    set_mode(&fx.top, 0o775);
+    runs(&fx, &head, &held);
+    set_mode(&fx.top, 0o2775);
+    runs(&fx, &head, &held);
+    for mode in [0o1775, 0o765] {
+        set_mode(&fx.top, mode);
+        let reason = format!(
+            "{}; also, {}",
+            barred(&fx.top),
+            unallowed(&[&cargo, &config], &fx.top)
+        );
+        refused(&fx, &head, &held, &reason);
+    }
+    set_mode(&cargo, 0o755);
+    set_mode(&config, 0o644);
+    refused(&fx, &head, &held, &barred(&fx.top));
+    set_mode(&fx.top, 0o755);
+    runs(&fx, &head, &held);
+    set_mode(&fx.top, 0o775);
+    set_mode(&own(&fx), 0o770);
+    fx.clear();
+    let run = fx.push(&[(&head, &held)]);
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    assert!(
+        run.stderr.ends_with(&format!(
+            "pre-push: the worktree directory {} is writable by its group or by other users; \
+             remove it with no push of this checkout running, and the next push makes it\n",
+            own(&fx).display()
+        )),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(fx.ran(), Vec::<String>::new());
+    set_mode(&own(&fx), 0o700);
+    runs(&fx, &head, &held);
+}
+
+#[test]
+fn a_group_writable_cargo_entry_gets_no_allowance_where_one_of_its_conditions_fails() {
+    let fx = Fixture::new();
+    let (held, head) = row(&fx);
+    if let Some(reason) = unreported(&fx.top) {
+        eprintln!("skipped: the row gives no entry its group's write bit here: {reason}");
+        return;
+    }
+    let (_, config) = entries_layout(&fx);
+    set_mode(&fx.top, 0o775);
+    runs(&fx, &head, &held);
+    set_mode(&config, 0o666);
+    refused(&fx, &head, &held, &foreign(&[&config]));
+    set_mode(&config, 0o664);
+    runs(&fx, &head, &held);
+    let second = fx.top.join("second-name");
+    fs::hard_link(&config, &second).expect("the second link is made");
+    refused(&fx, &head, &held, &unallowed(&[&config], &fx.top));
+    fs::remove_file(&second).expect("the second link is removed");
+    runs(&fx, &head, &held);
+    let above = fx.temp.join("rust-toolchain.toml");
+    put(&above, "[toolchain]\n");
+    set_mode(&above, 0o664);
+    refused(&fx, &head, &held, &foreign(&[&above]));
+    set_mode(&above, 0o644);
+    runs(&fx, &head, &held);
+    fs::remove_file(&above).expect("the entry above the top is removed");
+    let outside = fx.temp.join("outside.toml");
+    put(&outside, "[toolchain]\n");
+    let entry = fx.top.join("rust-toolchain.toml");
+    symlink(&outside, &entry).expect("the link is made");
+    refused(&fx, &head, &held, &linked(&entry));
+    set_mode(&fx.top, 0o755);
+    set_mode(&config, 0o644);
+    set_mode(config.parent().expect("the file has a parent"), 0o755);
+    runs(&fx, &head, &held);
+    set_mode(&fx.top, 0o775);
+    set_mode(config.parent().expect("the file has a parent"), 0o775);
+    set_mode(&config, 0o664);
+    fs::remove_file(&entry).expect("the link is removed");
+    symlink("absent.toml", &entry).expect("the link is made");
+    refused(&fx, &head, &held, &linked(&entry));
+    fs::remove_file(&entry).expect("the link is removed");
+    put(&entry, "[toolchain]\n");
+    set_mode(&entry, 0o664);
+    runs(&fx, &head, &held);
+    fs::remove_file(&entry).expect("the plain file is removed");
+    let listed = std::process::Command::new("setfacl")
+        .args(["-m", "u:0:rw"])
+        .arg(&config)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output();
+    match listed {
+        Ok(done) if done.status.success() => {
+            refused(&fx, &head, &held, &unallowed(&[&config], &fx.top));
+            let cleared = std::process::Command::new("setfacl")
+                .arg("-b")
+                .arg(&config)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .output()
+                .expect("setfacl starts");
+            assert!(
+                cleared.status.success(),
+                "{}",
+                String::from_utf8_lossy(&cleared.stderr)
+            );
+            set_mode(&config, 0o664);
+            runs(&fx, &head, &held);
+        }
+        Ok(done) => eprintln!(
+            "skipped: the file system takes no access list: {}",
+            String::from_utf8_lossy(&done.stderr).trim()
+        ),
+        Err(error) => eprintln!("skipped: setfacl does not start: {error}"),
+    }
+    match second_group(&fx.top) {
+        Some(other) => {
+            let own = fs::metadata(&fx.top).expect("the top reads").gid();
+            regroup(&config, other, true, &fx.top);
+            set_mode(&config, 0o664);
+            refused(&fx, &head, &held, &unallowed(&[&config], &fx.top));
+            set_mode(&config, 0o644);
+            runs(&fx, &head, &held);
+            regroup(&config, own, false, &fx.top);
+            set_mode(&config, 0o664);
+        }
+        None => eprintln!(
+            "skipped: the test's user is in one group, so no entry can get another group than \
+             the top's"
+        ),
+    }
+    if fs::metadata(&fx.top).expect("the top reads").uid() == 0 {
+        std::os::unix::fs::chown(&config, Some(1), None).expect("the owner is set");
+        refused(&fx, &head, &held, &foreign(&[&config]));
+    } else {
+        eprintln!("skipped: the test's user cannot give an entry to another user");
+    }
 }

@@ -34,14 +34,21 @@ impl Tokens {
                 _ => return None,
             },
         };
-        Some(
-            self.entries[from..]
-                .iter()
-                .enumerate()
-                .take_while(move |(_, entry)| entry.range.start < end)
-                .filter(move |(_, entry)| entry.group == group)
-                .map(move |(offset, entry)| (from + offset, entry)),
-        )
+        let mut at = from;
+        Some(std::iter::from_fn(move || {
+            let entry = self
+                .entries
+                .get(at)
+                .filter(|entry| entry.range.start < end)?;
+            let index = at;
+            at = match entry.kind {
+                Kind::Group { .. } => self
+                    .entries
+                    .partition_point(|next| next.range.start < entry.range.end),
+                _ => at + 1,
+            };
+            Some((index, entry))
+        }))
     }
 }
 
@@ -158,10 +165,10 @@ impl fmt::Display for Reason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Reason::Lex => {
-                "a token does not lex: an unpaired or mismatched bracket, an unclosed comment, an unclosed or malformed literal, a malformed identifier or lifetime, a number that ends elsewhere than the compiler's lexer ends it, or a character that starts no token"
+                "a token does not lex: an unpaired or mismatched bracket, an unclosed comment, a doc comment or a literal that is unclosed or malformed, a malformed identifier or lifetime, a number that ends elsewhere than the compiler's lexer ends it, or a character that starts no token"
             }
             Reason::Frontmatter => "a frontmatter block opens the text",
-            Reason::Gap => "a character between tokens is neither white space nor inside a comment",
+            Reason::Gap => "a character outside every token is neither white space nor inside a comment",
             Reason::Prefix => "an identifier stands directly before `#`, `\"` or `'`",
             Reason::GuardedPrefix => "a `#` stands directly before `#` or `\"`",
             Reason::EmptyExponent => "a number's exponent holds no digit",
@@ -254,7 +261,6 @@ impl Drop for ClearSpans {
     }
 }
 
-#[derive(Clone, Copy)]
 enum Check {
     Plain,
     Word,
@@ -326,7 +332,7 @@ impl Walk<'_> {
                     self.leaf(close..close + 1, Check::Plain);
                 }
                 TokenTree::Literal(_) => self.literal(frame, range),
-                TokenTree::Punct(_) if range.len() != 1 => self.doc_comment(frame, range),
+                TokenTree::Punct(_) if heads_doc_comment(&range) => self.doc_comment(frame, range),
                 TokenTree::Punct(sign) if sign.as_char() == '\'' => self.lifetime(frame, range),
                 TokenTree::Punct(_) => self.signs(frame, range.start),
             }
@@ -337,19 +343,21 @@ impl Walk<'_> {
         let (kind, content) = match quoted(self.text, range.clone()) {
             Some((kind, content)) => (kind, Some(content)),
             None => match number(self.text, range.start) {
-                Ok((end, float)) if end == range.end => {
-                    let kind = if float {
-                        LiteralKind::Float
-                    } else {
-                        LiteralKind::Integer
-                    };
-                    (kind, None)
-                }
+                Ok((end, kind)) if end == range.end => (kind, None),
                 Ok(_) => return self.leaf(range, Check::Refuse(Reason::Lex)),
                 Err(reason) => return self.leaf(range, Check::Refuse(reason)),
             },
         };
-        self.token(frame, Kind::Literal { kind, content }, range, Check::Plain);
+        let raw = matches!(
+            kind,
+            LiteralKind::RawStr | LiteralKind::RawByteStr | LiteralKind::RawCStr
+        );
+        let check = if raw && lone_return(self.text, range.clone()) {
+            Check::Refuse(Reason::Lex)
+        } else {
+            Check::Plain
+        };
+        self.token(frame, Kind::Literal { kind, content }, range, check);
     }
 
     fn doc_comment(&mut self, frame: &mut Frame, range: Range<usize>) {
@@ -361,7 +369,12 @@ impl Walk<'_> {
         {
             frame.trees.next();
         }
-        self.token(frame, Kind::DocComment, range, Check::Plain);
+        let check = if lone_return(self.text, range.clone()) {
+            Check::Refuse(Reason::Lex)
+        } else {
+            Check::Plain
+        };
+        self.token(frame, Kind::DocComment, range, check);
     }
 
     fn lifetime(&mut self, frame: &mut Frame, mut range: Range<usize>) {
@@ -380,7 +393,7 @@ impl Walk<'_> {
         let mut end = start + 1;
         while let Some(TokenTree::Punct(next)) = frame.trees.peek() {
             let range = self.range(next.span());
-            if next.as_char() == '\'' || range.len() != 1 || range.start != end {
+            if next.as_char() == '\'' || heads_doc_comment(&range) || range.start != end {
                 break;
             }
             end = range.end;
@@ -388,7 +401,7 @@ impl Walk<'_> {
         }
         let text = self.text;
         let mut at = start;
-        while at < end {
+        while at < end && self.refused.is_none() {
             let rest = &text[at..end];
             let (width, joined) = OPERATORS
                 .iter()
@@ -431,6 +444,9 @@ impl Walk<'_> {
     }
 
     fn token(&mut self, frame: &mut Frame, kind: Kind, range: Range<usize>, check: Check) {
+        if self.refused.is_some() {
+            return;
+        }
         self.push(frame, kind, range.clone());
         self.leaf(range, check);
     }
@@ -502,7 +518,7 @@ fn quoted(text: &str, range: Range<usize>) -> Option<(LiteralKind, Range<usize>)
     Some((kind, range.start + open + 1..range.start + close))
 }
 
-fn number(text: &str, start: usize) -> Result<(usize, bool), Reason> {
+fn number(text: &str, start: usize) -> Result<(usize, LiteralKind), Reason> {
     let bytes = text.as_bytes();
     let base = match bytes.get(start..start + 2) {
         Some([b'0', base @ (b'b' | b'o' | b'x')]) => Some(*base),
@@ -513,14 +529,14 @@ fn number(text: &str, start: usize) -> Result<(usize, bool), Reason> {
         Some(_) => digits(bytes, start + 2, u8::is_ascii_digit),
         None => digits(bytes, start, u8::is_ascii_digit),
     };
-    let mut float = false;
+    let mut kind = LiteralKind::Integer;
     if bytes.get(at) == Some(&b'.')
         && !text[at + 1..].starts_with(|c: char| c == '.' || is_id_start(c))
     {
         if base.is_some() {
             return Err(Reason::BasedFloat);
         }
-        float = true;
+        kind = LiteralKind::Float;
         at = digits(bytes, at + 1, u8::is_ascii_digit);
     }
     if matches!(bytes.get(at), Some(b'e' | b'E')) {
@@ -535,14 +551,25 @@ fn number(text: &str, start: usize) -> Result<(usize, bool), Reason> {
         if !bytes[at..end].iter().any(u8::is_ascii_digit) {
             return Err(Reason::EmptyExponent);
         }
-        (at, float) = (end, true);
+        (at, kind) = (end, LiteralKind::Float);
     }
     if text[at..].starts_with(is_id_start) {
         at += text[at..]
             .find(|c: char| !unicode_ident::is_xid_continue(c))
             .unwrap_or(text.len() - at);
     }
-    Ok((at, float))
+    Ok((at, kind))
+}
+
+fn heads_doc_comment(sign: &Range<usize>) -> bool {
+    sign.len() != 1
+}
+
+fn lone_return(text: &str, range: Range<usize>) -> bool {
+    let bytes = text.as_bytes();
+    range
+        .filter(|&at| bytes[at] == b'\r')
+        .any(|at| bytes.get(at + 1) != Some(&b'\n'))
 }
 
 fn digits(bytes: &[u8], mut at: usize, digit: fn(&u8) -> bool) -> usize {
@@ -596,6 +623,9 @@ fn shebang_end(text: &str) -> usize {
     }
 }
 
+/// `proc-macro2` parses the text `view` returns. `lifetimes` and `continued` replace single ASCII
+/// bytes with ASCII bytes, so the copy keeps the byte length and character boundaries of `text`, and
+/// a span of the copy names the same range of `text`.
 fn view(text: &str) -> Cow<'_, str> {
     let bytes = text.as_bytes();
     let mut copy: Option<Vec<u8>> = None;

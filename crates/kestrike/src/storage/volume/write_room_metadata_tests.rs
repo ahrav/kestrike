@@ -1,0 +1,268 @@
+//! The write room of a volume while a metadata command claims its slot.
+//!
+//! The write commands the volume admits now are the write share and each metadata slot
+//! that no staged or outstanding metadata command claims, less the commands the writes hold. A metadata
+//! cell claims its slot from staging to its command's end, so the room falls as soon as a command is
+//! staged. A command submitted with no `write_room` refuses `TableFull` before its right is installed.
+//!
+//! The volume has a command table of eight slots: two for reads, one for the metadata command, and a write
+//! share of five. Every write is held at the simulated device, so it keeps its slot.
+//!
+//! `writes_holding_the_write_share_leave_no_room_while_a_metadata_command_claims_its_slot`: a unit read is
+//! staged first, and the room falls from six to five before any poll. Five writes are admitted and the
+//! room is zero. A sixth `write_at`, on a set of its own, returns its buffer with `TableFull`, the set
+//! unchanged and three table slots free: the command is staged and not yet at the device. One poll
+//! submits the command, which is held at the device; the same `write_at` is refused the same way with
+//! the read share's two slots free. Once the command ended the room is one and the write is admitted.
+//!
+//! With nothing staged the writes take the metadata slot too:
+//! `volume_tests::a_full_write_room_refuses_a_write_with_its_buffer_back` holds that case.
+//!
+//! The history copies what it saw into plain values and lets the volume, the arena and the storage go
+//! before the test asserts. A history whose staged-phase write is admitted ends there, because the later
+//! phases would write the same unit of the same set again.
+
+use super::super::ExtentReservation;
+use super::super::checkpoint::PossiblyNamed;
+use super::super::device::sim::SimControl;
+use super::super::device::{BufferArena, IO_UNIT, PoolKind, Refusal};
+use super::super::owner::Storage;
+use super::super::test_platform::TestPlatform;
+use super::super::volume_fixture::step;
+use super::WriteSet;
+use super::checkpoint::UnitDone;
+use super::placement_tests::test_layout;
+use super::volume_tests::{
+    BUFFER, DEPTH, TICK, TestVolume, arena_with, attach, last_submitted, storage, write, write_set,
+};
+
+/// Table slots of the read share: the storage's read commands.
+const READS: u32 = 2;
+/// Table slots the metadata commands may claim.
+const METADATA: u32 = 1;
+/// The write share of a table of [`DEPTH`] slots.
+const SHARE: u32 = DEPTH as u32 - READS - METADATA;
+/// Units of the first write set, which takes three whole-buffer commands and leaves its last unit unwritten.
+const FIRST_UNITS: u32 = 13;
+/// Units one whole buffer writes.
+const BUFFER_UNITS: u32 = BUFFER / IO_UNIT as u32;
+
+/// One `write_at` of a fresh receive buffer and what the volume showed around it.
+#[derive(Debug, PartialEq, Eq)]
+struct Attempt {
+    /// `write_room()` before the call.
+    room: u32,
+    /// The bytes the admitted command carries, or the refusal that came back with the buffer.
+    outcome: Result<u32, Refusal>,
+    /// The set's progress after the call equals its progress before.
+    set_unchanged: bool,
+    /// Receive buffers in the caller's hands when the call returned.
+    in_hand: u32,
+    /// Free slots of the command table after the call.
+    free_slots: u32,
+}
+
+fn attempt<'a>(
+    volume: &mut TestVolume<'_, 'a>,
+    arena: &'a BufferArena<TestPlatform>,
+    set: WriteSet,
+    offset: u32,
+) -> Attempt {
+    let room = volume.write_room();
+    let before = volume.write_progress(set);
+    let buffer = arena
+        .acquire(PoolKind::ReceiveWrite)
+        .expect("a free receive buffer");
+    let result = write(volume, set, buffer, offset);
+    let in_hand = arena.report(PoolKind::ReceiveWrite).application;
+    let outcome = result.map_err(|(buffer, refusal)| {
+        drop(buffer);
+        refusal
+    });
+    Attempt {
+        room,
+        outcome,
+        set_unchanged: volume.write_progress(set) == before,
+        in_hand,
+        free_slots: volume.table_report().free_slots,
+    }
+}
+
+/// The reservations of `commands` writes held at the device, with each write's outcome:
+/// three whole buffers on a set of [`FIRST_UNITS`] units, then one unit on a set of its own each.
+fn held_writes<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    volume: &mut TestVolume<'s, 'a>,
+    arena: &'a BufferArena<TestPlatform>,
+    control: &SimControl,
+    commands: u32,
+) -> (
+    Vec<ExtentReservation<'s, TestPlatform>>,
+    Vec<Result<u32, Refusal>>,
+) {
+    let (first, set) = write_set(storage, volume, FIRST_UNITS);
+    let mut reservations = vec![first];
+    let mut outcomes = Vec::new();
+    for command in 0..commands {
+        let (set, offset) = if command < 3 {
+            (set, command * BUFFER_UNITS)
+        } else {
+            let (reservation, other) = write_set(storage, volume, 1);
+            reservations.push(reservation);
+            (other, 0)
+        };
+        let outcome = attempt(volume, arena, set, offset).outcome;
+        if outcome.is_ok() {
+            control.hold(last_submitted(control));
+        }
+        outcomes.push(outcome);
+    }
+    (reservations, outcomes)
+}
+
+/// The outcomes of `commands` admitted writes: three whole buffers, then single units.
+fn admitted(commands: u32) -> Vec<Result<u32, Refusal>> {
+    (0..commands)
+        .map(|command| Ok(if command < 3 { BUFFER } else { IO_UNIT as u32 }))
+        .collect()
+}
+
+/// A `write_at` the volume refused for want of room: no room before it, the buffer back in the caller's
+/// hands, the set unchanged and `free_slots` table slots free.
+fn refused(free_slots: u32) -> Attempt {
+    Attempt {
+        room: 0,
+        outcome: Err(Refusal::TableFull { abandoned: 0 }),
+        set_unchanged: true,
+        in_hand: 1,
+        free_slots,
+    }
+}
+
+/// What the history with a staged metadata command saw.
+#[derive(Debug)]
+struct Staged {
+    /// The write share and the write room of the idle volume.
+    idle: (u32, u32),
+    /// The unit read staged.
+    staged: bool,
+    /// The write room after staging, before any poll and any write.
+    staged_room: u32,
+    writes: Vec<Result<u32, Refusal>>,
+    /// Metadata commands submitted to the device before staging, after the writes, and after the one poll.
+    submitted: (u64, u64, Option<u64>),
+    /// The late write while the command is staged and not submitted.
+    waiting: Attempt,
+    /// The unit result one more poll after the command was held at the device, and the late write then.
+    outstanding: Option<(Option<UnitDone>, Attempt)>,
+    /// The command's result once it was released, and the late write and the room after it.
+    ended: Option<(Option<UnitDone>, Attempt, u32)>,
+}
+
+fn staged_history() -> Staged {
+    let storage = storage(READS);
+    let arena = arena_with(2, 9);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let idle = (volume.write_share(), volume.write_room());
+    let at_idle = volume.report().metadata_submitted;
+    let possible = PossiblyNamed::new(
+        (crate::net::ownership::Shard::new(7).unwrap(), 2),
+        test_layout(),
+        None,
+    );
+    let staged = volume.stage_unit_read(&possible, (0, 0)).is_ok();
+    let staged_room = volume.write_room();
+    let (mut reservations, writes) = held_writes(&storage, &mut volume, &arena, &control, SHARE);
+    let (reservation, late) = write_set(&storage, &mut volume, 1);
+    reservations.push(reservation);
+    let after_writes = volume.report().metadata_submitted;
+    let waiting = attempt(&mut volume, &arena, late, 0);
+    let mut seen = Staged {
+        idle,
+        staged,
+        staged_room,
+        writes,
+        submitted: (at_idle, after_writes, None),
+        waiting,
+        outstanding: None,
+        ended: None,
+    };
+    let mut out = Vec::with_capacity(16);
+    if seen.waiting.outcome.is_err() {
+        step(&mut volume, &control, &mut out);
+        let after_poll = volume.report().metadata_submitted;
+        seen.submitted.2 = Some(after_poll);
+        if after_poll == after_writes + 1 {
+            let command = last_submitted(&control);
+            control.hold(command);
+            step(&mut volume, &control, &mut out);
+            let unit = volume.take_unit();
+            seen.outstanding = Some((unit, attempt(&mut volume, &arena, late, 0)));
+            control.release(command);
+            let done = (0..100).find_map(|_| {
+                step(&mut volume, &control, &mut out);
+                volume.take_unit()
+            });
+            let write = attempt(&mut volume, &arena, late, 0);
+            seen.ended = Some((done, write, volume.write_room()));
+        }
+    }
+    drop(out);
+    drop(volume);
+    drop(reservations);
+    seen
+}
+
+#[test]
+fn writes_holding_the_write_share_leave_no_room_while_a_metadata_command_claims_its_slot() {
+    let seen = staged_history();
+    assert_eq!(
+        seen.idle,
+        (SHARE, SHARE + METADATA),
+        "the idle volume admits the write share and the unclaimed metadata slot: {seen:?}"
+    );
+    assert!(seen.staged, "the unit read stages: {seen:?}");
+    assert_eq!(
+        seen.writes,
+        admitted(SHARE),
+        "writes take every slot of the write share: {seen:?}"
+    );
+    assert_eq!(
+        seen.submitted.1, seen.submitted.0,
+        "no poll ran, so the staged command is not at the device: {seen:?}"
+    );
+    assert_eq!(
+        seen.staged_room, SHARE,
+        "staging the command takes its slot out of the write room at once: {seen:?}"
+    );
+    assert_eq!(
+        seen.waiting,
+        refused(READS + METADATA),
+        "with the command staged, the write share held leaves no room and the next write is refused: {seen:?}"
+    );
+    assert_eq!(
+        seen.submitted.2,
+        Some(seen.submitted.1 + 1),
+        "one poll submits the staged command into its own slot: {seen:?}"
+    );
+    assert_eq!(
+        seen.outstanding,
+        Some((None, refused(READS))),
+        "with the command at the device and not ended, the next write is refused the same way: {seen:?}"
+    );
+    assert_eq!(
+        seen.ended,
+        Some((
+            Some(UnitDone::Read { slot: 0, unit: 0 }),
+            Attempt {
+                room: METADATA,
+                outcome: Ok(IO_UNIT as u32),
+                set_unchanged: false,
+                in_hand: 0,
+                free_slots: READS,
+            },
+            0
+        )),
+        "the ended command returns its slot to the writes and the write is admitted: {seen:?}"
+    );
+}

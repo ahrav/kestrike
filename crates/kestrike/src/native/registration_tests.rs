@@ -4,16 +4,17 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::dma::{DmaMode, DmaPolicy, DmaPort, DmaReport, IovaMode};
-use super::env::{Environment, Unfinished};
+use super::env::{Environment, Finalizer, Unfinished};
 use super::registration::{
     ArenaRegistration, CHECK_CHUNK, DeviceLease, RegistrationError, RegistrationStep, Unregistered,
 };
-use super::watchdog::{Supervisor, Watchdog};
+use super::watchdog::{Shared, Supervisor, Timer, Watchdog};
 use crate::storage::device::Pools;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
@@ -22,6 +23,10 @@ use crate::storage::{
 
 const PAGE: usize = 2 << 20;
 const PAGES: usize = 3;
+/// The deadline of a watchdog on the scripted clock, in milliseconds.
+const DEADLINE_MS: u64 = 1_000;
+/// The longest a stalled call waits for the containment request before it goes on and records that none came.
+const CONTAIN_WAIT: Duration = Duration::from_secs(60);
 /// 2 MiB + 2 MiB + 4 KiB of buffers: three 2 MiB backing pages.
 const POOLS: [PoolSpec; 3] = [
     PoolSpec {
@@ -71,6 +76,35 @@ enum Call {
 /// One container call: the address, the IOVA and the length the registration passed.
 type Range = (usize, u64, usize);
 
+/// A clock that reads the milliseconds a stalled call stored and waits with
+/// no timeout, so the worker decides expiry only after that call moved the
+/// clock and woke it.
+struct Scripted(Arc<AtomicU64>);
+
+impl Timer for Scripted {
+    fn now(&self) -> Duration {
+        Duration::from_millis(self.0.load(Ordering::SeqCst))
+    }
+
+    fn wait<'a>(
+        &self,
+        state: MutexGuard<'a, super::watchdog::State>,
+        wake: &Condvar,
+        _: Duration,
+    ) -> MutexGuard<'a, super::watchdog::State> {
+        wake.wait(state).unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The watchdog a stalled call expires: its scripted clock, the state its
+/// worker decides under, and the gate its supervisor opens on the first
+/// containment request.
+struct Expiry {
+    clock: Arc<AtomicU64>,
+    shared: Shared,
+    gate: Receiver<()>,
+}
+
 /// The fake's environment and faults; a fault names the call that fails and its code.
 struct State {
     iova: IovaMode,
@@ -91,8 +125,11 @@ struct State {
     spdk_wrong_page: Option<usize>,
     /// A page DPDK reports no IOVA for.
     dpdk_missing_page: Option<usize>,
-    /// Blocks the named call until the gate opens.
-    stall: Option<(Call, Receiver<()>)>,
+    /// Expires the watchdog inside the named call.
+    stall: Option<(Call, Expiry)>,
+    /// Inside the stalled call: whether the containment request arrived, and
+    /// whether the watchdog read expired before the call went on.
+    stalled: Option<(bool, bool)>,
     calls: Vec<Call>,
     /// The registered external memory: base and per-page IOVAs.
     extmem: Option<(usize, Vec<u64>)>,
@@ -125,6 +162,7 @@ impl Fake {
             spdk_wrong_page: None,
             dpdk_missing_page: None,
             stall: None,
+            stalled: None,
             calls: Vec::new(),
             extmem: None,
             registered: None,
@@ -173,15 +211,25 @@ impl Fake {
             let mut s = self.0.borrow_mut();
             s.calls.push(call);
             match s.stall.take() {
-                Some((stalled, gate)) if stalled == call => Some(gate),
+                Some((stalled, expiry)) if stalled == call => Some(expiry),
                 other => {
                     s.stall = other;
                     None
                 }
             }
         };
-        if let Some(gate) = stall {
-            gate.recv().unwrap();
+        if let Some(expiry) = stall {
+            // The clock moves under the lock the worker reads it under, so the
+            // worker either reads the deadline passed or is in its wait when
+            // the wake arrives.
+            let (lock, wake) = &*expiry.shared;
+            let state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            expiry.clock.store(DEADLINE_MS, Ordering::SeqCst);
+            drop(state);
+            wake.notify_all();
+            let contained = expiry.gate.recv_timeout(CONTAIN_WAIT).is_ok();
+            let expired = super::watchdog::expired(&expiry.shared);
+            self.0.borrow_mut().stalled = Some((contained, expired));
         }
         let s = self.0.borrow();
         s.fail
@@ -441,6 +489,30 @@ impl Supervisor for Recorder {
             gate.send(()).unwrap();
         }
     }
+}
+
+/// Arms a watchdog over `supervisor` on a scripted clock that stands still
+/// until `call` of `fake` runs. That call moves the clock to the deadline,
+/// wakes the worker and goes on once `supervisor` was asked to contain, which
+/// follows the expiry, so the expiry lands during that call at any pace of
+/// the host.
+fn expiring_during(fake: &Fake, call: Call, supervisor: &Arc<Recorder>) -> Watchdog {
+    let (open, gate) = mpsc::channel();
+    *supervisor.1.lock().unwrap() = Some(open);
+    let clock = Arc::new(AtomicU64::new(0));
+    let watchdog = Watchdog::arm_with(
+        Duration::from_millis(DEADLINE_MS),
+        supervisor.clone(),
+        Scripted(clock.clone()),
+    )
+    .unwrap();
+    let expiry = Expiry {
+        clock,
+        shared: watchdog.shared(),
+        gate,
+    };
+    fake.0.borrow_mut().stall = Some((call, expiry));
+    watchdog
 }
 
 /// The address-translation witness a verified registration's report earns:
@@ -1256,13 +1328,11 @@ fn a_dropped_guard_keeps_the_arena_unreleasable() {
 fn watchdog_expiry_requests_containment_and_retains_mapped_custody() {
     let (env, arena) = (Environment::detached(), new_arena());
     let fake = Fake::iommu();
-    let (open, gate) = mpsc::channel();
-    fake.0.borrow_mut().stall = Some((Call::SpdkUnregister, gate));
     let mut registration = register(&env, &arena, &fake, IOMMU).unwrap();
     registration.map().unwrap();
     registration.verify().unwrap();
-    let supervisor = Arc::new(Recorder(Mutex::default(), Mutex::new(Some(open))));
-    let watchdog = Watchdog::arm(Duration::from_millis(20), supervisor.clone()).unwrap();
+    let supervisor = Arc::new(Recorder::new());
+    let watchdog = expiring_during(&fake, Call::SpdkUnregister, &supervisor);
     // The stalled unregister returns only once the supervisor was asked to contain.
     let retained = registration.unregister(&watchdog).unwrap_err();
     assert_eq!(supervisor.requests(), 1);
@@ -1686,20 +1756,30 @@ enum Cut {
 
 /// What one undo left: its error step and code, the mappings its retained
 /// report names or zero on success, the
-/// calls the fake saw, the registrations the environment still counts and
-/// the arena's release outcome.
+/// calls the fake saw, what a stalled call read, whether the watchdog read
+/// expired after the undo, the registrations the environment still counts,
+/// the finalizers its finish ran and the arena's release outcome.
 #[derive(Debug, PartialEq, Eq)]
 struct Undo {
     step: Option<RegistrationStep>,
     code: Option<i32>,
     mappings: u32,
     calls: Vec<Call>,
+    /// Inside the stalled call: the containment request arrived, and the watchdog read expired.
+    stalled: Option<(bool, bool)>,
+    expired: bool,
     counted: u32,
+    finalizers: Vec<Finalizer>,
     released: Result<Released, u32>,
 }
 
 fn expired_watchdog() -> Watchdog {
-    let expired = Watchdog::arm(Duration::ZERO, Arc::new(Recorder::new())).unwrap();
+    expired_over(Arc::new(Recorder::new()))
+}
+
+/// A watchdog over `supervisor` that expired before this returns.
+fn expired_over(supervisor: Arc<Recorder>) -> Watchdog {
+    let expired = Watchdog::arm(Duration::ZERO, supervisor).unwrap();
     while !expired.expired() {
         std::thread::yield_now();
     }
@@ -1707,11 +1787,13 @@ fn expired_watchdog() -> Watchdog {
 }
 
 /// Registers, maps and verifies a fresh arena in `mode`, cuts its undo at
-/// `cut`, and reports what the undo left. A stalled call waits for the
-/// watchdog's containment request, which follows its expiry, so the
-/// expiry lands during that call. Whatever the cut, each SPDK call and
-/// the external memory's unregister name the registered range, and an
-/// undo error names no page.
+/// `cut`, and reports what the undo left. An expiry during a call runs on a
+/// scripted clock that the stalled call moves to the deadline, so it lands
+/// during that call and nowhere else. Whatever the cut, the verify reports
+/// the mode, its mappings and every backing page, each SPDK call and
+/// the external memory's unregister name the registered range, an
+/// undo error names no page, and the watchdog asks for containment once
+/// when it expired and never when it did not.
 fn undo_at(mode: DmaMode, cut: Cut) -> Undo {
     let (env, arena) = (Environment::detached(), new_arena());
     let (fake, policy) = match mode {
@@ -1721,7 +1803,12 @@ fn undo_at(mode: DmaMode, cut: Cut) -> Undo {
     let mut registration = register(&env, &arena, &fake, policy).unwrap();
     let whole = fake.0.borrow().registered.unwrap();
     registration.map().unwrap();
-    registration.verify().unwrap();
+    let report = registration.verify().unwrap();
+    assert_eq!(
+        (report.mode, report.mappings, report.verified_pages),
+        (mode, u32::from(mode == DmaMode::Iommu), PAGES),
+        "{mode:?} {cut:?}: the registration is mapped and verified on every page before the undo"
+    );
     let lease = match cut {
         Cut::Leased | Cut::LeasedExpired => Some(registration.device_attached()),
         Cut::Returned | Cut::ReturnedExpired => {
@@ -1731,19 +1818,18 @@ fn undo_at(mode: DmaMode, cut: Cut) -> Undo {
         }
         _ => None,
     };
+    let supervisor = Arc::new(Recorder::new());
+    let live = || Watchdog::arm(Duration::from_secs(60), supervisor.clone()).unwrap();
     let watchdog = match cut {
-        Cut::ExpiredBeforeUndo | Cut::LeasedExpired | Cut::ReturnedExpired => expired_watchdog(),
-        Cut::ExpiredDuring(call) => {
-            let (open, gate) = mpsc::channel();
-            fake.0.borrow_mut().stall = Some((call, gate));
-            let supervisor = Arc::new(Recorder(Mutex::default(), Mutex::new(Some(open))));
-            Watchdog::arm(Duration::from_millis(20), supervisor).unwrap()
+        Cut::ExpiredBeforeUndo | Cut::LeasedExpired | Cut::ReturnedExpired => {
+            expired_over(supervisor.clone())
         }
+        Cut::ExpiredDuring(call) => expiring_during(&fake, call, &supervisor),
         Cut::Fails(call) => {
             fake.fail(call, 16);
-            watchdog()
+            live()
         }
-        Cut::Leased | Cut::Returned | Cut::None => watchdog(),
+        Cut::Leased | Cut::Returned | Cut::None => live(),
     };
     let (step, code, mappings) = match registration.unregister(&watchdog) {
         Ok(_) => (None, None, 0),
@@ -1754,7 +1840,14 @@ fn undo_at(mode: DmaMode, cut: Cut) -> Undo {
             (Some(error.step), error.code, retained.report().mappings)
         }
     };
+    let expired = watchdog.expired();
+    // Dropping the watchdog joins its worker, so the supervisor's count is final.
     drop(watchdog);
+    assert_eq!(
+        supervisor.requests(),
+        u32::from(expired),
+        "{mode:?} {cut:?}: an expired watchdog asks for containment once and a live one never"
+    );
     let ranges = fake.0.borrow().ranges.clone();
     assert!(
         ranges.iter().all(|&(_, va, len)| (va, len) == whole),
@@ -1762,19 +1855,24 @@ fn undo_at(mode: DmaMode, cut: Cut) -> Undo {
     );
     // The count and the arena's hold belong to the registration, so they outlast the lease value.
     drop(lease);
-    // `finish` refuses on a live registration before it reads the watchdog,
-    // so an expired one tells the count apart without running a finalizer.
-    let counted = match env.finish(&expired_watchdog()) {
+    // The recording closure stands in for both native finalizers: the finish
+    // refuses on a live registration before either and runs both on a count of zero.
+    let mut finalizers = Vec::new();
+    let counted = match env.finish_with(|| false, |finalizer| finalizers.push(finalizer)) {
+        Ok(()) => 0,
         Err(Unfinished::Registered(_, count)) => count,
-        Err(Unfinished::Expired(_)) => 0,
         other => panic!("{cut:?}: {other:?}"),
     };
+    let stalled = fake.0.borrow().stalled;
     Undo {
         step,
         code,
         mappings,
         calls: fake.calls(),
+        stalled,
+        expired,
         counted,
+        finalizers,
         released: release(arena),
     }
 }
@@ -1786,8 +1884,12 @@ fn undo_at(mode: DmaMode, cut: Cut) -> Undo {
 /// no-IOMMU mode reports zero mappings and undoes through the SPDK and
 /// external-memory unregisters alone. A device not proven stopped refuses
 /// before any undo call, under an expired watchdog too, and an expiry
-/// after the external memory's unregister still retains. Only the complete
-/// undo clears the count and releases the arena.
+/// during the external memory's unregister, the last native step, still
+/// retains though every native step succeeded. A call an expiry lands in
+/// goes on only after the containment request, with the watchdog read
+/// expired. The environment's finish refuses a retained registration before
+/// either finalizer. Only the complete undo clears the count, so the finish
+/// runs both finalizers in order, and releases the arena.
 #[test]
 fn only_a_complete_undo_releases_and_every_cut_retains_the_hold_and_count() {
     use Call::{ExtmemUnregister as Extmem, Map, SpdkUnregister as Spdk, Unmap};
@@ -1895,7 +1997,20 @@ fn only_a_complete_undo_releases_and_every_cut_retains_the_hold_and_count() {
             code: matches!(cut, Cut::Fails(_)).then_some(16),
             mappings,
             calls: [setup, undo].concat(),
+            stalled: matches!(cut, Cut::ExpiredDuring(_)).then_some((true, true)),
+            expired: matches!(
+                cut,
+                Cut::LeasedExpired
+                    | Cut::ReturnedExpired
+                    | Cut::ExpiredBeforeUndo
+                    | Cut::ExpiredDuring(_)
+            ),
             counted: u32::from(!complete),
+            finalizers: if complete {
+                vec![Finalizer::Timers, Finalizer::Environment]
+            } else {
+                Vec::new()
+            },
             released: if complete {
                 Ok(Released::Complete)
             } else {

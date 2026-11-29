@@ -1,10 +1,10 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::process::{Command, Stdio};
 
-use crate::git::push_environ;
 use crate::hook::guard::CHAOS_RECORD;
 use crate::hook::members::{Members, link_inputs, verus_sources};
 use crate::hook::reads::spans;
-use crate::hook::table::{Check, Held, ORDER, checks_for};
+use crate::hook::table::{Check, Held, LAUNCHER, ORDER, checks_for};
 use crate::hook::{Plan, account_number, ignored_tests, record_values, shown};
 use crate::rust_text::FUNCTION;
 use crate::text::Text;
@@ -34,7 +34,7 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             "--check-claim",
             "chaos/READINESS.md",
         ],
-        &["python3", "-I", "scripts/chaos-receipt-replay.py"],
+        &["bash", "scripts/tool.sh", "chaos-receipt-replay"],
         &["python3", "-I", "chaos/tests/test_judges.py"],
         &["python3", "-I", "scripts/test-gameday-judge.py"],
         &[
@@ -54,6 +54,11 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
     assert_eq!(argvs, expected);
     for (at, row) in ORDER.iter().enumerate() {
         assert_eq!(row.check as usize, at);
+        assert_eq!(row.image, row.check == Check::Replay, "{:?}", row.check);
+        if row.image {
+            let tool = row.argv.strip_prefix(&LAUNCHER[..]);
+            assert!(tool.is_some_and(|tool| tool.len() == 1), "{:?}", row.argv);
+        }
     }
 }
 
@@ -284,7 +289,7 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
             (Check::Links, Some("scripts/model-links.py")),
             (Check::LinksSelfTest, None),
             (Check::Contract, Some("chaos/ledger.json")),
-            (Check::Replay, Some("scripts/chaos-receipt-replay.py")),
+            (Check::Replay, Some("chaos/ledger.json")),
             (Check::Judges, Some("chaos/tests/test_judges.py")),
             (Check::Gameday, Some("scripts/test-gameday-judge.py")),
             (
@@ -400,19 +405,23 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     );
 }
 
-/// A chaos change runs the replay at a tip that holds it, and a change to the replay runs it at any tip.
 #[test]
 fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it() {
     let none = Members::default();
-    let replay = "scripts/chaos-receipt-replay.py";
-    assert_eq!(
-        selected(&[replay], Some(&none), Some(&none)),
-        [Check::Replay]
-    );
     let held = Held {
         replay: true,
         ..Held::default()
     };
+    assert_eq!(
+        checks_for(
+            &["scripts/chaos-receipt-replay.py"],
+            Some(&none),
+            Some(&none),
+            false,
+            held
+        ),
+        []
+    );
     let chaos = checks_for(
         &["chaos/READINESS.md"],
         Some(&none),
@@ -490,13 +499,47 @@ fn the_attributes_before_one_fn_share_its_search() {
     assert!(found[3..].iter().all(|span| span.ends_with("fn b")));
 }
 
-/// A plan's environment is the push's, and its `Debug` leaves the environment out.
+const PLAN_ROLE: &str = "KESTRIKE_HOOK_PLAN_ROLE";
+
 #[test]
-fn a_plan_reads_git_in_the_push_environment_and_debug_leaves_it_out() {
-    let plan = Plan::new(OsStr::new(""), || Ok(())).expect("an empty destination reads no remote");
-    assert_eq!(plan.environ(), &push_environ());
-    let path = std::env::var("PATH").unwrap_or_default();
-    let shown = format!("{plan:?}");
-    assert!(path.is_empty() || !shown.contains(&path), "{shown}");
-    assert!(!shown.contains("GIT_NO_REPLACE_OBJECTS"), "{shown}");
+fn a_plan_holds_the_push_environment_and_debug_leaves_it_out() {
+    const MARK: &str = "a-value-the-plan-holds";
+    if std::env::var_os(PLAN_ROLE).is_some() {
+        let plan =
+            Plan::new(OsStr::new(""), || Ok(())).expect("an empty destination reads no remote");
+        let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+        assert_eq!(
+            plan.environ(),
+            &vec![
+                pair("A", MARK),
+                pair(PLAN_ROLE, "1"),
+                pair("GIT_NO_REPLACE_OBJECTS", "1"),
+            ]
+        );
+        let shown = format!("{plan:?}");
+        assert!(!shown.contains(MARK), "{shown}");
+        assert!(!shown.contains("GIT_NO_REPLACE_OBJECTS"), "{shown}");
+        return;
+    }
+    let (_, module) = module_path!()
+        .split_once("::")
+        .expect("the module lies under the crate");
+    let name = format!("{module}::a_plan_holds_the_push_environment_and_debug_leaves_it_out");
+    let output = Command::new(std::env::current_exe().expect("the test executable"))
+        .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+        .env_clear()
+        .env("A", MARK)
+        .env("GIT_GLOB_PATHSPECS", "1")
+        .env(PLAN_ROLE, "1")
+        .stdin(Stdio::null())
+        .output()
+        .expect("the role starts");
+    let shown = format!(
+        "{}\n{}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{shown}");
+    assert!(shown.contains("1 passed"), "{shown}");
 }
