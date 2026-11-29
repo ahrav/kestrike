@@ -4,9 +4,10 @@ use super::judge::RULES;
 use super::order::time;
 use super::package::number;
 use super::test_support::{
-    Edit, Fixture, Judging, Plant, Stale, aborted, at, clock_error, control, controls, edits,
-    field, field_mut, flood, guardrail, held, int, list_mut, names, object, planted, receipt,
-    replaced, restored, results, simulation, text, unenrolled, update, witness_rows,
+    Edit, Fixture, Judging, Plant, Stale, aborted, at, clock_error, control, controls, detail,
+    edits, entry, field, field_mut, flood, guardrail, held, int, list_mut, names, object, planted,
+    receipt, replaced, restored, result, results, simulation, strings, text, unenrolled, update,
+    witness_rows,
 };
 use crate::json::{Object, Value};
 use crate::python::str_of;
@@ -29,11 +30,6 @@ const TENURE: [&str; 1] = ["one-owner-per-tenure"];
 
 /// The rules whose window can close before the run window's end.
 const CLOSING: [&str; 3] = ["standby-again", "witness-first-hit", "no-origin-before-hit"];
-
-fn blocked() -> Judging {
-    let [judging, _] = Judging::both();
-    judging
-}
 
 fn float(at: f64) -> Value {
     Value::Float(at)
@@ -69,31 +65,6 @@ fn records() -> BTreeSet<String> {
         .into_iter()
         .filter(|rule| !except.contains(&rule.as_str()))
         .collect()
-}
-
-fn entry<'r>(record: &'r Value, rule: &str) -> &'r Value {
-    field(field(record, "rules"), rule)
-}
-
-fn result(record: &Value, rule: &str) -> Value {
-    field(entry(record, rule), "result").clone()
-}
-
-fn strings(list: &Value) -> Vec<String> {
-    match list {
-        Value::Array(items) => items
-            .iter()
-            .map(|item| match item {
-                Value::String(_) => str_of(item).to_string(),
-                other => panic!("expected a string, got {other:?}"),
-            })
-            .collect(),
-        other => panic!("expected a list, got {other:?}"),
-    }
-}
-
-fn detail(record: &Value, rule: &str) -> Vec<String> {
-    strings(field(entry(record, rule), "detail"))
 }
 
 fn reach_detail(record: &Value) -> Vec<String> {
@@ -238,7 +209,7 @@ fn hands_twice() -> impl Fn(&mut Fixture) {
 
 #[test]
 fn a_get_the_target_serves_before_it_is_reported_stopped_is_no_hit_after_the_stop() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let served = witness_rows(
         "img/k1",
         &[("h1", int(110), "hit"), ("h2", int(140), "hit")],
@@ -345,7 +316,7 @@ fn s4_standby_moved_at(stamp: Value) -> impl Fn(&mut Fixture) {
 
 #[test]
 fn stamps_of_two_writers_within_the_clock_error_are_undecided() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let drain = drain(&judging);
     let error = error();
     judging.assert_pair(&planted(&[&error]), "COMPLETED", "HELD");
@@ -478,7 +449,7 @@ fn standby_moved_and_back(stamp: Value) -> impl Fn(&mut Fixture) {
 
 #[test]
 fn a_role_change_stamped_the_clock_error_from_the_roles_read_or_the_stop_fails_to_inject() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let error = error();
     let within_rows: [(&str, Boxed); 2] = [
         ("the stop", Box::new(taken_over_at(int(111)))),
@@ -548,7 +519,7 @@ fn owned_by(
 
 #[test]
 fn a_stamp_within_the_clock_error_before_a_controllers_mark_is_read_and_not_refused() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let error = error();
     for stamp in [int(109), float(109.5)] {
         eprintln!("row: {:?}", stamp);
@@ -595,7 +566,7 @@ fn a_stamp_within_the_clock_error_before_a_controllers_mark_is_read_and_not_refu
 
 #[test]
 fn a_blocker_stamped_the_clock_error_inside_a_drains_end_is_undecided() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let error = error();
     let end = 112 + drain(&judging);
     for stamp in [int(113), int(end - 1)] {
@@ -672,7 +643,7 @@ fn enrolled_at(stamp: f64) -> impl Fn(&mut Fixture) {
 
 #[test]
 fn a_takeover_write_within_the_clock_error_of_the_stop_leaves_the_drains_start_undecided() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let drain = drain(&judging);
     let error = error();
     let drain_only = names(&["standby-again"]);
@@ -709,7 +680,7 @@ fn a_takeover_write_within_the_clock_error_of_the_stop_leaves_the_drains_start_u
 
 #[test]
 fn a_get_within_the_clock_error_of_the_stop_leaves_the_keys_later_gets_graded() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let error = error();
     let near = ("h2", int(113), "miss");
     let hit = witness_rows("img/k3", &[near.clone(), ("h2", int(142), "hit")]);
@@ -770,7 +741,7 @@ fn recorded(changes: Vec<(&'static str, Value)>) -> impl Fn(&mut Fixture) {
 
 #[test]
 fn the_control_planes_record_of_the_request_matches_the_stop_request_within_the_clock_error() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let rows = [
         vec![("time", int(111))],
         vec![("identity", text("another-role"))],
@@ -787,7 +758,7 @@ fn the_control_planes_record_of_the_request_matches_the_stop_request_within_the_
 
 #[test]
 fn coverage_counts_every_file_and_a_short_span_leaves_its_rules_unobserved() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let counts = [
         ("3", "counts 3 lines"),
         ("9007199254740992", "counts 9007199254740992 lines"),
@@ -876,7 +847,7 @@ fn from_the_second_version(fixture: &mut Fixture) {
 
 #[test]
 fn the_tenure_rule_needs_its_collections_from_the_baseline_windows_start() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     judging.assert_disproven(&planted(&[&activated_again]), &TENURE, "COMPLETED");
     judging.assert_disproven(&planted(&[&owned_before]), &TENURE, "COMPLETED");
     let activations_inside = stale_span("activations.jsonl", "from", float(0.5));
@@ -943,7 +914,7 @@ fn read_at_95(fixture: &mut Fixture) {
 
 #[test]
 fn a_record_history_collected_from_after_the_roles_read_or_to_before_the_stop_shows_no_stop() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let from_the_read = collected("records/s5.jsonl", "from", int(95));
     let fixture = planted(&[&read_at_95, &from_the_read]);
     let record = judging.assert_pair(&fixture, "COMPLETED", "INCONCLUSIVE");
@@ -983,7 +954,7 @@ fn a_record_history_collected_from_after_the_roles_read_or_to_before_the_stop_sh
 
 #[test]
 fn a_row_a_short_collection_lacks_contradicts_no_rule() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let drain_end = 125 + drain(&judging);
     let witness_short = collected("witness.jsonl", "to", int(140));
     let s4_short = collected("records/s4.jsonl", "to", int(170));
@@ -1046,7 +1017,7 @@ fn a_row_a_short_collection_lacks_contradicts_no_rule() {
 
 #[test]
 fn what_leaves_the_first_hit_rule_undecided_leaves_the_origin_rule_judged() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let never_hit = witness_rows("img/k3", &[("h2", int(142), "miss")]);
     let short = collected("records/s5.jsonl", "to", int(399));
     let (_, record) = judging.record(&planted(&[&never_hit, &short]));
@@ -1070,7 +1041,7 @@ fn what_leaves_the_first_hit_rule_undecided_leaves_the_origin_rule_judged() {
 
 #[test]
 fn each_activation_is_made_once_by_the_owner_at_twice_its_attempt_counter() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let s1 = |host: &'static str, epoch: i64| activation(host, "s1", 7, epoch, int(200));
     let zero_epoch = |fixture: &mut Fixture| {
         fixture.role("s5", &[("attempts", int(0))]);
@@ -1138,7 +1109,7 @@ fn assert_cut(record: &Value, end: &str, kept: &[&str]) {
 
 #[test]
 fn a_restoration_before_the_drains_end_leaves_the_drain_unobserved() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let record = judging.assert_pair(
         &planted(&[&restored(int(145))]),
         "COMPLETED",
@@ -1169,7 +1140,7 @@ fn a_restoration_before_the_drains_end_leaves_the_drain_unobserved() {
 
 #[test]
 fn a_contradiction_before_the_restoration_is_kept_and_one_at_it_is_not_read() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let drain_end = 125 + drain(&judging);
     let cases = [
         ("takeover", 126, 125),
@@ -1236,7 +1207,7 @@ fn a_contradiction_before_the_restoration_is_kept_and_one_at_it_is_not_read() {
 
 #[test]
 fn a_contradiction_only_after_the_restoration_is_not_read() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let requested = origin_request(int(137), "img/k2");
     let origin = ["no-origin-before-hit"];
     judging.assert_disproven(&planted(&[&requested]), &origin, "COMPLETED");
@@ -1296,7 +1267,7 @@ fn a_contradiction_only_after_the_restoration_is_not_read() {
 
 #[test]
 fn rows_after_the_end_of_observation_keep_the_planned_intervals_and_the_clock_error() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let (requests, cut) = (flood(113.0, 30, "flood"), restored(int(125)));
     let (_, record) = judging.record(&planted(&[&requests, &cut]));
     assert_eq!(result(&record, "origin-load"), text("unobserved"));
@@ -1346,7 +1317,7 @@ fn rows_after_the_end_of_observation_keep_the_planned_intervals_and_the_clock_er
 
 #[test]
 fn a_row_stamped_at_the_end_of_observation_is_not_read_whatever_its_digits() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let (at_the_end, error, after_the_error) = (
         restored(float(200.2)),
         clock_error(float(0.1)),
@@ -1389,7 +1360,7 @@ fn a_row_stamped_at_the_end_of_observation_is_not_read_whatever_its_digits() {
 
 #[test]
 fn a_restoration_at_the_run_windows_end_changes_nothing() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     judging.assert_pair(&planted(&[&restored(int(400))]), "COMPLETED", "HELD");
     let record = judging.assert_pair(
         &planted(&[&restored(int(399))]),
@@ -1413,7 +1384,7 @@ fn no_recovery(fixture: &mut Fixture) {
 
 #[test]
 fn an_early_halt_and_restoration_read_no_missed_recovery() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let halt = aborted("signal", None, 120);
     let record = judging.assert_pair(&planted(&[&no_recovery, &halt]), "HALTED", "DISPROVEN");
     let missed = names(&["takeover", "standby-again", "witness-first-hit"]);
@@ -1432,7 +1403,7 @@ fn an_early_halt_and_restoration_read_no_missed_recovery() {
 
 #[test]
 fn an_activation_whose_owning_version_may_follow_the_versions_read_is_undecided() {
-    let judging = blocked();
+    let judging = Judging::blocked_alone();
     let result_of = |plants: &[&dyn Fn(&mut Fixture)]| {
         let (_, record) = judging.record(&planted(plants));
         result(&record, "one-owner-per-tenure")
