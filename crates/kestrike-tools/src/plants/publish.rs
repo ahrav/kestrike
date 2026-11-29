@@ -12,9 +12,10 @@
 //! the target's path, whose target stays. A [`Staging`] with a gate hands the rename to that gate once
 //! the staging file is written and closed. If a write, close or rename fails, or if the gate returns
 //! before a successful rename, [`publish_staged`] attempts to remove the staging file and preserves the
-//! target. A gate that fails after its rename leaves the published file in place. [`PublishError`]
-//! records whether the rename replaced the target. A caller that needs the file to survive a crash
-//! syncs the file.
+//! target. A gate that fails after a successful rename leaves the published file in place.
+//! [`PublishError`] records whether this call's rename succeeded. The rename replaces the target
+//! atomically for concurrent readers. Persistence after a crash needs a sync of the published file
+//! and of its directory after the rename; the caller is responsible for both syncs.
 
 use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, Write};
@@ -112,7 +113,7 @@ pub enum Creation {
 /// A gate that returns before a successful rename fails the write, whatever it returns.
 pub type Gate<'a> = &'a dyn Fn(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>;
 
-/// [`PublishError`] names the target path and records whether the rename replaced the target.
+/// [`PublishError`] names the target path and records whether this call's rename succeeded.
 #[derive(Debug)]
 pub struct PublishError {
     error: PathError,
@@ -120,12 +121,14 @@ pub struct PublishError {
 }
 
 impl PublishError {
-    /// `renamed()` returns `true` when the target holds the staged bytes, even if the gate returns an
-    /// error after the rename succeeds.
+    /// `renamed()` returns `true` when this call's rename succeeded before the error. The publisher
+    /// leaves the published file in place.
     pub fn renamed(&self) -> bool {
         self.renamed
     }
 }
+
+impl std::error::Error for PublishError {}
 
 impl std::fmt::Display for PublishError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -164,8 +167,8 @@ impl<'a> Staging<'a> {
     /// so the gate can run its own last check and the rename as one stretch. A gate that returns an error
     /// with the rename not run leaves the target as it stood and leads to an attempt to remove the
     /// staging file. If the gate returns `Ok(())` before the rename succeeds, the write returns an error
-    /// and attempts to remove the staging file. A gate that returns an error after its rename leaves the
-    /// published file in place.
+    /// and attempts to remove the staging file. A gate that returns an error after a successful rename
+    /// leaves the published file in place.
     #[must_use]
     pub const fn gate(mut self, gate: Gate<'a>) -> Self {
         self.gate = Some(gate);
@@ -268,24 +271,26 @@ fn times(file: &File, nanoseconds: i128) -> io::Result<()> {
 /// is longer than the soft file size limit allows (`EFBIG`, before any byte is written), or the gate
 /// returns an error. `publish_staged` propagates gate errors unchanged. If the gate returns `Ok(())`
 /// before the rename succeeds, `publish_staged` returns an error.
-/// [`PublishError::renamed`] is `true` for a gate error after a successful rename: the target holds
-/// `written`. For every other error it is `false`: the target is unchanged, and `publish_staged`
-/// attempts to remove the staging file.
+/// [`PublishError::renamed`] is `true` for a gate error after a successful rename, which stays in
+/// place. For every other error, `PublishError::renamed` is `false`: this call left the target
+/// unchanged. On those errors, `publish_staged` attempts to remove the staging file if `staging_with`
+/// returned one.
 pub fn publish_staged(
     target: &Path,
     written: &[u8],
     staging: Staging<'_>,
 ) -> Result<(), PublishError> {
-    let at_target = |error| PathError::new(target, error);
+    let renamed = std::cell::Cell::new(false);
+    let failed = |error| PublishError {
+        error: PathError::new(target, error),
+        renamed: renamed.get(),
+    };
     let created = match staging.creation {
         Creation::Masked(_) | Creation::Exact(_) => 0o600,
         Creation::Mode(mode) => mode,
     };
-    let (staged, mut file) = staging_with(target, created, staging.suffix, random_letters)
-        .map_err(|error| PublishError {
-            error: at_target(error),
-            renamed: false,
-        })?;
+    let (staged, mut file) =
+        staging_with(target, created, staging.suffix, random_letters).map_err(failed)?;
     let written = crate::fixtures::fits(written.len())
         .and_then(|()| match staging.creation {
             Creation::Masked(mask) => {
@@ -301,10 +306,8 @@ pub fn publish_staged(
         .and_then(|()| match staging.modified {
             Some(nanoseconds) => times(&file, nanoseconds),
             None => Ok(()),
-        })
-        .map_err(at_target);
-    let closed = crate::fixtures::close(file).map_err(at_target);
-    let renamed = std::cell::Cell::new(false);
+        });
+    let closed = crate::fixtures::close(file);
     let mut rename = || {
         fs::rename(&staged, target)?;
         renamed.set(true);
@@ -321,15 +324,11 @@ pub fn publish_staged(
             )),
             gated => gated,
         }
-        .map_err(at_target)
     });
     if !renamed.get() {
         let _ = fs::remove_file(&staged);
     }
-    done.map_err(|error| PublishError {
-        error,
-        renamed: renamed.get(),
-    })
+    done.map_err(failed)
 }
 
 /// `conclude` takes the run's last two steps, which read no signal record: `write` writes the score's

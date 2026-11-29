@@ -41,6 +41,21 @@ impl Drop for Scratch {
     }
 }
 
+pub(crate) fn names_in(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(directory)
+        .expect("lists")
+        .map(|entry| {
+            entry
+                .expect("lists")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
 fn tree() -> Scratch {
     let scratch = Scratch::new("paths");
     let base = &scratch.0;

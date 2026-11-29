@@ -10,7 +10,7 @@ use super::{
     Creation, Staging, UNANNOUNCED, conclude, publish, publish_staged, publish_with, staging_with,
     umask as read_umask,
 };
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, names_in};
 
 fn umask() -> u32 {
     let status = fs::read_to_string("/proc/thread-self/status").expect("the status reads");
@@ -275,22 +275,6 @@ fn a_staged_file_takes_its_suffix_its_exact_mode_and_its_time() {
     );
 }
 
-/// The names in `directory`, sorted.
-fn names_in(directory: &std::path::Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(directory)
-        .expect("lists")
-        .map(|entry| {
-            entry
-                .expect("lists")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    names.sort();
-    names
-}
-
 /// `publish_staged` calls the gate after writing all staged bytes. If the gate fails before calling
 /// `rename`, `publish_staged` preserves the target, removes the staging file, and returns the gate's
 /// error. If the gate returns `Ok(())` before calling `rename`, `publish_staged` preserves the target,
@@ -362,4 +346,30 @@ fn a_gate_runs_the_rename_once_the_staging_file_is_whole() {
     assert!(error.renamed());
     assert_eq!(fs::read_to_string(&target).expect("reads"), "later\n");
     assert_eq!(names_in(&scratch.0), ["report.json"]);
+    let blocked = Scratch::new("publish-gate-blocked");
+    let taken = blocked.0.join("report.json");
+    fs::create_dir(&taken).expect("made");
+    for swallows in [false, true] {
+        let tried = std::cell::Cell::new(false);
+        let failing = |rename: &mut dyn FnMut() -> std::io::Result<()>| {
+            let renamed = rename();
+            tried.set(renamed.is_err());
+            if swallows { Ok(()) } else { renamed }
+        };
+        let staging = Staging::new(Creation::Masked(0o022))
+            .suffix(".weaken")
+            .gate(&failing);
+        let error = publish_staged(&taken, b"blocked\n", staging).expect_err("a directory stands");
+        assert!(tried.get(), "the gate's rename ran and failed");
+        assert!(!error.renamed(), "{swallows}: {error}");
+        assert_eq!(
+            error
+                .to_string()
+                .contains("the gate returned without running the rename"),
+            swallows,
+            "{error}"
+        );
+        assert!(taken.is_dir());
+        assert_eq!(names_in(&blocked.0), ["report.json"]);
+    }
 }

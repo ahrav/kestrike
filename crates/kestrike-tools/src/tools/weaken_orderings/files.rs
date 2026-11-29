@@ -108,8 +108,15 @@ fn save_in(path: &Path, data: &Value, gate: Option<Gate<'_>>) -> io::Result<()> 
     if let Some(gate) = gate {
         staging = staging.gate(gate);
     }
-    publish_staged(path, written.as_bytes(), staging)
-        .map_err(|error| PathError::from(error).into_error())
+    publish_staged(path, written.as_bytes(), staging).map_err(|error| {
+        let renamed = error.renamed();
+        let error = PathError::from(error).into_error();
+        if renamed {
+            io::Error::other(format!("{error}, after the file took its place"))
+        } else {
+            error
+        }
+    })
 }
 
 #[cfg(test)]
