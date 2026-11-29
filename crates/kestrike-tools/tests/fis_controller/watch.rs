@@ -9,7 +9,7 @@ use kestrike_tools::host_stop::{Disk, Interrupted, Record, Signal};
 use kestrike_tools::json::Value;
 
 use crate::fis_support::episode::{STARTED, Scene};
-use crate::fis_support::fis::{LanePlan, Lost, Plan, Watched};
+use crate::fis_support::fis::{LanePlan, Lost, Plan, Stage, Watched};
 use crate::fis_support::{delivered, value};
 
 const GET: &str = "fis get-experiment";
@@ -601,7 +601,8 @@ const RUN_DEADLINE: f64 = 1491.0;
 /// request's reading plus the ten-second duration and a fresh reading shows the fault action
 /// running: a reading one nanosecond under that bound is credited and stops the experiment, a reading
 /// at it or past it is not, and a fresh reading whose action has completed while the experiment
-/// still runs is not, beside the same arrangement with the action still running, which is.
+/// still runs is not, beside the same arrangement with the action still running, which is. Each arm
+/// runs under a whole duration and under the same duration written as a float.
 #[test]
 fn a_stop_counts_as_proven_under_the_fault_only_below_the_lift_and_with_the_action_running() {
     let lift = REQUESTED + 10_000_000_000;
@@ -612,9 +613,13 @@ fn a_stop_counts_as_proven_under_the_fault_only_below_the_lift_and_with_the_acti
         ("the action completed", None, 0.0, false),
         ("the action running", None, 2.0, true),
     ];
-    for (name, reading, action_lag, credited) in arms {
+    for ((name, reading, action_lag, credited), duration) in arms
+        .into_iter()
+        .flat_map(|arm| [(arm, "10"), (arm, "10.0")])
+    {
+        let name = format!("{name} under {duration}");
         let mut scene = Scene::new("watch-proven", "fis-family-stop");
-        scene.profile_set("duration_seconds", "10");
+        scene.profile_set("duration_seconds", duration);
         let plan = match reading {
             Some(_) => Plan::default(),
             None => Plan {
@@ -1063,4 +1068,28 @@ fn a_stop_at_or_before_the_first_timeout_earns_no_credit() {
         assert!(!fis.calls().contains(&STOP.to_owned()), "{name}: no stop");
         assert_eq!(watched.outcome().1, "COMPLETED", "{name}");
     }
+}
+
+/// An episode whose run acknowledged no experiment refuses a watch, a stop and a wait for the end,
+/// each before any call.
+#[test]
+fn an_episode_with_no_acknowledged_start_refuses_each_phase() {
+    let mut scene = Scene::new("watch-unstarted", "fis-read-latency");
+    let mut fis = scene.fis(Plan::default(), LanePlan::default());
+    let (watched, stopped, awaited) = scene.with_episode(|episode, plane, record| {
+        let episode = episode.expect("the episode is built");
+        let mut stage = Stage {
+            plane,
+            fis: &mut fis,
+        };
+        (
+            episode.watch(&mut stage, &Disk, record),
+            episode.stop(&mut stage, record),
+            episode.await_end(&mut stage, record),
+        )
+    });
+    assert!(matches!(watched, Err(Failure::Refused(_))), "{watched:?}");
+    assert!(matches!(stopped, Err(Failure::Refused(_))), "{stopped:?}");
+    assert!(matches!(awaited, Err(Failure::Refused(_))), "{awaited:?}");
+    assert!(fis.log.is_empty(), "no call: {:?}", fis.calls());
 }
