@@ -36,21 +36,27 @@ pub(crate) const PYTHON: &str = "python3";
 
 /// The question to the staged helper, which `python3` reads from its standard input, so the
 /// interpreter imports no module from a file before the question's first statements run. Those
-/// statements drop the empty first entry of `sys.path`, the one the interpreter adds for the invoking
-/// directory; an entry the starter's `PYTHONPATH` names stays. The question's arguments are the
-/// helper's path, the descriptor of the helper's source, the selector's path, the descriptor of the
-/// selector's source, the descriptor of a rerun's last line and, for a rerun, the exit. Each source is
-/// the bytes read once at the proof's setup, held under the staged path as it is spelled and as it
-/// resolves when the question starts. `SourceFileLoader` returns those bytes from `get_data` and
-/// compiles them in `get_code` for a path that names either source, whatever bytecode file stands
-/// beside it; `path_stats` and every reader other than that loader read the staged file as it stands.
-/// The question loads the helper's module from its path through that loader, so the module's
-/// `__file__`, `__loader__` and `__spec__` name the staged path, checks that its `reported` is
-/// callable, and prints as JSON the texts of the verdicts of exits 0 and 1, or whether `reported`
-/// counts the exit beside the line. The helper's writes to descriptor 1 and its prints go to standard
-/// error in the order it makes them, leaving standard output for the JSON answer alone.
+/// statements drop the first entry of `sys.path`, the one the interpreter adds for the invoking
+/// directory under any spelling, unless the interpreter's `safe_path` flag says it added none; an
+/// entry the starter's `PYTHONPATH` names stays. The question's arguments are the helper's path, the
+/// descriptor of the helper's source, the selector's path, the descriptor of the selector's source,
+/// the descriptor of a rerun's last line and, for a rerun, the exit. Each source is the bytes read
+/// once at the proof's setup. `SourceFileLoader` returns those bytes from `get_data` and compiles
+/// them in `get_code`, whatever bytecode file stands beside the path, by one rule for both methods.
+/// A path spelled as a staged path gives that file's source to every loader. A path that only
+/// resolves to what a staged path resolved to when the question started gives a source to a loader
+/// whose module name differs from the name an import of its file gives, by that loader's role: the
+/// helper's source to the loader of the question's own module, the selector's source to any other.
+/// So a path both staged names resolve to gives each load its own source, and an import by name of
+/// a file a staged name links to reads that file. `path_stats` and every reader other than that
+/// loader read the staged file as it stands. The question loads the helper's module from its path
+/// through that loader, so the module's `__file__`, `__loader__` and `__spec__` name the staged
+/// path, checks that its `reported` is callable, and prints as JSON the texts of the verdicts of
+/// exits 0 and 1, or whether `reported` counts the exit beside the line. The helper's writes to
+/// descriptor 1 and its prints go to standard error in the order it makes them, leaving standard
+/// output for the JSON answer alone.
 const QUESTION: &str = "import sys
-if sys.path[:1] == ['']:
+if not getattr(sys.flags, 'safe_path', False):
     del sys.path[0]
 import importlib.machinery, importlib.util, json, os
 answer_out = os.dup(1)
@@ -59,25 +65,30 @@ sys.stdout = sys.stderr
 def sent(descriptor):
     with open(int(descriptor), 'rb') as file:
         return file.read()
-sources = [(path, sent(descriptor)) for path, descriptor in (sys.argv[1:3], sys.argv[3:5])]
+staged = 'staged_reproduce_test'
+helper, selector = [(os.path.abspath(path), os.path.realpath(path), sent(descriptor))
+                    for path, descriptor in (sys.argv[1:3], sys.argv[3:5])]
 line = sent(sys.argv[5])
-held = {os.path.abspath(path): source for path, source in sources}
-for path, source in sources:
-    held.setdefault(os.path.realpath(path), source)
-def of(path):
-    source = held.get(os.path.abspath(path))
-    return held.get(os.path.realpath(path)) if source is None else source
+def of(asker, path):
+    folder, file = os.path.split(asker.path)
+    stem = os.path.splitext(file)[0]
+    imported = os.path.basename(folder) if stem == '__init__' else stem
+    by_path = asker.name.rpartition('.')[2] != imported
+    own, other = (helper, selector) if asker.name == staged else (selector, helper)
+    if os.path.abspath(path) == own[0] or by_path and os.path.realpath(path) == own[1]:
+        return own[2]
+    return other[2] if os.path.abspath(path) == other[0] else None
 loader = importlib.machinery.SourceFileLoader
 read, code = loader.get_data, loader.get_code
 def get_data(self, path):
-    source = of(path)
+    source = of(self, path)
     return read(self, path) if source is None else source
 def get_code(self, name):
     path = self.get_filename(name)
-    source = of(path)
+    source = of(self, path)
     return code(self, name) if source is None else self.source_to_code(source, path)
 loader.get_data, loader.get_code = get_data, get_code
-spec = importlib.util.spec_from_file_location('staged_reproduce_test', sys.argv[1])
+spec = importlib.util.spec_from_file_location(staged, sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 if not callable(module.reported):

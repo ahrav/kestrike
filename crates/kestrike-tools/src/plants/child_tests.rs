@@ -596,3 +596,144 @@ fn a_logged_child_starts_with_the_handled_signals_unblocked() {
         );
     }
 }
+
+/// The selector's source the cases under the host's interpreter send: the name the helper's first
+/// verdict text is read from.
+const SENT_SELECTOR: &[u8] = b"NAME = 'held'\n";
+
+/// A source that fails any load that runs it.
+const RAISES: &str = "raise RuntimeError('the file as it stands')\n";
+
+/// The directories of one question under the host's `python3`: `bin`, the one entry of `PATH`, whose
+/// `python3` changes into `here` and becomes `/usr/bin/python3`, so `here` is the interpreter's
+/// invoking directory; `staged`, which holds the two staged names; and `modules`. A host with no
+/// `/usr/bin/python3` fails each case that asks.
+struct Host {
+    scratch: Scratch,
+    env: crate::environ::Environ,
+    names: [PathBuf; 2],
+}
+
+impl Host {
+    fn new(label: &str) -> Self {
+        let scratch = Scratch::new(label);
+        for dir in ["bin", "here", "staged", "modules"] {
+            std::fs::create_dir(scratch.0.join(dir)).expect("a directory of the case is made");
+        }
+        let here = scratch.0.join("here");
+        let here = here.to_str().expect("the scratch path is text");
+        assert!(!here.contains('\''), "{here} is quoted whole");
+        let env = stand_in(
+            &scratch.0.join("bin"),
+            &format!("#!/bin/sh\ncd '{here}' && exec /usr/bin/python3 \"$@\"\n"),
+        );
+        let names = names(&scratch.0.join("staged"));
+        Self {
+            scratch,
+            env,
+            names,
+        }
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.scratch.0.join(name)
+    }
+
+    /// `asks` sends `helper` and [`SENT_SELECTOR`] and asserts the three answers they give: the verdict
+    /// texts, a rerun of exit 0 that counts and a rerun of exit 1 that does not.
+    fn asks(&self, helper: &str, row: &str) {
+        let sources = [helper.as_bytes(), SENT_SELECTOR];
+        let staged = staged(&self.env, &self.scratch.0, &self.names, sources);
+        let none = Interrupt::new();
+        assert_eq!(
+            verdict_texts(&staged, &none),
+            Ok([Text::from("held"), Text::from("reproduced")]),
+            "{row}"
+        );
+        let held = Text::from("held");
+        assert_eq!(counts(&staged, 0, &held, &none), Ok(true), "{row}");
+        assert_eq!(counts(&staged, 1, &held, &none), Ok(false), "{row}");
+    }
+}
+
+/// `loads` is a helper's source: `first`, then a load of the selector from the path the Python
+/// expression `at` gives, under the module name `select_tests`, with the first verdict text read from
+/// the selector's `NAME`.
+fn loads(first: &str, at: &str) -> String {
+    format!(
+        "import importlib.util, os\n{first}\
+         spec = importlib.util.spec_from_file_location('select_tests', {at})\n\
+         selector = importlib.util.module_from_spec(spec)\n\
+         spec.loader.exec_module(selector)\n\
+         RESULTS = {{0: selector.NAME, 1: 'reproduced'}}\n\
+         def reported(code, line):\n    return line == RESULTS[code]\n"
+    )
+}
+
+/// The selector's path as a helper spells it: the name beside the helper's own file.
+const BESIDE: &str = "os.path.join(os.path.dirname(__file__), 'select-tests.py')";
+
+/// Under the host's interpreter the answers come from the two sources sent, whatever stands at the
+/// staged names: files that raise at their load, and no file.
+#[test]
+fn the_host_s_python_answers_from_the_sent_sources_whatever_the_staged_files_hold() {
+    let host = Host::new("question-host-sent");
+    let helper = loads("", BESIDE);
+    for name in &host.names {
+        std::fs::write(name, RAISES).expect("a staged file is written");
+    }
+    host.asks(&helper, "staged files that raise");
+    for name in &host.names {
+        std::fs::remove_file(name).expect("a staged file is removed");
+    }
+    host.asks(&helper, "no staged file");
+}
+
+/// A `json.py` of the invoking directory that raises is imported by no question, with a file named
+/// `-` beside it, which makes the interpreter name that directory by its whole path, and with none.
+#[test]
+fn the_host_s_python_imports_no_module_of_an_invoking_directory_named_by_its_whole_path() {
+    let host = Host::new("question-host-here");
+    let helper = loads("import json\n", BESIDE);
+    std::fs::write(host.at("here/json.py"), RAISES).expect("the module is written");
+    host.asks(&helper, "no file named `-`");
+    std::fs::write(host.at("here/-"), "").expect("the file is written");
+    host.asks(&helper, "a file named `-`");
+}
+
+/// A staged selector that is a link to a module the helper imports by name, from a directory
+/// `PYTHONPATH` names, leaves that import its own file: the helper reads `STAMP` from the module and
+/// `NAME` from the selector sent.
+#[test]
+fn the_host_s_python_leaves_an_import_by_name_the_file_a_staged_name_links_to() {
+    let mut host = Host::new("question-host-import");
+    let module = host.at("modules/datetime.py");
+    std::fs::write(&module, "STAMP = 'held'\n").expect("the module is written");
+    std::os::unix::fs::symlink(&module, &host.names[1]).expect("the staged selector is a link");
+    host.env
+        .push((OsString::from("PYTHONPATH"), host.at("modules").into()));
+    let helper = loads(
+        "from datetime import STAMP\nassert STAMP == 'held'\n",
+        BESIDE,
+    );
+    host.asks(&helper, "the selector by its staged name");
+}
+
+/// A helper that loads its selector by the staged name's resolved path gets the selector sent: where
+/// the staged selector is a link to another file, and where both staged names are links to one file.
+#[test]
+fn the_host_s_python_serves_a_resolved_path_by_the_load_s_role() {
+    for both in [false, true] {
+        let host = Host::new("question-host-resolved");
+        let third = host.at("modules/third.py");
+        std::fs::write(&third, RAISES).expect("the file is written");
+        std::os::unix::fs::symlink(&third, &host.names[1]).expect("the staged selector is a link");
+        if both {
+            std::os::unix::fs::symlink(&third, &host.names[0])
+                .expect("the staged helper is a link");
+        }
+        let selector = host.names[1].to_str().expect("the scratch path is text");
+        let helper = loads("", &format!("os.path.realpath({selector:?})"));
+        host.asks(&helper, if both { "both names" } else { "the selector" });
+    }
+}

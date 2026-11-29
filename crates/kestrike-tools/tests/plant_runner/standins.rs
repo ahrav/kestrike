@@ -891,7 +891,8 @@ pub const HOLDS_PLANTED: &str = "# the question of a rerun that exited 1 holds\n
 /// where the file system refuses that, and fail.
 pub const EXTENDS: &str = "# the question extends its error output\n";
 /// The first lines of a question whose imports take no module from the invoking directory.
-const UNSHADOWED: &str = "import sys\nif sys.path[:1] == ['']:\n    del sys.path[0]\nimport ";
+const UNSHADOWED: &str =
+    "import sys\nif not getattr(sys.flags, 'safe_path', False):\n    del sys.path[0]\nimport ";
 /// A helper line that reads the module's loader at its load.
 pub const READS_LOADER: &str = "HERE = __loader__.get_filename(__name__)\n";
 /// A selector line that fails every question that loads it, as a selector that raises at its load does.
