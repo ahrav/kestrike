@@ -207,9 +207,23 @@ fn is_hit(sample: &Sample) -> bool {
     sample.stratum == Stratum::Hit
 }
 
-/// `ms` returns the nearest `f64` to the exact quotient `count / 1000`, rounding once with ties to even.
-pub fn ms(count: u64) -> f64 {
-    nearest_double(&format!("{count}e-3"))
+/// `ms` returns the nearest `f64` to the exact quotient `value / 1000`, rounding once with ties to even.
+/// `value` is an exact count of microseconds: a whole count, or the decimal that [`microseconds`]
+/// returns for a declared millisecond value.
+pub fn ms(value: &Decimal) -> f64 {
+    let mut scaled = value.clone();
+    let mut places = 3_u64;
+    loop {
+        if let Some(digits) = scaled.whole_digits() {
+            return nearest_double(&format!("{digits}e-{places}"));
+        }
+        scaled = &scaled * 10;
+        places += 1;
+    }
+}
+
+pub(crate) fn whole(count: u64) -> Decimal {
+    Decimal::from_integer(&Integer::from(count))
 }
 
 /// `rank` requires a `name` from [`QUANTILES`] and returns its quantile fraction.
@@ -235,7 +249,7 @@ pub(crate) fn shown(value: &Value) -> String {
 }
 
 fn written(count: Option<u64>) -> Value {
-    count.map_or(Value::Null, |count| Value::Float(ms(count)))
+    count.map_or(Value::Null, |count| Value::Float(ms(&whole(count))))
 }
 
 fn tally(count: usize) -> Value {

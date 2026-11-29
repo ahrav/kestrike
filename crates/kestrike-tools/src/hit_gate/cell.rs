@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use super::statistics::{
-    Arm, Run, fault, hit_latencies, lag_us, ms, pool, quantile, rank, room, routed, shown,
+    Arm, Run, fault, hit_latencies, lag_us, ms, pool, quantile, rank, room, routed, shown, whole,
 };
 use super::{GATED, Refusal};
 use crate::decimal::{Decimal, nearest_double};
@@ -456,7 +456,7 @@ fn ceilings(inputs: &Inputs, hits: &[u64], reasons: &mut Vec<String>) -> Result<
             breached = true;
             reasons.push(format!(
                 "candidate {name} {} ms is not below the absolute {} ms",
-                repr_float(ms(value)),
+                repr_float(ms(&whole(value))),
                 repr_float(written_ms(&ceiling, &key, &inputs.path)?)
             ));
         }

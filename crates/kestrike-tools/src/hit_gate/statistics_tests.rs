@@ -521,7 +521,45 @@ fn ms_writes_the_nearest_double_of_a_whole_counts_thousandth() {
         let Value::Float(written) = written else {
             panic!("a written figure is a float");
         };
-        assert_eq!(ms(number(count)).to_bits(), written.to_bits(), "{count:?}");
+        let count = Decimal::from_integer(&Integer::from(number(count)));
+        assert_eq!(ms(&count).to_bits(), written.to_bits(), "{count:?}");
+    }
+}
+
+/// Each row is a declared millisecond number and what the gate's `ms` writes for the exact
+/// microseconds of it: half a microsecond, a tenth of one, the smallest subnormal, a negative value, and
+/// two numbers whose microseconds rounded to a double and then divided by 1,000 give another double.
+#[test]
+fn ms_writes_the_nearest_double_of_an_exact_values_thousandth() {
+    let rows = items(recorded(
+        "ms_writes_the_nearest_double_of_an_exact_values_thousandth",
+    ));
+    assert_eq!(rows.len(), 10);
+    for row in rows {
+        let [declared, written] = items(row) else {
+            panic!("a row is a declared number and its written figure");
+        };
+        let Value::Float(written) = written else {
+            panic!("a written figure is a float");
+        };
+        let exact = microseconds(declared).expect("a declared number is finite");
+        assert_eq!(ms(&exact).to_bits(), written.to_bits(), "{declared:?}");
+    }
+    let half = microseconds(&Value::Float(0.0005)).expect("finite");
+    assert_eq!(half, Decimal::from_float(0.5).expect("finite"));
+    assert_eq!(
+        ms(&half).to_bits(),
+        0.0005_f64.to_bits(),
+        "half a microsecond"
+    );
+    for declared in [8.9332, 2.32176] {
+        let exact = microseconds(&Value::Float(declared)).expect("finite");
+        assert_eq!(ms(&exact).to_bits(), declared.to_bits());
+        assert_ne!(
+            (exact.nearest() / 1000.0).to_bits(),
+            declared.to_bits(),
+            "rounding twice gives another double for {declared}"
+        );
     }
 }
 
