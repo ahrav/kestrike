@@ -1,5 +1,6 @@
 use std::cell::Cell;
 
+use super::held_tests::{stands_by_for_none, whole};
 use super::{RULES, Rule, Span, Unmet, judged_by, package_digest, parse_input};
 use crate::gameday::facts::{Facts, Observed, RuleResult, found_or_held};
 use crate::gameday::judge::Evaluator;
@@ -343,10 +344,6 @@ fn with_takeover(unmet: Unmet) -> Vec<Rule> {
     rules
 }
 
-fn stands_by_for_none(ev: &mut Fixture) {
-    ev.role("s4", &[("standby", text("h3"))]);
-}
-
 const UNMET: &str = "the reach oracle is unmet, so the phase grades none of its clauses";
 
 #[test]
@@ -380,6 +377,13 @@ fn under_an_unmet_reach_an_evaluator_runs_only_as_its_row_says() {
     let fixture = planted(&[&stands_by_for_none, &unshown]);
     let (calls, record) = calls_of(judging, &with_takeover(Unmet::Shown), &fixture);
     assert_eq!(calls, 0);
+    assert_eq!(detail_of(&record, "takeover"), [UNMET]);
+    let mismatched = planted(&[&stands_by_for_none, &another_request]);
+    let (calls, record) = calls_of(judging, &with_takeover(Unmet::Shown), &mismatched);
+    assert_eq!(
+        calls, 0,
+        "a stopped report whose request names another identity shows no stop"
+    );
     assert_eq!(detail_of(&record, "takeover"), [UNMET]);
     let (calls, _) = calls_of(judging, &with_takeover(Unmet::Any), &planted(&[&unshown]));
     assert_eq!(calls, 1);
@@ -593,8 +597,11 @@ fn kept(ev: &mut Fixture) {
 
 fn origin_row(at: i64, key: &'static str) -> impl Fn(&mut Fixture) {
     move |ev: &mut Fixture| {
+        let mut row = Object::new();
+        row.insert("time", int(at));
+        row.insert("key", text(key));
         let rows = ev.rows("origin.jsonl");
-        rows.push(value(&format!(r#"{{"time": {at}, "key": "{key}"}}"#)));
+        rows.push(Value::Object(row));
         rows.sort_by_key(crate::gameday::order::time);
     }
 }
@@ -788,7 +795,7 @@ fn a_rule_that_reads_a_collection_ending_early_is_judged_to_that_end() {
 
 fn refusal(fixture: &Fixture, catalog: &Value, fis: &Value) -> String {
     let evidence = fixture.load().expect("the fixture loads");
-    judged_by(&RULES, &evidence, catalog, fis)
+    crate::gameday::judge(&evidence, catalog, fis)
         .expect_err("the judge refuses")
         .to_string()
 }
@@ -819,7 +826,20 @@ fn the_judge_refuses_the_entry_first_then_the_reading_then_the_digest() {
     let disproven = planted(&[&control("takeover")]);
     assert!(refusal(&disproven, &catalog, &lacking).starts_with(digest));
     let evidence = Fixture::held().load().expect("the fixture loads");
-    assert!(judged_by(&RULES, &evidence, &catalog, &fis).is_ok());
+    let mut rules = RULES.to_vec();
+    let last = rules.len() - 1;
+    rules[last] = rules[last].graded_by(Evaluator::new(counted, Span::Run));
+    CALLS.with(|calls| calls.set(0));
+    let refused = judged_by(&rules, &evidence, &catalog, &lacking)
+        .expect_err("the digest refuses")
+        .to_string();
+    assert!(refused.starts_with(digest), "{refused}");
+    assert_eq!(
+        CALLS.with(Cell::get),
+        1,
+        "the last rule is graded before the digest refuses"
+    );
+    assert!(crate::gameday::judge(&evidence, &catalog, &fis).is_ok());
 }
 
 #[test]
@@ -957,7 +977,7 @@ fn the_held_record_names_its_package_catalog_and_seal_in_the_scripts_bytes() {
     let entry = object(gd2(&mut catalog)).clone();
     let catalog = package_digest(&entry, &run_rule, &budgets, &fis).expect("the digest reads");
     let evidence = Fixture::held().load().expect("the fixture loads");
-    let record = judged_by(&RULES, &evidence, &judging.catalog, &fis).expect("a record");
+    let record = crate::gameday::judge(&evidence, &judging.catalog, &fis).expect("a record");
     let written = crate::gameday::encode(&record).expect("the record encodes");
     let expected = format!(
         r#"{{
@@ -1110,10 +1130,6 @@ fn the_held_record_names_its_package_catalog_and_seal_in_the_scripts_bytes() {
     assert_eq!(*field(seal, "time"), int(430));
 }
 
-fn whole(value: &Value) -> i64 {
-    str_of(value).to_string().parse().expect("a whole number")
-}
-
 fn edges(judging: &Judging) -> Vec<Early> {
     let drain = whole(&judging.bound("re-enrollment-drain"));
     let never_k3 = witness_rows("img/k3", &[("h2", int(142), "miss")]);
@@ -1260,6 +1276,18 @@ fn the_cases_at_the_edges_of_an_early_end_and_a_late_start_grade_as_the_script_d
                 case.name
             );
         }
+        let two = edges(&judging)
+            .into_iter()
+            .find(|case| case.name == "an origin request between the ends of two short collections")
+            .expect("the case stands");
+        let (_, record) = judging.record(&two.fixture);
+        assert_eq!(
+            detail_of(&record, "no-origin-before-hit"),
+            [
+                "the collection of witness.jsonl spans [0, 300], short of [100, 400)",
+                "the collection of origin.jsonl spans [0, 250], short of [100, 400)",
+            ]
+        );
     }
 }
 
@@ -1340,6 +1368,22 @@ fn the_digest_refuses_in_the_order_the_script_evaluates_its_lookups() {
     ];
     for (entry, fis, words) in rows {
         assert_eq!(digest_of(&entry, &budgets, &fis), Err(words.to_owned()));
+    }
+    let least = [
+        (r#"[{"bound": 2}, {"bound": 1}]"#, "1"),
+        (r#"[{"bound": 1}, {"bound": 1.0}]"#, "1"),
+        (r#"[{"bound": 1.0}, {"bound": 1}]"#, "1.0"),
+        (r#"[{"bound": 2}, {"bound": true}]"#, "True"),
+        (r#"[{"bound": 3}, {"bound": 2.5}]"#, "2.5"),
+    ];
+    for (hypothesis, bound) in least {
+        let entry = made_entry(&[("hypothesis", value(hypothesis))]);
+        let words = format!("the catalog's budgets hold no bound {bound}");
+        assert_eq!(
+            digest_of(&entry, &budgets, &fis),
+            Err(words),
+            "{hypothesis}"
+        );
     }
 }
 
@@ -1470,4 +1514,490 @@ fn the_support_names_each_rules_guardrail_and_replaces_one_rule_by_one_that_hold
             .iter()
             .any(|r| *field(r, "time") == Value::Float(123.5))
     );
+}
+
+struct Judgment {
+    name: &'static str,
+    fixture: Fixture,
+    status: &'static str,
+    verdict: &'static str,
+    disproven: &'static [&'static str],
+    unobserved: &'static [&'static str],
+}
+
+fn judgment(
+    name: &'static str,
+    plants: &[Plant<'_>],
+    (status, verdict): (&'static str, &'static str),
+    disproven: &'static [&'static str],
+    unobserved: &'static [&'static str],
+) -> Judgment {
+    Judgment {
+        name,
+        fixture: planted(plants),
+        status,
+        verdict,
+        disproven,
+        unobserved,
+    }
+}
+
+fn assert_judgments(judging: &Judging, cases: &[Judgment]) -> Vec<Value> {
+    cases
+        .iter()
+        .map(|case| {
+            let record = judging.assert_pair(&case.fixture, case.status, case.verdict);
+            let sets = (
+                results(&record, "disproven"),
+                results(&record, "unobserved"),
+            );
+            let expected = (names(case.disproven), names(case.unobserved));
+            assert_eq!(sets, expected, "{}", case.name);
+            record
+        })
+        .collect()
+}
+
+/// `collected_from` keeps the rows of `rel` stamped at or after `from` and declares its collection to
+/// start there.
+fn collected_from(rel: &'static str, from: i64) -> impl Fn(&mut Fixture) {
+    move |ev: &mut Fixture| {
+        let start = crate::gameday::package::number(&int(from));
+        ev.rows(rel)
+            .retain(|row| crate::gameday::order::time(row) >= start);
+        span(rel, "from", from)(ev);
+    }
+}
+
+fn third_attempt(ev: &mut Fixture) {
+    ev.version("s1", 150, &[("attempts", int(3))]);
+}
+
+fn later_hit_on_h4(ev: &mut Fixture) {
+    let row = ev.rows("witness.jsonl").last_mut().expect("a witness row");
+    update(row, &[("host", text("h4"))]);
+}
+
+fn s1_blocker(ev: &mut Fixture) {
+    let mut row = Object::new();
+    row.insert("shard", text("s1"));
+    row.insert("time", int(130));
+    row.insert("name", text("a blocker of s1 inside its drain"));
+    let rows = ev.rows("blockers.jsonl");
+    rows.push(Value::Object(row));
+    rows.sort_by_key(crate::gameday::order::time);
+}
+
+const COMPLETED_HELD: (&str, &str) = ("COMPLETED", "HELD");
+const COMPLETED_DISPROVEN: (&str, &str) = ("COMPLETED", "DISPROVEN");
+const UNMET_INCONCLUSIVE: (&str, &str) = ("FAILED_TO_INJECT", "INCONCLUSIVE");
+const UNGRADED_UNDER_AN_UNMET_REACH: [&str; 6] = [
+    "takeover",
+    "others-keep-owner",
+    "standby-again",
+    "origin-load",
+    "witness-first-hit",
+    "no-origin-before-hit",
+];
+
+/// `partial_collections` pairs each collection that starts late or ends early with the same evidence
+/// collected whole. The judgment reads the collected rows alone: a version, a hit, baseline requests or a
+/// blocker stamped before a collection's late start is absent from them, and an evaluator that runs under
+/// an unmet reach reads the evidence to the end of observation.
+fn partial_collections() -> Vec<Judgment> {
+    let late_records = collected_from("records/s1.jsonl", 140);
+    let late_witness = collected_from("witness.jsonl", 141);
+    let late_baseline = collected_from("origin.jsonl", 75);
+    let late_blockers = collected_from("blockers.jsonl", 140);
+    let (busy, flooded) = (flood(0.0, 400, "base"), flood(190.0, 100, "flood"));
+    let clipped = span("blockers.jsonl", "to", 200);
+    vec![
+        judgment(
+            "a third attempt with every version collected",
+            &[&third_attempt],
+            COMPLETED_HELD,
+            &[],
+            &[],
+        ),
+        judgment(
+            "a third attempt whose earlier versions precede the records' late start",
+            &[&third_attempt, &late_records],
+            ("HALTED", "DISPROVEN"),
+            &["one-owner-per-tenure"],
+            &[
+                "takeover",
+                "others-keep-owner",
+                "no-generation-change",
+                "standby-again",
+                "origin-load",
+                "witness-first-hit",
+                "no-origin-before-hit",
+                "changes-hands-once",
+            ],
+        ),
+        judgment(
+            "a later hit on h4 with every hit collected",
+            &[&later_hit_on_h4],
+            COMPLETED_HELD,
+            &[],
+            &[],
+        ),
+        judgment(
+            "a later hit on h4 whose earlier hit precedes the witness collection's late start",
+            &[&later_hit_on_h4, &late_witness],
+            COMPLETED_DISPROVEN,
+            &["witness-first-hit", "no-origin-before-hit"],
+            &[],
+        ),
+        judgment(
+            "a busy baseline collected whole",
+            &[&busy, &flooded],
+            COMPLETED_HELD,
+            &[],
+            &[],
+        ),
+        judgment(
+            "a busy baseline collected from 75",
+            &[&busy, &flooded, &late_baseline],
+            COMPLETED_DISPROVEN,
+            &["origin-load"],
+            &[],
+        ),
+        judgment(
+            "a busy baseline collected from 75 under an unmet reach",
+            &[&stands_by_for_none, &busy, &flooded, &late_baseline],
+            UNMET_INCONCLUSIVE,
+            &[],
+            &UNGRADED_UNDER_AN_UNMET_REACH,
+        ),
+        judgment(
+            "a drain past blockers collected to 200 under a reach unmet before a shown stop",
+            &[&stands_by_for_none, &unenrolled, &clipped],
+            UNMET_INCONCLUSIVE,
+            &[],
+            &UNGRADED_UNDER_AN_UNMET_REACH,
+        ),
+        judgment(
+            "a blocker inside the drain",
+            &[&unenrolled, &s1_blocker],
+            COMPLETED_HELD,
+            &[],
+            &[],
+        ),
+        judgment(
+            "a blocker inside the drain that precedes the blockers' late start",
+            &[&unenrolled, &s1_blocker, &late_blockers],
+            COMPLETED_DISPROVEN,
+            &["standby-again"],
+            &[],
+        ),
+    ]
+}
+
+#[test]
+fn the_judgment_reads_the_rows_a_collection_holds_from_its_start_to_its_end() {
+    for judging in Judging::both() {
+        let records = assert_judgments(&judging, &partial_collections());
+        let drain = whole(&judging.bound("re-enrollment-drain"));
+        let absent = format!(
+            "s1 names no enrolled standby and no blocker in [125, {}]",
+            125 + drain
+        );
+        let rate =
+            "[190, 220) holds 101 origin requests in 30 s against the baseline's 102 in 100 s";
+        let unowned =
+            "h2 activates s1 at generation 7 epoch 4, but no version names it owner at attempts 2";
+        let first_hit = "img/k1 is first hit at 300 on h4 with 2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a, not on h2 with 2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a";
+        let (load, standby) = (guardrail("origin-load"), guardrail("standby-again"));
+        assert_eq!(detail_of(&records[1], "one-owner-per-tenure"), [unowned]);
+        assert_eq!(detail_of(&records[3], "witness-first-hit"), [first_hit]);
+        let both = "held on 9 rules; disproven: witness-first-hit, no-origin-before-hit";
+        assert_eq!(*field(&records[3], "result"), text(both));
+        assert_eq!(
+            detail_of(&records[3], "no-origin-before-hit"),
+            ["img/k1 is requested from the origin at 150, before its first hit"]
+        );
+        assert_eq!(detail_of(&records[5], "origin-load"), [rate]);
+        assert_eq!(
+            named(&records[5], "origin-load"),
+            (text("disproven"), text(load), Value::Bool(true))
+        );
+        assert_eq!(detail_of(&records[6], "origin-load"), [UNMET, rate]);
+        assert_eq!(
+            named(&records[6], "origin-load"),
+            (text("unobserved"), text(load), Value::Bool(true))
+        );
+        assert_eq!(
+            detail_of(&records[7], "standby-again"),
+            [UNMET, absent.as_str()]
+        );
+        assert_eq!(
+            named(&records[7], "standby-again"),
+            (text("unobserved"), text(standby), Value::Bool(true))
+        );
+        assert_eq!(detail_of(&records[9], "standby-again"), [absent]);
+        assert_eq!(
+            named(&records[9], "standby-again"),
+            (text("disproven"), text(standby), Value::Bool(true))
+        );
+    }
+}
+
+fn another_request(ev: &mut Fixture) {
+    let stopped = ev.file("injection/stopped.json");
+    update(
+        field_mut(stopped, "request"),
+        &[("identity", text("another-role"))],
+    );
+}
+
+fn outside_alone(needs: &'static str) -> impl Fn(&mut Fixture) {
+    move |ev: &mut Fixture| {
+        let (_, reason) = crate::gameday::test_support::OUTSIDE_REASONS
+            .into_iter()
+            .find(|(name, _)| *name == needs)
+            .expect("an observation a world can lack");
+        let mut outside = Object::new();
+        outside.insert(needs, text(reason));
+        update(
+            ev.package(),
+            &[
+                ("kind", text("simulation")),
+                ("outside", Value::Object(outside)),
+            ],
+        );
+        let (_, rel) = crate::gameday::constants::OBSERVATION_FILES
+            .into_iter()
+            .find(|(name, _)| *name == needs)
+            .expect("the observation's file");
+        ev.drop_file(rel);
+    }
+}
+
+fn read_at_the_run_start(ev: &mut Fixture) {
+    update(ev.roles(), &[("time", Value::Float(100.0))]);
+}
+
+fn no_stop_request(ev: &mut Fixture) {
+    ev.drop_file("injection/stop.json");
+}
+
+fn further_edges() -> Vec<Judgment> {
+    let late_provider = span("provider.jsonl", "from", 104);
+    let reconciler = control("no-volume-created");
+    let (provider_at_run, receipts_at_run) = (
+        span("provider.jsonl", "from", 100),
+        span("records/receipts.jsonl", "from", 100),
+    );
+    let (provider_at_80, receipts_at_80) = (
+        span("provider.jsonl", "from", 80),
+        span("records/receipts.jsonl", "from", 80),
+    );
+    let late_s1 = span("records/s1.jsonl", "from", 104);
+    let short_activations = span("activations.jsonl", "to", 250);
+    let signal = aborted("signal", None, 105);
+    let (origin, provider, re_enrollment) = (
+        outside_alone("origin"),
+        outside_alone("provider"),
+        outside_alone("re-enrollment"),
+    );
+    let ungraded = &UNGRADED_UNDER_AN_UNMET_REACH;
+    vec![
+        judgment(
+            "a reconciler call after the provider's late start",
+            &[&late_provider, &reconciler],
+            COMPLETED_DISPROVEN,
+            &["no-volume-created"],
+            &[],
+        ),
+        judgment(
+            "provider rows collected from the run window's start",
+            &[&provider_at_run],
+            COMPLETED_HELD,
+            &[],
+            &[],
+        ),
+        judgment(
+            "receipts collected from the run window's start",
+            &[&receipts_at_run],
+            COMPLETED_HELD,
+            &[],
+            &[],
+        ),
+        judgment(
+            "provider rows collected from 80 after a roles read at 60",
+            &[&read_at(60), &provider_at_80],
+            COMPLETED_HELD,
+            &[],
+            &[],
+        ),
+        judgment(
+            "receipts collected from 80 after a roles read at 60",
+            &[&read_at(60), &receipts_at_80],
+            COMPLETED_HELD,
+            &[],
+            &[],
+        ),
+        judgment(
+            "a roles read at the run window's start spelled as a float",
+            &[&read_at_the_run_start, &late_s1],
+            UNMET_INCONCLUSIVE,
+            &[],
+            &[
+                "takeover",
+                "others-keep-owner",
+                "no-generation-change",
+                "one-owner-per-tenure",
+                "standby-again",
+                "origin-load",
+                "witness-first-hit",
+                "no-origin-before-hit",
+                "changes-hands-once",
+            ],
+        ),
+        judgment(
+            "an unowned activation before a short collection's end under a restoration at 300",
+            &[
+                &restored(int(300)),
+                &unowned_activation(200),
+                &short_activations,
+            ],
+            ("COMPLETED", "INCONCLUSIVE"),
+            &[],
+            &[
+                "takeover",
+                "others-keep-owner",
+                "no-volume-created",
+                "no-generation-change",
+                "one-owner-per-tenure",
+                "origin-load",
+                "no-replacement-receipt",
+                "changes-hands-once",
+            ],
+        ),
+        judgment(
+            "an abort mark with no stop request",
+            &[&no_stop_request, &signal],
+            UNMET_INCONCLUSIVE,
+            &[],
+            ungraded,
+        ),
+        judgment(
+            "a stopped report whose request names another identity",
+            &[&stands_by_for_none, &unenrolled, &another_request],
+            UNMET_INCONCLUSIVE,
+            &[],
+            ungraded,
+        ),
+        judgment(
+            "origin alone outside the world",
+            &[&origin],
+            COMPLETED_HELD,
+            &[],
+            &[],
+        ),
+        judgment(
+            "the provider alone outside the world",
+            &[&provider],
+            COMPLETED_HELD,
+            &[],
+            &[],
+        ),
+        judgment(
+            "re-enrollment alone outside the world",
+            &[&re_enrollment],
+            COMPLETED_HELD,
+            &[],
+            &[],
+        ),
+        judgment(
+            "origin alone outside the world under an unmet reach",
+            &[&stands_by_for_none, &origin],
+            UNMET_INCONCLUSIVE,
+            &[],
+            &[
+                "takeover",
+                "others-keep-owner",
+                "standby-again",
+                "witness-first-hit",
+            ],
+        ),
+        judgment(
+            "the provider alone outside the world under an unmet reach",
+            &[&stands_by_for_none, &provider],
+            UNMET_INCONCLUSIVE,
+            &[],
+            ungraded,
+        ),
+        judgment(
+            "re-enrollment alone outside the world under an unmet reach",
+            &[&stands_by_for_none, &re_enrollment],
+            UNMET_INCONCLUSIVE,
+            &[],
+            &[
+                "takeover",
+                "others-keep-owner",
+                "origin-load",
+                "witness-first-hit",
+                "no-origin-before-hit",
+            ],
+        ),
+    ]
+}
+
+/// `OUTSIDE` is each observation a world can lack with the rules that need it, in the record's order.
+const OUTSIDE: [(&str, &[&str]); 3] = [
+    ("origin", &["origin-load", "no-origin-before-hit"]),
+    ("provider", &["no-volume-created"]),
+    ("re-enrollment", &["standby-again"]),
+];
+
+#[test]
+fn the_edges_of_a_late_start_an_abort_with_no_stop_and_a_world_lacking_one_observation() {
+    for judging in Judging::both() {
+        let records = assert_judgments(&judging, &further_edges());
+        assert_eq!(
+            detail_of(&records[0], "no-volume-created"),
+            ["CreateVolume by reconciler at 200"]
+        );
+        assert_eq!(
+            detail_of(&records[5], "no-generation-change"),
+            ["the collection of records/s1.jsonl spans [104, 400], short of [100, 400)"]
+        );
+        assert_eq!(
+            detail_of(&records[6], "one-owner-per-tenure"),
+            [
+                "the collection of activations.jsonl spans [0, 250], short of [0, 300)",
+                "observation ends on the restoration at 300",
+            ]
+        );
+        let mut mark = Object::new();
+        mark.insert("before_stop", Value::Bool(false));
+        mark.insert("cause", text("signal"));
+        mark.insert("guardrail", Value::Null);
+        assert_eq!(*field(&records[7], "abort"), Value::Object(mark));
+        let summary = "held on 5 rules; unobserved: takeover, others-keep-owner, standby-again, \
+                       origin-load, witness-first-hit, no-origin-before-hit";
+        assert_eq!(*field(&records[7], "result"), text(summary));
+        assert_eq!(detail_of(&records[8], "standby-again"), [UNMET]);
+        assert_eq!(
+            named(&records[8], "standby-again"),
+            (text("unobserved"), Value::Null, Value::Bool(false))
+        );
+        let reasons = crate::gameday::test_support::OUTSIDE_REASONS;
+        for (at, (needs, rules)) in OUTSIDE.iter().enumerate() {
+            let (_, reason) = reasons[at];
+            for record in [&records[9 + at], &records[12 + at]] {
+                assert_eq!(results(record, "outside"), names(rules), "{needs}");
+                for rule in *rules {
+                    let words = format!("the package names {needs} outside its world: {reason}");
+                    assert_eq!(detail_of(record, rule), [words]);
+                    assert_eq!(
+                        named(record, rule),
+                        (text("outside"), Value::Null, Value::Bool(false))
+                    );
+                }
+            }
+        }
+    }
 }
