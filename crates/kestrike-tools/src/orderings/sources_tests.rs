@@ -6,13 +6,14 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::{
-    Reader, Refusal, c_literals, diagnostic_sites, diagnostics, include_defects, kernel_texts,
-    loads, normpath, references, scope_files,
+    Reader, Refusal, c_literals, include_defects, kernel_texts, loads, normpath, references,
+    scope_files,
 };
 use crate::genmc::{package_sources, read_source};
 use crate::json::{self, Text, Value};
 use crate::paths::pure;
 use crate::paths::tests::Scratch;
+use crate::rust_tokens::Reason;
 
 const STORAGE: &str = "crates/kestrike/src/storage/mod.rs";
 const TREE: &str = "crates/kestrike/src/mod.rs";
@@ -42,6 +43,14 @@ fn module_file(test: &str, read: Reader<'_>) -> Option<(String, String)> {
 /// this checkout.
 pub(crate) fn loom_site(test: &str, failure: &str, read: Reader<'_>) -> Option<(String, usize)> {
     super::loom_site(test, failure, &top(), read).expect("no path leaves the checkout")
+}
+
+pub(crate) fn diagnostic_sites(text: &str) -> Vec<(String, usize)> {
+    super::diagnostic_sites(text).expect("the text is Rust")
+}
+
+pub(crate) fn diagnostics(text: &str) -> Vec<String> {
+    super::diagnostics(text).expect("the text is Rust")
 }
 
 pub(crate) fn top() -> PathBuf {
@@ -331,12 +340,15 @@ fn a_word_character_outside_ascii_bounds_each_name() {
     let checks = "check!(false, c\"one\");\ncheck!(x, c\"two\" , );\n\u{e9}check!(x, c\"three\");\n \
                   check!(\u{e9}, xc\"four\");\ncheck!(x, \u{b2}c\"five\");\n";
     assert_eq!(c_literals(checks), ["one", "two"]);
-    let asserts = "assert!(x, \"a\");\n\u{e9}assert!(x, \"f\");\n\u{b2}panic!(\"g\");\nmy_assert!(x, \"e\");\n\
+    let asserts = "assert!(x, \"a\");\n\u{e9}assert!(x, \"f\");\n\nmy_assert!(x, \"e\");\n\
                    x . \n expect (\"d\");\n";
     assert_eq!(
         diagnostic_sites(asserts),
         [("a".to_owned(), 1), ("d".to_owned(), 6)]
     );
+    let refused = super::diagnostic_sites("\u{b2}panic!(\"g\");\n")
+        .map_err(|refusal| (refusal.line(), refusal.reason()));
+    assert_eq!(refused, Err((1, Reason::Lex)));
 }
 
 /// An `include!` call, spelled whole or through a renamed import, is refused by the planted source's line.
@@ -1008,10 +1020,6 @@ fn a_loom_failure_only_an_attribute_holds_is_refused() {
     );
 }
 
-/// The 40 code points before a literal's bracket hold its macro's name: a message on a later line than
-/// its name reports the name's line, a format argument after the message is no message, a comment of 24
-/// code points and 44 bytes keeps the name inside the window, and 34 spaces put the name's first letter
-/// outside it.
 #[test]
 fn a_window_counts_code_points_of_the_source() {
     let source = "assert!(\n    cond,\n    \"far from its macro name\" \n);\n\
@@ -1035,7 +1043,7 @@ fn a_window_counts_code_points_of_the_source() {
         (
             "34 spaces",
             format!("assert!{}(x, \"o\");\n", " ".repeat(34)),
-            0,
+            1,
         ),
     ];
     for (label, source, count) in rows {
@@ -1981,11 +1989,6 @@ fn the_model_source_lookup_keeps_its_counting() {
     }
 }
 
-/// The readings of message literals: an operand of `assert!` is no message and the literal after its
-/// first comma is one, each other macro and `expect` reads the literal at its own message argument, and
-/// a window that opens inside a longer name reads the name's tail as a name. A `check!` message is read
-/// by the macro's whole name wherever its bracket stands: a longer name is no `check!`, and a `check!`
-/// far from its bracket is one.
 #[test]
 fn a_message_literal_stands_at_its_macros_message_argument() {
     assert_eq!(
@@ -1994,7 +1997,6 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
     );
     for (source, message) in [
         ("debug_assert!(s == \"x\", \"m\");\n", "m"),
-        ("assert!\u{1f}(s == \"x\", \"m\");\n", "m"),
         ("assert!\u{200e}(s == \"x\", \"m\");\n", "m"),
         ("assert!\u{200f} (s == \"x\", \"m\");\n", "m"),
         ("debug_assert_ne!(\"w\", \"x\", \"m\");\n", "m"),
@@ -2014,7 +2016,21 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
         [("m".to_owned(), 1), ("m".to_owned(), 2)]
     );
     let padded = format!("my_assert!{}(x, \"m\");\n", " ".repeat(33));
-    assert_eq!(diagnostic_sites(&padded), [("m".to_owned(), 1)]);
+    assert_eq!(diagnostic_sites(&padded), []);
+    let refused = super::diagnostic_sites("assert!\u{1f}(s == \"x\", \"m\");\n")
+        .map_err(|refusal| (refusal.line(), refusal.reason()));
+    assert_eq!(refused, Err((1, Reason::Lex)));
+    for (source, sites) in [
+        ("assert !(s == \"x\", \"m\");\n", vec![("m".to_owned(), 1)]),
+        ("assert(s == \"x\", \"m\");\n", vec![]),
+        ("slot.expect(if s == \"x\" { a } else { b });\n", vec![]),
+        ("slot.expect(\"x\");\n", vec![("x".to_owned(), 1)]),
+        ("v.r#expect(\"m\");\n", vec![("m".to_owned(), 1)]),
+        ("r#assert!(x, \"m\");\n", vec![("m".to_owned(), 1)]),
+        ("v.expected(\"m\");\n", vec![]),
+    ] {
+        assert_eq!(diagnostic_sites(source), sites, "{source}");
+    }
     let checked = format!("xcheck!{}(x, c\"n\");\n", " ".repeat(34));
     assert_eq!(c_literals(&checked), Vec::<String>::new());
     let far = format!("check!{}(x, c\"n\");\n", " ".repeat(60));
@@ -2165,10 +2181,6 @@ fn a_keyword_among_macro_tokens_needs_its_word_edges() {
     );
 }
 
-/// A `check!` whose arguments stand in brackets or braces holds its message as one in parentheses
-/// does, and a closer of another form than its opener leaves none. A kept reading: an `expect` after
-/// `.` and a form feed reports the line of the `.`. An `expect` after `.`, U+200E or U+200F and a line
-/// break reports its own line.
 #[test]
 fn the_check_and_expect_readings_keep_their_delimiters() {
     let found = (
@@ -2181,9 +2193,9 @@ fn the_check_and_expect_readings_keep_their_delimiters() {
     assert_eq!(c_literals("check!(a, c\"x\"];"), Vec::<String>::new());
     assert_eq!(
         diagnostic_sites("x.\x0c\nexpect(\"m\");\n"),
-        [("m".to_owned(), 1)]
+        [("m".to_owned(), 2)]
     );
-    for mark in ['\u{200e}', '\u{200f}'] {
+    for mark in ['\u{200e}', '\u{200f}', '\u{85}', ' '] {
         assert_eq!(
             diagnostic_sites(&format!("let a = 1;\nvalue.{mark}\nexpect(\"m\");\n")),
             [("m".to_owned(), 3)],

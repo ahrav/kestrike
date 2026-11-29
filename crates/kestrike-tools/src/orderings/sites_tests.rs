@@ -1,4 +1,5 @@
 use super::{EXTERNAL, Kind, Op, Site, View, fence_calls, line_of, ordered_sites, read};
+use crate::rust_tokens::Reason;
 
 const FILL: &str = "crates/kestrike/src/storage/fill.rs";
 const GRACE: &str = "crates/kestrike/src/storage/grace.rs";
@@ -23,6 +24,8 @@ type DefectRow = (
     &'static [&'static str],
 );
 
+type RefusedRow = (&'static str, &'static str, &'static str, usize);
+
 /// `sites` uses `scanned` as both the scan input and the source for site windows.
 fn sites(scanned: &str) -> Vec<Site> {
     let view = View {
@@ -30,7 +33,8 @@ fn sites(scanned: &str) -> Vec<Site> {
         production: scanned,
         scanned,
     };
-    ordered_sites(view, &fence_calls(view).found, "", &[]).0
+    let tokens = crate::rust_tokens::read(scanned).expect("the planted text is Rust");
+    ordered_sites(view, &tokens, &fence_calls(view).found, "", &[]).0
 }
 
 fn ordering_ops(scanned: &str) -> Vec<(&'static str, Op)> {
@@ -143,6 +147,89 @@ fn each_planted_source_reads_its_recorded_defects() {
     }
 }
 
+#[test]
+fn each_planted_source_that_is_no_rust_is_refused_whole() {
+    for &(case, path, source, line) in REFUSED_ROWS {
+        let reading = read(path, source, EXTERNAL);
+        let refusal = reading.refusal().map(|refusal| refusal.line());
+        assert_eq!(
+            (reading.sites(), reading.defects(), refusal),
+            (&[][..], &[][..], Some(line)),
+            "{case}: {source:?}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_text_keeps_its_two_texts() {
+    let text = "fn live() {}\u{a0}\n";
+    let reading = read(FILL, text, EXTERNAL);
+    assert_eq!((reading.production(), reading.scanned()), (text, text));
+    assert!(reading.refusal().is_some());
+    let rust = read(FILL, "fn live() {} \n", EXTERNAL);
+    assert_eq!(rust.refusal(), None);
+}
+
+/// Each row gives the call, its expected sites and its expected defects; each site gives the line, the
+/// spanned text and the op's name.
+type AngleRow = (
+    &'static str,
+    &'static [(usize, &'static str, &'static str)],
+    &'static [&'static str],
+);
+
+fn sites_and_defects(text: &str) -> (Vec<(usize, String, &'static str)>, Vec<String>) {
+    let reading = read(FILL, text, EXTERNAL);
+    let found = reading
+        .sites()
+        .iter()
+        .map(|site| {
+            (
+                line_of(text, site.start()),
+                text[site.start()..site.end()].to_owned(),
+                site.op_name(),
+            )
+        })
+        .collect();
+    (found, reading.defects().to_vec())
+}
+
+#[test]
+fn each_angle_row_reads_its_sites_and_defects() {
+    for &(call, sites, defects) in ANGLE_ROWS {
+        let text = format!("fn f(x: &A, s: &A, v: u64) {{\n    {call}\n}}\n");
+        let expected: Vec<(usize, String, &str)> = sites
+            .iter()
+            .map(|&(line, token, op)| (line, token.to_owned(), op))
+            .collect();
+        let defects: Vec<String> = defects
+            .iter()
+            .map(|defect| format!("{FILL}:2: {defect}"))
+            .collect();
+        assert_eq!(sites_and_defects(&text), (expected, defects), "{call}");
+    }
+}
+
+#[test]
+fn a_metavariable_named_by_a_keyword_is_a_name() {
+    for name in ["in", "on"] {
+        let text = format!(
+            "macro_rules! m {{\n    (${name}:expr, $v:expr) => {{\n        x.fetch_or(Ordering::AcqRel as u64 + ${name} << 1, $v >> ::e)\n    }};\n}}\n"
+        );
+        assert_eq!(
+            sites_and_defects(&text),
+            (
+                Vec::new(),
+                vec![format!(
+                    "{FILL}:3: Ordering::AcqRel before the last argument of fetch_or hides its site \
+                     from the matcher"
+                )]
+            ),
+            "{name}"
+        );
+    }
+}
+
 /// A text with no source reads as two empty texts, no site and no defect.
 #[test]
 fn an_empty_text_reads_as_nothing() {
@@ -243,10 +330,6 @@ fn a_name_longer_than_any_compiled_pattern_reads_as_a_shorter_one_does() {
 
 const NBSP: &str = "\u{a0}";
 
-/// Each window spans its count of code points of the source. A no-break space is white space of two
-/// bytes, so a window counted in bytes would end before the text these rows place at its edge; a `é` in a
-/// comment is one code point of the source and two spaces of the scanned text, so a window counted over
-/// the scanned text would end before it too.
 #[test]
 fn a_window_spans_its_count_of_code_points() {
     let method = |spaces: usize| {
@@ -262,25 +345,30 @@ fn a_window_spans_its_count_of_code_points() {
             .map(Site::op_name)
             .collect()
     };
+    let refused = |text: &str| {
+        read(FILL, text, EXTERNAL)
+            .refusal()
+            .map(|refusal| (refusal.line(), refusal.reason()))
+    };
     assert_eq!(
-        ops(&method(195)),
-        ["load"],
+        refused(&method(195)),
+        Some((2, Reason::Gap)),
         "the method's `.` 200 code points back"
     );
     assert_eq!(
-        ops(&method(196)),
-        ["unread"],
+        refused(&method(196)),
+        Some((2, Reason::Gap)),
         "the method's `.` 201 code points back"
     );
     let definition = |spaces: usize| format!("fn{}fence() {{}}\n", NBSP.repeat(spaces));
     assert_eq!(
-        ops(&definition(198)),
-        Vec::<&str>::new(),
+        refused(&definition(198)),
+        Some((1, Reason::Gap)),
         "`fn` 200 code points back"
     );
     assert_eq!(
-        ops(&definition(199)),
-        ["fence"],
+        refused(&definition(199)),
+        Some((1, Reason::Gap)),
         "`fn` 201 code points back"
     );
     let call = |spaces: usize| {
@@ -289,16 +377,14 @@ fn a_window_spans_its_count_of_code_points() {
             NBSP.repeat(spaces)
         )
     };
-    assert!(
-        read(FILL, &call(199), EXTERNAL).defects().is_empty(),
+    assert_eq!(
+        refused(&call(199)),
+        Some((2, Reason::Gap)),
         "`(` within 200 code points"
     );
     assert_eq!(
-        read(FILL, &call(200), EXTERNAL).defects(),
-        [
-            "crates/kestrike/src/storage/fill.rs:2: a fence path named outside a call hides the sites it names \
-             from the matcher"
-        ],
+        refused(&call(200)),
+        Some((2, Reason::Gap)),
         "`(` 201 code points after the name"
     );
     let commented = |count: usize| "\u{e9}".repeat(count);
@@ -313,7 +399,7 @@ fn a_window_spans_its_count_of_code_points() {
         ["load"],
         "a comment's code points count once each"
     );
-    assert_eq!(ops(&method(192)), ["unread"]);
+    assert_eq!(ops(&method(192)), ["load"]);
     let definition = |count: usize| format!("fn/*{}*/fence() {{}}\n", commented(count));
     assert_eq!(ops(&definition(194)), Vec::<&str>::new());
     assert_eq!(ops(&definition(195)), ["fence"]);
@@ -365,22 +451,11 @@ const SITE_ROWS: &[SiteRow] = &[
     ("a_test_only_element_the_matcher_cuts_is_refused", GRACE, "impl Strength for Sequential {\n    #[cfg(not(test))]\n    const VISIT: Ordering = Ordering::Relaxed;\n    #[cfg(test)]\n    const VISIT: Ordering = if 1 > 0 {\n        const VISIT: Ordering = Ordering::SeqCst;\n        VISIT\n    } else {\n        Ordering::Relaxed\n    };\n}\n", &[]),
     ("a_test_only_element_the_matcher_cuts_is_refused", FILL, "pub(crate) fn observe<W: FillWord>(state: &W, next_serial: u64) -> Result<Record, Malformed> {\n    match next_serial {\n        #[cfg(test)]\n        0 | 1 => decode(state.load(Ordering::Acquire), next_serial),\n        _ => decode(state.load(Ordering::Relaxed), next_serial),\n    }\n}\n", &[]),
     ("a_test_only_element_the_matcher_cuts_is_refused", GRACE, "impl Strength for Sequential {\n    #[cfg(not(test))]\n    const VISIT: Ordering = Ordering::Relaxed;\n    #[cfg(test)]\n    const VISIT: Ordering = Ordering::SeqCst;\n}\n", &[]),
-    ("ORDERING: a word character outside ASCII before it", FILL, "pub(crate) fn peek(state: &AtomicU64) -> u64 {\n    state.load(\u{b2}Ordering::Acquire)\n}\n", &[]),
-    ("ORDERING: a mark outside ASCII after it", FILL, "pub(crate) fn peek(state: &AtomicU64) -> u64 {\n    state.load(Ordering::Acquire\u{301})\n}\n", &[(2, "Ordering::Acquire", "Acquire", "load")]),
-    ("ORDERING: a word character outside ASCII after it", FILL, "pub(crate) fn peek(state: &AtomicU64) -> u64 {\n    state.load(Ordering::Acquire\u{b2})\n}\n", &[]),
+    ("ORDERING: a mark outside ASCII after it", FILL, "pub(crate) fn peek(state: &AtomicU64) -> u64 {\n    state.load(Ordering::Acquire\u{301})\n}\n", &[]),
     ("FENCE: a mark outside ASCII after the name", FILL, "fn extra() {\n    std::sync::atomic::fence\u{301}(Ordering::SeqCst);\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "unread")]),
-    ("FENCE: a mark outside ASCII before the name", FILL, "fn extra() {\n    std::sync::atomic::\u{301}fence(Ordering::SeqCst);\n}\n", &[(2, "fence(Ordering::SeqCst);", "fence", "fence")]),
-    ("a definition's `fn`: a mark outside ASCII before the name", FILL, "fn \u{301}fence() {}\nfn extra() {\n    fence();\n}\n", &[(1, "fence()", "fence", "fence"), (3, "fence();", "fence", "fence")]),
-    ("a definition's `fn`: a character other than white space after it", FILL, "fn\u{b2} fence() {}\n", &[(1, "fence()", "fence", "fence")]),
-    ("a hook's `S::`: a mark outside ASCII before it", GRACE, "trait Strength {\n    fn fence_pin() {}\n}\nfn pin<S: Strength>() {\n    \u{301}S::fence_pin();\n}\n", &[]),
-    ("a hook's `S::`: a word character outside ASCII before it", GRACE, "trait Strength {\n    fn fence_pin() {}\n}\nfn pin<S: Strength>() {\n    \u{b2}S::fence_pin();\n}\n", &[(5, "\u{b2}S::fence_pin();", "fence", "fence")]),
     ("a hook's definition: a character other than white space after `fn`", GRACE, "trait Strength {\n    fn\u{301} fence_pin() {}\n}\nfn pin<S: Strength>() {\n    S::fence_pin();\n}\n", &[(2, "fence_pin()", "fence", "fence"), (5, "S::fence_pin();", "fence", "fence")]),
-    ("a hook's definition: a word character outside ASCII after the name", GRACE, "trait Strength {\n    fn fence_pin\u{b2}() {}\n}\nfn pin<S: Strength>() {\n    S::fence_pin();\n}\n", &[(5, "S::fence_pin();", "fence", "fence")]),
     ("a hook's definition: a mark outside ASCII after the name", GRACE, "trait Strength {\n    fn fence_pin\u{301}() {}\n}\nfn pin<S: Strength>() {\n    S::fence_pin();\n}\n", &[]),
-    ("CONSTANT: a word character outside ASCII before it", GRACE, "impl Strength for Sequential {\n    \u{b2}const VISIT: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) -> u64 {\n    r.load(S::VISIT)\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "unread")]),
-    ("CONSTANT: a mark outside ASCII before it", GRACE, "impl Strength for Sequential {\n    \u{301}const VISIT: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) -> u64 {\n    r.load(S::VISIT)\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "load")]),
-    ("a constant's `S::NAME`: a word character outside ASCII before it", GRACE, "impl Strength for Sequential {\n    const VISIT: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) -> u64 {\n    r.load(\u{b2}S::VISIT)\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "unread")]),
-    ("a constant's `S::NAME`: a mark outside ASCII after it", GRACE, "impl Strength for Sequential {\n    const VISIT: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) -> u64 {\n    r.load(S::VISIT\u{301})\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "load")]),
+    ("a constant's `S::NAME`: a mark outside ASCII after it", GRACE, "impl Strength for Sequential {\n    const VISIT: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) -> u64 {\n    r.load(S::VISIT\u{301})\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "unread")]),
     ("the callee's last character: a rooted path at column 0 after a line that ends in a word character", FILL, "fn extra() {\n    x\n::std::sync::atomic::fence(Ordering::SeqCst);\n}\n", &[(2, "x\n::std::sync::atomic::fence(Ordering::SeqCst);", "fence", "fence")]),
     ("the callee's last character: a rooted path at column 0 after a line that ends in a mark outside ASCII", FILL, "fn extra() {\n    x\u{301}\n::std::sync::atomic::fence(Ordering::SeqCst);\n}\n", &[(3, "::std::sync::atomic::fence(Ordering::SeqCst);", "fence", "fence")]),
     ("the callee's last character: a rooted path at column 0 after a line that ends in `;`", FILL, "fn extra() {\n    x;\n::std::sync::atomic::fence(Ordering::SeqCst);\n}\n", &[(3, "::std::sync::atomic::fence(Ordering::SeqCst);", "fence", "fence")]),
@@ -389,7 +464,6 @@ const SITE_ROWS: &[SiteRow] = &[
     ("FENCE_PATH: a callee word on the line before the name", FILL, "fn extra() {\n    y; foo\nfence(Ordering::SeqCst);\n}\n", &[(3, "Ordering::SeqCst", "SeqCst", "unread")]),
     ("the callee's last character: a qualified path at column 0 after a line that ends in a word character", FILL, "fn extra<W: FillWord>() {\n    x\n<W>::acquire_fence();\n}\n", &[]),
     ("the callee's last character: a qualified path at column 0 after a line that ends in `;`", FILL, "fn extra<W: FillWord>() {\n    x;\n<W>::acquire_fence();\n}\n", &[(3, "<W>::acquire_fence();", "fence", "fence")]),
-    ("a definition's `fn`: a word character outside ASCII before it", FILL, "\u{b2}fn fence() {}\n", &[(1, "fence()", "fence", "fence")]),
     ("call_op: an earlier operand that holds `>` alone", FILL, "pub(crate) fn peek(state: &AtomicU64) -> u64 {\n    s.compare_exchange(a > b, 1, Ordering::SeqCst, Ordering::Acquire)\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "unread"), (2, "Ordering::Acquire", "Acquire", "unread")]),
     ("an inner cfg(test) attribute", FILL, "#![cfg(test)]\nfn peek(state: &AtomicU64) -> u64 {\n    state.load(Ordering::Acquire)\n}\n", &[(3, "Ordering::Acquire", "Acquire", "load")]),
     ("a_strength_constant_takes_its_op_from_the_code", CREDIT, "impl Strength for Sequential {\n    const OTHER: Ordering = Ordering::SeqCst;\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "unread")]),
@@ -416,9 +490,16 @@ const SITE_ROWS: &[SiteRow] = &[
     ("a constant's `S::NAME`: an accepted mention inside a candidate rejected at its start", GRACE, "impl Strength for Sequential {\n    const VISIT: Ordering = Ordering::SeqCst;\n}\nfn visit<W: EraWord, S: Strength>(record: &W) {\n    record.load(XS::S::VISIT);\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "load")]),
     ("a constant's `S::NAME`: an accepted mention inside a candidate whose name differs", GRACE, "impl Strength for Sequential {\n    const VISIT: Ordering = Ordering::SeqCst;\n}\nfn visit<W: EraWord, S: Strength>(record: &W) {\n    record.load(S::S::VISIT);\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "load")]),
     ("a strength constant whose initializer starts on the next line", CREDIT, "impl Strength for Sequential {\n    const RELOAD: Ordering =\n        Ordering::SeqCst;\n}\n", &[(3, "Ordering::SeqCst", "SeqCst", "unread")]),
-    ("a hook's definition: a word character outside ASCII before `fn`", GRACE, "trait Strength {\n    \u{b2}fn fence_pin() {}\n}\nfn pin<S: Strength>() {\n    S::fence_pin();\n}\n", &[(2, "fence_pin()", "fence", "fence"), (5, "S::fence_pin();", "fence", "fence")]),
     ("a_hook_with_a_body_is_a_fence_site", GRACE, "trait Strength {\n    fn fence_park() {}\n    fn fence_clear() {}\n    fn fence_retire() {}\n    fn fence_certify() {}\n    fn fence_other() {}\n}\nfn pin<S: Strength>() {\n    S::fence_park();\n    S::fence_clear();\n    S::fence_retire();\n    S::fence_certify();\n    S::fence_other();\n}\n", &[(13, "S::fence_other();", "fence", "fence")]),
     ("sites in the order of their starts", FILL, "fn extra(state: &AtomicU64) {\n    state.load(Ordering::Acquire);\n    std::sync::atomic::fence(Ordering::SeqCst);\n}\n", &[(2, "Ordering::Acquire", "Acquire", "load"), (3, "std::sync::atomic::fence(Ordering::SeqCst);", "fence", "fence")]),
+    ("a raw variant: the site spans its whole entry", FILL, "fn peek(s: &AtomicU64) -> u64 { s.load(Ordering::r#Acquire) }\n", &[(1, "Ordering::r#Acquire", "Acquire", "load")]),
+    ("a raw method name", FILL, "pub(crate) fn peek(state: &AtomicU64) -> u64 {\n    state.r#load(Ordering::Acquire)\n}\n", &[(2, "Ordering::Acquire", "Acquire", "load")]),
+    ("a raw `Ordering`", FILL, "pub(crate) fn peek(state: &AtomicU64) -> u64 {\n    state.load(r#Ordering::Acquire)\n}\n", &[(2, "r#Ordering::Acquire", "Acquire", "load")]),
+    ("a raw constant mention", GRACE, "impl Strength for Sequential {\n    const VISIT: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) -> u64 {\n    r.load(S::r#VISIT)\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "load")]),
+    ("call_op: an earlier operand that holds `->`", FILL, "pub(crate) fn peek(state: &AtomicU64) -> u64 {\n    s.compare_exchange(a -> b, 1, Ordering::SeqCst, Ordering::Acquire)\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "unread"), (2, "Ordering::Acquire", "Acquire", "unread")]),
+    ("call_op: an earlier operand that holds `-`", FILL, "pub(crate) fn peek(state: &AtomicU64) -> u64 {\n    s.compare_exchange(a - b, 1, Ordering::SeqCst, Ordering::Acquire)\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "rmw"), (2, "Ordering::Acquire", "Acquire", "load")]),
+    ("call_op: an earlier operand that holds `=>`", FILL, "pub(crate) fn peek(state: &AtomicU64) -> u64 {\n    s.compare_exchange(a => b, 1, Ordering::SeqCst, Ordering::Acquire)\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "unread"), (2, "Ordering::Acquire", "Acquire", "unread")]),
+    ("call_op: an earlier operand that holds `=`", FILL, "pub(crate) fn peek(state: &AtomicU64) -> u64 {\n    s.compare_exchange(a = b, 1, Ordering::SeqCst, Ordering::Acquire)\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "rmw"), (2, "Ordering::Acquire", "Acquire", "load")]),
 ];
 
 #[rustfmt::skip]
@@ -430,7 +511,7 @@ const DEFECT_ROWS: &[DefectRow] = &[
     ("a_hidden_spelling_of_an_ordering_is_refused", FILL, "type O<'a> = Ordering;\nfn peek(s: &AtomicU64) -> u64 { s.load(O::SeqCst) }\n", &["crates/kestrike/src/storage/fill.rs:2: SeqCst outside an Ordering:: path hides its site from the matcher"]),
     ("a_hidden_spelling_of_an_ordering_is_refused", FILL, "fn peek(s: &AtomicU64) -> u64 { s.load(<Ordering>::Acquire) }\n", &["crates/kestrike/src/storage/fill.rs:1: Acquire outside an Ordering:: path hides its site from the matcher"]),
     ("a_hidden_spelling_of_an_ordering_is_refused", FILL, "fn peek(s: &AtomicU64) -> u64 { s.load(<std::sync::atomic::Ordering>::Acquire) }\n", &["crates/kestrike/src/storage/fill.rs:1: Acquire outside an Ordering:: path hides its site from the matcher"]),
-    ("a_hidden_spelling_of_an_ordering_is_refused", FILL, "fn peek(s: &AtomicU64) -> u64 { s.load(Ordering::r#Acquire) }\n", &["crates/kestrike/src/storage/fill.rs:1: Acquire outside an Ordering:: path hides its site from the matcher"]),
+    ("a_hidden_spelling_of_an_ordering_is_refused", FILL, "fn peek(s: &AtomicU64) -> u64 { s.load(Ordering::r#Acquire) }\n", &[]),
     ("a_hidden_spelling_of_an_ordering_is_refused", FILL, "macro_rules! o { ($t:ident) => { $t::SeqCst }; }\n", &["crates/kestrike/src/storage/fill.rs:1: SeqCst outside an Ordering:: path hides its site from the matcher"]),
     ("a_hidden_spelling_of_an_ordering_is_refused", FILL, "fn peek<W: FillWord>() { let f = W::acquire_fence; f(); }\n", &["crates/kestrike/src/storage/fill.rs:1: a fence path named outside a call hides the sites it names from the matcher"]),
     ("a_hidden_spelling_of_an_ordering_is_refused", FILL, "fn peek<W: FillWord>() { (W::acquire_fence)(); }\n", &["crates/kestrike/src/storage/fill.rs:1: a fence path named outside a call hides the sites it names from the matcher"]),
@@ -482,20 +563,10 @@ const DEFECT_ROWS: &[DefectRow] = &[
     ("a_test_only_element_the_matcher_cuts_is_refused", FILL, "#[cfg(test)]\nmod probes {\n    #[cfg(all(test, loom))]\n    const ROOM: usize = 1 << 12;\n}\n", &[]),
     ("a_test_only_element_the_matcher_cuts_is_refused", FILL, "#[cfg(test)]\nextern \"C\" fn probe<A, B>() {}\n", &[]),
     ("a_test_only_element_the_matcher_cuts_is_refused", FILL, "#[cfg(test)]\nextern fn probe<A, B>() {}\n", &[]),
-    ("SPELLING: a word character outside ASCII before it", FILL, "use std::sync::atomic::\u{b2}Ordering::*;\n", &[]),
-    ("SPELLING: a mark outside ASCII after `as`", FILL, "use std::sync::atomic::Ordering as\u{301} O;\n", &["crates/kestrike/src/storage/fill.rs:1: Ordering as hides the sites it names from the matcher"]),
-    ("SPELLING: a word character outside ASCII after `as`", FILL, "use std::sync::atomic::Ordering as\u{b2} O;\n", &[]),
-    ("VARIANT: a mark outside ASCII after it", FILL, "fn peek() { Acquire\u{301} }\n", &["crates/kestrike/src/storage/fill.rs:1: Acquire outside an Ordering:: path hides its site from the matcher"]),
-    ("VARIANT: a word character outside ASCII before it", FILL, "fn peek() { \u{b2}Acquire }\n", &[]),
-    ("FORWARDER and an invocation: a mark outside ASCII before the name", FILL, "macro_rules! forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\n\u{301}forward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\n", &["crates/kestrike/src/storage/fill.rs: forward_fill_word! is not one arm ($name:ty, $fence:path) => {..} that its production invocations directly follow"]),
-    ("FORWARDER and an invocation: a word character outside ASCII before the name", FILL, "macro_rules! forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\n\u{b2}forward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\n", &["crates/kestrike/src/storage/fill.rs: \u{b2}forward_fill_word! receives std::sync::atomic::fence and holds no $fence call", "crates/kestrike/src/storage/fill.rs: forward_fill_word! holds a $fence call, and 0 of its 0 production invocations pass std::sync::atomic::fence"]),
-    ("a macro_rules! definition: a word character outside ASCII before it", FILL, "\u{b2}macro_rules! forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\nforward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\n", &["crates/kestrike/src/storage/fill.rs: line 5: a $fence call lies in no macro_rules! body", "crates/kestrike/src/storage/fill.rs: forward_fill_word! receives std::sync::atomic::fence and holds no $fence call"]),
-    ("a macro_rules! definition: a mark outside ASCII before it", FILL, "\u{301}macro_rules!forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\nforward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\n", &[]),
+    ("SPELLING: a mark outside ASCII after `as`", FILL, "use std::sync::atomic::Ordering as\u{301} O;\n", &[]),
+    ("VARIANT: a mark outside ASCII after it", FILL, "fn peek() { Acquire\u{301} }\n", &[]),
     ("a macro_rules! definition: a mark outside ASCII after a word before it", FILL, "x\u{301}macro_rules!forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\nforward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\n", &[]),
-    ("MACRO: a word character outside ASCII before the bang", FILL, "macro_rules! forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\nforward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\nspare\u{b2}!(forward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence););\n", &["crates/kestrike/src/storage/fill.rs: forward_fill_word! is invoked among another macro's tokens, which the matcher cannot expand", "crates/kestrike/src/storage/fill.rs: forward_fill_word! is not one arm ($name:ty, $fence:path) => {..} that its production invocations directly follow"]),
     ("MACRO: a mark outside ASCII before the bang", FILL, "macro_rules! forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\nforward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\nspare\u{301}!(forward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence););\n", &["crates/kestrike/src/storage/fill.rs: forward_fill_word! is not one arm ($name:ty, $fence:path) => {..} that its production invocations directly follow"]),
-    ("MACRO: a word character outside ASCII before `macro_rules`", FILL, "macro_rules! forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\nforward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\n\u{b2}macro_rules! spare { forward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence); }\n", &["crates/kestrike/src/storage/fill.rs: forward_fill_word! is not one arm ($name:ty, $fence:path) => {..} that its production invocations directly follow"]),
-    ("MACRO: a mark outside ASCII before `macro_rules`", FILL, "macro_rules! forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\nforward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\n\u{301}macro_rules! spare { forward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence); }\n", &["crates/kestrike/src/storage/fill.rs: forward_fill_word! is invoked among another macro's tokens, which the matcher cannot expand", "crates/kestrike/src/storage/fill.rs: forward_fill_word! is not one arm ($name:ty, $fence:path) => {..} that its production invocations directly follow"]),
     ("SPELLING: a comment with a character outside ASCII inside the match", FILL, "use std::sync::atomic::Ordering/*\u{e9}*/::*;\n", &["crates/kestrike/src/storage/fill.rs:1: Ordering     ::* hides the sites it names from the matcher"]),
     ("the callee's last character: `:`", FILL, "fn f() {\n    a:fence();\n}\n", &["crates/kestrike/src/storage/fill.rs:2: a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
     ("a forwarder invocation without its `;`", FILL, "macro_rules! forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\nforward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence)\n", &["crates/kestrike/src/storage/fill.rs:11: a fence path named outside a call hides the sites it names from the matcher", "crates/kestrike/src/storage/fill.rs: forward_fill_word! holds a $fence call, and 0 of its 1 production invocations pass std::sync::atomic::fence"]),
@@ -517,4 +588,67 @@ const DEFECT_ROWS: &[DefectRow] = &[
     ("a_forwarder_that_passes_another_fence_is_refused", FILL, "macro_rules! forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\nforward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::compiler_fence);\n", &["crates/kestrike/src/storage/fill.rs:11: a fence path named outside a call hides the sites it names from the matcher", "crates/kestrike/src/storage/fill.rs: forward_fill_word! holds a $fence call, and 0 of its 1 production invocations pass std::sync::atomic::fence"]),
     ("a fence name without `$` before `:`", FILL, "struct S {\n    acquire_fence: u8,\n}\n", &["crates/kestrike/src/storage/fill.rs:2: a fence path named outside a call hides the sites it names from the matcher"]),
     ("a_forwarder_that_is_not_one_arm_its_invocations_directly_follow_is_refused", FILL, "macro_rules! forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\nforward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\n#[cfg(all(test, loom))]\nforward_fill_word!(loom::sync::atomic::AtomicU64, loom::sync::atomic::fence);\n", &[]),
+    ("SPELLING: U+200E before `as`", FILL, "use std::sync::atomic::Ordering\u{200e} as O;\n", &["crates/kestrike/src/storage/fill.rs:1: Ordering\u{200e} as hides the sites it names from the matcher"]),
+    ("SPELLING: U+200F before `*`", FILL, "use std::sync::atomic::Ordering::\u{200f}*;\n", &["crates/kestrike/src/storage/fill.rs:1: Ordering::\u{200f}* hides the sites it names from the matcher"]),
+];
+
+#[rustfmt::skip]
+const REFUSED_ROWS: &[RefusedRow] = &[
+    ("ORDERING: a word character outside ASCII before it", FILL, "pub(crate) fn peek(state: &AtomicU64) -> u64 {\n    state.load(\u{b2}Ordering::Acquire)\n}\n", 2),
+    ("ORDERING: a word character outside ASCII after it", FILL, "pub(crate) fn peek(state: &AtomicU64) -> u64 {\n    state.load(Ordering::Acquire\u{b2})\n}\n", 2),
+    ("FENCE: a mark outside ASCII before the name", FILL, "fn extra() {\n    std::sync::atomic::\u{301}fence(Ordering::SeqCst);\n}\n", 2),
+    ("a definition's `fn`: a mark outside ASCII before the name", FILL, "fn \u{301}fence() {}\nfn extra() {\n    fence();\n}\n", 1),
+    ("a definition's `fn`: a character other than white space after it", FILL, "fn\u{b2} fence() {}\n", 1),
+    ("a hook's `S::`: a mark outside ASCII before it", GRACE, "trait Strength {\n    fn fence_pin() {}\n}\nfn pin<S: Strength>() {\n    \u{301}S::fence_pin();\n}\n", 5),
+    ("a hook's `S::`: a word character outside ASCII before it", GRACE, "trait Strength {\n    fn fence_pin() {}\n}\nfn pin<S: Strength>() {\n    \u{b2}S::fence_pin();\n}\n", 5),
+    ("a hook's definition: a word character outside ASCII after the name", GRACE, "trait Strength {\n    fn fence_pin\u{b2}() {}\n}\nfn pin<S: Strength>() {\n    S::fence_pin();\n}\n", 2),
+    ("CONSTANT: a word character outside ASCII before it", GRACE, "impl Strength for Sequential {\n    \u{b2}const VISIT: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) -> u64 {\n    r.load(S::VISIT)\n}\n", 2),
+    ("CONSTANT: a mark outside ASCII before it", GRACE, "impl Strength for Sequential {\n    \u{301}const VISIT: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) -> u64 {\n    r.load(S::VISIT)\n}\n", 2),
+    ("a constant's `S::NAME`: a word character outside ASCII before it", GRACE, "impl Strength for Sequential {\n    const VISIT: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) -> u64 {\n    r.load(\u{b2}S::VISIT)\n}\n", 5),
+    ("a definition's `fn`: a word character outside ASCII before it", FILL, "\u{b2}fn fence() {}\n", 1),
+    ("a hook's definition: a word character outside ASCII before `fn`", GRACE, "trait Strength {\n    \u{b2}fn fence_pin() {}\n}\nfn pin<S: Strength>() {\n    S::fence_pin();\n}\n", 2),
+    ("SPELLING: a word character outside ASCII before it", FILL, "use std::sync::atomic::\u{b2}Ordering::*;\n", 1),
+    ("SPELLING: a word character outside ASCII after `as`", FILL, "use std::sync::atomic::Ordering as\u{b2} O;\n", 1),
+    ("VARIANT: a word character outside ASCII before it", FILL, "fn peek() { \u{b2}Acquire }\n", 1),
+    ("FORWARDER and an invocation: a mark outside ASCII before the name", FILL, "macro_rules! forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\n\u{301}forward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\n", 11),
+    ("FORWARDER and an invocation: a word character outside ASCII before the name", FILL, "macro_rules! forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\n\u{b2}forward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\n", 11),
+    ("a macro_rules! definition: a word character outside ASCII before it", FILL, "\u{b2}macro_rules! forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\nforward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\n", 1),
+    ("a macro_rules! definition: a mark outside ASCII before it", FILL, "\u{301}macro_rules!forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\nforward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\n", 1),
+    ("MACRO: a word character outside ASCII before the bang", FILL, "macro_rules! forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\nforward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\nspare\u{b2}!(forward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence););\n", 12),
+    ("MACRO: a word character outside ASCII before `macro_rules`", FILL, "macro_rules! forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\nforward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\n\u{b2}macro_rules! spare { forward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence); }\n", 12),
+    ("MACRO: a mark outside ASCII before `macro_rules`", FILL, "macro_rules! forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\nforward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\n\u{301}macro_rules! spare { forward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence); }\n", 12),
+    ("SPELLING: U+00A0 before `as`", FILL, "use std::sync::atomic::Ordering\u{a0} as O;\n", 1),
+    ("SPELLING: U+00A0 before `*`", FILL, "use std::sync::atomic::Ordering::\u{a0}*;\n", 1),
+];
+
+#[rustfmt::skip]
+const ANGLE_ROWS: &[AngleRow] = &[
+    ("relay!(s.fetch_or(Ordering::AcqRel as u64::<, if n > 0 { Ordering::Relaxed } else { f }));", &[], &["Ordering::AcqRel before the last argument of fetch_or hides its site from the matcher"]),
+    ("relay!(s.fetch_or(Ordering::AcqRel as u64::<, Ordering::Relaxed));", &[], &["Ordering::AcqRel before the last argument of fetch_or hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release as Word<u8, u16>);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release | Word<u8, u16>);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("relay!(s.fetch_or(Ordering::AcqRel as u64 + < a < b => c, last >> ::tag));", &[], &["Ordering::AcqRel before the last argument of fetch_or hides its site from the matcher"]),
+    ("relay!(s.fetch_or(Ordering::AcqRel as u64 + < a < b > c, last >> ::tag));", &[], &["Ordering::AcqRel before the last argument of fetch_or hides its site from the matcher"]),
+    ("stringify!(s.fetch_or(Ordering::AcqRel as u64::< =>, Ordering::Relaxed >));", &[], &["Ordering::AcqRel before the last argument of fetch_or hides its site from the matcher"]),
+    ("stringify!(s.fetch_or(Ordering::AcqRel as u64::< >, Ordering::Relaxed >));", &[], &["Ordering::AcqRel before the last argument of fetch_or hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && Tag::<0> < bound && p < q, if n >> ::core::primitive::u8::MIN != 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && 'a' < limit && p < q, if n >> ::core::primitive::u8::MIN != 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && 1. < limit && n < m, if n >> ::core::primitive::u8::MIN != 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && 1.0 < limit && n < m, if n >> ::core::primitive::u8::MIN != 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(0, if Ordering::Release == o && bits<<<T as Trait<u8, u16>>::SHIFT == 0 { o } else { Ordering::Relaxed });", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(0, if Ordering::Release == o && bits << <T as Trait<u8, u16>>::SHIFT == 0 { o } else { Ordering::Relaxed });", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(Ordering::Release == o && < a, v > ::e);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, if Ordering::Release == <Result<u8, u16> as Pick>::ORDER { a } else { b });", &[(2, "Ordering::Release", "store")], &[]),
+    ("stringify!(x.store(Ordering::Release == o && << a, v >> ::e));", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("stringify!(x.store(Ordering::Release == o && < limit, v > ::e));", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release.keep::<u8 ==> 0, u16>());", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release.keep::<u8 == > 0, u16>());", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release.keep::<u8 --> 0, u16>());", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release.keep::<u8 - - > 0, u16>());", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release.keep::<fn(u8) -> u8, u16>());", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release.keep::<fn(u8) > u8, u16>());", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release.keep:: <u8, u16>());", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release.keep <u8, u16>());", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release.keep(g::<u8));", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release.keep::<u8);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
 ];

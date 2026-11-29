@@ -637,7 +637,7 @@ fn a_loom_failure_with_a_lone_surrogate_matches_no_literal() {
     let scratch = Scratch::new("weaken-surrogate");
     let interrupt = Interrupt::new();
     let launch = Launch::new(&interrupt);
-    let model = "mod m {\n    fn t() {\n        assert!(held(), \"\\ud800\");\n    }\n}\n";
+    let model = "mod m {\n    fn t() {\n        assert!(held(), r\"\\ud800\");\n    }\n}\n";
     let mut runner = modeled(&scratch, &launch, model);
     let output = failed_at("m::t", 3, "\\ud800");
     let (result, reason) = judged(&mut runner, "m::t", r#""\ud800""#, &output);
@@ -648,6 +648,27 @@ fn a_loom_failure_with_a_lone_surrogate_matches_no_literal() {
     );
     let (result, _) = judged(&mut runner, "m::t", r#""\\ud800""#, &output);
     assert_eq!(result, "\"killed\"");
+}
+
+#[test]
+fn a_model_source_that_is_no_rust_stops_the_run() {
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let output = failed_at("m::t", 3, "m");
+    for (space, stopped) in [('\u{a0}', true), (' ', false)] {
+        let scratch = Scratch::new("weaken-no-rust");
+        let model = format!("mod m {{\n    fn t() {{\n        assert!(held(),{space}\"m\");\n    }}\n}}\n");
+        let mut runner = modeled(&scratch, &launch, &model);
+        let judged = entry_judged(&mut runner, &Text::from("m::t"), r#""m""#, &output);
+        match judged {
+            Err(Halt::Stop { code: 2, reason }) if stopped => assert_eq!(
+                reason.to_string(),
+                format!("{MODEL}:3: {}", crate::rust_tokens::Reason::Gap)
+            ),
+            Ok((result, _)) if !stopped => assert_eq!(result, "\"killed\""),
+            other => panic!("{space:?}: {other:?}"),
+        }
+    }
 }
 
 /// A test the run looked up before any plant keeps the model text of that lookup, so its site is the

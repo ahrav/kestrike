@@ -16,7 +16,12 @@ scoped file holds no element that `analyzed` there lists as cut: each
 test-only element ends at the same offset under every reading that applies
 where it stands, at no `,` that may lie among its own generic arguments or
 closure parameters, and, unless it is an item or a statement, outside
-every macro's tokens. Sites are matched outside comments and literals. A
+every macro's tokens. Orderings are read from the file's tokens as the
+compiler's lexer yields them, outside comments, literals and test-only
+elements: an ordering is `Ordering`, `::` and a variant, each name compared
+with its `r#` dropped, and its call is the parenthesis group that directly
+holds it, its method the identifier behind a `.` before the group. Fence
+calls are matched outside comments and literals. A
 fence call is a call of a path, a leading `::` included, whose last
 segment holds `fence`, declarations and definitions
 aside. An `r#` directly before the fence name, with `::` before it, is
@@ -47,8 +52,12 @@ directly after it. The matcher reads the `op` of an ordering from the
 atomic method, called as `receiver.method(...)`, whose argument it is. A
 compare-exchange's success ordering is an `rmw` and its failure ordering a
 `load`, and `fetch_update`'s set and fetch orderings are an `rmw` and a
-`load`, each read by argument position while no earlier argument holds
-`<` or `>` outside brackets. The one ordering of a `load`, `store`, `swap`
+`load`, each read by argument position while no earlier entry of the
+call's group is `<`, `>`, `->` or `=>`. A call's arguments are split at
+each comma outside an angle list: a `<` behind `::` or behind a segment of
+an `as` path opens a list, a `<` where an operand may start opens one only
+where its `>` has `::` behind it, and every other `<` is an operator. The
+one ordering of a `load`, `store`, `swap`
 or `fetch_*` call other than `fetch_update` is its last argument: an
 ordering directly in the call's brackets before it is no site, and an
 `S::NAME` mention there leaves its constant unread. The `op` of a strength constant, a
@@ -161,7 +170,8 @@ keyword loads nothing. A module name may be a raw identifier.
   `($name:ty, $fence:path) => {..}` or that an invocation does not
   directly follow, or a macro that receives `std::sync::atomic::fence`
   and holds no `$fence` call;
-- `scope file`: a production file the kernel package includes by `#[path]`
+- `scope file`: a scoped file or a model source that is no Rust, once for
+  each file, with its line and the token reader's reason; a production file the kernel package includes by `#[path]`
   from any of its Rust sources, one named `.rs` included, that `files` lacks, a listed file the package does not include as
   production, a listed file that cannot be read, a file the package
   includes from outside the repository, an included file that no module
@@ -193,8 +203,8 @@ keyword loads nothing. A module name may be a raw identifier.
   its tests holds in no message literal of an assertion, a panic or an
   `expect` (the argument after one comma of `assert!` and
   `debug_assert!`, after two of their `_eq` and `_ne` forms, and the first
-  of `panic!`, `unreachable!` and `expect`, or any literal after a `<`, a
-  `>` or a `|` of the bracket's depth), as the whole literal, its text before the first `{`, or the
+  of `panic!`, `unreachable!` and `expect`, where the literal is the
+  argument's one token), as the whole literal, its text before the first `{`, or the
   text after one of its `: ` separators, or that more than one message
   literal of one model source holds; or a GenMC `failure` that is not
   the text of exactly one `c"..."` literal that is the last argument of a
