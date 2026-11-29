@@ -319,6 +319,20 @@ impl<'a, C> Episode<'a, C> {
         self.experiment_id.as_ref()
     }
 
+    /// What the custody marker reads of the episode's progress as it stands.
+    pub fn progress(&self) -> Progress {
+        Progress {
+            experiment_id: self.experiment_id.clone(),
+            terminal: self.terminal,
+            lost_creation: self.lost_creation.clone(),
+            template_gone: self.template_gone,
+            requested: self.requested_ns.is_some(),
+            restoration: self.restoration,
+        }
+    }
+}
+
+impl<C> Episode<'_, C> {
     /// Whether the episode observed its experiment's end.
     pub fn terminal(&self) -> bool {
         self.terminal
@@ -333,18 +347,6 @@ impl<'a, C> Episode<'a, C> {
     /// experiment shares.
     pub fn binding(&self) -> &Binding {
         &self.binding
-    }
-
-    /// What the custody marker reads of the episode's progress as it stands.
-    pub fn progress(&self) -> Progress {
-        Progress {
-            experiment_id: self.experiment_id.clone(),
-            terminal: self.terminal,
-            lost_creation: self.lost_creation.clone(),
-            template_gone: self.template_gone,
-            requested: self.requested_ns.is_some(),
-            restoration: self.restoration,
-        }
     }
 }
 

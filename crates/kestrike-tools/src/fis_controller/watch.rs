@@ -401,7 +401,7 @@ impl<C: Case> Episode<'_, C> {
 
     /// The case's first event `name` past `after` under the lane's profile and role, the record read
     /// behind it.
-    fn case_event<S: Seam>(
+    pub(super) fn case_event<S: Seam>(
         &mut self,
         seam: &mut S,
         record: &mut Record<'_>,
