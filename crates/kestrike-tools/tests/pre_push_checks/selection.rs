@@ -235,7 +235,6 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     let (repository, _) = fixture("no-base-held");
     let base = contract(&repository);
     let full = repository.commit(&[
-        ("scripts/chaos-receipt-replay.py", STUB),
         ("scripts/test-gameday-judge.py", STUB),
         (
             "crates/kestrike-tools/tests/host_stop_controller/mod.rs",
@@ -261,6 +260,7 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
         Check::Links,
         Check::LinksSelfTest,
         Check::Contract,
+        Check::Replay,
         Check::Judges,
     ]);
     assert_plan(
@@ -440,12 +440,11 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it() {
     }
     let (repository, _) = fixture("replay");
     let base = repository.commit(&[
-        ("chaos/ledger.json", "r\n"),
         ("chaos/READINESS.md", "r\n"),
         ("chaos/tools/validate_contract.py", STUB),
     ]);
     let before = repository.commit(&[("chaos/READINESS.md", "r\n\n")]);
-    let held = repository.commit(&[("scripts/chaos-receipt-replay.py", STUB)]);
+    let held = repository.commit(&[("chaos/ledger.json", "r\n")]);
     let head = repository.commit(&[("chaos/READINESS.md", "r\n\n\n")]);
     assert_plan(
         &repository,

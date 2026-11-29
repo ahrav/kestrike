@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use super::chaos_checks::{CONTRACT_CHECK, contract};
+use super::chaos_checks::{CONTRACT_CHECK, RUN, contract};
 use super::push::{Fixture, ZERO, finished, top};
 
 const REFUSED: &str = "holds what may be an AWS account number";
@@ -111,7 +111,7 @@ fn a_pushed_commit_with_an_account_number_fails_a_push_whose_tip_removed_it() {
         (test_receipt, r#"{"role": 123456789012}"#),
     ]);
     fx.git(&["rm", "-q", "--", "chaos/runs/linked/run.json", test_receipt]);
-    let head = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
+    let head = fx.commit(&[("chaos/runs/run/run.json", RUN)]);
     let run = fx.push(&[(&head, &base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
@@ -163,7 +163,7 @@ fn a_merged_side_branch_with_an_account_number_fails_the_push() {
     let fx = Fixture::new();
     let base = contract(&fx);
     let leaked = fx.commit(&[("chaos/runs/run/run.json", LEAK)]);
-    let side = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
+    let side = fx.commit(&[("chaos/runs/run/run.json", RUN)]);
     fx.git(&["checkout", "-q", "--detach", &base]);
     fx.commit(&[("chaos/survey.md", "main line\n")]);
     fx.git(&["merge", "-q", "--no-ff", "-m", "merge", &side]);
@@ -182,7 +182,7 @@ fn the_history_guard_skips_the_records_of_commits_the_destination_holds() {
     let start = contract(&fx);
     fx.git(&["update-ref", "refs/remotes/origin/main", &start]);
     fx.commit(&[("chaos/runs/run/run.json", LEAK)]);
-    let held = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
+    let held = fx.commit(&[("chaos/runs/run/run.json", RUN)]);
     fx.git(&["update-ref", "refs/remotes/origin/team/topic", &held]);
     let new = fx.commit(&[("crates/plain.rs", "a new branch\n")]);
     fx.git(&["checkout", "-q", "--detach", &start]);
@@ -204,7 +204,7 @@ fn a_new_ref_reads_the_records_of_commits_only_another_remote_holds() {
     fx.git(&["update-ref", "refs/remotes/origin/fork/x", &leaked]);
     fx.git(&["config", "remote.origin/fork.url", "elsewhere"]);
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
-    let head = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
+    let head = fx.commit(&[("chaos/runs/run/run.json", RUN)]);
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     let line = failed("chaos/runs/run/run.json", &leaked, REFUSED);
@@ -216,7 +216,7 @@ fn the_history_guard_reads_pathspecs_whatever_mode_the_push_set() {
     let mut fx = Fixture::new();
     let base = contract(&fx);
     let leaked = fx.commit(&[("chaos/runs/run/run.json", LEAK)]);
-    let head = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
+    let head = fx.commit(&[("chaos/runs/run/run.json", RUN)]);
     // Git refuses the literal mode beside any other, so only a guard that clears every mode reads the record.
     for mode in [
         "GIT_LITERAL_PATHSPECS",
