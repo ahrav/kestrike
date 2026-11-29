@@ -906,6 +906,8 @@ mod release_unwind_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod remove;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod remove_pool_gate_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod remove_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reservation_pinned_extent_tests;
