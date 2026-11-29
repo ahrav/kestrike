@@ -66,6 +66,10 @@ impl Deadlines {
         self.run = deadline;
     }
 
+    pub fn run(&self) -> Option<f64> {
+        self.run
+    }
+
     /// The end of a window of `length` seconds from one reading, cut at the run's deadline.
     ///
     /// # Errors

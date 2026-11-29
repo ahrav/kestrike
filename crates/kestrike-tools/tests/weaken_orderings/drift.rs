@@ -2,10 +2,39 @@
 //! restore of the plant it replaced.
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
 
 use super::fixture::*;
 use super::standins::scoped_files;
+
+/// The FIFO exposes each catalog reopen as a new writer connection.
+#[test]
+fn a_run_reads_its_catalog_once_and_selects_from_the_bytes_the_check_read() {
+    let fixture = Fixture::new("catalog-once");
+    let (fifo, seeded) = fixture.piped_catalog();
+    let mut running = fixture.start(&["word-install"], &fixture.work("work"), plan(&[]));
+    let mut writer = writer_of(&fifo, &mut running).expect("the check reads the catalog");
+    let later = fixture.base.join("catalog.later");
+    fifo_at(&later);
+    fs::rename(&later, &fifo).expect("a new FIFO takes the path");
+    writer.write_all(&seeded).expect("written");
+    drop(writer);
+    let again = writer_of(&fifo, &mut running);
+    let reread = again.is_some();
+    if let Some(mut writer) = again {
+        let _ = writer.write_all(br#"{"files": [], "rows": []}"#);
+    }
+    let status = running.wait(Duration::from_secs(120));
+    assert_eq!(status.code(), Some(0), "{}", fixture.halt_line());
+    assert!(!reread, "the run read the catalog once");
+    let report = read_json(&fixture.resolved("work").join("report.json"));
+    assert_eq!(
+        string(get(get(get(&report, "rows"), "word-install"), "result")),
+        "skipped"
+    );
+}
 
 fn privileged() -> bool {
     // SAFETY: `geteuid` takes no argument and touches no memory of the caller.
