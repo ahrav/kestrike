@@ -18,7 +18,7 @@ use super::clock::Clock;
 use super::ending::Closing;
 use super::episode::{EPISODE, Scene};
 use super::fis::{Fis, Stage};
-use super::service::{Run, Seen};
+use super::service::Run;
 use super::{tree, value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,7 +33,6 @@ pub(crate) enum Act {
     Panic,
     Look(PathBuf),
     Plant(PathBuf, PathBuf),
-    FailClock,
 }
 
 #[derive(Clone, Debug)]
@@ -63,16 +62,6 @@ impl Tap {
             when,
             act,
             behind: None,
-        }
-    }
-
-    pub(crate) fn behind(verb: &'static str, behind: &'static str, when: When, act: Act) -> Self {
-        Self {
-            verb,
-            count: 1,
-            when,
-            act,
-            behind: Some(behind),
         }
     }
 
@@ -136,7 +125,6 @@ impl Tapped<'_> {
                     }
                     std::os::unix::fs::symlink(target, link).expect("the link is planted");
                 }
-                Act::FailClock => self.stage.plane.clock.fail(),
             }
         }
     }
@@ -302,11 +290,9 @@ pub(crate) struct Closed {
     pub(crate) out: String,
     pub(crate) err: String,
     pub(crate) receipt: Option<Vec<u8>>,
-    pub(crate) receipt_path: PathBuf,
     pub(crate) marker: Option<Vec<u8>>,
     pub(crate) marker_path: PathBuf,
     pub(crate) calls: Vec<String>,
-    pub(crate) seen: Seen,
     pub(crate) stopped: Vec<String>,
     pub(crate) deleted: Vec<String>,
     pub(crate) looked: Vec<Option<String>>,
@@ -370,10 +356,6 @@ impl Closed {
     pub(crate) fn count(&self, call: &str) -> usize {
         self.calls.iter().filter(|made| *made == call).count()
     }
-
-    pub(crate) fn line(&self) -> String {
-        self.out.clone()
-    }
 }
 
 fn shown(value: Option<&Value>, key: &str, section: &Object) -> String {
@@ -428,7 +410,7 @@ impl Scene {
         };
         let mut fis: Fis = self.fis(run.plan, run.lane);
         fis.signal = run.signal;
-        let (seen, service) = run.aws.service(self.plane.clock.clone());
+        let (_, service) = run.aws.service(self.plane.clock.clone());
         fis.service = Some(service);
         for answer in run.answers {
             self.plane.judges.answer(answer);
@@ -510,10 +492,8 @@ impl Scene {
             err: String::from_utf8(err).expect("the receipt's line is UTF-8"),
             receipt: fs::read(&receipt_path).ok(),
             marker: fs::read(&marker_path).ok(),
-            receipt_path,
             marker_path,
             calls: fis.calls(),
-            seen: seen.borrow().clone(),
             stopped: fis.sent("stop-experiment", "--id"),
             deleted: fis.sent("delete-experiment-template", "--id"),
             looked,

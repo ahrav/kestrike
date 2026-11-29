@@ -899,7 +899,7 @@ fn a_signal_stored_behind_a_return_of_the_run_is_recorded_ahead_of_its_error() {
         vec![Tap::signal(START, 1, When::After)],
     );
     interrupted(&closed, "the start's decoding", false);
-    assert_eq!(closed.count("fis get-experiment") > 0, true);
+    assert!(closed.count("fis get-experiment") > 0);
     assert_eq!(
         closed.stopped,
         ["EXP1"],
