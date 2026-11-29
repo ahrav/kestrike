@@ -770,17 +770,24 @@ fn a_get_on_a_volume_that_reads_ahead_submits_a_command_ahead_and_delivers_every
     }
 }
 
-/// Submitting a read's last command ends its grant demand even when the volume has spare read-ahead depth; the grant pass stays idle while that command is outstanding.
+/// Submitting a read's last command ends its grant demand even when the volume has spare read-ahead depth; the grant pass stays idle while that command is outstanding. One read command covers the object, so the volume answers the read's grant Exhausted: over a hold of 20 turns and one of 64 on another link seed, no turn schedules a grant pass, the held command stays the device's last read, the volume submits nothing ahead and the GET stays undecided. The hold of no turn is the control: the same GET, its command released at once, completes with the same bytes.
 #[test]
 fn a_read_whose_last_command_is_outstanding_leaves_no_grant_pass_pending() {
     let object = payload(4_000, 9);
-    for ahead in [1, 3] {
+    for (held_turns, seed, ahead) in [
+        (20, 15, 1),
+        (20, 15, 3),
+        (64, 16, 1),
+        (64, 16, 3),
+        (0, 15, 1),
+        (0, 15, 3),
+    ] {
         let storage = crate::storage::owner_fixture::storage_reading_ahead_by(8, ahead);
         let buffers = arena(4 * (2 + u32::from(ahead)));
         let receive = pool();
         let client_pool = pool();
         let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-        let (client_end, owner_end, net) = network(64, 8384, 15, [Faults::default(); 2]);
+        let (client_end, owner_end, net) = network(64, 8384, seed, [Faults::default(); 2]);
         let (mut owner, control) = start(
             &storage,
             &buffers,
@@ -800,7 +807,7 @@ fn a_read_whose_last_command_is_outstanding_leaves_no_grant_pass_pending() {
             .get(key(1), 64, 1 << 20, turn * 100, 5_000_000)
             .unwrap();
         let (token, mut turn) = hold_next_read(&mut client, &mut owner, &control, &net, turn);
-        for _ in 0..20 {
+        for held in 0..held_turns {
             round(&mut [
                 Act::new(Actor::Link(0), &mut || net.borrow_mut().advance(turn)),
                 Act::new(Actor::Client(0), &mut || {
@@ -810,10 +817,25 @@ fn a_read_whose_last_command_is_outstanding_leaves_no_grant_pass_pending() {
             ]);
             assert!(
                 !owner.grant_pending(),
-                "the grant pass idles while the last command is held, {ahead} ahead"
+                "the grant pass idles while the last command is held, after held turn {held} of {held_turns}, {ahead} ahead"
             );
             turn += 1;
         }
+        assert_eq!(
+            last_read(&control),
+            Some(token),
+            "the read's one command stays the last read through {held_turns} held turns, {ahead} ahead"
+        );
+        assert_eq!(
+            owner.volume_report().reads_ahead,
+            0,
+            "the volume has no command ahead to add for a one-command object, {held_turns} held turns, {ahead} ahead"
+        );
+        assert_eq!(
+            client.outcome(id),
+            None,
+            "the GET is undecided while its command is held, {held_turns} held turns, {ahead} ahead"
+        );
         control.release(token);
         let mut bytes = Vec::new();
         drive(
@@ -829,8 +851,12 @@ fn a_read_whose_last_command_is_outstanding_leaves_no_grant_pass_pending() {
             },
         );
         collect(&mut client, id, &mut bytes);
-        assert_eq!(client.outcome(id), Some(Outcome::Complete), "{ahead} ahead");
-        assert_eq!(bytes, object, "{ahead} ahead");
+        assert_eq!(
+            client.outcome(id),
+            Some(Outcome::Complete),
+            "{held_turns} held turns, {ahead} ahead"
+        );
+        assert_eq!(bytes, object, "{held_turns} held turns, {ahead} ahead");
     }
 }
 
@@ -912,6 +938,13 @@ pub(super) fn read_custody(buffers: &BufferArena<TestPlatform>) -> u32 {
 /// A chunk the receipt passed stays retained while the link holds a reference to it, so with every return withheld a read stops at two buffers, holding no more than two at any turn, whatever the client acknowledged. Once the link returns its references with no further ACK or receive, the owner drops the chunks in its next turns, grants the read's next command and finishes the GET with exact bytes and one version; the request then drains.
 #[test]
 fn a_withheld_return_stops_the_read_at_two_buffers_until_the_device_returns() {
+    for at_delivery_before_the_turn in [true, false] {
+        a_withheld_return_stops_the_read(at_delivery_before_the_turn);
+    }
+}
+
+/// The run of the test above. The link goes back to returning at delivery before the one observed owner turn when `at_delivery_before_the_turn`, and otherwise after it, so that the turn's own sends are withheld too and return with a second release.
+fn a_withheld_return_stops_the_read(at_delivery_before_the_turn: bool) {
     use super::link::TxRelease;
     let object = payload(45_000, 31);
     let storage = storage(8);
@@ -965,14 +998,17 @@ fn a_withheld_return_stops_the_read_at_two_buffers_until_the_device_returns() {
         "the client took what the two buffers held"
     );
     let pending = nets[0].borrow().pending(1);
+    let received = owner.report().received;
     let before = last_read(&control);
     nets[0].borrow_mut().release_tx();
-    nets[0].borrow_mut().set_tx_release(TxRelease::AtDelivery);
+    if at_delivery_before_the_turn {
+        nets[0].borrow_mut().set_tx_release(TxRelease::AtDelivery);
+    }
     // The returns alone restart the read: the owner's next turn drops both chunks and grants the next command before any frame arrives.
     owner.poll(turn * 100);
     assert_eq!(
-        nets[0].borrow().pending(1),
-        pending,
+        (nets[0].borrow().pending(1), owner.report().received),
+        (pending, received),
         "no frame reached the owner"
     );
     assert_ne!(
@@ -981,6 +1017,10 @@ fn a_withheld_return_stops_the_read_at_two_buffers_until_the_device_returns() {
         "a dropped chunk let the read's next command go out"
     );
     assert!(read_custody(&buffers) <= 2);
+    if !at_delivery_before_the_turn {
+        nets[0].borrow_mut().release_tx();
+        nets[0].borrow_mut().set_tx_release(TxRelease::AtDelivery);
+    }
     drive(
         &mut [&mut client],
         &mut owner,
@@ -5081,11 +5121,11 @@ fn a_cold_restart_changes_the_session_and_starts_cold() {
     );
 }
 
-/// With maintenance funded, the first turn runs one storage maintenance call within its work steps; a call that finds no more work rests the stage for `MAINTAIN_REST_US` microseconds of turn time, an invalidation forwarded through the owner ends the rest so the next turn calls again, and zero work keeps the stage idle.
+/// With maintenance funded, the first turn runs one storage maintenance call within its work steps; a call that finds no more work rests the stage for `MAINTAIN_REST_US` microseconds of turn time, an invalidation forwarded through the owner, inside the first rest or a later one, clears the rest deadline so the next turn, still inside the rest, calls again, and zero work keeps the stage idle.
 #[test]
 fn the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done() {
     let object = payload(900, 31);
-    for funded in [true, false] {
+    for (funded, invalidates_in_the_first_rest) in [(true, false), (true, true), (false, false)] {
         let storage = storage(8);
         let buffers = arena(8);
         let receive = pool();
@@ -5143,10 +5183,48 @@ fn the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done() {
             now += 100;
         }
         let rested_at = rested_at.expect("the storage reports no more work within twenty turns");
-        assert!(rested_at >= 100, "the first turn calls");
         let calls = owner.report().maintained;
+        assert!(rested_at >= 100 && calls >= 1, "the first turn calls");
         // The clean call ran on the turn before the first rested one.
         let rest_ends = rested_at - 100 + MAINTAIN_REST_US;
+        assert_eq!(
+            owner.maintain_rest_until_us(),
+            Some(rest_ends),
+            "the rest runs MAINTAIN_REST_US from the last call's turn"
+        );
+        assert!(
+            rested_at + 100 < rest_ends,
+            "the next turn lies inside the rest"
+        );
+        if invalidates_in_the_first_rest {
+            owner
+                .invalidate(&key(1), 2, &mut crate::storage::WorkBudget::new(1024))
+                .expect("the object is resident");
+            assert_eq!(
+                owner.maintain_rest_until_us(),
+                None,
+                "a successful owner-forwarded invalidation clears the first rest's deadline"
+            );
+            owner.poll(rested_at + 100);
+            assert_eq!(
+                owner.report().maintained,
+                calls + 1,
+                "an invalidation inside the first rest ends it: the next turn calls"
+            );
+            assert_eq!(owner.report().maintenance_refused, 0);
+            continue;
+        }
+        owner.poll(rested_at + 100);
+        assert_eq!(
+            owner.report().maintained,
+            calls,
+            "the next turn, inside the rest, makes no call"
+        );
+        assert_eq!(
+            owner.maintain_rest_until_us(),
+            Some(rest_ends),
+            "the rest deadline stands"
+        );
         owner.poll(rest_ends - 1);
         assert_eq!(
             owner.report().maintained,
@@ -5168,6 +5246,11 @@ fn the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done() {
         owner
             .invalidate(&key(1), 2, &mut crate::storage::WorkBudget::new(1024))
             .expect("the object is resident");
+        assert_eq!(
+            owner.maintain_rest_until_us(),
+            None,
+            "a successful owner-forwarded invalidation clears the rest deadline"
+        );
         owner.poll(rest_ends + 2);
         assert_eq!(
             owner.report().maintained,

@@ -3461,26 +3461,42 @@ fn resent_fragments_add_no_credit() {
     });
 }
 
+/// Uploads a three-fragment object under key 6, supplies every fragment and turns until the owner's volume has a
+/// write submitted and not done. The supplied fragments hold source slots once supplied and, under the fixture's
+/// listed order, still at that turn.
+fn upload_with_a_write_in_flight(scene: &mut Scene<'_, '_>) -> RequestId {
+    let object = payload(3 * FRAGMENT, 83);
+    let id = upload(scene, 6, &object, 30_000_000);
+    for index in 0..3u32 {
+        scene.clients[0]
+            .supply(id, index, fragment(&object, index))
+            .unwrap();
+    }
+    assert!(held(scene) > 0, "the supplied fragments hold source slots");
+    let mut writing = false;
+    for _ in 0..20 {
+        drive(scene, 1);
+        let volume = scene.owner.volume_report();
+        if volume.writes_submitted > volume.writes_done {
+            writing = true;
+            break;
+        }
+    }
+    assert!(writing, "the owner's volume has a write in flight");
+    // A generated order may deliver the receipts that free the slots before the first write is seen in flight.
+    if crate::sim::round::legacy() {
+        assert!(
+            held(scene) > 0,
+            "source slots are still held at the turn of the write in flight"
+        );
+    }
+    id
+}
+
 #[test]
 fn an_owner_close_during_writes_ends_the_upload_unknown_and_frees_its_slots() {
     scene(&PRINCIPALS, |mut scene| {
-        let object = payload(3 * FRAGMENT, 83);
-        let id = upload(&mut scene, 6, &object, 30_000_000);
-        for index in 0..3u32 {
-            scene.clients[0]
-                .supply(id, index, fragment(&object, index))
-                .unwrap();
-        }
-        let mut writing = false;
-        for _ in 0..20 {
-            drive(&mut scene, 1);
-            let volume = scene.owner.volume_report();
-            if volume.writes_submitted > volume.writes_done {
-                writing = true;
-                break;
-            }
-        }
-        assert!(writing, "the owner closes during writes");
+        let id = upload_with_a_write_in_flight(&mut scene);
         scene.owner.close(scene.turn * 100);
         for _ in 0..2_000 {
             drive(&mut scene, 1);
@@ -3504,6 +3520,32 @@ fn an_owner_close_during_writes_ends_the_upload_unknown_and_frees_its_slots() {
         drive(&mut scene, 4);
         assert_eq!(held(&scene), 0);
         assert!(scene.clients[0].retire(id));
+    });
+}
+
+/// The control for the close: the same upload with the owner left open publishes, and `retire` releases it with
+/// no abandon, so the `Unknown` outcome and the held retirement above are the close's.
+#[test]
+fn the_same_upload_with_the_owner_open_publishes_and_retires_with_no_abandon() {
+    scene(&PRINCIPALS, |mut scene| {
+        let id = upload_with_a_write_in_flight(&mut scene);
+        for _ in 0..2_000 {
+            drive(&mut scene, 1);
+            if scene.clients[0].put_outcome(id).is_some() {
+                break;
+            }
+        }
+        assert_eq!(
+            scene.clients[0].put_outcome(id),
+            Some(UploadOutcome::Published),
+            "with the owner open the upload publishes"
+        );
+        assert!(
+            scene.clients[0].retire(id),
+            "a published upload retires with no abandon"
+        );
+        drive(&mut scene, 4);
+        assert_eq!(held(&scene), 0, "every source slot is free");
     });
 }
 

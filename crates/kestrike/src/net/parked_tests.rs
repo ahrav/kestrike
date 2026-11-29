@@ -20,7 +20,7 @@ use super::requests::RequestId;
 use super::upload::UploadOutcome;
 
 /// The key every test uploads.
-const NAME: u8 = 6;
+pub(super) const NAME: u8 = 6;
 
 fn fragment(object: &[u8], index: u32) -> &[u8] {
     let start = index as usize * FRAGMENT;
@@ -28,7 +28,7 @@ fn fragment(object: &[u8], index: u32) -> &[u8] {
 }
 
 /// `turns` turns that poll both clients before the owner.
-fn drive(scene: &mut Scene<'_, '_>, turns: u64) {
+pub(super) fn drive(scene: &mut Scene<'_, '_>, turns: u64) {
     for _ in 0..turns {
         scene.turn_with(&mut [
             (Actor::Client(0), &mut |clients, _, now| {
@@ -44,7 +44,7 @@ fn drive(scene: &mut Scene<'_, '_>, turns: u64) {
 /// Client 0's upload of a two-fragment object under key [`NAME`], prepared
 /// with its first fragment supplied, so the fill stays open until the
 /// second fragment arrives.
-fn open_upload(scene: &mut Scene<'_, '_>) -> (RequestId, Vec<u8>) {
+pub(super) fn open_upload(scene: &mut Scene<'_, '_>) -> (RequestId, Vec<u8>) {
     let object = payload(2 * FRAGMENT, 61);
     let id = upload(scene, NAME, &object, 30_000_000);
     scene.clients[0]

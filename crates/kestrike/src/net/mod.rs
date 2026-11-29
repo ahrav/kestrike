@@ -133,6 +133,8 @@ mod envelope_tests;
 mod failing_transport_tests;
 mod fetch;
 #[cfg(test)]
+mod fetch_lease_reserve_tests;
+#[cfg(test)]
 mod fetch_tests;
 mod frame;
 #[cfg(any(test, fuzzing))]
@@ -208,12 +210,24 @@ mod owner;
 #[cfg(test)]
 pub(crate) use owner::tests as owner_tenure_tests;
 #[cfg(test)]
+mod owner_device_return_tests;
+#[cfg(test)]
 pub(crate) mod owner_drain_tests;
 #[cfg(test)]
 mod owner_entry_tests;
 #[cfg(test)]
+mod owner_grant_bound_tests;
+#[cfg(test)]
+mod owner_maintain_rest_tests;
+#[cfg(test)]
+mod owner_peer_queue_pressure_tests;
+#[cfg(test)]
+mod owner_start_refusal_budget_tests;
+#[cfg(test)]
 pub(crate) mod owner_tests;
 mod owner_view;
+#[cfg(test)]
+mod owner_view_contradiction_tests;
 mod pace;
 #[cfg(test)]
 mod pace_model_tests;
@@ -223,8 +237,12 @@ mod packed_scene_tests;
 mod packed_tests;
 mod packet;
 #[cfg(test)]
+mod packet_data_cap_tests;
+#[cfg(test)]
 mod packet_tests;
 mod parked;
+#[cfg(test)]
+mod parked_joins_off_tests;
 #[cfg(test)]
 mod parked_tests;
 #[cfg(test)]
@@ -237,6 +255,8 @@ mod prepare_ttl_tests;
 mod put;
 #[cfg(test)]
 mod put_at_get_row_tests;
+#[cfg(test)]
+mod put_command_quota_tests;
 #[cfg(test)]
 mod put_conflict_tests;
 #[cfg(test)]
@@ -276,6 +296,8 @@ mod serve_data_crc_tests;
 #[cfg(test)]
 mod serve_linger_tests;
 #[cfg(test)]
+mod serve_logical_end_tests;
+#[cfg(test)]
 mod serve_search_tests;
 #[cfg(test)]
 mod serve_tests;
@@ -288,6 +310,8 @@ mod serving_tests;
 mod session;
 #[cfg(test)]
 mod session_bootstrap_floor_tests;
+#[cfg(test)]
+mod session_older_boot_hello_tests;
 #[cfg(test)]
 mod session_repeat_confirm_tests;
 #[cfg(test)]
