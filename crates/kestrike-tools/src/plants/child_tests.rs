@@ -8,7 +8,10 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{Halt, Logged, Staged, Stopped, counts, logged, verdict_texts};
+use super::{
+    Halt, Logged, QUESTION_BOUND, Staged, Stopped, counts, filled, last_line, logged, sampled,
+    verdict_texts,
+};
 use crate::paths::tests::Scratch;
 use crate::plants::tests::Opens;
 use crate::process::Interrupt;
@@ -123,18 +126,13 @@ fn the_question_reads_the_helper_s_answer_or_its_last_error_line() {
     let scratch = Scratch::new("question");
     let script = r#"#!/bin/sh
 case "$#" in
-4) echo '["held", "failed"]' ;;
-*) read -r size; read -r line; if [ "$line" = yes ]; then echo true; else echo 'Traceback' >&2; echo 'TypeError: no' >&2; exit 1; fi ;;
+7) echo '["held", "failed"]' ;;
+*) read -r line < "/dev/fd/$7"; if [ "$line" = yes ]; then echo true; else echo 'Traceback' >&2; echo 'TypeError: no' >&2; exit 1; fi ;;
 esac
 "#;
     let env = stand_in(&scratch.0, script);
-    let helper = scratch.0.join("reproduce-test.py");
-    let staged = Staged {
-        env: &env,
-        dir: &scratch.0,
-        helper: &helper,
-        source: b"",
-    };
+    let names = names(&scratch.0);
+    let staged = staged(&env, &scratch.0, &names, [b"", b""]);
     let none = Interrupt::new();
     let results = verdict_texts(&staged, &none).expect("an answer");
     assert_eq!(results, [Text::from("held"), Text::from("failed")]);
@@ -156,6 +154,130 @@ esac
         [OsString::from("python3")],
         "the question's streams leave no name"
     );
+}
+
+/// The question passes the helper's source, the selector's source and the rerun's line on three
+/// descriptors, each as the bytes given, names both paths, and gives its own text on standard input,
+/// which starts with `import sys`; the stand-in, shell builtins alone, writes what it reads beside
+/// itself.
+#[test]
+fn the_question_passes_each_source_on_a_descriptor_of_its_own() {
+    let scratch = Scratch::new("question-sources");
+    let script = r#"#!/bin/sh
+IFS= read -r helper < "/dev/fd/$4" && IFS= read -r selector < "/dev/fd/$6" || exit 1
+IFS= read -r line < "/dev/fd/$7"
+IFS= read -r first
+printf '%s\n' "$2" "$3" "$5" "$helper" "$selector" "$line" "$first" > "${0%/*}/seen" || exit 1
+echo true
+"#;
+    let env = stand_in(&scratch.0, script);
+    let names = names(&scratch.0);
+    let sources: [&[u8]; 2] = [b"the helper\n", b"the selector\n"];
+    let staged = staged(&env, &scratch.0, &names, sources);
+    let line = Text::from("the line");
+    assert_eq!(counts(&staged, 1, &line, &Interrupt::new()), Ok(true));
+    assert_eq!(
+        std::fs::read_to_string(scratch.0.join("seen")).expect("the stand-in's copy reads"),
+        format!(
+            "-\n{}\n{}\nthe helper\nthe selector\nthe line\nimport sys\n",
+            names[0].display(),
+            names[1].display()
+        )
+    );
+}
+
+/// `stream` is a new file of `scratch` that holds `bytes`, opened for reading and writing.
+fn stream(scratch: &Scratch, bytes: &[u8]) -> File {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(scratch.0.join("stream"))
+        .expect("the stream is made");
+    file.write_all(bytes).expect("the stream is written");
+    file
+}
+
+/// A stream is read from its start to its length whatever its offset, which stays where it stands,
+/// away from the start and from the end. One whose length passes the bound is refused by its measured
+/// length; where the file system and the file size limit take a length of 4 TiB, that length is
+/// refused too, before a byte of it is reserved.
+#[test]
+fn a_question_stream_is_read_whole_within_the_bound_and_refused_past_it() {
+    use std::io::Seek;
+    let scratch = Scratch::new("question-stream");
+    let mut file = stream(&scratch, b"an answer");
+    file.seek(std::io::SeekFrom::Start(3)).expect("an offset");
+    assert_eq!(sampled(&file).expect("the stream reads"), b"an answer");
+    assert_eq!(file.stream_position().expect("an offset"), 3);
+    file.set_len(QUESTION_BOUND).expect("the length is set");
+    assert_eq!(
+        sampled(&file).expect("a stream at the bound reads").len() as u64,
+        QUESTION_BOUND
+    );
+    file.set_len(QUESTION_BOUND + 1).expect("the length is set");
+    assert_eq!(
+        sampled(&file).expect_err("past the bound").to_string(),
+        format!("its output holds more than {QUESTION_BOUND} bytes")
+    );
+    if crate::fixtures::fits(1 << 42).is_ok() && file.set_len(1 << 42).is_ok() {
+        assert_eq!(
+            sampled(&file).expect_err("past the bound").to_string(),
+            format!("its output holds more than {QUESTION_BOUND} bytes")
+        );
+    }
+}
+
+/// The last line of a stream is the text after its last line break once its outer white space is
+/// stripped, for every line break `str.splitlines` knows, and a stream of white space has none.
+#[test]
+fn the_last_line_of_a_stream_is_what_stripping_and_splitting_gives() {
+    for text in [
+        "Traceback\nValueError: no\n",
+        "one\r\ntwo\r\n\r\n",
+        "one\rtwo",
+        "one\u{1c}two\u{1d}three\u{1e}four",
+        "one\u{85}two\u{2028}three\u{2029}four  \n",
+        "\n\n first\n\n\n\n last \u{b}\u{c}",
+        "alone",
+        " \n\t\u{1f}\u{85}",
+        "",
+    ] {
+        let expected = Text::from(text).strip().splitlines().last().cloned();
+        assert_eq!(last_line(text).map(Text::from), expected, "{text:?}");
+    }
+}
+
+/// A stream that ends before the length measured for it is a read error, and its prefix is no answer.
+#[test]
+fn a_question_stream_shorter_than_its_measured_length_is_a_read_error() {
+    let scratch = Scratch::new("question-short");
+    let file = stream(&scratch, b"true");
+    assert_eq!(filled(&file, 4).expect("the stream reads"), b"true");
+    assert_eq!(
+        filled(&file, 5).expect_err("an early end").kind(),
+        std::io::ErrorKind::UnexpectedEof
+    );
+}
+
+/// `names` are the paths of the helper and of the selector in `dir`, which need not stand there.
+fn names(dir: &Path) -> [PathBuf; 2] {
+    [dir.join("reproduce-test.py"), dir.join("select-tests.py")]
+}
+
+/// `staged` is the helper and the selector at `names` with the two sources given, its files in `dir`.
+fn staged<'a>(
+    env: &'a crate::environ::Environ,
+    dir: &'a Path,
+    names: &'a [PathBuf; 2],
+    sources: [&'a [u8]; 2],
+) -> Staged<'a> {
+    Staged {
+        env,
+        dir,
+        helper: (&names[0], sources[0]),
+        selector: (&names[1], sources[1]),
+    }
 }
 
 /// `stand_in` writes `script` as the `python3` of `dir` and returns an environment whose `PATH` holds
@@ -180,13 +302,8 @@ fn an_answer_that_is_no_utf_8_is_no_answer() {
         &scratch.0,
         "#!/bin/sh\nprintf '[\"held\", \"fa\\377iled\"]\\n'; echo 'printed bytes' >&2\n",
     );
-    let helper = scratch.0.join("reproduce-test.py");
-    let staged = Staged {
-        env: &env,
-        dir: &scratch.0,
-        helper: &helper,
-        source: b"",
-    };
+    let names = names(&scratch.0);
+    let staged = staged(&env, &scratch.0, &names, [b"", b""]);
     assert_eq!(
         verdict_texts(&staged, &Interrupt::new()),
         Err(Text::from("printed bytes"))
@@ -201,13 +318,8 @@ fn a_signal_recorded_before_the_question_starts_no_python3() {
     let scratch = Scratch::new("question-signal");
     let env = stand_in(&scratch.0, "#!/bin/sh\necho true\n");
     let opens = Opens::of(&scratch.0.join("python3"));
-    let helper = scratch.0.join("reproduce-test.py");
-    let staged = Staged {
-        env: &env,
-        dir: &scratch.0,
-        helper: &helper,
-        source: b"",
-    };
+    let names = names(&scratch.0);
+    let staged = staged(&env, &scratch.0, &names, [b"", b""]);
     let interrupt = Interrupt::new();
     assert_eq!(
         counts(&staged, 0, &Text::from("line"), &interrupt),
@@ -338,13 +450,8 @@ fn a_descendant_holding_the_question_s_streams_does_not_hold_the_answer() {
     let scratch = Scratch::new("question-descendant");
     let turns = Turns::at(&scratch.0);
     let env = stand_in(&scratch.0, HELD);
-    let helper = scratch.0.join("reproduce-test.py");
-    let staged = Staged {
-        env: &env,
-        dir: &scratch.0,
-        helper: &helper,
-        source: b"",
-    };
+    let names = names(&scratch.0);
+    let staged = staged(&env, &scratch.0, &names, [b"", b""]);
     let (sent, answered) = std::sync::mpsc::channel();
     let answer = std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -369,6 +476,65 @@ fn a_descendant_holding_the_question_s_streams_does_not_hold_the_answer() {
     );
 }
 
+/// The command writes a line to its standard output, appends a second line to the log by its name,
+/// and leaves a descendant that holds the standard output it was given. The run rewinds that open
+/// file description and reads the log through it, so it returns both lines and leaves the
+/// description's offset at the end of what it read: the descendant's later write lands after the
+/// second line.
+const SHARED: &str = r#"at=$1
+echo first
+echo more >> "$2.out"
+(
+    exec 4< "$at/release" 3> "$at/done" || exit 1
+    echo ready > "$at/ready" || exit 1
+    read -r go <&4 || exit 1
+    echo late
+    echo done >&3
+) &
+read -r ready < "$at/ready" && [ "$ready" = ready ] || exit 1
+"#;
+
+#[test]
+fn a_logged_command_s_output_is_read_through_the_description_its_descendant_holds() {
+    let scratch = Scratch::new("logged-shared");
+    let turns = Turns::at(&scratch.0);
+    let log = scratch.0.join("command");
+    let argv: Vec<OsString> = [
+        OsString::from("sh"),
+        OsString::from("-c"),
+        OsString::from(SHARED),
+        OsString::from("sh"),
+        scratch.0.clone().into_os_string(),
+        log.clone().into_os_string(),
+    ]
+    .to_vec();
+    let env = host_env();
+    let (sent, answered) = std::sync::mpsc::channel();
+    let answer = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let started = started(&log, &argv, &env, &scratch.0);
+            let _ = sent.send(logged(&started, &Interrupt::new()));
+        });
+        let answer = answered.recv_timeout(BOUND);
+        if answer.is_err() {
+            turns.stop();
+        }
+        answer
+    });
+    let read = match answer {
+        Ok(Ok(read)) => read,
+        other => panic!("the command's output is returned at its exit: {other:?}"),
+    };
+    assert_eq!(read, (0, String::from("first\nmore\n")));
+    turns.release();
+    assert_eq!(turns.ended(), b"done\n", "the descendant wrote and ended");
+    assert_eq!(
+        std::fs::read_to_string(super::suffixed(&log, ".out")).expect("the log reads"),
+        "first\nmore\nlate\n",
+        "the descendant's write lands at the offset the run's read left"
+    );
+}
+
 /// A logged command with no program creates neither log, so its names stay free for the next.
 #[test]
 fn an_empty_command_creates_no_log() {
@@ -389,15 +555,26 @@ fn an_empty_command_creates_no_log() {
     assert!(logged(&started(&log, &argv, &env, &scratch.0), &Interrupt::new()).is_ok());
 }
 
+/// The three signals a run handles, as the case of the child's mask names them itself.
+const HANDLED: [i32; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+
 /// A logged child starts with SIGINT, SIGTERM and SIGHUP unblocked even when the thread that starts it
-/// holds them blocked.
+/// holds them blocked; the thread blocks the three by their numbers.
 #[test]
 fn a_logged_child_starts_with_the_handled_signals_unblocked() {
     let scratch = Scratch::new("logged-mask");
     let (log, env) = (scratch.0.join("sweep"), host_env());
     let work = scratch.0.clone();
     let blocked = std::thread::spawn(move || {
-        let handled = crate::process::handled_set();
+        // SAFETY: `sigemptyset` initializes the zeroed set and `sigaddset` adds valid signal numbers.
+        let handled = unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            for signal in HANDLED {
+                libc::sigaddset(&mut set, signal);
+            }
+            set
+        };
         // SAFETY: `handled` is an initialized set and a null old set makes the call write nothing back.
         let status =
             unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &handled, std::ptr::null_mut()) };
@@ -411,11 +588,152 @@ fn a_logged_child_starts_with_the_handled_signals_unblocked() {
     assert_eq!(code, 0);
     let mask = u64::from_str_radix(out.trim().trim_start_matches("SigBlk:").trim(), 16)
         .expect("a hexadecimal mask");
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+    for signal in HANDLED {
         assert_eq!(
             mask & (1 << (signal - 1)),
             0,
             "signal {signal} is unblocked"
         );
+    }
+}
+
+/// The selector's source the cases under the host's interpreter send: the name the helper's first
+/// verdict text is read from.
+const SENT_SELECTOR: &[u8] = b"NAME = 'held'\n";
+
+/// A source that fails any load that runs it.
+const RAISES: &str = "raise RuntimeError('the file as it stands')\n";
+
+/// The directories of one question under the host's `python3`: `bin`, the one entry of `PATH`, whose
+/// `python3` changes into `here` and becomes `/usr/bin/python3`, so `here` is the interpreter's
+/// invoking directory; `staged`, which holds the two staged names; and `modules`. A host with no
+/// `/usr/bin/python3` fails each case that asks.
+struct Host {
+    scratch: Scratch,
+    env: crate::environ::Environ,
+    names: [PathBuf; 2],
+}
+
+impl Host {
+    fn new(label: &str) -> Self {
+        let scratch = Scratch::new(label);
+        for dir in ["bin", "here", "staged", "modules"] {
+            std::fs::create_dir(scratch.0.join(dir)).expect("a directory of the case is made");
+        }
+        let here = scratch.0.join("here");
+        let here = here.to_str().expect("the scratch path is text");
+        assert!(!here.contains('\''), "{here} is quoted whole");
+        let env = stand_in(
+            &scratch.0.join("bin"),
+            &format!("#!/bin/sh\ncd '{here}' && exec /usr/bin/python3 \"$@\"\n"),
+        );
+        let names = names(&scratch.0.join("staged"));
+        Self {
+            scratch,
+            env,
+            names,
+        }
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.scratch.0.join(name)
+    }
+
+    /// `asks` sends `helper` and [`SENT_SELECTOR`] and asserts the three answers they give: the verdict
+    /// texts, a rerun of exit 0 that counts and a rerun of exit 1 that does not.
+    fn asks(&self, helper: &str, row: &str) {
+        let sources = [helper.as_bytes(), SENT_SELECTOR];
+        let staged = staged(&self.env, &self.scratch.0, &self.names, sources);
+        let none = Interrupt::new();
+        assert_eq!(
+            verdict_texts(&staged, &none),
+            Ok([Text::from("held"), Text::from("reproduced")]),
+            "{row}"
+        );
+        let held = Text::from("held");
+        assert_eq!(counts(&staged, 0, &held, &none), Ok(true), "{row}");
+        assert_eq!(counts(&staged, 1, &held, &none), Ok(false), "{row}");
+    }
+}
+
+/// `loads` is a helper's source: `first`, then a load of the selector from the path the Python
+/// expression `at` gives, under the module name `select_tests`, with the first verdict text read from
+/// the selector's `NAME`.
+fn loads(first: &str, at: &str) -> String {
+    format!(
+        "import importlib.util, os\n{first}\
+         spec = importlib.util.spec_from_file_location('select_tests', {at})\n\
+         selector = importlib.util.module_from_spec(spec)\n\
+         spec.loader.exec_module(selector)\n\
+         RESULTS = {{0: selector.NAME, 1: 'reproduced'}}\n\
+         def reported(code, line):\n    return line == RESULTS[code]\n"
+    )
+}
+
+/// The selector's path as a helper spells it: the name beside the helper's own file.
+const BESIDE: &str = "os.path.join(os.path.dirname(__file__), 'select-tests.py')";
+
+/// Under the host's interpreter the answers come from the two sources sent, whatever stands at the
+/// staged names: files that raise at their load, and no file.
+#[test]
+fn the_host_s_python_answers_from_the_sent_sources_whatever_the_staged_files_hold() {
+    let host = Host::new("question-host-sent");
+    let helper = loads("", BESIDE);
+    for name in &host.names {
+        std::fs::write(name, RAISES).expect("a staged file is written");
+    }
+    host.asks(&helper, "staged files that raise");
+    for name in &host.names {
+        std::fs::remove_file(name).expect("a staged file is removed");
+    }
+    host.asks(&helper, "no staged file");
+}
+
+/// A `json.py` of the invoking directory that raises is imported by no question, with a file named
+/// `-` beside it, which makes the interpreter name that directory by its whole path, and with none.
+#[test]
+fn the_host_s_python_imports_no_module_of_an_invoking_directory_named_by_its_whole_path() {
+    let host = Host::new("question-host-here");
+    let helper = loads("import json\n", BESIDE);
+    std::fs::write(host.at("here/json.py"), RAISES).expect("the module is written");
+    host.asks(&helper, "no file named `-`");
+    std::fs::write(host.at("here/-"), "").expect("the file is written");
+    host.asks(&helper, "a file named `-`");
+}
+
+/// A staged selector that is a link to a module the helper imports by name, from a directory
+/// `PYTHONPATH` names, leaves that import its own file: the helper reads `STAMP` from the module and
+/// `NAME` from the selector sent.
+#[test]
+fn the_host_s_python_leaves_an_import_by_name_the_file_a_staged_name_links_to() {
+    let mut host = Host::new("question-host-import");
+    let module = host.at("modules/datetime.py");
+    std::fs::write(&module, "STAMP = 'held'\n").expect("the module is written");
+    std::os::unix::fs::symlink(&module, &host.names[1]).expect("the staged selector is a link");
+    host.env
+        .push((OsString::from("PYTHONPATH"), host.at("modules").into()));
+    let helper = loads(
+        "from datetime import STAMP\nassert STAMP == 'held'\n",
+        BESIDE,
+    );
+    host.asks(&helper, "the selector by its staged name");
+}
+
+/// A helper that loads its selector by the staged name's resolved path gets the selector sent: where
+/// the staged selector is a link to another file, and where both staged names are links to one file.
+#[test]
+fn the_host_s_python_serves_a_resolved_path_by_the_load_s_role() {
+    for both in [false, true] {
+        let host = Host::new("question-host-resolved");
+        let third = host.at("modules/third.py");
+        std::fs::write(&third, RAISES).expect("the file is written");
+        std::os::unix::fs::symlink(&third, &host.names[1]).expect("the staged selector is a link");
+        if both {
+            std::os::unix::fs::symlink(&third, &host.names[0])
+                .expect("the staged helper is a link");
+        }
+        let selector = host.names[1].to_str().expect("the scratch path is text");
+        let helper = loads("", &format!("os.path.realpath({selector:?})"));
+        host.asks(&helper, if both { "both names" } else { "the selector" });
     }
 }
