@@ -125,7 +125,8 @@ fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
             run.stdout
         );
         let place = place(&tree);
-        assert_eq!(place.parent(), Some(std::path::Path::new("/tmp")), "{set}");
+        let tmp = fs::canonicalize("/tmp").expect("/tmp resolves");
+        assert_eq!(place.parent(), Some(tmp.as_path()), "{set}");
         assert!(!place.exists(), "{} is removed", place.display());
     }
 }
@@ -185,6 +186,22 @@ fn an_ignored_sigchld_is_refused_on_standard_error_before_the_first_judge() {
         );
         assert_eq!(tree.marked(".where").exists(), code == 0, "{disposition}");
         let _ = fs::remove_file(tree.marked(".where"));
+        assert!(tree.left().is_empty(), "{:?}", tree.left());
+    }
+}
+
+#[test]
+fn a_failed_write_to_standard_output_exits_1_with_nothing_on_standard_error() {
+    let tree = Tree::new(COPY);
+    tree.write("chaos/runs/run-a/run.json", "{\"system_build\": \"x\"}\n");
+    for full in [false, true] {
+        let mut command = tree.command();
+        if full {
+            command.stdout(fs::File::create("/dev/full").expect("/dev/full opens"));
+        }
+        let run = finished(command.spawn().expect("the tool starts"));
+        assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{full}");
+        assert_eq!(run.stdout.is_empty(), full, "{}", run.stdout);
         assert!(tree.left().is_empty(), "{:?}", tree.left());
     }
 }

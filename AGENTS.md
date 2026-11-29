@@ -57,7 +57,8 @@ block device.
   `python3 -I chaos/tools/validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
   It must print nothing. Then run `bash scripts/tool.sh chaos-receipt-replay`,
   which runs each run receipt's judge again on its evidence, compares the
-  receipt it writes with the stored one and must exit 0.
+  receipt it writes with the stored one and must exit 0. It runs on Linux
+  alone; from another host, run it on a Linux host on the same tree.
   After a change to the ledger, the project file or a
   receipt, render the claim again as
   [the chaos guide](docs/agents/chaos.md#the-readiness-claim) shows: into a

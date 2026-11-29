@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 mod runs;
 mod signals;
 
@@ -95,7 +97,8 @@ impl Tree {
         path.push(":/usr/bin:/bin");
         let mut command = Command::new(BINARY);
         command
-            .args([".", "chaos-receipt-replay"])
+            .arg(&self.bin)
+            .arg("chaos-receipt-replay")
             .current_dir(&self.root)
             .env_clear()
             .env("PATH", path)
@@ -226,7 +229,12 @@ pub fn process_id(path: &Path) -> libc::pid_t {
 pub fn start_time(pid: libc::pid_t) -> Option<u64> {
     let stat = match fs::read(format!("/proc/{pid}/stat")) {
         Ok(stat) => stat,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            return None;
+        }
         Err(error) => panic!("/proc/{pid}/stat: {error}"),
     };
     let end = stat

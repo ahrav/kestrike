@@ -1512,7 +1512,8 @@ lines, and with exit 1 an input whose read ends before the input does. The tool
 `AGENTS.md` requires before a push, each in a worktree of the pushed tip that
 it adds under `TMPDIR`, or `/tmp` when `TMPDIR` is unset or empty, and removes
 at the end. The worktree checks run the pushed tip's own scripts, a fetched
-commit pushed under a new name included. A failed check blocks the push. The
+commit pushed under a new name included; the receipt replay runs the hook's
+own image on the tip's tree. A failed check blocks the push. The
 tool trusts no more of the directory `TMPDIR` names than its checks show. Before it reads its standard
 input, the tool refuses with exit 2 a directory there that a user other than
 the pushing user and root owns, and one whose mode, or the mode of a
@@ -1607,10 +1608,17 @@ require:
   `mkdir` of mode 0700, stopping where the name holds another entry. The hook starts the image
   it runs itself, through `/proc/self/exe`, with the worktree as the binary's
   top, so the pushing checkout's build judges the tip's tree, whose receipts,
-  runs, ledger and judge files stay the tip's. A person runs it again as that
-  checkout's `bash scripts/tool.sh chaos-receipt-replay` from the tip's root.
-  On a host that is not Linux the row prints that this host does not run the
-  replay and starts nothing. A change at or under `chaos/harness`,
+  runs, ledger and judge files stay the tip's. The row passes `TMPDIR` as the
+  push gives it, so a relative `TMPDIR` names a directory under the tip's
+  worktree; give an absolute path to have the hook and the replay name one
+  scratch parent. A person runs it again from the tip's root with the pushing
+  checkout's launcher, `bash <checkout>/scripts/tool.sh chaos-receipt-replay`,
+  which builds that checkout's current sources; the tip's own
+  `scripts/tool.sh` builds the tip's tool, which a tip cut before the tool
+  lacks. On a host that is not Linux the row prints that this host does not
+  run the replay and starts nothing, and the tool run by hand exits 1; neither
+  is a replay that passed, so the replay of a tree pushed from such a host
+  runs on a Linux host. A change at or under `chaos/harness`,
   `chaos/judges`, `chaos/tests`, `chaos/tools` or `chaos/receipts`, or to
   `chaos/ledger.json`, `chaos/project.yaml` or `chaos/approval-policy.md`,
   also runs the judges' test, `python3 -I chaos/tests/test_judges.py`, which
