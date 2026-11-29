@@ -397,6 +397,13 @@ fn single_ordering(name: &str) -> bool {
         || (name.starts_with("fetch_") && name != "fetch_update")
 }
 
+pub(super) fn in_production(production: &str, offset: usize) -> bool {
+    production
+        .as_bytes()
+        .get(offset)
+        .is_some_and(|&byte| byte != b' ')
+}
+
 /// Whether `c` is white space as Rust's lexer reads it (Rust Reference, Whitespace).
 pub(super) fn is_rust_space(c: char) -> bool {
     matches!(

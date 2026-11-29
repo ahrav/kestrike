@@ -29,7 +29,7 @@ use crate::genmc::transcription::check_transcription;
 use crate::genmc::{check_names, is_case_name, is_file, name_refusal, read_source};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::orderings::check::{GENMC, OUTSIDE, family_kernel, lookup_name, row_entries};
-use crate::orderings::sources::{diagnostic_sites, kernel_texts, module_file};
+use crate::orderings::sources::{Unread, diagnostic_sites, kernel_texts, module_file};
 use crate::orderings::verdicts::{LOOM_REBUILT, case_exit, genmc_result, loom_result};
 use crate::ownership::PathError;
 use crate::paths::{Outside, single};
@@ -355,8 +355,10 @@ impl<'l> Runner<'l> {
             return Ok(found.clone());
         }
         let found = match lookup_name(test) {
-            Some(name) => module_file(&name, &self.copy, read)
-                .map_err(|outside| Halt::stop(2, text!(OUTSIDE, outside.to_string())))?,
+            Some(name) => module_file(&name, &self.copy, read).map_err(|unread| match unread {
+                Unread::Outside(outside) => Halt::stop(2, text!(OUTSIDE, outside.to_string())),
+                Unread::NoRust { .. } => Halt::stop(2, text!(unread.to_string())),
+            })?,
             None => None,
         };
         self.models.borrow_mut().insert(test.clone(), found.clone());

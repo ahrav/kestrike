@@ -101,12 +101,20 @@ passes the enclosing-item check; its file and call are still checked. The
 binding guard of the GenMC judge holds that call to its scope.
 
 A loom test's model source is the module file its path reaches from
-`crates/kestrike/src/mod.rs`: each module the path names is loaded by
-its parent's declaration, a `#[path]` one or a bare `mod name;`, read as
-the scope rule below reads declarations, and the last file reached
-declares the remaining module inline. A module that its parent declares
-more than once, inline, by two files or by path attributes that reach two
-places, has no model source. A path attribute's target is followed from
+`crates/kestrike/src/mod.rs`, its declarations read as the scope rule
+below reads them. Each module the path names, compared without `r#`, is
+counted in the file the walk stands in, under the inline modules the walk
+has entered: the places its path attributes reach, its bare file and its
+inline module, which counts once however often it is declared. An inline
+module keeps the walk in its file, and its children load from the
+directory its name adds; a file ends the inline prefix. A module counted
+other than once has no model source, and neither has one whose path
+attribute holds an escape, nor a file below an inline module that a path
+attribute names; a module that nothing declares directly inside an
+entered inline module ends the walk in the file it stands in. A module
+file on the path that is no Rust ends the lookup with its line and the
+token reader's reason: `check` refuses it as a `scope file` and `run`
+exits 2 with that sentence. A path attribute's target is followed from
 its module file's directory as the compiler opens it, each link before
 the `..` after it, and the module's children load beside that path. The
 model source is named as the compiler records it and a panic prints it:
@@ -135,9 +143,22 @@ included file's directory, and nowhere else: a declaration from another
 crate source is refused. The crate sources searched for path attributes
 are those whose committed text holds one. The file is production when a
 chain of live declarations from a root loads it, and excluded when every
-chain that loads it passes a test-only item. Among the tokens of a macro,
-a `macro_rules!` definition or an invocation, a path attribute or a `mod`
-keyword loads nothing. A module name may be a raw identifier.
+chain that loads it passes a test-only item. Declarations are read from
+a module file's tokens as the compiler's lexer yields them: outer
+attributes and doc comments in any order, an optional `pub` with its
+parenthesis group, `mod`, a name and `;` or a brace group, among the
+direct entries of one group. A path attribute of a `mod name;` is
+`path = "..."` with a cooked or raw string, or such an item behind the
+first comma of `cfg_attr`, at any depth of `cfg_attr`; a cooked target
+with a backslash is refused as an escape. A `mod name;` that a direct
+path attribute names loads no bare file; one whose path attributes all
+stand under `cfg_attr` loads its bare file as well. A file loads from a
+path attribute where the first direct cooked one pairs with its
+declaration by the pattern of the scope rule, other outer attributes and a
+visibility between them; any other path attribute is refused once. Among
+the tokens of a macro, the group behind a name and `!` or behind
+`macro_rules`, `!` and a name, a path attribute or a `mod` keyword loads
+nothing. A module name may be a raw identifier.
 
 `check` refuses, each by name:
 
@@ -167,7 +188,8 @@ keyword loads nothing. A module name may be a raw identifier.
   includes from outside the repository, an included file that no module
   file declares through declarations that reach the crate root or that
   only a path attribute outside its module files and the crate root
-  declares, a module file that cannot be read, a module file holding
+  declares, a module file that cannot be read, a module file that is no
+  Rust, a module file holding
   a path attribute the scope rule cannot read, or a path attribute or a
   `mod` keyword among a macro's tokens, a live path attribute of a
   package source that the shared include scanner misses or a match of

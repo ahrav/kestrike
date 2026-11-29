@@ -67,7 +67,7 @@ use regex::Regex;
 
 use super::sites::{self, Kind, Op, Pin, Strength, body_open, is_rust_space, line_of};
 use super::sources::{
-    INCLUDE, PackageWalk, Reader, References, confined_text, diagnostics, include_defects,
+    INCLUDE, PackageWalk, Reader, References, Unread, confined_text, diagnostics, include_defects,
     mod_keywords, module_source, path_attributes, references, scope_files, stem,
 };
 use crate::classes::{bounded_iter, compiled};
@@ -125,6 +125,7 @@ fn steps(strength: Strength, op: Op) -> &'static [&'static str] {
 struct Refusals {
     listed: Vec<Value>,
     outside: Option<String>,
+    sources: BTreeSet<String>,
 }
 
 impl Refusals {
@@ -133,6 +134,17 @@ impl Refusals {
         entry.insert("refusal", Value::String(Text::from(name)));
         entry.insert("message", Value::String(message));
         self.listed.push(Value::Object(entry));
+    }
+
+    fn refuse_source(&mut self, file: &str, line: usize, reason: &str) {
+        let message = text!(file, ":", line, ": ", reason);
+        let held = self.listed.iter().any(|entry| match entry {
+            Value::Object(entry) => entry.get("message") == Some(&Value::String(message.clone())),
+            _ => false,
+        });
+        if self.sources.insert(file.to_owned()) && !held {
+            self.refuse("scope file", message);
+        }
     }
 
     /// Keeps the sentence of `outside`, the refusal of a path outside the checkout, unless one is kept.
@@ -671,14 +683,24 @@ fn check_failure(
     let name = row.id;
     let mut sources: Vec<String> = Vec::new();
     let mut kernels: Vec<&str> = Vec::new();
+    let mut unread = false;
     for test in tests {
         if lane == "loom" {
-            let source = lookup_name(test).and_then(|test| {
-                module_source(&test, reading.root, reading.read).unwrap_or_else(|outside| {
+            let source = match lookup_name(test)
+                .map(|test| module_source(&test, reading.root, reading.read))
+            {
+                Some(Ok(source)) => source,
+                Some(Err(Unread::Outside(outside))) => {
                     refusals.leave(&outside);
                     None
-                })
-            });
+                }
+                Some(Err(Unread::NoRust { file, line, reason })) => {
+                    refusals.refuse_source(&file, line, &reason);
+                    unread = true;
+                    continue;
+                }
+                None => None,
+            };
             match source {
                 None => refusals.refuse(
                     "reference",
@@ -703,6 +725,9 @@ fn check_failure(
     };
     let wanted = failure.to_str();
     if lane == "loom" {
+        if unread {
+            return;
+        }
         let messages: Vec<Vec<String>> = sources.iter().map(|text| diagnostics(text)).collect();
         if !messages
             .iter()
@@ -1109,9 +1134,10 @@ pub(crate) const STAND_IN_PLANES: [u32; 2] = [15, 16];
 /// test name, read up to the last `::` of a left-to-right split, or the empty name when it holds none.
 pub(crate) fn lookup_name(test: &Text) -> Option<String> {
     let codes: Vec<u32> = test.code_points().collect();
+    let colon = u32::from(b':');
     let (mut at, mut last) = (0, None);
     while at + 1 < codes.len() {
-        if codes[at] == u32::from(b':') && codes[at + 1] == u32::from(b':') {
+        if codes[at] == colon && codes[at + 1] == colon {
             last = Some(at);
             at += 2;
         } else {
@@ -1121,8 +1147,24 @@ pub(crate) fn lookup_name(test: &Text) -> Option<String> {
     let Some(last) = last else {
         return Some(String::new());
     };
-    let modules = Text::from_code_points(codes[..last].iter().copied())?;
-    modules.to_str().map(|modules| format!("{modules}::"))
+    let mut name = String::new();
+    let mut push = |module: &[u32]| {
+        let spelled: Option<String> = module.iter().map(|&code| char::from_u32(code)).collect();
+        name.push_str(spelled.as_deref().unwrap_or("\u{fffd}"));
+        name.push_str("::");
+    };
+    let (mut start, mut at) = (0, 0);
+    while at < last {
+        if at + 1 < last && codes[at] == colon && codes[at + 1] == colon {
+            push(&codes[start..at]);
+            at += 2;
+            start = at;
+        } else {
+            at += 1;
+        }
+    }
+    push(&codes[start..last]);
+    Some(name)
 }
 
 /// What leads the `error` of a catalog or a declaration that cannot be read or is misshapen.

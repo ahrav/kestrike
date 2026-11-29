@@ -5654,3 +5654,84 @@ fn the_report_keeps_the_order_of_its_members_rows_and_refusals() {
     .map(|(name, message)| (name.to_owned(), message));
     assert_eq!((code, refusals), (1, expected.to_vec()));
 }
+
+#[test]
+fn a_module_file_that_is_no_rust_is_refused_once() {
+    let fill = "storage::fill_model::two_owners_on_one_key_and_a_servicer";
+    let line = committed(STORAGE).matches('\n').count() + 2;
+    let open = format!("{}\n/* open\n", committed(STORAGE));
+    let refusal = crate::rust_tokens::read(&open).expect_err("the comment stays open");
+    assert_eq!(refusal.line(), line);
+    let sentence = format!("{STORAGE}:{line}: {}", refusal.reason());
+    let report = refused(vec![(STORAGE, text(open.clone()))], "scope file", &sentence);
+    assert_eq!(
+        messages_of(&report, "scope file")
+            .iter()
+            .filter(|message| **message == sentence)
+            .count(),
+        1,
+        "{report:?}"
+    );
+    assert!(
+        !messages_of(&report, "reference")
+            .iter()
+            .any(|message| message.contains("no model source of storage::")),
+        "{report:?}"
+    );
+    let lookup = |planted: String| {
+        crate::orderings::sources::module_file(
+            fill,
+            &top(),
+            &reader(vec![(STORAGE, text(planted))]),
+        )
+        .map(|found| found.map(|(path, _)| path))
+    };
+    assert_eq!(
+        lookup(open),
+        Err(crate::orderings::sources::Unread::NoRust {
+            file: STORAGE.to_owned(),
+            line,
+            reason: refusal.reason().to_string(),
+        })
+    );
+    let closed = format!("{}\n// open\n", committed(STORAGE));
+    assert_eq!(
+        lookup(closed.clone()),
+        Ok(Some("crates/kestrike/src/storage/fill_model.rs".to_owned()))
+    );
+    accepted(vec![(STORAGE, text(closed))]);
+    let dropped = source(STORAGE, "\nmod fill_model;\n", "\n");
+    refused(
+        vec![(STORAGE, text(dropped))],
+        "reference",
+        &format!("no model source of {fill} can be read"),
+    );
+}
+
+#[test]
+fn a_module_named_with_a_lone_surrogate_is_one_nothing_declares() {
+    let colons = [u32::from(b':'); 2];
+    let named = |modules: &[&[u32]]| {
+        let mut codes = Vec::new();
+        for module in modules {
+            codes.extend_from_slice(module);
+            codes.extend(colons);
+        }
+        codes.extend("case".chars().map(u32::from));
+        Text::from_code_points(codes).expect("code points of a text")
+    };
+    let inline: Vec<u32> = "inline".chars().map(u32::from).collect();
+    let surrogate = [0xd800];
+    let read = reader(vec![(TREE, text("mod inline {}\n".to_owned()))]);
+    let lookup = |test: &Text| {
+        let name = super::lookup_name(test).expect("a name stands");
+        crate::orderings::sources::module_file(&name, &top(), &read)
+            .expect("no path leaves the checkout")
+            .map(|(path, _)| path)
+    };
+    assert_eq!(
+        lookup(&named(&[&inline, &surrogate])),
+        Some(TREE.to_owned())
+    );
+    assert_eq!(lookup(&named(&[&surrogate, &inline])), None);
+}
