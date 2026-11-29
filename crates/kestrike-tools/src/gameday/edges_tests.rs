@@ -4,7 +4,6 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use super::held_tests::{drop_rel, read_at};
 use crate::gameday::constants::{ATTEMPTS_MAX, FILE_LIMIT};
 use crate::gameday::test_support::{
     Edit, Fixture, Judging, OUTSIDE_REASONS, Plant, Stale, aborted, at, blocked_catalog,
@@ -295,9 +294,12 @@ fn mark(rel: &'static str, key: &'static str, new: Value) -> impl Fn(&mut Fixtur
     move |fixture: &mut Fixture| update(fixture.file(rel), &[(key, new.clone())])
 }
 
+fn drop_restoration(fixture: &mut Fixture) {
+    fixture.drop_file("injection/restoration.json");
+}
+
 fn restored_after_the_seal(stamp: i64, plants: &[Plant<'_>]) -> Fixture {
-    let dropped = drop_rel("injection/restoration.json");
-    let mut before: Vec<Plant<'_>> = vec![&dropped];
+    let mut before: Vec<Plant<'_>> = vec![&drop_restoration];
     before.extend_from_slice(plants);
     let restoration = row(&[
         ("instance", text("i-h1")),
@@ -329,7 +331,7 @@ fn the_seal_binds_every_mark_that_stood_when_it_was_written() {
             "injection/collected.json seals injection/abort.json, which is missing",
         ),
         (
-            resealed(&[&at_390], &drop_rel("injection/restoration.json")),
+            resealed(&[&at_390], &drop_restoration),
             "injection/collected.json seals injection/restoration.json, which is missing",
         ),
         (
@@ -903,7 +905,7 @@ fn the_reader_waits_on_no_fifo_follows_no_link_and_reads_no_file_outside_the_lay
 
     let top = Scratch::new("gameday-edges-deep");
     let mut deep = top.0.clone();
-    while deep.as_os_str().len() < DEEP - SEGMENT - 1 {
+    while deep.as_os_str().len() < DEEP - SEGMENT - 2 {
         deep.push("d".repeat(SEGMENT));
         fs::create_dir(&deep).expect("the directory is made");
     }
@@ -912,6 +914,9 @@ fn the_reader_waits_on_no_fifo_follows_no_link_and_reads_no_file_outside_the_lay
     fs::rename(written(&top.0, "evidence"), &deep).expect("the evidence moves");
     assert_eq!(deep.as_os_str().len(), DEEP);
     assert!(deep.join("records").as_os_str().len() > 4095);
+    let by_name = fs::read(deep.join("records/s1.jsonl")).map(|_| ());
+    let too_long = by_name.map_err(|error| error.raw_os_error());
+    assert_eq!(too_long, Err(Some(libc::ENAMETOOLONG)));
     let evidence = read_evidence(&deep, FILE_LIMIT, &bounds()).expect("the deep copy loads");
     assert_eq!(evidence.file("records/s1.jsonl"), Some(&held_records("s1")));
 }
@@ -926,6 +931,10 @@ fn with(base: &Value, changes: &[(&'static str, Value)]) -> Value {
     let mut changed = base.clone();
     update(&mut changed, changes);
     changed
+}
+
+fn read_at(stamp: i64) -> impl Fn(&mut Fixture) {
+    move |fixture: &mut Fixture| update(fixture.roles(), &[("time", int(stamp))])
 }
 
 fn s5_pinned(fixture: &mut Fixture) -> &mut Value {
