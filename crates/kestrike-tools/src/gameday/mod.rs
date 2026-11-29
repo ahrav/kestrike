@@ -31,6 +31,9 @@ mod schema;
 mod seal;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod version_controls;
+mod version_rules;
 mod window;
 #[cfg(test)]
 mod window_controls;
@@ -56,6 +59,9 @@ pub(crate) use read::read_file_with;
 pub use read::{ReadError, read_file};
 pub use refusal::{Refusal, need};
 pub use schema::{Each, Names, Scalar, Schema, conform, encodable, finite};
+pub use version_rules::{
+    changes_hands_once, no_generation_change, one_owner_per_tenure, others_keep_owner, takeover,
+};
 pub use window::{
     no_origin_before_hit, no_replacement_receipt, no_volume_created, origin_load, standby_again,
     witness_first_hit,
