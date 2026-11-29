@@ -1210,7 +1210,7 @@ class CheckLine(unittest.TestCase):
 
     def test_a_check_line_is_its_one_live_invocation_counted_by_line_feeds(self):
         sizes = [len(self.recorded[key]) for key in ("lines", "counts", "shared", "first_lines")]
-        self.assertEqual(sizes, [20, 21, 6, 4])
+        self.assertEqual(sizes, [20, 21, 6, 6])
         for message, line in self.recorded["lines"].items():
             with self.subTest(message=message):
                 self.assertEqual(self.line(message), line)
@@ -1241,7 +1241,7 @@ class CheckLine(unittest.TestCase):
                 self.assertEqual(
                     (refused.exception.code, str(refused.exception)),
                     (JUDGE.TOOL_FAILURE,
-                     "src/k.rs starts with #! and no inner attribute, a line the scan of check! invocations does not read"),
+                     "src/k.rs starts with #! and not with #![, a line the scan of check! invocations does not read"),
                 )
 
     def test_every_declared_check_is_one_live_invocation_of_its_kernel(self):

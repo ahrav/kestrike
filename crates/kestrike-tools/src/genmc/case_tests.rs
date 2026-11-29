@@ -465,8 +465,9 @@ fn kernel_root_of(kernel: &str) -> Scratch {
 /// invocations that carry it. An invocation in `[..]` or `{..}` is live as one in `(..)` is. A message
 /// whose one invocation shares its line with another `check`, `!` and opening bracket is refused with
 /// that line: two checks on one line, a check beside one among another macro's tokens, and a check
-/// beside one whose condition ends in a C string. A kernel whose first line starts with `#!` and no
-/// inner attribute, behind a byte order mark or none, is refused whole. White space is the lexer's: a check behind U+200E, a prefix behind U+200F and a call with
+/// beside one whose condition ends in a C string. A kernel whose first line starts with `#!` and not
+/// with `#![`, behind a byte order mark or none, is refused whole, an inner attribute spelled with
+/// white space or a comment behind its `#!` among them. White space is the lexer's: a check behind U+200E, a prefix behind U+200F and a call with
 /// those marks between its name, its `!`, its bracket and its `)` are live, and a combining mark before
 /// the name or before the prefix joins a name and leaves no invocation. A string or char literal between
 /// the name, the `!` and the bracket leaves none either, as in a macro's matcher, and comments of any
@@ -513,7 +514,7 @@ fn a_check_line_is_its_one_live_invocation_counted_by_line_feeds() {
     let Value::Array(first_lines) = member_of(&recorded(), "first_lines") else {
         panic!("the first lines are a list");
     };
-    assert_eq!(first_lines.len(), 4);
+    assert_eq!(first_lines.len(), 6);
     for row in &first_lines {
         let Value::String(kernel) = member_of(row, "kernel") else {
             panic!("a kernel is a text");
@@ -530,7 +531,7 @@ fn a_check_line_is_its_one_live_invocation_counted_by_line_feeds() {
                 (refused.code(), refused.reason()),
                 (
                     Code::ToolFailure,
-                    "src/k.rs starts with #! and no inner attribute, a line the scan of check! \
+                    "src/k.rs starts with #! and not with #![, a line the scan of check! \
                      invocations does not read"
                 ),
                 "{kernel:?}"

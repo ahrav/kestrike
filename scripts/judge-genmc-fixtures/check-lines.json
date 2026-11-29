@@ -73,6 +73,16 @@
       "kernel": "\ufeff#![allow(unused)]\nfn k() { check!(a, c\"m\"); }\n",
       "message": "m",
       "line": 2
+    },
+    {
+      "kernel": "#! [allow(unused)]\nfn k() { check!(a, c\"m\"); }\n",
+      "message": "m",
+      "line": null
+    },
+    {
+      "kernel": "#!/*c*/[allow(unused)]\nfn k() { check!(a, c\"m\"); }\n",
+      "message": "m",
+      "line": null
     }
   ]
 }

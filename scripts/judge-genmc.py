@@ -403,14 +403,15 @@ def check_line(declared, message):
     """Return the line of the one `check!` invocation that carries `message` as its last argument, where its error
     is reported: the invocations are those outside comments and literals, and the line is counted by the line feeds
     before the macro's name, in the file's text as its bytes decode. A file that starts, behind a byte order mark or
-    none, with `#!` and no inner attribute is refused, since the compiler drops that line and the scan reads it as
-    code; so is a message whose line holds another `check`, `!` and opening bracket, where a failure names no one
-    check."""
+    none, with `#!` and not with `#![` is refused: the compiler drops such a first line, which the scan reads as
+    code, unless white space or comments that are no doc comments lead from the `#!` to a `[`, and that spelling
+    of an inner attribute is refused with the rest. So is a message whose line holds another `check`, `!` and
+    opening bracket, where a failure names no one check."""
     path = ROOT / read_json(EXPECTED)["package"] / declared["file"]
     text = path.read_bytes().decode("utf-8")
     code = text[text.startswith("\ufeff"):]
     if code.startswith("#!") and not code.startswith("#!["):
-        raise Refusal(TOOL_FAILURE, f"{declared['file']} starts with #! and no inner attribute, a line the scan of check! invocations does not read")
+        raise Refusal(TOOL_FAILURE, f"{declared['file']} starts with #! and not with #![, a line the scan of check! invocations does not read")
     lines = [line for content, line in check_sites(text) if content == f"{message}"]
     if len(lines) != 1:
         raise Refusal(TOOL_FAILURE, f"the check {message!r} is the message of {len(lines)} check! invocations in {declared['file']}")

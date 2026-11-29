@@ -759,8 +759,10 @@ fn check_heads(text: &str) -> Vec<usize> {
 /// Why a kernel text gives a `check!` message no line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unsited {
-    /// The text starts, behind a byte order mark or none, with `#!` and no inner attribute: a first
-    /// line the compiler drops and this scan reads as code.
+    /// The text starts, behind a byte order mark or none, with `#!` and not with `#![`. The compiler
+    /// drops such a first line, which this scan reads as code, unless white space or comments that
+    /// are no doc comments lead from the `#!` to a `[`; that spelling of an inner attribute is
+    /// refused with the rest.
     Interpreter,
     /// Other than one invocation carries the message: their count.
     Count(usize),

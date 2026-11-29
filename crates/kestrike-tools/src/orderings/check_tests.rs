@@ -2880,8 +2880,8 @@ fn a_genmc_failure_that_is_no_one_check_message_is_refused() {
 /// behind a line comment and a carriage return stands in that comment and is refused, and with a line
 /// feed in the carriage return's place it is the one message. A message whose line holds another
 /// `check!` is refused, and with that check on the next line it is the one message. A check in square
-/// brackets carries its message. A kernel whose first line starts with `#!` and no inner attribute is
-/// refused, and one that opens with an inner attribute is read.
+/// brackets carries its message. A kernel whose first line starts with `#!` and not with `#![` is
+/// refused, and one that opens with `#![` is read.
 #[test]
 fn a_genmc_failure_spelled_c_only_in_a_comment_is_refused() {
     let literal = "c\"a follower's record was freed or reissued under it\"";
@@ -2943,13 +2943,13 @@ fn a_genmc_failure_spelled_c_only_in_a_comment_is_refused() {
             false,
         ),
         (
-            "a first line that starts with #! and no inner attribute",
+            "a first line that starts with #! and not with #![",
             call.clone(),
             "#!/usr/bin/env run\n",
             true,
         ),
         (
-            "a first line that is an inner attribute",
+            "a first line that starts with #![",
             call.clone(),
             "#![allow(unused)]\n",
             false,

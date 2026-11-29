@@ -82,7 +82,7 @@ fn tuple(items: &[&str]) -> String {
 /// # Errors
 ///
 /// `check_line` returns a tool failure when other than one such invocation carries the message, when
-/// its line holds another `check!` invocation, when the file starts with `#!` and no inner attribute,
+/// its line holds another `check!` invocation, when the file starts with `#!` and not with `#![`,
 /// and when the declared path names no file under `root`, [`Error::Value`] for a kernel path that holds a NUL
 /// byte or bytes that are no UTF-8, and [`Error::Os`] for a failed read.
 pub fn check_line(root: &Path, declared: &Value, message: &Value) -> Result<usize, Error> {
@@ -112,7 +112,7 @@ pub fn check_line(root: &Path, declared: &Value, message: &Value) -> Result<usiz
     sited.map_err(|unsited| {
         tool_failure(match unsited {
             Unsited::Interpreter => format!(
-                "{file} starts with #! and no inner attribute, a line the scan of check! \
+                "{file} starts with #! and not with #![, a line the scan of check! \
                  invocations does not read"
             ),
             Unsited::Count(count) => {
