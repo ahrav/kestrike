@@ -1,0 +1,253 @@
+//! A periodic Report that expires after the table collected its terminal.
+//!
+//! An expired collected Report holds the next Report until its terminal applies, so one
+//! expired Report exists at a time and a later deadline pass keeps its retiring refusal.
+//!
+//! Each test runs one history over the reserving gate fixture with a settable serving clock:
+//!
+//! 1. The attach gate passes at time 10: the driver logged Register, Acquire and the gate's Report.
+//! 2. One period later the volume submits its first periodic Report. That one Report shows a retiring
+//!    condition, and no later Report would: the driver withholds its bytes with
+//!    `ReportError::DuplicateOwnHostId { records: 2 }`, or its entries name a foreign holder, and the
+//!    history takes the condition away again once the Report completed.
+//! 3. The table collects that Report's terminal into `Volume::scratch`, or the driver keeps the
+//!    completion back so the table collects nothing.
+//! 4. The clock passes the Report's deadline by one and a poll runs with an output that has no room, so
+//!    the deadline pass runs and a collected terminal stays in `Volume::scratch`.
+//! 5. With the clock unchanged a poll with room applies what the table holds.
+//!
+//! The history records what the volume shows after step 4 and after step 5. A step that does not reach
+//! the state the history needs ends the run with `Err` naming the premise. The fixture is gone before a
+//! test asserts. A collected terminal withdraws the tenure on the turn of step 5 with its retiring
+//! refusal. The counterpart keeps the completion back: the deadline pass cancels the Report, the refusal reads
+//! `ReportTimeout` and the late completion withdraws nothing.
+
+use super::super::device::ReportError;
+use super::authority::AuthorityRefusal;
+use super::authority_tests::Clock;
+use super::gate_fixture::{arena, attach_reserving, foreign, ticks};
+use crate::failover::evidence::Registrant;
+use crate::failover::serving::State;
+
+/// The serving clock's reading while the gate runs.
+const START: u64 = 10;
+
+/// How the one periodic Report shows its retiring condition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Condition {
+    /// The driver's check withholds the Report's bytes with `DuplicateOwnHostId { records: 2 }`.
+    Withheld,
+    /// The Report's entries show another host's pair as the holder.
+    ForeignHolder,
+}
+
+/// What the volume shows at one point of the history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Shown {
+    /// `AuthorityReport::state`.
+    state: State,
+    /// Whether `AuthorityReport::withdrawal` names a cause.
+    withdrawn: bool,
+    /// `AuthorityReport::refusal`.
+    refusal: Option<AuthorityRefusal>,
+    /// `AuthorityReport::own_records`.
+    own_records: Option<u32>,
+    /// Reservation commands the driver logged since the attach; the gate logs three.
+    logged: usize,
+    /// Terminals the table collected that have not applied, the length of `Volume::scratch`.
+    held: usize,
+    /// `VolumeReport::stale` above its value when the periodic Report was submitted.
+    stale: u64,
+}
+
+/// The two points a history records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Seen {
+    /// After the deadline pass of step 4.
+    expired: Shown,
+    /// After the poll with room of step 5.
+    applied: Shown,
+}
+
+fn history(condition: Condition, collected: bool) -> Result<Seen, String> {
+    let arena = arena();
+    let storage = super::volume_tests::storage(2);
+    let (mut volume, control, registry) = attach_reserving(
+        &storage,
+        &arena,
+        crate::storage::ServingAuthority::fixture(),
+    );
+    let time = std::rc::Rc::new(std::cell::Cell::new(START));
+    volume.set_serving_clock(Box::new(Clock(std::rc::Rc::clone(&time))));
+    ticks(&mut volume, &control, 8);
+    let gate = volume.authority_report();
+    if registry.borrow().log.len() != 3
+        || gate.state != State::Recovering
+        || gate.own_records != Some(1)
+    {
+        return Err(format!(
+            "premise: the gate passes with three commands and one own record, saw {} commands and {gate:?}",
+            registry.borrow().log.len()
+        ));
+    }
+    let period = volume.authority.bounds.report_period();
+    let deadline = volume.authority.bounds.report_deadline();
+    let stale = volume.report().stale;
+
+    // Step 2: the one periodic Report, with its retiring condition.
+    {
+        let mut registry = registry.borrow_mut();
+        match condition {
+            Condition::Withheld => {
+                registry.report_check = Some(ReportError::DuplicateOwnHostId { records: 2 });
+            }
+            Condition::ForeignHolder => {
+                for entry in &mut registry.entries {
+                    entry.holder = false;
+                }
+                registry.entries.push(Registrant {
+                    cntlid: 11,
+                    holder: true,
+                    pair: foreign(),
+                });
+            }
+        }
+        if !collected {
+            registry.budget = Some(0);
+        }
+    }
+    let submitted = START + period;
+    time.set(submitted);
+    ticks(&mut volume, &control, 1);
+    if registry.borrow().log.len() != 4 || volume.authority.report.is_none() {
+        return Err(format!(
+            "premise: the volume submits one periodic Report, the driver logged {} commands",
+            registry.borrow().log.len()
+        ));
+    }
+
+    // Step 3: the driver completes the Report into the table, or keeps the completion back.
+    volume.table.poll(&mut volume.scratch);
+    if volume.scratch.len() != usize::from(collected) {
+        return Err(format!(
+            "premise: the table holds {} collected terminals, expected {}",
+            volume.scratch.len(),
+            usize::from(collected)
+        ));
+    }
+    {
+        let mut registry = registry.borrow_mut();
+        registry.report_check = None;
+        if condition == Condition::ForeignHolder {
+            registry.entries.pop();
+            for entry in &mut registry.entries {
+                entry.holder = true;
+            }
+        }
+    }
+
+    let shown = |volume: &super::Volume<'_, '_, _, _>| {
+        let report = volume.authority_report();
+        Shown {
+            state: report.state,
+            withdrawn: report.withdrawal.is_some(),
+            refusal: report.refusal,
+            own_records: report.own_records,
+            logged: registry.borrow().log.len(),
+            held: volume.scratch.len(),
+            stale: volume.report().stale - stale,
+        }
+    };
+
+    // Step 4: the deadline pass, under an output with no room.
+    time.set(submitted + deadline + 1);
+    let mut full = Vec::with_capacity(1);
+    control.tick(64);
+    let _ = volume.poll_storage(0, &mut full);
+    let expired = shown(&volume);
+
+    // Step 5: the clock stays, and a poll with room applies what the table holds.
+    registry.borrow_mut().budget = None;
+    ticks(&mut volume, &control, 1);
+    let applied = shown(&volume);
+    Ok(Seen { expired, applied })
+}
+
+/// The Report expired while its terminal waited: nothing withdrew yet and no further Report went out.
+fn waiting(held: usize) -> Shown {
+    Shown {
+        state: State::Recovering,
+        withdrawn: false,
+        refusal: Some(AuthorityRefusal::ReportTimeout),
+        own_records: Some(1),
+        logged: 4,
+        held,
+        stale: 0,
+    }
+}
+
+/// The withheld case: the collected terminal of the expired Report applies with room and
+/// withdraws the tenure with `OwnHostId` and two own records. `stale` is unchanged and the driver logged
+/// no fifth command.
+#[test]
+fn a_collected_expired_report_withheld_for_its_own_host_id_withdraws_when_its_terminal_applies() {
+    let seen = history(Condition::Withheld, true);
+    assert_eq!(
+        seen,
+        Ok(Seen {
+            expired: waiting(1),
+            applied: Shown {
+                state: State::Withdrawn,
+                withdrawn: true,
+                refusal: Some(AuthorityRefusal::OwnHostId),
+                own_records: Some(2),
+                logged: 4,
+                held: 0,
+                stale: 0,
+            },
+        }),
+        "a deadline pass keeps the retiring refusal of a collected Report"
+    );
+}
+
+/// The foreign holder case: the collected terminal of the expired Report applies with room and
+/// withdraws the tenure with the foreign holder's refusal. The foreign key's epoch is above the own one.
+#[test]
+fn a_collected_expired_report_naming_a_foreign_holder_withdraws_when_its_terminal_applies() {
+    let seen = history(Condition::ForeignHolder, true);
+    assert_eq!(
+        seen,
+        Ok(Seen {
+            expired: waiting(1),
+            applied: Shown {
+                state: State::Withdrawn,
+                withdrawn: true,
+                refusal: Some(AuthorityRefusal::ForeignHigher),
+                own_records: Some(1),
+                logged: 4,
+                held: 0,
+                stale: 0,
+            },
+        }),
+        "a deadline pass keeps the retiring refusal of a collected Report"
+    );
+}
+
+/// The counterpart: the table has not collected the Report when its deadline passes. The deadline pass
+/// cancels it, the refusal reads `ReportTimeout`, and its late completion counts as stale and withdraws
+/// nothing.
+#[test]
+fn an_uncollected_expired_report_is_cancelled_and_withdraws_nothing() {
+    let seen = history(Condition::Withheld, false);
+    assert_eq!(
+        seen,
+        Ok(Seen {
+            expired: waiting(0),
+            applied: Shown {
+                stale: 1,
+                ..waiting(0)
+            },
+        }),
+        "a Report the table has not collected at its deadline is cancelled"
+    );
+}

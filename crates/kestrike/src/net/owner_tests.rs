@@ -770,17 +770,24 @@ fn a_get_on_a_volume_that_reads_ahead_submits_a_command_ahead_and_delivers_every
     }
 }
 
-/// Submitting a read's last command ends its grant demand even when the volume has spare read-ahead depth; the grant pass stays idle while that command is outstanding.
+/// Submitting a read's last command ends its grant demand even when the volume has spare read-ahead depth; the grant pass stays idle while that command is outstanding. One read command covers the object, so the volume answers the read's grant Exhausted: over a hold of 20 turns and one of 64 on another link seed, no turn schedules a grant pass, the held command stays the device's last read, the volume submits nothing ahead and the GET stays undecided. The hold of no turn is the control: the same GET, its command released at once, completes with the same bytes.
 #[test]
 fn a_read_whose_last_command_is_outstanding_leaves_no_grant_pass_pending() {
     let object = payload(4_000, 9);
-    for ahead in [1, 3] {
+    for (held_turns, seed, ahead) in [
+        (20, 15, 1),
+        (20, 15, 3),
+        (64, 16, 1),
+        (64, 16, 3),
+        (0, 15, 1),
+        (0, 15, 3),
+    ] {
         let storage = crate::storage::owner_fixture::storage_reading_ahead_by(8, ahead);
         let buffers = arena(4 * (2 + u32::from(ahead)));
         let receive = pool();
         let client_pool = pool();
         let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-        let (client_end, owner_end, net) = network(64, 8384, 15, [Faults::default(); 2]);
+        let (client_end, owner_end, net) = network(64, 8384, seed, [Faults::default(); 2]);
         let (mut owner, control) = start(
             &storage,
             &buffers,
@@ -800,7 +807,7 @@ fn a_read_whose_last_command_is_outstanding_leaves_no_grant_pass_pending() {
             .get(key(1), 64, 1 << 20, turn * 100, 5_000_000)
             .unwrap();
         let (token, mut turn) = hold_next_read(&mut client, &mut owner, &control, &net, turn);
-        for _ in 0..20 {
+        for held in 0..held_turns {
             round(&mut [
                 Act::new(Actor::Link(0), &mut || net.borrow_mut().advance(turn)),
                 Act::new(Actor::Client(0), &mut || {
@@ -810,10 +817,25 @@ fn a_read_whose_last_command_is_outstanding_leaves_no_grant_pass_pending() {
             ]);
             assert!(
                 !owner.grant_pending(),
-                "the grant pass idles while the last command is held, {ahead} ahead"
+                "the grant pass idles while the last command is held, after held turn {held} of {held_turns}, {ahead} ahead"
             );
             turn += 1;
         }
+        assert_eq!(
+            last_read(&control),
+            Some(token),
+            "the read's one command stays the last read through {held_turns} held turns, {ahead} ahead"
+        );
+        assert_eq!(
+            owner.volume_report().reads_ahead,
+            0,
+            "the volume has no command ahead to add for a one-command object, {held_turns} held turns, {ahead} ahead"
+        );
+        assert_eq!(
+            client.outcome(id),
+            None,
+            "the GET is undecided while its command is held, {held_turns} held turns, {ahead} ahead"
+        );
         control.release(token);
         let mut bytes = Vec::new();
         drive(
@@ -829,8 +851,12 @@ fn a_read_whose_last_command_is_outstanding_leaves_no_grant_pass_pending() {
             },
         );
         collect(&mut client, id, &mut bytes);
-        assert_eq!(client.outcome(id), Some(Outcome::Complete), "{ahead} ahead");
-        assert_eq!(bytes, object, "{ahead} ahead");
+        assert_eq!(
+            client.outcome(id),
+            Some(Outcome::Complete),
+            "{held_turns} held turns, {ahead} ahead"
+        );
+        assert_eq!(bytes, object, "{held_turns} held turns, {ahead} ahead");
     }
 }
 
@@ -912,6 +938,13 @@ pub(super) fn read_custody(buffers: &BufferArena<TestPlatform>) -> u32 {
 /// A chunk the receipt passed stays retained while the link holds a reference to it, so with every return withheld a read stops at two buffers, holding no more than two at any turn, whatever the client acknowledged. Once the link returns its references with no further ACK or receive, the owner drops the chunks in its next turns, grants the read's next command and finishes the GET with exact bytes and one version; the request then drains.
 #[test]
 fn a_withheld_return_stops_the_read_at_two_buffers_until_the_device_returns() {
+    for at_delivery_before_the_turn in [true, false] {
+        a_withheld_return_stops_the_read(at_delivery_before_the_turn);
+    }
+}
+
+/// The run of the test above. The link goes back to returning at delivery before the one observed owner turn when `at_delivery_before_the_turn`, and otherwise after it, so that the turn's own sends are withheld too and return with a second release.
+fn a_withheld_return_stops_the_read(at_delivery_before_the_turn: bool) {
     use super::link::TxRelease;
     let object = payload(45_000, 31);
     let storage = storage(8);
@@ -965,14 +998,17 @@ fn a_withheld_return_stops_the_read_at_two_buffers_until_the_device_returns() {
         "the client took what the two buffers held"
     );
     let pending = nets[0].borrow().pending(1);
+    let received = owner.report().received;
     let before = last_read(&control);
     nets[0].borrow_mut().release_tx();
-    nets[0].borrow_mut().set_tx_release(TxRelease::AtDelivery);
+    if at_delivery_before_the_turn {
+        nets[0].borrow_mut().set_tx_release(TxRelease::AtDelivery);
+    }
     // The returns alone restart the read: the owner's next turn drops both chunks and grants the next command before any frame arrives.
     owner.poll(turn * 100);
     assert_eq!(
-        nets[0].borrow().pending(1),
-        pending,
+        (nets[0].borrow().pending(1), owner.report().received),
+        (pending, received),
         "no frame reached the owner"
     );
     assert_ne!(
@@ -981,6 +1017,10 @@ fn a_withheld_return_stops_the_read_at_two_buffers_until_the_device_returns() {
         "a dropped chunk let the read's next command go out"
     );
     assert!(read_custody(&buffers) <= 2);
+    if !at_delivery_before_the_turn {
+        nets[0].borrow_mut().release_tx();
+        nets[0].borrow_mut().set_tx_release(TxRelease::AtDelivery);
+    }
     drive(
         &mut [&mut client],
         &mut owner,
@@ -2715,20 +2755,57 @@ fn an_empty_object_completes_and_a_corrupt_header_succeeds_never() {
     );
 }
 
-/// A lookup that finds another key's object through a shared fingerprint ends `Missing` with no byte exposed, counted as a false positive and not a defect.
-#[test]
-fn a_fingerprint_false_positive_answers_missing() {
-    let object = payload(5_000, 12);
-    let storage = one_chain_storage();
+/// What a GET reads and what the device holds for it.
+#[derive(Debug, Clone, Copy)]
+enum KeyRead {
+    /// A one-extent object; the index gives a stranger key that object's fingerprint, and the GET names the stranger key, so the key mismatch is at the first extent.
+    FirstExtentStranger,
+    /// The same one-extent object with no forged fingerprint, read under its own key.
+    FirstExtentOwnKey,
+    /// A three-extent object whose second extent's header names another key, read under its own key, so the key mismatch is at a later extent.
+    LaterExtentStranger,
+    /// The same three-extent object with every header naming its key.
+    EveryExtentOwnKey,
+}
+
+/// Publishes `read`'s object, starts an owner over it with the client endpoint as its one peer and serves one GET of the whole object. Returns the GET's outcome, the bytes the client was handed, the object on the device, and the owner's false-positive and defect counts.
+///
+/// Each test serves one GET, so one storage: `publish_sequence` writes its extents' headers under the fixture's constant session, which is the session of the first storage a test's thread opens, and a second storage in the same test would refuse those headers at the first extent.
+fn key_read(read: KeyRead) -> (Option<Outcome>, Vec<u8>, Vec<u8>, (u64, u64)) {
+    let sequence = matches!(
+        read,
+        KeyRead::LaterExtentStranger | KeyRead::EveryExtentOwnKey
+    );
+    let storage = if sequence {
+        sequence_storage()
+    } else {
+        one_chain_storage()
+    };
     let buffers = arena(8);
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let (client_end, owner_end, net) = network(64, 8384, 12, [Faults::default(); 2]);
-    let (owner_key, stranger) = (key(0x11), key(0x12));
     let mut device = Device::new(&storage, &buffers);
-    publish(&storage, &mut device, &owner_key, 0, &object);
-    forge(&storage, &owner_key, &stranger);
+    let (owner_key, stranger) = (key(0x11), key(0x12));
+    let (asked, object) = match read {
+        KeyRead::FirstExtentStranger | KeyRead::FirstExtentOwnKey => {
+            let object = payload(5_000, 12);
+            publish(&storage, &mut device, &owner_key, 0, &object);
+            if matches!(read, KeyRead::FirstExtentOwnKey) {
+                (owner_key, object)
+            } else {
+                forge(&storage, &owner_key, &stranger);
+                (stranger, object)
+            }
+        }
+        KeyRead::LaterExtentStranger | KeyRead::EveryExtentOwnKey => {
+            let plant = matches!(read, KeyRead::LaterExtentStranger)
+                .then_some(Plant::Identity(1, |identity| identity.key[0] ^= 1));
+            let object = publish_sequence(&storage, &mut device, &owner_key, 3, 0, plant);
+            (owner_key, object)
+        }
+    };
     let Device { volume, control } = device;
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
@@ -2757,7 +2834,7 @@ fn a_fingerprint_false_positive_answers_missing() {
     let nets = [net];
     let turn = open(&mut client, &mut owner, &control, &nets, 0);
     let id = client
-        .get(stranger, 0, 1 << 20, turn * 100, 30_000_000)
+        .get(asked, 0, 1 << 20, turn * 100, 30_000_000)
         .unwrap();
     let mut bytes = Vec::new();
     drive(
@@ -2766,18 +2843,37 @@ fn a_fingerprint_false_positive_answers_missing() {
         &control,
         &nets,
         turn,
-        5_000,
+        60_000,
         |clients| {
             collect(clients[0], id, &mut bytes);
             clients[0].outcome(id).is_some()
         },
     );
-    assert_eq!(client.outcome(id), Some(Outcome::Missing));
+    let report = owner.report();
+    (
+        client.outcome(id),
+        bytes,
+        object,
+        (report.false_positives, report.defects),
+    )
+}
+
+/// A lookup that finds another key's object through a shared fingerprint ends `Missing` with no byte exposed, counted as a false positive and not a defect.
+#[test]
+fn a_fingerprint_false_positive_answers_missing() {
+    let (outcome, bytes, _, counted) = key_read(KeyRead::FirstExtentStranger);
+    assert_eq!(outcome, Some(Outcome::Missing));
     assert!(bytes.is_empty());
-    assert_eq!(
-        (owner.report().false_positives, owner.report().defects),
-        (1, 0)
-    );
+    assert_eq!(counted, (1, 0));
+}
+
+/// The same one-extent object with no forged fingerprint, read under its own key, completes with the whole object handed out and neither a false positive nor a defect counted.
+#[test]
+fn the_same_one_extent_get_with_no_key_mismatch_completes_and_counts_nothing() {
+    let (outcome, bytes, object, counted) = key_read(KeyRead::FirstExtentOwnKey);
+    assert_eq!(outcome, Some(Outcome::Complete));
+    assert!(bytes == object, "the whole object");
+    assert_eq!(counted, (0, 0));
 }
 
 /// A GET of an object whose second extent is sealed under another key
@@ -2787,68 +2883,23 @@ fn a_fingerprint_false_positive_answers_missing() {
 /// extent, not a fingerprint collision.
 #[test]
 fn a_wrong_key_at_a_later_extent_answers_integrity_error_after_the_first_extent() {
-    let storage = sequence_storage();
-    let buffers = arena(8);
-    let receive = pool();
-    let client_pool = pool();
-    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 12, [Faults::default(); 2]);
-    let mut device = Device::new(&storage, &buffers);
-    let plant = Plant::Identity(1, |identity| identity.key[0] ^= 1);
-    let payload = publish_sequence(&storage, &mut device, &key(1), 3, 0, Some(plant));
-    let Device { volume, control } = device;
-    let cache = storage.issue_cache().unwrap();
-    let registration = cache.register().unwrap();
-    let keys = Keys {
-        principals: &PRINCIPALS[..1],
-        entries: &entries()[..1],
-        epoch: 1,
-        put: &[],
-    };
-    let bundle = Bundle {
-        cache,
-        registration,
-        volume,
-    };
-    let mut owner = Owner::start(
-        OWNER,
-        bundle,
-        keys,
-        Mux::new(vec![owner_end]),
-        &receive,
-        &mut EngineBudget::new(1 << 26),
-    )
-    .map_err(|refused| refused.error)
-    .unwrap();
-    let mut client = client(0, &client_pool, &releases, client_end);
-    let nets = [net];
-    let turn = open(&mut client, &mut owner, &control, &nets, 0);
-    let id = client
-        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
-        .unwrap();
-    let mut bytes = Vec::new();
-    drive(
-        &mut [&mut client],
-        &mut owner,
-        &control,
-        &nets,
-        turn,
-        20_000,
-        |clients| {
-            collect(clients[0], id, &mut bytes);
-            clients[0].outcome(id).is_some()
-        },
-    );
-    assert_eq!(
-        client.outcome(id),
-        Some(Outcome::Incomplete(Status::IntegrityError))
-    );
+    let (outcome, bytes, object, counted) = key_read(KeyRead::LaterExtentStranger);
+    assert_eq!(outcome, Some(Outcome::Incomplete(Status::IntegrityError)));
     let first = crate::storage::EXTENT_PAYLOAD as usize;
-    assert!(bytes == payload[..first], "the first extent alone");
-    assert_eq!(
-        (owner.report().false_positives, owner.report().defects),
-        (0, 0)
+    assert!(
+        object.len() > first && bytes == object[..first],
+        "the first extent alone"
     );
+    assert_eq!(counted, (0, 0));
+}
+
+/// The same three-extent object with every header naming its key completes with the whole object handed out and neither a false positive nor a defect counted.
+#[test]
+fn the_same_three_extent_get_with_no_key_mismatch_completes_and_counts_nothing() {
+    let (outcome, bytes, object, counted) = key_read(KeyRead::EveryExtentOwnKey);
+    assert_eq!(outcome, Some(Outcome::Complete));
+    assert!(bytes == object, "the whole object");
+    assert_eq!(counted, (0, 0));
 }
 
 /// A volume lost under a GET answers it `OwnerUnavailable`, closes admission so a later GET is refused the same way without a read, and counts no defect.
@@ -5081,11 +5132,11 @@ fn a_cold_restart_changes_the_session_and_starts_cold() {
     );
 }
 
-/// With maintenance funded, the first turn runs one storage maintenance call within its work steps; a call that finds no more work rests the stage for `MAINTAIN_REST_US` microseconds of turn time, an invalidation forwarded through the owner ends the rest so the next turn calls again, and zero work keeps the stage idle.
+/// With maintenance funded, the first turn runs one storage maintenance call within its work steps; a call that finds no more work rests the stage for `MAINTAIN_REST_US` microseconds of turn time, an invalidation forwarded through the owner, inside the first rest or a later one, clears the rest deadline so the next turn, still inside the rest, calls again, and zero work keeps the stage idle.
 #[test]
 fn the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done() {
     let object = payload(900, 31);
-    for funded in [true, false] {
+    for (funded, invalidates_in_the_first_rest) in [(true, false), (true, true), (false, false)] {
         let storage = storage(8);
         let buffers = arena(8);
         let receive = pool();
@@ -5143,10 +5194,48 @@ fn the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done() {
             now += 100;
         }
         let rested_at = rested_at.expect("the storage reports no more work within twenty turns");
-        assert!(rested_at >= 100, "the first turn calls");
         let calls = owner.report().maintained;
+        assert!(rested_at >= 100 && calls >= 1, "the first turn calls");
         // The clean call ran on the turn before the first rested one.
         let rest_ends = rested_at - 100 + MAINTAIN_REST_US;
+        assert_eq!(
+            owner.maintain_rest_until_us(),
+            Some(rest_ends),
+            "the rest runs MAINTAIN_REST_US from the last call's turn"
+        );
+        assert!(
+            rested_at + 100 < rest_ends,
+            "the next turn lies inside the rest"
+        );
+        if invalidates_in_the_first_rest {
+            owner
+                .invalidate(&key(1), 2, &mut crate::storage::WorkBudget::new(1024))
+                .expect("the object is resident");
+            assert_eq!(
+                owner.maintain_rest_until_us(),
+                None,
+                "a successful owner-forwarded invalidation clears the first rest's deadline"
+            );
+            owner.poll(rested_at + 100);
+            assert_eq!(
+                owner.report().maintained,
+                calls + 1,
+                "an invalidation inside the first rest ends it: the next turn calls"
+            );
+            assert_eq!(owner.report().maintenance_refused, 0);
+            continue;
+        }
+        owner.poll(rested_at + 100);
+        assert_eq!(
+            owner.report().maintained,
+            calls,
+            "the next turn, inside the rest, makes no call"
+        );
+        assert_eq!(
+            owner.maintain_rest_until_us(),
+            Some(rest_ends),
+            "the rest deadline stands"
+        );
         owner.poll(rest_ends - 1);
         assert_eq!(
             owner.report().maintained,
@@ -5168,6 +5257,11 @@ fn the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done() {
         owner
             .invalidate(&key(1), 2, &mut crate::storage::WorkBudget::new(1024))
             .expect("the object is resident");
+        assert_eq!(
+            owner.maintain_rest_until_us(),
+            None,
+            "a successful owner-forwarded invalidation clears the rest deadline"
+        );
         owner.poll(rest_ends + 2);
         assert_eq!(
             owner.report().maintained,

@@ -9,7 +9,7 @@ publish = false
 autotests = false
 
 [dependencies]
-libc = "0.2.189"
+libc = "0.2.190"
 regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode-perl", "unicode-case", "unicode-gencat"] }
 regex-automata = { version = "=0.4.19", default-features = false }
 regex-syntax = { version = "=0.8.12", default-features = false, features = ["unicode-perl", "unicode-gencat"] }

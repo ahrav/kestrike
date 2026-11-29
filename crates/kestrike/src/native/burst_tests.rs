@@ -1647,6 +1647,47 @@ fn source_ports_follow_the_request_slot() {
     );
 }
 
+/// A sent frame takes its source port from a wire slot only when its header holds one. Over four source ports, a header of 57 bytes, one short of a slot, leaves from the base port whatever its bytes, and a header of exactly 58 bytes whose slot is 6 leaves from the base port plus two; the report counts one datagram for each of the two ports.
+#[test]
+fn a_sent_frame_reads_its_wire_slot_only_from_a_header_of_58_bytes() {
+    let local = Station { ports: 4, ..LOCAL };
+    let mut f = fixture_over(
+        mock::arena(),
+        Wire::new(local, &PEERS, &mut EngineBudget::unlimited()).unwrap(),
+        Box::new(iova),
+        Box::new(|| true),
+    );
+    let mut shortest_with_a_slot = vec![0xff; 58];
+    shortest_with_a_slot[56..58].copy_from_slice(&6u16.to_be_bytes());
+    let mut left = Vec::new();
+    for header in [vec![0xff; 57], shortest_with_a_slot] {
+        let datagram = Outgoing {
+            peer: PeerId(0),
+            header: &header,
+            payload: [Payload::Inline(b"s"), Payload::EMPTY],
+        };
+        assert_eq!(
+            f.burst.send(&[datagram]),
+            Ok(1),
+            "a header of {} bytes",
+            header.len()
+        );
+        let frame = bytes(*f.burst.port_mut().held.last().unwrap());
+        left.push(u16::from_be_bytes([frame[34], frame[35]]));
+        f.burst.port_mut().complete();
+    }
+    assert_eq!(
+        left,
+        [7000, 7002],
+        "headers of 57 and 58 bytes on a host with four source ports"
+    );
+    assert_eq!(
+        f.burst.report().sources,
+        [1, 0, 1, 0, 0, 0, 0, 0],
+        "datagrams per source port"
+    );
+}
+
 /// A packed datagram leaves from the source port its first frame's wire slot selects. Over eight source ports, a
 /// header of two 192-byte frames whose wire slots are 3 and 6 leaves from the base port plus 3, and the report counts
 /// one datagram for that port alone.

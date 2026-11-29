@@ -44,8 +44,8 @@ fn planted(plant: Plant, cycles: u32) -> Report {
 /// Six cycles under each of five seeds, the control seed among them as the controls' unplanted sibling, pass the four
 /// verdicts and the quiescent conservation judgment, and the five runs compose every recovery kind and a row unit
 /// the recovery's loss report counts. Every phase settles each offered request in one bucket with none dropped;
-/// every tenure serves its whole eligible set from the capturing tenure's cut at the generation and volume the run
-/// started with; fills, acknowledged INVALIDATEs and recorded suffixes grow the resident slots, the coverage entries
+/// every tenure serves its whole eligible set, in the first tenure the whole captured cut, from the capturing
+/// tenure's cut at the generation and volume the run started with; fills, acknowledged INVALIDATEs and recorded suffixes grow the resident slots, the coverage entries
 /// and the chain, all of it accounted, so the growth passes; six boundaries meet the crossing floor of a tolerance
 /// of four; each serve phase's peak holds at least the resident bytes of its boundary; the publish-aligned judgment
 /// reads inconclusive with no publication after quiescence; and the plateau reads inconclusive with no accepted
@@ -121,6 +121,11 @@ fn seeded_cycles_pass_four_verdicts_with_accounted_growth_conserved() {
         assert_eq!(total.dropped(), 0);
         interrupted += total.interrupted;
         let first = &report.cycles[0];
+        assert_eq!(
+            first.eligible,
+            u32::from(report.config.objects),
+            "seed {seed}: the first tenure's sweep reads the whole cut"
+        );
         for cycle in &report.cycles {
             assert_eq!(cycle.served, cycle.eligible, "seed {seed}: {cycle:?}");
             assert!(cycle.eligible > 0);
@@ -290,7 +295,7 @@ fn control_always_miss_fails_retention_while_safety_passes() {
 }
 
 /// The restored-entry-miss control: one restored entry is dropped from RAM with no record. Retention fails for
-/// that entry alone.
+/// that entry alone, out of the eligible set the unplanted run of the same seed serves whole.
 #[test]
 fn control_one_restored_entry_that_misses_fails_retention() {
     let report = planted(Plant::RestoredEntryMiss, 2);
@@ -310,6 +315,11 @@ fn control_one_restored_entry_that_misses_fails_retention() {
     let cycle = &report.cycles[1];
     assert_eq!(cycle.served + 1, cycle.eligible);
     assert!(report.safety.passed() && report.containment.passed());
+    let whole = run(&Config::discovery(CONTROL_SEED, 2));
+    assert_eq!(
+        cycle.eligible, whole.cycles[1].eligible,
+        "the miss takes one entry of the set the unplanted run serves whole"
+    );
 }
 
 /// The total-eviction control: a row unit is flipped and the load refuses the whole slot. The oracle fails
