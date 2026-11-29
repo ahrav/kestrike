@@ -95,6 +95,8 @@ mod flip_for_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod flip_tenure_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod poll_no_observation_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod poll_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod reconcile_tests;
