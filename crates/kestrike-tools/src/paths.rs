@@ -47,7 +47,7 @@ pub fn resolve(path: &Path) -> io::Result<PathBuf> {
         }
         parsed.extend_from_slice(name);
     }
-    let resolved = walked(&parsed)?;
+    let resolved = walked(&parsed, Mode::Lenient)?;
     match std::fs::metadata(&resolved) {
         Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Err(io::Error::other(format!(
             "symlink loop from {}",
@@ -69,7 +69,7 @@ pub fn resolve(path: &Path) -> io::Result<PathBuf> {
 /// `realpath` returns an error when reading the working directory fails for a result that is relative,
 /// when a link that `lstat` reports cannot be read, and when links nest more than [`DEPTH`] deep.
 pub fn realpath(path: &Path) -> io::Result<PathBuf> {
-    walked(path.as_os_str().as_bytes())
+    walked(path.as_os_str().as_bytes(), Mode::Lenient)
 }
 
 /// Why a path names no file under its root.
@@ -194,10 +194,10 @@ pub fn within(root: &Path, path: &Path) -> Result<(), Outside> {
             .to_string(),
         leaves,
     };
-    let Ok((resolved_root, true)) = followed(root) else {
+    let Ok((resolved_root, true)) = followed(root, Mode::Strict) else {
         return Err(refused(Leaves::Unknown));
     };
-    match followed(path) {
+    match followed(path, Mode::Strict) {
         Ok((resolved, true)) if resolved.starts_with(&resolved_root) => Ok(()),
         Ok((_, true)) => Err(refused(Leaves::Link)),
         _ => match std::fs::metadata(path) {
@@ -207,9 +207,9 @@ pub fn within(root: &Path, path: &Path) -> Result<(), Outside> {
     }
 }
 
-/// `path` made absolute against the working directory and walked as [`walk`] walks it in its strict
-/// form, with whether the walk ran to its end.
-fn followed(path: &Path) -> io::Result<(PathBuf, bool)> {
+/// `followed` resolves a relative `path` against the working directory and applies [`walk`]'s `mode`
+/// to the absolute path, returning whether the walk ran to its end.
+fn followed(path: &Path, mode: Mode) -> io::Result<(PathBuf, bool)> {
     let absolute = if path.is_absolute() {
         path.to_owned()
     } else {
@@ -220,7 +220,7 @@ fn followed(path: &Path) -> io::Result<(PathBuf, bool)> {
         absolute.as_os_str().as_bytes(),
         &mut HashMap::new(),
         0,
-        true,
+        mode,
     )?;
     Ok((
         PathBuf::from(OsStr::from_bytes(&normalize(&walked))),
@@ -237,7 +237,7 @@ fn followed(path: &Path) -> io::Result<(PathBuf, bool)> {
 /// The refusal of [`within`].
 pub fn reached(root: &Path, path: &Path) -> Result<PathBuf, Outside> {
     within(root, path)?;
-    match (followed(root), followed(path)) {
+    match (followed(root, Mode::Strict), followed(path, Mode::Strict)) {
         (Ok((resolved_root, true)), Ok((resolved, true))) => Ok(resolved
             .strip_prefix(&resolved_root)
             .map_or_else(|_| resolved.clone(), Path::to_owned)),
@@ -267,8 +267,8 @@ pub fn confined(root: &Path, path: &Path) -> Result<PathBuf, Outside> {
     Ok(joined)
 }
 
-fn walked(path: &[u8]) -> io::Result<PathBuf> {
-    let (joined, _) = walk(Vec::new(), path, &mut HashMap::new(), 0, false)?;
+fn walked(path: &[u8], mode: Mode) -> io::Result<PathBuf> {
+    let (joined, _) = walk(Vec::new(), path, &mut HashMap::new(), 0, mode)?;
     let absolute = if joined.starts_with(b"/") {
         joined
     } else {
@@ -292,19 +292,41 @@ pub(crate) fn join(path: &[u8], name: &[u8]) -> Vec<u8> {
     joined
 }
 
+/// `resolve_strict` returns an absolute, lexically normalized path whose every component exists.
+pub fn resolve_strict(path: &Path) -> io::Result<PathBuf> {
+    walked(path.as_os_str().as_bytes(), Mode::Whole)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// [`walk`] takes each component whose `lstat` fails as a plain name.
+    Lenient,
+    /// [`walk`] takes a missing component, or one below a file, as a plain name and returns every other
+    /// `lstat` error.
+    Strict,
+    /// [`walk`] returns every `lstat` error and reports symlink loops.
+    Whole,
+}
+
+impl Mode {
+    fn refuses(self, error: &io::Error) -> bool {
+        match self {
+            Self::Lenient => false,
+            Self::Strict => !matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)),
+            Self::Whole => true,
+        }
+    }
+}
+
 /// `walk` resolves `rest` from `path` and returns the result with `true`, or, after meeting a link that is
 /// still being resolved, the path with that link and the unread components appended and `false`. `seen`
 /// maps each link met so far to its resolved path, or to `None` while that link is being resolved.
-///
-/// A component whose inspection fails is walked as a name that is no link. When `strict`, that holds
-/// only for a component that does not exist or whose parent is no directory, and any other failure of
-/// the inspection is the walk's error.
 fn walk(
     mut path: Vec<u8>,
     mut rest: &[u8],
     seen: &mut HashMap<Vec<u8>, Option<Vec<u8>>>,
     depth: usize,
-    strict: bool,
+    mode: Mode,
 ) -> io::Result<(Vec<u8>, bool)> {
     if let Some(stripped) = rest.strip_prefix(b"/") {
         rest = stripped;
@@ -335,12 +357,7 @@ fn walk(
         let next = join(&path, name);
         let link = match std::fs::symlink_metadata(OsStr::from_bytes(&next)) {
             Ok(metadata) => metadata.file_type().is_symlink(),
-            Err(error)
-                if strict
-                    && !matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) =>
-            {
-                return Err(error);
-            }
+            Err(error) if mode.refuses(&error) => return Err(error),
             Err(_) => false,
         };
         if !link {
@@ -351,6 +368,12 @@ fn walk(
             Some(Some(target)) => {
                 path = target.clone();
                 continue;
+            }
+            Some(None) if mode == Mode::Whole => {
+                return Err(io::Error::other(format!(
+                    "symlink loop from {}",
+                    String::from_utf8_lossy(&next)
+                )));
             }
             Some(None) => return Ok((join(&next, rest), false)),
             None => {}
@@ -364,7 +387,7 @@ fn walk(
         let target = std::fs::read_link(OsStr::from_bytes(&next))?;
         seen.insert(next.clone(), None);
         let (resolved, complete) =
-            walk(path, target.as_os_str().as_bytes(), seen, depth + 1, strict)?;
+            walk(path, target.as_os_str().as_bytes(), seen, depth + 1, mode)?;
         if !complete {
             return Ok((join(&resolved, rest), false));
         }
@@ -383,7 +406,7 @@ fn walk(
 /// `walks_whole` returns an error when a link that `lstat` reports cannot be read and when links nest
 /// more than [`DEPTH`] deep.
 pub(crate) fn walks_whole(path: &[u8]) -> io::Result<bool> {
-    Ok(walk(Vec::new(), path, &mut HashMap::new(), 0, false)?.1)
+    Ok(walk(Vec::new(), path, &mut HashMap::new(), 0, Mode::Lenient)?.1)
 }
 
 /// `split` returns the part of `path` before its last `/`, without trailing slashes unless it is all

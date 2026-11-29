@@ -55,9 +55,10 @@ block device.
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
 - Before pushing a change under `chaos/`, run
   `python3 -I chaos/tools/validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
-  It must print nothing. Then run `python3 -I scripts/chaos-receipt-replay.py`,
+  It must print nothing. Then run `bash scripts/tool.sh chaos-receipt-replay`,
   which runs each run receipt's judge again on its evidence, compares the
-  receipt it writes with the stored one and must exit 0.
+  receipt it writes with the stored one and must exit 0. It runs on Linux
+  alone; from another host, run it on a Linux host on the same tree.
   After a change to the ledger, the project file or a
   receipt, render the claim again as
   [the chaos guide](docs/agents/chaos.md#the-readiness-claim) shows: into a
@@ -92,8 +93,9 @@ block device.
   `scripts/gameday-fixtures/` or another file they read
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
   `cargo test -p kestrike-tools --lib --test tools -- gameday:: gameday_judge::`.
-  The pre-push hook runs those cases on the pushed tips that need them, and the
-  `workspace` job runs them with every case of the crate.
+  The pre-push hook runs those cases on the pushed tips that need them, and a
+  pass of the repository's local gate runs them; the job `workspace` runs them
+  with every case of the crate once that workflow is enabled.
 - Before pushing a change to the host stop controller's Rust modules, its cases,
   a file under `scripts/host-stop-fixtures/` or `scripts/gameday-fixtures/`, or
   another file they read ([the pre-push checks](docs/agents/ci.md#pre-push-checks)

@@ -1,0 +1,1296 @@
+{
+ "recorded": {
+  "commit": "f93018d4e5492c2b64dae500be6dcb8ccc63f00a",
+  "python": "3.9.25",
+  "unicode": "13.0.0"
+ },
+ "canonical": [
+  [
+   {
+    "b": 1,
+    "a": [
+     2,
+     1
+    ]
+   },
+   "96cdeb5c78442219cb2cce1e0c5803b330d6a126f5e3eb79b1c9f3eb7e00e911"
+  ],
+  [
+   {
+    "a": [
+     2,
+     1
+    ],
+    "b": 1
+   },
+   "96cdeb5c78442219cb2cce1e0c5803b330d6a126f5e3eb79b1c9f3eb7e00e911"
+  ],
+  [
+   {
+    "a": 1
+   },
+   "015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862"
+  ],
+  [
+   {
+    "a": 1.0
+   },
+   "c29a44abc114a1d75486434c013102c9e736f526b4fd19658d9492b7b224de6d"
+  ],
+  [
+   {
+    "a": true
+   },
+   "5daa0644c4a1c43ea018f7f1ef2944b90e0165ef1f2d5669ca89e5d4f69ac597"
+  ],
+  [
+   1,
+   "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+  ],
+  [
+   1.0,
+   "d0ff5974b6aa52cf562bea5921840c032a860a91a3512f7fe8f768f6bbe005f6"
+  ],
+  [
+   18446744073709551616,
+   "8b292fc2d32f1fd491784610c61b90dc4632a6e4add19261eca4c3979e4ea6d2"
+  ],
+  [
+   -18446744073709551617,
+   "d827571c52ff0e00bedd6c601b24e451806ad410464f906fc38a46423e634053"
+  ],
+  [
+   0.1,
+   "14be4b45f18e0d8c67b4f719b5144eee88497e413709d11d85b096d8e2346310"
+  ],
+  [
+   1e+300,
+   "2b0de494c41db4c1bf0b41b0a3483db71f2b53a5e37caf5a61abee2d4169a935"
+  ],
+  [
+   -0.0,
+   "c26617c7ccbcaa6631b45d851b8cf56e21d2ca624bdb1193afdbd4b560702cec"
+  ],
+  [
+   NaN,
+   "d5b592c05dc25b5032553f1b27f4139be95e881f73db33b02b05ab20c3f9981e"
+  ],
+  [
+   Infinity,
+   "d0067cad9a63e0813759a2bb841051ca73570c0da2e08e840a8eb45db6a7a010"
+  ],
+  [
+   -Infinity,
+   "c64ddf11bcd45660f0cf66dd0c22d2b4570ef3d3fc6527a9a6f6c722aefa3c39"
+  ],
+  [
+   null,
+   "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+  ],
+  [
+   [],
+   "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+  ],
+  [
+   {},
+   "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  ],
+  [
+   "",
+   "12ae32cb1ec02d01eda3581b127c1fee3b0dc53572ed6baf239721a03d82e126"
+  ],
+  [
+   "\u00e9\u4e2d\ud83d\ude00",
+   "dda426b3062815ae4136ffb408e2cc5a7cc92d56b88f5bb3aec1c36593037441"
+  ],
+  [
+   "\ud800",
+   "8c0c59dd0d275aadcd462a5fe12eb352cbdfeaf961eae4f85a4660521df7d2f5"
+  ],
+  [
+   {
+    "\ud83d\ude00": 1,
+    "\ue000": 2,
+    "\ud800": 4,
+    "z": 3
+   },
+   "06d65ad6065e994ab908e98db289309a5ca36323381c81bc1aa4f0e275bd1b98"
+  ],
+  [
+   "a\"\\\n\t\u0000\u001f\u007f/",
+   "1aa5594f430f4db7d6aab79608513213cae7174de01a9fcdc9def97228080acb"
+  ],
+  [
+   {
+    "\u00e9": 1,
+    "e": [
+     {
+      "z": 0,
+      "y": null
+     }
+    ]
+   },
+   "c7ca426a09d615e3c6aaacdc677f3df8fb6d5ed7fd33cda5c56c30d9f098f918"
+  ]
+ ],
+ "fixed": [
+  [
+   "frame",
+   {
+    "version": 3,
+    "envelope": {
+     "n_max": 7,
+     "e_max": 5,
+     "rate": null,
+     "iops": 2,
+     "host_sharing": "x"
+    },
+    "population": {
+     "manifest": "0000000000000000000000000000000000000000000000000000000000000000",
+     "kept": 1
+    },
+    "parent": {
+     "specification": {
+      "body_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "issue": "specification"
+     },
+     "ticket": {
+      "body_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "issue": "ticket"
+     },
+     "contract": {
+      "body_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "issue": "contract"
+     },
+     "comparison": {
+      "body_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "issue": "comparison"
+     }
+    },
+    "kept": [
+     1
+    ],
+    "fields": {
+     "a": {
+      "sources": {
+       "hardware": 1
+      },
+      "unit": "s"
+     },
+     "b": {}
+    },
+    "stages": {
+     "s": {
+      "sources": 1
+     }
+    },
+    "calibration": {},
+    "hit_gate": {
+     "qualification_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "kept": 2
+    }
+   },
+   "2bd6d6596212ce1d77a6f4dd3ed9707cbc1bed2512a2eef6991f9b6383baff33"
+  ],
+  [
+   "frame",
+   {
+    "envelope": {
+     "n_max": 7,
+     "e_max": 5,
+     "rate": null,
+     "iops": 2,
+     "host_sharing": "x"
+    },
+    "population": {},
+    "parent": {
+     "specification": {
+      "body_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "issue": "specification"
+     },
+     "ticket": {
+      "body_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "issue": "ticket"
+     },
+     "contract": {
+      "body_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "issue": "contract"
+     },
+     "comparison": {
+      "body_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "issue": "comparison"
+     }
+    },
+    "kept": [
+     1
+    ],
+    "fields": {
+     "a": {
+      "sources": {
+       "hardware": 1
+      },
+      "unit": "s"
+     },
+     "b": {}
+    },
+    "stages": {
+     "s": {
+      "sources": 1
+     }
+    },
+    "calibration": {},
+    "hit_gate": {
+     "qualification_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "kept": 2
+    }
+   },
+   "0a68dfd6dcbd2934e7e07d4cd78c3ddc41a2aa65ffb00e2aed15fe5f27dc6ebe"
+  ],
+  [
+   "frame",
+   {
+    "version": 3,
+    "envelope": {},
+    "population": {
+     "manifest": "0000000000000000000000000000000000000000000000000000000000000000",
+     "kept": 1
+    },
+    "parent": {
+     "specification": {
+      "body_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "issue": "specification"
+     },
+     "ticket": {
+      "body_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "issue": "ticket"
+     },
+     "contract": {
+      "body_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "issue": "contract"
+     },
+     "comparison": {
+      "body_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "issue": "comparison"
+     },
+     "extra": {
+      "body_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     }
+    },
+    "kept": [
+     1
+    ],
+    "fields": {
+     "a": {
+      "sources": {
+       "hardware": 1
+      },
+      "unit": "s"
+     },
+     "b": {}
+    },
+    "stages": {
+     "s": {
+      "sources": 1
+     }
+    },
+    "calibration": {},
+    "hit_gate": {
+     "qualification_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "kept": 2
+    }
+   },
+   "184b739d57a9a1d302e7adad4d27d50768ae3c7971abb6676f072927e7ba7ea3"
+  ],
+  [
+   "statistics",
+   {
+    "version": 1,
+    "horizon": {
+     "blocks": 4,
+     "kept": 1
+    },
+    "sample_size": {
+     "value": 3,
+     "kept": 2
+    },
+    "plateau_bands": [
+     1
+    ],
+    "drift_band": 2,
+    "familywise_alpha": 0.05,
+    "power": 0.9,
+    "comparison_strata": [
+     "a"
+    ],
+    "rule": "kept"
+   },
+   "d4f1a3a1470d0d1cde6786e431eb0a09a6ca9f1fd916a6e98ea97c5b76f46936"
+  ],
+  [
+   "statistics",
+   {
+    "version": 1,
+    "horizon": {},
+    "sample_size": {
+     "value": 3,
+     "kept": 2
+    },
+    "drift_band": 2,
+    "familywise_alpha": 0.05,
+    "comparison_strata": [
+     "a"
+    ],
+    "rule": "kept"
+   },
+   "b6a781fb3e00718c8f833853ce169c5872ab18c7065b8ed45c67488630c2d9a6"
+  ],
+  [
+   "policy",
+   {
+    "version": 2,
+    "frame": {
+     "version": 1,
+     "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "statistics": null,
+    "class_list": [
+     "a"
+    ],
+    "foreground_reservation": 1,
+    "campaign_authority": "x",
+    "family": [
+     "kept"
+    ],
+    "outcomes": {
+     "hit_latency": {
+      "unit": "ms",
+      "normalization": "n",
+      "smallest_effect": 1,
+      "boundary": "b"
+     },
+     "fill_latency": {
+      "boundary": "f"
+     },
+     "rto": {
+      "unit": "s",
+      "normalization": "m",
+      "smallest_effect": 2,
+      "boundary": "c",
+      "kept": 1
+     }
+    },
+    "f": {
+     "percentile": 1,
+     "budget_ms": 2,
+     "boundary": "z"
+    },
+    "h": {
+     "edge": {
+      "p50": 1,
+      "p90": "p",
+      "p999": 2
+     }
+    },
+    "readiness": {
+     "a": 1,
+     "b": 2
+    },
+    "request_tail_edge_ms": {
+     "p50": 3,
+     "p999": 4
+    },
+    "budgets": {
+     "w": {
+      "rto": 1,
+      "goodput": 2
+     },
+     "v": {},
+     "u": {
+      "rto": null,
+      "peak_ram": 3
+     }
+    }
+   },
+   "84b773c00ed10462493ad4e69960f9fbcfbe76574422dd8568229a75c2d7c8af"
+  ],
+  [
+   "policy",
+   {
+    "version": 2,
+    "statistics": null,
+    "class_list": [
+     "a"
+    ],
+    "foreground_reservation": 1,
+    "family": [
+     "kept"
+    ],
+    "outcomes": {},
+    "f": {
+     "percentile": 1,
+     "budget_ms": 2,
+     "boundary": "z"
+    },
+    "h": {
+     "edge": {
+      "p50": 1,
+      "p90": "p",
+      "p999": 2
+     }
+    },
+    "readiness": {
+     "a": 1,
+     "b": 2
+    },
+    "request_tail_edge_ms": {
+     "p50": 3,
+     "p999": 4
+    },
+    "budgets": {}
+   },
+   "5028870e96c91e8a2797665088e93b79655ef1f369a9303577e5d81229f7f954"
+  ]
+ ],
+ "retired": [
+  [
+   "c7",
+   true
+  ],
+  [
+   "mq-3",
+   true
+  ],
+  [
+   "tau",
+   true
+  ],
+  [
+   "mq_3",
+   true
+  ],
+  [
+   "mq.3",
+   true
+  ],
+  [
+   "x_c7",
+   true
+  ],
+  [
+   "c7_y",
+   true
+  ],
+  [
+   "a.mq-3.b",
+   true
+  ],
+  [
+   "x-tau-y",
+   true
+  ],
+  [
+   "C7",
+   true
+  ],
+  [
+   "MQ-3",
+   true
+  ],
+  [
+   "TAU",
+   true
+  ],
+  [
+   "x_TaU",
+   true
+  ],
+  [
+   "binding",
+   true
+  ],
+  [
+   "x_bind",
+   true
+  ],
+  [
+   "currency_rate",
+   true
+  ],
+  [
+   "a.currencyx",
+   true
+  ],
+  [
+   "rebind",
+   false
+  ],
+  [
+   "x_unbind",
+   false
+  ],
+  [
+   "xtau",
+   false
+  ],
+  [
+   "taux",
+   false
+  ],
+  [
+   "tau3",
+   false
+  ],
+  [
+   "mq",
+   false
+  ],
+  [
+   "mq_3x",
+   false
+  ],
+  [
+   "c",
+   false
+  ],
+  [
+   "7",
+   false
+  ],
+  [
+   "c_7",
+   false
+  ],
+  [
+   "hit_latency",
+   false
+  ],
+  [
+   "",
+   false
+  ],
+  [
+   "_",
+   false
+  ],
+  [
+   "a__c7",
+   true
+  ],
+  [
+   "c7__",
+   true
+  ],
+  [
+   "\u0130tau",
+   false
+  ],
+  [
+   "\u03a3tau",
+   false
+  ],
+  [
+   "bindc7",
+   true
+  ],
+  [
+   "3_mq",
+   false
+  ],
+  [
+   "mq_x_3",
+   false
+  ]
+ ],
+ "load": [
+  [
+   [
+    [
+     "frame",
+     "absent"
+    ]
+   ],
+   "frame PosixPath('<dir>/frame.json') is unreadable: "
+  ],
+  [
+   [
+    [
+     "frame",
+     "directory"
+    ]
+   ],
+   "frame PosixPath('<dir>/frame.json') is not a regular file"
+  ],
+  [
+   [
+    [
+     "frame",
+     "fifo"
+    ]
+   ],
+   "frame PosixPath('<dir>/frame.json') is not a regular file"
+  ],
+  [
+   [
+    [
+     "frame",
+     "text"
+    ]
+   ],
+   "frame is not JSON: "
+  ],
+  [
+   [
+    [
+     "frame",
+     "large"
+    ]
+   ],
+   "frame PosixPath('<dir>/frame.json') exceeds 1073741824 bytes"
+  ],
+  [
+   [
+    [
+     "statistics",
+     "absent"
+    ]
+   ],
+   "statistics PosixPath('<dir>/statistics.json') is unreadable: "
+  ],
+  [
+   [
+    [
+     "statistics",
+     "directory"
+    ]
+   ],
+   "statistics PosixPath('<dir>/statistics.json') is not a regular file"
+  ],
+  [
+   [
+    [
+     "statistics",
+     "fifo"
+    ]
+   ],
+   "statistics PosixPath('<dir>/statistics.json') is not a regular file"
+  ],
+  [
+   [
+    [
+     "statistics",
+     "text"
+    ]
+   ],
+   "statistics is not JSON: "
+  ],
+  [
+   [
+    [
+     "statistics",
+     "large"
+    ]
+   ],
+   "statistics PosixPath('<dir>/statistics.json') exceeds 1073741824 bytes"
+  ],
+  [
+   [
+    [
+     "policy",
+     "absent"
+    ]
+   ],
+   "policy PosixPath('<dir>/policy.json') is unreadable: "
+  ],
+  [
+   [
+    [
+     "policy",
+     "directory"
+    ]
+   ],
+   "policy PosixPath('<dir>/policy.json') is not a regular file"
+  ],
+  [
+   [
+    [
+     "policy",
+     "fifo"
+    ]
+   ],
+   "policy PosixPath('<dir>/policy.json') is not a regular file"
+  ],
+  [
+   [
+    [
+     "policy",
+     "text"
+    ]
+   ],
+   "policy is not JSON: "
+  ],
+  [
+   [
+    [
+     "policy",
+     "large"
+    ]
+   ],
+   "policy PosixPath('<dir>/policy.json') exceeds 1073741824 bytes"
+  ],
+  [
+   [
+    [
+     "revisions",
+     "absent"
+    ]
+   ],
+   "revision log PosixPath('<dir>/revisions.json') is unreadable: "
+  ],
+  [
+   [
+    [
+     "revisions",
+     "directory"
+    ]
+   ],
+   "revision log PosixPath('<dir>/revisions.json') is not a regular file"
+  ],
+  [
+   [
+    [
+     "revisions",
+     "fifo"
+    ]
+   ],
+   "revision log PosixPath('<dir>/revisions.json') is not a regular file"
+  ],
+  [
+   [
+    [
+     "revisions",
+     "text"
+    ]
+   ],
+   "revision log is not JSON: "
+  ],
+  [
+   [
+    [
+     "revisions",
+     "large"
+    ]
+   ],
+   "revision log PosixPath('<dir>/revisions.json') exceeds 1073741824 bytes"
+  ],
+  [
+   [
+    [
+     "frame",
+     "absent"
+    ],
+    [
+     "statistics",
+     "text"
+    ]
+   ],
+   "frame PosixPath('<dir>/frame.json') is unreadable: "
+  ],
+  [
+   [
+    [
+     "frame",
+     "text"
+    ],
+    [
+     "statistics",
+     "absent"
+    ]
+   ],
+   "frame is not JSON: "
+  ],
+  [
+   [
+    [
+     "policy",
+     "text"
+    ],
+    [
+     "revisions",
+     "absent"
+    ]
+   ],
+   "policy is not JSON: "
+  ],
+  [
+   [
+    [
+     "statistics",
+     "text"
+    ],
+    [
+     "policy",
+     "absent"
+    ]
+   ],
+   "statistics is not JSON: "
+  ]
+ ],
+ "repository_path": [
+  [
+   "a.rs",
+   [
+    "path",
+    "a.rs"
+   ]
+  ],
+  [
+   "missing.rs",
+   [
+    "problem",
+    "path missing.rs does not resolve: "
+   ]
+  ],
+  [
+   "a.rs/x",
+   [
+    "problem",
+    "path a.rs/x does not resolve: "
+   ]
+  ],
+  [
+   "a.rs/../b.rs",
+   [
+    "path",
+    "b.rs"
+   ]
+  ],
+  [
+   "dir/../a.rs",
+   [
+    "path",
+    "a.rs"
+   ]
+  ],
+  [
+   "locked/x.rs",
+   [
+    "problem",
+    "path locked/x.rs does not resolve: "
+   ]
+  ],
+  [
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.rs",
+   [
+    "problem",
+    "path xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.rs does not resolve: "
+   ]
+  ],
+  [
+   "a\u0000.rs",
+   [
+    "problem",
+    "path a\u0000.rs does not resolve: "
+   ]
+  ],
+  [
+   "\ud800",
+   [
+    "problem",
+    "path \ud800 does not resolve: "
+   ]
+  ],
+  [
+   "\udc80",
+   [
+    "path",
+    "\udc80"
+   ]
+  ],
+  [
+   "\udc81",
+   [
+    "problem",
+    "path \udc81 does not resolve: "
+   ]
+  ],
+  [
+   "../treex/a.rs",
+   [
+    "problem",
+    "path ../treex/a.rs is outside the repository"
+   ]
+  ],
+  [
+   "<dir>/treex/a.rs",
+   [
+    "problem",
+    "path <dir>/treex/a.rs is outside the repository"
+   ]
+  ],
+  [
+   "dirlink/c.rs",
+   [
+    "path",
+    "dir/c.rs"
+   ]
+  ],
+  [
+   "dirlink/../a.rs",
+   [
+    "path",
+    "a.rs"
+   ]
+  ],
+  [
+   "inlink",
+   [
+    "path",
+    "dir/c.rs"
+   ]
+  ],
+  [
+   "outlink",
+   [
+    "problem",
+    "path outlink is outside the repository"
+   ]
+  ],
+  [
+   "dangling",
+   [
+    "problem",
+    "path dangling does not resolve: "
+   ]
+  ],
+  [
+   "self",
+   [
+    "problem",
+    "path self does not resolve: "
+   ]
+  ],
+  [
+   "ping",
+   [
+    "problem",
+    "path ping does not resolve: "
+   ]
+  ],
+  [
+   "self/x",
+   [
+    "problem",
+    "path self/x does not resolve: "
+   ]
+  ],
+  [
+   "absolute",
+   [
+    "path",
+    "b.rs"
+   ]
+  ],
+  [
+   "<dir>/tree/a.rs",
+   [
+    "path",
+    "a.rs"
+   ]
+  ],
+  [
+   "<dir>/outside.rs",
+   [
+    "problem",
+    "path <dir>/outside.rs is outside the repository"
+   ]
+  ],
+  [
+   "<dir>/tree",
+   [
+    "problem",
+    "path <dir>/tree is outside the repository"
+   ]
+  ],
+  [
+   "<dir>/tree/",
+   [
+    "problem",
+    "path <dir>/tree/ is outside the repository"
+   ]
+  ],
+  [
+   "/",
+   [
+    "problem",
+    "path / is outside the repository"
+   ]
+  ],
+  [
+   "..",
+   [
+    "problem",
+    "path .. is outside the repository"
+   ]
+  ],
+  [
+   "../outside.rs",
+   [
+    "problem",
+    "path ../outside.rs is outside the repository"
+   ]
+  ],
+  [
+   "../tree/a.rs",
+   [
+    "path",
+    "a.rs"
+   ]
+  ],
+  [
+   "../tree",
+   [
+    "problem",
+    "path ../tree is outside the repository"
+   ]
+  ],
+  [
+   ".",
+   [
+    "problem",
+    "path . is outside the repository"
+   ]
+  ],
+  [
+   "",
+   [
+    "problem",
+    "path  is outside the repository"
+   ]
+  ],
+  [
+   "./dir/./c.rs",
+   [
+    "path",
+    "dir/c.rs"
+   ]
+  ],
+  [
+   "dir//c.rs",
+   [
+    "path",
+    "dir/c.rs"
+   ]
+  ],
+  [
+   "dir/c.rs/",
+   [
+    "path",
+    "dir/c.rs"
+   ]
+  ],
+  [
+   "pipe",
+   [
+    "path",
+    "pipe"
+   ]
+  ],
+  [
+   "dir",
+   [
+    "path",
+    "dir"
+   ]
+  ],
+  [
+   "/<dir>/tree/a.rs",
+   [
+    "path",
+    "a.rs"
+   ]
+  ],
+  [
+   "missing/../a.rs",
+   [
+    "problem",
+    "path missing/../a.rs does not resolve: "
+   ]
+  ],
+  [
+   "dangling/../a.rs",
+   [
+    "problem",
+    "path dangling/../a.rs does not resolve: "
+   ]
+  ],
+  [
+   "self/../a.rs",
+   [
+    "problem",
+    "path self/../a.rs does not resolve: "
+   ]
+  ],
+  [
+   "inlink/../c.rs",
+   [
+    "path",
+    "dir/c.rs"
+   ]
+  ]
+ ],
+ "evidence_problem": [
+  [
+   {
+    "path": "<dir>/data",
+    "sha256": "bdcf4c994585af6dd6cb1cfbff78bcc73ab27dc30a299db5bb83766ca05b5de4"
+   },
+   [
+    "bytes",
+    "evidence\n"
+   ]
+  ],
+  [
+   {
+    "path": "<dir>/data",
+    "sha256": "bdcf4c994585af6dd6cb1cfbff78bcc73ab27dc30a299db5bb83766ca05b5de0"
+   },
+   [
+    "problem",
+    "the evidence '<dir>/data' is not the file its SHA-256 names"
+   ]
+  ],
+  [
+   {
+    "path": "<dir>/missing",
+    "sha256": "bdcf4c994585af6dd6cb1cfbff78bcc73ab27dc30a299db5bb83766ca05b5de4"
+   },
+   [
+    "problem",
+    "the evidence '<dir>/missing' is unreadable: "
+   ]
+  ],
+  [
+   {
+    "path": "<dir>/dir",
+    "sha256": "bdcf4c994585af6dd6cb1cfbff78bcc73ab27dc30a299db5bb83766ca05b5de4"
+   },
+   [
+    "problem",
+    "the evidence '<dir>/dir' is not a regular file"
+   ]
+  ],
+  [
+   {
+    "path": "<dir>/pipe",
+    "sha256": "bdcf4c994585af6dd6cb1cfbff78bcc73ab27dc30a299db5bb83766ca05b5de4"
+   },
+   [
+    "problem",
+    "the evidence '<dir>/pipe' is not a regular file"
+   ]
+  ],
+  [
+   {
+    "path": "\ud800",
+    "sha256": "bdcf4c994585af6dd6cb1cfbff78bcc73ab27dc30a299db5bb83766ca05b5de4"
+   },
+   [
+    "problem",
+    "the evidence '\\ud800' is unreadable: "
+   ]
+  ],
+  [
+   "<dir>/data",
+   [
+    "problem",
+    "the evidence names no path and SHA-256"
+   ]
+  ],
+  [
+   null,
+   [
+    "problem",
+    "the evidence names no path and SHA-256"
+   ]
+  ],
+  [
+   {
+    "path": "<dir>/data"
+   },
+   [
+    "problem",
+    "the evidence names no path and SHA-256"
+   ]
+  ],
+  [
+   {
+    "sha256": "bdcf4c994585af6dd6cb1cfbff78bcc73ab27dc30a299db5bb83766ca05b5de4"
+   },
+   [
+    "problem",
+    "the evidence names no path and SHA-256"
+   ]
+  ],
+  [
+   {
+    "path": "<dir>/data",
+    "sha256": "bdcf4c994585af6dd6cb1cfbff78bcc73ab27dc30a299db5bb83766ca05b5de4",
+    "size": 9
+   },
+   [
+    "problem",
+    "the evidence names no path and SHA-256"
+   ]
+  ],
+  [
+   {
+    "path": "",
+    "sha256": "bdcf4c994585af6dd6cb1cfbff78bcc73ab27dc30a299db5bb83766ca05b5de4"
+   },
+   [
+    "problem",
+    "the evidence names no path and SHA-256"
+   ]
+  ],
+  [
+   {
+    "path": 1,
+    "sha256": "bdcf4c994585af6dd6cb1cfbff78bcc73ab27dc30a299db5bb83766ca05b5de4"
+   },
+   [
+    "problem",
+    "the evidence names no path and SHA-256"
+   ]
+  ],
+  [
+   {
+    "path": "<dir>/data",
+    "sha256": "BDCF4C994585AF6DD6CB1CFBFF78BCC73AB27DC30A299DB5BB83766CA05B5DE4"
+   },
+   [
+    "problem",
+    "the evidence names no path and SHA-256"
+   ]
+  ],
+  [
+   {
+    "path": "<dir>/it's",
+    "sha256": "bdcf4c994585af6dd6cb1cfbff78bcc73ab27dc30a299db5bb83766ca05b5de0"
+   },
+   [
+    "problem",
+    "the evidence \"<dir>/it's\" is not the file its SHA-256 names"
+   ]
+  ],
+  [
+   {
+    "path": "<dir>/large",
+    "sha256": "bdcf4c994585af6dd6cb1cfbff78bcc73ab27dc30a299db5bb83766ca05b5de4"
+   },
+   [
+    "problem",
+    "the evidence '<dir>/large' exceeds 1073741824 bytes"
+   ]
+  ]
+ ]
+}

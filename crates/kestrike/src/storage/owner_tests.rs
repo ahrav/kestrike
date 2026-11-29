@@ -19,7 +19,8 @@ use super::test_platform::TestPlatform;
 /// the 108 fixed bytes and a chunk table of two entries.
 const HEADER: usize = 116;
 
-fn locator(units: u32) -> ExtentLocator {
+/// A locator of `units` units at unit 8.
+pub(super) fn locator(units: u32) -> ExtentLocator {
     ExtentLocator::new(8, units).unwrap()
 }
 
@@ -41,7 +42,8 @@ fn valid_tails_decode(live: &Pool) {
     );
 }
 
-fn pool(storage: &Storage<TestPlatform>) -> &Pool {
+/// The storage's live pool.
+pub(super) fn pool(storage: &Storage<TestPlatform>) -> &Pool {
     storage.live_pool().unwrap()
 }
 

@@ -351,12 +351,18 @@ fn mismatch_under_seal(check: Check, read: &Read) -> HeaderMismatch {
 
 /// The premise of every forged case: the record verifies as written, through `verify_header` and through
 /// `check_header`, and resealing it, its header crc alone or both crcs through `seal_header`, changes
-/// nothing, so a mismatch below comes from a forged check.
+/// nothing, so a mismatch below comes from a forged check. Its header verifies alone, with no payload byte
+/// behind it.
 #[test]
 fn the_valid_record_verifies_and_its_reseal_is_its_own_crc() {
     let read = valid();
     assert_eq!(read.verify(), None);
     assert_eq!(read.check(), None);
+    let header_alone = Read {
+        bytes: read.bytes[..layout().header_bytes()].to_vec(),
+        ..read.clone()
+    };
+    assert_eq!(header_alone.verify(), None, "the header alone verifies");
     assert!(
         forged(&[]) == read,
         "the reseal of the valid record is the crc it was encoded with"
@@ -415,10 +421,31 @@ fn a_forged_key_sealed_under_both_crcs_is_refused_as_the_key() {
 
 /// Each identity field, each part of the extent's place and the context crc, forged alone under seal, fails
 /// `verify_header` as itself with the values the forgery wrote. Every other check forged under seal is the
-/// record `forged` makes.
+/// record `forged` makes. A header that `encode_header` writes whole for another offset, with both crcs, is
+/// refused as the offset too.
 #[test]
 fn each_check_forged_under_seal_alone_is_the_mismatch_named() {
     let original = valid();
+    let mut elsewhere = original.clone();
+    encode_header(
+        Crc32c::detect(),
+        &layout(),
+        &IDENTITY,
+        ExtentPosition {
+            index: 0,
+            offset: 253_952,
+        },
+        &mut elsewhere.bytes,
+    )
+    .expect("fits");
+    assert_eq!(
+        elsewhere.verify(),
+        Some(HeaderMismatch::Offset {
+            expected: 0,
+            found: 253_952,
+        }),
+        "a header encoded whole for another offset"
+    );
     for check in ORDER {
         let read = forged_under_seal(&[check]);
         if !UNDER_SEAL.contains(&check) {

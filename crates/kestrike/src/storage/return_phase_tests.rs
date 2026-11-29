@@ -33,6 +33,7 @@ use super::placement::PlacementConfig;
 use super::release::ReturnOutcome;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::TestPlatform;
+use super::word::{ABANDONED, RETIRED};
 
 const PAGE: usize = 4096;
 const SLOTS: usize = 6;
@@ -311,10 +312,34 @@ fn a_retired_return_of_a_dropped_reservation_takes_its_payload_from_retired() {
     for written in [false, true] {
         let mut victim = reserve(&storage, 8, 60);
         let slot = victim.id().slot_index();
+        let incarnation = victim.id().incarnation();
         if written {
             victim.mark_written();
         }
         drop(victim);
+        // The drop took the gate: it records the abandonment and the retirement on the slot and parks
+        // nothing.
+        assert_eq!(
+            storage
+                .live_pool()
+                .expect("premise: the pool is live")
+                .flags(slot),
+            ABANDONED | RETIRED,
+            "a drop with the gate free flags the slot abandoned and retired"
+        );
+        assert_eq!(
+            storage
+                .pool_report()
+                .expect("premise: the pool is live")
+                .pending_marks,
+            0,
+            "a drop with the gate free leaves no pending mark"
+        );
+        assert_eq!(
+            storage.slot_state(SlotIndex(slot)),
+            Some((SlotState::Retired, incarnation)),
+            "the dropped reservation's slot is retired under its incarnation"
+        );
         let before = held(&storage, Phase::Retired);
         let report = storage
             .service(&mut budget())

@@ -1,0 +1,313 @@
+//! The measurement records check uses [`git_show`] to read a blob at a commit, [`prior_log`] to read the
+//! base revision log and [`tracked`] to list tracked files.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::lister::Listed;
+use super::vocabulary::{KINDS, RECORDS_PATH};
+use crate::environ::{self, Environ, first_of_each};
+use crate::git::{self, GitError};
+use crate::hit_gate::{self, READ_LIMIT, Refusal};
+use crate::json::{Integer, Value};
+use crate::python::{int, returncode};
+use crate::text::{Text, text};
+
+/// `Tracked` groups tracked file names by directory.
+pub type Tracked = BTreeMap<Text, BTreeSet<Text>>;
+
+const LIMIT: Duration = Duration::from_secs(600);
+
+pub struct Sources {
+    root: PathBuf,
+    build: PathBuf,
+    environ: Environ,
+    cargo: OsString,
+    limit: Duration,
+    blob_limit: u64,
+    tracked: Option<Arc<Tracked>>,
+    listed: Listed,
+}
+
+impl Sources {
+    pub fn new(root: PathBuf, build: PathBuf, environ: Environ) -> Self {
+        Self {
+            root,
+            build,
+            environ: first_of_each(environ),
+            cargo: OsString::from("cargo"),
+            limit: LIMIT,
+            blob_limit: READ_LIMIT,
+            tracked: None,
+            listed: Listed::default(),
+        }
+    }
+
+    pub fn with_cargo(mut self, cargo: OsString) -> Self {
+        self.cargo = cargo;
+        self.emptied()
+    }
+
+    pub fn with_limit(mut self, limit: Duration) -> Self {
+        self.limit = limit;
+        self.emptied()
+    }
+
+    pub fn with_blob_limit(mut self, limit: u64) -> Self {
+        self.blob_limit = limit;
+        self.emptied()
+    }
+
+    fn emptied(mut self) -> Self {
+        self.tracked = None;
+        self.listed = Listed::default();
+        self
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn build(&self) -> &Path {
+        &self.build
+    }
+
+    pub fn environ(&self) -> &Environ {
+        &self.environ
+    }
+
+    pub fn cargo(&self) -> &OsStr {
+        &self.cargo
+    }
+
+    pub fn limit(&self) -> Duration {
+        self.limit
+    }
+
+    pub fn blob_limit(&self) -> u64 {
+        self.blob_limit
+    }
+
+    pub(super) fn listed(&mut self) -> &mut Listed {
+        &mut self.listed
+    }
+}
+
+/// `git_show` returns the bytes of the blob at `path` in `revision`'s tree, or `Ok(None)` when Git's lookup
+/// of `revision:path` exits other than 0 after the commit check. Both `rev-parse` calls pass `--end-of-options` so Git treats a leading `-` in
+/// `revision` as part of the revision name.
+pub fn git_show(
+    sources: &Sources,
+    revision: &Text,
+    path: &Text,
+) -> Result<Option<Vec<u8>>, Refusal> {
+    let unnamed = || {
+        Refusal::refused(text!(
+            "revision ",
+            revision.repr(),
+            " names no commit of this repository"
+        ))
+    };
+    if revision.is_empty() {
+        return Err(unnamed());
+    }
+    let parsed = |name: &Text| {
+        let name = argument(name)?;
+        shown(
+            sources,
+            &["rev-parse", "--verify", "--quiet", "--end-of-options"],
+            &name,
+        )
+    };
+    if !parsed(&text!(revision, "^{commit}"))?.status.success() {
+        return Err(unnamed());
+    }
+    let entry = parsed(&text!(revision, ":", path))?;
+    if !entry.status.success() {
+        return Ok(None);
+    }
+    let blob = String::from_utf8(entry.stdout).map_err(|error| {
+        Refusal::fault(text!(
+            "the object id of ",
+            path,
+            " at ",
+            revision,
+            " is not UTF-8: ",
+            error.utf8_error().to_string()
+        ))
+    })?;
+    let blob = argument(&Text::from(blob).strip())?;
+    let at = |tail: &str| Refusal::refused(text!(path, " at ", revision, tail));
+    let kind = shown(sources, &["cat-file", "-t"], &blob)?;
+    let sized = shown(sources, &["cat-file", "-s"], &blob)?;
+    if stripped(&kind.stdout) != b"blob" || !sized.status.success() {
+        return Err(at(" is no readable blob"));
+    }
+    let size = std::str::from_utf8(&sized.stdout)
+        .ok()
+        .filter(|size| size.is_ascii())
+        .and_then(|size| int(&Value::String(Text::from(size))).ok());
+    let Some(size) = size else {
+        return Err(Refusal::fault(text!(
+            "the size of ",
+            path,
+            " at ",
+            revision,
+            " is no decimal number: ",
+            lossy(&sized.stdout).repr()
+        )));
+    };
+    if size > Integer::from(sources.blob_limit) {
+        return Err(at(&format!(" exceeds {} bytes", sources.blob_limit)));
+    }
+    let read = shown(sources, &["cat-file", "blob"], &blob)?;
+    if !read.status.success() {
+        return Err(at(" cannot be read"));
+    }
+    let held = Integer::from(read.stdout.len());
+    if held != size {
+        let tail = format!(" holds {held} bytes where Git gave its size as {size}");
+        return Err(Refusal::fault(text!(path, " at ", revision, tail)));
+    }
+    Ok(Some(read.stdout))
+}
+
+/// `prior_log` returns `Ok(None)` when `base` names a commit without a revision log.
+///
+/// # Errors
+///
+/// `prior_log` propagates errors from [`git_show`] and [`hit_gate::parse`], and refuses a log that lacks
+/// a list for one of [`KINDS`].
+pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusal> {
+    let Some(data) = git_show(sources, base, &text!(RECORDS_PATH, "/revisions.json"))? else {
+        return Ok(None);
+    };
+    let named = text!("the revision log at ", base);
+    let log = hit_gate::parse(&data, &named)?;
+    let listed = match &log {
+        Value::Object(members) => KINDS
+            .iter()
+            .all(|kind| matches!(members.get(kind), Some(Value::Array(_)))),
+        _ => false,
+    };
+    if !listed {
+        let kinds: Vec<String> = KINDS.iter().map(|kind| Text::from(*kind).repr()).collect();
+        return Err(Refusal::refused(text!(
+            named,
+            " does not list every kind of (",
+            kinds.join(", "),
+            ")"
+        )));
+    }
+    Ok(Some(log))
+}
+
+/// Each `Sources` caches the first successful listing of its root's Git index, and `tracked` returns
+/// it on every later call.
+pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
+    if let Some(tracked) = &sources.tracked {
+        return Ok(Arc::clone(tracked));
+    }
+    let unlisted =
+        |reason: Text| Refusal::refused(text!("the tracked files cannot be listed: ", reason));
+    environ::check(&sources.environ).map_err(|error| unlisted(Text::from(error.to_string())))?;
+    let args = [
+        OsStr::new("--no-optional-locks"),
+        OsStr::new("-C"),
+        sources.root.as_os_str(),
+        OsStr::new("ls-files"),
+        OsStr::new("-z"),
+    ];
+    let done = git::output(&sources.environ, &args).map_err(|error| {
+        unlisted(Text::from(match error {
+            GitError::Start(start) => start.to_string(),
+            other => other.to_string(),
+        }))
+    })?;
+    if !done.status.success() {
+        return Err(unlisted(text!(
+            "git ls-files exited ",
+            returncode(done.status),
+            ": ",
+            lossy(&done.stderr).strip()
+        )));
+    }
+    let mut found = Tracked::new();
+    for path in done.stdout.split(|&byte| byte == 0) {
+        if path.is_empty() {
+            continue;
+        }
+        let (folder, name) = Text::from_os(OsStr::from_bytes(path)).rpartition(b'/');
+        found.entry(folder).or_default().insert(name);
+    }
+    let found = Arc::new(found);
+    sources.tracked = Some(Arc::clone(&found));
+    Ok(found)
+}
+
+pub fn test_code(parts: &[Text]) -> Result<bool, Refusal> {
+    let Some(last) = parts.last() else {
+        return Err(Refusal::fault(Text::from(
+            "a path of no component names no file",
+        )));
+    };
+    let tested = parts.iter().any(|part| {
+        *part == "tests"
+            || *part == "tests.rs"
+            || part.as_bytes().ends_with(b"_tests")
+            || part.as_bytes().ends_with(b"_tests.rs")
+    });
+    Ok(tested || last.as_bytes().starts_with(b"test-"))
+}
+
+pub(super) fn lossy(bytes: &[u8]) -> Text {
+    Text::from(String::from_utf8_lossy(bytes).into_owned())
+}
+
+fn shown(sources: &Sources, args: &[&str], last: &OsStr) -> Result<Output, Refusal> {
+    let mut full = vec![
+        OsStr::new("--no-replace-objects"),
+        OsStr::new("-C"),
+        sources.root.as_os_str(),
+    ];
+    full.extend(args.iter().map(OsStr::new));
+    full.push(last);
+    environ::check(&sources.environ)
+        .map_err(|error| Refusal::fault(text!("git: ", error.to_string())))?;
+    git::output(&sources.environ, &full)
+        .map_err(|error| Refusal::fault(Text::from(error.to_string())))
+}
+
+fn argument(text: &Text) -> Result<OsString, Refusal> {
+    text.to_os().ok_or_else(|| {
+        Refusal::fault(text!(
+            "the argument ",
+            text.repr(),
+            " cannot be encoded for git"
+        ))
+    })
+}
+
+/// `stripped` drops the bytes Python's `bytes.strip()` drops at both ends: space, tab, line feed,
+/// carriage return, vertical tab and form feed.
+fn stripped(bytes: &[u8]) -> &[u8] {
+    let space = |byte: &u8| b" \t\n\r\x0b\x0c".contains(byte);
+    let start = bytes
+        .iter()
+        .position(|byte| !space(byte))
+        .unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .rposition(|byte| !space(byte))
+        .map_or(start, |at| at + 1);
+    &bytes[start..end]
+}
+
+#[cfg(test)]
+#[path = "repository_tests.rs"]
+mod tests;
