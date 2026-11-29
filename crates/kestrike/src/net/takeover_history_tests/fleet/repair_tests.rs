@@ -1267,7 +1267,7 @@ fn crash_cells_converge(call: reconcile::Call) {
 /// uncommitted. H3 is the host the cell enrolls: each armed timeout meets one enrollment write, which leaves H3
 /// unenrolled for the next scan, and the cell's own arm meets the write after them. So each episode delays the last
 /// designation after the loss by one scan, every episode's arm is taken, and the cell crashes once and converges each
-/// time.
+/// time: every run earns the scenario's credit, which judges the settle rule.
 #[test]
 fn a_crash_cells_cleanup_leaves_the_write_arms_an_episode_queued_for_the_enrolling_host() {
     use super::faults::{Action, Episode, Faults, Trigger};
@@ -1310,6 +1310,12 @@ fn a_crash_cells_cleanup_leaves_the_write_arms_an_episode_queued_for_the_enrolli
             report.verdicts.census,
             Some(Verdict::Pass),
             "{timeouts} timeouts"
+        );
+        assert_eq!(
+            report.credit(),
+            Verdict::Pass,
+            "{timeouts} timeouts: {}",
+            report.lines().join("\n")
         );
         // The last designation after the loss follows H3's enrollment; the run's end follows the reclaims as well.
         let designated = (report.recon.designations.iter()).filter(|d| d.after_loss);
