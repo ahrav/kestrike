@@ -1,39 +1,60 @@
 use super::placement::{PlacementRefusal, place};
 use crate::failover::records::{Layout, LayoutRefusal};
 
+/// The slots of `mask` in ascending order, in descending order, ascending with the first slot repeated at the
+/// end, and ascending followed by two slot numbers that are not slots of a layout of `slots` slots.
+fn orders(slots: u32, mask: u32) -> [Vec<u32>; 4] {
+    let ascending: Vec<u32> = (0..slots).filter(|slot| mask & 1 << slot != 0).collect();
+    let descending = ascending.iter().rev().copied().collect();
+    let mut repeated = ascending.clone();
+    repeated.extend(ascending.first().copied());
+    let mut beyond = ascending.clone();
+    beyond.extend([slots + 1, u32::MAX]);
+    [ascending, descending, repeated, beyond]
+}
+
+/// `place` refuses Layout, then Entries, then NoFreeSlot, and otherwise returns the lowest slot of the layout
+/// outside `unavailable`, whatever the list's order, its repeats and the slot numbers it names outside the layout.
 #[test]
 fn unplaceable_capture_refused_before_submit() {
     let cap = 100;
-    for slots in 2..=4u32 {
+    let mut no_free_slot = 0;
+    for slots in 2..=5u32 {
         let layout = Layout {
             units: 1 << 20,
             slots,
             slot_units: 4,
             entries: cap,
         };
+        assert_eq!(layout.check_floor().is_ok(), slots > 2);
         for mask in 0..1u32 << slots {
-            let possible: Vec<u32> = (0..slots).filter(|slot| mask & 1 << slot != 0).collect();
-            for entries in [0, 1, u64::from(cap), u64::from(cap) + 1, u64::MAX] {
-                let placed = place(&layout, &possible, entries);
-                if slots == 2 {
-                    assert_eq!(
-                        placed,
+            let lowest = (0..slots).find(|slot| mask & 1 << slot == 0);
+            for possible in orders(slots, mask) {
+                for entries in [0, 1, u64::from(cap), u64::from(cap) + 1, u64::MAX] {
+                    let placed = place(&layout, &possible, entries);
+                    let expected = if slots == 2 {
                         Err(PlacementRefusal::Layout(LayoutRefusal::TooFewSlots {
-                            slots
+                            slots,
                         }))
+                    } else if entries > u64::from(cap) {
+                        Err(PlacementRefusal::Entries { entries, cap })
+                    } else {
+                        lowest.ok_or(PlacementRefusal::NoFreeSlot)
+                    };
+                    assert_eq!(
+                        placed, expected,
+                        "{slots} slots, unavailable {possible:?}, {entries} entries"
                     );
-                } else if entries > u64::from(cap) {
-                    assert_eq!(placed, Err(PlacementRefusal::Entries { entries, cap }));
-                } else if possible.len() == slots as usize {
-                    assert_eq!(placed, Err(PlacementRefusal::NoFreeSlot));
-                } else {
-                    let slot = placed.expect("a free slot");
-                    assert!(slot < slots && !possible.contains(&slot));
-                    assert_eq!((0..slot).find(|free| !possible.contains(free)), None);
+                    if let Ok(slot) = placed {
+                        assert!(slot < slots && !possible.contains(&slot));
+                    }
+                    no_free_slot += u32::from(placed == Err(PlacementRefusal::NoFreeSlot));
                 }
             }
         }
     }
+    // The full subset of each layout of 3, 4 and 5 slots, in four orders, at three entry counts within the cap.
+    assert_eq!(no_free_slot, 3 * 4 * 3);
     let valid = Layout {
         units: 21,
         slots: 3,
@@ -52,6 +73,17 @@ fn unplaceable_capture_refused_before_submit() {
             },
         ),
         (
+            Layout {
+                units: 1 << 20,
+                slot_units: 3,
+                ..valid
+            },
+            LayoutRefusal::SlotUnits {
+                recorded: 3,
+                required: 4,
+            },
+        ),
+        (
             Layout { units: 20, ..valid },
             LayoutRefusal::BelowFloor {
                 units: 20,
@@ -59,12 +91,21 @@ fn unplaceable_capture_refused_before_submit() {
             },
         ),
     ] {
-        assert_eq!(
-            place(&layout, &[0], 1),
-            Err(PlacementRefusal::Layout(refusal))
-        );
+        assert_eq!(layout.check_floor(), Err(refusal));
+        // The layout's refusal comes first, also above the entry cap and with every slot unavailable.
+        for unavailable in [&[][..], &[0][..], &[0, 1, 2][..]] {
+            for entries in [0, 1, u64::from(cap), u64::from(cap) + 1] {
+                assert_eq!(
+                    place(&layout, unavailable, entries),
+                    Err(PlacementRefusal::Layout(refusal)),
+                    "unavailable {unavailable:?}, {entries} entries"
+                );
+            }
+        }
     }
+    // The same layout at exactly its floor places.
     assert_eq!(place(&valid, &[0], 1), Ok(1));
+    assert_eq!(place(&valid, &[], u64::from(cap)), Ok(0));
 }
 
 /// Steps the device until the staged unit command ends and returns its result.
@@ -288,7 +329,7 @@ fn checkpoint_units_only_to_unnamed_slots() {
 }
 
 /// Steps the device until the staged unit command ends and returns its result, with a read-back recorded in `stage`.
-fn finish_for(
+pub(super) fn finish_for(
     dev: &mut super::super::volume_fixture::Device<'_, '_>,
     stage: &mut super::super::checkpoint::StagedCheckpoint,
 ) -> super::checkpoint::UnitDone {

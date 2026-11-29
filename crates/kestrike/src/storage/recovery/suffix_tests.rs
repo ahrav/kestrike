@@ -48,7 +48,7 @@ fn layout(blocks: u64) -> Layout {
     }
 }
 
-fn opened(
+pub(super) fn opened(
     (limits, blocks): (SuffixLimits, u64),
     (start, end): (u64, u64),
     floor: u64,
@@ -80,6 +80,15 @@ fn open(start: u64, reserved: u64, blocks: u64) -> SuffixLog {
 
 fn insert(slot: usize, start: u64) -> Record {
     Record::Insert(wide(slot, start, 1))
+}
+
+/// A REPLACE whose new entry names 2115 extents: a record that spans five blocks from an empty block.
+pub(super) fn widest() -> Record {
+    Record::Replace {
+        old: identity_of(&wide(0, 0, 1)),
+        cause: Cause::Evict,
+        new: wide(1, 100, 2115),
+    }
 }
 
 /// Appends `record` and asserts that the refusal `refusal` leaves the whole log unchanged.
@@ -184,17 +193,12 @@ fn limits_with_no_queue_or_region_or_a_stall_bound_within_the_flush_interval_lea
         &Record::Insert(wide(0, 0, 2115)),
         SuffixRefusal::Body,
     );
-    let widest = Record::Replace {
-        old: identity_of(&wide(0, 0, 1)),
-        cause: Cause::Evict,
-        new: wide(1, 100, 2115),
-    };
     let five = SuffixLimits {
         queue_blocks: 5,
         ..LIMITS
     };
     let mut log = opened((five, 5), (0, 5), 0);
-    assert_eq!(log.append(0, &widest), Ok(position(4, 0)));
+    assert_eq!(log.append(0, &widest()), Ok(position(4, 0)));
 }
 
 /// A required log stays required through a refused open and a close, and a close keeps the flush interval, so a
@@ -1339,7 +1343,7 @@ fn refused_uncertified(log: &mut SuffixLog) {
 }
 
 /// Hands the next waiting block to its writer and takes its persisted write.
-fn write_next(log: &mut SuffixLog) -> u64 {
+pub(super) fn write_next(log: &mut SuffixLog) -> u64 {
     let (lsn, _) = take(log).expect("a sealed block waits");
     log.written(lsn);
     lsn
@@ -1494,18 +1498,13 @@ fn a_capacity_below_the_tenure_bound_raises_the_publication_signal() {
 /// `Body`, not the retryable `Uncertified`.
 #[test]
 fn a_record_wider_than_the_uncertified_bound_never_fits() {
-    let widest = Record::Replace {
-        old: identity_of(&wide(0, 0, 1)),
-        cause: Cause::Evict,
-        new: wide(1, 100, 2115),
-    };
     let limits = SuffixLimits {
         queue_blocks: 8,
         uncertified: 2,
         ..LIMITS
     };
     let mut log = opened((limits, 20), (0, 20), 0);
-    refused(&mut log, 0, &widest, SuffixRefusal::Body);
+    refused(&mut log, 0, &widest(), SuffixRefusal::Body);
     assert!(
         log.append(0, &insert(0, 0)).is_ok(),
         "a one-block record fits"

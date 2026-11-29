@@ -8,7 +8,7 @@ use std::sync::{Arc, Barrier};
 
 use super::budget::WorkBudget;
 use super::closing::{CloseError, CloseStage, ClosingReport};
-use super::finalize::{Finalization, FinalizeError, Phase, Progress};
+use super::finalize::{Blockers, Finalization, FinalizeError, Phase, Progress};
 use super::lookup_tests::hit_key;
 use super::lookup_tests::{body, key, lookup, publish, ready, reserved, ticks};
 use super::owner::Storage;
@@ -127,7 +127,7 @@ fn close_service_sweeps_around_a_live_registration_and_lease_then_finalization_d
 /// next call while the stages after it run; a poisoned pool gate is counted;
 /// an unfunded suffix stops at the stage boundary with the cursor resuming
 /// there; a forgotten registration and a pending mark block finalization
-/// without releasing an extent.
+/// without releasing an extent, and a dropped registration blocks nothing.
 #[test]
 fn each_blocker_alone_is_named_and_the_cursor_resumes() {
     // A busy gate: the call returns while another thread holds the pool.
@@ -226,12 +226,35 @@ fn each_blocker_alone_is_named_and_the_cursor_resumes() {
     assert_eq!(blockers.registrations, 1);
     assert!(log.calls(Op::Unmap).is_empty());
     assert_eq!(storage.phase(), Phase::Live);
-    // The blocked call closed admission; once the claim ends, it drains.
+    // The call names the registration and no other blocker.
+    assert_eq!(
+        blockers,
+        Blockers {
+            registrations: 1,
+            ..Blockers::default()
+        }
+    );
+    // The blocked call closed admission; once the claim ends, it drains and
+    // unmaps each mapping.
     assert!(storage.is_closed());
     storage.registrations()[index.0]
         .claimed
         .store(false, std::sync::atomic::Ordering::Release);
     assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
+    assert_eq!(storage.phase(), Phase::Drained);
+    let maps = log.calls(Op::Map).len();
+    assert!(maps > 0, "premise: the storage mapped its extents");
+    assert_eq!(log.calls(Op::Unmap).len(), maps);
+    // The control: the same storage with its handle dropped drains on the
+    // first call.
+    let platform = TestPlatform::heap(PAGE);
+    let log = platform.log();
+    let mut storage = storage_with(slot_count, &index_config(&limits, (1, 1), 1), platform);
+    drop(storage.register().unwrap());
+    assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
+    assert_eq!(storage.phase(), Phase::Drained);
+    assert_eq!(log.calls(Op::Unmap).len(), maps);
+    assert_eq!(log.calls(Op::Map).len(), maps);
 
     // A pending mark blocks it too, until service discharges the mark.
     let platform = TestPlatform::heap(PAGE);
@@ -446,55 +469,82 @@ fn a_concurrent_close_service_call_is_refused() {
     );
 }
 
-/// A rejected unmap in the middle of the order leaves that extent retained
-/// and the later ones released once, reports closing, and a later call
-/// retries nothing.
+/// A rejected unmap, the first, the middle or the last of the order,
+/// leaves that extent retained at its base, length and code and the others
+/// released once. The call that walked every extent reports closing with
+/// the counts, never drained, and so does every later call, funded or not,
+/// none of which retries the release; nor does dropping the storage. With
+/// no unmap rejected the same call reports drained.
 #[test]
 fn a_rejected_unmap_is_retained_once_and_later_extents_still_release() {
     let slot_count = 8;
     let limits = [8usize];
-    let platform = TestPlatform::heap(PAGE);
-    let log = platform.log();
-    platform.fail_at(super::test_platform::Fail {
-        op: Op::Unmap,
-        ordinal: 2,
-        code: super::os::OsCode(16),
-        region: None,
-    });
-    let mut storage = storage_with(slot_count, &index_config(&limits, (1, 1), 1), platform);
-    let mapped = log.ranges(Op::Map);
-    assert_eq!(mapped.len(), 3);
-    assert_eq!(
-        finalize(&mut storage),
-        Ok(Finalization::Closing(Progress {
-            released: 2,
-            retained: 1,
-            remaining: 0
-        }))
-    );
-    let retained: Vec<_> = storage.retained().collect();
-    assert_eq!(retained.len(), 1);
-    assert_eq!((retained[0].base, retained[0].len), mapped[1]);
-    let mut expected = mapped;
-    expected.reverse();
-    assert_eq!(log.ranges(Op::Unmap), expected);
-    let calls = log.all().len();
-    assert!(matches!(
-        finalize(&mut storage),
-        Ok(Finalization::Closing(_))
-    ));
-    assert_eq!(log.all().len(), calls);
-    assert_eq!(storage.phase(), Phase::Finalizing);
-    assert_eq!(
-        storage.finalize(&mut WorkBudget::new(0)),
-        Ok(Finalization::Closing(Progress {
-            released: 2,
-            retained: 1,
-            remaining: 0
-        }))
-    );
-    drop(storage);
-    assert_eq!(log.all().len(), calls);
+    let walked = Ok(Finalization::Closing(Progress {
+        released: 2,
+        retained: 1,
+        remaining: 0,
+    }));
+    for refused in [Some(1), Some(2), Some(3), None] {
+        let platform = TestPlatform::heap(PAGE);
+        let log = platform.log();
+        if let Some(ordinal) = refused {
+            platform.fail_at(super::test_platform::Fail {
+                op: Op::Unmap,
+                ordinal,
+                code: super::os::OsCode(16),
+                region: None,
+            });
+        }
+        let mut storage = storage_with(slot_count, &index_config(&limits, (1, 1), 1), platform);
+        let mapped = log.ranges(Op::Map);
+        assert_eq!(mapped.len(), 3);
+        assert_eq!(storage.phase(), Phase::Live);
+        assert_eq!(storage.retained().count(), 0);
+        assert!(log.ranges(Op::Unmap).is_empty());
+        // Finalization releases in reverse ownership order.
+        let mut expected = mapped;
+        expected.reverse();
+        let Some(ordinal) = refused else {
+            assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
+            assert_eq!(storage.phase(), Phase::Drained);
+            assert_eq!(storage.retained().count(), 0);
+            assert_eq!(log.ranges(Op::Unmap), expected);
+            let calls = log.all().len();
+            assert_eq!(finalize(&mut storage), Err(FinalizeError::Drained));
+            drop(storage);
+            assert_eq!(log.all().len(), calls);
+            continue;
+        };
+        let retained = |storage: &Storage<TestPlatform>| {
+            storage
+                .retained()
+                .map(|mapping| ((mapping.base, mapping.len), mapping.code))
+                .collect::<Vec<_>>()
+        };
+        let refusal = [(expected[ordinal - 1], super::os::OsCode(16))];
+        assert_eq!(finalize(&mut storage), walked, "unmap {ordinal} refused");
+        assert_eq!(storage.phase(), Phase::Finalizing);
+        assert_eq!(retained(&storage), refusal, "unmap {ordinal} refused");
+        assert_eq!(log.ranges(Op::Unmap), expected);
+        let calls = log.all().len();
+        assert_eq!(finalize(&mut storage), walked, "unmap {ordinal} refused");
+        assert_eq!(log.all().len(), calls);
+        assert_eq!(storage.phase(), Phase::Finalizing);
+        assert_eq!(storage.finalize(&mut WorkBudget::new(0)), walked);
+        assert_eq!(log.all().len(), calls);
+        assert_eq!(
+            storage.finalize_progress(),
+            Progress {
+                released: 2,
+                retained: 1,
+                remaining: 0
+            }
+        );
+        assert_eq!(retained(&storage), refusal, "unmap {ordinal} refused");
+        assert_eq!(log.ranges(Op::Unmap), expected);
+        drop(storage);
+        assert_eq!(log.all().len(), calls);
+    }
 }
 
 /// A malformed control found by the sweep poisons the shard's gate and is
@@ -1048,59 +1098,124 @@ fn a_busy_shard_gate_leaves_the_position_for_the_next_call() {
     assert_eq!(rest.iter().map(|r| r.removed).sum::<usize>(), 1);
 }
 
-/// A refused release with extents still remaining: the call reports closing
-/// with the remainder, the retained extent is never retried, and the later
-/// extents release exactly once across the calls that follow.
+/// Releases spread over calls, one a call, with the first, the second or
+/// the third unmap refused, or none: each call reports closing with the
+/// counts so far, a refused extent is never retried, and the others release
+/// exactly once. The call that reaches the last position reports closing
+/// when an extent is retained, whichever call met the refusal, and drained
+/// only when none is. The first call is funded from the inspection's visits
+/// plus one release, which is the smallest allowance that decides a first
+/// call, found by trying each allowance on a storage of its own.
 #[test]
 fn a_retained_extent_with_extents_remaining_resumes_past_it() {
     let slot_count = 8;
     let limits = [8usize];
-    let platform = TestPlatform::heap(PAGE);
-    let log = platform.log();
-    platform.fail_at(super::test_platform::Fail {
-        op: Op::Unmap,
-        ordinal: 1,
-        code: super::os::OsCode(16),
-        region: None,
-    });
-    let mut storage = storage_with(slot_count, &index_config(&limits, (1, 1), 1), platform);
-    let mapped = log.ranges(Op::Map);
-    let inspection = storage.registrations().len() + 1 + 1 + 8;
-    assert_eq!(
-        storage.finalize(&mut WorkBudget::new(inspection + 1)),
-        Ok(Finalization::Closing(Progress {
-            released: 0,
-            retained: 1,
-            remaining: 2
-        }))
-    );
-    assert_eq!(storage.phase(), Phase::Finalizing);
-    assert_eq!(log.ranges(Op::Unmap), vec![mapped[2]]);
-    assert_eq!(
-        storage.finalize(&mut WorkBudget::new(0)),
-        Err(FinalizeError::BudgetExhausted)
-    );
-    assert_eq!(
-        storage.finalize(&mut WorkBudget::new(1)),
-        Ok(Finalization::Closing(Progress {
-            released: 1,
-            retained: 1,
-            remaining: 1
-        }))
-    );
-    assert_eq!(
-        storage.finalize(&mut WorkBudget::new(1)),
-        Ok(Finalization::Closing(Progress {
-            released: 2,
-            retained: 1,
-            remaining: 0
-        }))
-    );
-    let mut expected = mapped;
-    expected.reverse();
-    assert_eq!(log.ranges(Op::Unmap), expected);
-    assert_eq!(storage.retained().count(), 1);
-    drop(storage);
+    let config = index_config(&limits, (1, 1), 1);
+    let smallest = (0..4096)
+        .find(|&allowance| {
+            let mut storage = storage_with(slot_count, &config, TestPlatform::heap(PAGE));
+            match storage.finalize(&mut WorkBudget::new(allowance)) {
+                Err(FinalizeError::BudgetExhausted) => false,
+                decided => {
+                    assert_eq!(
+                        decided,
+                        Ok(Finalization::Closing(Progress {
+                            released: 1,
+                            retained: 0,
+                            remaining: 2
+                        })),
+                        "the smallest deciding allowance, {allowance}, pays one release"
+                    );
+                    true
+                }
+            }
+        })
+        .expect("an allowance below the bound decides a first call");
+    for refused in [Some(1), Some(2), Some(3), None] {
+        let platform = TestPlatform::heap(PAGE);
+        let log = platform.log();
+        if let Some(ordinal) = refused {
+            platform.fail_at(super::test_platform::Fail {
+                op: Op::Unmap,
+                ordinal,
+                code: super::os::OsCode(16),
+                region: None,
+            });
+        }
+        let mut storage = storage_with(slot_count, &config, platform);
+        let mapped = log.ranges(Op::Map);
+        assert_eq!(storage.phase(), Phase::Live);
+        assert_eq!(storage.retained().count(), 0);
+        assert!(log.ranges(Op::Unmap).is_empty());
+        let inspection = storage.registrations().len() + 1 + 1 + 8;
+        assert_eq!(
+            smallest,
+            inspection + 1,
+            "no smaller allowance than the inspection's visits and one release decides a first call"
+        );
+        // The first call pays the inspection and one release, each later call one release.
+        let mut allowance = inspection + 1;
+        for walked in 1..=3 {
+            let retained = usize::from(refused.is_some_and(|ordinal| walked >= ordinal));
+            let expected = if walked == 3 && refused.is_none() {
+                Finalization::Drained
+            } else {
+                Finalization::Closing(Progress {
+                    released: walked - retained,
+                    retained,
+                    remaining: 3 - walked,
+                })
+            };
+            assert_eq!(
+                storage.finalize(&mut WorkBudget::new(allowance)),
+                Ok(expected),
+                "unmap {refused:?} refused, call {walked}"
+            );
+            if walked == 1 {
+                assert_eq!(storage.phase(), Phase::Finalizing);
+                assert_eq!(log.ranges(Op::Unmap), vec![mapped[2]]);
+                assert_eq!(
+                    storage.finalize(&mut WorkBudget::new(0)),
+                    Err(FinalizeError::BudgetExhausted)
+                );
+            }
+            allowance = 1;
+        }
+        let mut expected = mapped;
+        expected.reverse();
+        assert_eq!(log.ranges(Op::Unmap), expected);
+        let calls = log.all().len();
+        let retained: Vec<_> = storage.retained().collect();
+        if let Some(ordinal) = refused {
+            assert_eq!(storage.phase(), Phase::Finalizing);
+            assert_eq!(
+                retained
+                    .iter()
+                    .map(|mapping| ((mapping.base, mapping.len), mapping.code))
+                    .collect::<Vec<_>>(),
+                [(expected[ordinal - 1], super::os::OsCode(16))],
+                "unmap {ordinal} refused"
+            );
+            assert_eq!(
+                storage.finalize(&mut WorkBudget::new(1)),
+                Ok(Finalization::Closing(Progress {
+                    released: 2,
+                    retained: 1,
+                    remaining: 0
+                })),
+                "unmap {ordinal} refused"
+            );
+            assert_eq!(storage.retained().count(), 1);
+        } else {
+            assert_eq!(storage.phase(), Phase::Drained);
+            assert!(retained.is_empty());
+            assert_eq!(finalize(&mut storage), Err(FinalizeError::Drained));
+        }
+        assert_eq!(log.all().len(), calls, "unmap {refused:?} refused");
+        assert_eq!(log.ranges(Op::Unmap), expected);
+        drop(storage);
+        assert_eq!(log.all().len(), calls, "unmap {refused:?} refused");
+    }
 }
 
 /// "A gate a panicking call poisoned refuses `Poisoned` from then on": a

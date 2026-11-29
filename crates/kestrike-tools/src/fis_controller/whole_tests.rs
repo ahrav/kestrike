@@ -10,11 +10,21 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use super::super::failure::Failure;
 use super::{
     close, create_partial, is_symlink, parent, partial, pure, rename, write_file, write_file_by,
 };
-use crate::host_stop::Disk;
+use crate::host_stop::{Delivered, Disk, Record};
 use crate::paths::tests::Scratch;
+
+static QUIET: Delivered = Delivered::new();
+
+fn errno(failure: &Failure) -> Option<i32> {
+    match failure {
+        Failure::System(error) => error.errno(),
+        other => panic!("a system error, not {other:?}"),
+    }
+}
 
 /// A directory `<name>` under the scratch directory and the path `f.json` in it, with `old` written
 /// there.
@@ -49,8 +59,16 @@ fn a_failed_create_or_close_leaves_the_previous_version() {
     let scratch = Scratch::new("fis-whole-steps");
     let (directory, target) = place(&scratch, "create");
     let refused = |_: &Path| Err(io::Error::from_raw_os_error(libc::EACCES));
-    let error =
-        write_file_by(&Disk, refused, close, rename, &target, "new\n").expect_err("refused");
+    let error = write_file_by(
+        &Disk,
+        &mut Record::new(&QUIET),
+        refused,
+        close,
+        rename,
+        &target,
+        "new\n",
+    )
+    .expect_err("refused");
     let shown = format!("{}", directory.join("f.json.partial").display());
     assert_eq!(
         error.to_string(),
@@ -64,14 +82,31 @@ fn a_failed_create_or_close_leaves_the_previous_version() {
         drop(file);
         Err(io::Error::from_raw_os_error(libc::EIO))
     };
-    let error = write_file_by(&Disk, create_partial, failing, rename, &target, "new\n")
-        .expect_err("refused");
+    let error = write_file_by(
+        &Disk,
+        &mut Record::new(&QUIET),
+        create_partial,
+        failing,
+        rename,
+        &target,
+        "new\n",
+    )
+    .expect_err("refused");
     assert_eq!(error.to_string(), "[Errno 5] Input/output error");
     assert_eq!(fs::read_to_string(&target).expect("reads"), "old");
     assert_eq!(names(&directory), ["f.json"], "the partial file is removed");
 
     let (directory, target) = place(&scratch, "control");
-    write_file_by(&Disk, create_partial, close, rename, &target, "new\n").expect("written");
+    write_file_by(
+        &Disk,
+        &mut Record::new(&QUIET),
+        create_partial,
+        close,
+        rename,
+        &target,
+        "new\n",
+    )
+    .expect("written");
     assert_eq!(fs::read_to_string(&target).expect("reads"), "new\n");
     assert_eq!(names(&directory), ["f.json"]);
 }
@@ -88,14 +123,31 @@ fn a_refused_rename_over_a_regular_file_leaves_the_previous_version() {
         assert_eq!(fs::read(named).expect("the name reads"), b"old");
         Err(io::Error::from_raw_os_error(libc::EACCES))
     };
-    let error =
-        write_file_by(&Disk, create_partial, close, refuse, &target, "new\n").expect_err("refused");
-    assert_eq!(error.errno(), Some(libc::EACCES));
+    let error = write_file_by(
+        &Disk,
+        &mut Record::new(&QUIET),
+        create_partial,
+        close,
+        refuse,
+        &target,
+        "new\n",
+    )
+    .expect_err("refused");
+    assert_eq!(errno(&error), Some(libc::EACCES));
     assert_eq!(fs::read(&target).expect("reads"), b"old");
     assert_eq!(names(&directory), ["f.json"], "the partial file is removed");
 
     let (directory, target) = place(&scratch, "control");
-    write_file_by(&Disk, create_partial, close, rename, &target, "new\n").expect("written");
+    write_file_by(
+        &Disk,
+        &mut Record::new(&QUIET),
+        create_partial,
+        close,
+        rename,
+        &target,
+        "new\n",
+    )
+    .expect("written");
     assert_eq!(fs::read(&target).expect("reads"), b"new\n");
     assert_eq!(names(&directory), ["f.json"]);
 }
@@ -114,8 +166,16 @@ fn a_failed_cleanup_keeps_the_error_of_the_step_that_failed() {
         fs::create_dir(&staged).expect("a directory takes its name");
         Err(io::Error::from_raw_os_error(libc::EIO))
     };
-    let error = write_file_by(&Disk, create_partial, failing, rename, &target, "new\n")
-        .expect_err("refused");
+    let error = write_file_by(
+        &Disk,
+        &mut Record::new(&QUIET),
+        create_partial,
+        failing,
+        rename,
+        &target,
+        "new\n",
+    )
+    .expect_err("refused");
     assert_eq!(error.to_string(), "[Errno 5] Input/output error");
     assert_eq!(fs::read_to_string(&target).expect("reads"), "old");
     assert_eq!(names(&directory), ["f.json", "f.json.partial"]);
@@ -129,8 +189,16 @@ fn a_failed_cleanup_keeps_the_error_of_the_step_that_failed() {
         drop(file);
         Err(io::Error::from_raw_os_error(libc::EIO))
     };
-    let error = write_file_by(&Disk, create_partial, failing, rename, &target, "new\n")
-        .expect_err("refused");
+    let error = write_file_by(
+        &Disk,
+        &mut Record::new(&QUIET),
+        create_partial,
+        failing,
+        rename,
+        &target,
+        "new\n",
+    )
+    .expect_err("refused");
     assert_eq!(error.to_string(), "[Errno 5] Input/output error");
     assert_eq!(names(&directory), ["f.json"]);
 }
@@ -219,7 +287,7 @@ fn the_partial_file_has_mode_0644_and_keeps_it_at_the_name() {
     assert_eq!(mode(&partial), 0o644, "the partial file's mode");
     fs::remove_file(&partial).expect("removed");
     let target = scratch.0.join("f.json");
-    write_file(&Disk, &target, "new\n").expect("the file is written");
+    write_file(&Disk, &mut Record::new(&QUIET), &target, "new\n").expect("the file is written");
     assert_eq!(mode(&target), 0o644, "the mode at the name");
 }
 
@@ -239,7 +307,13 @@ fn a_relative_path_is_written_from_the_working_directory() {
         assert_eq!(written, "new\n");
         return;
     }
-    write_file(&Disk, Path::new("./rel//sub/f.json"), "new\n").expect("the file is written");
+    write_file(
+        &Disk,
+        &mut Record::new(&QUIET),
+        Path::new("./rel//sub/f.json"),
+        "new\n",
+    )
+    .expect("the file is written");
 }
 
 /// A path's pure form, its parent and its partial name: empty and `.` components dropped, `..` kept,
@@ -275,8 +349,9 @@ fn a_pure_path_has_python_s_parent_and_partial_name() {
     assert_eq!(partial(Path::new("/")), None);
     assert_eq!(partial(Path::new(".")), None);
     for nameless in ["/", "."] {
-        let error = write_file(&Disk, Path::new(nameless), "x").expect_err("no name");
-        assert_eq!(error.errno(), Some(libc::EINVAL), "{nameless}");
+        let error = write_file(&Disk, &mut Record::new(&QUIET), Path::new(nameless), "x")
+            .expect_err("no name");
+        assert_eq!(errno(&error), Some(libc::EINVAL), "{nameless}");
     }
 }
 
@@ -296,11 +371,12 @@ fn a_write_past_the_file_size_limit_fails_with_efbig_and_leaves_the_previous_ver
     }
     let scratch = Scratch::new("fis-whole-fsize");
     let (directory, target) = place(&scratch, "large");
-    let error = write_file(&Disk, &target, &"x".repeat(2048)).expect_err("past the limit");
-    assert_eq!(error.errno(), Some(libc::EFBIG));
+    let error = write_file(&Disk, &mut Record::new(&QUIET), &target, &"x".repeat(2048))
+        .expect_err("past the limit");
+    assert_eq!(errno(&error), Some(libc::EFBIG));
     assert_eq!(fs::read_to_string(&target).expect("reads"), "old");
     assert_eq!(names(&directory), ["f.json"], "no partial file is left");
     let (_, small) = place(&scratch, "small");
-    write_file(&Disk, &small, &"x".repeat(100)).expect("under the limit");
+    write_file(&Disk, &mut Record::new(&QUIET), &small, &"x".repeat(100)).expect("under the limit");
     assert_eq!(fs::read(&small).expect("reads").len(), 100);
 }

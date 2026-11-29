@@ -1694,21 +1694,21 @@ fn every_controller_event_site_records_the_first_event_and_ends_submission() {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Read,
     Write,
     Register,
 }
 
 /// A Register of a key no authority constrains.
-fn register() -> ReservationCommand {
+pub(super) fn register() -> ReservationCommand {
     ReservationCommand::Register {
         new: Key::decode((2 << 32) | 2).unwrap(),
     }
 }
 
 /// Submits one command of `kind` and returns its refusal's reason and code.
-fn submit_kind(
+pub(super) fn submit_kind(
     disk: &mut SpdkDisk<'_, Scripted>,
     kind: Kind,
     token: u64,
@@ -1730,7 +1730,7 @@ fn submit_kind(
     .map_err(|refusal| (refusal.reason, refusal.code))
 }
 
-fn count(call: Call) -> usize {
+pub(super) fn count(call: Call) -> usize {
     calls().iter().filter(|&&made| made == call).count()
 }
 

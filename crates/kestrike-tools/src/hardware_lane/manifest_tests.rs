@@ -11,13 +11,14 @@ use std::path::{Path, PathBuf};
 
 use crate::hardware_lane::shape::Fault;
 use crate::hardware_lane::{Error, check_manifest, manifest_path, read_manifest};
+use crate::heap;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 
 const COPIES: &str = include_str!("copies.json");
 
-const COPY_COUNT: usize = 282;
+const COPY_COUNT: usize = 289;
 
 /// The committed manifest's platform rows as the lane at the base returns them, written as
 /// `json.dumps(rows, separators=(",", ":"))`.
@@ -104,7 +105,7 @@ const INTERPRETER_ERRORS: [&str; 4] = [
     "OverflowError: ",
 ];
 
-const TOOL_COUNT: usize = 41;
+const TOOL_COUNT: usize = 42;
 
 /// The endings of the module's statements of a shape, one for each kind of [`Fault`].
 fn fault_endings() -> Vec<String> {
@@ -543,4 +544,179 @@ fn the_reader_opens_the_path_as_a_pure_posix_path() {
         panic!("an empty path reads the working directory")
     };
     assert_eq!(error.raw_os_error(), Some(21));
+}
+
+const ROW: &str = r#"{"machine": "x86_64", "supported": false, "owner": "o"}"#;
+
+/// A document that passes but for the value written in the place of `FIELD`, under a name for the place.
+/// `ROW` stands for a platform row that passes. The role of `lined cases` holds a readiness and a closing
+/// line, so its cases are first read where the check lists them; the role of `cases` holds neither, so
+/// its cases are first read for a case that closes on SIGTERM.
+const PLACES: [(&str, &str); 8] = [
+    (
+        "top level",
+        r#"{"version": 1, "platforms": {}, "profiles": {}, FIELD}"#,
+    ),
+    (
+        "platform row",
+        r#"{"version": 1, "platforms": {"h": FIELD}, "profiles": {}}"#,
+    ),
+    (
+        "profile",
+        r#"{"version": 1, "platforms": {"h": ROW}, "profiles": {"p": FIELD}}"#,
+    ),
+    (
+        "role",
+        r#"{"version": 1, "platforms": {"h": ROW}, "profiles": {"p": {"platforms": {"h": "runs"}, "retries": 0, "roles": {"r": FIELD}}}}"#,
+    ),
+    (
+        "cases",
+        r#"{"version": 1, "platforms": {"h": ROW}, "profiles": {"p": {"platforms": {"h": "runs"}, "retries": 0, "roles": {"r": {"cases": FIELD}}}}}"#,
+    ),
+    (
+        "lined cases",
+        r#"{"version": 1, "platforms": {"h": ROW}, "profiles": {"p": {"platforms": {"h": "runs"}, "retries": 0, "roles": {"r": {"ready": "r ready", "closing": "r closing", "cases": FIELD}}}}}"#,
+    ),
+    (
+        "case",
+        r#"{"version": 1, "platforms": {"h": ROW}, "profiles": {"p": {"platforms": {"h": "runs"}, "retries": 0, "roles": {"r": {"cases": [FIELD]}}}}}"#,
+    ),
+    (
+        "inputs",
+        r#"{"version": 1, "platforms": {"h": ROW}, "profiles": {"p": {"platforms": {"h": "runs"}, "retries": 0, "roles": {"r": {"cases": [{"id": "a", "expected": 1, "inputs": FIELD, "deadline": 60, "grace": 5, "witnesses": [], "restoration": "none", "closes_on_sigterm": false}]}}}}}"#,
+    ),
+];
+
+/// The JSON text of a field of `count` members, by its kind. `repeated` kinds hold one member `count`
+/// times and `distinct` kinds hold `count` different members, so a set of the members has one member or
+/// `count`. A distinct string holds the code points from U+10000 up. The `prefixed` kinds are a case's
+/// inputs that pass the prefix's check and name one end of the channel, last. `members` are the members
+/// of an object without its braces.
+fn field(kind: &str, count: usize) -> String {
+    let listed = |member: &dyn Fn(usize) -> String| -> String {
+        (0..count).map(member).collect::<Vec<_>>().join(", ")
+    };
+    let ack = r#""KESTRIKE_CONTROLLER_ACKS""#;
+    match kind {
+        "repeated string" => format!(r#""{}""#, "x".repeat(count)),
+        "distinct string" => {
+            let codes = (0x1_0000..).take(count).map(|code| {
+                char::from_u32(code).expect("a code point from U+10000 up is a scalar value")
+            });
+            format!(r#""{}""#, codes.collect::<String>())
+        }
+        "repeated array" => format!("[{}]", listed(&|_| r#""x""#.to_owned())),
+        "distinct array" => format!("[{}]", listed(&|at| format!(r#""x{at}""#))),
+        "prefixed array" => format!("[{}, {ack}]", listed(&|at| format!(r#""KESTRIKE_{at}""#))),
+        "object" => format!("{{{}}}", listed(&|at| format!(r#""k{at}": 0"#))),
+        "prefixed object" => format!(
+            "{{{}, {ack}: 0}}",
+            listed(&|at| format!(r#""KESTRIKE_{at}": 0"#))
+        ),
+        "members" => listed(&|at| format!(r#""k{at}": 0"#)),
+        other => panic!("no field of the kind {other}"),
+    }
+}
+
+/// The most bytes one check may ask of the allocator in the rows below. A check asks for its sentence
+/// and, where its pattern's pool holds no scratch space free for the thread, for that space; which
+/// threads matched before decides the second, and the bound stands above both. It is under seven bytes
+/// for each member of the smallest field the rows hold.
+const BUILT: usize = 1 << 16;
+
+/// The refusal of the document of `place` with `field` written into it, and the bytes the check asked of
+/// the allocator. The document is decoded ahead of the count.
+fn refused(place: &str, field: &str) -> (Text, usize) {
+    let (_, document) = PLACES
+        .iter()
+        .find(|(name, _)| *name == place)
+        .unwrap_or_else(|| panic!("no place {place}"));
+    let document = document.replace("ROW", ROW).replace("FIELD", field);
+    let document = json::parse(&document).expect("the row's document is JSON");
+    match heap::asked(|| check_manifest(&document).map(|_| ())) {
+        (Err(Error::Refused(sentence)), bytes) => (sentence, bytes),
+        (outcome, _) => panic!("the check at {place} gave {outcome:?}, not a refusal"),
+    }
+}
+
+/// A field of many members in each place where the check iterates one is refused with the sentence a
+/// field of ten members gets, and the check asks the allocator for at most [`BUILT`] bytes: it builds
+/// nothing for each member of the field. A string holds a million code points, an array a hundred
+/// thousand items and an object ten thousand keys. The strings and the arrays stand once with one member
+/// repeated and once with every member distinct. The inputs that pass the prefix's check are read whole
+/// by the channel's check, and the cases of a role with both lines by the pass that lists them.
+///
+/// The count is of bytes the check's calls request on the test's thread, after the document is decoded.
+/// It reads no clock. A pattern's scratch space is its one part that the other threads move, and the
+/// bound stands above it.
+///
+/// The count sees what a check builds for each member: a case that is an object of ten thousand keys is
+/// refused with a sentence that names every key, and that check asks for more than [`BUILT`] bytes.
+#[test]
+fn a_field_of_many_members_is_refused_as_one_of_ten_is_and_the_check_builds_nothing_for_a_member() {
+    const STRING: usize = 1_000_000;
+    const ARRAY: usize = 100_000;
+    const OBJECT: usize = 10_000;
+    let keyed = "role p/r: a string stands where an object is read by key";
+    let rows = [
+        ("platform row", "repeated string", STRING, "platform h"),
+        ("platform row", "distinct string", STRING, "platform h"),
+        ("platform row", "repeated array", ARRAY, "platform h"),
+        ("platform row", "distinct array", ARRAY, "platform h"),
+        ("platform row", "object", OBJECT, "platform h"),
+        ("profile", "repeated string", STRING, "profile p"),
+        ("profile", "distinct string", STRING, "profile p"),
+        ("role", "repeated string", STRING, "role p/r"),
+        ("role", "distinct string", STRING, "role p/r"),
+        ("cases", "repeated string", STRING, keyed),
+        ("cases", "distinct string", STRING, keyed),
+        ("lined cases", "repeated string", STRING, keyed),
+        ("lined cases", "distinct string", STRING, keyed),
+        ("inputs", "repeated string", STRING, "case a inputs"),
+        ("inputs", "distinct string", STRING, "case a inputs"),
+        (
+            "inputs",
+            "prefixed array",
+            ARRAY,
+            "case a names half a channel",
+        ),
+        (
+            "inputs",
+            "prefixed object",
+            OBJECT,
+            "case a names half a channel",
+        ),
+        ("top level", "members", OBJECT, "top-level keys"),
+    ];
+    let mut over = Vec::new();
+    for (place, kind, count, sentence) in rows {
+        let expected = format!("malformed hardware manifest: {sentence}");
+        let (few, _) = refused(place, &field(kind, 10));
+        let (many, bytes) = refused(place, &field(kind, count));
+        assert_eq!(few, expected.as_str(), "{kind} of 10 at {place}");
+        assert_eq!(many, expected.as_str(), "{kind} of {count} at {place}");
+        if bytes > BUILT {
+            over.push(format!("{kind} of {count} at {place}: {bytes} bytes"));
+        }
+    }
+    assert!(
+        over.is_empty(),
+        "the check asked the allocator for more than {BUILT} bytes: {over:#?}"
+    );
+    let mut keys: Vec<String> = (0..OBJECT).map(|at| format!("k{at}")).collect();
+    keys.sort();
+    let keys: Vec<String> = keys.iter().map(|key| format!("'{key}'")).collect();
+    let expected = format!(
+        "malformed hardware manifest: case None keys [{}]",
+        keys.join(", ")
+    );
+    let (named, bytes) = refused("case", &field("object", OBJECT));
+    assert!(
+        named == expected.as_str(),
+        "an object of {OBJECT} as a case"
+    );
+    assert!(
+        bytes > BUILT,
+        "an object of {OBJECT} as a case: the check asked the allocator for {bytes} bytes"
+    );
 }
