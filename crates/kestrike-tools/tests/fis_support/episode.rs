@@ -153,6 +153,7 @@ pub(crate) struct Scene {
     pub(crate) signals: Option<&'static Delivered>,
     /// Whether [`Scene::case`] has held a case for the run's start.
     pub(crate) held: bool,
+    pub(crate) hardware: Option<PathBuf>,
 }
 
 /// What a run recorded: the receipt's section, the error it stopped with, and the episode's state.
@@ -251,6 +252,7 @@ impl Scene {
             reservation: None,
             signals: None,
             held: false,
+            hardware: None,
         }
     }
 
@@ -413,7 +415,7 @@ impl Scene {
             self.path("artifacts").into_os_string(),
             self.path("custody").into_os_string(),
         );
-        let manifest = hardware_manifest();
+        let manifest = self.hardware.clone().unwrap_or_else(hardware_manifest);
         let lane = Text::from(self.lane.as_str());
         let top = tree();
         let invocation = Invocation {

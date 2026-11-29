@@ -1025,6 +1025,7 @@ fn a_launch_that_fails_ahead_of_the_start_starts_no_case() {
         NoDuration,
         GitExits,
         GitMissing,
+        GitBytes,
         MarkDirectory,
         Unordered,
         Overflow,
@@ -1038,6 +1039,7 @@ fn a_launch_that_fails_ahead_of_the_start_starts_no_case() {
         Fault::NoDuration,
         Fault::GitExits,
         Fault::GitMissing,
+        Fault::GitBytes,
         Fault::MarkDirectory,
         Fault::Unordered,
         Fault::Overflow,
@@ -1065,6 +1067,13 @@ fn a_launch_that_fails_ahead_of_the_start_starts_no_case() {
                 if fault == Fault::GitExits {
                     symlink("/usr/bin/false", &git).expect("the failing git is linked");
                 }
+            }
+            Fault::GitBytes => {
+                let git = scene.path("bin").join("git");
+                fs::remove_file(&git).expect("the scene's git is unlinked");
+                fs::write(&git, "#!/bin/sh\nprintf '\\377\\n'\n").expect("the git is written");
+                fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                    .expect("the git runs");
             }
             Fault::MarkDirectory => {
                 fs::create_dir_all(scene.mark("ended")).expect("a directory stands at the mark");
@@ -1123,6 +1132,10 @@ fn a_launch_that_fails_ahead_of_the_start_starts_no_case() {
             Fault::GitExits => assert_eq!(
                 failure,
                 &Failure::Refused("git rev-parse HEAD exited 1: ".into())
+            ),
+            Fault::GitBytes => assert_eq!(
+                failure,
+                &Failure::Unreadable("git rev-parse HEAD wrote output that is no UTF-8".into())
             ),
             Fault::GitMissing | Fault::MarkDirectory => {
                 let Failure::System(error) = failure else {
@@ -1655,6 +1668,84 @@ fn a_lane_with_no_role_is_read_behind_the_links_and_the_close_seconds() {
             ),
         }
     }
+}
+
+#[test]
+fn a_lane_profile_that_is_no_string_is_read_behind_the_links_and_the_close_seconds() {
+    for (directory, name, what) in [
+        ("observer", "e1.jsonl", Some("the observer log ")),
+        (
+            "artifacts",
+            "fis-fis-read-latency-e1.json",
+            Some("the receipt path "),
+        ),
+        ("artifacts", "fis-fis-read-latency-e1.json", None),
+    ] {
+        let mut scene = Scene::new("profile-number", "fis-read-latency");
+        crate::fis_support::place(
+            &mut scene.profiles,
+            &["profiles", "fis-read-latency", "lane", "profile"],
+            Some("5"),
+        );
+        let at = scene.path(directory).join(name);
+        if what.is_some() {
+            let target = scene.scratch.file("elsewhere", b"kept\n");
+            fs::create_dir(scene.path(directory)).expect("the directory is made");
+            symlink(&target, &at).expect("the link is planted");
+        }
+        let refused = scene.refused();
+        let Some(Stopped::Rejected(rejected)) = &refused else {
+            panic!("{what:?}: the construction is rejected: {refused:?}");
+        };
+        let sentence = rejected.sentence().to_string();
+        match what {
+            Some(what) => assert_eq!(sentence, format!("{what}{} is a symlink", at.display())),
+            None => assert_eq!(
+                sentence,
+                "the hardware manifest names no lane role for {'profile': 5, 'role': 'owner'}: 5"
+            ),
+        }
+    }
+}
+
+#[test]
+fn a_lane_role_that_is_no_string_builds_and_is_refused_at_the_case_s_words() {
+    use crate::fis_support::{hardware_manifest, member, member_mut, place, value};
+    let mut scene = Scene::new("role-number", "fis-read-latency");
+    let mut hardware =
+        value(&fs::read_to_string(hardware_manifest()).expect("the manifest reads"));
+    let roles = member_mut(&mut hardware, &["profiles", "fis-read", "roles"]);
+    let owner = member(roles, &["owner"]).clone();
+    *roles = Value::Array(vec![owner]);
+    let listed = kestrike_tools::json::dump(&hardware);
+    scene.hardware = Some(scene.scratch.file("hardware.json", listed.as_bytes()));
+    place(
+        &mut scene.profiles,
+        &["profiles", "fis-read-latency", "lane", "role"],
+        Some("0"),
+    );
+    assert_eq!(scene.refused(), None, "the construction builds");
+    scene.replies(vec![describes(&volume(&[]))]);
+    fs::create_dir(scene.path("artifacts")).expect("the directory is made");
+    fs::write(scene.mark("started"), "7").expect("a stale mark is written");
+    let ran = scene.run_over(&Disk);
+    assert_eq!(
+        ran.stopped,
+        Some(Stopped::Failed(Failure::Unreadable(
+            "the profile's lane role 0 is no string".into()
+        )))
+    );
+    assert_eq!(scene.calls(), [DESCRIBE], "the first target check is made");
+    assert!(
+        crate::fis_support::absent(&scene.mark("started")),
+        "the marks are removed ahead of the case's words"
+    );
+    assert!(scene.plane.starts.log.is_empty(), "no start is asked for");
+    assert_eq!(ran.launch_identity, None);
+    assert!(crate::fis_support::absent(
+        &scene.path("artifacts").join("fis-e1.case.log")
+    ));
+    assert_eq!(ran.verdict(), held());
 }
 
 /// The case log is made with mode 0644: under a umask of 0, which leaves every bit the open asks

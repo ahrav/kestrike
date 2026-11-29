@@ -143,6 +143,7 @@ pub struct Episode<'a, C> {
     pub(super) name: &'a Text,
     pub(super) lane_profile: Text,
     pub(super) lane_role: Text,
+    pub(super) role_refusal: Option<Failure>,
     /// Whether the profile's attachment mode is `multi-attach-one`.
     pub(super) multi_attach: bool,
     pub(super) section: Section,
@@ -216,13 +217,9 @@ impl<'a, C> Episode<'a, C> {
         let multi_attach =
             matches!(&opening.attachment, Value::String(mode) if *mode == ATTACHMENT_MODES[1]);
         let section = Section::new(opening);
-        let lane_profile = lane(profile, "profile")?;
-        let observer = observer(
-            invocation.observer,
-            invocation.episode,
-            lane_profile.clone(),
-        );
-        if let Some(log) = observer.path()
+        field(field(profile, "lane")?, "profile")?;
+        let unnamed = observer(invocation.observer, invocation.episode, Text::new());
+        if let Some(log) = unnamed.path()
             && is_symlink(files, log)?
         {
             return Err(linked("the observer log ", log));
@@ -237,7 +234,16 @@ impl<'a, C> Episode<'a, C> {
             return Err(linked("the receipt path ", &receipt));
         }
         let close_seconds = close_seconds(profile, invocation.hardware_manifest)?;
-        let lane_role = lane(profile, "role")?;
+        let lane_profile = lane(profile, "profile")?;
+        let observer = observer(
+            invocation.observer,
+            invocation.episode,
+            lane_profile.clone(),
+        );
+        let (lane_role, role_refusal) = match lane(profile, "role") {
+            Ok(role) => (role, None),
+            Err(refusal) => (Text::new(), Some(refusal)),
+        };
         let least = least_latency(profiles)?;
         let marks = Marks::new(Path::new(invocation.artifacts), invocation.episode)?;
         let marker = Marker::new(
@@ -256,6 +262,7 @@ impl<'a, C> Episode<'a, C> {
             name,
             lane_profile,
             lane_role,
+            role_refusal,
             multi_attach,
             section,
             observer,
@@ -349,8 +356,6 @@ pub(super) fn field<'v>(value: &'v Value, key: &str) -> Result<&'v Value, Failur
     .ok_or_else(|| Failure::Unreadable(text!("the FIS profiles file holds no ", key)))
 }
 
-/// The member `key` of the lane of `profile`, a string: the construction reads the lane's profile
-/// where it names the observer log, and its role behind the lane's close seconds.
 pub(super) fn lane(profile: &Value, key: &str) -> Result<Text, Failure> {
     match field(field(profile, "lane")?, key)? {
         Value::String(name) => Ok(name.clone()),

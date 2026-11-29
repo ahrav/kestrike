@@ -226,6 +226,9 @@ impl<C: Case> Episode<'_, C> {
             }
             remove_mark(mark)?;
         }
+        if let Some(refusal) = &self.role_refusal {
+            return Err(refusal.clone().into());
+        }
         let argv = case_words(&invocation, &lane_profile, &lane_role)?;
         let mappings = environ::get(invocation.environ, "KESTRIKE_MAPPINGS")
             .cloned()
