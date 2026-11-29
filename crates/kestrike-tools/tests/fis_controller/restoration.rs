@@ -364,11 +364,7 @@ fn restoration_needs_one_ok_row_named_by_each_target() {
             keyed("1", r#""1""#),
             vec![string("ok"), string("impaired")],
         ),
-        (
-            "NaN twice",
-            keyed("NaN", "NaN"),
-            vec![string("ok"), string("impaired")],
-        ),
+        ("NaN twice", keyed("NaN", "NaN"), vec![string("impaired")]),
     ];
     for (name, reply, statuses) in collapsed {
         let recorded = poll_once(&[target], Some(&reply), false, name);

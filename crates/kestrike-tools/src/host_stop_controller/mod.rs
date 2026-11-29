@@ -67,5 +67,6 @@ mod seal;
 pub use context::{Command, Context};
 pub(crate) use context::{list_repr, pure};
 pub use controller::{Controller, Preflight};
+pub(crate) use fault::os_error_class;
 pub use fault::{Aborted, Fault, Halt};
 pub use run::entry;

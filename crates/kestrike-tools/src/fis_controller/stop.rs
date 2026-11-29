@@ -25,8 +25,8 @@
 //! was not restored`.
 //!
 //! The poll maps each `VolumeId` to its last reported status, with keys compared by
-//! [`equal`](crate::python::equal): strings by code point, numbers by exact value with a boolean
-//! as 0 or 1, null equal to null, and each `nan` a key of its own. A `VolumeId` that is an array or
+//! [`same`](crate::python::same): strings by code point, numbers by exact value with a boolean
+//! as 0 or 1, null equal to null, and every `nan` one key. A `VolumeId` that is an array or
 //! an object fails the poll with [`Failure::Unreadable`] and leaves its result unset.
 //!
 //! Each step reads the signal record before it records `abort`, `volume_status` or a failure from a
@@ -44,7 +44,7 @@ use super::section::Verdict;
 use super::template::Template;
 use crate::host_stop::Record;
 use crate::json::{Object, Value};
-use crate::python::{equal, repr, truthy};
+use crate::python::{repr, same, truthy};
 use crate::text::{Text, text};
 
 /// What the section's `abort` records of the controller's stop, once it sent one: the request's
@@ -350,7 +350,7 @@ fn reported(rows: &[&Object]) -> Result<Vec<(Value, Value)>, Failure> {
             }
             _ => Value::Null,
         };
-        match reported.iter_mut().find(|(held, _)| equal(held, &key)) {
+        match reported.iter_mut().find(|(held, _)| same(held, &key)) {
             Some((_, standing)) => *standing = state,
             None => reported.push((key, state)),
         }
