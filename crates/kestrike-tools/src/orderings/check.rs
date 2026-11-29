@@ -843,7 +843,9 @@ static ITEM: LazyLock<Regex> = LazyLock::new(|| compiled("fn|impl"));
 /// between the item's word and each brace block outside round and square brackets, with
 /// [`angle_depth`]. A brace block that opens while that sum is above zero, with `<` or `,` the last
 /// character before it past white space, is a const argument, and `nested` searches past it for the
-/// item's body.
+/// item's body. The search past a const argument ends where the text between it and the next brace
+/// block holds a `)` or `]` whose opener precedes the const argument, as the parameter list's `)`
+/// does after `impl Tr<{ N }>`.
 fn nested(body: &str, position: usize) -> bool {
     bounded_iter(&ITEM, body).any(|item| {
         let word = item.get_match();
@@ -856,6 +858,9 @@ fn nested(body: &str, position: usize) -> bool {
         }
         let (mut from, mut angles) = (word.end(), 0_isize);
         while let Some(brace) = body_open(body, from) {
+            if from != word.end() && closes_unopened(&body[from..brace]) {
+                break;
+            }
             let close = closing(body, brace).unwrap_or(body.len());
             if brace < position && position < close {
                 return true;
@@ -869,6 +874,18 @@ fn nested(body: &str, position: usize) -> bool {
         }
         false
     })
+}
+
+/// Whether `piece` holds a `)` or `]` whose opener precedes `piece`.
+fn closes_unopened(piece: &str) -> bool {
+    piece
+        .chars()
+        .try_fold(0_usize, |depth, c| match c {
+            '(' | '[' => Some(depth + 1),
+            ')' | ']' => depth.checked_sub(1),
+            _ => Some(depth),
+        })
+        .is_none()
 }
 
 /// `angle_depth` returns the signed change in angle depth over `piece`, one stretch of a header between

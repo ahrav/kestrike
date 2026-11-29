@@ -4592,8 +4592,9 @@ fn a_binding_whose_call_is_a_comment_is_refused() {
 /// The enclosing-item check judges a row at its site's place in the body. A row whose site lies in a
 /// nested `fn`, beside an outer statement equal to its find after normalization, is refused as nested,
 /// with exit 1 and no credit. With the same statement directly in the outer body, both rows are
-/// accepted. A row whose scope names another item that holds the lookalike, and not its site, is
-/// refused as resolving to no body that holds its site; with its own item named it is accepted.
+/// accepted, as they are with the statement in a closure after a nested `fn` whose parameter list holds
+/// `impl Tr<{ N }>`. A row whose scope names another item that holds the lookalike, and not its site,
+/// is refused as resolving to no body that holds its site; with its own item named it is accepted.
 #[test]
 fn a_nested_site_after_a_normalized_lookalike_is_refused() {
     let outer = "state.store(1, Ordering::Release);";
@@ -4632,6 +4633,9 @@ fn a_nested_site_after_a_normalized_lookalike_is_refused() {
     accepted(planted(format!("    {inner}\n")));
     accepted(planted(format!(
         "    fn inner() -> Ret<{{ 1 }}> {{}}\n    {inner}\n"
+    )));
+    accepted(planted(format!(
+        "    fn inner(probe: impl Tr<{{ N }}>) {{}}\n    call(|| {{\n        {inner}\n    }});\n"
     )));
     accepted(planted(format!(
         "    probe! {{\n        fn shape() if simple < 3 {{\n        }} else {{\n            {inner}\n        \
