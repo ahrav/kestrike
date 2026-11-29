@@ -329,6 +329,7 @@ impl<C: Case> Episode<'_, C> {
             });
         }
         if !state.as_ref().is_some_and(terminal) {
+            self.stop_requested = true;
             let accepted = self.template_call(
                 seam,
                 record,

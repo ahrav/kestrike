@@ -30,6 +30,7 @@ struct State {
     lost_at: Cell<Option<u64>>,
     gone: Cell<bool>,
     waits: RefCell<Vec<Option<Duration>>>,
+    failed_looks: RefCell<Vec<u64>>,
     signals: RefCell<Vec<&'static str>>,
     log: RefCell<Option<File>>,
     beside: RefCell<Option<Beside>>,
@@ -101,6 +102,7 @@ impl Case {
             lost_at: Cell::new(None),
             gone: Cell::new(false),
             waits: RefCell::new(Vec::new()),
+            failed_looks: RefCell::new(Vec::new()),
             signals: RefCell::new(Vec::new()),
             log: RefCell::new(None),
             beside: RefCell::new(None),
@@ -263,15 +265,20 @@ impl Handle {
     pub(crate) fn waits(&self) -> Vec<Option<Duration>> {
         self.0.waits.borrow().clone()
     }
+
+    pub(crate) fn failed_looks(&self) -> Vec<u64> {
+        self.0.failed_looks.borrow().clone()
+    }
 }
 
 impl fis_controller::Case for Case {
     fn ended(&mut self) -> io::Result<Option<i32>> {
-        if self.state.lost() {
-            return Err(io::Error::from_raw_os_error(libc::ECHILD));
+        if !self.state.lost() {
+            self.beside(false);
         }
-        self.beside(false);
         if self.state.lost() {
+            let now = self.state.clock.now();
+            self.state.failed_looks.borrow_mut().push(now);
             return Err(io::Error::from_raw_os_error(libc::ECHILD));
         }
         Ok(self.state.settled())
