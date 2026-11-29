@@ -3484,7 +3484,7 @@ model's sha256, its recipe, its seed and its step count, and
 `each_committed_trace_is_written_byte_for_byte` of
 `crates/kestrike-tools/tests/fixture_writers.rs` requires the committed
 traces to carry the names and the metadata the tool's tables give and one
-state for `init` and one for each step. `native::burst_tests::replay` replays them
+more state than its recorded steps. `native::burst_tests::replay` replays them
 against the production `Burst` over the mock port and the mock arena, on one
 thread. The replay refuses a directed trace whose state records another
 action or argument than its recipe entry. Each step sets the mock device's
@@ -3776,7 +3776,7 @@ sha256, its recipe, its seed and its step count, and
 `each_committed_trace_is_written_byte_for_byte` of
 `crates/kestrike-tools/tests/fixture_writers.rs` requires the committed
 traces to carry the names and the metadata the tool's tables give and one
-state for `init` and one for each step. `net::settle_replay_tests` replays them
+more state than its recorded steps. `net::settle_replay_tests` replays them
 against `Namespace` with one peer, a width of one and a table of two. The
 replay refuses a trace whose states number other than its recorded steps
 plus one and a directed trace whose state records another action or argument than
@@ -3876,7 +3876,7 @@ the model's sha256, its recipe, its seed and its step count, and
 `each_committed_trace_is_written_byte_for_byte` of
 `crates/kestrike-tools/tests/fixture_writers.rs` requires the committed
 traces to carry the names and the metadata the tool's tables give and one
-state for `init` and one for each step. `native::watchdog_tests::replay` replays
+more state than its recorded steps. `native::watchdog_tests::replay` replays
 them against the production `Rearmable` and its worker thread over the
 tests' scripted timer, one tick a second on that clock. The replay refuses a
 directed trace whose state records another action or `dt` than its recipe
