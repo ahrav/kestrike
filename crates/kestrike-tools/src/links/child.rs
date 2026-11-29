@@ -89,13 +89,16 @@ enum Broke {
 ///
 /// # Errors
 ///
-/// The child cannot be started, or fails before the load's answer is whole and well formed; after a
+/// SIGCHLD is ignored or carries `SA_NOCLDWAIT`, under which the kernel reaps the child and its id
+/// could name another process; the child cannot be started, or fails before the load's answer is whole and well formed; after a
 /// failed load, the child exits other than 0, and the sentence names the file and its error too.
 pub fn start(
     root: &Path,
     env: &[(OsString, OsString)],
     errors: OwnedFd,
 ) -> Result<Started, Failure> {
+    crate::process::refuse_ignored_sigchld()
+        .map_err(|reason| Failure(text!("`python3` is not started: ", reason)))?;
     let mut command = Command::new(PYTHON);
     command
         .args(["-I", "-B", "-c", QUESTION])
@@ -464,7 +467,10 @@ impl Links {
 
     /// `stop` closes both pipes, sends SIGKILL to the child the handle holds unreaped and reaps it, and
     /// returns what a sentence adds: that the module stopped the child, or the step that failed. The
-    /// reap waits with no limit, for as long as the kernel takes to end a killed child.
+    /// reap waits with no limit, for as long as the kernel takes to end a killed child. The signal goes
+    /// by the child's id, which is sound only while the handle holds the child unreaped and is its one
+    /// waiter: no other code of the process waits for this child, and [`start`] refused a SIGCHLD that
+    /// is ignored or carries `SA_NOCLDWAIT`.
     fn stop(&mut self) -> Text {
         self.input = None;
         self.answers = None;
