@@ -711,8 +711,14 @@ fn fresh_exact_b(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     fresh_exact_of(world, &version_b())
 }
 
+/// The judged mark of the two histories that read every ready upload's
+/// held count against its lane ring after the take turn and after the
+/// next.
+const I10_HELD_COUNT_READ: &str =
+    "every ready upload's held count equalled its lane ring's entries at both reads";
+
 /// The obligation each check's mark judges.
-const CHECKS: [(&str, Obligation); 55] = [
+const CHECKS: [(&str, Obligation); 56] = [
     ("old right returned its version", Obligation::Bytes),
     (INCOMPLETE_OVER_PREFIX, Obligation::Contain),
     ("fresh GET missed", Obligation::History),
@@ -841,6 +847,7 @@ const CHECKS: [(&str, Obligation); 55] = [
         Obligation::Progress,
     ),
     ("the owner's next turn returned", Obligation::Contain),
+    (I10_HELD_COUNT_READ, Obligation::Contain),
     (
         "the upload whose write unwound ended unpublished",
         Obligation::History,

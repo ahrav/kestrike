@@ -3949,47 +3949,52 @@ enum I10Plant {
     LanesDiffer,
 }
 
+/// What the take turn left: the turn's result, the device's outstanding
+/// commands before it and the upload's wire identity.
+struct I10Taken {
+    turn: std::thread::Result<()>,
+    before: usize,
+    wire: u64,
+}
+
 /// Supplies the upload's one fragment, sends it, and runs the owner turn
-/// that takes it, with the turn's device submit unwinding when `unwinds`;
-/// then runs the owner's next turn through [`i10_next_turn`]. On the take
-/// turn, an armed history resumes an unwind other than the driver's own,
-/// so it ends the run as a panic, and the submitted history records any
-/// unwind as a Contain violation. The armed history's witness forms only
-/// when the volume counts one payload write submit whose driver call
-/// unwound, so a turn that unwound in another submit leaves it unformed.
-/// A control's `plant` arms the submit of an unarmed take turn or hands its
-/// defect to the next turn.
-fn i10_take(world: &mut Mixed<'_, '_, '_>, now: u64, unwinds: bool, plant: I10Plant) -> u64 {
+/// that takes it, with the turn's device submit unwinding when `armed`.
+/// `None`, with no turn run, while the client takes no fragment.
+fn i10_take_turn(world: &mut Mixed<'_, '_, '_>, now: u64, armed: bool) -> Option<I10Taken> {
     let id = world.history.put.expect("a PUT");
     if world.scene.clients[0].supply(id, 0, &version_b()).is_err() {
-        return STAY;
+        return None;
     }
     let wire = world.scene.clients[0]
         .put_wire(id)
         .expect("a live upload names its wire");
-    world.history.published = world.scene.owner.put_report().published;
     let before = world.scene.control.outstanding();
     world.polled[0] = true;
     let _ = world.scene.clients[0].poll(now);
-    if unwinds || plant == I10Plant::UndeclaredUnwind {
+    if armed {
         world.scene.control.unwind_next(Some(Unwind::Submit));
     }
     let turn = i10_turn(world, now);
     world.scene.control.unwind_next(None);
-    let returned = match turn {
-        Ok(()) => true,
-        Err(payload) if unwinds && i10_driver_unwound(&*payload) => false,
-        Err(_) if !unwinds => {
-            return fail(
-                world,
-                Obligation::Contain,
-                "the owner's turn unwound submitting the upload's write",
-            );
-        }
-        Err(payload) => std::panic::resume_unwind(payload),
-    };
+    Some(I10Taken { turn, before, wire })
+}
+
+/// The take turn's witness and whether it formed. The witness of a turn
+/// that `unwinds` forms only when the turn unwound, the owner is poisoned,
+/// the device holds no more commands than `before` and the volume counts
+/// one payload write submit whose driver call unwound, so a turn that
+/// unwound in another submit leaves it unformed. The other witness forms
+/// when the turn `returned` with a command more at the device. In both,
+/// the upload is still the peer's one request, bound at `wire`.
+fn i10_take_witness(
+    world: &Mixed<'_, '_, '_>,
+    unwinds: bool,
+    returned: bool,
+    before: usize,
+    wire: u64,
+) -> (&'static str, bool) {
     let after = world.scene.control.outstanding();
-    let (witness, formed) = if unwinds {
+    if unwinds {
         (
             "the owner's turn unwound in the upload's write submit",
             !returned
@@ -4001,15 +4006,56 @@ fn i10_take(world: &mut Mixed<'_, '_, '_>, now: u64, unwinds: bool, plant: I10Pl
     } else {
         (
             "the owner's turn submitted the upload's write",
-            !world.scene.owner.poisoned() && after > before && i10_live(world, wire),
+            returned && !world.scene.owner.poisoned() && after > before && i10_live(world, wire),
         )
+    }
+}
+
+/// Runs the take turn through [`i10_take_turn`], with its device submit
+/// unwinding when `unwinds`, and then the owner's next turn through
+/// [`i10_next_turn`]. On the take turn, an armed history resumes an unwind
+/// other than the driver's own, so it ends the run as a panic, and the
+/// submitted history records any unwind as a Contain violation. The take
+/// turn's witness is [`i10_take_witness`]'s. A control's `plant` arms the
+/// submit of an unarmed take turn or hands its defect to the next turn.
+fn i10_take(world: &mut Mixed<'_, '_, '_>, now: u64, unwinds: bool, plant: I10Plant) -> u64 {
+    world.history.published = world.scene.owner.put_report().published;
+    let armed = unwinds || plant == I10Plant::UndeclaredUnwind;
+    let Some(taken) = i10_take_turn(world, now, armed) else {
+        return STAY;
     };
+    let returned = match taken.turn {
+        Ok(()) => true,
+        Err(payload) if unwinds && i10_driver_unwound(&*payload) => false,
+        Err(_) if !unwinds => {
+            return fail(
+                world,
+                Obligation::Contain,
+                "the owner's turn unwound submitting the upload's write",
+            );
+        }
+        Err(payload) => std::panic::resume_unwind(payload),
+    };
+    let (witness, formed) = i10_take_witness(world, unwinds, returned, taken.before, taken.wire);
     if !formed {
         world.first.record(Failure::Unsuccessful(witness));
         return 0;
     }
     mark(world, witness);
     i10_next_turn(world, now, plant)
+}
+
+/// The owner's ready uploads now, and whether one of them counts other
+/// than its lane ring holds. A control's `planted` read reports one upload
+/// holding one fragment over an empty ring in place of the owner's lanes.
+fn i10_lanes(world: &Mixed<'_, '_, '_>, planted: bool) -> (usize, bool) {
+    let lanes = if planted {
+        vec![(1, 0)]
+    } else {
+        world.scene.owner.put_ready_lanes()
+    };
+    let differs = lanes.iter().any(|&(held, ring)| held as usize != ring);
+    (lanes.len(), differs)
 }
 
 /// The owner's turn after the take turn returns, with every ready upload's
@@ -4030,11 +4076,8 @@ fn i10_next_turn(world: &mut Mixed<'_, '_, '_>, now: u64, plant: I10Plant) -> u6
             "an owner turn unwound after the upload's write submit",
         );
     }
-    let lanes = match plant {
-        I10Plant::LanesDiffer => vec![(1, 0)],
-        _ => world.scene.owner.put_ready_lanes(),
-    };
-    if lanes.iter().any(|&(held, ring)| held as usize != ring) {
+    let (_, differs) = i10_lanes(world, plant == I10Plant::LanesDiffer);
+    if differs {
         return fail(
             world,
             Obligation::Contain,
@@ -4707,6 +4750,235 @@ const I13_DAMAGED_PREMISE: &[&str] = &[RECORD_DAMAGED];
 const I13_JUDGED_PREMISE: &[&str] = &["upload prepared", "upload DATA supplied"];
 
 const I13: &[Obligation] = &[Obligation::History];
+
+/// The read of the ready uploads' lanes that a control replaces.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum I10Read {
+    /// The read between the take turn and the owner's next turn.
+    Between,
+    /// The read after the owner's next turn.
+    After,
+}
+
+/// I10 with the lanes read between the two turns. Runs the take turn
+/// through [`i10_take_turn`], with its device submit unwinding when
+/// `unwinds`. The step then reads the ready uploads' lanes, runs the
+/// owner's next turn and reads them again; a held count that differs from
+/// its lane ring's entries at either read is the rule. The first read
+/// comes before any other owner turn, so a record that an unwound receive
+/// left ready with a fragment counted and no longer in the ring fails here
+/// and not through the next turn's unwind.
+///
+/// The held count is the one check this step judges, where [`i10_take`]
+/// also judges the two turns' unwinds. Here an unwind other than the
+/// driver's scripted one, or any unwind of an unarmed take turn, is
+/// resumed and ends the run as a panic, and the next turn's return is a
+/// premise. After the unarmed take turn's witness, the first read must
+/// find a ready upload, since the write the turn submitted has no terminal
+/// yet. A control's `plant` names the read that reports a held fragment
+/// its lane ring lacks.
+fn i10_take_reading(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+    unwinds: bool,
+    plant: Option<I10Read>,
+) -> u64 {
+    let Some(taken) = i10_take_turn(world, now, unwinds) else {
+        return STAY;
+    };
+    let returned = match taken.turn {
+        Ok(()) => true,
+        Err(payload) if unwinds && i10_driver_unwound(&*payload) => false,
+        Err(payload) => std::panic::resume_unwind(payload),
+    };
+    let (witness, formed) = i10_take_witness(world, unwinds, returned, taken.before, taken.wire);
+    if !formed {
+        world.first.record(Failure::Unsuccessful(witness));
+        return 0;
+    }
+    mark(world, witness);
+    let (ready, differs) = i10_lanes(world, plant == Some(I10Read::Between));
+    if differs {
+        return fail(
+            world,
+            Obligation::Contain,
+            "an upload's held count left its lane ring's entries",
+        );
+    }
+    if !unwinds {
+        if ready == 0 {
+            world.first.record(Failure::Unsuccessful(
+                "the read after the take turn found the upload ready",
+            ));
+            return 0;
+        }
+        mark(world, "the read after the take turn found the upload ready");
+    }
+    if i10_turn(world, now).is_err() {
+        world
+            .first
+            .record(Failure::Unsuccessful(I10_READING_RETURNED));
+        return 0;
+    }
+    mark(world, I10_READING_RETURNED);
+    let (_, differs) = i10_lanes(world, plant == Some(I10Read::After));
+    if differs {
+        return fail(
+            world,
+            Obligation::Contain,
+            "an upload's held count left its lane ring's entries",
+        );
+    }
+    mark(world, I10_HELD_COUNT_READ)
+}
+
+fn i10_take_reading_unwound(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i10_take_reading(world, now, true, None)
+}
+
+/// The same turns and reads with no unwind armed.
+fn i10_take_reading_submitted(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i10_take_reading(world, now, false, None)
+}
+
+/// A control: the read between the unwound take turn and the owner's next
+/// turn reports an upload holding one fragment its lane ring lacks.
+fn i10_take_reading_differs_between(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i10_take_reading(world, now, true, Some(I10Read::Between))
+}
+
+/// A control: the read after the owner's next turn reports an upload
+/// holding one fragment its lane ring lacks.
+fn i10_take_reading_differs_after(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i10_take_reading(world, now, true, Some(I10Read::After))
+}
+
+/// Collects the upload once the client decided it. Its outcome is a
+/// premise here: the upload whose write submit unwound must not be
+/// `Published`, and the one whose write was submitted must be.
+fn i10_collect(world: &mut Mixed<'_, '_, '_>, publishes: bool) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let Some(outcome) = world.collect_put(id) else {
+        world
+            .first
+            .record(Failure::Unsuccessful("the client decided the upload"));
+        return 0;
+    };
+    if !publishes {
+        let _ = world.scene.clients[0].abandon(id);
+    }
+    let _ = world.scene.clients[0].retire(id);
+    mark(world, "the client decided the upload");
+    let (witness, formed) = if publishes {
+        ("upload published", outcome == UploadOutcome::Published)
+    } else {
+        (
+            "the upload whose write submit unwound ended unpublished",
+            outcome != UploadOutcome::Published,
+        )
+    };
+    if !formed {
+        world.first.record(Failure::Unsuccessful(witness));
+        return 0;
+    }
+    mark(world, witness)
+}
+
+fn i10_collect_unpublished(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    i10_collect(world, false)
+}
+
+fn i10_collect_published(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    i10_collect(world, true)
+}
+
+/// Closes the owner under `catch_unwind`; a close that unwinds leaves its
+/// witness unformed.
+fn i10_close_as_premise(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if i10_closed(world, now) {
+        world
+            .first
+            .record(Failure::Unsuccessful("the owner closed"));
+        return 0;
+    }
+    mark(world, "the owner closed")
+}
+
+const I10_READING_UNWOUND: [Step; 6] = [
+    step("put-begin", i9_refresh_ended, put_begin),
+    step("put-prepare", active_put, put_prepare),
+    step("take-unwound", i10_granted, i10_take_reading_unwound),
+    step("put-result", put_decided, i10_collect_unpublished),
+    step("close", always, i10_close_as_premise),
+    JUDGE,
+];
+
+const I10_READING_SUBMITTED: [Step; 6] = replaced(
+    replaced(
+        I10_READING_UNWOUND,
+        "take-unwound",
+        step("take-submitted", i10_granted, i10_take_reading_submitted),
+    ),
+    "put-result",
+    step("put-result", put_decided, i10_collect_published),
+);
+
+const I10_READING_DIFFERS_BETWEEN: [Step; 6] = replaced(
+    I10_READING_UNWOUND,
+    "take-unwound",
+    step(
+        "take-read-between-differs",
+        i10_granted,
+        i10_take_reading_differs_between,
+    ),
+);
+
+const I10_READING_DIFFERS_AFTER: [Step; 6] = replaced(
+    I10_READING_UNWOUND,
+    "take-unwound",
+    step(
+        "take-read-after-differs",
+        i10_granted,
+        i10_take_reading_differs_after,
+    ),
+);
+
+const I10_READING_UNWOUND_WITNESSES: &[&str] = &[
+    "upload prepared",
+    "the owner's turn unwound in the upload's write submit",
+    I10_READING_RETURNED,
+    I10_HELD_COUNT_READ,
+    "the client decided the upload",
+    "the upload whose write submit unwound ended unpublished",
+    "the owner closed",
+];
+
+const I10_READING_SUBMITTED_WITNESSES: &[&str] = &[
+    "upload prepared",
+    "the owner's turn submitted the upload's write",
+    "the read after the take turn found the upload ready",
+    I10_READING_RETURNED,
+    I10_HELD_COUNT_READ,
+    "the client decided the upload",
+    "upload published",
+    "the owner closed",
+];
+
+/// The held count against the lane ring is the one check these two
+/// histories judge; an unwinding next turn or close, an undecided upload
+/// and a publication after an unwound submit leave a witness unformed.
+const I10_READING: &[Obligation] = &[Obligation::Contain];
+
+/// The premise of the reading step's second read: the owner's turn after
+/// the first read returned. [`i10_next_turn`] marks its own text for that
+/// turn after it judged it, and that text credits Contain.
+const I10_READING_RETURNED: &str = "the turn after the first read returned";
+
+const I10_READING_RETURNED_PREMISE: &[&str] = &[
+    "upload prepared",
+    "the owner's turn unwound in the upload's write submit",
+    I10_READING_RETURNED,
+];
 
 const BYTES_HISTORY: &[Obligation] = &[Obligation::Bytes, Obligation::History];
 const I2: &[Obligation] = &[
@@ -5524,7 +5796,7 @@ const I16_SAMPLED_WITNESSES: &[&str] = &[I16_WRITTEN, I16_PUBLISHED, "qualified 
 
 const I16: &[Obligation] = &[Obligation::History];
 
-pub(crate) const INCIDENTS: [History; 103] = [
+pub(crate) const INCIDENTS: [History; 107] = [
     history("i1-get", &I1_GET, I1_WITNESSES, BYTES_HISTORY, Expect::Pass),
     control(
         history(
@@ -6870,6 +7142,58 @@ pub(crate) const INCIDENTS: [History; 103] = [
         ),
         &[I16_WRITTEN],
     ),
+    uploading(
+        history(
+            "i10-held-count-read-after-unwound-take",
+            &I10_READING_UNWOUND,
+            I10_READING_UNWOUND_WITNESSES,
+            I10_READING,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "i10-held-count-read-after-submitted-take",
+            &I10_READING_SUBMITTED,
+            I10_READING_SUBMITTED_WITNESSES,
+            I10_READING,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    control(
+        uploading(
+            history(
+                "i10-read-between-turns-differs",
+                &I10_READING_DIFFERS_BETWEEN,
+                I10_READING_UNWOUND_WITNESSES,
+                I10_READING,
+                Expect::Violation(
+                    Obligation::Contain,
+                    "an upload's held count left its lane ring's entries",
+                ),
+            ),
+            1,
+        ),
+        I10_TAKEN_PREMISE,
+    ),
+    control(
+        uploading(
+            history(
+                "i10-read-after-next-turn-differs",
+                &I10_READING_DIFFERS_AFTER,
+                I10_READING_UNWOUND_WITNESSES,
+                I10_READING,
+                Expect::Violation(
+                    Obligation::Contain,
+                    "an upload's held count left its lane ring's entries",
+                ),
+            ),
+            1,
+        ),
+        I10_READING_RETURNED_PREMISE,
+    ),
 ];
 
 #[cfg(test)]
@@ -7116,6 +7440,63 @@ mod tests {
             for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
                 passes_at(name, root);
             }
+        }
+    }
+
+    /// Every ready upload's held count equals its lane ring's entries at
+    /// the read between the take turn and the owner's next turn and at the
+    /// read after it, under each sampled root: with the take turn's write
+    /// submit unwinding and with the write submitted. For those roots, each
+    /// control whose read reports a held fragment its ring lacks fails
+    /// through the rule.
+    #[test]
+    fn a_ready_upload_s_held_count_equals_its_lane_ring_at_each_read() {
+        let roots = [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305];
+        for name in [
+            "i10-held-count-read-after-submitted-take",
+            "i10-held-count-read-after-unwound-take",
+        ] {
+            for root in roots {
+                passes_at(name, root);
+            }
+        }
+        let rule = Failure::Violation(
+            Obligation::Contain,
+            "an upload's held count left its lane ring's entries",
+        );
+        for name in [
+            "i10-read-between-turns-differs",
+            "i10-read-after-next-turn-differs",
+        ] {
+            for root in roots {
+                violates_at(name, root, &rule);
+            }
+        }
+    }
+
+    /// Each reading history activates Contain through the mark of its two
+    /// agreeing reads alone: without that mark its witnesses, the premise
+    /// that the turn between the reads returned among them, activate no
+    /// Contain check.
+    #[test]
+    fn a_reading_history_activates_contain_through_its_judged_mark_alone() {
+        for name in [
+            "i10-held-count-read-after-submitted-take",
+            "i10-held-count-read-after-unwound-take",
+        ] {
+            let history = INCIDENTS.iter().find(|i| i.name == name).expect(name);
+            let premises: Vec<&'static str> = history
+                .witnesses
+                .iter()
+                .copied()
+                .filter(|&witness| witness != super::I10_HELD_COUNT_READ)
+                .collect();
+            assert_eq!(premises.len() + 1, history.witnesses.len(), "{name}");
+            assert!(premises.contains(&super::I10_READING_RETURNED), "{name}");
+            assert!(
+                !super::super::activated(&premises).contains(&Obligation::Contain),
+                "{name}"
+            );
         }
     }
 
@@ -7445,6 +7826,16 @@ mod tests {
             ),
             (
                 "i10-held-count-differs",
+                Contain,
+                "an upload's held count left its lane ring's entries",
+            ),
+            (
+                "i10-read-between-turns-differs",
+                Contain,
+                "an upload's held count left its lane ring's entries",
+            ),
+            (
+                "i10-read-after-next-turn-differs",
                 Contain,
                 "an upload's held count left its lane ring's entries",
             ),
