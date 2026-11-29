@@ -109,7 +109,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         }
         Parsed::Run((_, values)) => {
             let work = values.get("--work").unwrap_or_default().to_owned();
-            super::run::run_command(top, &work, values.all("--row"), &mut out, &mut err)
+            super::run::run_command(top, &work, values.all("--row"), &mut err)
         }
     }
 }

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -13,13 +14,14 @@ use super::execute::{Launch, holding, seconds, with_defaults};
 use super::files::{fresh_write, regular_digest, save, save_through, sha256};
 use super::halt::Halt;
 use super::pins::{lane_env, pin};
-use super::runner::{Runner, Runs, json_path, os_of, text_of};
+use super::runner::{Checked, Runner, Runs, json_path, os_of, text_of};
+use super::stdout::Patient;
 use crate::genmc::package_sources;
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::orderings::check::{CATALOG, check, row_entries};
 use crate::orderings::sites::EXTERNAL;
 use crate::ownership::status;
-use crate::plants::UNANNOUNCED;
+use crate::plants::{Gate, UNANNOUNCED};
 use crate::process::{
     INTERRUPT, Interrupt, Interrupted, blocked, capture, install_handlers, refuse_ignored_sigchld,
 };
@@ -149,10 +151,14 @@ pub(super) fn run_command(
     top: &Path,
     work: &OsStr,
     selected: &[OsString],
-    out: &mut impl Write,
     err: &mut impl Write,
 ) -> u8 {
     let launch = Launch::new(&INTERRUPT);
+    let stdout = io::stdout();
+    let mut out = Patient {
+        fd: stdout.as_fd(),
+        interrupt: &INTERRUPT,
+    };
     let ran = refuse_ignored_sigchld()
         .map_err(|refusal| Halt::stop(2, refusal))
         .and_then(|()| crate::paths::resolve(Path::new(work)).map_err(Halt::failed))
@@ -164,7 +170,7 @@ pub(super) fn run_command(
             let path = work.join("report.json");
             publish_report(&path, &report, &INTERRUPT)?;
             INTERRUPT.check()?;
-            announce(&path, &report, code, &INTERRUPT, out)
+            announce(&path, &report, code, &INTERRUPT, &mut out)
         });
     match ran.map_err(|halt| settled(halt, &INTERRUPT)) {
         Ok(code) => code,
@@ -216,6 +222,15 @@ fn settled(halt: Halt, interrupt: &Interrupt) -> Halt {
 /// The interruption of a recorded signal, with `path` as it stood and an attempt to remove the staging
 /// file, or a failed write.
 fn publish_report(path: &Path, report: &Value, interrupt: &Interrupt) -> Result<(), Halt> {
+    report_through(path, report, interrupt, save_through)
+}
+
+fn report_through(
+    path: &Path,
+    report: &Value,
+    interrupt: &Interrupt,
+    save: impl Fn(&Path, &Value, Gate<'_>) -> io::Result<()>,
+) -> Result<(), Halt> {
     let gate = |rename: &mut dyn FnMut() -> io::Result<()>| {
         blocked(|| {
             interrupt
@@ -225,7 +240,7 @@ fn publish_report(path: &Path, report: &Value, interrupt: &Interrupt) -> Result<
         })
         .and_then(|renamed| renamed)
     };
-    if let Err(error) = save_through(path, report, &gate) {
+    if let Err(error) = save(path, report, &gate) {
         interrupt.check()?;
         return Err(Halt::failed(error));
     }
@@ -363,12 +378,13 @@ impl Scoped {
             })?;
             Ok((moved, self.drifted()?))
         });
-        match restored?? {
-            (true, _) => Err(Halt::stop(
+        let refusal = match restored.map_err(Halt::from).and_then(|restored| restored) {
+            Err(halt) => Some(halt),
+            Ok((true, _)) => Some(Halt::stop(
                 4,
                 text!("the plant of ", name, " changed while ", id, "'s tests ran"),
             )),
-            (false, drift) if !drift.is_empty() => Err(Halt::stop(
+            Ok((false, drift)) if !drift.is_empty() => Some(Halt::stop(
                 4,
                 text!(
                     "the scoped files ",
@@ -376,7 +392,20 @@ impl Scoped {
                     " differ from the unweakened copy after a restore"
                 ),
             )),
-            _ => ran.unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            Ok(_) => None,
+        };
+        match (refusal, ran) {
+            (None, Ok(ran)) => ran,
+            (None, Err(panic)) => std::panic::resume_unwind(panic),
+            (Some(refusal), Ok(_)) => Err(refusal),
+            (Some(refusal), Err(panic)) => {
+                let dropped =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(panic)));
+                if let Err(second) = dropped {
+                    std::mem::forget(second);
+                }
+                Err(refusal)
+            }
         }
     }
 }
@@ -508,7 +537,8 @@ struct Selection {
 /// # Errors
 ///
 /// A refusal of exit 2 for a `--row` that names no row or a planted file whose bytes a text restore
-/// cannot reproduce; a failure for a catalog or a scoped file that cannot be read.
+/// cannot reproduce. `selection` requires `catalog` to be an object with a `rows` array of objects.
+/// It returns a failure on a schema mismatch or a scoped-file read error.
 fn selection(
     runner: &Runner<'_>,
     catalog: &Value,
@@ -609,6 +639,60 @@ fn selection(
     Ok((selection, scoped))
 }
 
+struct Recorded<'r> {
+    read: &'r dyn Fn(&str) -> io::Result<String>,
+    seen: std::cell::RefCell<Checked>,
+}
+
+impl Recorded<'_> {
+    fn read(&self, path: &str) -> io::Result<String> {
+        let text = (self.read)(path);
+        self.seen
+            .borrow_mut()
+            .entry(path.to_owned())
+            .or_insert_with(|| text.as_ref().ok().cloned());
+        text
+    }
+}
+
+fn checked_catalog(
+    read: &dyn Fn(&str) -> io::Result<String>,
+    copy: &Path,
+) -> Result<(Value, Checked), Halt> {
+    let recorded = Recorded {
+        read,
+        seen: std::cell::RefCell::new(Checked::new()),
+    };
+    let (checked, code) = check(
+        &|path| recorded.read(path),
+        copy,
+        copy,
+        EXTERNAL,
+        &package_sources,
+    );
+    if code != 0 {
+        let member = |key: &str| json_path(&checked, &[key]).cloned().unwrap_or(Value::Null);
+        let refusals = member("refusals");
+        let shown = if truthy(&refusals) {
+            refusals
+        } else {
+            member("error")
+        };
+        return Err(Halt::stop(
+            2,
+            text!("check refuses the copy's catalog: ", str_of(&shown)),
+        ));
+    }
+    let seen = recorded.seen.into_inner();
+    let source = seen
+        .get(CATALOG)
+        .cloned()
+        .flatten()
+        .ok_or_else(|| Halt::failed("the check read no catalog"))?;
+    let catalog = json::parse(&source).map_err(Halt::failed)?;
+    Ok((catalog, seen))
+}
+
 /// `run` runs the baseline, then each selected row's plant, and returns the report and the exit code:
 /// 1 where a row does not agree, else 0.
 ///
@@ -633,39 +717,9 @@ fn run(
     );
     let _ = err.flush();
     launch.interrupt.check()?;
-    let accepted = std::cell::RefCell::new(None);
-    let read = |path: &str| {
-        let text = runner.read(path)?;
-        if path == CATALOG {
-            *accepted.borrow_mut() = Some(text.clone());
-        }
-        Ok(text)
-    };
-    let (checked, code) = check(
-        &read,
-        &runner.copy,
-        &runner.copy,
-        EXTERNAL,
-        &package_sources,
-    );
-    if code != 0 {
-        let member = |key: &str| json_path(&checked, &[key]).cloned().unwrap_or(Value::Null);
-        let refusals = member("refusals");
-        let shown = if truthy(&refusals) {
-            refusals
-        } else {
-            member("error")
-        };
-        return Err(Halt::stop(
-            2,
-            text!("check refuses the copy's catalog: ", str_of(&shown)),
-        ));
-    }
-    let source = accepted
-        .into_inner()
-        .ok_or_else(|| Halt::failed("the check read no catalog"))?;
-    let catalog = json::parse(&source).map_err(Halt::failed)?;
-    runner.remember_models(&catalog)?;
+    let (catalog, checked) = checked_catalog(&|path| runner.read(path), &runner.copy)?;
+    runner.remember_models(&catalog, &checked)?;
+    drop(checked);
     launch.interrupt.check()?;
     runner.prepare()?;
     let (selection, scoped) = selection(&runner, &catalog, selected)?;

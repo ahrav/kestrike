@@ -54,6 +54,9 @@ pub(super) struct Ran {
 /// The runs of one plant, by lane and test.
 pub(super) type Runs = BTreeMap<(&'static str, Text), Ran>;
 
+/// `Checked` maps each path the check read to its text on success or `None` on failure.
+pub(super) type Checked = BTreeMap<String, Option<String>>;
+
 pub(super) struct Runner<'l> {
     pub(super) work: PathBuf,
     pub(super) copy: PathBuf,
@@ -229,11 +232,18 @@ impl<'l> Runner<'l> {
     /// `model` caches the first lookup result for each full `test` name, including `None`. The lookup
     /// searches under the name [`lookup_name`] gives for `test`.
     pub(super) fn model(&self, test: &Text) -> Option<(String, String)> {
+        self.model_read(test, &|path| self.read(path))
+    }
+
+    fn model_read(
+        &self,
+        test: &Text,
+        read: &dyn Fn(&str) -> io::Result<String>,
+    ) -> Option<(String, String)> {
         if let Some(found) = self.models.borrow().get(test) {
             return found.clone();
         }
-        let read = |path: &str| self.read(path);
-        let found = lookup_name(test).and_then(|name| module_file(&name, &read));
+        let found = lookup_name(test).and_then(|name| module_file(&name, read));
         self.models.borrow_mut().insert(test.clone(), found.clone());
         found
     }
@@ -245,7 +255,12 @@ impl<'l> Runner<'l> {
     /// `remember_models` returns `KeyError: 'rows'` if `catalog.rows` is missing or has a type other
     /// than array. A non-object row yields `a catalog row is no object`. An error from [`row_entries`]
     /// yields `ValueError: ` followed by the error reason.
-    pub(super) fn remember_models(&self, catalog: &Value) -> Result<(), Halt> {
+    pub(super) fn remember_models(&self, catalog: &Value, checked: &Checked) -> Result<(), Halt> {
+        let read = |path: &str| match checked.get(path) {
+            Some(Some(text)) => Ok(text.clone()),
+            Some(None) => Err(io::Error::other("the check's read of it failed")),
+            None => self.read(path),
+        };
         let Some(Value::Array(rows)) = json_path(catalog, &["rows"]) else {
             return Err(Halt::failed("KeyError: 'rows'"));
         };
@@ -265,7 +280,7 @@ impl<'l> Runner<'l> {
                 if let Some(Value::Array(tests)) = entry.get("tests") {
                     for test in tests {
                         if let Value::String(test) = test {
-                            self.model(test);
+                            self.model_read(test, &read);
                         }
                     }
                 }
@@ -784,11 +799,6 @@ fn result_record(lane: &str, test: &Text, members: &Object, verdict: &str, reaso
 /// `profile` is the lane profile of a call that runs the `fresh` cases of the declaration `declared`:
 /// `pr` where the set Python builds of `profiles.pr`, an array's elements, an object's keys or a string's
 /// code points, holds each case, and `scheduled` otherwise.
-///
-/// # Errors
-///
-/// Python's `KeyError` where `declared` holds no `profiles` object with a `pr` member; a failure
-/// where `pr` is a number, a boolean or null, or where it holds an array or an object.
 fn profile(declared: &Value, fresh: &[&Text]) -> Result<&'static str, Halt> {
     let pr = match json_path(declared, &["profiles"]) {
         None => return Err(Halt::failed("KeyError: 'profiles'")),

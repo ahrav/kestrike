@@ -7,12 +7,13 @@ use std::time::{Duration, Instant};
 use super::super::execute::{Launch, execute, seconds};
 use super::super::halt::Halt;
 use super::super::runner::Runner;
-use super::{Report, Scoped, announce, plant_of, publish_report, rows, selection, settled};
-use crate::genmc::package_sources;
+use super::{
+    Recorded, Report, Scoped, announce, checked_catalog, plant_of, publish_report, report_through,
+    rows, selection, settled,
+};
 use crate::json::{self, Text, Value};
-use crate::orderings::check::{CATALOG, check};
-use crate::orderings::sites::EXTERNAL;
-use crate::paths::tests::Scratch;
+use crate::orderings::check::CATALOG;
+use crate::paths::tests::{Scratch, names_in};
 use crate::plants::{Creation, Staging, UNANNOUNCED, publish_staged};
 use crate::process::Interrupt;
 
@@ -126,12 +127,18 @@ fn restore(
         );
     }
     let sleeping = at.join("sleeping");
-    let waiter = std::thread::spawn(move || {
-        let start = Instant::now();
-        while !sleeping.exists() && start.elapsed() < Duration::from_secs(30) {
-            std::thread::sleep(Duration::from_millis(10));
+    let returned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let waiter = std::thread::spawn({
+        let returned = returned.clone();
+        move || {
+            while !returned.load(std::sync::atomic::Ordering::SeqCst) {
+                if sleeping.exists() {
+                    RESTORE.record(libc::SIGTERM);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
-        RESTORE.record(libc::SIGTERM);
     });
     let script = format!(
         "echo '{test}' >> '{}'; trap 'touch {}; exit 143' TERM; touch {}; sleep 60 & wait",
@@ -147,6 +154,7 @@ fn restore(
         deadline,
         output,
     );
+    returned.store(true, std::sync::atomic::Ordering::SeqCst);
     waiter.join().expect("the waiter ends");
     RESTORE.record(libc::SIGHUP);
     ran
@@ -178,6 +186,8 @@ fn checked_parents(copy: &Path, name: &str) {
 fn seed(copy: &Path, outside: Option<&Path>) {
     checked_parents(copy, CATALOG);
     let path = copy.join(CATALOG);
+    let leaf = fs::symlink_metadata(&path).expect("the catalog stands");
+    assert!(leaf.is_file(), "{} is no regular file", path.display());
     let mut catalog = json::parse(&fs::read_to_string(&path).expect("reads")).expect("parses");
     let Value::Object(object) = &mut catalog else {
         panic!("the catalog is an object");
@@ -256,17 +266,12 @@ fn planted_run(
     let mut runner = Runner::new(&top(), work, Vec::new(), &launch).expect("the copy is made");
     runner.execute = fake;
     seed(&runner.copy, outside);
-    let read = |path: &str| runner.read(path);
-    let (checked, code) = check(
-        &read,
-        &runner.copy,
-        &runner.copy,
-        EXTERNAL,
-        &package_sources,
-    );
-    assert_eq!(code, 0, "the check refuses: {}", json::line(&checked));
+    let (catalog, _) = match checked_catalog(&|path| runner.read(path), &runner.copy) {
+        Ok(checked) => checked,
+        Err(Halt::Stop { reason, .. }) => panic!("{reason}"),
+        Err(other) => panic!("{other:?}"),
+    };
     runner.prepare().expect("the declaration reads");
-    let catalog = json::parse(&runner.read(CATALOG).expect("reads")).expect("parses");
     let (selection, scoped) =
         selection(&runner, &catalog, &[Text::from(RUN_FENCE)]).expect("the row is selected");
     let row = &selection.rows[0];
@@ -640,21 +645,6 @@ fn a_recorded_signal_settles_any_halt_as_its_interruption() {
     ));
 }
 
-fn names(directory: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(directory)
-        .expect("lists")
-        .map(|entry| {
-            entry
-                .expect("lists")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    names.sort();
-    names
-}
-
 /// When `copy/verification` links to a directory outside `copy`, `seed` panics and preserves the
 /// external catalog's bytes and inode.
 #[test]
@@ -665,16 +655,23 @@ fn seed_fails_at_a_linked_parent_and_the_catalog_it_reaches_stays() {
     fs::create_dir(&copy).expect("made");
     fs::create_dir_all(outside.join("orderings")).expect("made");
     let reached = outside.join("orderings/expected.json");
-    let committed = fs::read(top().join(CATALOG)).expect("reads");
-    fs::write(&reached, &committed).expect("written");
+    let unreadable = b"\xff".to_vec();
+    fs::write(&reached, &unreadable).expect("written");
     let inode = fs::metadata(&reached).expect("stats").ino();
     std::os::unix::fs::symlink(&outside, copy.join("verification")).expect("linked");
-    let seeded = std::panic::catch_unwind(|| seed(&copy, None));
-    assert!(seeded.is_err(), "seed fails at the linked parent");
-    assert_eq!(fs::read(&reached).expect("reads"), committed);
+    let refused = std::panic::catch_unwind(|| seed(&copy, None)).expect_err("seed fails");
+    assert_eq!(
+        refused.downcast_ref::<String>(),
+        Some(&format!(
+            "{} is no directory",
+            copy.join("verification").display()
+        )),
+        "seed fails at the linked parent, ahead of its read"
+    );
+    assert_eq!(fs::read(&reached).expect("reads"), unreadable);
     assert_eq!(fs::metadata(&reached).expect("stats").ino(), inode);
-    assert_eq!(names(&outside.join("orderings")), ["expected.json"]);
-    assert_eq!(names(&copy), ["verification"]);
+    assert_eq!(names_in(&outside.join("orderings")), ["expected.json"]);
+    assert_eq!(names_in(&copy), ["verification"]);
 }
 
 thread_local! {
@@ -693,83 +690,218 @@ fn unreached(
     Err(Halt::failed("a test started"))
 }
 
+fn head_blob(name: &str) -> Vec<u8> {
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(top())
+            .args(args)
+            .output()
+            .expect("git starts");
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        output.stdout
+    };
+    let listed = git(&["ls-tree", "HEAD", "--", name]);
+    assert!(
+        listed.starts_with(b"100644 blob ") || listed.starts_with(b"100755 blob "),
+        "{name} is a regular file at HEAD"
+    );
+    git(&["show", &format!("HEAD:{name}")])
+}
+
 /// When the seeded catalog names a file outside the copy as the row's file, `planted_run` panics at the
 /// check's refusal. The outside file keeps its bytes and its inode, and `unreached` counts zero calls.
 #[test]
 fn a_catalog_that_names_a_file_outside_the_copy_is_refused_before_the_plant() {
     use std::os::unix::fs::MetadataExt;
     let scratch = Scratch::new("weaken-outside");
-    let committed =
-        json::parse(&fs::read_to_string(top().join(CATALOG)).expect("reads")).expect("parses");
+    let committed = String::from_utf8(head_blob(CATALOG)).expect("UTF-8");
+    let committed = json::parse(&committed).expect("parses");
     let Some(Value::Array(rows)) = super::json_path(&committed, &["rows"]) else {
         panic!("the catalog lists rows");
     };
-    let path = rows
+    let row = rows
         .iter()
         .find_map(|row| match row {
             Value::Object(row) if row.get("id") == Some(&Value::String(Text::from(RUN_FENCE))) => {
-                row.get("path").map(crate::python::str_of)
+                Some(row)
             }
             _ => None,
         })
-        .expect("the row names its file");
+        .expect("the row stands");
+    let member = |key: &str| crate::python::str_of(row.get(key).expect("a member")).to_string();
+    let held = head_blob(&member("path"));
+    let plant = plant_of(
+        std::str::from_utf8(&held).expect("UTF-8"),
+        &member("find"),
+        &member("replace"),
+    )
+    .expect("the row's plant changes the outside file");
+    assert_ne!(plant.as_bytes(), held);
     let outside = scratch.0.join("outside.rs");
-    let held = fs::read(top().join(path.to_string())).expect("reads");
     fs::write(&outside, &held).expect("written");
     let inode = fs::metadata(&outside).expect("stats").ino();
     let work = scratch.0.join("work");
     fs::create_dir(&work).expect("made");
     let interrupt = Interrupt::new();
     UNREACHED.with(|calls| calls.set(0));
-    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         planted_run(&work, &interrupt, unreached, Some(&outside)).ran
-    }));
-    assert!(ran.is_err(), "the check refuses the catalog: {ran:?}");
+    }))
+    .expect_err("the check refuses the catalog");
+    let refused = refused.downcast_ref::<String>().expect("a message");
+    assert!(
+        refused.starts_with("check refuses the copy's catalog: "),
+        "{refused}"
+    );
+    let named = format!(
+        "{{'refusal': 'scope file', 'message': '{} is listed and the kernel package includes no \
+         production file there'}}",
+        outside.display()
+    );
+    assert!(refused.contains(&named), "{refused}");
     assert_eq!(UNREACHED.with(std::cell::Cell::get), 0);
     assert_eq!(fs::read(&outside).expect("reads"), held);
     assert_eq!(fs::metadata(&outside).expect("stats").ino(), inode);
-    assert_eq!(names(&scratch.0), ["outside.rs", "work"]);
+    assert_eq!(names_in(&scratch.0), ["outside.rs", "work"]);
 }
 
-#[test]
-fn a_panic_under_a_plant_that_changed_ends_with_the_restore_s_refusal() {
-    let scratch = Scratch::new("weaken-panic-moved");
-    let (scoped, row) = scoped_copy(&scratch.0, SCOPED, "x.load(Acquire)", "x.load(Relaxed)");
-    let path = scratch.0.join("copy/f.rs");
+struct Bomb;
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        panic!("the payload's own drop panics");
+    }
+}
+
+/// `refused_under_panic` runs `scoped.planted` with a body that checks the plant is in place, runs
+/// `spoil`, and panics, with a payload whose drop panics where `bomb`. It returns the call's end once
+/// the body has reached its panic.
+fn refused_under_panic(
+    scoped: &Scoped,
+    row: &json::Object,
+    bomb: bool,
+    spoil: impl FnOnce(),
+) -> Result<(), Halt> {
+    let path = scoped.copy.join("f.rs");
+    let reached = std::cell::Cell::new(false);
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        scoped.planted(&row, || {
-            fs::write(&path, "fn a() {}\n").expect("written");
+        scoped.planted(row, || {
+            let planted = fs::read_to_string(&path).expect("reads");
+            if planted != "fn a() { x.load(Relaxed); }\n" {
+                return Err(Halt::failed("the body ran with no plant in place"));
+            }
+            spoil();
+            reached.set(true);
+            if bomb {
+                std::panic::panic_any(Bomb)
+            }
             panic!("the body's own panic")
         })
     }))
     .expect("the restore's refusal outranks the panic");
+    assert!(reached.get(), "the body reached its panic: {ended:?}");
+    ended
+}
+
+#[test]
+fn a_panic_under_a_plant_that_changed_ends_with_the_restore_s_refusal() {
+    for bomb in [false, true] {
+        let scratch = Scratch::new("weaken-panic-moved");
+        let (scoped, row) = scoped_copy(&scratch.0, SCOPED, "x.load(Acquire)", "x.load(Relaxed)");
+        let path = scratch.0.join("copy/f.rs");
+        let ended = refused_under_panic(&scoped, &row, bomb, || {
+            fs::write(&path, "fn a() {}\n").expect("written");
+        });
+        assert!(
+            matches!(&ended, Err(Halt::Stop { code: 4, reason })
+                if *reason == "the plant of f.rs changed while r's tests ran"),
+            "{bomb}: {ended:?}"
+        );
+        assert_eq!(fs::read_to_string(&path).expect("reads"), SCOPED);
+        assert_eq!(staged(&scratch.0.join("copy")), Vec::<PathBuf>::new());
+    }
+}
+
+#[test]
+fn a_panic_under_a_plant_ends_with_a_failed_write_back_or_a_drifted_file() {
+    let scratch = Scratch::new("weaken-panic-blocked");
+    let (scoped, row) = scoped_copy(&scratch.0, SCOPED, "x.load(Acquire)", "x.load(Relaxed)");
+    let path = scratch.0.join("copy/f.rs");
+    let ended = refused_under_panic(&scoped, &row, false, || {
+        fs::remove_file(&path).expect("removed");
+        fs::create_dir(&path).expect("made");
+    });
+    let written_back = "the unweakened f.rs cannot be written back after r's tests: ";
     assert!(
         matches!(&ended, Err(Halt::Stop { code: 4, reason })
-            if *reason == "the plant of f.rs changed while r's tests ran"),
+            if reason.to_string().starts_with(written_back)),
         "{ended:?}"
     );
-    assert_eq!(fs::read_to_string(&path).expect("reads"), SCOPED);
+    assert!(path.is_dir());
     assert_eq!(staged(&scratch.0.join("copy")), Vec::<PathBuf>::new());
+    let scratch = Scratch::new("weaken-panic-drift");
+    let (mut scoped, row) = scoped_copy(&scratch.0, SCOPED, "x.load(Acquire)", "x.load(Relaxed)");
+    let other = scratch.0.join("copy/g.rs");
+    fs::write(&other, "fn g() {}\n").expect("written");
+    let name = Text::from("g.rs");
+    scoped.files.push(name.clone());
+    scoped
+        .originals
+        .insert(name.clone(), "fn g() {}\n".to_owned());
+    scoped
+        .digests
+        .insert(name, crate::python::hexdigest(b"fn g() {}\n"));
+    let ended = refused_under_panic(&scoped, &row, false, || {
+        fs::write(&other, "fn g() { drifted(); }\n").expect("written");
+    });
+    assert!(
+        matches!(&ended, Err(Halt::Stop { code: 4, reason })
+            if *reason == "the scoped files ['g.rs'] differ from the unweakened copy after a restore"),
+        "{ended:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(scratch.0.join("copy/f.rs")).expect("reads"),
+        SCOPED
+    );
+}
+
+/// Where a `Signalled` writer records SIGTERM and where it fails.
+#[derive(Clone, Copy, PartialEq)]
+enum At {
+    Never,
+    Write,
+    Flush,
 }
 
 struct Signalled<'a> {
     interrupt: &'a Interrupt,
-    refuses: bool,
+    records: At,
+    refuses: At,
     taken: Vec<u8>,
+}
+
+impl Signalled<'_> {
+    fn step(&self, at: At) -> std::io::Result<()> {
+        if self.records == at {
+            self.interrupt.record(libc::SIGTERM);
+        }
+        if self.refuses == at {
+            return Err(std::io::Error::from_raw_os_error(libc::EPIPE));
+        }
+        Ok(())
+    }
 }
 
 impl std::io::Write for Signalled<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.interrupt.record(libc::SIGTERM);
-        if self.refuses {
-            return Err(std::io::Error::from_raw_os_error(libc::EPIPE));
-        }
+        self.step(At::Write)?;
         self.taken.extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+        self.step(At::Flush)
     }
 }
 
@@ -778,27 +910,91 @@ fn a_signal_recorded_as_the_result_line_is_written_ends_as_its_interruption() {
     let report = json::parse(r#"{"mismatched": ["a"], "no verdict": []}"#).expect("parses");
     let path = Path::new("/work/report.json");
     let line = "{\"report\": \"/work/report.json\", \"mismatched\": [\"a\"], \"no verdict\": []}\n";
-    let quiet = Interrupt::new();
-    let mut out = Vec::new();
-    let ended = announce(path, &report, 1, &quiet, &mut out);
-    assert!(matches!(ended, Ok(1)), "{ended:?}");
-    assert_eq!(String::from_utf8(out).expect("UTF-8"), line);
-    let mut full = std::io::LineWriter::new(fs::File::create("/dev/full").expect("opens"));
-    let ended = announce(path, &report, 1, &quiet, &mut full);
-    assert!(matches!(ended, Ok(UNANNOUNCED)), "{ended:?}");
-    for refuses in [false, true] {
+    #[rustfmt::skip]
+    let rows: [(At, At, Result<u8, i32>, &str); 7] = [
+        (At::Never, At::Never, Ok(1), line),
+        (At::Never, At::Write, Ok(UNANNOUNCED), ""),
+        (At::Never, At::Flush, Ok(UNANNOUNCED), line),
+        (At::Write, At::Never, Err(libc::SIGTERM), line),
+        (At::Write, At::Write, Err(libc::SIGTERM), ""),
+        (At::Flush, At::Never, Err(libc::SIGTERM), line),
+        (At::Flush, At::Flush, Err(libc::SIGTERM), line),
+    ];
+    for (at, (records, refuses, wanted, taken)) in rows.into_iter().enumerate() {
         let interrupt = Interrupt::new();
         let mut out = Signalled {
             interrupt: &interrupt,
+            records,
             refuses,
             taken: Vec::new(),
         };
-        let ended = announce(path, &report, 1, &interrupt, &mut out);
-        assert!(
-            matches!(ended, Err(Halt::Interrupted(libc::SIGTERM))),
-            "{refuses}: {ended:?}"
+        let ended = match announce(path, &report, 1, &interrupt, &mut out) {
+            Ok(code) => Ok(code),
+            Err(Halt::Interrupted(signal)) => Err(signal),
+            Err(other) => panic!("row {at}: {other:?}"),
+        };
+        assert_eq!(ended, wanted, "row {at}");
+        assert_eq!(
+            String::from_utf8(out.taken).expect("UTF-8"),
+            taken,
+            "row {at}"
         );
-        let taken = String::from_utf8(out.taken).expect("UTF-8");
-        assert_eq!(taken, if refuses { "" } else { line });
     }
+}
+
+#[test]
+fn a_signal_recorded_after_the_report_is_staged_leaves_the_report_that_stood() {
+    let scratch = Scratch::new("weaken-report-staged");
+    let path = scratch.0.join("report.json");
+    fs::write(&path, "before\n").expect("written");
+    let report = json::parse(r#"{"mismatched": [], "no verdict": []}"#).expect("parses");
+    let interrupt = Interrupt::new();
+    let whole = std::cell::Cell::new(false);
+    let ended = report_through(&path, &report, &interrupt, |path, data, gate| {
+        super::save_through(path, data, &|rename| {
+            whole.set(staged(&scratch.0).len() == 1);
+            interrupt.record(libc::SIGHUP);
+            gate(rename)
+        })
+    });
+    assert!(whole.get(), "the gate ran with the staging file written");
+    assert!(
+        matches!(ended, Err(Halt::Interrupted(libc::SIGHUP))),
+        "{ended:?}"
+    );
+    assert_eq!(fs::read_to_string(&path).expect("reads"), "before\n");
+    assert_eq!(names_in(&scratch.0), ["report.json"]);
+}
+
+#[test]
+fn the_check_s_reader_keeps_the_first_result_of_each_path() {
+    let calls = std::cell::Cell::new(0);
+    let read = |path: &str| {
+        calls.set(calls.get() + 1);
+        match (path, calls.get()) {
+            ("gone", 1) => Err(std::io::Error::other("unreadable")),
+            (path, call) => Ok(format!("{path} at read {call}")),
+        }
+    };
+    let recorded = Recorded {
+        read: &read,
+        seen: std::cell::RefCell::new(super::Checked::new()),
+    };
+    assert!(recorded.read("gone").is_err());
+    assert_eq!(
+        recorded.read(CATALOG).expect("reads"),
+        format!("{CATALOG} at read 2")
+    );
+    assert_eq!(
+        recorded.read(CATALOG).expect("reads"),
+        format!("{CATALOG} at read 3")
+    );
+    assert_eq!(recorded.read("gone").expect("reads"), "gone at read 4");
+    let seen = recorded.seen.into_inner();
+    assert_eq!(
+        seen.get(CATALOG),
+        Some(&Some(format!("{CATALOG} at read 2")))
+    );
+    assert_eq!(seen.get("gone"), Some(&None));
+    assert_eq!(seen.len(), 2);
 }

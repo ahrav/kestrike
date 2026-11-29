@@ -447,7 +447,9 @@ fn the_models_remembered_are_those_of_kill_and_unrun_loom_entries() {
         {"id": "d", "unrun": {"needs": [{"lane": "genmc", "tests": ["join-production"], "failure": "z"}]}}
     ]}"#;
     let catalog = json::parse(catalog).expect("parses");
-    runner.remember_models(&catalog).expect("remembered");
+    runner
+        .remember_models(&catalog, &super::Checked::new())
+        .expect("remembered");
     let models = runner.models.borrow();
     let names: Vec<String> = models.keys().map(ToString::to_string).collect();
     assert_eq!(names, ["m::t", "n::v"]);
@@ -560,29 +562,18 @@ fn a_lone_surrogate_in_a_test_s_last_component_keeps_its_model_lookup() {
 }
 
 /// A signal recorded while the copy's two children run makes their wait kill and reap both and return
-/// that signal's interruption. Each child ignores SIGTERM, SIGINT and SIGHUP. Its 120 s sleep makes
-/// natural completion distinguishable from early termination.
+/// that signal's interruption. `waited` returns `Halt::Interrupted(SIGTERM)`, but each child's cached
+/// status identifies SIGKILL as the terminating signal.
 #[test]
 fn a_signal_during_the_copy_kills_and_reaps_both_children() {
-    use std::os::unix::process::CommandExt;
+    use std::os::unix::process::ExitStatusExt;
     let spawn = || {
-        let mut command = std::process::Command::new("sleep");
-        command.arg("120");
-        // SAFETY: the hook runs in the forked child before `exec` and calls only `signal`, which is
-        // async-signal-safe.
-        unsafe {
-            command.pre_exec(|| {
-                for number in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-                    libc::signal(number, libc::SIG_IGN);
-                }
-                Ok(())
-            });
-        }
-        command.spawn().expect("the child starts")
+        std::process::Command::new("sleep")
+            .arg("120")
+            .spawn()
+            .expect("the child starts")
     };
-    let started = std::time::Instant::now();
     let mut children = [spawn(), spawn()];
-    let pids: Vec<u32> = children.iter().map(std::process::Child::id).collect();
     let interrupt = Interrupt::new();
     interrupt.record(libc::SIGTERM);
     let waited = super::waited(&mut children, &interrupt);
@@ -590,15 +581,59 @@ fn a_signal_during_the_copy_kills_and_reaps_both_children() {
         matches!(waited, Err(Halt::Interrupted(libc::SIGTERM))),
         "{waited:?}"
     );
-    assert!(
-        started.elapsed() < Duration::from_secs(60),
-        "the wait returned before a child could end by itself: {:?}",
-        started.elapsed()
-    );
-    for pid in pids {
-        assert!(
-            !Path::new(&format!("/proc/{pid}")).exists(),
-            "the child {pid} is killed and reaped"
+    for child in &mut children {
+        let pid = libc::pid_t::try_from(child.id()).expect("a pid");
+        let mut status = 0;
+        // SAFETY: `waitpid` writes one integer to `status`, which outlives the call.
+        let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        let error = std::io::Error::last_os_error();
+        assert_eq!(
+            (reaped, error.raw_os_error()),
+            (-1, Some(libc::ECHILD)),
+            "the wait reaped the child {pid}"
         );
+        let ended = child.try_wait().expect("the kept status reads");
+        assert_eq!(
+            ended.and_then(|status| status.signal()),
+            Some(libc::SIGKILL),
+            "the child {pid} ended by SIGKILL: {ended:?}"
+        );
+    }
+}
+
+#[test]
+fn the_models_remembered_come_from_the_texts_the_check_read() {
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let catalog = json::parse(
+        r#"{"rows": [{"id": "a", "kill": [{"lane": "loom", "tests": ["m::t"], "failure": "the record holds"}]}]}"#,
+    )
+    .expect("parses");
+    let shifted = format!("// a line the check did not read\n{WITH_LITERAL}");
+    let failure = r#""the record holds""#;
+    let rows: [(super::Checked, Option<usize>); 3] = [
+        (
+            [(MODEL.to_owned(), Some(WITH_LITERAL.to_owned()))].into(),
+            Some(3),
+        ),
+        ([(MODEL.to_owned(), None)].into(), None),
+        (super::Checked::new(), Some(4)),
+    ];
+    for (at, (checked, line)) in rows.into_iter().enumerate() {
+        let scratch = Scratch::new("weaken-checked-models");
+        let mut runner = modeled(&scratch, &launch, &shifted);
+        runner
+            .remember_models(&catalog, &checked)
+            .expect("remembered");
+        for panicked in [3, 4] {
+            let output = failed_at("m::t", panicked, "the record holds");
+            let (result, _) = judged(&mut runner, "m::t", failure, &output);
+            let wanted = if line == Some(panicked) {
+                "\"killed\""
+            } else {
+                "\"no verdict\""
+            };
+            assert_eq!(result, wanted, "row {at}, a panic at line {panicked}");
+        }
     }
 }
