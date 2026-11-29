@@ -26,10 +26,9 @@ use crate::text::Text;
 /// The budgets that bound GD-2's hypothesis clauses, in the clauses' order.
 pub const BUDGETS: [&str; 2] = ["re-enrollment-drain", "origin-load"];
 
-/// `Observed` is a loaded evidence directory cut at [`end`](Self::end). Every host row of
-/// `activations.jsonl` stays and holds the activations stamped strictly before the end; each other
-/// `.jsonl` file retains the rows stamped strictly before the end. All other files retain their loaded
-/// values.
+/// [`observed`] cuts the loaded evidence at the end of observation. Every host row of
+/// `activations.jsonl` stays and holds the activations stamped strictly before that cut; each other
+/// `.jsonl` file retains the rows stamped strictly before the cutoff.
 #[derive(Debug)]
 pub struct Observed<'a> {
     evidence: &'a Evidence,
@@ -72,9 +71,24 @@ impl<'a> Observed<'a> {
         self.cut
     }
 
-    /// The `to` of each span of `coverage.json` that ends below the end, in the order of `coverage.json`.
+    /// Entries contain the `to` values of all `coverage.json` spans that end before the cutoff used by
+    /// [`observed`].
     pub fn short(&self) -> &Object {
         &self.short
+    }
+
+    /// `ending_at` returns a restored copy whose observation ends at `end`. The copy retains every row in
+    /// `self`, including any stamped at or after `end`, and keeps the [`cut`](Self::cut) mark and the
+    /// [`short`](Self::short) spans of `self`.
+    pub(super) fn ending_at(&self, end: Decimal) -> Self {
+        Self {
+            evidence: self.evidence,
+            files: self.files.clone(),
+            end,
+            restored: true,
+            cut: self.cut,
+            short: self.short.clone(),
+        }
     }
 }
 
@@ -164,7 +178,7 @@ pub fn inside(t: &Value, span: &Value) -> bool {
 }
 
 /// `in_run` applies only the package's run window: rows a rule takes from [`Observed::file`] are already
-/// cut at the end of observation.
+/// cut by [`observed`] at the end of observation.
 ///
 /// # Panics
 ///

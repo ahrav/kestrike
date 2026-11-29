@@ -8,9 +8,18 @@
 //! the signal record before and after the time passes. A signal the case set for a time is delivered
 //! once the clock reaches that time, by a reading's step, inside a pass, where the record is read
 //! at that time, or at once where the clock stands past it when the signal is set.
+//!
+//! A post a case sets for a time changes one file once the clock reaches that time, in the same
+//! places: it appends bytes, making the file and its directories where absent, replaces the file's
+//! bytes, or removes the file, as another process writing beside the run does. Posts take effect in
+//! the order of their times, and posts due at one moment in the order they were set. A pass that a
+//! signal interrupts first makes the posts due up to the signal's time, that moment included, so
+//! they stand when the record is read there; later posts stay pending.
 
 use std::cell::{Cell, RefCell};
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -30,6 +39,15 @@ struct State {
     signal: Cell<Option<(u64, Signal, &'static Delivered)>>,
     still: Cell<(u64, u32)>,
     patient: Cell<bool>,
+    posts: RefCell<Vec<(u64, PathBuf, Post)>>,
+}
+
+/// What a post does to its file.
+#[derive(Clone, Debug)]
+pub(crate) enum Post {
+    Append(Vec<u8>),
+    Replace(Vec<u8>),
+    Remove,
 }
 
 /// A shared clock: each clone reads and moves the same time.
@@ -60,6 +78,15 @@ impl Clock {
             .set(u64::try_from(step.as_nanos()).expect("a step fits"));
     }
 
+    /// Moves the clock by `length` with no read of a record, making the posts due by then and
+    /// delivering a signal set for a time it reaches, as a step a reading takes does.
+    pub(crate) fn advance(&self, length: Duration) {
+        let length = u64::try_from(length.as_nanos()).unwrap_or(u64::MAX);
+        self.0.now.set(self.now().saturating_add(length));
+        self.deliver_due();
+        self.post_due(self.now());
+    }
+
     /// Makes each later reading fail with `EIO`.
     pub(crate) fn fail(&self) {
         self.0.failing.set(true);
@@ -76,6 +103,35 @@ impl Clock {
             .signal
             .set(Some((nanoseconds(seconds), signal, delivered)));
         self.deliver_due();
+    }
+
+    /// Makes `post` to the file at `path` once the clock reaches `seconds`.
+    pub(crate) fn post_at(&self, seconds: f64, path: PathBuf, post: Post) {
+        self.0
+            .posts
+            .borrow_mut()
+            .push((nanoseconds(seconds), path, post));
+        self.post_due(self.now());
+    }
+
+    /// Makes each post set for a time at or before `until`, in the order of their times, those of
+    /// one time in the order they were set.
+    fn post_due(&self, until: u64) {
+        let mut due: Vec<(u64, PathBuf, Post)> = self
+            .0
+            .posts
+            .borrow_mut()
+            .extract_if(.., |(at, ..)| *at <= until)
+            .collect();
+        due.sort_by_key(|(at, ..)| *at);
+        for (_, path, post) in due {
+            let made = match post {
+                Post::Append(bytes) => append(&path, &bytes),
+                Post::Replace(bytes) => fs::write(&path, bytes),
+                Post::Remove => fs::remove_file(&path),
+            };
+            made.unwrap_or_else(|error| panic!("the post to {} is made: {error}", path.display()));
+        }
     }
 
     pub(crate) fn now(&self) -> u64 {
@@ -124,9 +180,11 @@ impl Clock {
         if let Some((at, signal, delivered)) = self.0.signal.get().filter(|(at, ..)| *at <= end) {
             self.0.signal.set(None);
             self.0.now.set(at.max(self.now()));
+            self.post_due(self.now());
             delivered.deliver(signal);
             record.read()?;
         }
+        self.post_due(end);
         self.0.now.set(end);
         record.read()
     }
@@ -141,6 +199,7 @@ impl Clocks for Clock {
         let now = self.now();
         self.0.now.set(now.saturating_add(self.0.step.get()));
         self.deliver_due();
+        self.post_due(self.now());
         Ok(now)
     }
 
@@ -170,6 +229,16 @@ impl Clocks for Clock {
         }
         self.pass(record, length)
     }
+}
+
+/// Appends `bytes` to the file at `path`, making the file and its directories where absent.
+pub(crate) fn append(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+    path.parent().map_or(Ok(()), fs::create_dir_all)?;
+    OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)?
+        .write_all(bytes)
 }
 
 /// `seconds` on the clock, to the nearest nanosecond.
