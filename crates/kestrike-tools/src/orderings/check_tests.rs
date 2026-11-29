@@ -4424,7 +4424,10 @@ fn read_sites(path: &str, text: &str) -> (Vec<(usize, String, &'static str)>, Ve
 /// later `=>`, is cut as a keyword is: the row that deletes the rooted call of the match arm alone is
 /// accepted. A label or a word that holds a combining mark before the rooted path, `'a\u{338}b`, gives
 /// a callee the matcher cannot delimit; the same label with no mark gives the site at `::`. A match
-/// guard's `<` before the arm's `=>` is cut the same way. A qualified path's group that holds `;` or
+/// guard's `<` before the arm's `=>` is cut the same way, as is a `<` behind an operand up to a later
+/// `>` that a rooted path follows: the row that deletes the call alone is accepted and the one that
+/// deletes from the `<` is refused as no fence step. A leading group behind no operand is cut where it
+/// ends in `=>` or holds `;` or a brace at its own depth. A qualified path's group that holds `;` or
 /// braces inside brackets or a nested group, `<[u8; 1] as Gate>::fence()`, stays in the site, which
 /// spans the whole call. U+200E between the keyword and the rooted path, or directly behind the
 /// leading `::`, is a gap. A `$` before the keyword, 200 spaces away, gives a callee the matcher
@@ -4557,6 +4560,38 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
             read_sites(FILL, &format!("fn extra() {{\n    {call}\n}}\n")),
             (vec![(2, call.to_owned(), "fence")], Vec::new()),
             "{call}"
+        );
+    }
+    let compared = format!(
+        "fn extra(low: u64, high: u64, n: u64) {{\n    if low < high && n > {rooted} {{\n    }}\n}}"
+    );
+    assert_eq!(
+        read_sites(FILL, &format!("{compared}\n")),
+        (vec![(2, rooted.to_owned(), "fence")], Vec::new())
+    );
+    let fields = [("find", string(rooted)), ("replace", string(""))];
+    accepted(with_extra(&compared, vec![planted_row(&fields)]));
+    let fields = [
+        ("find", string(&format!("< high && n > {rooted}"))),
+        ("replace", string("")),
+    ];
+    let report = refused(
+        with_extra(&compared, vec![planted_row(&fields)]),
+        "step",
+        "planted: its replace is not its find after one fence step",
+    );
+    assert_eq!(
+        messages_of(&report, "step"),
+        ["planted: its replace is not its find after one fence step"]
+    );
+    for before in ["probe!(< limit =>", "let wide = 1 << 3; let more = { 2 } >"] {
+        assert_eq!(
+            read_sites(
+                FILL,
+                &format!("fn extra() {{\n    {before} {rooted});\n}}\n")
+            ),
+            (vec![(2, rooted.to_owned(), "fence")], Vec::new()),
+            "{before}"
         );
     }
     let marked = format!("::\u{200e}{}", &fence["::".len()..]);

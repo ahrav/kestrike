@@ -597,13 +597,15 @@ fn empty_hooks(scanned: &str) -> Vec<&'static str> {
 /// does a macro variable whose name follows `$` with optional Rust white space between, and the tail of a
 /// longer word that the window opens inside. The
 /// scanner treats a word immediately following `'` or `'r#` as a label name and cuts it from the path.
-/// A leading angle group whose closing `>` is that of `=>` or `->`, or that holds `{`, `}` or `;` at its
-/// own depth as [`holds_block_edge`] reads it, reads as a comparison or a shift and is cut the same way,
-/// and the path starts at the rooted `::` behind it:
-/// `if a < b { match m { X => ::std::sync::atomic::fence(..) } }` gives a site that starts at `::std`.
+/// A leading angle group whose `<` follows a finished operand, where [`operand_start`] gives false, whose
+/// closing `>` is that of `=>` or `->`, or that holds `{`, `}` or `;` at its own depth as
+/// [`holds_block_edge`] reads it, reads as a comparison or a shift and is cut the same way, and the path
+/// starts at the rooted `::` behind it: `if a < b && n > ::std::sync::atomic::fence(..) {` and
+/// `if a < b { match m { X => ::std::sync::atomic::fence(..) } }` each give a site that starts at `::std`.
 /// The group of `<[u8; 1] as Gate>::fence()` and of `<Wrap<{ 1 }> as Gate>::fence()` is a qualified
 /// path's and stays the path's first segment.
-fn fence_path(scanned: &str, window: usize, end: usize) -> (usize, usize) {
+fn fence_path(view: View<'_>, window: usize, end: usize) -> (usize, usize) {
+    let scanned = view.scanned;
     let before = &scanned[window..end];
     let span = |found: regex::Match<'_>| (found.start(), found.end());
     let full = FENCE_PATH
@@ -620,7 +622,10 @@ fn fence_path(scanned: &str, window: usize, end: usize) -> (usize, usize) {
     let path = &before[start..end];
     let comparison = ANGLE_GROUP.find(path).filter(|group| {
         let group = group.as_str();
-        group.ends_with("=>") || group.ends_with("->") || holds_block_edge(group)
+        !operand_start(view, window + start)
+            || group.ends_with("=>")
+            || group.ends_with("->")
+            || holds_block_edge(group)
     });
     if let Some(group) = comparison {
         let rooted = path[group.end()..].find("::").unwrap_or(0);
@@ -724,7 +729,7 @@ fn fence_calls(view: View<'_>) -> Fences {
         let path_end = RAW_NAME
             .find(before)
             .map_or(start, |raw| window + raw.start() + "::".len());
-        let (path_start, path_stop) = fence_path(scanned, window, path_end);
+        let (path_start, path_stop) = fence_path(view, window, path_end);
         let path_points = source[window + path_start..window + path_stop]
             .chars()
             .count();
