@@ -266,6 +266,21 @@ fn an_ignored_sigchld_refuses_the_call_before_any_child_starts() {
             "sts get-caller-identity gave no answer: SIGCHLD is ignored, so the child's exit cannot be read"
         );
         assert!(!pid.exists(), "no child started");
+        let bare: Vec<(std::ffi::OsString, std::ffi::OsString)> = Vec::new();
+        let call = Call {
+            argv: &argv,
+            retry: true,
+            cut: Duration::from_secs(10),
+            env: &bare,
+        };
+        let Err(Ended::Failed(failed)) = launch(&mut record, &call) else {
+            panic!("an ignored SIGCHLD refuses the call")
+        };
+        assert_eq!(
+            failed.to_string(),
+            "sts get-caller-identity gave no answer: SIGCHLD is ignored, so the child's exit cannot be read",
+            "the refusal takes precedence over an environment with no PATH to find aws on"
+        );
         return;
     }
     let scratch = super::Scratch::new("signals-chld");
