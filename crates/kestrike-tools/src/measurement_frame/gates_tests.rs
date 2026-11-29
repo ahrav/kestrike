@@ -1,6 +1,6 @@
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::parent_gates;
@@ -10,6 +10,7 @@ use crate::measurement_frame::Sources;
 use crate::measurement_frame::replay::{recorded, replay};
 use crate::measurement_frame::tracked_tree::{environ, git};
 use crate::paths::tests::Scratch;
+use crate::python::hexdigest;
 use crate::text::Text;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -82,11 +83,17 @@ struct Built {
 fn built(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
     let case = spec(name);
     let scratch = Scratch::new("gates");
-    let root = scratch.0.join("tree");
+    let Some(Value::String(tree)) = case.get("tree") else {
+        panic!("tree is a text");
+    };
+    let root = scratch.0.join(os(&bytes(tree)));
     fs::create_dir(&root).expect("the tree is made");
     let tools = replay(&scratch.0);
     let place = |path: &[u8]| {
-        let place = root.join(os(path));
+        let place = match path.strip_prefix(b"<above>/") {
+            Some(rest) => scratch.0.join(os(rest)),
+            None => root.join(os(path)),
+        };
         fs::create_dir_all(place.parent().expect("a file has a directory"))
             .expect("its directory is made");
         place
@@ -108,7 +115,7 @@ fn built(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
         let untracked = paths(case, "untracked");
         let mut added: Vec<Vec<u8>> = files.iter().map(|(path, _)| path.clone()).collect();
         added.extend(links.iter().map(|(link, _)| bytes(link)));
-        added.retain(|path| !untracked.contains(path));
+        added.retain(|path| !untracked.contains(path) && !path.starts_with(b"<above>/"));
         let mut command = std::process::Command::new("git");
         command
             .arg("-C")
@@ -132,6 +139,10 @@ fn built(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
     for path in paths(case, "gone") {
         fs::remove_file(root.join(os(&path))).expect("the file is removed");
     }
+    for (path, mode) in modes(case) {
+        fs::set_permissions(root.join(os(&path)), fs::Permissions::from_mode(mode))
+            .expect("the mode is set");
+    }
     let mut sources =
         Sources::new(root.clone(), root.clone(), environ()).with_cargo(tools.into_os_string());
     if let Some(Value::Integer(limit)) = case.get("limit") {
@@ -150,6 +161,19 @@ fn built(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
         sources,
         target,
     }
+}
+
+fn modes(case: &Object) -> Vec<(Vec<u8>, u32)> {
+    let Some(Value::Object(modes)) = case.get("modes") else {
+        panic!("modes is an object");
+    };
+    modes
+        .iter()
+        .map(|(path, mode)| match mode {
+            Value::Integer(mode) => (bytes(path), mode.to_string().parse().expect("a mode fits")),
+            other => panic!("a mode is an integer, not {other:?}"),
+        })
+        .collect()
 }
 
 fn recorded_files(name: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
@@ -182,12 +206,36 @@ fn outcome(found: Result<bool, Refusal>, root: &Path) -> Outcome {
     }
 }
 
-fn run(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Outcome {
+fn walked(
+    name: &str,
+    files: &[(Vec<u8>, Vec<u8>)],
+    rows: &[(&[u8], &str)],
+) -> (Outcome, Vec<String>) {
     let mut built = built(name, files);
+    for (source, reply) in rows {
+        let digest = hexdigest(String::from_utf8_lossy(source).as_bytes());
+        fs::write(built.scratch.0.join("rust").join(digest), reply).expect("the reply is written");
+    }
     let found = parent_gates(&mut built.sources, &built.target);
     let found = outcome(found, &built.root);
+    for (path, _) in modes(spec(name)) {
+        fs::set_permissions(
+            built.root.join(os(&path)),
+            fs::Permissions::from_mode(0o700),
+        )
+        .expect("the mode is restored");
+    }
+    let listed = match fs::read_to_string(built.scratch.0.join("rust/listed.log")) {
+        Ok(log) => log.lines().map(str::to_owned).collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => panic!("the lister's log: {error}"),
+    };
     drop(built.scratch);
-    found
+    (found, listed)
+}
+
+fn run(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Outcome {
+    walked(name, files, &[]).0
 }
 
 fn expected(name: &str) -> Outcome {
@@ -206,9 +254,24 @@ fn expected(name: &str) -> Outcome {
     }
 }
 
+fn listed(name: &str) -> Vec<String> {
+    let Some(Value::Array(digests)) = spec(name).get("listed") else {
+        panic!("listed is an array");
+    };
+    digests
+        .iter()
+        .map(|digest| match digest {
+            Value::String(digest) => digest.to_str().expect("a digest is ASCII").to_owned(),
+            other => panic!("a digest is a text, not {other:?}"),
+        })
+        .collect()
+}
+
 fn agreed(name: &str) -> Outcome {
     let expected = expected(name);
-    assert_eq!(run(name, &recorded_files(name)), expected, "{name}");
+    let (found, sources) = walked(name, &recorded_files(name), &[]);
+    assert_eq!(found, expected, "{name}");
+    assert_eq!(sources, listed(name), "the sources {name} lists");
     expected
 }
 
@@ -220,7 +283,14 @@ fn refused(sentence: &str) -> Outcome {
     Outcome::Refused(Text::from(sentence))
 }
 
-const DIFFERENCES: [&str; 3] = ["met_again", "not_below_root", "beside_later_letter"];
+const DIFFERENCES: [&str; 6] = [
+    "met_again",
+    "met_again_beside",
+    "met_again_beside_refused",
+    "not_below_root",
+    "beside_later_letter",
+    "parent_unsearchable",
+];
 
 #[test]
 fn every_recorded_case_outside_the_stated_differences_gives_the_recorded_answer() {
@@ -510,4 +580,124 @@ fn a_target_outside_the_root_is_a_fault() {
         agreed("dotdot_target"),
         refused("no file above ../outside/a.rs declares it, and it is no crate root")
     );
+}
+
+#[test]
+fn a_file_beside_whose_source_does_not_parse_is_refused_with_its_place() {
+    contrast("beside_refused", "beside_parses");
+}
+
+#[test]
+fn the_crate_roots_are_tried_in_each_directory_above_in_turn() {
+    contrast(
+        "rooted_second_directory_no_autobins",
+        "rooted_second_directory",
+    );
+}
+
+#[test]
+fn a_manifest_above_the_root_gives_no_crate_root() {
+    contrast("manifest_above_root", "manifest_inside_root");
+}
+
+#[test]
+fn a_target_named_mod_rs_is_refused_by_its_directory_s_name() {
+    assert_eq!(
+        agreed("mod_rs_no_line"),
+        refused("no `mod a;` line in src/lib.rs declares src/a/mod.rs")
+    );
+}
+
+#[test]
+fn the_first_file_above_that_cannot_be_listed_is_the_refusal() {
+    assert_eq!(
+        agreed("two_parents_refused"),
+        refused(
+            "its parent module src/lib.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+        )
+    );
+}
+
+#[test]
+fn a_name_that_holds_a_nul_byte_names_no_file() {
+    assert_eq!(
+        agreed("nul_directory"),
+        refused("no file above src/d\0/a.rs declares it, and it is no crate root")
+    );
+    assert_eq!(
+        agreed("nul_free_directory"),
+        refused("no file above src/d/a.rs declares it, and it is no crate root")
+    );
+}
+
+#[test]
+fn a_file_above_whose_status_cannot_be_read_is_a_fault() {
+    assert_eq!(
+        expected("parent_unsearchable"),
+        Outcome::Raises(Text::from("PermissionError"))
+    );
+    let (found, _) = walked(
+        "parent_unsearchable",
+        &recorded_files("parent_unsearchable"),
+        &[],
+    );
+    let Outcome::Raises(sentence) = found else {
+        panic!("an unsearchable directory above faults, not {found:?}");
+    };
+    let prefix = Text::from("'<root>/src/a/mod.rs': Permission denied");
+    assert!(sentence.starts_with(&prefix), "{sentence:?}");
+    assert_ne!(agreed("parent_searchable"), Outcome::Raises(sentence));
+}
+
+/// The lister's reply of two fields stands under the digest of the source it answers, in place of the
+/// recorded rows.
+#[test]
+fn a_fault_of_the_lister_passes_through_unwrapped() {
+    let broken = "production\tmodule\n";
+    let files = recorded_files("plain_line");
+    let (found, _) = walked("plain_line", &files, &[(b"mod a;\n", broken)]);
+    let Outcome::Raises(sentence) = found else {
+        panic!("a row of two fields faults, not {found:?}");
+    };
+    assert!(
+        sentence.contains(&Text::from("listed a row of 2 fields")),
+        "{sentence:?}"
+    );
+    assert_eq!(agreed("plain_line"), Outcome::Value(false));
+    let files = recorded_files("beside_refused_then_placed");
+    let source = b"// path = nothing\nfn (\n";
+    let (found, _) = walked("beside_refused_then_placed", &files, &[(source, broken)]);
+    assert!(matches!(found, Outcome::Raises(_)), "{found:?}");
+    assert_eq!(agreed("beside_refused_then_placed"), Outcome::Value(false));
+}
+
+#[test]
+fn a_file_met_again_through_a_file_beside_is_a_fault_where_the_script_ends() {
+    assert_eq!(expected("met_again_beside"), Outcome::Value(true));
+    assert_eq!(
+        expected("met_again_beside_refused"),
+        refused("no `mod main;` line in x/a/lib.rs declares x/a/main.rs")
+    );
+    let fault = Outcome::Raises(Text::from(
+        "the walk above x/a/lib.rs meets x/a/main.rs again",
+    ));
+    for name in ["met_again_beside", "met_again_beside_refused"] {
+        assert_eq!(run(name, &recorded_files(name)), fault, "{name}");
+    }
+}
+
+#[test]
+fn a_crate_root_s_path_has_the_forms_the_interpreter_matched() {
+    let Value::Array(forms) = recorded("crate_root_forms") else {
+        panic!("the recorded forms are an array");
+    };
+    for form in forms {
+        let Value::Array(pair) = form else {
+            panic!("a form is a pair");
+        };
+        let [Value::String(inner), Value::Bool(root)] = &pair[..] else {
+            panic!("a form is a path and a boolean");
+        };
+        assert_eq!(super::is_crate_root(inner.as_bytes()), *root, "{inner:?}");
+    }
 }

@@ -13,6 +13,7 @@ use super::patterns::PATHED;
 use super::repository::{Sources, Tracked, tracked};
 use crate::classes::compiled;
 use crate::hit_gate::{Form, Kind, Refusal, read_file};
+use crate::ownership::ignored;
 use crate::paths::{normalize, root};
 use crate::python::WORD;
 use crate::text::{Text, text};
@@ -44,6 +45,7 @@ impl Place {
     }
 
     fn joined(&self, tail: &[u8]) -> Self {
+        debug_assert!(!tail.starts_with(b"/"), "a joined tail is relative");
         let mut joined = self.clone();
         joined.parts.extend(Self::new(tail).parts);
         joined
@@ -145,20 +147,20 @@ impl Walk<'_> {
             Some(self.sources.blob_limit()),
         )
     }
+
+    fn wrapped(&self, prefix: &str, path: &Place, error: Refusal) -> Refusal {
+        match (error.kind(), self.relative(path)) {
+            (Kind::Refused, Ok(place)) => {
+                Refusal::refused(text!(prefix, place, ": ", error.sentence()))
+            }
+            (Kind::Refused, Err(fault)) => fault,
+            (Kind::Fault, _) => error,
+        }
+    }
 }
 
 fn absent(error: &io::Error) -> bool {
-    match error.raw_os_error() {
-        Some(code) => [libc::ENOENT, libc::ENOTDIR, libc::EBADF, libc::ELOOP].contains(&code),
-        None => error.kind() == io::ErrorKind::InvalidInput,
-    }
-}
-
-fn within(place: Text, error: Refusal) -> Refusal {
-    match error.kind() {
-        Kind::Refused => Refusal::refused(text!(place, ": ", error.sentence())),
-        Kind::Fault => error,
-    }
+    ignored(error) || error.raw_os_error().is_none() && error.kind() == io::ErrorKind::InvalidInput
 }
 
 fn is_crate_root(inner: &[u8]) -> bool {
@@ -206,13 +208,21 @@ impl Walk<'_> {
         if !self.held(&manifest)? {
             return Ok(None);
         }
-        let data =
-            self.read(&manifest, "manifest")
-                .map_err(|error| match self.relative(&manifest) {
-                    Ok(place) => within(text!("its manifest ", place), error),
-                    Err(fault) => fault,
-                })?;
+        let data = self
+            .read(&manifest, "manifest")
+            .map_err(|error| self.wrapped("its manifest ", &manifest, error))?;
         Ok(Some(manifest_roots(&String::from_utf8_lossy(&data))))
+    }
+
+    fn matched_once(&self, directory: &Place, places: &[String], inner: &[u8]) -> bool {
+        let tracked = |place: &&String| {
+            let place = directory.joined(place.as_bytes());
+            let name = Text::from_os(OsStr::from_bytes(place.name()));
+            self.names(&place.parent())
+                .is_some_and(|names| names.contains(&name))
+        };
+        places.iter().any(|place| place.as_bytes() == inner)
+            && places.iter().filter(tracked).count() == 1
     }
 
     fn rooted(&self, target: &Place) -> Result<bool, Refusal> {
@@ -227,26 +237,14 @@ impl Walk<'_> {
             if !is_crate_root(&inner) {
                 continue;
             }
-            let roots = self.roots(directory)?.unwrap_or_default();
-            let found = |places: &Vec<String>| {
-                places.iter().any(|place| place.as_bytes() == inner)
-                    && places
-                        .iter()
-                        .filter(|place| {
-                            let place = directory.joined(place.as_bytes());
-                            let name = Text::from_os(OsStr::from_bytes(place.name()));
-                            self.names(&place.parent())
-                                .is_some_and(|names| names.contains(&name))
-                        })
-                        .count()
-                        == 1
-            };
+            let roots = self.roots(directory)?.unwrap_or_else(Roots::none);
             let root = if inner == b"src/lib.rs" {
                 roots.library()
             } else {
+                let found = |places: &Vec<String>| self.matched_once(directory, places, &inner);
                 roots.named().iter().any(|named| named.as_bytes() == inner)
-                    || !inner.starts_with(b"src/bin/.")
-                        && (roots.autobins() || roots.inferred().iter().any(found))
+                    || (!inner.starts_with(b"src/bin/.")
+                        && (roots.autobins() || roots.inferred().iter().any(found)))
             };
             if root {
                 return Ok(true);
@@ -254,18 +252,11 @@ impl Walk<'_> {
         }
         Ok(false)
     }
-}
 
-impl Walk<'_> {
-    fn listed(&mut self, path: &Place, data: &[u8]) -> Result<Arc<[Declaration]>, Refusal> {
-        rust_declarations(self.sources, &String::from_utf8_lossy(data)).map_err(|error| match self
-            .relative(path)
-        {
-            Ok(place) => within(text!("its parent module ", place), error),
-            Err(fault) => fault,
-        })
+    fn declarations(&mut self, path: &Place, data: &[u8]) -> Result<Arc<[Declaration]>, Refusal> {
+        rust_declarations(self.sources, &String::from_utf8_lossy(data))
+            .map_err(|error| self.wrapped("its parent module ", path, error))
     }
-
     fn gates(&mut self, target: &Place, below: &[Place]) -> Result<bool, Refusal> {
         if self.rooted(target)? {
             return Ok(false);
@@ -293,13 +284,10 @@ impl Walk<'_> {
         }
         let mut gates = Vec::new();
         for parent in &parents {
-            let data =
-                self.read(parent, "source")
-                    .map_err(|error| match self.relative(parent) {
-                        Ok(place) => within(text!("its parent module ", place), error),
-                        Err(fault) => fault,
-                    })?;
-            let rows = self.listed(parent, &data)?;
+            let data = self
+                .read(parent, "source")
+                .map_err(|error| self.wrapped("its parent module ", parent, error))?;
+            let rows = self.declarations(parent, &data)?;
             for row in rows.iter() {
                 if *row.kind() != "module" || !declares_module(row.text().as_bytes(), &name) {
                     continue;
@@ -320,16 +308,11 @@ impl Walk<'_> {
                 gates.push(self.gates(parent, &walked)?);
             }
         }
-        let unplaced = if gates.iter().all(|gate| *gate) && target.name() != b"mod.rs" {
-            match self.beside(target, &walked, below, &mut gates)? {
-                Beside::Ungated => return Ok(false),
-                Beside::Gated(unplaced) => unplaced,
-            }
-        } else {
-            None
-        };
-        if let Some(refusal) = unplaced {
-            return Err(refusal);
+        if gates.iter().all(|gate| *gate)
+            && target.name() != b"mod.rs"
+            && !self.beside(target, &walked, below, &mut gates)?
+        {
+            return Ok(false);
         }
         let shown = Text::from_os(OsStr::from_bytes(&name));
         if !parents.is_empty() && gates.is_empty() {
@@ -357,11 +340,6 @@ impl Walk<'_> {
     }
 }
 
-enum Beside {
-    Ungated,
-    Gated(Option<Refusal>),
-}
-
 impl Walk<'_> {
     fn beside(
         &mut self,
@@ -369,7 +347,7 @@ impl Walk<'_> {
         walked: &[Place],
         below: &[Place],
         gates: &mut Vec<bool>,
-    ) -> Result<Beside, Refusal> {
+    ) -> Result<bool, Refusal> {
         let folder = target.parent();
         let siblings: Vec<Text> = match (target.below(&self.root), self.names(&folder)) {
             (Some(_), Some(names)) => names
@@ -390,12 +368,9 @@ impl Walk<'_> {
             }
             let read = self
                 .read(&beside, "source")
-                .map_err(|error| match self.relative(&beside) {
-                    Ok(place) => within(text!("its parent module ", place), error),
-                    Err(fault) => fault,
-                });
+                .map_err(|error| self.wrapped("its parent module ", &beside, error));
             let rows = match read {
-                Ok(data) if PATHED.search(&data) => self.listed(&beside, &data),
+                Ok(data) if PATHED.search(&data) => self.declarations(&beside, &data),
                 Ok(_) => Ok(Arc::from([])),
                 Err(error) => Err(error),
             };
@@ -433,10 +408,10 @@ impl Walk<'_> {
                 None => gates.extend(found),
             }
             if !gates.iter().all(|gate| *gate) {
-                return Ok(Beside::Ungated);
+                return Ok(false);
             }
         }
-        Ok(Beside::Gated(unplaced))
+        unplaced.map_or(Ok(true), Err)
     }
 }
 

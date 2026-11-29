@@ -4,7 +4,7 @@ use toml::de::{DeTable, DeValue};
 
 use crate::paths::normalize;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Roots {
     library: bool,
     autobins: bool,
@@ -16,7 +16,12 @@ impl Roots {
     /// [`manifest_roots`] returns this value for a leading U+FEFF or a TOML parse error. Both flags are
     /// false and both sets are empty.
     pub fn none() -> Self {
-        Self::default()
+        Self {
+            library: false,
+            autobins: false,
+            named: BTreeSet::new(),
+            inferred: BTreeSet::new(),
+        }
     }
 
     pub fn library(&self) -> bool {
@@ -81,20 +86,12 @@ pub fn manifest_roots(manifest: &str) -> Roots {
             .collect(),
         Some(_) => None,
     };
-    let (mut named, mut inferred) = (BTreeSet::new(), BTreeSet::new());
-    let Some(tables) = tables else {
-        return Roots {
-            library,
-            autobins,
-            named,
-            inferred,
-        };
-    };
+    let tables = tables.unwrap_or_default();
     let text = |table: &DeTable<'_>, key: &str| match table.get(key).map(|value| value.get_ref()) {
         Some(DeValue::String(value)) => Some(value.to_string()),
         _ => None,
     };
-    named = tables
+    let named = tables
         .iter()
         .filter_map(|table| text(table, "path"))
         .map(|path| {
@@ -105,6 +102,7 @@ pub fn manifest_roots(manifest: &str) -> Roots {
         .and_then(|package| text(package, "name"))
         .filter(|own| !own.is_empty());
     let given: Vec<Option<String>> = tables.iter().map(|table| text(table, "name")).collect();
+    let mut inferred = BTreeSet::new();
     if let Some(own) = own {
         inferred = tables
             .iter()

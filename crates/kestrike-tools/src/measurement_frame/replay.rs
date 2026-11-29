@@ -12,6 +12,7 @@ const REPLAY: &str = r#"#!/bin/sh
 rows=${0%/*}
 sum=$(sha256sum) || exit 2
 sum=${sum%% *}
+echo "$sum" >> "$rows/listed.log"
 if [ -f "$rows/$sum" ]; then
   exec cat -- "$rows/$sum"
 fi

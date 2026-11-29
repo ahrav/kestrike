@@ -6,7 +6,11 @@ use super::{Roots, manifest_roots};
 use crate::json::Value;
 use crate::measurement_frame::replay::recorded;
 
-const DIFFERENCES: [&str; 14] = [
+const DIFFERENCES: [&str; 18] = [
+    "integer_prefix_without_digits",
+    "integer_underscore_later_digit",
+    "lowercase_datetime",
+    "array_of_tables_dotted",
     "toml11_inline_newline",
     "toml11_inline_comma",
     "toml11_escape_e",
@@ -346,4 +350,29 @@ fn nesting_past_the_interpreter_s_recursion_limit_gives_no_root() {
         .expect("the case's thread starts")
         .join()
         .expect("the case's thread ends");
+}
+
+#[test]
+fn a_carriage_return_with_its_line_feed_and_a_later_table_header_parse() {
+    assert_eq!(agreed("carriage_return_line_feed"), only_autobins());
+    assert_eq!(agreed("header_then_header"), only_autobins());
+}
+
+#[test]
+fn an_integer_prefix_without_digits_or_beside_a_later_digit_and_a_lowercase_datetime_parse() {
+    for name in [
+        "integer_prefix_without_digits",
+        "integer_underscore_later_digit",
+        "lowercase_datetime",
+    ] {
+        assert_eq!(row(name).1, Some(Roots::none()), "{name}");
+        differs(name, true, &only_autobins());
+    }
+}
+
+#[test]
+fn a_dotted_key_that_extends_an_array_of_tables_is_refused() {
+    assert_eq!(row("array_of_tables_dotted").1, Some(only_autobins()));
+    differs("array_of_tables_dotted", false, &Roots::none());
+    assert_eq!(agreed("array_of_tables_header"), only_autobins());
 }

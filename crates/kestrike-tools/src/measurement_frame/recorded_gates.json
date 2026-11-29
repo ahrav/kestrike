@@ -683,6 +683,76 @@
    }
   ],
   [
+   "carriage_return_line_feed",
+   "lib = { path = 1 }\nat = \"\"\"x\r\ny\"\"\"\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "header_then_header",
+   "[package]\nname = \"p\"\n[lib]\npath = 1\n[x.b]\nc = 1\n[x]\nd = 2\n",
+   {
+    "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "integer_prefix_without_digits",
+   "lib = { path = 1, at = 0x }\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "integer_underscore_later_digit",
+   "lib = { path = 1, at = 1_0\u0660 }\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "lowercase_datetime",
+   "lib = { path = 1, at = 1987-07-05t17:45:00z }\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "array_of_tables_dotted",
+   "[package]\nname = \"p\"\n[lib]\npath = 1\n[[x.arr]]\n[x]\narr.v = 1\n",
+   {
+    "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "array_of_tables_header",
+   "[package]\nname = \"p\"\n[lib]\npath = 1\n[[x.arr]]\n[x]\nv = 1\n",
+   {
+    "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
    "header_then_dotted",
    "[package]\nname = \"p\"\n[lib]\npath = 1\n[x.b]\nc = 1\n[x]\nb.d = 2\n",
    {
@@ -710,6 +780,96 @@
    {
     "raises": "RecursionError"
    }
+  ]
+ ],
+ "crate_root_forms": [
+  [
+   "src/lib.rs",
+   true
+  ],
+  [
+   "src/main.rs",
+   true
+  ],
+  [
+   "src/bin/a.rs",
+   true
+  ],
+  [
+   "src/bin/.rs",
+   false
+  ],
+  [
+   "src/bin/..rs",
+   true
+  ],
+  [
+   "src/bin/a/main.rs",
+   true
+  ],
+  [
+   "src/bin/a.rs/main.rs",
+   true
+  ],
+  [
+   "src/bin/a/b/main.rs",
+   false
+  ],
+  [
+   "src/bin/a/b.rs",
+   false
+  ],
+  [
+   "src/bin/main.rs",
+   true
+  ],
+  [
+   "src/bin/a\nb.rs",
+   true
+  ],
+  [
+   "src/bin/a.r",
+   false
+  ],
+  [
+   "src/bin/a/main.rsx",
+   false
+  ],
+  [
+   "src/lib.rsx",
+   false
+  ],
+  [
+   "xsrc/lib.rs",
+   false
+  ],
+  [
+   "src/bin/a/lib.rs",
+   false
+  ],
+  [
+   "src/bin//main.rs",
+   false
+  ],
+  [
+   "src/bin/.a/main.rs",
+   true
+  ],
+  [
+   "src",
+   false
+  ],
+  [
+   "",
+   false
+  ],
+  [
+   "src/bin/",
+   false
+  ],
+  [
+   "src/bin/rs",
+   false
   ]
  ],
  "lossy": {
@@ -750,6 +910,8 @@
    "target": "src/lib.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -767,13 +929,16 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": []
   },
   {
    "name": "lib_moved",
    "target": "src/lib.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -791,13 +956,16 @@
    ],
    "expected": {
     "refused": "no file above src/lib.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "lib_named_elsewhere",
    "target": "src/other.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -815,13 +983,16 @@
    ],
    "expected": {
     "refused": "no file above src/other.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "main_root",
    "target": "src/main.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -839,13 +1010,16 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": []
   },
   {
    "name": "main_no_autobins",
    "target": "src/main.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -863,13 +1037,16 @@
    ],
    "expected": {
     "refused": "no file above src/main.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "main_own_name",
    "target": "src/main.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -887,13 +1064,16 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": []
   },
   {
    "name": "bin_file",
    "target": "src/bin/tool.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -911,13 +1091,16 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": []
   },
   {
    "name": "bin_file_no_autobins",
    "target": "src/bin/tool.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -935,13 +1118,16 @@
    ],
    "expected": {
     "refused": "no file above src/bin/tool.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "bin_main",
    "target": "src/bin/tool/main.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -959,13 +1145,16 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": []
   },
   {
    "name": "bin_main_no_autobins",
    "target": "src/bin/tool/main.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -983,13 +1172,16 @@
    ],
    "expected": {
     "refused": "no file above src/bin/tool/main.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "bin_dot",
    "target": "src/bin/.tool.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1007,13 +1199,16 @@
    ],
    "expected": {
     "refused": "no file above src/bin/.tool.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "bin_dot_named",
    "target": "src/bin/.tool.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1031,13 +1226,16 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": []
   },
   {
    "name": "bin_dot_by_name",
    "target": "src/bin/.tool.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1055,13 +1253,16 @@
    ],
    "expected": {
     "refused": "no file above src/bin/.tool.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "bin_by_name_one",
    "target": "src/bin/tool.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1079,13 +1280,16 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": []
   },
   {
    "name": "bin_by_name_two",
    "target": "src/bin/tool.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1107,7 +1311,8 @@
    ],
    "expected": {
     "refused": "no file above src/bin/tool.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "bin_by_name_untracked_second",
@@ -1116,6 +1321,8 @@
     "src/bin/tool/main.rs"
    ],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1137,13 +1344,16 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": []
   },
   {
    "name": "bin_path_spelled",
    "target": "src/bin/tool.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1161,13 +1371,16 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": []
   },
   {
    "name": "bin_path_other",
    "target": "src/bin/tool.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1185,7 +1398,8 @@
    ],
    "expected": {
     "refused": "no file above src/bin/tool.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "manifest_untracked",
@@ -1194,6 +1408,8 @@
     "Cargo.toml"
    ],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1211,7 +1427,8 @@
    ],
    "expected": {
     "refused": "no file above src/lib.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "manifest_link",
@@ -1220,6 +1437,8 @@
    "links": {
     "Cargo.toml": "real.toml"
    },
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1237,13 +1456,16 @@
    ],
    "expected": {
     "refused": "no file above src/lib.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "manifest_directory",
    "target": "src/lib.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [
     "Cargo.toml"
    ],
@@ -1263,13 +1485,16 @@
    ],
    "expected": {
     "refused": "no file above src/lib.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "manifest_over_limit",
    "target": "src/lib.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": 10,
@@ -1287,13 +1512,16 @@
    ],
    "expected": {
     "refused": "its manifest Cargo.toml: manifest PosixPath('<root>/Cargo.toml') exceeds 10 bytes"
-   }
+   },
+   "listed": []
   },
   {
    "name": "manifest_lossy",
    "target": "src/lib.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1353,13 +1581,16 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": []
   },
   {
    "name": "manifest_third_above",
    "target": "src/bin/t/main.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1377,13 +1608,16 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": []
   },
   {
    "name": "manifest_fourth_above",
    "target": "src/bin/t/u/main.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1401,13 +1635,16 @@
    ],
    "expected": {
     "refused": "no file above src/bin/t/u/main.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "manifest_beside",
    "target": "x.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1425,13 +1662,16 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": []
   },
   {
    "name": "no_manifest_beside",
    "target": "x.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1445,13 +1685,16 @@
    ],
    "expected": {
     "refused": "no file above x.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "mod_rs",
    "target": "src/a/mod.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1473,13 +1716,18 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": [
+    "3a87bc510b36c64996160a38d0f650851bea77e4b5ac6ffaa80ec7e0ace0ad24"
+   ]
   },
   {
    "name": "mod_rs_gated",
    "target": "src/a/mod.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1501,13 +1749,18 @@
    ],
    "expected": {
     "value": true
-   }
+   },
+   "listed": [
+    "caa2b3a2ed4280951df96a4f3230c094b3d8b1d817c6be22830e9ddbba83c664"
+   ]
   },
   {
    "name": "directory_file",
    "target": "src/a/b.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1533,13 +1786,19 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": [
+    "bf247c35e1ceca223033629399109be7289ce18e0f32528c05e10e2252b3827c",
+    "3a87bc510b36c64996160a38d0f650851bea77e4b5ac6ffaa80ec7e0ace0ad24"
+   ]
   },
   {
    "name": "raw_identifier",
    "target": "src/type.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1561,13 +1820,18 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": [
+    "834ad57319e7f98351a854673c2820e8b1d6451504f5fa1f2f32c06554287f73"
+   ]
   },
   {
    "name": "public_line",
    "target": "src/a.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1589,13 +1853,18 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": [
+    "4a218ec3c3b64aa04acc0094e9de01469b5a97317e167d979ac57926bed7d2c5"
+   ]
   },
   {
    "name": "plain_line",
    "target": "src/a.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1617,13 +1886,18 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": [
+    "3a87bc510b36c64996160a38d0f650851bea77e4b5ac6ffaa80ec7e0ace0ad24"
+   ]
   },
   {
    "name": "gated_line",
    "target": "src/a.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1645,13 +1919,18 @@
    ],
    "expected": {
     "value": true
-   }
+   },
+   "listed": [
+    "caa2b3a2ed4280951df96a4f3230c094b3d8b1d817c6be22830e9ddbba83c664"
+   ]
   },
   {
    "name": "gated_ancestor",
    "target": "src/a/b.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1677,13 +1956,19 @@
    ],
    "expected": {
     "value": true
-   }
+   },
+   "listed": [
+    "bf247c35e1ceca223033629399109be7289ce18e0f32528c05e10e2252b3827c",
+    "caa2b3a2ed4280951df96a4f3230c094b3d8b1d817c6be22830e9ddbba83c664"
+   ]
   },
   {
    "name": "two_lines_one_gated",
    "target": "src/a.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1709,13 +1994,19 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": [
+    "caa2b3a2ed4280951df96a4f3230c094b3d8b1d817c6be22830e9ddbba83c664",
+    "3a87bc510b36c64996160a38d0f650851bea77e4b5ac6ffaa80ec7e0ace0ad24"
+   ]
   },
   {
    "name": "two_lines_both_gated",
    "target": "src/a.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1741,7 +2032,10 @@
    ],
    "expected": {
     "value": true
-   }
+   },
+   "listed": [
+    "caa2b3a2ed4280951df96a4f3230c094b3d8b1d817c6be22830e9ddbba83c664"
+   ]
   },
   {
    "name": "parent_untracked",
@@ -1750,6 +2044,8 @@
     "src/lib.rs"
    ],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1771,7 +2067,8 @@
    ],
    "expected": {
     "refused": "no file above src/a.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "parent_link",
@@ -1780,6 +2077,8 @@
    "links": {
     "src/lib.rs": "real.rs"
    },
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1801,13 +2100,16 @@
    ],
    "expected": {
     "refused": "no file above src/a.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "parent_over_limit",
    "target": "src/a.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": 10,
@@ -1825,13 +2127,16 @@
    ],
    "expected": {
     "refused": "its parent module src/lib.rs: source PosixPath('<root>/src/lib.rs') exceeds 10 bytes"
-   }
+   },
+   "listed": []
   },
   {
    "name": "parent_within_limit",
    "target": "src/a.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1849,13 +2154,18 @@
    ],
    "expected": {
     "refused": "no file above src/lib.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": [
+    "6a68bd9fa61bfdf6f258a409f327e270a1652dcf777e8c1d3002136d6cd8fdea"
+   ]
   },
   {
    "name": "parent_refused",
    "target": "src/a.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1873,13 +2183,18 @@
    ],
    "expected": {
     "refused": "its parent module src/lib.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
-   }
+   },
+   "listed": [
+    "a4a345c5ec03c6aa8d1bd39130bcfa6959718238aa14580b61f05236f51f08bf"
+   ]
   },
   {
    "name": "no_line",
    "target": "src/a.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1901,13 +2216,18 @@
    ],
    "expected": {
     "refused": "no `mod a;` line in src/lib.rs declares src/a.rs"
-   }
+   },
+   "listed": [
+    "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1"
+   ]
   },
   {
    "name": "no_line_two_parents",
    "target": "src/a.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1933,13 +2253,19 @@
    ],
    "expected": {
     "refused": "no `mod a;` line in src/lib.rs or src/main.rs declares src/a.rs"
-   }
+   },
+   "listed": [
+    "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1",
+    "bf247c35e1ceca223033629399109be7289ce18e0f32528c05e10e2252b3827c"
+   ]
   },
   {
    "name": "no_file_above",
    "target": "src/a.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1953,13 +2279,16 @@
    ],
    "expected": {
     "refused": "no file above src/a.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "manifest_in_module_directory",
    "target": "src/a.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -1977,13 +2306,16 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": []
   },
   {
    "name": "met_again_broken",
    "target": "d/lib.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2001,13 +2333,19 @@
    ],
    "expected": {
     "refused": "no `mod main;` line in d/lib.rs declares d/main.rs"
-   }
+   },
+   "listed": [
+    "8c28cec9d05fd45f7696fc6d08e7cbcbc858f8da5fc6452c079a66fb3f2234ad",
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   ]
   },
   {
    "name": "met_again",
    "target": "d/lib.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2025,13 +2363,19 @@
    ],
    "expected": {
     "raises": "RecursionError"
-   }
+   },
+   "listed": [
+    "8c28cec9d05fd45f7696fc6d08e7cbcbc858f8da5fc6452c079a66fb3f2234ad",
+    "e97ce52d296b71c2d21588f8012c7bddf3df104658968a0c430c0b4ab0671238"
+   ]
   },
   {
    "name": "no_repository",
    "target": "src/lib.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2049,13 +2393,16 @@
    ],
    "expected": {
     "refused": "the tracked files cannot be listed: git ls-files exited 128: fatal: not a git repository (or any of the parent directories): .git"
-   }
+   },
+   "listed": []
   },
   {
    "name": "path_gated",
    "target": "src/helper.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2077,13 +2424,18 @@
    ],
    "expected": {
     "value": true
-   }
+   },
+   "listed": [
+    "50d1d1766d18596970b5903256642d3ff7cf29b58274138372286e7d98c4b676"
+   ]
   },
   {
    "name": "path_production",
    "target": "src/helper.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2105,13 +2457,18 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": [
+    "72ed31694c2421ea3041ec9a595b6517ffe64dc48e72970fd54af780786815ce"
+   ]
   },
   {
    "name": "path_spelled",
    "target": "src/helper.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2133,13 +2490,18 @@
    ],
    "expected": {
     "value": true
-   }
+   },
+   "listed": [
+    "17f2a16fe66451fe90692fff0db8f8a19d37b526862619370172837cf712a6e9"
+   ]
   },
   {
    "name": "path_spelled_production",
    "target": "src/helper.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2161,13 +2523,18 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": [
+    "d83ea60ee329ce81480c112b401ca07ce1107c5f431ef58c97e316ca831e95c2"
+   ]
   },
   {
    "name": "path_other_file",
    "target": "src/helper.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2189,13 +2556,18 @@
    ],
    "expected": {
     "refused": "no `mod helper;` line in src/lib.rs declares src/helper.rs"
-   }
+   },
+   "listed": [
+    "9d1d2c7726295c631367fde89860259e9ea32ecb230ec9974494860dddfa7c16"
+   ]
   },
   {
    "name": "path_beside_mod_rs",
    "target": "src/a/mod.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2221,13 +2593,18 @@
    ],
    "expected": {
     "value": true
-   }
+   },
+   "listed": [
+    "caa2b3a2ed4280951df96a4f3230c094b3d8b1d817c6be22830e9ddbba83c664"
+   ]
   },
   {
    "name": "path_beside_named",
    "target": "src/a/x.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2257,13 +2634,19 @@
    ],
    "expected": {
     "refused": "no `mod b;` line in src/a/mod.rs declares src/a/b.rs"
-   }
+   },
+   "listed": [
+    "f5578fbd3011612d5b1b9fc2bf13d2d1c58b8152a67caa8af90f226fffe22ea1",
+    "e654fba8b7c65a4da604aec0c6298c7d627f9aa66554c6bcf00acd0d6a12c7ab"
+   ]
   },
   {
    "name": "beside_tracked",
    "target": "src/helper.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2289,7 +2672,11 @@
    ],
    "expected": {
     "value": true
-   }
+   },
+   "listed": [
+    "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1",
+    "50d1d1766d18596970b5903256642d3ff7cf29b58274138372286e7d98c4b676"
+   ]
   },
   {
    "name": "beside_untracked",
@@ -2298,6 +2685,8 @@
     "src/side.rs"
    ],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2323,7 +2712,10 @@
    ],
    "expected": {
     "refused": "no `mod helper;` line in src/lib.rs declares src/helper.rs"
-   }
+   },
+   "listed": [
+    "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1"
+   ]
   },
   {
    "name": "beside_link",
@@ -2332,6 +2724,8 @@
    "links": {
     "src/side.rs": "../real/side.rs"
    },
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2357,13 +2751,18 @@
    ],
    "expected": {
     "refused": "no `mod helper;` line in src/lib.rs declares src/helper.rs"
-   }
+   },
+   "listed": [
+    "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1"
+   ]
   },
   {
    "name": "beside_directory",
    "target": "src/helper.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [
     "src/side.rs"
    ],
@@ -2391,13 +2790,18 @@
    ],
    "expected": {
     "refused": "no `mod helper;` line in src/lib.rs declares src/helper.rs"
-   }
+   },
+   "listed": [
+    "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1"
+   ]
   },
   {
    "name": "beside_gone",
    "target": "src/helper.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [
     "src/side.rs"
@@ -2425,13 +2829,18 @@
    ],
    "expected": {
     "refused": "no `mod helper;` line in src/lib.rs declares src/helper.rs"
-   }
+   },
+   "listed": [
+    "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1"
+   ]
   },
   {
    "name": "beside_production",
    "target": "src/helper.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2457,13 +2866,19 @@
    ],
    "expected": {
     "refused": "no `mod side;` line in src/lib.rs declares src/side.rs"
-   }
+   },
+   "listed": [
+    "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1",
+    "72ed31694c2421ea3041ec9a595b6517ffe64dc48e72970fd54af780786815ce"
+   ]
   },
   {
    "name": "beside_placed",
    "target": "src/helper.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2489,13 +2904,19 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": [
+    "a4cb96302f9db62fcecd0dd9df2685f2940e6c3a2105055bfe7e5b155b8fe95e",
+    "72ed31694c2421ea3041ec9a595b6517ffe64dc48e72970fd54af780786815ce"
+   ]
   },
   {
    "name": "beside_walked",
    "target": "src/x.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2521,13 +2942,19 @@
    ],
    "expected": {
     "refused": "no `mod y;` line in src/lib.rs declares src/y.rs"
-   }
+   },
+   "listed": [
+    "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1",
+    "4823060fbc51af448c81ee10c1797b65ffeb467244d527009f9a117be494acea"
+   ]
   },
   {
    "name": "beside_refused",
    "target": "src/x.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2553,13 +2980,19 @@
    ],
    "expected": {
     "refused": "its parent module src/bad.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
-   }
+   },
+   "listed": [
+    "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1",
+    "370948859971c408475be8a0111d243b83bd63277c59a4b9962c29ab0c70e943"
+   ]
   },
   {
    "name": "beside_refused_then_placed",
    "target": "src/x.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2589,13 +3022,20 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": [
+    "4d9f56d946c0371d8a2bafba1b9de9ab2997d9644df955db37bbb2643c9f69a8",
+    "370948859971c408475be8a0111d243b83bd63277c59a4b9962c29ab0c70e943",
+    "4823060fbc51af448c81ee10c1797b65ffeb467244d527009f9a117be494acea"
+   ]
   },
   {
    "name": "beside_refused_then_gated",
    "target": "src/x.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2625,13 +3065,20 @@
    ],
    "expected": {
     "refused": "its parent module src/bad.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
-   }
+   },
+   "listed": [
+    "4d9f56d946c0371d8a2bafba1b9de9ab2997d9644df955db37bbb2643c9f69a8",
+    "370948859971c408475be8a0111d243b83bd63277c59a4b9962c29ab0c70e943",
+    "ae6ca9216412906c6397d249293276b7f1ecb2c36db52ccb4c672c50462c5c54"
+   ]
   },
   {
    "name": "beside_two_refused",
    "target": "src/x.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2661,13 +3108,20 @@
    ],
    "expected": {
     "refused": "its parent module src/\udcff.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
-   }
+   },
+   "listed": [
+    "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1",
+    "315c3a661696b029b311e76cd0128c669cd5439d2acf326b492db5dc0d6102c6",
+    "d9c4d1a610f574f705c8935aa7fc9b3e71189521775a22aae519977f1a1623c1"
+   ]
   },
   {
    "name": "beside_over_limit",
    "target": "src/x.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": 10,
@@ -2685,13 +3139,16 @@
    ],
    "expected": {
     "refused": "its parent module src/big.rs: source PosixPath('<root>/src/big.rs') exceeds 10 bytes"
-   }
+   },
+   "listed": []
   },
   {
    "name": "beside_within_limit",
    "target": "src/x.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2709,13 +3166,16 @@
    ],
    "expected": {
     "refused": "no file above src/x.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "beside_unlisted",
    "target": "src/x.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2743,13 +3203,18 @@
    ],
    "expected": {
     "value": true
-   }
+   },
+   "listed": [
+    "f5578fbd3011612d5b1b9fc2bf13d2d1c58b8152a67caa8af90f226fffe22ea1"
+   ]
   },
   {
    "name": "beside_later_letter",
    "target": "src/helper.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2771,13 +3236,18 @@
    ],
    "expected": {
     "refused": "no `mod helper;` line in src/lib.rs declares src/helper.rs"
-   }
+   },
+   "listed": [
+    "8fd6a691cc7e951c509cbe04fc4aaf0565ffdffb616467f86b1072e4f6ce828f"
+   ]
   },
   {
    "name": "beside_later_letter_ascii",
    "target": "src/helper.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2799,13 +3269,18 @@
    ],
    "expected": {
     "value": true
-   }
+   },
+   "listed": [
+    "8b060bcba8a87526f8ce2cd6aeb0cc3b287d93d9ed4ed7857d3cd07e018e6ae4"
+   ]
   },
   {
    "name": "parent_lossy",
    "target": "src/a.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2867,13 +3342,18 @@
    ],
    "expected": {
     "value": false
-   }
+   },
+   "listed": [
+    "03c6145282f7e80ed3da654dd2729a14db2edc2dd9ac18feff002f4cb40eb134"
+   ]
   },
   {
    "name": "dotdot_target",
    "target": "../outside/a.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2887,13 +3367,16 @@
    ],
    "expected": {
     "refused": "no file above ../outside/a.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
   },
   {
    "name": "not_below_root",
    "target": "<above>/a.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2907,13 +3390,16 @@
    ],
    "expected": {
     "raises": "ValueError"
-   }
+   },
+   "listed": []
   },
   {
    "name": "not_below_root_inside",
    "target": "a.rs",
    "untracked": [],
    "links": {},
+   "modes": {},
+   "tree": "tree",
    "dirs": [],
    "gone": [],
    "limit": null,
@@ -2927,12 +3413,429 @@
    ],
    "expected": {
     "refused": "no file above a.rs declares it, and it is no crate root"
-   }
+   },
+   "listed": []
+  },
+  {
+   "name": "parent_unsearchable",
+   "target": "src/a/b.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {
+    "src/a": 384
+   },
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod a;\n"
+    ],
+    [
+     "src/a/b.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "raises": "PermissionError"
+   },
+   "listed": []
+  },
+  {
+   "name": "parent_searchable",
+   "target": "src/a/b.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod a;\n"
+    ],
+    [
+     "src/a/b.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/a/b.rs declares it, and it is no crate root"
+   },
+   "listed": []
+  },
+  {
+   "name": "nul_directory",
+   "target": "src/d\u0000/a.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/d\u0000/a.rs declares it, and it is no crate root"
+   },
+   "listed": []
+  },
+  {
+   "name": "nul_free_directory",
+   "target": "src/d/a.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/d/a.rs declares it, and it is no crate root"
+   },
+   "listed": []
+  },
+  {
+   "name": "beside_parses",
+   "target": "src/x.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\n"
+    ],
+    [
+     "src/bad.rs",
+     "// path = nothing\nfn f() {}\n"
+    ],
+    [
+     "src/x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod x;` line in src/lib.rs declares src/x.rs"
+   },
+   "listed": [
+    "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1",
+    "03e95939f744974b208148c8412c55aacc837405575a7545ca020b675ec4be48"
+   ]
+  },
+  {
+   "name": "rooted_second_directory",
+   "target": "src/bin/src/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/bin/Cargo.toml",
+     "[package]\nname = \"p\"\nautobins = false\n"
+    ],
+    [
+     "src/bin/src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": []
+  },
+  {
+   "name": "rooted_second_directory_no_autobins",
+   "target": "src/bin/src/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\nautobins = false\n"
+    ],
+    [
+     "src/bin/Cargo.toml",
+     "[package]\nname = \"p\"\nautobins = false\n"
+    ],
+    [
+     "src/bin/src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/src/main.rs declares it, and it is no crate root"
+   },
+   "listed": []
+  },
+  {
+   "name": "manifest_above_root",
+   "target": "lib.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "src",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "<above>/Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "lib.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above lib.rs declares it, and it is no crate root"
+   },
+   "listed": []
+  },
+  {
+   "name": "manifest_inside_root",
+   "target": "src/lib.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "src",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": []
+  },
+  {
+   "name": "mod_rs_no_line",
+   "target": "src/a/mod.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\n"
+    ],
+    [
+     "src/a/mod.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod a;` line in src/lib.rs declares src/a/mod.rs"
+   },
+   "listed": [
+    "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1"
+   ]
+  },
+  {
+   "name": "two_parents_refused",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "src/lib.rs",
+     "mod a;\nfn (\n"
+    ],
+    [
+     "src/main.rs",
+     "mod a;\nfn [\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "its parent module src/lib.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+   },
+   "listed": [
+    "a4a345c5ec03c6aa8d1bd39130bcfa6959718238aa14580b61f05236f51f08bf"
+   ]
+  },
+  {
+   "name": "met_again_beside",
+   "target": "x/a/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "x/a/main.rs",
+     "mod lib;\n"
+    ],
+    [
+     "x/a/lib.rs",
+     "mod y;\n"
+    ],
+    [
+     "x/a/y.rs",
+     "#[path = \"main.rs\"]\nmod q;\n"
+    ],
+    [
+     "x/a/w.rs",
+     "#[cfg(test)]\n#[path = \"main.rs\"]\nmod q;\n"
+    ]
+   ],
+   "expected": {
+    "value": true
+   },
+   "listed": [
+    "bfd429d207af87a30a08eab0b6d562444395ee4b502e7ad9efa5f0f8a134844a",
+    "29a3c32f9ac91854dfb889cb631d5e30e1160be2cbc9b88f11bc34e2a7c0212c",
+    "0ca2aaa00948536e31631b777a9f662bbae640dba67fb291be11bfd96e6fc7a3",
+    "8c28cec9d05fd45f7696fc6d08e7cbcbc858f8da5fc6452c079a66fb3f2234ad"
+   ]
+  },
+  {
+   "name": "met_again_beside_refused",
+   "target": "x/a/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "x/a/main.rs",
+     "mod lib;\n"
+    ],
+    [
+     "x/a/lib.rs",
+     "mod y;\n"
+    ],
+    [
+     "x/a/y.rs",
+     "#[path = \"main.rs\"]\nmod q;\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod main;` line in x/a/lib.rs declares x/a/main.rs"
+   },
+   "listed": [
+    "bfd429d207af87a30a08eab0b6d562444395ee4b502e7ad9efa5f0f8a134844a",
+    "0ca2aaa00948536e31631b777a9f662bbae640dba67fb291be11bfd96e6fc7a3",
+    "8c28cec9d05fd45f7696fc6d08e7cbcbc858f8da5fc6452c079a66fb3f2234ad"
+   ]
   }
  ],
  "rows": {
   "03c6145282f7e80ed3da654dd2729a14db2edc2dd9ac18feff002f4cb40eb134": "production\tmodule\tmod a\n",
+  "03e95939f744974b208148c8412c55aacc837405575a7545ca020b675ec4be48": "production\titem\tfn f\n",
+  "0ca2aaa00948536e31631b777a9f662bbae640dba67fb291be11bfd96e6fc7a3": "production\titem\tmod q\nproduction\tpath\tmod q = main.rs\n",
   "17f2a16fe66451fe90692fff0db8f8a19d37b526862619370172837cf712a6e9": "gated\titem\tmod support\ngated\tpath\tmod support = ./helper.rs\n",
+  "29a3c32f9ac91854dfb889cb631d5e30e1160be2cbc9b88f11bc34e2a7c0212c": "gated\titem\tmod q\ngated\tpath\tmod q = main.rs\n",
   "39aeb8c0dea12f66626d097a2953dc7e02c4c8c590327b3ea22be01afb59142f": "production\titem\tmod m\nproduction\tpath\tmod m = mod.rs\n",
   "3a87bc510b36c64996160a38d0f650851bea77e4b5ac6ffaa80ec7e0ace0ad24": "production\tmodule\tmod a\n",
   "4823060fbc51af448c81ee10c1797b65ffeb467244d527009f9a117be494acea": "production\titem\tmod q\nproduction\tpath\tmod q = x.rs\n",
@@ -2951,6 +3854,7 @@
   "a4cb96302f9db62fcecd0dd9df2685f2940e6c3a2105055bfe7e5b155b8fe95e": "production\tmodule\tmod other\nproduction\tmodule\tmod side\n",
   "ae6ca9216412906c6397d249293276b7f1ecb2c36db52ccb4c672c50462c5c54": "gated\titem\tmod q\ngated\tpath\tmod q = x.rs\n",
   "bf247c35e1ceca223033629399109be7289ce18e0f32528c05e10e2252b3827c": "production\tmodule\tmod b\n",
+  "bfd429d207af87a30a08eab0b6d562444395ee4b502e7ad9efa5f0f8a134844a": "production\tmodule\tmod y\n",
   "caa2b3a2ed4280951df96a4f3230c094b3d8b1d817c6be22830e9ddbba83c664": "gated\tmodule\tmod a\n",
   "d83ea60ee329ce81480c112b401ca07ce1107c5f431ef58c97e316ca831e95c2": "production\titem\tmod support\nproduction\tpath\tmod support = ./helper.rs\n",
   "e05c24920dff50fa6c59b5ebeb23bb580d29cc03043e3afbb6d2f88d4c29593b": "production\titem\tmod p\nproduction\tpath\tmod p = y.rs\n",
@@ -2962,6 +3866,7 @@
  "refused": {
   "315c3a661696b029b311e76cd0128c669cd5439d2acf326b492db5dc0d6102c6": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n",
   "370948859971c408475be8a0111d243b83bd63277c59a4b9962c29ab0c70e943": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n",
+  "4d7fcc2f9ee4ded28aff502cfdeb41807ca5eae5f65a122df6189832fbdc398a": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n",
   "a4a345c5ec03c6aa8d1bd39130bcfa6959718238aa14580b61f05236f51f08bf": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n",
   "d9c4d1a610f574f705c8935aa7fc9b3e71189521775a22aae519977f1a1623c1": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n"
  }
