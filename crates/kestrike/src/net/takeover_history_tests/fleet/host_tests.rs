@@ -1163,20 +1163,41 @@ fn the_legal_profile_admits_no_hostile_kind_and_a_hostile_run_names_its_kind() {
         };
         assert_eq!(refused.map(|_| ()), Err(expected), "{scenario:?}");
     }
+    // A kill arm is a kill fault of the store under each action that carries a store arm: an armed request, an armed
+    // write, and the arm of a host's next owner-process incarnation.
     for arm in [Arm::LostWrite, Arm::DoubleWin, Arm::StaleCurrentRead] {
-        let episode = Episode {
-            trigger: Trigger::AtTime(0),
-            scope: vec![0],
-            action: Action::Store(arm),
-            heal: None,
-        };
-        assert_eq!(Kind::of(&episode), Kind::Hostile(Hostile::StoreKill));
-        let faults = Faults::new(vec![episode], 6);
-        let refused = faults.admit(Profile::Legal).unwrap_err();
-        let kind = Kind::Hostile(Hostile::StoreKill);
-        assert_eq!((refused.episode, refused.kind), (0, kind));
-        assert_eq!(faults.admit(Profile::Arm(Hostile::StoreKill)), Ok(()));
+        for action in [
+            Action::Store(arm),
+            Action::StoreWrite(arm),
+            Action::RestartArm(arm),
+        ] {
+            let episode = Episode {
+                trigger: Trigger::AtTime(0),
+                scope: vec![0],
+                action: action.clone(),
+                heal: None,
+            };
+            let kind = Kind::Hostile(Hostile::StoreKill);
+            assert_eq!(Kind::of(&episode), kind, "{action:?}");
+            let faults = Faults::new(vec![episode], 6);
+            let refused = faults
+                .admit(Profile::Legal)
+                .map_err(|refused| (refused.episode, refused.kind));
+            assert_eq!(refused, Err((0, kind)), "{action:?}");
+            let armed = faults.admit(Profile::Arm(Hostile::StoreKill));
+            assert_eq!(armed, Ok(()), "{action:?}");
+        }
     }
+    // A write arm that kills nothing is a store arm, which the legal profile admits.
+    let timeout = Episode {
+        trigger: Trigger::AtTime(0),
+        scope: vec![0],
+        action: Action::StoreWrite(Arm::Timeout { commit: false }),
+        heal: None,
+    };
+    assert_eq!(Kind::of(&timeout), Kind::StoreArm);
+    let admitted = Faults::new(vec![timeout], 6).admit(Profile::Legal);
+    assert_eq!(admitted, Ok(()), "a write arm that times out");
     for scenario in [
         Scenario::HostLoss,
         Scenario::PartitionLoss,

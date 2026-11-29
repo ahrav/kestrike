@@ -1411,12 +1411,13 @@ impl Fleet<'_> {
         }
     }
 
-    /// Publishes or ends `member`'s `Standby` status for cell `at` from the two records a period's role read
-    /// returned to its client, the volume record first and then the shard record: the member waits as the standby
-    /// they name, or reads another role and publishes no `Standby`. A period whose shard read returned no value, and
-    /// one whose returned records do not decode as the cell's volume and shard records, leaves the status as it is. Both a view period of the waits and a takeover's period with its witness publish
-    /// through it. A period whose records name the member standby and whose production wait published no status at
-    /// that target counts in `HostLog::unpublished_waits`.
+    /// Publishes or ends `member`'s `Standby` status for cell `at` from the two records a period's role read returned
+    /// to its client, the volume record first and then the shard record: the member waits as the standby they name,
+    /// or reads another role and publishes no `Standby`. A period whose role read returned no value for the volume
+    /// record or for the shard record, and one whose returned records do not decode as the cell's volume and shard
+    /// records, leaves the status as it is. Both a view period of the waits and a takeover's period with its witness
+    /// publish through it. A period whose records name the member standby and whose production wait published no
+    /// status at that target counts in `HostLog::unpublished_waits`.
     pub(super) fn publish_read(&mut self, at: usize, member: usize, returned: &RefCell<Returned>) {
         let placement = self.cells[at].placement;
         let read = {

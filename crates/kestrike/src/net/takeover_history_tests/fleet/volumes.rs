@@ -648,16 +648,21 @@ impl Fleet<'_> {
         restarted.map(|_| ())
     }
 
-    /// The next incarnation of `member`'s process for cell `at`, whose restart, standby wait or park ended with an
-    /// exit that names a rerun ([`Fleet::queue_rerun`]): its role read and `host::recover` through [`Fleet::restart_by`], on a free tenure
-    /// slot of the host, while the host runs and serves no tenure of the cell. The next incarnation of a returned
-    /// host's restart ([`Fleet::returning`]) runs through [`Fleet::restart_returned`], which completes the return. A
-    /// role read that names the member standby of another owner makes the process wait there (a retake). The next
-    /// incarnation of a serving tenure's rerun, a standby wait or a park ([`Fleet::rerun_starts`]) counts its
-    /// recovery's rounds from the round that tenure, wait or park ended, as [`Fleet::rerun`] does. An incarnation
-    /// that ends with a rerun exit again is queued as a refusal that recurred ([`Fleet::recurred`]) and records no
-    /// wait. A rerun of a host that stopped, already serves the cell or has the cell's restart queued as its
-    /// return, and one with no free slot, runs no incarnation and is counted, as [`Fleet::rerun`] counts its own.
+    /// The next incarnation of `member`'s process for cell `at`, queued in [`Fleet::refused`]: a process whose
+    /// restart, takeover or park, or whose standby view period under a record that names its host owner, ended with
+    /// an exit that names a rerun or with a failed role read ([`Fleet::queue_rerun`], and [`Fleet::leave_park`] for a
+    /// park), or a held process (`Exit::Held`) whose next incarnation is a restart, once the device of the cell's
+    /// volume completes commands again ([`Fleet::rerun_held`]). The incarnation is its role read and `host::recover`
+    /// through [`Fleet::restart_by`], on a free tenure slot of the host, while the host runs and serves no tenure of
+    /// the cell. The next incarnation of a returned host's restart ([`Fleet::returning`]) runs through
+    /// [`Fleet::restart_returned`], which completes the return. A role read that names the member standby of another
+    /// owner makes the process wait there (a retake). The next incarnation of a serving tenure's rerun, a standby
+    /// wait or a park ([`Fleet::rerun_starts`]) counts its recovery's rounds from the round that tenure, wait or park
+    /// ended, as [`Fleet::rerun`] does. An incarnation that ends with a rerun exit again is queued as a refusal that
+    /// recurred ([`Fleet::recurred`]) and records no wait. A rerun of a host that stopped, already serves the cell or
+    /// has the cell's restart queued as its return, and one with no free slot, runs no incarnation and is counted, as
+    /// [`Fleet::rerun`] counts its own. A held process's rerun that finds no free slot stays queued, with its return
+    /// marker and the round its recovery counts from, and is counted again in each later round it finds none.
     pub(super) fn rerun_refused<'w>(
         &mut self,
         live: &mut Live<'w>,
