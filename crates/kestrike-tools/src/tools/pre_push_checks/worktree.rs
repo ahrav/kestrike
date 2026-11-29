@@ -1056,7 +1056,7 @@ fn open_at(dir: &File, name: &str, open: Open) -> Option<File> {
     };
     let flags = kind | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: `name` is NUL-terminated and outlives the call, and `dir` is open for its borrow.
-    // Both flag sets open existing entries, so `openat` takes only `dirfd`, `path`, and `flags`.
+    // Each flag set opens an existing entry, so `openat` takes only `dirfd`, `path`, and `flags`.
     let opened = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
     // SAFETY: a return of 0 or more is a new descriptor that this call alone owns.
     (opened >= 0).then(|| unsafe { File::from_raw_fd(opened) })
