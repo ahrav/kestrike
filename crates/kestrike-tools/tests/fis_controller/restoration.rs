@@ -285,9 +285,78 @@ fn restoration_needs_one_ok_row_named_by_each_target() {
         ("no reply", None, false),
     ];
     for (name, reply, restored) in replies {
+        let statuses = poll_once(&[target], reply.as_deref(), restored, name);
+        assert_eq!(statuses.is_some(), reply.is_some(), "{name}");
+    }
+    let (a, b) = (target, "vol-0fedcba9876543210");
+    let pair =
+        |first: &str, second: &str| Some(format!(r#"{{"VolumeStatuses": [{first}, {second}]}}"#));
+    let two = [
+        (
+            "both targets read ok",
+            pair(&row(a, "ok"), &row(b, "ok")),
+            true,
+        ),
+        (
+            "one target reads impaired",
+            pair(&row(a, "ok"), &row(b, "impaired")),
+            false,
+        ),
+        (
+            "one target named twice",
+            pair(&row(a, "ok"), &row(a, "ok")),
+            false,
+        ),
+    ];
+    for (name, reply, restored) in two {
+        poll_once(&[a, b], reply.as_deref(), restored, name);
+    }
+    let keyed = |first: &str, second: &str| {
+        format!(
+            r#"{{"VolumeStatuses": [{{"VolumeId": {first}, "VolumeStatus": {{"Status": "ok"}}}}, {{"VolumeId": {second}, "VolumeStatus": {{"Status": "impaired"}}}}]}}"#
+        )
+    };
+    let collapsed = [
+        (
+            "1 beside true",
+            keyed("1", "true"),
+            vec![string("impaired")],
+        ),
+        ("1 beside 1.0", keyed("1", "1.0"), vec![string("impaired")]),
+        (
+            "the target twice",
+            keyed(&format!(r#""{target}""#), &format!(r#""{target}""#)),
+            vec![string("impaired")],
+        ),
+        (
+            "null twice",
+            keyed("null", "null"),
+            vec![string("impaired")],
+        ),
+        (
+            "1 beside a string 1",
+            keyed("1", r#""1""#),
+            vec![string("ok"), string("impaired")],
+        ),
+    ];
+    for (name, reply, statuses) in collapsed {
+        let recorded = poll_once(&[target], Some(&reply), false, name);
+        assert_eq!(recorded, Some(Value::Array(statuses)), "{name}");
+    }
+}
+
+/// Polls the restoration once on an episode of `volumes` whose every status reply is `reply`, none
+/// for a call that gives no reply, asserts its result and its record, and returns the recorded
+/// `volume_status`.
+fn poll_once(volumes: &[&str], reply: Option<&str>, restored: bool, name: &str) -> Option<Value> {
+    {
         let mut scene = Scene::new("restore-rows", "fis-read-latency-multi-attach");
+        if let Value::Object(contract) = &mut scene.contract {
+            let listed = volumes.iter().map(|volume| string(volume)).collect();
+            contract.insert("volumes", Value::Array(listed));
+        }
         let plan = Plan {
-            status_raw: Some(reply.as_deref().map(value)),
+            status_raw: Some(reply.map(value)),
             ..Plan::default()
         };
         let mut fis = scene.fis(plan, LanePlan::default());
@@ -314,7 +383,7 @@ fn restoration_needs_one_ok_row_named_by_each_target() {
             string("the volume's I/O was not restored")
         };
         assert_eq!(failure, Some(expected), "{name}");
-        assert_eq!(section.contains("volume_status"), reply.is_some(), "{name}");
+        section.get("volume_status").cloned()
     }
 }
 
@@ -338,7 +407,6 @@ fn a_stop_confirms_the_fault_s_end_only_once_the_volume_is_restored() {
     assert_eq!(watched.text("abort"), "stopped", "{:?}", watched.section);
     assert!(watched.unconfirmed());
     assert_eq!(watched.get("volume_status"), Some(&impaired()));
-    assert!(watched.ended.is_none(), "no fault-end mark");
 }
 
 /// An experiment that ends failed, or whose action failed, may still be lifting a partial fault: the
@@ -412,6 +480,17 @@ fn a_failed_or_partial_fault_still_confirms_the_volume_s_restoration() {
                 "{name} {status}"
             );
             assert_eq!(watched.restoration, Some(status == "ok"), "{name} {status}");
+            assert!(
+                watched.ended.is_none(),
+                "{name} {status}: no fault-end mark"
+            );
+            let marked = scene.events().iter().any(|event| {
+                matches!(event, Value::Object(fields) if fields.get("kind") == Some(&string("fault-end")))
+            });
+            assert!(!marked, "{name} {status}: no fault-end event");
+            if let Some(Value::Object(window)) = watched.get("effect_window") {
+                assert!(window.get("end_ordinal").is_none(), "{name} {status}");
+            }
         }
     }
 }

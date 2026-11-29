@@ -1,6 +1,7 @@
 //! The watch's record for fixed readings beside the script's: for each scenario of
 //! `fixed.jsonl`, the receipt as the controller dumps it where the watch returns, the two marks'
-//! text and the controller's events of the observer log, each byte for byte. The fixture's lines
+//! text, the controller's events of the observer log and the words of each call the watch made,
+//! each byte for byte. The fixture's lines
 //! come from `scripts/fis-controller.py` run over the same readings: its episode built from the
 //! same inputs, with the calls, the case, the experiment's ID, the start's reading, the run's
 //! deadline and the module's clock set by the harness, and the host's name written as `host`.
@@ -12,7 +13,9 @@ use crate::fis_support::episode::{STARTED, Scene};
 use crate::fis_support::fis::{LanePlan, Plan};
 use crate::fis_support::value;
 
-/// One scenario: its name, profile, duration, experiment states and volume status.
+/// One scenario: its name, profile, duration, experiment states, volume status, the case's
+/// observations, the reading of its `stop` where the scenario sets one, and the experiment's
+/// mutated fields.
 struct Scenario {
     name: &'static str,
     profile: &'static str,
@@ -20,34 +23,65 @@ struct Scenario {
     gets: Vec<(&'static str, &'static str)>,
     status: &'static str,
     observe: Vec<&'static str>,
+    stop_reading: Option<u64>,
+    mutated: Vec<(&'static str, Value)>,
 }
+
+/// The start request's reading the run takes on the scene's clock.
+const REQUESTED: u64 = 1_000_061_000_000;
 
 fn scenarios() -> Vec<Scenario> {
     let running = ("running", "running");
+    let completed = ("completed", "completed");
+    let scenario = |name, gets: Vec<(&'static str, &'static str)>, observe| Scenario {
+        name,
+        profile: "fis-read-latency",
+        duration: "1",
+        gets,
+        status: "ok",
+        observe,
+        stop_reading: None,
+        mutated: Vec::new(),
+    };
+    let timed = || vec!["timeout", "restored"];
     vec![
+        scenario("held", vec![running, running, completed], timed()),
         Scenario {
-            name: "held",
-            profile: "fis-read-latency",
-            duration: "1",
-            gets: vec![running, running, ("completed", "completed")],
-            status: "ok",
-            observe: vec!["timeout", "restored"],
-        },
-        Scenario {
-            name: "proven-stop",
             profile: "fis-family-stop",
             duration: "10",
-            gets: vec![running, running, running, running, ("stopped", "completed")],
-            status: "ok",
-            observe: vec!["timeout", "stop"],
+            ..scenario(
+                "proven-stop",
+                vec![running, running, running, running, ("stopped", "completed")],
+                vec!["timeout", "stop"],
+            )
         },
         Scenario {
-            name: "impaired",
-            profile: "fis-read-latency",
-            duration: "1",
-            gets: vec![running, running, ("completed", "completed")],
             status: "impaired",
-            observe: vec!["timeout", "restored"],
+            ..scenario("impaired", vec![running, running, completed], timed())
+        },
+        scenario("halted", vec![running], Vec::new()),
+        scenario("partial-running", vec![("running", "failed")], timed()),
+        Scenario {
+            mutated: vec![(
+                "resourceArns",
+                value(r#"["arn:aws:ec2:us-east-1:111122223333:volume/vol-0other"]"#),
+            )],
+            ..scenario("unbound", vec![running], timed())
+        },
+        scenario(
+            "stop-condition",
+            vec![running, running, ("stopped", "completed")],
+            timed(),
+        ),
+        Scenario {
+            profile: "fis-family-stop",
+            duration: "10",
+            stop_reading: Some(REQUESTED + 10_000_000_000),
+            ..scenario(
+                "stop-past-the-lift",
+                vec![running, running, running, running, completed],
+                vec!["timeout", "stop"],
+            )
         },
     ]
 }
@@ -66,11 +100,16 @@ fn watched(scenario: &Scenario) -> (Value, (u64, u64, f64)) {
     let plan = Plan {
         gets: scenario.gets.clone(),
         volume_status: scenario.status,
+        mutated: scenario.mutated.clone(),
         ..Plan::default()
     };
     let lane = LanePlan {
         observe: scenario.observe.clone(),
-        seconds: 0.0,
+        seconds: 0.001,
+        readings: scenario
+            .stop_reading
+            .map(|at| vec![("stop", at)])
+            .unwrap_or_default(),
         ..LanePlan::default()
     };
     let mut fis = scene.fis(plan, lane);
@@ -117,8 +156,24 @@ fn watched(scenario: &Scenario) -> (Value, (u64, u64, f64)) {
             ours.then(|| Value::String(json::line_sorted(&Value::Object(event)).into()))
         })
         .collect();
+    let begun = fis
+        .log
+        .iter()
+        .rposition(|words| words[1] == "start-experiment")
+        .expect("the run started the experiment");
+    let calls = fis.log[begun + 1..]
+        .iter()
+        .map(|words| {
+            let shown: Vec<String> = words
+                .iter()
+                .map(|word| word.to_string_lossy().into_owned())
+                .collect();
+            Value::String(shown.join(" ").into())
+        })
+        .collect();
     let mut line = Object::new();
     line.insert("scenario", Value::String(scenario.name.into()));
+    line.insert("calls", Value::Array(calls));
     line.insert("receipt", Value::String(dumped.into()));
     line.insert("started", mark("started"));
     line.insert("ended", mark("ended"));

@@ -25,18 +25,18 @@ use kestrike_tools::host_stop::{Delivered, Disk, Interrupted, Record, Signal};
 use kestrike_tools::json::{self, Object, Text, Value};
 
 use super::case::Case;
-use super::clock::Clock;
+use super::clock::{Clock, nanoseconds};
 use super::episode::{CREATED, STARTED, Scene, T0, create, describes, start, volume};
 use super::plane::Plane;
 use super::value;
 
 /// How a reading of the experiment is lost.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Lost {
     /// Every reading.
     Watch,
-    /// Every reading half a second past the start.
-    Final,
+    /// Every reading this many seconds past the start.
+    After(f64),
 }
 
 /// The fake FIS's and EC2's answers, by the self-test's names.
@@ -59,8 +59,9 @@ pub(crate) struct Plan {
     pub(crate) get_raw: Value,
     /// The first readings, by count, are lost.
     pub(crate) lost_first_gets: usize,
-    /// The first readings past those, by count, answer these states of the experiment and of its
-    /// fault action, whatever the time.
+    /// The readings past those answer these states of the experiment and of its fault action in
+    /// order, whatever the time, the last state for every reading behind them, and `stopped` with a
+    /// `completed` action once a stop was accepted.
     pub(crate) gets: Vec<(&'static str, &'static str)>,
     /// A stop alarm ends the experiment at these seconds past the start.
     pub(crate) alarm_at_seconds: Option<f64>,
@@ -79,8 +80,6 @@ pub(crate) struct Plan {
     pub(crate) no_status: bool,
     /// Every status reply is this, none for a call that gives no reply.
     pub(crate) status_raw: Option<Option<Value>>,
-    /// The volume a status row names, in place of the first requested.
-    pub(crate) status_volume: Option<Value>,
 }
 
 impl Default for Plan {
@@ -107,7 +106,6 @@ impl Default for Plan {
             volume_status: "ok",
             no_status: false,
             status_raw: None,
-            status_volume: None,
         }
     }
 }
@@ -119,8 +117,9 @@ pub(crate) struct LanePlan {
     pub(crate) observe: Vec<&'static str>,
     /// Observations appended before the run starts its case.
     pub(crate) pre_observe: Vec<&'static str>,
-    /// Observations another role appends once the fault-start mark stands.
+    /// Observations the role `foreign_role` appends once the fault-start mark stands.
     pub(crate) foreign_observe: Vec<&'static str>,
+    pub(crate) foreign_role: &'static str,
     /// The pause behind each observation.
     pub(crate) seconds: f64,
     /// An observation waits until these seconds past the first start request.
@@ -139,6 +138,7 @@ impl Default for LanePlan {
             observe: vec!["timeout", "restored"],
             pre_observe: Vec::new(),
             foreign_observe: Vec::new(),
+            foreign_role: "other",
             seconds: 0.2,
             after_started_seconds: Vec::new(),
             observe_on_started: false,
@@ -184,9 +184,9 @@ impl Lane {
             )
         };
         Self {
-            plan,
             own: log("owner"),
-            other: log("other"),
+            other: log(plan.foreign_role),
+            plan,
             profile: profile.to_owned(),
             started,
             ended,
@@ -222,7 +222,13 @@ impl Lane {
                 return;
             };
             for name in self.plan.foreign_observe.clone() {
-                append(&self.other, (&self.profile, "other"), clock, name, None);
+                append(
+                    &self.other,
+                    (&self.profile, self.plan.foreign_role),
+                    clock,
+                    name,
+                    None,
+                );
             }
             self.due = begun + nanoseconds(self.plan.linger_seconds);
         }
@@ -297,10 +303,6 @@ fn append(
         .expect("the lane's observation is appended");
 }
 
-fn nanoseconds(seconds: f64) -> u64 {
-    super::clock::nanoseconds(seconds)
-}
-
 /// The fake FIS and EC2: the plan and what the calls so far left.
 pub(crate) struct Fis {
     pub(crate) plan: Plan,
@@ -316,10 +318,16 @@ pub(crate) struct Fis {
     pub(crate) log: Vec<Vec<OsString>>,
     /// Each call's time on the clock, in nanoseconds, in order.
     times: Vec<u64>,
+    /// The count of readings the plan lost.
+    pub(crate) lost: usize,
     /// At each status sample, whether the fault-end mark stood.
     pub(crate) ended_at_samples: Vec<bool>,
     /// A signal to store during the call of this count, by verb, into this store.
     pub(crate) signal: Option<(&'static str, usize, &'static Delivered)>,
+    /// A signal to store during the first reading that answers a terminal state.
+    pub(crate) signal_at_end: Option<&'static Delivered>,
+    /// During the reading of this count, the clock moves on to this time in nanoseconds.
+    pub(crate) jump: Option<(usize, u64)>,
 }
 
 impl Fis {
@@ -336,8 +344,11 @@ impl Fis {
             samples: 0,
             log: Vec::new(),
             times: Vec::new(),
+            lost: 0,
             ended_at_samples: Vec::new(),
             signal: None,
+            signal_at_end: None,
+            jump: None,
         }
     }
 
@@ -395,23 +406,24 @@ impl Fis {
             .clone()
             .unwrap_or(Value::Object(Object::new()));
         let past = plan.raw_first_gets.max(plan.lost_first_gets);
-        if let Some((status, action)) = plan.gets.get(self.gets - past - 1) {
+        if let Some(&last) = plan.gets.last() {
+            let (status, action) = if self.stopped.is_some() {
+                ("stopped", "completed")
+            } else {
+                plan.gets.get(self.gets - past - 1).copied().unwrap_or(last)
+            };
             return Some(snapshot(&template, status, action, &plan.mutated));
         }
         let ran = self.ran(now);
         match plan.lost {
             Some(Lost::Watch) => return None,
-            Some(Lost::Final) if ran > 0.5 => return None,
+            Some(Lost::After(seconds)) if ran > seconds => return None,
             _ => {}
         }
         if plan.flaky && !self.flaked {
             self.flaked = true;
             return None;
         }
-        let template = self
-            .template
-            .clone()
-            .unwrap_or(Value::Object(Object::new()));
         let mut duration = plan.run_seconds.unwrap_or_else(|| declared(&template));
         if let Some(alarm) = plan.alarm_at_seconds
             && ran > alarm
@@ -475,7 +487,7 @@ impl Fis {
         let requested = at.map_or(Value::Null, |at| {
             Value::String(Text::from(shown(&words[at + 1])))
         });
-        let volume = self.plan.status_volume.clone().unwrap_or(requested);
+        let volume = requested;
         let rows = if self.plan.no_status {
             "[]".to_owned()
         } else {
@@ -485,6 +497,21 @@ impl Fis {
             )
         };
         Some(value(&format!(r#"{{"VolumeStatuses": {rows}}}"#)))
+    }
+}
+
+/// The `experiment.state.status` of a reading, where it is a string.
+fn experiment_status(got: &Value) -> Option<String> {
+    let mut at = got;
+    for key in ["experiment", "state", "status"] {
+        let Value::Object(fields) = at else {
+            return None;
+        };
+        at = fields.get(key)?;
+    }
+    match at {
+        Value::String(status) => status.to_str().map(str::to_owned),
+        _ => None,
     }
 }
 
@@ -629,7 +656,32 @@ impl Seam for Stage<'_> {
                     delivered.deliver(Signal::Terminate);
                 }
                 match verb.as_str() {
-                    "get-experiment" => fis.get(now),
+                    "get-experiment" => {
+                        let got = fis.get(now);
+                        fis.lost += usize::from(got.is_none());
+                        let ended =
+                            got.as_ref()
+                                .and_then(experiment_status)
+                                .is_some_and(|status| {
+                                    ["completed", "stopped", "failed", "cancelled"]
+                                        .iter()
+                                        .any(|state| status == *state)
+                                });
+                        if ended && let Some(delivered) = fis.signal_at_end.take() {
+                            delivered.deliver(Signal::Terminate);
+                        }
+                        if let Some((at, to)) = fis.jump
+                            && at == count
+                        {
+                            let quiet = Delivered::new();
+                            let left = Duration::from_nanos(to.saturating_sub(now));
+                            self.plane
+                                .clock
+                                .pass(&mut Record::new(&quiet), left)
+                                .expect("an unarmed pass raises nothing");
+                        }
+                        got
+                    }
                     "stop-experiment" => fis.stop(now),
                     _ => fis.status(words),
                 }
