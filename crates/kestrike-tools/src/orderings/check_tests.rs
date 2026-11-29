@@ -5771,7 +5771,7 @@ fn a_module_file_only_the_lookup_reads_is_refused_once() {
 }
 
 #[test]
-fn a_refused_model_source_leaves_the_other_tests_of_its_entry_checked() {
+fn a_refused_model_source_ends_the_failure_check_of_its_entry() {
     let fill = "storage::fill_model::two_owners_on_one_key_and_a_servicer";
     let scan =
         "index::scan_model::readers_return_no_copy_or_a_copy_of_one_stable_state_across_an_insert";
@@ -5785,18 +5785,11 @@ fn a_refused_model_source_leaves_the_other_tests_of_its_entry_checked() {
     };
     let lacking = "fill-observe: the failure 'a departed record whose owner had not ended' is no \
                    message literal of a model source of its tests";
-    for planted in [
-        format!("{}\n/* open\n", committed(STORAGE)),
-        committed(STORAGE),
-    ] {
-        let report = refused(plants(planted.clone()), "reference", lacking);
-        assert_eq!(
-            messages_of(&report, "reference"),
-            [lacking],
-            "{}",
-            planted.ends_with("open\n")
-        );
-    }
+    let open = format!("{}\n/* open\n", committed(STORAGE));
+    let report = refused(plants(open), "scope file", STORAGE);
+    assert_eq!(messages_of(&report, "reference"), Vec::<String>::new());
+    let report = refused(plants(committed(STORAGE)), "reference", lacking);
+    assert_eq!(messages_of(&report, "reference"), [lacking]);
 }
 
 #[test]

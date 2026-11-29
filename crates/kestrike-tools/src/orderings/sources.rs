@@ -1405,6 +1405,7 @@ pub struct Scope {
     included: Vec<String>,
     excluded: Vec<String>,
     refusals: Vec<Refusal>,
+    unread: BTreeSet<String>,
 }
 
 impl Scope {
@@ -1424,6 +1425,10 @@ impl Scope {
     /// refusals of the reading of module declarations, each distinct sentence once.
     pub fn refusals(&self) -> &[Refusal] {
         &self.refusals
+    }
+
+    pub fn unread(&self) -> &BTreeSet<String> {
+        &self.unread
     }
 }
 
@@ -1481,6 +1486,10 @@ impl Classifier<'_> {
                 unreachable!("a module file is parsed after its text is read");
             };
             let found = loads(self.root, module, child, text, live);
+            let empty = found.bare.is_empty() && found.written.is_empty();
+            if empty && found.refusals.len() == 1 && rust_tokens::read(text).is_err() {
+                self.scope.unread.insert(module.to_owned());
+            }
             for refusal in found.refusals.clone() {
                 self.once(refusal.message);
             }

@@ -650,33 +650,6 @@ fn a_loom_failure_with_a_lone_surrogate_matches_no_literal() {
     assert_eq!(result, "\"killed\"");
 }
 
-#[test]
-fn a_module_file_that_is_no_rust_stops_the_lookup() {
-    let interrupt = Interrupt::new();
-    let launch = Launch::new(&interrupt);
-    let output = failed_at("m::t", 3, "m");
-    for (opener, stopped) in [("/*", true), ("//", false)] {
-        let scratch = Scratch::new("weaken-module-no-rust");
-        let model = format!(
-            "mod m {{\n    fn t() {{\n        assert!(held(), \"m\");\n    }}\n}}\n{opener} open\n"
-        );
-        let mut runner = modeled(&scratch, &launch, &model);
-        match entry_judged(&mut runner, &Text::from("m::t"), r#""m""#, &output) {
-            Err(Halt::Stop { code: 2, reason }) if stopped => assert_eq!(
-                reason.to_string(),
-                format!(
-                    "{MODEL}:6: {}",
-                    crate::rust_tokens::read(&model)
-                        .expect_err("the comment stays open")
-                        .reason()
-                )
-            ),
-            Ok((result, _)) if !stopped => assert_eq!(result, "\"killed\""),
-            other => panic!("{opener}: {other:?}"),
-        }
-    }
-}
-
 /// A test the run looked up before any plant keeps the model text of that lookup, so its site is the
 /// unplanted line even where a plant moves the assertion: a panic at the moved line gives no verdict and
 /// one at the remembered line kills. A test first looked up at its judgment reads the planted text.
@@ -1266,6 +1239,33 @@ fn a_surrogate_named_kill_test_with_a_model_outside_the_copy_is_refused() {
                     "{target}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn a_module_file_that_is_no_rust_stops_the_lookup() {
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let output = failed_at("m::t", 3, "m");
+    for (opener, stopped) in [("/*", true), ("//", false)] {
+        let scratch = Scratch::new("weaken-module-no-rust");
+        let model = format!(
+            "mod m {{\n    fn t() {{\n        assert!(held(), \"m\");\n    }}\n}}\n{opener} open\n"
+        );
+        let mut runner = modeled(&scratch, &launch, &model);
+        match entry_judged(&mut runner, &Text::from("m::t"), r#""m""#, &output) {
+            Err(Halt::Stop { code: 2, reason }) if stopped => assert_eq!(
+                reason.to_string(),
+                format!(
+                    "{MODEL}:6: {}",
+                    crate::rust_tokens::read(&model)
+                        .expect_err("the comment stays open")
+                        .reason()
+                )
+            ),
+            Ok((result, _)) if !stopped => assert_eq!(result, "\"killed\""),
+            other => panic!("{opener}: {other:?}"),
         }
     }
 }

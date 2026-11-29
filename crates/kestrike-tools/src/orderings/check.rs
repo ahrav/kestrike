@@ -137,14 +137,8 @@ impl Refusals {
     }
 
     fn refuse_source(&mut self, file: &str, line: usize, reason: &str) {
-        let message = text!(file, ":", line, ": ", reason);
-        let wanted = Value::String(message.clone());
-        let held = self.listed.iter().any(|entry| match entry {
-            Value::Object(entry) => entry.get("message") == Some(&wanted),
-            _ => false,
-        });
-        if self.sources.insert(file.to_owned()) && !held {
-            self.refuse("scope file", message);
+        if self.sources.insert(file.to_owned()) {
+            self.refuse("scope file", text!(file, ":", line, ": ", reason));
         }
     }
 
@@ -684,6 +678,7 @@ fn check_failure(
     let name = row.id;
     let mut sources: Vec<String> = Vec::new();
     let mut kernels: Vec<&str> = Vec::new();
+    let mut unread = false;
     for test in tests {
         if lane == "loom" {
             let source = match lookup_name(test)
@@ -696,6 +691,7 @@ fn check_failure(
                 }
                 Some(Err(Unread::NoRust { file, line, reason })) => {
                     refusals.refuse_source(&file, line, &reason);
+                    unread = true;
                     continue;
                 }
                 None => None,
@@ -724,6 +720,9 @@ fn check_failure(
     };
     let wanted = failure.to_str();
     if lane == "loom" {
+        if unread {
+            return;
+        }
         let messages: Vec<Vec<String>> = sources.iter().map(|text| diagnostics(text)).collect();
         if !messages
             .iter()
@@ -1341,6 +1340,7 @@ pub fn check(
     for refusal in scope.refusals() {
         refusals.refuse(refusal.name(), Text::from(refusal.message()));
     }
+    refusals.sources.extend(scope.unread().iter().cloned());
     let included: BTreeSet<&str> = scope.included().iter().map(String::as_str).collect();
     for path in &included {
         if !files.iter().any(|file| file == path) {
