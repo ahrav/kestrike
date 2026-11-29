@@ -579,6 +579,8 @@ mod row;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_read_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod sequence_reserve_abort_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_write_tests;
@@ -701,6 +703,8 @@ mod config_index_limit_tests;
 mod coverage_advance_refusal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod coverage_hull_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod fill_close_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod finalize;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -947,6 +951,8 @@ mod service_visit_sequence_tests;
 mod shards;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod short_budget_service_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod short_budget_submit_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod slot;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

@@ -122,6 +122,8 @@ mod stale_root_tests;
 mod stored_generation_tests;
 pub(crate) mod suffix;
 #[cfg(test)]
+mod suffix_refusal_tests;
+#[cfg(test)]
 pub(crate) mod suffix_tests;
 #[cfg(test)]
 pub(crate) use session_tests::{next_session, restart_sessions, session_at, upcoming_session};
@@ -131,6 +133,8 @@ pub use block::FormatId;
 pub(crate) use block::Layout;
 pub(crate) use block::VERSION as BLOCK_VERSION;
 pub(crate) use block::{field, zero};
+#[cfg(test)]
+pub(crate) use durable::position;
 pub(crate) use durable::{LSN_LIMIT, NO_RECORD, reusable};
 #[cfg(all(test, loom))]
 pub(crate) use durable::{advance, position as journal_position};

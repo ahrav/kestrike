@@ -107,7 +107,7 @@ pub(super) fn next_serial(storage: &Storage<TestPlatform>) -> u64 {
         .load()
 }
 
-fn cursor(storage: &Storage<TestPlatform>) -> usize {
+pub(super) fn cursor(storage: &Storage<TestPlatform>) -> usize {
     let table = storage.root_image.fills[0].as_ref().unwrap();
     // SAFETY: as for `records`.
     unsafe { &table.control.as_slice(&storage.root)[0] }
@@ -1510,10 +1510,13 @@ fn service_skips_a_departed_record_under_custody() {
 
 /// A close that lands between a grant's entry check and its read under the
 /// gate is caught by the read under the gate: `Closed`, and no record,
-/// serial or cursor changed.
+/// serial or cursor changed. Admission is open before the call and only the
+/// hook closes it, and the call debits its hash pass and a gate try, so the
+/// refusal is the gated read's and not the entry check's.
 #[test]
 fn a_close_between_the_entry_check_and_the_gate_refuses_the_grant() {
     let storage = ready(2);
+    assert!(!storage.is_closed());
     super::attempt::INTERPOSE_BEFORE_GRANT_CUTOFF.with(|hook| {
         hook.set(Some(|flag| flag.store(true, Ordering::SeqCst)));
     });
@@ -1530,7 +1533,12 @@ fn a_close_between_the_entry_check_and_the_gate_refuses_the_grant() {
         Some(BeginError::Closed)
     );
     assert!(storage.is_closed());
-    assert_eq!(charged.counters().visits, 0);
+    let counters = charged.counters();
+    assert_eq!(counters.visits, 0);
+    assert!(
+        counters.hashes > 0 && counters.coordination_attempts > 0,
+        "the call passed the entry check: {counters:?}"
+    );
     assert_eq!(records(&storage), [Record::Free, Record::Free]);
     assert_eq!((next_serial(&storage), cursor(&storage)), (1, 0));
     assert_eq!(report(&storage, 0).sequence, 0);
