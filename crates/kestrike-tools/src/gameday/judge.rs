@@ -469,8 +469,8 @@ pub(crate) fn judged_by(
     let p = evidence.package();
     let abort = evidence.file("injection/abort.json");
     let abort_guardrail = abort
-        .filter(|abort| is(checked_field(abort, "cause"), "guardrail"))
-        .map(|abort| checked_field(abort, "guardrail"));
+        .filter(|mark| is(checked_field(mark, "cause"), "guardrail"))
+        .map(|mark| checked_field(mark, "guardrail"));
     let guardrails = checked_list(checked_member(gd2, "guardrail"));
     let mut grades = Vec::new();
     let mut named = Object::new();
@@ -483,7 +483,7 @@ pub(crate) fn judged_by(
             checked_text(&guardrails[at]).clone()
         });
         let stopped_for = matches!((abort_guardrail, &guardrail),
-            (Some(Value::String(cause)), Some(guardrail)) if cause == guardrail);
+            (Some(Value::String(stopped)), Some(met)) if stopped == met);
         let past = guardrail.is_some() && !stopped_for;
         let mut entry = Object::new();
         entry.insert("result", Value::String(Text::from(word.as_str())));
@@ -540,14 +540,14 @@ pub(crate) fn judged_by(
     reached.insert("met", Value::Bool(unmet.is_empty()));
     reached.insert("detail", texts(unmet.to_vec()));
     record.insert("reach", Value::Object(reached));
-    let abort = abort.map_or(Value::Null, |abort| {
-        let mut mark = Object::new();
-        mark.insert("cause", checked_field(abort, "cause").clone());
-        mark.insert("guardrail", checked_field(abort, "guardrail").clone());
-        mark.insert("before_stop", Value::Bool(early));
-        Value::Object(mark)
+    let abort_member = abort.map_or(Value::Null, |mark| {
+        let mut member = Object::new();
+        member.insert("cause", checked_field(mark, "cause").clone());
+        member.insert("guardrail", checked_field(mark, "guardrail").clone());
+        member.insert("before_stop", Value::Bool(early));
+        Value::Object(member)
     });
-    record.insert("abort", abort);
+    record.insert("abort", abort_member);
     record.insert("rules", Value::Object(named));
     let mut used = Object::new();
     for (name, budget) in read.budgets() {
@@ -634,7 +634,7 @@ pub fn package_digest(
                     "a bound of the entry's hypothesis is a list or an object",
                 ));
             }
-            number => numbers.push(number),
+            bound => numbers.push(bound),
         }
     }
     if !numbers.is_empty() && !bounds.is_empty() {
@@ -674,19 +674,17 @@ pub fn package_digest(
     } else {
         row
     };
-    let mut kept = entry.clone();
-    kept.remove("judge");
-    let least = numbers.iter().copied().reduce(|least, number| {
-        if less(number, least) == Some(true) {
-            number
+    let least = numbers.iter().copied().reduce(|least, bound| {
+        if less(bound, least) == Some(true) {
+            bound
         } else {
             least
         }
     });
-    if let Some(number) = least {
+    if let Some(bound) = least {
         return Err(Unfound(said!(
             "the catalog's budgets hold no bound ",
-            repr(number)
+            repr(bound)
         )));
     }
     let mut used = Object::new();
@@ -697,7 +695,7 @@ pub fn package_digest(
         used.insert(bound.clone(), budget.clone());
     }
     let mut document = Object::new();
-    document.insert("entry", Value::Object(kept));
+    document.insert("entry", Value::Object(entry.without("judge")));
     document.insert("run_rule", run_rule.clone());
     document.insert("budgets", Value::Object(used));
     document.insert("profile", profile);

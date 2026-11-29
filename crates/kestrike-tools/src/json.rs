@@ -255,6 +255,16 @@ impl Object {
         Some(self.0.remove(at).1)
     }
 
+    pub(crate) fn without(&self, key: &str) -> Self {
+        Self(
+            self.0
+                .iter()
+                .filter(|(name, _)| *name != key)
+                .cloned()
+                .collect(),
+        )
+    }
+
     pub fn len(&self) -> usize {
         self.0.len()
     }
