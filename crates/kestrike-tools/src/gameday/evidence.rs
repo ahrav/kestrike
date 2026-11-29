@@ -60,6 +60,18 @@ impl Evidence {
     }
 }
 
+/// Each replacement preserves the existing digests and anchors.
+#[cfg(test)]
+impl Evidence {
+    pub(crate) fn replace_file(&mut self, rel: &str, value: Value) {
+        self.files.insert(Text::from(rel), value);
+    }
+
+    pub(crate) fn replace_member(&mut self, key: &str, value: Value) {
+        self.package.insert(key, value);
+    }
+}
+
 /// # Errors
 ///
 /// Each refusal of [`parsed`]; `package.json is no object`; each refusal of [`check_package`].
