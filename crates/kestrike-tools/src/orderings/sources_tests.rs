@@ -2024,6 +2024,15 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
         ("panic!(br\"m\");\n", "m"),
         ("panic!(c\"m\");\n", "m"),
         ("panic!(cr\"m\");\n", "m"),
+        (
+            "assert_eq!(match |_: u8, _: u8| {} { _ => \"left\" }, \"operand\", \"wanted\");\n",
+            "wanted",
+        ),
+        ("assert!(|a, b| a == b, \"message\");\n", "message"),
+        ("assert!(|| true, \"message\");\n", "message"),
+        ("assert!(a | b, \"message\");\n", "message"),
+        ("assert!(a | b, \"message\", c | d);\n", "message"),
+        ("assert!(a || b, \"message\", c || d);\n", "message"),
     ] {
         assert_eq!(
             diagnostic_sites(source),

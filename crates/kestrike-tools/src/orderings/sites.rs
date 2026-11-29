@@ -525,16 +525,6 @@ impl<'t> Members<'t> {
         }
     }
 
-    fn joined(&self, at: usize) -> bool {
-        let (Some(before), Some(entry)) = (at.checked_sub(1), self.entry(at)) else {
-            return false;
-        };
-        matches!(self.sign(before), Some("=" | "-"))
-            && self
-                .entry(before)
-                .is_some_and(|before| before.range().end == entry.range().start)
-    }
-
     fn reach(&self, at: usize) -> Reach {
         let mut lists = vec![(at, self.holds_commas(at))];
         for here in at + 1..self.entries.len() {
@@ -545,7 +535,7 @@ impl<'t> Members<'t> {
                 Some("<") if !self.touches(here, "=") => {
                     lists.push((here, self.holds_commas(here)));
                 }
-                Some(">") if !self.joined(here) => {
+                Some(">") => {
                     lists.pop();
                     if lists.is_empty() {
                         return Reach::Closed(here);
@@ -584,6 +574,14 @@ impl<'t> Members<'t> {
                         at += 1;
                     }
                 }
+                Some("|") if self.operand_start(at, closed) => {
+                    if let Some(close) =
+                        (at + 1..self.entries.len()).find(|&here| self.sign(here) == Some("|"))
+                    {
+                        at = close;
+                    }
+                }
+                Some("|") if self.touches(at, "|") => at += 1,
                 Some(",") => {
                     arguments.push(start..at);
                     start = at + 1;

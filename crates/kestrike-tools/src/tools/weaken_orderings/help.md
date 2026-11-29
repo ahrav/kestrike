@@ -60,11 +60,13 @@ rooted, follow `$` or a qualified `<..>::`, behind any of `*`, `&`,
 `const`, `mut`, `dyn` and a lifetime) opens a list, a `<` where an
 operand may start opens one only where its `>` has `::` behind it, and
 every other `<` is an operator, as are the `<` of `<=` and both of `<<`
-behind an operand. A list closes at the `>` that pairs its `<`, except a
-`>` directly behind `=` or `-`; it ends unclosed at `=>`, at `;`, at a
+behind an operand. A list closes at the `>` that pairs its `<`, and the
+arrows `->` and `=>`, one entry each, close none; it ends unclosed at `=>`, at `;`, at a
 comma directly behind its `<`, and at a comma directly inside it where it
 opened behind anything other than `::`, `for` or a name, and its `<` is
-then an operator. The
+then an operator. A `|` where an operand may start opens a closure's
+parameter list, which the next `|` of the group closes, and no comma between
+the two splits an argument; a `|` elsewhere is an operator. The
 one ordering of a `load`, `store`, `swap`
 or `fetch_*` call other than `fetch_update` is its last argument: an
 ordering directly in the call's brackets before it is no site, nor is one

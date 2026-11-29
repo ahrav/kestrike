@@ -731,6 +731,42 @@ fn a_hidden_spelling_of_an_ordering_is_refused() {
 }
 
 #[test]
+fn two_model_files_of_one_text_that_is_no_rust_are_each_refused() {
+    let fill = "crates/kestrike/src/storage/fill_model.rs";
+    let scan = "crates/kestrike/src/index/scan_model.rs";
+    let model = "fn planted() {\u{a0}}\n";
+    let reason = crate::rust_tokens::read(model)
+        .expect_err("U+00A0 is no white space")
+        .reason()
+        .to_string();
+    let need = with(
+        DEPARTED,
+        &[(
+            "tests",
+            names(&[
+                "storage::fill_model::two_owners_on_one_key_and_a_servicer",
+                "index::scan_model::readers_never_copy_a_pair_reserved_after_a_removal_freed_it",
+            ]),
+        )],
+    );
+    let mut plants = with_catalog(|catalog| {
+        rows(catalog).retain(|row| *get(row, "id") == string("fill-observe"));
+        needing(catalog, "fill-observe", list(&[need]));
+    });
+    plants.push((fill, text(model.to_owned())));
+    plants.push((scan, text(model.to_owned())));
+    let (report, code) = checked(plants);
+    assert_eq!(code, 1, "{report:?}");
+    let mut listed = messages_of(&report, "scope file");
+    listed.sort();
+    assert_eq!(
+        listed,
+        [format!("{scan}:1: {reason}"), format!("{fill}:1: {reason}")]
+    );
+    assert_eq!(messages_of(&report, "reference"), Vec::<String>::new());
+}
+
+#[test]
 fn a_scoped_file_that_is_no_rust_is_refused_once() {
     let line = committed(FILL)
         .split(ANCHOR)
