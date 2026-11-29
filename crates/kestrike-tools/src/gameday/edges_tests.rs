@@ -20,6 +20,8 @@ use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::text::Text;
 
+type ValueEdit = Box<dyn Fn(&mut Value)>;
+
 const SEAL: &str = "injection/collected.json";
 
 const ZEROS: &str = "\"0000000000000000000000000000000000000000000000000000000000000000\"";
@@ -115,6 +117,7 @@ fn malformed_bytes_are_refused() {
         (object_less, "package.json is no object"),
     ];
     for (files, words) in &rows {
+        eprintln!("row: {words:?}");
         assert_holds(&load_refusal(files, words), words);
     }
 }
@@ -150,6 +153,7 @@ fn numbers_decode_to_their_literal_value_or_are_refused() {
         (&nines, "no time of the layout"),
     ];
     for (line, words) in refused {
+        eprintln!("row: {line:?}");
         let refusal = load_refusal(&appended("origin.jsonl", line.as_bytes()), line);
         assert_holds(&refusal, words);
         assert_holds(&refusal, "origin.jsonl line");
@@ -209,7 +213,7 @@ fn a_collection_shortened_after_the_seal_with_its_count_lowered_is_refused() {
     let judging = Judging::blocked_alone();
     let created = control("no-volume-created");
     let mut fixture = planted(&[&created]);
-    judging.assert_disproven(&fixture, &["no-volume-created"], "COMPLETED");
+    let first = judging.assert_disproven(&fixture, &["no-volume-created"], "COMPLETED");
     fixture.refresh();
     fixture.apply(Edit::Keep(Stale::Seal));
     without_row_at("provider.jsonl", 200)(&mut fixture);
@@ -219,7 +223,6 @@ fn a_collection_shortened_after_the_seal_with_its_count_lowered_is_refused() {
         "provider.jsonl differs from the bytes injection/collected.json seals",
         None,
     );
-    let first = judging.record(&planted(&[&created])).1;
     let shortened = without_row_at("provider.jsonl", 200);
     let sealed_again = planted(&[&created, &shortened]);
     let again = judging.assert_pair(&sealed_again, "COMPLETED", "HELD");
@@ -246,7 +249,7 @@ fn a_collection_shortened_after_the_seal_with_its_count_lowered_is_refused() {
     };
     let seal_at = |seal: &mut Value| update(seal, &[("time", float(399.5))]);
     let listed = |seal: &mut Value| update(seal, &[("files", value("[]"))]);
-    let rows: [(EntryEdit, &str); 7] = [
+    let rows: [(ValueEdit, &str); 7] = [
         (
             Box::new(unsealed("witness.jsonl")),
             "injection/collected.json seals no witness.jsonl",
@@ -265,6 +268,7 @@ fn a_collection_shortened_after_the_seal_with_its_count_lowered_is_refused() {
         (Box::new(listed), "files is no object"),
     ];
     for (edit, words) in &rows {
+        eprintln!("row: {words:?}");
         let fixture = resealed(&[], &|fixture: &mut Fixture| edit(fixture.file(SEAL)));
         judging.assert_refused(&fixture, words, None);
     }
@@ -360,9 +364,11 @@ fn the_seal_binds_every_mark_that_stood_when_it_was_written() {
         ),
     ];
     for (fixture, words) in &rows {
+        eprintln!("row: {words:?}");
         judging.assert_refused(fixture, words, None);
     }
     for stamp in [400, 429, 430] {
+        eprintln!("row: {stamp:?}");
         let fixture = restored_after_the_seal(stamp, &[]);
         judging.assert_pair(&fixture, "COMPLETED", "HELD");
     }
@@ -636,8 +642,19 @@ fn incomplete_or_inconsistent_evidence_is_refused() {
             .map(|(plant, words)| (plant, words.to_owned())),
     );
     assert_eq!(rows.len(), 52);
-    for (plant, words) in &rows {
-        judging.assert_refused(&planted(&[plant.as_ref()]), words, None);
+    let judged_alone = [
+        "differs from the digest in injection/roles.json",
+        "have no witness key",
+        "the target did not own",
+    ];
+    for (at, (plant, words)) in rows.iter().enumerate() {
+        eprintln!("row {at}: {words:?}");
+        let fixture = planted(&[plant.as_ref()]);
+        if judged_alone.contains(&words.as_str()) {
+            let loaded = fixture.load();
+            loaded.unwrap_or_else(|refusal| panic!("the loader takes {words}: {refusal}"));
+        }
+        judging.assert_refused(&fixture, words, None);
     }
     let mut files = Fixture::held().bytes();
     let package = files
@@ -652,15 +669,13 @@ fn incomplete_or_inconsistent_evidence_is_refused() {
     assert_holds(&refusal, "differs from the digest in injection/roles.json");
 }
 
-type EntryEdit = Box<dyn Fn(&mut Value)>;
-
 fn changed(catalog: &Value, edit: &dyn Fn(&mut Value)) -> Value {
     let mut catalog = catalog.clone();
     edit(gd2(&mut catalog));
     catalog
 }
 
-fn clause(at: usize) -> EntryEdit {
+fn clause(at: usize) -> ValueEdit {
     Box::new(move |entry: &mut Value| {
         let clause = &mut list_mut(field_mut(entry, "hypothesis"))[at];
         let longer = format!("{} within the run", strings_of(field(clause, "clause")));
@@ -668,7 +683,7 @@ fn clause(at: usize) -> EntryEdit {
     })
 }
 
-fn expected_replaced(from: &'static str, to: &'static str) -> EntryEdit {
+fn expected_replaced(from: &'static str, to: &'static str) -> ValueEdit {
     Box::new(move |entry: &mut Value| {
         let oracle = field_mut(entry, "oracle");
         let expected = strings_of(field(oracle, "expected")).replace(from, to);
@@ -689,9 +704,9 @@ fn a_gd2_text_other_than_the_rules_were_written_from_is_exit_2() {
     let judging = Judging::blocked_alone();
     let held = Fixture::held();
     judging.assert_pair(&held, "COMPLETED", "HELD");
-    let mut edits: Vec<(EntryEdit, &str)> =
+    let mut edits: Vec<(ValueEdit, &str)> =
         (0..5).map(|i| (clause(i), "hypothesis clauses")).collect();
-    let more: Vec<(EntryEdit, &str)> = vec![
+    let more: Vec<(ValueEdit, &str)> = vec![
         (
             Box::new(|e: &mut Value| {
                 let bound = text("re-enrollment-drain");
@@ -760,6 +775,7 @@ fn a_gd2_text_other_than_the_rules_were_written_from_is_exit_2() {
     edits.extend(more);
     assert_eq!(edits.len(), 16);
     for (edit, words) in &edits {
+        eprintln!("row: {words:?}");
         let catalog = changed(&judging.catalog, edit.as_ref());
         judging.assert_refused(&held, words, Some(&catalog));
     }
@@ -779,7 +795,8 @@ fn a_gd2_text_other_than_the_rules_were_written_from_is_exit_2() {
         },
         |c| update(c, &[("entries", value("{}"))]),
     ];
-    for edit in shapes {
+    for (at, edit) in shapes.into_iter().enumerate() {
+        eprintln!("row {at}");
         let mut shapeless = judging.catalog.clone();
         edit(&mut shapeless);
         let words = "holds no entries, budgets and run rule";
@@ -802,14 +819,19 @@ fn a_gd2_text_other_than_the_rules_were_written_from_is_exit_2() {
 fn mkfifo(path: &Path) {
     let made = std::process::Command::new("/usr/bin/mkfifo")
         .arg(path)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-    assert!(made.expect("mkfifo starts").success(), "the FIFO is made");
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("mkfifo starts");
+    assert!(
+        made.status.success(),
+        "the FIFO is made: {} {}",
+        made.status,
+        String::from_utf8_lossy(&made.stderr)
+    );
 }
 
-fn written(top: &Path, name: &str) -> std::path::PathBuf {
-    let root = top.join(name);
+fn written(top: &Path) -> std::path::PathBuf {
+    let root = top.join("evidence");
     Fixture::held().write(&root);
     root
 }
@@ -828,12 +850,12 @@ fn held_records(shard: &str) -> Value {
 #[test]
 fn the_reader_waits_on_no_fifo_follows_no_link_and_reads_no_file_outside_the_layout() {
     let top = Scratch::new("gameday-edges-fifo");
-    let root = written(&top.0, "evidence");
+    let root = written(&top.0);
     fs::remove_file(root.join("blockers.jsonl")).expect("the blockers go");
     mkfifo(&root.join("blockers.jsonl"));
     let fifo_root = root.clone();
     let (whole, alone) = within_deadline("the reads of the FIFO", move || {
-        let whole = read_refusal(read_evidence(&fifo_root, FILE_LIMIT, &bounds()), "the FIFO");
+        let whole = read_evidence(&fifo_root, FILE_LIMIT, &bounds());
         let what = Text::from("the FIFO");
         let alone = read_file(
             &fifo_root.join("blockers.jsonl"),
@@ -844,6 +866,7 @@ fn the_reader_waits_on_no_fifo_follows_no_link_and_reads_no_file_outside_the_lay
         );
         (whole, alone)
     });
+    let whole = read_refusal(whole, "the FIFO");
     assert_holds(&whole, "blockers.jsonl is a link or a special file");
     match alone {
         Err(ReadError::Refused(refusal)) => {
@@ -861,7 +884,7 @@ fn the_reader_waits_on_no_fifo_follows_no_link_and_reads_no_file_outside_the_lay
     }
 
     let top = Scratch::new("gameday-edges-unlisted");
-    let root = written(&top.0, "evidence");
+    let root = written(&top.0);
     let limit = fs::metadata(root.join("package.json"))
         .expect("the package stands")
         .len();
@@ -877,12 +900,18 @@ fn the_reader_waits_on_no_fifo_follows_no_link_and_reads_no_file_outside_the_lay
         refusal,
         format!("activations.jsonl holds more than {limit} bytes")
     );
-    fs::write(root.join("records/s9.jsonl"), &past).expect("the unlisted file is written");
+    let mut unlisted = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.join("records/s9.jsonl"))
+        .expect("the unlisted file is made");
+    std::io::Write::write_all(&mut unlisted, &past).expect("the unlisted file is written");
+    drop(unlisted);
     let refusal = read_refusal(read_evidence(&root, limit, &bounds()), "the unlisted file");
     assert_eq!(refusal, "records/s9.jsonl is no file of the layout");
 
     let top = Scratch::new("gameday-edges-swapped");
-    let root = written(&top.0, "evidence");
+    let root = written(&top.0);
     let takeover = control("takeover");
     planted(&[&takeover]).write(&top.0.join("other"));
     let swap = || {
@@ -907,7 +936,7 @@ fn the_reader_waits_on_no_fifo_follows_no_link_and_reads_no_file_outside_the_lay
     }
     let last = DEEP - deep.as_os_str().len() - 1;
     deep.push("e".repeat(last));
-    fs::rename(written(&top.0, "evidence"), &deep).expect("the evidence moves");
+    fs::rename(written(&top.0), &deep).expect("the evidence moves");
     assert_eq!(deep.as_os_str().len(), DEEP);
     assert!(deep.join("records").as_os_str().len() > 4095);
     let by_name = fs::read(deep.join("records/s1.jsonl")).map(|_| ());
@@ -964,7 +993,7 @@ fn version_values(row: &Value) -> Value {
     Value::Object(pinned)
 }
 
-fn history_from(versions: Vec<Changes>, pinned: Changes) -> impl Fn(&mut Fixture) {
+fn history_from(versions: Vec<Changes>) -> impl Fn(&mut Fixture) {
     move |fixture: &mut Fixture| {
         read_at(120)(fixture);
         let base = row(&[
@@ -979,7 +1008,6 @@ fn history_from(versions: Vec<Changes>, pinned: Changes) -> impl Fn(&mut Fixture
         rows.splice(0..0, made);
         let last = version_values(rows.last().expect("s5 holds a version"));
         *s5_pinned(fixture) = last;
-        update(s5_pinned(fixture), &pinned);
     }
 }
 
@@ -1006,11 +1034,11 @@ fn a_late_read_reads_from_the_last_version_before_the_stop_or_the_first_after_it
             ("attempts", int(3)),
         ],
     ];
-    let one = history_from(first_two.clone(), vec![]);
+    let one = history_from(first_two.clone());
     judging.assert_pair(&planted(&[&one]), "FAILED_TO_INJECT", "INCONCLUSIVE");
     let mut three = first_two;
     three.push(vec![("time", int(118)), ("attempts", int(4))]);
-    let two = history_from(three, vec![]);
+    let two = history_from(three);
     judging.assert_disproven(&planted(&[&two]), &["changes-hands-once"], "HALTED");
     let generation_at_112 = || {
         late_read(
@@ -1129,6 +1157,7 @@ fn a_late_read_leaves_a_version_within_the_clock_error_of_the_stop_undecided() {
         (int(113), "unobserved"),
         (float(113.25), "disproven"),
     ] {
+        eprintln!("row: {stamp:?}");
         let changed = late_read(
             vec![vec![("time", stamp.clone()), ("generation", int(6))]],
             vec![("generation", int(6))],
@@ -1162,6 +1191,7 @@ fn a_late_read_leaves_a_version_within_the_clock_error_of_the_stop_undecided() {
         ],
     ];
     for versions in kept {
+        eprintln!("row: {versions:?}");
         let last = versions.last().expect("a version").clone();
         let pinned = vec![
             (
@@ -1263,8 +1293,11 @@ fn a_late_read_leaves_a_version_within_the_clock_error_of_the_stop_undecided() {
         ],
         vec![("owner", text("h1")), ("attempts", int(2))],
     );
+    let keyless_fixture = planted(&[&error, &keyless]);
+    let loaded = keyless_fixture.load();
+    loaded.unwrap_or_else(|refusal| panic!("the loader takes the keyless s5: {refusal}"));
     judging.assert_refused(
-        &planted(&[&error, &keyless]),
+        &keyless_fixture,
         "owned shards ['s5'] have no witness key",
         None,
     );
@@ -1285,6 +1318,7 @@ fn a_late_read_leaves_a_version_within_the_clock_error_of_the_stop_undecided() {
         ]],
     ];
     for versions in needless {
+        eprintln!("row: {versions:?}");
         let last = versions.last().expect("a version").clone();
         let pinned: Changes = ["owner", "standby", "attempts"]
             .into_iter()
@@ -1325,6 +1359,7 @@ fn judged_at(
     versions: &[Changes],
 ) -> Vec<Value> {
     loaded.replace_member("clock_error_seconds", int(error));
+    assert!(versions.len() <= times.len(), "each version has a time");
     let mut rows = vec![first.clone()];
     for (v, stamp) in versions.iter().zip(times) {
         rows.push(with(&with(first, v), &[("time", stamp.clone())]));
@@ -1420,9 +1455,15 @@ fn a_late_reads_result_is_that_of_every_place_of_the_stop_among_the_undecided_ve
         let all = names(&["held", "disproven", "unobserved"]);
         assert_eq!(words, all, "{rule}");
     }
-    let guards: BTreeSet<String> = seen.iter().map(|s| format!("{:?}", s[3])).collect();
     let both = [Value::Null, named("others-keep-owner")];
-    assert_eq!(guards, both.iter().map(|g| format!("{g:?}")).collect());
+    assert!(
+        seen.iter().all(|s| both.contains(&s[3])),
+        "each guardrail is one of both"
+    );
+    assert!(
+        both.iter().all(|g| seen.iter().any(|s| s[3] == *g)),
+        "both guardrails occur"
+    );
 }
 
 fn activation(host: &'static str, epoch: i64, stamp: i64) -> impl Fn(&mut Fixture) {
@@ -1463,7 +1504,8 @@ fn one_owner_per_tenure_counts_a_conflict_with_an_observation_after_the_referenc
         &at_the_end,
         &version_at_the_end,
     ];
-    for plant in held {
+    for (at, plant) in held.into_iter().enumerate() {
+        eprintln!("row {at}");
         judging.assert_pair(&planted(&[plant]), "COMPLETED", "HELD");
     }
     let last_interval = activation("h4", 4, 399);
@@ -1604,6 +1646,7 @@ fn origin_load_joins_the_stops_cut_interval_to_the_next_and_reads_no_stop_from_a
         ),
     ];
     for (plants, graded) in &spans {
+        eprintln!("row: {graded:?}");
         let record = judging.assert_disproven(&planted(plants), &rules, "COMPLETED");
         let expected: Vec<String> = graded
             .iter()
@@ -1612,7 +1655,8 @@ fn origin_load_joins_the_stops_cut_interval_to_the_next_and_reads_no_stop_from_a
         assert_eq!(detail(&record, "origin-load"), expected);
     }
     let from_100 = flood(100.0, 40, "flood");
-    for plant in [&foreign as Plant<'_>, &unstopped] {
+    for (at, plant) in [&foreign as Plant<'_>, &unstopped].into_iter().enumerate() {
+        eprintln!("row {at}");
         let record = judging.assert_pair(
             &planted(&[plant, &from_100]),
             "FAILED_TO_INJECT",
@@ -1649,13 +1693,15 @@ fn listed(stamp: i64, callers: &'static [&'static str]) -> impl Fn(&mut Fixture)
     }
 }
 
-fn origin_at_the_end(fixture: &mut Fixture) {
-    let rows = fixture.rows("origin.jsonl");
-    for i in 0..80 {
-        rows.push(row(&[
-            ("time", int(400)),
-            ("key", text(&format!("img/end-{i}"))),
-        ]));
+fn origin_requests_at(stamp: i64) -> impl Fn(&mut Fixture) {
+    move |fixture: &mut Fixture| {
+        let rows = fixture.rows("origin.jsonl");
+        for i in 0..80 {
+            rows.push(row(&[
+                ("time", int(stamp)),
+                ("key", text(&format!("img/end-{i}"))),
+            ]));
+        }
     }
 }
 
@@ -1742,27 +1788,34 @@ fn blocked_after_the_takeover_write(fixture: &mut Fixture) {
     fixture.rows("blockers.jsonl").push(blocker);
 }
 
-fn later_baseline(fixture: &mut Fixture) {
-    update(
-        field_mut(fixture.package(), "baseline"),
-        &[("start", int(50))],
-    );
-    flood(190.0, 32, "edge")(fixture);
+fn baseline_from_50(edges: u32) -> impl Fn(&mut Fixture) {
+    move |fixture: &mut Fixture| {
+        update(
+            field_mut(fixture.package(), "baseline"),
+            &[("start", int(50))],
+        );
+        flood(190.0, edges, "edge")(fixture);
+    }
 }
 
 fn never_hit() -> impl Fn(&mut Fixture) {
     witness_rows("img/k3", &[("h2", int(142), "miss")])
 }
 
-fn never_hit_requested_at_the_end(fixture: &mut Fixture) {
-    never_hit()(fixture);
-    let request = row(&[("time", int(400)), ("key", text("img/k3"))]);
-    fixture.rows("origin.jsonl").push(request);
+fn never_hit_requested_at(stamp: i64) -> impl Fn(&mut Fixture) {
+    move |fixture: &mut Fixture| {
+        never_hit()(fixture);
+        let request = row(&[("time", int(stamp)), ("key", text("img/k3"))]);
+        fixture.rows("origin.jsonl").push(request);
+    }
 }
 
 #[test]
 fn each_rule_reads_its_window_from_its_first_instant_to_its_last_interval() {
     let judging = Judging::blocked_alone();
+    let later_baseline = baseline_from_50(32);
+    let origin_at_the_end = origin_requests_at(400);
+    let never_hit_requested_at_the_end = never_hit_requested_at(400);
     let baseline_end = edit(Edit::Set("package.json", "baseline:end", "110"));
     let stopped_at_the_request = stopped_at(int(110));
     let epoch_two = |fixture: &mut Fixture| {
@@ -1903,6 +1956,7 @@ fn each_rule_reads_its_window_from_its_first_instant_to_its_last_interval() {
     );
     assert_eq!(rows.len(), 22);
     for (name, plant, rules) in &rows {
+        eprintln!("row: {name:?}");
         let fixture = planted(&[*plant]);
         let record = if rules.is_empty() {
             judging.assert_pair(&fixture, "COMPLETED", "HELD")
@@ -1919,12 +1973,40 @@ fn each_rule_reads_its_window_from_its_first_instant_to_its_last_interval() {
             );
         }
     }
-    let reconciler_call = listed(399, &["reconciler"]);
     let rules = ["no-volume-created"];
-    let record = judging.assert_disproven(&planted(&[&reconciler_call]), &rules, "COMPLETED");
+    for stamp in [100, 399] {
+        let reconciler_call = listed(stamp, &["reconciler"]);
+        let fixture = planted(&[&reconciler_call]);
+        let record = judging.assert_disproven(&fixture, &rules, "COMPLETED");
+        assert_eq!(
+            guard_of(&record, "no-volume-created"),
+            named("no-volume-created"),
+            "{stamp}"
+        );
+    }
+    let before_the_end = origin_requests_at(399);
+    let record =
+        judging.assert_disproven(&planted(&[&before_the_end]), &["origin-load"], "COMPLETED");
     assert_eq!(
-        guard_of(&record, "no-volume-created"),
-        named("no-volume-created")
+        detail(&record, "origin-load"),
+        ["[370, 400) holds 82 origin requests in 30 s against the baseline's 11 in 100 s"]
+    );
+    let requested_before_the_end = never_hit_requested_at(399);
+    let rules = ["no-origin-before-hit", "witness-first-hit"];
+    judging.assert_disproven(&planted(&[&requested_before_the_end]), &rules, "COMPLETED");
+    let held_baseline = judging.assert_pair(&planted(&[&later_baseline]), "COMPLETED", "HELD");
+    assert_eq!(
+        detail(&held_baseline, "origin-load"),
+        [
+            "each interval from 112 stays within 1 requests/s above the baseline's 5 requests in 50 s"
+        ]
+    );
+    let past_the_bound = baseline_from_50(33);
+    let record =
+        judging.assert_disproven(&planted(&[&past_the_bound]), &["origin-load"], "COMPLETED");
+    assert_eq!(
+        detail(&record, "origin-load"),
+        ["[190, 220) holds 34 origin requests in 30 s against the baseline's 5 in 50 s"]
     );
 }
 
@@ -1944,6 +2026,7 @@ fn a_witness_keys_origin_requests_count_from_the_stop_to_its_first_hit() {
         (float(140.5), false),
         (float(111.5), false),
     ] {
+        eprintln!("row: {stamp:?}");
         let at = stamp.clone();
         let request = move |fixture: &mut Fixture| origin_sorted(fixture, at.clone(), "img/k1");
         let fixture = planted(&[&request]);
@@ -2020,14 +2103,16 @@ fn a_catalog_that_sets_one_budget_bounds_that_rule_alone() {
             vec!["origin-load", "standby-again"],
         ),
     ] {
+        eprintln!("row: {budget:?}");
         let mut judging = Judging::blocked_alone();
         let budgets = field_mut(&mut judging.catalog, "budgets");
         update(field_mut(budgets, budget), &[("value", int(set))]);
-        let judged = judging.judged(&planted(&[&origin, &drained_late]));
-        let Some(record) = judged.record else {
-            panic!("the judge refused: {}", judged.refusal.unwrap_or_default());
-        };
+        let (_, record) = judging.record(&planted(&[&origin, &drained_late]));
         assert_eq!(results(&record, "disproven"), names(&disproven), "{budget}");
+        if budget == "origin-load" {
+            assert_eq!(result(&record, "origin-load"), text("held"));
+            assert_eq!(result(&record, "standby-again"), text("held"));
+        }
         let other = if budget == "origin-load" {
             "re-enrollment-drain"
         } else {
@@ -2048,6 +2133,10 @@ fn a_catalog_that_sets_one_budget_bounds_that_rule_alone() {
             "{budget}"
         );
     }
+    let unset = Judging::blocked_alone();
+    let (_, record) = unset.record(&planted(&[&origin, &drained_late]));
+    assert_eq!(results(&record, "disproven"), names(&["origin-load"]));
+    assert_eq!(result(&record, "standby-again"), text("held"));
 }
 
 #[test]
@@ -2076,6 +2165,7 @@ fn a_late_roles_read_keeps_the_changes_committed_after_the_stop() {
         (&owners, "changes-hands-once"),
     ];
     for (plant, rule) in rows {
+        eprintln!("row: {rule:?}");
         let record = judging.assert_disproven(&planted(&[plant]), &[rule], "HALTED");
         let reach = strings(field(field(&record, "reach"), "detail"));
         let late = "the roles were read at or after the stop".to_owned();
@@ -2106,6 +2196,7 @@ fn a_reach_whose_roles_precede_the_windows_or_name_the_target_as_a_standby_fails
         (&alias, "reports the target's"),
     ];
     for (plant, words) in rows {
+        eprintln!("row: {words:?}");
         let record = judging.assert_pair(&planted(&[plant]), "FAILED_TO_INJECT", "INCONCLUSIVE");
         let reach = strings(field(field(&record, "reach"), "detail"));
         assert!(reach.iter().any(|line| line.contains(words)), "{reach:?}");
