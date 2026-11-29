@@ -1214,8 +1214,12 @@ fn cancelled_no_effect(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     judge_cancelled(world, Some(UploadOutcome::NotStarted))
 }
 
+/// Judges the cancelled upload's `outcome` and retires the upload. The
+/// wire ID its frames carry is kept first, while the client still holds
+/// the upload, for the step that judges its successor's.
 fn judge_cancelled(world: &mut Mixed<'_, '_, '_>, outcome: Option<UploadOutcome>) -> u64 {
     let id = world.history.put.expect("a PUT");
+    attempt(world, 0, id);
     if outcome == Some(UploadOutcome::NotStarted) {
         return fail(
             world,
@@ -1360,21 +1364,22 @@ fn retire_cancelled(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     }
 }
 
-/// The successor upload takes a wire identity the cancelled one never had:
-/// on the same slot a higher generation, so no late frame of the cancelled
-/// upload names it.
-fn successor_put(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+/// Starts the successor upload and judges the wire identity `named` gives
+/// it against the cancelled upload's, both as their frames carry them: on
+/// the cancelled upload's wire slot it carries a higher generation, so no
+/// late frame of the cancelled upload names it.
+fn successor_put_named(world: &mut Mixed<'_, '_, '_>, now: u64, named: fn(u64, u64) -> u64) -> u64 {
     let old = world.history.put.expect("a PUT");
+    let old_wire = kept_wire(world, 0, old).expect("the wire ID kept at the cancelled outcome");
     if put_begin_with(world, CacheVersion(0), version_c(), LABEL_C, now) == STAY {
         return STAY;
     }
     let id = world.history.put.expect("the successor");
-    let fresh = if id.slot() == old.slot() {
-        id.generation() > old.generation()
-    } else {
-        id.wire() != old.wire()
-    };
-    if !fresh {
+    let wire = attempt(world, 0, id);
+    if took_identity(
+        RequestId::from_wire(old_wire),
+        RequestId::from_wire(named(wire, old_wire)),
+    ) {
         return fail(
             world,
             Obligation::History,
@@ -1382,6 +1387,17 @@ fn successor_put(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         );
     }
     mark(world, "the successor upload took a fresh wire identity")
+}
+
+fn successor_put(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    successor_put_named(world, now, |id, _| id)
+}
+
+/// A control: the successor upload is judged under the cancelled upload's
+/// wire identity, as a stale successor that late frames of the cancelled
+/// upload reach.
+fn successor_put_stale(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    successor_put_named(world, now, |_, old| old)
 }
 
 /// The uploading peer's requests drained: the cancelled upload's request
@@ -1416,8 +1432,10 @@ fn attempt(world: &mut Mixed<'_, '_, '_>, actor: usize, id: RequestId) -> u64 {
     if let Some(wire) = kept_wire(world, actor, id) {
         return wire;
     }
-    let wire = world.scene.clients[actor]
+    let client = &world.scene.clients[actor];
+    let wire = client
         .get_wire(id)
+        .or_else(|| client.put_wire(id))
         .expect("a request's first use names it while it is live");
     world.history.attempts.push((actor, id, wire));
     wire
@@ -1454,7 +1472,7 @@ fn successor_get_named(
     let wire = attempt(world, 1, started);
     let id = RequestId::from_wire(named(wire, old_wire));
     let old = RequestId::from_wire(old_wire);
-    if id.slot() == old.slot() && id.generation() <= old.generation() {
+    if took_identity(old, id) {
         return fail(
             world,
             Obligation::History,
@@ -1465,6 +1483,35 @@ fn successor_get_named(
         mark(world, "successor reused the slot at a higher generation");
     }
     1
+}
+
+/// Whether `new` names the slot of `old` at a generation not above it.
+fn took_identity(old: RequestId, new: RequestId) -> bool {
+    new.slot() == old.slot() && new.generation() <= old.generation()
+}
+
+/// The premise of `h2-get-beside`, read from the wire IDs the two GETs'
+/// frames carry.
+const OTHER_SLOT: &str = "the second GET took another wire slot beside its live predecessor";
+
+/// Issues client 1's second GET of key 1 while its predecessor is live.
+/// The second GET on another wire slot is the history's premise. A refused
+/// GET leaves the step to run again.
+fn second_beside_predecessor(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let predecessor = world.gets[1].as_ref().expect("the predecessor").id;
+    let old = RequestId::from_wire(attempt(world, 1, predecessor));
+    let Ok(started) = world.scene.clients[1].get(key(1), 0, 1 << 20, now, super::WAIT_US) else {
+        return STAY;
+    };
+    world.history.ids.push(started);
+    let new = RequestId::from_wire(attempt(world, 1, started));
+    premised(world, new.slot() != old.slot(), OTHER_SLOT)
+}
+
+/// Ready once the owner holds both of client 1's GETs active, so the count
+/// the cancel is judged against includes the second GET.
+fn both_admitted(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    world.scene.owner.peer_census(PeerId(1)).active == 2
 }
 
 fn successor_decided(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
@@ -2517,6 +2564,13 @@ const H1_PUT_PAST_MANIFEST_UNOFFERED: [Step; 6] = [
 /// H2 for GET: a held read's GET cancelled, its request kept until the
 /// read's late terminal, then a successor on the same wire slot at a higher
 /// generation reading the resident version exactly.
+///
+/// Property of the successor's wire identity: the `client_namespace` module
+/// documentation, "a slot reused by any operation carries a higher
+/// generation", whose tests the obligation record
+/// `wire-identity-bounds-every-effect` of `verification/obligations.json`
+/// lists. The successor's step judges it through the rule text "a successor
+/// took its predecessor's wire identity" of `narrate/rules.rs`.
 const H2_GET: [Step; 10] = [
     step("arm", always, arm),
     step("old-get", active_get, old_get),
@@ -2558,9 +2612,43 @@ const H2_GET_EARLY: [Step; 10] = replaced(
     step("cancel-released", cancel_received, cancel_released),
 );
 
+/// The steps of H2 for GET with the second GET issued before the cancel,
+/// while its predecessor still holds its wire slot. That the second GET
+/// takes another wire slot is a premise, which ends the run unsuccessful
+/// when it does not form. The cancel waits until the owner admitted the
+/// second GET, and the transmit references are released before the drain,
+/// as H1 releases them, because the second GET's DATA is sent while the
+/// history withholds them.
+///
+/// Property: a cancelled GET keeps its request until the device ends the
+/// read it holds, here with a second request of the client live, and the
+/// second GET reads the resident version exactly through the cancel and
+/// the drain. The history judges the first through the rule text "a cancel
+/// released custody before the read's terminal" and the second through "a
+/// successor's result came from its predecessor", whose second GET stands
+/// beside its predecessor here. Both texts are in `narrate/rules.rs`,
+/// `h2-get` judges both, and the obligation record
+/// `composed-custody-histories-hold-their-witnesses-and-replay` of
+/// `verification/obligations.json` lists their controls.
+const H2_GET_BESIDE: [Step; 11] = [
+    step("arm", always, arm),
+    step("old-get", active_get, old_get),
+    step("old-read-held", read_held, mark_read_held),
+    step("second-get", active_get, second_beside_predecessor),
+    step("cancel", both_admitted, cancel_old),
+    step("cancel-kept", cancel_received, cancel_kept),
+    step("release-old-read", always, release_reads),
+    step("second-read", successor_decided, successor_get_exact),
+    step("release-nic", always, release_nic),
+    step("drained", drained, mark_drained),
+    JUDGE,
+];
+
 /// H2 for PUT: an upload abandoned with its DATA accepted while the GET's
-/// read is held; the upload's successor uploads again on a higher
-/// generation and publishes.
+/// read is held; the upload's successor uploads again under a wire identity
+/// the abandoned upload never had and publishes. The successor's wire
+/// identity is judged under the property the documentation of `H2_GET`
+/// cites.
 const H2_PUT: [Step; 20] = [
     step("arm", always, arm_writes),
     step("old-get", active_get, old_get),
@@ -2588,6 +2676,12 @@ const H2_PUT_NO_EFFECT: [Step; 20] = replaced(
     H2_PUT,
     "cancelled-outcome",
     step("cancelled-no-effect", put_decided, cancelled_no_effect),
+);
+
+const H2_PUT_STALE: [Step; 20] = replaced(
+    H2_PUT,
+    "successor-put",
+    step("successor-put-stale", active_put, successor_put_stale),
 );
 
 /// H2 for PUT, a supply after the cancel: a three-fragment upload is
@@ -3281,6 +3375,15 @@ const H2_WITNESSES: &[&str] = &[
     "successor reused the slot at a higher generation",
     "qualified exact read",
 ];
+const H2_BESIDE_WITNESSES: &[&str] = &[
+    "old read held",
+    OTHER_SLOT,
+    "held read cancelled",
+    "the owner ended the cancelled request",
+    "cancel kept custody",
+    "qualified exact read",
+    "the cancelled request drained after its terminal",
+];
 const H2_PUT_WITNESSES: &[&str] = &[
     "old read held",
     "upload DATA supplied",
@@ -3572,7 +3675,7 @@ impl History {
     }
 }
 
-pub(crate) const HISTORIES: [History; 63] = [
+pub(crate) const HISTORIES: [History; 65] = [
     history("h1-get", &H1_GET, H1_WITNESSES, H1, Expect::Pass),
     control(
         history(
@@ -3752,6 +3855,13 @@ pub(crate) const HISTORIES: [History; 63] = [
         ],
     ),
     history(
+        "h2-get-beside",
+        &H2_GET_BESIDE,
+        H2_BESIDE_WITNESSES,
+        CUSTODY_HISTORY,
+        Expect::Pass,
+    ),
+    history(
         "h2-get-uncancelled",
         &H2_GET_UNCANCELLED,
         H2_WITNESSES,
@@ -3786,6 +3896,28 @@ pub(crate) const HISTORIES: [History; 63] = [
             "owner write held",
             "upload cancelled with its DATA accepted",
             "cancel kept custody",
+        ],
+    ),
+    control(
+        uploading(
+            history(
+                "h2-put-stale",
+                &H2_PUT_STALE,
+                H2_PUT_WITNESSES,
+                CUSTODY_HISTORY,
+                Expect::Violation(
+                    Obligation::History,
+                    "a successor took its predecessor's wire identity",
+                ),
+            ),
+            2,
+        ),
+        &[
+            "owner write held",
+            "upload cancelled with its DATA accepted",
+            "cancel kept custody",
+            "the cancelled upload's outcome matched its phase",
+            "the cancelled request drained after its terminal",
         ],
     ),
     control(
@@ -4814,6 +4946,66 @@ mod tests {
         }
     }
 
+    /// The successor history and its counterpart beside a live predecessor
+    /// end as declared and replay equal at the pinned roots. Passing
+    /// requires completion: a run that a refused GET holds at its step until
+    /// a limit records no failure.
+    #[test]
+    fn the_successor_histories_pass_at_pinned_roots() {
+        for name in ["h2-get", "h2-get-beside"] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(history.expect, Expect::Pass, "{name}");
+            for root in [1, 250, 500] {
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// The controls of the GET's and the upload's successor identity check
+    /// end in the violation and replay equal under the same three roots.
+    #[test]
+    fn a_successor_judged_under_its_predecessors_identity_fails_under_pinned_roots() {
+        for name in ["h2-get-stale", "h2-put-stale"] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(
+                history.expect,
+                Expect::Violation(
+                    crate::oracle::Obligation::History,
+                    "a successor took its predecessor's wire identity",
+                ),
+                "{name}"
+            );
+            for root in [1, 250, 500] {
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// The upload's successor passes under the same three roots with its
+    /// wire identity read from its frames' ID.
+    #[test]
+    fn an_upload_successor_passes_under_pinned_roots() {
+        let name = "h2-put";
+        let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+        assert_eq!(history.expect, Expect::Pass, "{name}");
+        for root in [1, 250, 500] {
+            ends_as_declared_at(history, root);
+        }
+    }
+
+    /// The reading refuses an equal or lower generation on the
+    /// predecessor's slot and accepts a higher generation there and any
+    /// generation on another slot.
+    #[test]
+    fn the_reading_refuses_a_reused_identity_on_one_slot_only() {
+        let wire =
+            |slot: u64, generation: u64| super::RequestId::from_wire(slot << 48 | generation);
+        let old = wire(3, 7);
+        let verdicts = [wire(3, 7), wire(3, 6), wire(3, 8), wire(4, 7), wire(4, 0)]
+            .map(|new| super::took_identity(old, new));
+        assert_eq!(verdicts, [true, true, false, false, false]);
+    }
+
     /// The duplicated-charge control fails through its rule under roots
     /// whose owner had sent the saturating peer no frame when the other
     /// peer's read was judged: its planted charge counts the datagrams the
@@ -4956,6 +5148,11 @@ mod tests {
                 "h2-put-no-effect",
                 History,
                 "a cancelled upload whose DATA was accepted claimed no effect",
+            ),
+            (
+                "h2-put-stale",
+                History,
+                "a successor took its predecessor's wire identity",
             ),
             (
                 "h2-put-cancelled-judged-accepted",
