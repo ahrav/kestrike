@@ -10,6 +10,7 @@ mod catalog;
 mod constants;
 mod evidence;
 mod exact;
+mod facts;
 mod layout;
 mod listing;
 mod order;
@@ -30,6 +31,10 @@ pub use evidence::{
     Evidence, admit, collected, layout_of, load_evidence, package_of, read_evidence,
 };
 pub use exact::{exact, shown};
+pub use facts::{
+    BUDGETS, Budget, Facts, History, Observed, Reach, Reading, RuleResult, Word, bounds,
+    found_or_held, in_run, inside, observed, placed, reach, reading, takeover_write,
+};
 pub use layout::{LAYOUT, REQUEST, VERSION, VERSION_FIELDS, layout};
 pub use listing::{entries, open_dir};
 pub use order::{ends_observation, later, ordered};

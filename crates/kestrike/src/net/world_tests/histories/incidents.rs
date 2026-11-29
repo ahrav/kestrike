@@ -8,7 +8,9 @@ use super::super::super::owner_tests::client_config;
 use super::super::super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 pub(crate) mod descending;
 pub(super) mod unknowns;
+use crate::storage::FillPublishError;
 use crate::storage::device::sim::Unwind;
+use crate::storage::owner_fixture::set_clock;
 
 const EXPIRY_S: u64 = 1;
 
@@ -4989,7 +4991,431 @@ const I14_ONE_WITNESSES: &[&str] = &[
 
 const I14: &[Obligation] = &[Obligation::History];
 
-pub(crate) const INCIDENTS: [History; 95] = [
+/// I15: a PUT frame that carries a live upload's wire identity and another
+/// key does not act on that upload. The oracle's attempt checker holds the
+/// rule "the rows of one attempt name two keys"; the owner keeps it for a
+/// live upload by answering such a frame `ConflictingRequest`. Both
+/// histories upload one object under key 1 with no GET beside it. A link
+/// rule holds the first PUT BEGIN toward the owner for
+/// [`I15_SLOW_TURNS`] link turns, so a step reads the BEGIN's header from
+/// the link, and a later step, once the client holds the upload's fill
+/// serial, counts the uploading peer's active requests at the owner.
+/// `i15-put-cancel-naming-another-key` then injects an authenticated PUT
+/// CANCEL toward the owner that carries the BEGIN's session and request
+/// id, the upload's serial, the client's next send sequence and key 2.
+/// Once the owner has sent the client a PUT ERROR, fewer active requests
+/// of the peer than at the injection fail: the frame that named key 2
+/// ended the attempt that began under key 1. The upload then prepares,
+/// supplies and must publish. `i15-put-nothing-injected` runs the same
+/// steps with nothing injected. A premise that does not form ends the run
+/// unsuccessful under its name: the step read a PUT BEGIN of key 1 from
+/// the link, the owner held an active request of the peer when the
+/// client held the serial, and the owner sent the PUT ERROR within
+/// `CANCEL_BOUND_US` of the injection. The injection follows the BEGIN by
+/// the link's delay and the owner's AUTHORITY, so that bound ends before
+/// the upload's deadline, where the owner sends a PUT ERROR too.
+/// `i15-put-cancel-ended-the-upload` is a control: it runs the steps of
+/// `i15-put-cancel-naming-another-key` with the injected CANCEL naming
+/// key 1, the upload's own key. The owner ends the
+/// upload on that frame, which lowers the peer's active requests below
+/// their number at the injection and fails the check. An owner that
+/// accepted the CANCEL naming key 2 would fail it the same way.
+const I15_SLOW_TURNS: u64 = 4;
+
+/// The uploading client's peer at the owner.
+const I15_UPLOADER: PeerId = PeerId(0);
+
+const I15_ARMED: &str = "the link held the first BEGIN";
+const I15_LEARNED: &str = "the BEGIN's header was read from the link";
+const I15_LIVE: &str = "the owner held the upload when the client held its serial";
+const I15_INJECTED: &str = "a CANCEL naming another key was injected";
+const I15_INJECTED_OWN: &str = "a CANCEL naming the upload's key was injected";
+const I15_ANSWERED: &str = "the owner answered the injected CANCEL";
+const I15_KEPT: &str = "the owner kept the peer's active requests";
+
+/// The first PUT BEGIN toward the owner waits [`I15_SLOW_TURNS`] turns,
+/// 400 us, below the client's first retransmission; every other frame is
+/// carried as sent. The chain is tapped after its rule, so the link
+/// captures each frame it carries.
+fn i15_slow_begin(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let begin = Selector::All(vec![
+        Selector::Kind(Kind::PutBegin),
+        Selector::Toward(OWNER_SIDE),
+    ]);
+    set_rules(
+        world,
+        vec![Rule::new(begin, Effect::Delay(I15_SLOW_TURNS)).window(0, 1)],
+    );
+    mark(world, I15_ARMED)
+}
+
+/// The header of the newest frame in flight toward the owner, when that
+/// frame is the upload's PUT BEGIN.
+fn i15_begin_in_flight(world: &Mixed<'_, '_, '_>) -> Option<super::super::super::frame::Header> {
+    let crc = crate::storage::Crc32c::detect();
+    world.scene.nets[0]
+        .borrow()
+        .peek(OWNER_SIDE)
+        .and_then(|bytes| {
+            super::super::super::frame::parse(crc, &bytes, false)
+                .ok()
+                .map(|frame| frame.header())
+        })
+        .filter(|header| header.kind == Kind::PutBegin && header.key == key(1))
+}
+
+fn i15_begin_sent(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    world.scene.nets[0].borrow().pending(OWNER_SIDE) > 0
+}
+
+/// Keeps the BEGIN's header while the link holds the frame.
+fn i15_learn(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let Some(begin) = i15_begin_in_flight(world) else {
+        world.first.record(Failure::Unsuccessful(I15_LEARNED));
+        return 0;
+    };
+    world.history.learned = Some(begin);
+    mark(world, I15_LEARNED)
+}
+
+/// The upload's fill serial, once the client took the owner's AUTHORITY.
+fn i15_serial(world: &Mixed<'_, '_, '_>) -> Option<u64> {
+    let id = world.history.put?;
+    world.scene.clients[0]
+        .put_receipt(id)
+        .map(|(serial, _, _)| serial)
+        .filter(|&serial| serial != 0)
+}
+
+fn i15_authorized(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    i15_serial(world).is_some()
+}
+
+/// PUT ERRORs the owner has sent the uploading client.
+fn i15_errors(world: &Mixed<'_, '_, '_>) -> usize {
+    world.scene.nets[0]
+        .borrow()
+        .rules()
+        .captures()
+        .iter()
+        .filter(|capture| capture.toward == CLIENT && capture.kind == Some(Kind::PutError))
+        .count()
+}
+
+/// Keeps the uploading peer's active requests at the owner, the PUT
+/// ERRORs sent so far and the time the wait for the owner's answer
+/// begins. The premise forms when the owner holds an active request of
+/// the peer: the upload it authorized.
+fn i15_count_live(world: &mut Mixed<'_, '_, '_>, now: u64) -> bool {
+    let active = world.scene.owner.peer_census(I15_UPLOADER).active;
+    world.history.cancelled = Some((I15_UPLOADER, active));
+    world.history.results = i15_errors(world);
+    world.history.since = now;
+    if active == 0 {
+        world.first.record(Failure::Unsuccessful(I15_LIVE));
+        return false;
+    }
+    mark(world, I15_LIVE);
+    true
+}
+
+/// The count alone, with nothing injected.
+fn i15_hold(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if !i15_count_live(world, now) {
+        return 0;
+    }
+    world.history.marks.len() as u64
+}
+
+/// The injected CANCEL keeps the learned BEGIN's session and request id
+/// and uses the live upload's serial for either key. The history and its
+/// control inject CANCEL frames that differ only in `key`.
+fn i15_inject(
+    world: &mut Mixed<'_, '_, '_>,
+    named: [u8; 32],
+    witness: &'static str,
+    now: u64,
+) -> u64 {
+    if !i15_count_live(world, now) {
+        return 0;
+    }
+    let begin = world.history.learned.expect("the BEGIN's header");
+    let serial = i15_serial(world).expect("the guard saw the serial");
+    let named = super::super::super::frame::Header {
+        sequence: begin.sequence + 1,
+        key: named,
+        ..begin
+    };
+    let (cancel, _) = super::super::super::frame_tests::put_frame(Kind::PutCancel, &named);
+    let cancel = super::super::super::frame::Header {
+        allocation: serial,
+        ..cancel
+    };
+    world.scene.inject(0, &cancel);
+    // The owner rejects a second frame at `cancel.sequence` as a
+    // duplicate, so the client sends PREPARE at `cancel.sequence + 1`.
+    // The owner is peer 0 of the client's sessions.
+    world.scene.clients[0]
+        .sessions_mut()
+        .set_send(PeerId(0), cancel.sequence + 1);
+    mark(world, witness)
+}
+
+fn i15_inject_other_key(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i15_inject(world, key(2), I15_INJECTED, now)
+}
+
+/// In the control, the CANCEL names the upload's own key, so the owner
+/// ends the upload.
+fn i15_inject_own_key(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i15_inject(world, key(1), I15_INJECTED_OWN, now)
+}
+
+/// The owner sent the client a PUT ERROR after the injection, or the
+/// wait for one passed [`CANCEL_BOUND_US`].
+fn i15_answered(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    i15_errors(world) > world.history.results || now > world.history.since + CANCEL_BOUND_US
+}
+
+/// Judges the peer's active requests once the owner answered. The premise
+/// forms when the owner sent the client a PUT ERROR within
+/// [`CANCEL_BOUND_US`] of the injection: its answer to the injected frame,
+/// since the upload's own frames since then are none and the PUT ERROR
+/// the owner sends at the upload's deadline falls after the bound.
+fn i15_answer_kept(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let answered =
+        i15_errors(world) > world.history.results && now <= world.history.since + CANCEL_BOUND_US;
+    if premised(world, answered, I15_ANSWERED) == 0 {
+        return 0;
+    }
+    i15_kept(world, now)
+}
+
+/// The uploading peer has as many active requests at the owner as when
+/// they were counted. Fewer means the owner ended the attempt on a frame
+/// that names another key than its BEGIN.
+fn i15_kept(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let (peer, before) = world.history.cancelled.expect("the count");
+    if world.scene.owner.peer_census(peer).active < before {
+        return fail(
+            world,
+            Obligation::History,
+            "the rows of one attempt name two keys",
+        );
+    }
+    mark(world, I15_KEPT)
+}
+
+const I15_OTHER_KEY: [Step; 9] = [
+    step("slow-begin", always, i15_slow_begin),
+    step("put-begin", active_put, put_begin),
+    step("learn", i15_begin_sent, i15_learn),
+    step("inject", i15_authorized, i15_inject_other_key),
+    step("answered", i15_answered, i15_answer_kept),
+    step("put-prepare", always, put_prepare),
+    step("put-supply", always, put_supply),
+    step("put-result", put_decided, put_published),
+    JUDGE,
+];
+
+const I15_NOTHING_INJECTED: [Step; 9] = [
+    step("slow-begin", always, i15_slow_begin),
+    step("put-begin", active_put, put_begin),
+    step("learn", i15_begin_sent, i15_learn),
+    step("hold", i15_authorized, i15_hold),
+    step("kept", always, i15_kept),
+    step("put-prepare", always, put_prepare),
+    step("put-supply", always, put_supply),
+    step("put-result", put_decided, put_published),
+    JUDGE,
+];
+
+const I15_OWN_KEY: [Step; 9] = replaced(
+    I15_OTHER_KEY,
+    "inject",
+    step("inject-own-key", i15_authorized, i15_inject_own_key),
+);
+
+const I15_OTHER_KEY_WITNESSES: &[&str] = &[
+    I15_ARMED,
+    I15_LEARNED,
+    I15_LIVE,
+    I15_INJECTED,
+    I15_ANSWERED,
+    I15_KEPT,
+    "upload DATA supplied",
+    "upload published",
+];
+
+const I15_OWN_KEY_PREMISE: &[&str] = &[I15_LIVE, I15_INJECTED_OWN];
+
+const I15_NOTHING_WITNESSES: &[&str] = &[
+    I15_ARMED,
+    I15_LEARNED,
+    I15_LIVE,
+    I15_KEPT,
+    "upload DATA supplied",
+    "upload published",
+];
+
+const I15: &[Obligation] = &[Obligation::History];
+
+const I16_WRITTEN: &str = "the fill was written";
+const I16_REFUSED: &str = "the publication was refused ClockUnavailable";
+const I16_PUBLISHED: &str = "the replacement was published";
+const I16_ONLY_THE_CLOCK: &str = "the publication met the absent clock sample alone";
+
+/// I16: a publication is acknowledged only with a clock sample. A written
+/// fill published while the storage's clock gives no sample is refused
+/// `ClockUnavailable` and publishes nothing: a later GET of the key reads
+/// the incumbent, the first version, exactly. The rule is the oracle's "a
+/// publication acknowledged without a clock sample", which
+/// `oracle/candidates.rs` raises for an acknowledged publication whose row
+/// carries no clock sample; the publishing step fails `Obligation::History`
+/// with the same rule when the publication returns a lease. Any other
+/// refusal means the absent sample was not what the publication met, and
+/// the run ends unsuccessful under that name.
+///
+/// The scene publishes the first version under key 1 before the run and
+/// leaves it visible. The owner reserves a local fill of the replacement,
+/// streams its whole payload and waits until no write of it is outstanding.
+/// That the fill was written is the premise of both histories: a
+/// publication of an unwritten fill is refused for another reason. In the
+/// publishing step the storage's clock is armed with one absent sample,
+/// which lasts for that step because the world arms the clock again at
+/// every turn. `i16-publish-with-clock-sample` runs the same steps under
+/// the turn's clock sample: the publication succeeds, which is its premise,
+/// and the later GET reads the replacement exactly.
+/// `i16-publish-judged-unsampled` is a control: it runs the steps of
+/// `i16-publish-with-clock-sample` and judges its publication with
+/// `i16_judge_unsampled`, as `i16-publish-without-clock-sample` does,
+/// using the clock sample the turn armed. The control rejects the lease
+/// returned by the publishing step.
+///
+/// `i16_written_fill` takes the fill the history holds and marks
+/// [`I16_WRITTEN`]. Every step that calls it waits on `fill_written`, and
+/// the turn that runs the step reads that condition with no event between
+/// the reading and the step, so the fill has no write outstanding. While a
+/// write stays outstanding the step stays unready, and a run that never
+/// readies it ends inconclusive at one of the turn loop's limits.
+fn i16_written_fill<'s, 'm>(world: &mut Mixed<'_, 's, 'm>) -> WritableFill<'s, 'm, TestPlatform> {
+    let fill = world.history.fill.take().expect("a written fill");
+    mark(world, I16_WRITTEN);
+    fill
+}
+
+fn i16_judge_unsampled<'s, 'm>(
+    world: &mut Mixed<'_, 's, 'm>,
+    fill: WritableFill<'s, 'm, TestPlatform>,
+    now: u64,
+) -> u64 {
+    let published = world.scene.owner.publish_fill(
+        fill,
+        ticks(now + 60 * super::super::SECOND_US),
+        2,
+        &mut budget(),
+    );
+    world.owner_due = now;
+    match published {
+        Ok(lease) => {
+            world.history.lease = Some(lease);
+            fail(
+                world,
+                Obligation::History,
+                "a publication acknowledged without a clock sample",
+            )
+        }
+        Err(FillPublishError::ClockUnavailable) => mark(world, I16_REFUSED),
+        Err(_) => {
+            world
+                .first
+                .record(Failure::Unsuccessful(I16_ONLY_THE_CLOCK));
+            0
+        }
+    }
+}
+
+/// Publishes the written fill with an expiry a minute ahead while the
+/// storage's clock gives no sample.
+fn i16_publish_unsampled(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let fill = i16_written_fill(world);
+    set_clock(world.storage(), &[None]);
+    i16_judge_unsampled(world, fill, now)
+}
+
+fn i16_publish_judged_unsampled(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let fill = i16_written_fill(world);
+    i16_judge_unsampled(world, fill, now)
+}
+
+/// The same publication under the clock sample the turn armed; it is a
+/// premise of the later read.
+fn i16_publish_sampled(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let fill = i16_written_fill(world);
+    let published = world.scene.owner.publish_fill(
+        fill,
+        ticks(now + 60 * super::super::SECOND_US),
+        2,
+        &mut budget(),
+    );
+    world.owner_due = now;
+    match published {
+        Ok(lease) => {
+            world.history.lease = Some(lease);
+            mark(world, I16_PUBLISHED)
+        }
+        Err(_) => {
+            world.first.record(Failure::Unsuccessful(I16_PUBLISHED));
+            0
+        }
+    }
+}
+
+/// The later GET reads the incumbent, the first version, exactly: the
+/// refused publication published nothing.
+fn i16_incumbent_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    fresh_exact_of(world, &version_a())
+}
+
+const I16_UNSAMPLED: [Step; 6] = [
+    step("fill-replacement", always, fill_b),
+    step(
+        "publish-without-sample",
+        fill_written,
+        i16_publish_unsampled,
+    ),
+    step("release-lease", always, release_reads),
+    step("later-get", active_put, fresh_get),
+    step("later-read", fresh_decided, i16_incumbent_exact),
+    JUDGE,
+];
+
+const I16_SAMPLED: [Step; 6] = [
+    step("fill-replacement", always, fill_b),
+    step("publish-with-sample", fill_written, i16_publish_sampled),
+    step("release-lease", always, release_reads),
+    step("later-get", active_put, fresh_get),
+    step("later-read", fresh_decided, fresh_exact_b),
+    JUDGE,
+];
+
+const I16_JUDGED_UNSAMPLED: [Step; 6] = replaced(
+    I16_SAMPLED,
+    "publish-with-sample",
+    step(
+        "publish-judged-unsampled",
+        fill_written,
+        i16_publish_judged_unsampled,
+    ),
+);
+
+const I16_UNSAMPLED_WITNESSES: &[&str] = &[I16_WRITTEN, I16_REFUSED, "qualified exact read"];
+
+const I16_SAMPLED_WITNESSES: &[&str] = &[I16_WRITTEN, I16_PUBLISHED, "qualified exact read"];
+
+const I16: &[Obligation] = &[Obligation::History];
+
+pub(crate) const INCIDENTS: [History; 101] = [
     history("i1-get", &I1_GET, I1_WITNESSES, BYTES_HISTORY, Expect::Pass),
     control(
         history(
@@ -6246,6 +6672,81 @@ pub(crate) const INCIDENTS: [History; 95] = [
         ),
         &[I14_FIRST_PUBLISHED, I14_REPLACED],
     ),
+    getting(
+        uploading(
+            history(
+                "i15-put-cancel-naming-another-key",
+                &I15_OTHER_KEY,
+                I15_OTHER_KEY_WITNESSES,
+                I15,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        [0, 0],
+    ),
+    getting(
+        uploading(
+            history(
+                "i15-put-nothing-injected",
+                &I15_NOTHING_INJECTED,
+                I15_NOTHING_WITNESSES,
+                I15,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        [0, 0],
+    ),
+    control(
+        getting(
+            uploading(
+                history(
+                    "i15-put-cancel-ended-the-upload",
+                    &I15_OWN_KEY,
+                    I15_OTHER_KEY_WITNESSES,
+                    I15,
+                    Expect::Violation(Obligation::History, "the rows of one attempt name two keys"),
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        I15_OWN_KEY_PREMISE,
+    ),
+    control(
+        history(
+            "i16-publish-without-clock-sample",
+            &I16_UNSAMPLED,
+            I16_UNSAMPLED_WITNESSES,
+            I16,
+            Expect::Pass,
+        ),
+        &[I16_WRITTEN],
+    ),
+    control(
+        history(
+            "i16-publish-with-clock-sample",
+            &I16_SAMPLED,
+            I16_SAMPLED_WITNESSES,
+            I16,
+            Expect::Pass,
+        ),
+        &[I16_WRITTEN, I16_PUBLISHED],
+    ),
+    control(
+        history(
+            "i16-publish-judged-unsampled",
+            &I16_JUDGED_UNSAMPLED,
+            I16_UNSAMPLED_WITNESSES,
+            I16,
+            Expect::Violation(
+                Obligation::History,
+                "a publication acknowledged without a clock sample",
+            ),
+        ),
+        &[I16_WRITTEN],
+    ),
 ];
 
 #[cfg(test)]
@@ -6321,6 +6822,25 @@ mod tests {
         );
     }
 
+    fn violates_at(name: &str, root: u64, rule: &Failure) {
+        let (terminal, violation, bytes) = ran_at(name, root);
+        assert_eq!(
+            replay(&bytes).expect("a replay").0,
+            Replayed::Reproduced,
+            "{name} at {root}"
+        );
+        assert!(
+            matches!(
+                terminal,
+                Terminal::Complete {
+                    outcome: Outcome::Violation,
+                    ..
+                }
+            ) && violation == Some(failure_code(rule)),
+            "{name} at {root}: {terminal:?} {violation:?}"
+        );
+    }
+
     /// A local fill whose first write submit unwinds is aborted without
     /// unwinding again, under each sampled root: the storage abandons the extent in
     /// place instead of returning it with its right still counted.
@@ -6356,6 +6876,50 @@ mod tests {
                 passes_at(name, root);
             }
         }
+    }
+
+    /// A PUT CANCEL that carries a live upload's wire identity and another
+    /// key ends no request of the peer, and the upload publishes, under
+    /// each sampled root.
+    #[test]
+    fn a_put_cancel_naming_another_key_leaves_the_upload_live() {
+        for name in [
+            "i15-put-cancel-naming-another-key",
+            "i15-put-nothing-injected",
+        ] {
+            for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+                passes_at(name, root);
+            }
+        }
+    }
+
+    #[test]
+    fn a_put_cancel_naming_the_upload_s_key_fails_the_active_request_check_under_pinned_roots() {
+        let rule = Failure::Violation(Obligation::History, "the rows of one attempt name two keys");
+        for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+            violates_at("i15-put-cancel-ended-the-upload", root, &rule);
+        }
+    }
+
+    /// The steps of `i15-put-cancel-naming-another-key` with nothing
+    /// injected: the owner sends no answer for the `answered` step to read.
+    const I15_UNANSWERED: [super::Step; 9] = super::replaced(
+        super::I15_OTHER_KEY,
+        "inject",
+        super::step("hold", super::i15_authorized, super::i15_hold),
+    );
+
+    /// A wait for the owner's answer that receives none ends the run
+    /// unsuccessful under the answer's premise. The PUT ERROR the owner
+    /// sends at the upload's deadline is no answer to an injected frame.
+    #[test]
+    fn a_wait_the_owner_never_answers_ends_unsuccessful_under_its_premise() {
+        assert_eq!(
+            first_failure_under("i15-put-cancel-naming-another-key", &I15_UNANSWERED),
+            Some(Failure::Unsuccessful(
+                "the owner answered the injected CANCEL"
+            ))
+        );
     }
 
     /// An answer on a fresh wire identity settles it: under each sampled root, a
@@ -6397,22 +6961,7 @@ mod tests {
         }
         let rule = Failure::Violation(Obligation::History, super::FILLED_AFTER_AUTHORITY);
         for root in roots {
-            let (terminal, violation, bytes) = ran_at("i12-put-judged-live", root);
-            assert_eq!(
-                replay(&bytes).expect("a replay").0,
-                Replayed::Reproduced,
-                "{root}"
-            );
-            assert!(
-                matches!(
-                    terminal,
-                    Terminal::Complete {
-                        outcome: Outcome::Violation,
-                        ..
-                    }
-                ) && violation == Some(failure_code(&rule)),
-                "{root}: {terminal:?} {violation:?}"
-            );
+            violates_at("i12-put-judged-live", root, &rule);
         }
     }
 
@@ -6456,6 +7005,31 @@ mod tests {
             for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
                 passes_at(name, root);
             }
+        }
+    }
+
+    /// A written fill published while the storage's clock gives no sample is
+    /// refused and a later GET reads the incumbent, under each sampled root;
+    /// under the turn's sample the same fill publishes and is read back.
+    /// For those roots, the control returns a lease when the step requires
+    /// a refusal.
+    #[test]
+    fn a_publication_without_a_clock_sample_is_refused_and_publishes_nothing() {
+        let roots = [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305];
+        for name in [
+            "i16-publish-with-clock-sample",
+            "i16-publish-without-clock-sample",
+        ] {
+            for root in roots {
+                passes_at(name, root);
+            }
+        }
+        let rule = Failure::Violation(
+            Obligation::History,
+            "a publication acknowledged without a clock sample",
+        );
+        for root in roots {
+            violates_at("i16-publish-judged-unsampled", root, &rule);
         }
     }
 
@@ -6827,6 +7401,16 @@ mod tests {
                 "i14-known-result-dropped",
                 History,
                 "a known attempt result changed",
+            ),
+            (
+                "i15-put-cancel-ended-the-upload",
+                History,
+                "the rows of one attempt name two keys",
+            ),
+            (
+                "i16-publish-judged-unsampled",
+                History,
+                "a publication acknowledged without a clock sample",
             ),
         ];
         for (name, obligation, rule) in killed {

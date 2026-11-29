@@ -1,0 +1,261 @@
+//! [`compatible`] requires each build to read every format version the other writes, over each build's
+//! [`FormatSet`]. It compares version numbers only, so it admits builds whose ranges match even when a layout
+//! changed under an unchanged version.
+
+use crate::failover::{assignment, detect, loss, planned, record, records, report, standbys};
+
+/// One persisted or exchanged format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Family {
+    /// The shard record in the store.
+    ShardRecord,
+    /// The volume record in the store.
+    VolumeRecord,
+    /// A coverage page in the store.
+    CoveragePage,
+    /// The zone's standby census in the store.
+    Census,
+    /// A volume replacement receipt in the store.
+    Receipt,
+    /// The host-local record of one attachment.
+    HostRecord,
+    /// The activation record on a cache volume.
+    Activation,
+    /// The header of a cached record on a cache volume.
+    RecordHeader,
+    /// A recovery metadata block on a cache volume.
+    RecoveryBlock,
+    /// The store client's watermark log on the host.
+    Watermark,
+    /// The signed attachment assignment.
+    Assignment,
+    /// The client protocol's frame.
+    Frame,
+    /// The clock contract version of the portable deadlines a cache volume's roots carry.
+    ClockContract,
+    /// The device mappings file the bind step writes on the host.
+    Mappings,
+    /// The link between an owner process and its host's agent.
+    Link,
+    /// The sealed host report.
+    Report,
+    /// The reconciler's sealed status record.
+    Status,
+    /// The sealed planned request the deploy phase sends an owner host.
+    Request,
+    /// The detector's heartbeat between hosts.
+    Heartbeat,
+    /// The detector's probe codec.
+    Probe,
+    /// The binary era of the attachment events a volume record holds. A build writes its own era and reads every era
+    /// from its floor up, so a later era is compatible and a raised floor is a format change.
+    AttachmentEra,
+}
+
+impl Family {
+    pub const COUNT: usize = 21;
+
+    /// Every family, in declaration order.
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::ShardRecord,
+        Self::VolumeRecord,
+        Self::CoveragePage,
+        Self::Census,
+        Self::Receipt,
+        Self::HostRecord,
+        Self::Activation,
+        Self::RecordHeader,
+        Self::RecoveryBlock,
+        Self::Watermark,
+        Self::Assignment,
+        Self::Frame,
+        Self::ClockContract,
+        Self::Mappings,
+        Self::Link,
+        Self::Report,
+        Self::Status,
+        Self::Request,
+        Self::Heartbeat,
+        Self::Probe,
+        Self::AttachmentEra,
+    ];
+}
+
+impl Family {
+    /// The family's place in [`Family::ALL`] and in a [`FormatSet`]. The exhaustive match binds one of
+    /// [`Family::COUNT`] positions per variant, so a new family compiles only with a new position.
+    pub const fn position(self) -> usize {
+        let [
+            shard_record,
+            volume_record,
+            coverage_page,
+            census,
+            receipt,
+            host_record,
+            activation,
+            record_header,
+            recovery_block,
+            watermark,
+            assignment,
+            frame,
+            clock_contract,
+            mappings,
+            link,
+            report,
+            status,
+            request,
+            heartbeat,
+            probe,
+            attachment_era,
+        ] = report::status::positions::<{ Self::COUNT }>();
+        match self {
+            Self::ShardRecord => shard_record,
+            Self::VolumeRecord => volume_record,
+            Self::CoveragePage => coverage_page,
+            Self::Census => census,
+            Self::Receipt => receipt,
+            Self::HostRecord => host_record,
+            Self::Activation => activation,
+            Self::RecordHeader => record_header,
+            Self::RecoveryBlock => recovery_block,
+            Self::Watermark => watermark,
+            Self::Assignment => assignment,
+            Self::Frame => frame,
+            Self::ClockContract => clock_contract,
+            Self::Mappings => mappings,
+            Self::Link => link,
+            Self::Report => report,
+            Self::Status => status,
+            Self::Request => request,
+            Self::Heartbeat => heartbeat,
+            Self::Probe => probe,
+            Self::AttachmentEra => attachment_era,
+        }
+    }
+}
+
+const _: () = {
+    let mut at = 0;
+    while at < Family::COUNT {
+        assert!(Family::ALL[at].position() == at);
+        at += 1;
+    }
+};
+
+/// The versions one build reads and writes for one family, each an inclusive range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Versions {
+    pub reads: (u32, u32),
+    pub writes: (u32, u32),
+}
+
+impl Versions {
+    pub const fn one(version: u32) -> Self {
+        Self::both(version, version)
+    }
+
+    pub const fn both(low: u32, high: u32) -> Self {
+        Self {
+            reads: (low, high),
+            writes: (low, high),
+        }
+    }
+
+    fn reads_all(&self, writer: &Self) -> bool {
+        self.reads.0 <= writer.writes.0 && writer.writes.1 <= self.reads.1
+    }
+}
+
+/// One build's [`Versions`] per [`Family`], in [`Family::ALL`] order. Every range runs low to high.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FormatSet([Versions; Family::COUNT]);
+
+/// The first family whose ranges [`compatible`] or [`FormatSet::new`] refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatRefusal {
+    /// A range of the family runs high to low.
+    Range(Family),
+    /// The target writes a version outside the present build's read range.
+    PresentReads(Family),
+    /// The present build writes a version outside the target's read range.
+    TargetReads(Family),
+}
+
+impl FormatSet {
+    /// `rows` holds one row per family in [`Family::ALL`] order.
+    ///
+    /// # Errors
+    ///
+    /// [`FormatRefusal::Range`] for the first family with a range whose low end lies above its high end.
+    pub fn new(rows: [Versions; Family::COUNT]) -> Result<Self, FormatRefusal> {
+        for (family, row) in Family::ALL.into_iter().zip(&rows) {
+            if row.reads.0 > row.reads.1 || row.writes.0 > row.writes.1 {
+                return Err(FormatRefusal::Range(family));
+            }
+        }
+        Ok(Self(rows))
+    }
+
+    /// This build's set, read from its codecs' version constants and, for the attachment era, from the era this build
+    /// writes and the floor its decoder accepts.
+    pub fn current() -> Self {
+        let version = u32::from;
+        Self(Family::ALL.map(|family| match family {
+            Family::ShardRecord => Versions::both(
+                version(records::SHARD_VERSION),
+                version(records::STANDBY_VERSION),
+            ),
+            Family::VolumeRecord => Versions::both(
+                version(records::VOLUME_VERSION),
+                version(records::ENTRY_VERSION),
+            ),
+            Family::CoveragePage => Versions::one(version(records::PAGE_VERSION)),
+            Family::Census => Versions::one(version(standbys::CENSUS_VERSION)),
+            Family::Receipt => Versions::one(version(loss::RECEIPT_VERSION)),
+            Family::HostRecord => Versions::one(record::VERSION),
+            Family::Activation => Versions::one(version(crate::storage::activation::VERSION)),
+            Family::RecordHeader => Versions::one(crate::storage::RECORD_HEADER_VERSION),
+            Family::RecoveryBlock => Versions::one(version(crate::storage::RECOVERY_BLOCK_VERSION)),
+            Family::Watermark => Versions::one(version(crate::storage::store::WATERMARK_FORMAT)),
+            Family::Assignment => Versions::one(assignment::VERSION),
+            Family::Frame => Versions::one(version(crate::net::VERSION)),
+            Family::ClockContract => {
+                Versions::one(u32::from(crate::storage::portable::CONTRACT_VERSION))
+            }
+            Family::Mappings => Versions::one(crate::bind::MAPPINGS_VERSION),
+            Family::Link => Versions::one(version(crate::host::link::VERSION)),
+            Family::Report => Versions::one(version(report::SCHEMA)),
+            Family::Status => Versions::one(version(report::status::SCHEMA)),
+            Family::Request => Versions::one(version(planned::SCHEMA)),
+            Family::Heartbeat => Versions::one(version(detect::beat::VERSION)),
+            Family::Probe => Versions::one(version(detect::probe::VERSION)),
+            Family::AttachmentEra => Versions {
+                reads: (records::MIN_ERA, u32::MAX),
+                writes: (records::ERA, records::ERA),
+            },
+        }))
+    }
+
+    pub fn versions(&self, family: Family) -> Versions {
+        self.0[family.position()]
+    }
+}
+
+/// Whether the builds of `present` and `target` each read every version the other writes.
+///
+/// # Errors
+///
+/// [`compatible`] reports the first incompatible family in [`Family::ALL`] order. The refusal identifies which
+/// build cannot read a version the other writes.
+pub fn compatible(present: &FormatSet, target: &FormatSet) -> Result<(), FormatRefusal> {
+    for family in Family::ALL {
+        let (old, new) = (present.versions(family), target.versions(family));
+        if !old.reads_all(&new) {
+            return Err(FormatRefusal::PresentReads(family));
+        }
+        if !new.reads_all(&old) {
+            return Err(FormatRefusal::TargetReads(family));
+        }
+    }
+    Ok(())
+}

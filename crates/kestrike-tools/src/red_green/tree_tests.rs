@@ -13,7 +13,9 @@ use super::{
 };
 use crate::paths::tests::Scratch;
 use crate::python;
-use crate::red_green::evidence::tests::{Lease, mkfifo};
+#[cfg(target_os = "linux")]
+use crate::red_green::evidence::tests::Lease;
+use crate::red_green::evidence::tests::mkfifo;
 use crate::text::Text;
 
 fn bytes(text: &[u8]) -> Text {
@@ -465,6 +467,7 @@ fn a_record_with_a_submodule_mode_takes_its_path_out_of_the_comparison() {
 }
 
 /// A named file under another process's write lease is read and compared once the lease breaks.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_named_file_under_a_write_lease_is_read_once_the_lease_breaks() {
     let scratch = Scratch::new("red-green-tree");

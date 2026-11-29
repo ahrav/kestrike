@@ -629,11 +629,44 @@ fn refused(
         (before, 0),
         "no table write"
     );
-    assert_eq!(control.capture().events.len(), 0, "no device command");
+    assert_eq!(
+        past_the_root_gate(control),
+        0,
+        "no device command past the root gate"
+    );
     assert_eq!(
         storage.readiness.apply(Event::LoadComplete),
         Ok(State::Withheld)
     );
+}
+
+/// The events of `control`'s capture past the root gate: every event but the root probes, the reads inside the root
+/// area that a warm bootstrap issues before its load, and their completions.
+pub(super) fn past_the_root_gate(control: &SimControl) -> usize {
+    use super::super::super::device::sim::Captured;
+    let root_area = crate::failover::records::ROOT_UNITS * super::super::super::IO_UNIT as u64;
+    let mut probes = Vec::new();
+    let events = control.capture().events;
+    let past = events.iter().filter(|event| match event {
+        Captured::Submitted {
+            token,
+            operation: Operation::Read,
+            device,
+            ..
+        } if device.start() < root_area => {
+            probes.push(*token);
+            false
+        }
+        Captured::Submitted { .. } => true,
+        Captured::Delivered { token, .. } => match probes.iter().position(|probe| probe == token) {
+            Some(at) => {
+                probes.swap_remove(at);
+                false
+            }
+            None => true,
+        },
+    });
+    past.count()
 }
 
 /// The free and placeable units of the relaunched pool before any load.
@@ -734,7 +767,11 @@ fn a_conversion_panic_closes_the_attempt_and_a_relaunch_loads_warm() {
             "a failure after the stage decides the account"
         );
         assert_eq!((units(storage), resident(storage)), (before, 0));
-        assert_eq!(control.capture().events.len(), 0, "no device command");
+        assert_eq!(
+            past_the_root_gate(control),
+            0,
+            "no device command past the root gate"
+        );
     });
     super::PANIC.with(|panic| panic.set(false));
     relaunch(&store, whole(&entries), |storage, volume, control| {
@@ -1483,24 +1520,25 @@ fn a_damaged_load_installs_its_survivors_only_with_its_loss_record() {
     );
 }
 
-/// The warm bootstrap reads and writes no device unit, so a foreign tenure's activation record at unit 0 neither
-/// reaches the load nor changes: the slot's entries serve and unit 0 keeps the foreign bytes.
+/// The warm bootstrap reads and writes no device unit, so a foreign tenure's activation record at the activation unit
+/// neither reaches the load nor changes: the slot's entries serve and the unit keeps the foreign bytes.
 #[test]
-fn a_foreign_unit_zero_record_changes_no_warm_load() {
+fn a_foreign_activation_record_changes_no_warm_load() {
     use super::super::super::recovery::session_at;
-    use super::super::activation::{Activation, RECORD_LEN};
+    use super::super::activation::{Activation, RECORD_LEN, UNIT};
     let (store, entries, _) = written(2);
+    let at = UNIT as usize * crate::storage::IO_UNIT;
     let mut record = [0; RECORD_LEN];
     Activation::of(
         crate::failover::records::VolumeId::new("vol-0fedcba9876543210").unwrap(),
         &session_at(7, 2),
     )
     .encode(Crc32c::detect(), &mut record);
-    store.borrow_mut()[..RECORD_LEN].copy_from_slice(&record);
+    store.borrow_mut()[at..at + RECORD_LEN].copy_from_slice(&record);
     relaunch(&store, whole(&entries), |storage, volume, control| {
         settle(volume, control);
         assert_eq!(
-            control.capture().events.len(),
+            past_the_root_gate(control),
             0,
             "the warm bootstrap submits no device command"
         );
@@ -1510,7 +1548,7 @@ fn a_foreign_unit_zero_record_changes_no_warm_load() {
             [&key(1)[..4], &[1; 40][..]].concat()
         );
     });
-    assert_eq!(store.borrow()[..RECORD_LEN], record[..]);
+    assert_eq!(store.borrow()[at..at + RECORD_LEN], record[..]);
 }
 
 /// An install worker that panics, here at a free slot whose word carries a flag, leaves the pool gate poisoned, so
@@ -1545,7 +1583,11 @@ fn a_panicking_install_worker_poisons_the_gate_and_fails_the_attempt_closed() {
             storage.reserve(Some(0), Some(100), &mut budget),
             Err(ReserveError::Closed)
         ));
-        assert_eq!(control.capture().events.len(), 0, "no device command");
+        assert_eq!(
+            past_the_root_gate(control),
+            0,
+            "no device command past the root gate"
+        );
     });
     assert!(*store.borrow() == image);
     relaunch(&store, whole(&entries), |storage, volume, control| {
@@ -1858,11 +1900,7 @@ fn a_refused_worker_start_fails_the_attempt_closed_at_every_parallel_stage() {
                 false => Ok(()),
             };
             assert_eq!(gate, expected, "{at:?}");
-            assert_eq!(
-                control.capture().events.len(),
-                0,
-                "{at:?}: no device command"
-            );
+            assert_eq!(past_the_root_gate(control), 0, "{at:?}: no device command");
         });
     }
     relaunch(&store, whole(&entries), |storage, volume, control| {
@@ -2252,7 +2290,11 @@ fn a_poisoned_shard_gate_ends_publication_metadata_failed() {
         }
         assert_eq!(volume.metadata_outcome(), MetadataOutcome::MetadataFailed);
         assert_ne!(volume.readiness(), State::Loaded);
-        assert_eq!(control.capture().events.len(), 0, "no device command");
+        assert_eq!(
+            past_the_root_gate(control),
+            0,
+            "no device command past the root gate"
+        );
     });
 }
 
@@ -2574,7 +2616,11 @@ fn failures_in_one_lane_of_several_fold_or_fail_closed() {
                 storage.live_pool().unwrap().try_lock_quiet(),
                 Err(super::super::super::gate::GateError::Poisoned)
             ));
-            assert_eq!(control.capture().events.len(), 0, "no device command");
+            assert_eq!(
+                past_the_root_gate(control),
+                0,
+                "no device command past the root gate"
+            );
         },
     );
     let (first, third) = (in_lane(0), in_lane(2));
@@ -3162,7 +3208,11 @@ fn a_hold_over_a_used_pool_or_a_poisoned_gate_fails_the_attempt() {
     PARK.with(|park| park.set(false));
     assert_eq!(volume.metadata_outcome(), MetadataOutcome::MetadataFailed);
     assert_eq!(units(&storage), before);
-    assert_eq!(control.capture().events.len(), 0, "no device command");
+    assert_eq!(
+        past_the_root_gate(&control),
+        0,
+        "no device command past the root gate"
+    );
     drop(reserved);
     for at in [Stage::Hold, Stage::Install, Stage::Commit] {
         relaunch(&store, whole(&entries), |storage, volume, control| {
