@@ -32,7 +32,7 @@ use crate::orderings::check::{GENMC, OUTSIDE, family_kernel, lookup_name, row_en
 use crate::orderings::sources::{diagnostic_sites, kernel_texts, module_file};
 use crate::orderings::verdicts::{LOOM_REBUILT, case_exit, genmc_result, loom_result};
 use crate::ownership::PathError;
-use crate::paths::single;
+use crate::paths::{Outside, single};
 use crate::process::{Interrupt, captured};
 use crate::python::{hexdigest, returncode, truthy};
 use crate::red_green::tree::{Malformed, SUBMODULE, named_entries, tree_difference};
@@ -62,15 +62,35 @@ pub(super) struct Ran {
 /// The runs of one plant, by lane and test.
 pub(super) type Runs = BTreeMap<(&'static str, Text), Ran>;
 
-/// `Checked` maps each path the check read to the result of its one read: the text, or the kind and the
-/// text of the error.
-pub(super) type Checked = BTreeMap<String, Result<String, (io::ErrorKind, String)>>;
+/// A recorded read's failure: the refusal of a path outside the checkout, or the kind and the text of
+/// any other error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Failure {
+    Outside(Outside),
+    Other(io::ErrorKind, String),
+}
 
-/// `replayed` gives a recorded read's result again, an error with the kind and the text it held.
-pub(super) fn replayed(result: &Result<String, (io::ErrorKind, String)>) -> io::Result<String> {
-    result
-        .clone()
-        .map_err(|(kind, text)| io::Error::new(kind, text))
+impl Failure {
+    /// The failure that records `error`.
+    pub(super) fn of(error: io::Error) -> Self {
+        match Outside::from_error(error) {
+            Ok(outside) => Self::Outside(outside),
+            Err(error) => Self::Other(error.kind(), error.to_string()),
+        }
+    }
+}
+
+/// `Checked` maps each path the check read to the result of its one read: the text, or the read's
+/// failure.
+pub(super) type Checked = BTreeMap<String, Result<String, Failure>>;
+
+/// `replayed` gives a recorded read's result again: a refusal of a path outside the checkout as the
+/// error [`Outside::into_error`] makes of it, any other error with the kind and the text it held.
+pub(super) fn replayed(result: &Result<String, Failure>) -> io::Result<String> {
+    result.clone().map_err(|failure| match failure {
+        Failure::Outside(outside) => outside.into_error(),
+        Failure::Other(kind, text) => io::Error::new(kind, text),
+    })
 }
 
 pub(super) struct Runner<'l> {

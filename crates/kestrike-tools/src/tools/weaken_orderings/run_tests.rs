@@ -6,13 +6,14 @@ use std::time::{Duration, Instant};
 
 use super::super::execute::{Launch, execute, seconds};
 use super::super::halt::Halt;
-use super::super::runner::Runner;
+use super::super::runner::{Failure, Runner};
 use super::{
     Recorded, Report, Scoped, announce, checked_catalog, plant_of, publish_report, report_through,
     rows, selection, settled,
 };
 use crate::json::{self, Text, Value};
 use crate::orderings::check::CATALOG;
+use crate::paths::Outside;
 use crate::paths::tests::{Scratch, names_in};
 use crate::plants::{Creation, Staging, UNANNOUNCED, publish_staged};
 use crate::process::Interrupt;
@@ -1023,7 +1024,8 @@ fn the_check_s_reader_keeps_the_first_result_of_each_path() {
     assert_eq!(*calls.borrow(), ["gone", CATALOG]);
     let seen = recorded.seen.into_inner();
     assert_eq!(seen.get(CATALOG), Some(&Ok(format!("{CATALOG} at read 2"))));
-    assert_eq!(seen.get("gone"), Some(&Err(refused)));
+    let (kind, text) = refused;
+    assert_eq!(seen.get("gone"), Some(&Err(Failure::Other(kind, text))));
     assert_eq!(seen.len(), 2);
 }
 
@@ -1077,4 +1079,90 @@ fn a_model_file_that_changes_between_reads_is_judged_from_the_text_the_check_rea
         runner.model(&test).expect("inside the copy"),
         Some((path, first))
     );
+}
+
+/// The check's reader keeps a refusal of a path outside the checkout as that refusal. The backing
+/// reader refuses the first candidate file of a module of [`FIRST`]'s path while the second stands
+/// readable in the copy: the model lookup through the check's reader ends with the refusal at the first
+/// request and at a second, the backing reader is asked once for each path and never for the second
+/// candidate, and the lookup over the texts handed to `remember_models` ends with the refusal of exit 2
+/// and remembers no model. In the control the backing reader refuses nothing, and the lookup asks for
+/// the second candidate and finds the model.
+#[test]
+fn the_check_s_reader_keeps_a_refusal_of_a_path_outside_the_checkout() {
+    const REFUSED: &str = "crates/kestrike/src/storage.rs";
+    const LATER: &str = "crates/kestrike/src/storage/mod.rs";
+    const MODEL: &str = "crates/kestrike/src/storage/fill_model.rs";
+    let scratch = Scratch::new("weaken-recorded-outside");
+    fs::create_dir(scratch.0.join("copy")).expect("made");
+    fs::create_dir(scratch.0.join("evidence")).expect("made");
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let runner = Runner::new(&top(), &scratch.0, Vec::new(), &launch).expect("the copy is made");
+    let test = Text::from(FIRST);
+    let name = crate::orderings::check::lookup_name(&test).expect("a lookup name");
+    let catalog = json::parse(&format!(
+        r#"{{"rows": [{{"id": "a", "kill": [{{"lane": "loom", "tests": ["{FIRST}"], "failure": "a departed record"}}]}}]}}"#
+    ))
+    .expect("parses");
+    let refusal = Outside::textless(REFUSED.to_owned());
+    for refuses in [true, false] {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let read = |path: &str| {
+            calls.borrow_mut().push(path.to_owned());
+            if refuses && path == REFUSED {
+                return Err(refusal.clone().into_error());
+            }
+            runner.read(path)
+        };
+        let recorded = Recorded {
+            read: &read,
+            seen: std::cell::RefCell::new(super::Checked::new()),
+        };
+        for request in 0..2 {
+            let found = crate::orderings::sources::module_file(&name, &runner.copy, &|path| {
+                recorded.read(path)
+            });
+            let named = found.map(|found| found.map(|(name, _)| name));
+            let wanted = if refuses {
+                Err(refusal.clone())
+            } else {
+                Ok(Some(MODEL.to_owned()))
+            };
+            assert_eq!(named, wanted, "request {request}");
+        }
+        if refuses {
+            let error = recorded.read(REFUSED).expect_err("the refusal is kept");
+            assert_eq!(Outside::of(&error), Some(&refusal));
+        }
+        let mut asked = calls.borrow().clone();
+        assert_eq!(
+            asked.iter().any(|path| path == LATER),
+            !refuses,
+            "refuses {refuses}: {asked:?}"
+        );
+        let requests = asked.len();
+        asked.sort();
+        asked.dedup();
+        assert_eq!(asked.len(), requests, "one backing call a path: {asked:?}");
+        let seen = recorded.seen.into_inner();
+        let remembered = runner.remember_models(&catalog, &seen);
+        if refuses {
+            match remembered {
+                Err(Halt::Stop { code: 2, reason }) => assert_eq!(
+                    reason.to_string(),
+                    format!("a path outside the checkout: {refusal}")
+                ),
+                other => panic!("a refusal of exit 2, not {other:?}"),
+            }
+            assert!(runner.models.borrow().is_empty(), "no model is remembered");
+        } else {
+            remembered.expect("remembered");
+            let models = runner.models.borrow();
+            let named = models
+                .get(&test)
+                .map(|found| found.as_ref().map(|(name, _)| name.as_str()));
+            assert_eq!(named, Some(Some(MODEL)));
+        }
+    }
 }

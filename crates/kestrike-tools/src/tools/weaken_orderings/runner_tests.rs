@@ -897,7 +897,10 @@ fn the_models_remembered_come_from_the_texts_the_check_read() {
         (
             [(
                 MODEL.to_owned(),
-                Err((std::io::ErrorKind::Other, "unreadable".to_owned())),
+                Err(super::Failure::Other(
+                    std::io::ErrorKind::Other,
+                    "unreadable".to_owned(),
+                )),
             )]
             .into(),
             None,

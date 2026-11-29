@@ -13,7 +13,7 @@ use super::execute::{Launch, holding, seconds, with_defaults};
 use super::files::{fresh_write, regular_digest, save, save_through, sha256};
 use super::halt::Halt;
 use super::pins::{lane_env, pin};
-use super::runner::{Checked, Runner, Runs, json_path, os_of, replayed, text_of};
+use super::runner::{Checked, Failure, Runner, Runs, json_path, os_of, replayed, text_of};
 use crate::genmc::package_sources;
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::orderings::check::{CATALOG, check, row_entries};
@@ -641,12 +641,13 @@ struct Recorded<'r> {
 }
 
 impl Recorded<'_> {
-    /// `read` gives the result of the one backing read of `path`, made at its first request.
+    /// `read` gives the result of the one backing read of `path`, made at its first request, as
+    /// [`replayed`] gives it at that request and at each later one.
     fn read(&self, path: &str) -> io::Result<String> {
         let mut seen = self.seen.borrow_mut();
-        let result = seen.entry(path.to_owned()).or_insert_with(|| {
-            (self.read)(path).map_err(|error| (error.kind(), error.to_string()))
-        });
+        let result = seen
+            .entry(path.to_owned())
+            .or_insert_with(|| (self.read)(path).map_err(Failure::of));
         replayed(result)
     }
 }
