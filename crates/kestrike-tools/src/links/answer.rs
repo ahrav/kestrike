@@ -3,7 +3,8 @@
 //! An answer is an object that holds the number `n` of its request and either `ok`, the request's value,
 //! or `failed`, the step that did not give one; an answer of `file` that failed also names its `step`.
 //! [`reply`] refuses every other member and every other type, so a value reaches its caller only in
-//! the shape its request reads.
+//! the shape its request reads. The readers take each answer by value, so a text of the answer moves
+//! into the result.
 
 use crate::json::{Integer, Object, Value};
 use crate::text::Text;
@@ -16,6 +17,9 @@ pub enum Failed {
     /// The call raised a `SystemExit`, a class that `except Exception` does not catch: its class name
     /// and `str(error)`.
     Exit { class: Text, text: Text },
+    /// The call raised an error whose `str()` raised in turn: the class name and the text of that
+    /// second error, the text empty where its own `str()` raised too.
+    Rendering { class: Text, text: Text },
     /// The call returned a value of another type than the check reads; `class` names that type.
     Type { class: Text },
 }
@@ -40,8 +44,8 @@ pub enum Half {
     Mask,
 }
 
-/// A cited Rust file as the judge gives it: its text with comments blanked, and that text with the
-/// contents of its string and character literals blanked.
+/// A cited Rust file as the judge gives it: its text with comments blanked, and that text with each
+/// string and character literal blanked after its first character, the closing delimiter included.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
     pub code: Text,
@@ -88,49 +92,55 @@ pub(super) fn reply(value: Value, number: u64) -> Result<Reply, Refused> {
 }
 
 /// `raised` reads a failed step: its kind, its class and, for a raised error, its text.
-pub(super) fn raised(failed: &Object) -> Option<Failed> {
-    let text = |key| string(failed.get(key)?);
-    let class = text("class")?;
-    match (text("kind")?.to_str()?, failed.len()) {
-        ("exception", 3) => Some(Failed::Exception {
-            class,
-            text: text("text")?,
-        }),
-        ("exit", 3) => Some(Failed::Exit {
-            class,
-            text: text("text")?,
-        }),
-        ("type", 2) => Some(Failed::Type { class }),
+pub(super) fn raised(failed: Object) -> Option<Failed> {
+    let kind = match failed.get("kind") {
+        Some(Value::String(kind)) => kind.to_str()?.to_owned(),
+        _ => return None,
+    };
+    match (kind.as_str(), failed.len()) {
+        ("type", 2) => {
+            let [_, class] = fields(failed, ["kind", "class"])?;
+            Some(Failed::Type {
+                class: string(class)?,
+            })
+        }
+        (_, 3) => {
+            let [_, class, text] = fields(failed, ["kind", "class", "text"])?;
+            let (class, text) = (string(class)?, string(text)?);
+            match kind.as_str() {
+                "exception" => Some(Failed::Exception { class, text }),
+                "exit" => Some(Failed::Exit { class, text }),
+                "rendering" => Some(Failed::Rendering { class, text }),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
 
 /// `string` is the text `value` holds.
-pub(super) fn string(value: &Value) -> Option<Text> {
+pub(super) fn string(value: Value) -> Option<Text> {
     match value {
-        Value::String(text) => Some(text.clone()),
+        Value::String(text) => Some(text),
         _ => None,
     }
 }
 
 /// `list` is the items of the array `value`, each read by `item`.
-pub(super) fn list<T>(value: &Value, item: impl FnMut(&Value) -> Option<T>) -> Option<Vec<T>> {
+pub(super) fn list<T>(value: Value, item: impl FnMut(Value) -> Option<T>) -> Option<Vec<T>> {
     match value {
-        Value::Array(items) => items.iter().map(item).collect(),
+        Value::Array(items) => items.into_iter().map(item).collect(),
         _ => None,
     }
 }
 
 /// `strings` is the list of texts `value` holds.
-pub(super) fn strings(value: &Value) -> Option<Vec<Text>> {
+pub(super) fn strings(value: Value) -> Option<Vec<Text>> {
     list(value, string)
 }
 
 /// `members` is the values of `keys` in the object `value`, which holds those members and no other.
-pub(super) fn members<'a, const N: usize>(
-    value: &'a Value,
-    keys: [&str; N],
-) -> Option<[&'a Value; N]> {
+pub(super) fn members<const N: usize>(value: Value, keys: [&str; N]) -> Option<[Value; N]> {
     match value {
         Value::Object(object) => fields(object, keys),
         _ => None,
@@ -138,13 +148,13 @@ pub(super) fn members<'a, const N: usize>(
 }
 
 /// `fields` is the values of `keys` in `object`, which holds those members and no other.
-pub(super) fn fields<'a, const N: usize>(
-    object: &'a Object,
-    keys: [&str; N],
-) -> Option<[&'a Value; N]> {
+pub(super) fn fields<const N: usize>(mut object: Object, keys: [&str; N]) -> Option<[Value; N]> {
     if object.len() != N {
         return None;
     }
-    let found: Option<Vec<&Value>> = keys.iter().map(|key| object.get(key)).collect();
-    found?.try_into().ok()
+    let found = keys.map(|key| object.remove(key));
+    if found.iter().any(Option::is_none) {
+        return None;
+    }
+    Some(found.map(|value| value.expect("each member was found")))
 }
