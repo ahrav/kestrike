@@ -196,6 +196,19 @@ fn watched(scenario: &Scenario) -> Option<(Value, (u64, u64, f64))> {
     Some((Value::Object(line), readings))
 }
 
+fn unheld<T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        if let Some(got) = attempt() {
+            return Some(got);
+        }
+        if std::time::Instant::now() >= end {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// For each scenario, the run leaves the readings the fixture's harness set, and the watch leaves the
 /// script's receipt, marks, events and calls, byte for byte. A scenario whose run met the observer
 /// log's lock held is run again.
@@ -213,9 +226,8 @@ fn the_watch_records_the_script_s_marks_and_section_for_fixed_readings() {
         let readings = expected
             .remove("readings")
             .expect("the line holds the harness's readings");
-        let (got, (entry, requested, run)) = (0..20)
-            .find_map(|_| watched(scenario))
-            .expect("one of twenty runs meets no held lock");
+        let (got, (entry, requested, run)) = unheld(|| watched(scenario))
+            .expect("one run within a minute meets no held lock");
         let harness = value(&format!(
             r#"{{"monotonic_ns": {entry}, "requested_ns": {requested}, "run_deadline": {}}}"#,
             kestrike_tools::python::repr_float(run)
