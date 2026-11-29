@@ -4551,6 +4551,9 @@ fn a_nested_site_after_a_normalized_lookalike_is_refused() {
         "fn inner(state: &AtomicU64) {",
         "fn inner(state: &AtomicU64) -> Ret<{ 1 }> {",
         "fn inner(state: &AtomicU64) where Ret<{ 1 }>: Sized {",
+        "fn inner(state: &AtomicU64) -> Ret<{ 2 > 1 }, { true }> {",
+        "fn inner(state: &AtomicU64) -> Ret<{ 4 >> 1 }, { 1 }> {",
+        "fn inner(state: &AtomicU64, _: [u8; 4 >> 1]) -> Ret<{ 1 }> {",
     ] {
         let (report, code) = checked(planted(format!("    {header}\n        {inner}\n    }}\n")));
         assert_eq!(code, 1, "{header}: {report:?}");
@@ -4566,8 +4569,22 @@ fn a_nested_site_after_a_normalized_lookalike_is_refused() {
         "    fn inner() -> Ret<{{ 1 }}> {{}}\n    {inner}\n"
     )));
     accepted(planted(format!(
-        "    if simple < 3 {{\n    }} else {{\n        {inner}\n    }}\n"
+        "    probe! {{\n        fn shape() if simple < 3 {{\n        }} else {{\n            {inner}\n        \
+         }}\n    }}\n"
     )));
+    for before in [
+        "fn inner() where [(); (1 < 2) as usize]: Sized, {}\n    if true {",
+        "fn inner() where Ret<{ 1 < 2 }>: Sized, {}\n    if true {",
+        "if core::mem::size_of::<fn() -> Ret<{ 1 }>>() > 0 {",
+        "let _ = |_: fn () -> Ret<{ 1 }>| {",
+        "if r#impl::<{ 1 }>() {",
+        "let _: fn() -> Ret<{ 1 }> = {",
+    ] {
+        let after = if before.starts_with("let") { "};" } else { "}" };
+        accepted(planted(format!(
+            "    {before}\n        {inner}\n    {after}\n"
+        )));
+    }
     let scoped = |scope: &str| {
         let function = format!(
             "fn extra(state: &AtomicU64) {{\n    {outer}\n}}\n\nfn other(state: &AtomicU64) {{\n    {inner}\n    let _ = state;\n}}"

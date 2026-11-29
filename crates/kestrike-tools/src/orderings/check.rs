@@ -55,7 +55,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::sites::{self, Kind, Op, Pin, Strength, body_open, line_of};
+use super::sites::{self, Kind, Op, Pin, Strength, body_open, is_rust_space, line_of};
 use super::sources::{
     INCLUDE, PackageWalk, Reader, References, c_literals, diagnostics, include_defects,
     mod_keywords, module_source, path_attributes, references, scope_files, stem,
@@ -836,29 +836,56 @@ fn check_references(
 
 static ITEM: LazyLock<Regex> = LazyLock::new(|| compiled("fn|impl"));
 
-/// Whether `position` of `body` lies in the body of an `fn` or `impl` nested in it.
-/// `nested` treats a brace block directly after an unmatched `<`, or a `,` behind one, in the item's
-/// header as a const argument.
-/// `nested` counts positions strictly inside the block as nested; for other positions, it searches past
-/// the block for the item's body.
+/// Whether `position` of `body` lies strictly inside a brace block of an `fn` or `impl` nested in it:
+/// the item's body, or a const argument of its header. A match of [`ITEM`] directly behind `r#` is a
+/// raw identifier, and an `fn` with `(` next past white space is a function pointer type; `nested`
+/// reads a header from every other match. `nested` sums the header's angle depth over the stretches
+/// between the item's word and each brace block outside round and square brackets, with
+/// [`angle_depth`]. A brace block that opens while that sum is above zero, with `<` or `,` the last
+/// character before it past white space, is a const argument, and `nested` searches past it for the
+/// item's body.
 fn nested(body: &str, position: usize) -> bool {
     bounded_iter(&ITEM, body).any(|item| {
-        let header = item.get_match().end();
-        let mut from = header;
+        let word = item.get_match();
+        let pointer = word.as_str() == "fn"
+            && body[word.end()..]
+                .trim_start_matches(is_rust_space)
+                .starts_with('(');
+        if pointer || body[..word.start()].ends_with("r#") {
+            return false;
+        }
+        let (mut from, mut angles) = (word.end(), 0_isize);
         while let Some(brace) = body_open(body, from) {
             let close = closing(body, brace).unwrap_or(body.len());
             if brace < position && position < close {
                 return true;
             }
-            let text = &body[header..brace];
-            let closes = text.matches('>').count() - text.matches("->").count();
-            if text.matches('<').count() <= closes || !text.trim_end().ends_with(['<', ',']) {
+            let piece = &body[from..brace];
+            angles += angle_depth(piece);
+            if angles <= 0 || !piece.trim_end().ends_with(['<', ',']) {
                 break;
             }
             from = close;
         }
         false
     })
+}
+
+/// `angle_depth` returns the signed change in angle depth over `piece`, one stretch of a header between
+/// brace blocks. Bracketed spans and `->` contribute zero to the change.
+fn angle_depth(piece: &str) -> isize {
+    let (mut depth, mut angles, mut prior) = (0_usize, 0_isize, None);
+    for c in piece.chars() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '<' if depth == 0 => angles += 1,
+            '>' if depth == 0 && prior != Some('-') => angles -= 1,
+            _ => {}
+        }
+        prior = Some(c);
+    }
+    angles
 }
 
 /// The place in `normal`, the [`normalized`] form of `production`, of the code at byte `start` of

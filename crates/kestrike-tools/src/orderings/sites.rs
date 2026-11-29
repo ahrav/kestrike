@@ -379,7 +379,7 @@ fn single_ordering(name: &str) -> bool {
 }
 
 /// Whether `c` is white space as Rust's lexer reads it (Rust Reference, Whitespace).
-fn is_rust_space(c: char) -> bool {
+pub(super) fn is_rust_space(c: char) -> bool {
     matches!(
         c,
         '\t' | '\n'
