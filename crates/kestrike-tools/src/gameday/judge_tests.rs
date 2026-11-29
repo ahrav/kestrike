@@ -563,13 +563,13 @@ fn the_span_a_collection_must_cover_travels_with_the_evaluator() {
                 detail(&record, rule),
                 [format!("the collection of {rel} spans {words}")]
             );
-            let (_, replaced) = judging.record_by(&replaced(rule), &late);
+            let (_, stood_in) = judging.record_by(&replaced(rule), &late);
             assert_eq!(
-                *field(&replaced, "verdict"),
+                *field(&stood_in, "verdict"),
                 text("HELD"),
                 "{rule} under a stand-in graded from the run"
             );
-            assert_eq!(detail(&replaced, rule), ["stands in for the rule"]);
+            assert_eq!(detail(&stood_in, rule), ["stands in for the rule"]);
         }
     }
 }

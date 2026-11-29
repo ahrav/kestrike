@@ -844,14 +844,14 @@ impl Judging {
         let judged = fixture
             .load()
             .and_then(|evidence| crate::gameday::judge(&evidence, &self.catalog, &self.profiles));
-        outcome(judged)
+        exit_and_record(judged)
     }
 
     pub(crate) fn judged_by(&self, rules: &[Rule], fixture: &Fixture) -> Judged {
         let judged = fixture
             .load()
             .and_then(|evidence| judged_by(rules, &evidence, &self.catalog, &self.profiles));
-        outcome(judged)
+        exit_and_record(judged)
     }
 
     pub(crate) fn record(&self, fixture: &Fixture) -> (i32, Value) {
@@ -913,9 +913,10 @@ impl Judging {
     }
 }
 
-/// `outcome` gives the exit code the self-test reads from a judgment: 0 for a HELD record, 1 for any
-/// other record, 2 for a refusal. A record is checked to decode from its bytes to itself.
-fn outcome(judged: Result<Value, Refusal>) -> Judged {
+/// `exit_and_record` gives the exit code the self-test reads from a judgment: 0 for a HELD record, 1
+/// for any other record, 2 for a refusal. `exit_and_record` asserts that each encoded record decodes to
+/// its original value.
+fn exit_and_record(judged: Result<Value, Refusal>) -> Judged {
     match judged {
         Ok(record) => {
             let data = encode(&record).expect("the record encodes");
