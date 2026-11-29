@@ -34,9 +34,6 @@ const CONTINUATIONS: [(&str, &str); 2] = [
     ("NextToken", "--starting-token"),
 ];
 
-const UNFINISHED: &str =
-    "the template's experiments were not listed whole before the deletion's phase failed";
-
 /// [`Experiments::found`] holds the entries of one template's readable pages in listing order.
 /// When [`Experiments::incomplete`] returns `Some`, [`Experiments::found`] can hold a partial
 /// listing; with `None`, the listing reached its last page.
@@ -83,8 +80,7 @@ impl<C: Case> Episode<'_, C> {
     /// before any reading, where the effect timeout exceeds the largest representable float, and
     /// for a call limit or a sleep past its range. [`Failure::Unreadable`] where the section's
     /// `unconfirmed_experiments` is truthy and no list once another principal's experiment or a late
-    /// start is to join it. An error behind a confirmed deletion first sets `fault_end_unconfirmed`
-    /// and, where no reason stands, a `template_experiments_unconfirmed` reason.
+    /// start is to join it. An error returns with what the phase recorded before it.
     pub fn delete_template<S: Seam>(
         &mut self,
         seam: &mut S,
@@ -145,11 +141,7 @@ impl<C: Case> Episode<'_, C> {
                 .cloned(),
         };
         if gone {
-            let quiet = self.after_deletion(seam, record, &template, own, deadline);
-            if quiet.is_err() {
-                self.doubt_listing();
-            }
-            quiet?;
+            self.after_deletion(seam, record, &template, own, deadline)?;
         }
         Ok(())
     }
@@ -172,22 +164,6 @@ impl<C: Case> Episode<'_, C> {
             own,
             later + self.invocation.aws_seconds,
         )
-    }
-
-    /// Records the fault's end as unconfirmed and, where no reason stands, the listing as
-    /// unfinished, for an error behind a confirmed deletion.
-    fn doubt_listing(&mut self) {
-        self.insert("fault_end_unconfirmed", Value::Bool(true));
-        if !self
-            .section
-            .get("template_experiments_unconfirmed")
-            .is_some_and(truthy)
-        {
-            self.insert(
-                "template_experiments_unconfirmed",
-                Value::String(Text::from(UNFINISHED)),
-            );
-        }
     }
 
     /// Lists the experiments of `template` under `deadline`, a monotonic reading in seconds. A page
@@ -303,16 +279,16 @@ impl<C: Case> Episode<'_, C> {
     /// template for a start whose experiment ID is unknown, and the tag is the one sign of the
     /// controller's request. The match's ID goes into the section as `experiment_id` and joins
     /// `unconfirmed_experiments`; its listed state sets the run status unless the status is
-    /// `CONTROLLER_LOST`; the fault's end is recorded unconfirmed; and a state that names no ended
-    /// experiment sends one stop request with no deadline of its own, whose reply `abort` records
-    /// as `issued` or `refused`. An issued stop leaves the experiment's end unseen. No match and two
+    /// `CONTROLLER_LOST`; a state that names no ended experiment sends one stop request with no
+    /// deadline of its own, whose reply `abort` records as `issued` or `refused`; and the fault's
+    /// end is then recorded unconfirmed. An issued stop leaves the experiment's end unseen. No match and two
     /// matches change nothing and return none.
     ///
     /// # Errors
     ///
     /// [`Failure::Unreadable`] for an entry of `experiments` of a shape the listing refuses, before
     /// any change. On the one match: [`Failure::Unreadable`] for a truthy `unconfirmed_experiments`
-    /// that is no list, after the ID, the status, the fault's end and the stop with its `abort` are
+    /// that is no list, after the ID, the status, the stop with its `abort` and the fault's end are
     /// recorded; [`Failure::Refused`] for the stop's call limit past its range; a clock reading's
     /// system error; and the signal an armed record raises at the stop.
     pub fn late_start<S: Seam>(
@@ -361,7 +337,6 @@ impl<C: Case> Episode<'_, C> {
                 _ => Status::Halted,
             });
         }
-        self.insert("fault_end_unconfirmed", Value::Bool(true));
         if !state.as_ref().is_some_and(terminal) {
             let accepted = self.ask(
                 seam,
@@ -377,6 +352,7 @@ impl<C: Case> Episode<'_, C> {
             };
             self.insert("abort", Value::String(Text::from(abort)));
         }
+        self.insert("fault_end_unconfirmed", Value::Bool(true));
         self.join_unconfirmed(&[Value::String(id.clone())])?;
         Ok(Some(id))
     }

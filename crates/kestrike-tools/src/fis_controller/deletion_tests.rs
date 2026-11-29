@@ -712,27 +712,15 @@ fn an_effect_timeout_past_the_largest_float_is_refused_before_any_call() {
     );
 }
 
-/// An error behind a confirmed deletion leaves the template gone and records the listing in doubt
-/// before it returns: a failed reading before the first page, a failed reading after a page that
-/// continues, and a signal an armed record raises at the listing's first call. A signal stored
-/// before the deletion under an armed record sends nothing and leaves the template held, with no
-/// doubt of a listing; under a disarmed record the same signal stays pending and the phase lists.
+/// An error behind a confirmed deletion returns with the template gone and the episode holding
+/// none: a failed reading before the first page, a failed reading after a page that continues,
+/// and a signal an armed record raises at the listing's first call. A signal stored before the
+/// deletion under an armed record sends nothing and leaves the template held; under a disarmed
+/// record the same signal stays pending and the phase lists.
 #[test]
-fn an_error_behind_a_confirmed_deletion_records_the_listing_in_doubt() {
-    let doubt = |left: &Left, name: &str| {
+fn an_error_behind_a_confirmed_deletion_returns_with_the_template_gone() {
+    let gone = |left: &Left, name: &str| {
         assert!(left.template_gone && left.template_id.is_none(), "{name}");
-        assert_eq!(
-            left.section.get("fault_end_unconfirmed"),
-            Some(&Value::Bool(true)),
-            "{name}"
-        );
-        assert_eq!(
-            left.section.get("template_experiments_unconfirmed"),
-            Some(&value(
-                r#""the template's experiments were not listed whole before the deletion's phase failed""#
-            )),
-            "{name}"
-        );
     };
     let before_page = deleting(|_| {}, &[DELETED], Some(1), None, false);
     assert!(
@@ -741,7 +729,7 @@ fn an_error_behind_a_confirmed_deletion_records_the_listing_in_doubt() {
         before_page.outcome
     );
     assert_eq!(before_page.verbs, verbs(&["delete-experiment-template"]));
-    doubt(&before_page, "a failed reading before the first page");
+    gone(&before_page, "a failed reading before the first page");
     let paged = r#"{"experiments": [{"id": "EXP0", "tags": {"request": "another"}}],
         "nextToken": "p2"}"#;
     let after_page = deleting(|_| {}, &[DELETED, paged], Some(2), None, false);
@@ -754,7 +742,7 @@ fn an_error_behind_a_confirmed_deletion_records_the_listing_in_doubt() {
         after_page.section.get("experiment_pages"),
         Some(&value("1"))
     );
-    doubt(&after_page, "a failed reading after a page that continues");
+    gone(&after_page, "a failed reading after a page that continues");
     let interrupted = deleting(|_| {}, &[DELETED], None, Some(1), true);
     assert!(
         matches!(interrupted.outcome, Err(Failure::Interrupted(_))),
@@ -762,7 +750,7 @@ fn an_error_behind_a_confirmed_deletion_records_the_listing_in_doubt() {
         interrupted.outcome
     );
     assert_eq!(interrupted.verbs, verbs(&["delete-experiment-template"]));
-    doubt(&interrupted, "a signal at the listing's first call");
+    gone(&interrupted, "a signal at the listing's first call");
     let held = deleting(|_| {}, &[], None, Some(0), true);
     assert!(matches!(held.outcome, Err(Failure::Interrupted(_))));
     assert_eq!(
@@ -773,7 +761,6 @@ fn an_error_behind_a_confirmed_deletion_records_the_listing_in_doubt() {
         ),
         (0, Some(Text::from("EXT1")), false)
     );
-    assert_eq!(held.section.get("fault_end_unconfirmed"), None);
     let disarmed = deleting(
         |_| {},
         &[DELETED, r#"{"experiments": []}"#],
@@ -787,10 +774,6 @@ fn an_error_behind_a_confirmed_deletion_records_the_listing_in_doubt() {
         verbs(&["delete-experiment-template", "list-experiments"])
     );
     assert_eq!(disarmed.pending, Some(Signal::Terminate));
-    assert_eq!(
-        disarmed.section.get("template_experiments_unconfirmed"),
-        None
-    );
 }
 
 /// Where another principal's experiment is to join an `unconfirmed_experiments` that is truthy and
