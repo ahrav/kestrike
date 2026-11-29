@@ -543,6 +543,22 @@ fn a_sigterm_to_the_hook_while_a_replay_judge_runs_exits_143_and_leaves_no_judge
         .and_then(|field| field.parse().ok())
         .expect("the record names the judge's process group");
     assert_ne!(group, pid, "the judge stays in the row's process group");
+    let parent = |of: libc::pid_t| -> u32 {
+        fs::read_to_string(format!("/proc/{of}/stat"))
+            .ok()
+            .and_then(|stat| {
+                stat.rsplit_once(')')
+                    .and_then(|(_, fields)| fields.split_whitespace().nth(1))
+                    .and_then(|field| field.parse().ok())
+            })
+            .expect("the record names its parent")
+    };
+    assert_eq!(
+        parent(pid),
+        u32::try_from(group).expect("a process id is positive"),
+        "the judge's parent is the row that leads the group"
+    );
+    assert_eq!(parent(group), tool.id(), "the row's parent is the hook");
     super::push::signal(tool.id(), libc::SIGTERM);
     let run = super::push::finished(tool);
     assert_eq!(run.code, Some(143), "{}", run.stderr);

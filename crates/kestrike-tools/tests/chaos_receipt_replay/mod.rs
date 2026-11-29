@@ -2,6 +2,7 @@
 
 mod runs;
 mod signals;
+mod streams;
 
 use std::ffi::OsString;
 use std::fs;

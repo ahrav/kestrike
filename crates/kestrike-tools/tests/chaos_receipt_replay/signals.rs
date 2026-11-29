@@ -18,7 +18,7 @@ fn reaped(pid: libc::pid_t, start: u64) -> bool {
 
 #[test]
 fn a_sigterm_while_a_judge_runs_exits_143_with_the_judge_reaped_and_the_scratch_tree_removed() {
-    for signal in [libc::SIGTERM, libc::SIGKILL] {
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGKILL] {
         let tree = Tree::new(WAIT);
         let child = tree.command().spawn().expect("the tool starts");
         let pid = process_id(&tree.mark);
@@ -29,10 +29,11 @@ fn a_sigterm_while_a_judge_runs_exits_143_with_the_judge_reaped_and_the_scratch_
         // until `finished` waits for it, so `tool` names the tool.
         assert_eq!(unsafe { libc::kill(tool, signal) }, 0, "the signal is sent");
         let run = finished(child);
-        if signal == libc::SIGTERM {
+        if signal != libc::SIGKILL {
             assert_eq!(
                 (run.code, run.stdout.as_str(), run.stderr.as_str()),
-                (Some(143), "", "")
+                (Some(128 + signal), "", ""),
+                "signal {signal}"
             );
             assert!(gone(pid, start), "the judge {pid} is gone");
             assert!(tree.left().is_empty(), "{:?}", tree.left());
