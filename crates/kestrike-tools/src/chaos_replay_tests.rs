@@ -1,12 +1,13 @@
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::receipt::LIMITS;
+use super::receipt::{self, Failed, Judging, LIMITS, Ledger, Top};
 use super::replay::replay_within;
 use super::{JUDGE_WAIT, Stopped, replay};
+use crate::json;
 use crate::paths::tests::Scratch;
 use crate::process::{Interrupt, Interrupted};
 
@@ -1088,15 +1089,13 @@ fn a_denied_status_read_ends_the_walk_of_the_runs_with_the_paths_found_before_it
     fs::create_dir_all(locked.join("inner")).expect("made");
     let runs_dir = tree.root().join("chaos/runs");
     fs::create_dir(&runs_dir).expect("the runs directory is made");
-    let denied = "denied".to_owned();
-    symlink(locked.join("inner"), runs_dir.join(&denied)).expect("linked");
     let runs: Vec<String> = (0..20).map(|at| format!("r{at:02}")).collect();
-    for run in &runs {
+    let record = |run: &String| {
         tree.write(
             &format!("chaos/runs/{run}/run.json"),
             r#"{"system_build": "x"}"#,
         );
-    }
+    };
     let listed = || -> Vec<String> {
         fs::read_dir(&runs_dir)
             .expect("the runs list")
@@ -1108,6 +1107,27 @@ fn a_denied_status_read_ends_the_walk_of_the_runs_with_the_paths_found_before_it
                     .into_owned()
             })
             .collect()
+    };
+    // The file system determines the listing's order, and the case needs a run on each side of the
+    // denied link in that order.
+    runs[..10].iter().for_each(record);
+    let mut between = None;
+    for at in 0..32 {
+        let name = format!("denied-{at}");
+        symlink(locked.join("inner"), runs_dir.join(&name)).expect("linked");
+        if at == 0 {
+            runs[10..].iter().for_each(record);
+        }
+        let place = listed().iter().position(|entry| *entry == name);
+        if place.is_some_and(|place| (1..runs.len()).contains(&place)) {
+            between = Some(name);
+            break;
+        }
+        fs::remove_file(runs_dir.join(&name)).expect("the link is removed");
+    }
+    let Some(denied) = between else {
+        eprintln!("the denied walk is passed over: no link name lists between two runs");
+        return;
     };
     let line = |run: &str| {
         format!(
@@ -1133,8 +1153,8 @@ fn a_denied_status_read_ends_the_walk_of_the_runs_with_the_paths_found_before_it
         .position(|name| *name == denied)
         .expect("the link lists");
     assert!(
-        before < order.len() / 2,
-        "{denied} lists ahead of runs in {order:?}"
+        (1..order.len() - 1).contains(&before),
+        "a run lists ahead of {denied} and a run behind it in {order:?}"
     );
     let mut expected: Vec<String> = order[..before].iter().map(|run| line(run)).collect();
     expected.sort();
@@ -1507,6 +1527,84 @@ fn a_scratch_top_name_that_holds_another_directory_stops_the_replay_and_stays() 
     assert!(status.is_dir());
     assert_eq!(status.permissions().mode() & 0o7777, 0o755);
     assert_eq!(fs::read_dir(&planted).expect("lists").count(), 0);
+}
+
+/// `$5` is the path the replay passes after `--receipt`.
+const REPLACER: &str = "top=$PWD\n\
+if [ -n \"${PLANT-}\" ]; then\n\
+  cd / && /bin/rm -rf \"$top\" && /bin/mkdir -m \"$PLANT\" \"$top\" || exit 3\n\
+fi\n\
+/bin/mkdir -p \"$top/${5%/*}\" && /bin/cp \"$STORED\" \"$top/$5\"\n";
+
+fn judged_under(tree: &Tree, plant: Option<&str>) -> (PathBuf, String) {
+    tree.stored(&held());
+    let judge = tree.path("replacer.sh");
+    fs::write(&judge, REPLACER).expect("the judge is written");
+    let rows = format!(
+        r#"{{"scenarios": [{{"id": "{ROW}", "judge": "{} {ROW}"}}]}}"#,
+        judge.display()
+    );
+    let ledger = Ledger::new(&json::parse(&rows).expect("the ledger parses")).expect("the rows");
+    let scratch = tree.under().join("top");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&scratch)
+        .expect("the top is made");
+    let top = Top::made(&scratch).expect("the top is read");
+    let mut environ = tree.environ();
+    environ.push((
+        "STORED".into(),
+        tree.root().join("chaos/stored.json").into(),
+    ));
+    if let Some(mode) = plant {
+        environ.push(("PLANT".into(), mode.into()));
+    }
+    let interrupt = Interrupt::new();
+    let judging = Judging {
+        scratch: &scratch,
+        top: &top,
+        environ: &environ,
+        interrupt: &interrupt,
+        limit: JUDGE_WAIT,
+        ledger: &ledger,
+    };
+    let stored = json::parse(&held()).expect("the receipt parses");
+    let result = match receipt::replay(&judging, Path::new(&path_of("")), &stored) {
+        Ok(lines) => format!(
+            "lines {:?}",
+            lines.iter().map(ToString::to_string).collect::<Vec<_>>()
+        ),
+        Err(Failed::Scratch(sentence)) => format!("stopped: {sentence}"),
+        Err(Failed::Reason(reason)) => format!("refused: {reason}"),
+        Err(Failed::Interrupted(_)) => "interrupted".to_owned(),
+    };
+    (scratch, result)
+}
+
+#[test]
+fn a_receipt_under_a_scratch_name_that_holds_another_directory_is_not_read() {
+    let tree = Tree::new("replay-top-read");
+    let (kept, result) = judged_under(&tree, None);
+    assert_eq!(
+        result, "lines []",
+        "the receipt its judge wrote in the replay's own directory is read and equals the stored one"
+    );
+    fs::remove_dir_all(&kept).expect("the top is removed");
+    let (planted, result) = judged_under(&tree, Some("755"));
+    assert_eq!(
+        result,
+        format!(
+            "stopped: the scratch tree {} holds another entry than the directory the replay made",
+            planted.display()
+        ),
+        "an equal receipt under another directory of the same name is not credited"
+    );
+    let status = fs::symlink_metadata(&planted).expect("the planted directory stands");
+    assert_eq!(status.permissions().mode() & 0o7777, 0o755);
+    assert!(
+        planted.join(path_of("")).is_file(),
+        "the planted receipt stays"
+    );
 }
 
 #[test]

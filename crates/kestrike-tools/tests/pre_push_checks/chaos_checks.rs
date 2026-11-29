@@ -64,7 +64,7 @@ fn a_change_to_the_calibration_controls_runs_the_judges_test_of_a_tip_that_holds
 
 /// A chaos change at a tip that holds `chaos/ledger.json` runs the replay after the contract check, and
 /// a replay refusal blocks the push and reports its reason on standard output. Deleting the ledger runs
-/// the contract check alone.
+/// the contract check and the judges' test only.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it_and_its_failure_blocks() {

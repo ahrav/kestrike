@@ -369,7 +369,7 @@ fn letters_pass_over_each_byte_at_or_above_222_and_draw_across_reads() {
 }
 
 #[test]
-fn off_linux_the_host_stop_row_alone_is_skipped_with_its_line() {
+fn off_linux_the_host_stop_row_and_the_replay_row_are_skipped_each_with_its_line() {
     for row in ORDER {
         assert_eq!(unrunnable(row.check, true), None, "{:?}", row.check);
         let skipped = unrunnable(row.check, false);

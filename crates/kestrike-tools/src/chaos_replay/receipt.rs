@@ -131,8 +131,8 @@ pub(super) enum Failed {
 
 /// `Top` identifies the replay-created scratch directory by device and inode. A judge can remove the
 /// top, and in a sticky shared parent another user can then take the freed name, so `Top::stands` makes
-/// the top again only by an exclusive `mkdir` and accepts the name only while it holds the recorded
-/// directory.
+/// the top again only by an exclusive `mkdir`, and `Top::found` accepts the name only while it holds the
+/// recorded directory or no entry.
 pub(super) struct Top {
     path: PathBuf,
     made: Cell<(u64, u64)>,
@@ -154,26 +154,37 @@ impl Top {
             .is_ok_and(|status| status.is_dir() && (status.dev(), status.ino()) == self.made.get())
     }
 
+    /// `Top::found` treats a symlink to the recorded directory as a different entry.
+    pub(super) fn found(&self) -> Result<bool, String> {
+        let shown = Text::from_os(self.path.as_os_str());
+        match fs::symlink_metadata(&self.path) {
+            Ok(status) if status.is_dir() && (status.dev(), status.ino()) == self.made.get() => {
+                Ok(true)
+            }
+            Ok(_) => Err(format!(
+                "the scratch tree {shown} holds another entry than the directory the replay made"
+            )),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(format!("the scratch tree {shown} cannot be read: {error}")),
+        }
+    }
+
     /// # Errors
     ///
     /// `Top::stands` returns an error naming the scratch path if it finds a different entry, if the
     /// metadata read fails for a reason other than `NotFound`, or if the re-creation or its metadata read
     /// fails.
     pub(super) fn stands(&self) -> Result<(), String> {
-        let shown = Text::from_os(self.path.as_os_str());
-        match fs::symlink_metadata(&self.path) {
-            Ok(_) if self.ours() => Ok(()),
-            Ok(_) => Err(format!(
-                "the scratch tree {shown} holds another entry than the directory the replay made"
-            )),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => DirBuilder::new()
-                .mode(0o700)
-                .create(&self.path)
-                .and_then(|()| fs::symlink_metadata(&self.path))
-                .map(|status| self.made.set((status.dev(), status.ino())))
-                .map_err(|error| format!("the scratch tree {shown} cannot be made again: {error}")),
-            Err(error) => Err(format!("the scratch tree {shown} cannot be read: {error}")),
+        if self.found()? {
+            return Ok(());
         }
+        let shown = Text::from_os(self.path.as_os_str());
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&self.path)
+            .and_then(|()| fs::symlink_metadata(&self.path))
+            .map(|status| self.made.set((status.dev(), status.ino())))
+            .map_err(|error| format!("the scratch tree {shown} cannot be made again: {error}"))
     }
 }
 
@@ -234,6 +245,7 @@ pub(super) fn replay(
     let stdout = decoded(output.stdout, "standard output")?;
     let stderr = decoded(output.stderr, "standard error")?;
     let mut lines = build(&where_, key)?;
+    judging.top.found().map_err(Failed::Scratch)?;
     let written = match read_json(&judging.scratch.join(receipt)) {
         Ok(written) => written,
         Err(reason) => {
