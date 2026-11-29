@@ -211,23 +211,25 @@ fn stale_span(rel: &str, key: &'static str, new: Value) -> impl Fn(&mut Fixture)
     })
 }
 
-fn volume_at(times: &'static [i64]) -> impl Fn(&mut Fixture) {
-    move |fixture: &mut Fixture| {
-        for stamp in times {
-            fixture.version("s1", *stamp, &[("volume", text("vol-s1-replaced"))]);
-        }
-    }
+fn control_row(rule: &str, name: &str) -> impl Fn(&mut Fixture) + use<> {
+    let mut rows: Vec<_> = controls()
+        .into_iter()
+        .filter(|c| c.rule == rule && c.name == name)
+        .collect();
+    assert_eq!(rows.len(), 1, "one control of {rule} is named {name}");
+    edits(rows.remove(0).edits)
 }
 
-fn two_record_owners(fixture: &mut Fixture) {
-    fixture.version("s1", 150, &[("attempts", int(1))]);
+fn last_version_volume() -> impl Fn(&mut Fixture) {
+    control_row("takeover", "last version only")
 }
 
-fn wrong_first_host(fixture: &mut Fixture) {
-    witness_rows(
-        "img/k3",
-        &[("h3", int(142), "hit"), ("h2", int(350), "hit")],
-    )(fixture);
+fn two_record_owners() -> impl Fn(&mut Fixture) {
+    control_row("one-owner-per-tenure", "record versions")
+}
+
+fn wrong_first_host() -> impl Fn(&mut Fixture) {
+    control("witness-first-hit")
 }
 
 fn hands_twice() -> impl Fn(&mut Fixture) {
@@ -1015,8 +1017,9 @@ fn a_row_a_short_collection_lacks_contradicts_no_rule() {
         assert_eq!(results(&record, "unobserved"), *rules, "{name}");
     }
     let s1_past_the_drains_end = collected("records/s1.jsonl", "to", int(drain_end + 1));
+    let wrong_host = wrong_first_host();
     let witness_to_145 = collected("witness.jsonl", "to", int(145));
-    let replaced_volume = volume_at(&[150]);
+    let replaced_volume = last_version_volume();
     let s2_short = collected("records/s2.jsonl", "to", int(140));
     let contradicted: [(&str, Plants<'_>, &str); 3] = [
         (
@@ -1026,7 +1029,7 @@ fn a_row_a_short_collection_lacks_contradicts_no_rule() {
         ),
         (
             "a first hit on another host",
-            vec![&wrong_first_host, &witness_to_145],
+            vec![&wrong_host, &witness_to_145],
             "witness-first-hit",
         ),
         (
@@ -1202,10 +1205,11 @@ fn a_contradiction_before_the_restoration_is_kept_and_one_at_it_is_not_read() {
         assert_ne!(*field(&record, "verdict"), text("DISPROVEN"), "{rule}");
     }
     let after = restored(int(151));
-    let fixture = planted(&[&two_record_owners, &after]);
+    let second_owner = two_record_owners();
+    let fixture = planted(&[&second_owner, &after]);
     judging.assert_disproven(&fixture, &TENURE, "COMPLETED");
     let cut = restored(int(150));
-    let fixture = planted(&[&two_record_owners, &cut]);
+    let fixture = planted(&[&second_owner, &cut]);
     let record = judging.assert_pair(&fixture, "COMPLETED", "INCONCLUSIVE");
     assert_eq!(result(&record, "one-owner-per-tenure"), text("unobserved"));
     let error = error();
