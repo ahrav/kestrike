@@ -50,7 +50,7 @@
 //! The run stops nothing: each end leaves the case, the tag, the template and the reading in the
 //! episode's state for the phases after it, with one exception: where the close of the case's log
 //! fails behind a start that succeeded, the run returns the close's error and the episode holds no
-//! case. A token's 16 bytes come from `/dev/urandom`, with the bits of a version 4 UUID set.
+//! case. A start a signal interrupted returns the interruption, whatever the close gives. A token's 16 bytes come from `/dev/urandom`, with the bits of a version 4 UUID set.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -596,9 +596,13 @@ impl<C: Case> Episode<'_, C> {
     }
 }
 
-/// The started case behind the close of its log: the close's error where the close failed, whichever
-/// way the start ended, else the start's result.
+/// The started case behind the close of its log: a start a signal interrupted stays the
+/// interruption whatever the close gave, so the caller records the interruption; else the close's
+/// error where the close failed, whichever way the start ended; else the start's result.
 fn behind_close<C>(started: Result<C, Failure>, closed: io::Result<()>) -> Result<C, Failure> {
+    if let Err(Failure::Interrupted(signal)) = started {
+        return Err(Failure::Interrupted(signal));
+    }
     closed.map_err(|error| Failure::System(SystemError::of(&error, &[])))?;
     started
 }

@@ -21,20 +21,16 @@ fn a_failed_close_of_the_case_log_takes_the_place_of_the_started_case() {
     assert_eq!(behind_close::<&str>(Err(refused()), Ok(())), Err(refused()));
 }
 
-/// A close of the case's log that fails takes the place of a start a signal interrupted too, so the
-/// interruption the start's record read took is not returned: the script's own order.
+/// A start a signal interrupted stays the interruption behind a close of the case's log that fails,
+/// as behind one that succeeds, so the caller records the interruption the start's record read took.
 #[test]
-fn a_failed_close_takes_the_place_of_an_interrupted_start() {
+fn an_interrupted_start_stays_the_interruption_behind_a_failed_close() {
     use crate::host_stop::{Interrupted, Signal};
     let eio = Err(io::Error::from_raw_os_error(libc::EIO));
-    let failed = Failure::System(SystemError::of(
-        &io::Error::from_raw_os_error(libc::EIO),
-        &[],
-    ));
     let interrupted = Failure::Interrupted(Interrupted(Signal::Terminate));
     assert_eq!(
         behind_close::<&str>(Err(interrupted.clone()), eio),
-        Err(failed)
+        Err(interrupted.clone())
     );
     assert_eq!(
         behind_close::<&str>(Err(interrupted.clone()), Ok(())),
