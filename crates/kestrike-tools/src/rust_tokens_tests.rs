@@ -168,6 +168,7 @@ enum Outcome {
 fn shape(text: &str, tokens: &Tokens) -> Result<(), String> {
     let entries = tokens.entries();
     let mut places = vec![0; entries.len() + 1];
+    let mut open: Vec<(usize, usize)> = Vec::new();
     let (mut line, mut counted) = (1, 0);
     for (index, entry) in entries.iter().enumerate() {
         let range = entry.range();
@@ -180,28 +181,26 @@ fn shape(text: &str, tokens: &Tokens) -> Result<(), String> {
         if entry.line() != line {
             return fault("names another line");
         }
-        let parent = entry.group().unwrap_or(entries.len());
-        if let Some(group) = entry.group() {
-            let Some(Kind::Group { open, close, .. }) = entries.get(group).map(Entry::kind) else {
-                return fault("names no group");
-            };
-            if group >= index || range.start <= *open || range.end > *close {
-                return fault("stands outside its group's brackets");
-            }
+        while open.last().is_some_and(|&(_, close)| close < range.start) {
+            open.pop();
         }
+        let holder = open.last().map(|&(group, _)| group);
+        if entry.group() != holder {
+            return fault("names another group than the innermost one that holds it");
+        }
+        if let Some(&(_, close)) = open.last()
+            && range.end > close
+        {
+            return fault("stands outside its group's brackets");
+        }
+        let parent = holder.unwrap_or(entries.len());
         if entry.place() != places[parent] {
             return fault("holds another place");
         }
         places[parent] += 1;
-        if *entry.kind() == Kind::Punct
-            && range.len() != 1
-            && !["::", "=>", "->", ".."].contains(&&text[range.clone()])
-        {
-            return fault("glues signs the compiler gives apart");
-        }
         if let Kind::Group {
             bracket,
-            open,
+            open: first,
             close,
         } = entry.kind()
         {
@@ -210,13 +209,75 @@ fn shape(text: &str, tokens: &Tokens) -> Result<(), String> {
                 Bracket::Square => "[]",
                 Bracket::Brace => "{}",
             };
-            let found = format!("{}{}", &text[*open..*open + 1], &text[*close..*close + 1]);
-            if (*open, *close + 1) != (range.start, range.end) || found != pair {
+            let found = (&text[*first..*first + 1], &text[*close..*close + 1]);
+            if (*first, *close + 1) != (range.start, range.end) || found != (&pair[..1], &pair[1..])
+            {
                 return fault("holds other brackets");
             }
+            open.push((index, *close));
         }
     }
     Ok(())
+}
+
+const OPERATORS: [&str; 25] = [
+    "<<=", ">>=", "...", "..=", "&&", "||", "<<", ">>", "+=", "-=", "*=", "/=", "%=", "^=", "&=",
+    "|=", "==", "!=", ">=", "<=", "..", "::", "->", "=>", "<-",
+];
+
+fn joined(text: &str, expected: &Leaves) -> Vec<Range<usize>> {
+    let mut joined = Vec::new();
+    let mut at = 0;
+    while at < expected.len() {
+        let mut end = at + 1;
+        if expected[at].1 == Leaf::Sign {
+            while expected.get(end).is_some_and(|(range, leaf)| {
+                *leaf == Leaf::Sign && range.start == expected[end - 1].0.end
+            }) {
+                end += 1;
+            }
+            let run_end = expected[end - 1].0.end;
+            let mut from = expected[at].0.start;
+            while from < run_end {
+                let rest = &text[from..run_end];
+                let width = OPERATORS
+                    .iter()
+                    .filter(|operator| rest.starts_with(*operator))
+                    .map(|operator| operator.len())
+                    .max()
+                    .unwrap_or(1);
+                if ["::", "=>", "->", ".."].contains(&&rest[..width]) {
+                    joined.push(from..from + width);
+                }
+                from += width;
+            }
+        }
+        at = end;
+    }
+    joined
+}
+
+fn glue(text: &str, expected: &Leaves, tokens: &Tokens) -> Result<(), String> {
+    let wanted = joined(text, expected);
+    let found: Vec<Range<usize>> = tokens
+        .entries()
+        .iter()
+        .filter(|entry| *entry.kind() == Kind::Punct && entry.range().len() > 1)
+        .map(Entry::range)
+        .collect();
+    if wanted == found {
+        return Ok(());
+    }
+    let at = wanted
+        .iter()
+        .zip(&found)
+        .take_while(|(a, b)| a == b)
+        .count();
+    Err(format!(
+        "joined signs differ at {at}: the rule gives {:?} and the reader {:?}",
+        wanted.get(at),
+        found.get(at)
+    ))
 }
 
 fn lexed_texts(text: &str) -> Vec<&str> {
@@ -233,6 +294,7 @@ fn compare(text: &str) -> Result<Outcome, String> {
             shape(text, &tokens)?;
             let actual = leaves(&tokens);
             if expected == actual {
+                glue(text, &expected, &tokens)?;
                 return Ok(Outcome::Same);
             }
             let at = expected
@@ -329,8 +391,18 @@ fn every_tracked_rust_file_reads_as_the_lexer_reads_it() {
     assert_eq!(compared, names.len());
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Member {
+macro_rules! members {
+    ($($member:ident),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Member {
+            $($member),*
+        }
+
+        const MEMBERS: &[Member] = &[$(Member::$member),*];
+    };
+}
+
+members!(
     ReservedRaw,
     UnknownEscape,
     LoneReturn,
@@ -340,33 +412,7 @@ enum Member {
     DigitPastBase,
     BasedFraction,
     BasedExponent,
-}
-
-const MEMBERS: [Member; 9] = [
-    Member::ReservedRaw,
-    Member::UnknownEscape,
-    Member::LoneReturn,
-    Member::WideByte,
-    Member::NulInC,
-    Member::LongChar,
-    Member::DigitPastBase,
-    Member::BasedFraction,
-    Member::BasedExponent,
-];
-
-const fn listed(member: Member) -> usize {
-    match member {
-        Member::ReservedRaw => 0,
-        Member::UnknownEscape => 1,
-        Member::LoneReturn => 2,
-        Member::WideByte => 3,
-        Member::NulInC => 4,
-        Member::LongChar => 5,
-        Member::DigitPastBase => 6,
-        Member::BasedFraction => 7,
-        Member::BasedExponent => 8,
-    }
-}
+);
 
 #[derive(Clone, Copy, Debug)]
 enum Expect {
@@ -400,6 +446,10 @@ const ROWS: &[(&str, Expect)] = &[
     ("#!/usr/bin/env cargo\n---\n---\n", Refused(2, Frontmatter)),
     ("\n\n---\n---\n", Refused(3, Frontmatter)),
     ("  ---\n---\n", Refused(1, Frontmatter)),
+    ("---\n(", Refused(1, Frontmatter)),
+    ("a\u{a0}b\n)", Refused(2, Lex)),
+    ("ab\"s\"\na\u{a0}b", Refused(1, Prefix)),
+    ("a\u{a0}b\nab\"s\"", Refused(1, Gap)),
     ("fn f(/*ERROR*/) {}", Same),
     ("\u{feff}\u{feff}fn f() {}", Refused(1, Gap)),
     ("#!/bin/sh\n\u{feff}fn main() {}\n", Refused(2, Lex)),
@@ -407,6 +457,15 @@ const ROWS: &[(&str, Expect)] = &[
     ("a\u{200f}b", Same),
     ("a\u{2028}b", Same),
     ("a\u{c}b", Same),
+    ("a\tb", Same),
+    ("a\u{b}b", Same),
+    ("a\u{85}b", Same),
+    ("a\u{2029}b", Same),
+    ("///d\r\nx", Same),
+    ("//!d\r\nx", Same),
+    ("//c\r\nx", Same),
+    ("/** d\r\ne */x", Same),
+    ("\"a\r\nb\" x", Same),
     ("a\u{a0}b", Refused(1, Gap)),
     ("a\u{2003}b", Refused(1, Gap)),
     ("a\u{202f}b", Refused(1, Gap)),
@@ -555,8 +614,7 @@ fn every_row_reads_as_it_expects() {
 
 #[test]
 fn every_member_of_the_class_has_a_row() {
-    for (at, member) in MEMBERS.into_iter().enumerate() {
-        assert_eq!(listed(member), at);
+    for &member in MEMBERS {
         assert!(
             ROWS.iter()
                 .any(|&(_, expect)| matches!(expect, Class(found, ..) if found == member)),
@@ -677,7 +735,7 @@ fn lines_count_line_feeds_behind_a_mark_a_dropped_line_and_carriage_returns() {
 
 #[test]
 fn a_run_of_signs_glues_four_operators_and_splits_the_rest() {
-    let cases: [(&str, &[(usize, usize)]); 15] = [
+    let cases: [(&str, &[(usize, usize)]); 28] = [
         ("x==>y", &[(1, 2), (2, 3), (3, 4)]),
         ("x<=>y", &[(1, 2), (2, 3), (3, 4)]),
         ("x>=>y", &[(1, 2), (2, 3), (3, 4)]),
@@ -693,6 +751,19 @@ fn a_run_of_signs_glues_four_operators_and_splits_the_rest() {
         ("x<-y", &[(1, 2), (2, 3)]),
         ("x!=>y", &[(1, 2), (2, 3), (3, 4)]),
         ("x..::y", &[(1, 3), (3, 5)]),
+        ("x+=>y", &[(1, 2), (2, 3), (3, 4)]),
+        ("x-=>y", &[(1, 2), (2, 3), (3, 4)]),
+        ("x*=>y", &[(1, 2), (2, 3), (3, 4)]),
+        ("x/=>y", &[(1, 2), (2, 3), (3, 4)]),
+        ("x%=>y", &[(1, 2), (2, 3), (3, 4)]),
+        ("x^=>y", &[(1, 2), (2, 3), (3, 4)]),
+        ("x&=>y", &[(1, 2), (2, 3), (3, 4)]),
+        ("x|=>y", &[(1, 2), (2, 3), (3, 4)]),
+        ("x&&=>y", &[(1, 2), (2, 3), (3, 5)]),
+        ("x||=>y", &[(1, 2), (2, 3), (3, 5)]),
+        ("x<<->y", &[(1, 2), (2, 3), (3, 5)]),
+        ("x<<=>y", &[(1, 2), (2, 3), (3, 4), (4, 5)]),
+        ("x>>=>y", &[(1, 2), (2, 3), (3, 4), (4, 5)]),
     ];
     for (text, signs) in cases {
         let found: Vec<(usize, usize)> = rows(text)
@@ -772,6 +843,113 @@ fn read_clears_the_threads_source_map_on_each_return() {
         first_span_after(|| assert!(read("a ## b").is_err())),
         "bytes(1..2)"
     );
+    assert_eq!(
+        first_span_after(|| {
+            let _held: TokenStream = "abc".parse().expect("abc lexes");
+            let refusal = read("---\n---\n").expect_err("a frontmatter is refused");
+            assert_eq!(refusal.reason(), Frontmatter);
+        }),
+        "bytes(1..2)"
+    );
+}
+
+#[test]
+fn the_shape_check_fails_an_entry_that_names_another_group() {
+    let group = |open, close, group, place| Entry {
+        kind: Kind::Group {
+            bracket: Bracket::Parenthesis,
+            open,
+            close,
+        },
+        range: open..close + 1,
+        line: 1,
+        group,
+        place,
+    };
+    let ident = |at, group, place| Entry {
+        kind: IDENT,
+        range: at..at + 1,
+        line: 1,
+        group,
+        place,
+    };
+    let top = Tokens {
+        entries: vec![group(0, 2, None, 0), ident(1, None, 1)],
+    };
+    let ancestor = Tokens {
+        entries: vec![
+            group(0, 4, None, 0),
+            group(1, 3, Some(0), 0),
+            ident(2, Some(0), 1),
+        ],
+    };
+    for (text, table) in [("(a)", top), ("((a))", ancestor)] {
+        assert_eq!(leaves(&table), lexed(text).expect(text), "{text:?}");
+        assert!(shape(text, &table).is_err(), "{text:?}");
+        assert_eq!(shape(text, &read(text).expect(text)), Ok(()), "{text:?}");
+    }
+}
+
+#[test]
+fn the_join_check_fails_a_split_or_misplaced_join() {
+    let entry = |kind, range: Range<usize>, place| Entry {
+        kind,
+        range,
+        line: 1,
+        group: None,
+        place,
+    };
+    let split = Tokens {
+        entries: vec![
+            entry(IDENT, 0..1, 0),
+            entry(Kind::Punct, 1..2, 1),
+            entry(Kind::Punct, 2..3, 2),
+            entry(IDENT, 3..4, 3),
+        ],
+    };
+    let misplaced = Tokens {
+        entries: vec![
+            entry(IDENT, 0..1, 0),
+            entry(Kind::Punct, 1..2, 1),
+            entry(Kind::Punct, 2..3, 2),
+            entry(Kind::Punct, 3..5, 3),
+            entry(IDENT, 5..6, 4),
+        ],
+    };
+    for (text, table) in [("x::y", split), ("x<<=>y", misplaced)] {
+        let expected = lexed(text).expect(text);
+        assert_eq!(shape(text, &table), Ok(()), "{text:?}");
+        assert_eq!(leaves(&table), expected, "{text:?}");
+        assert!(glue(text, &expected, &table).is_err(), "{text:?}");
+        let tokens = read(text).expect(text);
+        assert_eq!(glue(text, &expected, &tokens), Ok(()), "{text:?}");
+    }
+}
+
+#[test]
+fn white_space_is_the_lexers() {
+    for c in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
+        assert_eq!(super::is_white(c), lexer::is_whitespace(c), "{c:?}");
+    }
+}
+
+#[test]
+fn each_reason_has_its_own_sentence() {
+    let reasons = [
+        Lex,
+        Frontmatter,
+        Gap,
+        Prefix,
+        GuardedPrefix,
+        EmptyExponent,
+        BasedFloat,
+        Reason::TooLong,
+    ];
+    let sentences: Vec<String> = reasons.iter().map(Reason::to_string).collect();
+    for (at, sentence) in sentences.iter().enumerate() {
+        assert!(!sentence.is_empty(), "{:?}", reasons[at]);
+        assert!(!sentences[..at].contains(sentence), "{:?}", reasons[at]);
+    }
 }
 
 #[test]
