@@ -4408,6 +4408,25 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
             )]
         )
     );
+    let unclosed = "fn f(state: &A) {\n    \
+                    state.fetch_or(Ordering::AcqRel as u64 + helper::<u8, Ordering::Relaxed);\n}\n";
+    let relayed = "macro_rules! relay {\n    \
+                   ($x:ident.$m:ident($ty:ident::$ord:ident as u64::<, $last:expr)) => \
+                   { $x.$m($ty::$ord as u64, $last) };\n}\nfn f(state: &A) {\n    \
+                   relay!(state.fetch_or(Ordering::AcqRel as u64::<, Ordering::Relaxed));\n}\n";
+    for (text, line) in [(unclosed, 2), (relayed, 5)] {
+        assert_eq!(
+            read_sites(FILL, text),
+            (
+                Vec::new(),
+                vec![format!(
+                    "{FILL}:{line}: Ordering::AcqRel before the last argument of fetch_or hides \
+                     its site from the matcher"
+                )]
+            ),
+            "{text}"
+        );
+    }
     let constant = |call: &str| {
         format!(
             "impl Strength for Sequential {{\n    const RELOAD: Ordering = Ordering::SeqCst;\n}}\nfn visit<W: EraWord, S: Strength>(record: &W) {{\n    {call}\n}}\n"

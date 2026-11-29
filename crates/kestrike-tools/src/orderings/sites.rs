@@ -397,7 +397,8 @@ fn is_rust_space(c: char) -> bool {
 
 /// Whether the argument at `offset` of a call's brackets is its last: every comma of the brackets'
 /// depth after it is a trailing one, with white space and comments alone between it and the closing
-/// bracket. Commas inside a turbofish, `::<..>`, separate generic arguments. A string or char literal
+/// bracket. Commas inside a turbofish, `::<..>`, separate generic arguments, and `last_argument` gives
+/// false for a call whose closing bracket stands inside a turbofish. A string or char literal
 /// of the production text after the comma, which the scanned text blanks, is an argument.
 fn last_argument(view: View<'_>, offset: usize) -> bool {
     let scanned = view.scanned;
@@ -424,9 +425,10 @@ fn last_argument(view: View<'_>, offset: usize) -> bool {
         }
     }
     let Some(after) = comma else {
-        return true;
+        return generic == 0;
     };
-    scanned[after..end].chars().all(is_rust_space)
+    generic == 0
+        && scanned[after..end].chars().all(is_rust_space)
         && !lexemes(&view.production[after..end])
             .iter()
             .any(|(kind, ..)| matches!(kind, Lexeme::String | Lexeme::Char))
