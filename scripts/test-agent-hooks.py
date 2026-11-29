@@ -269,7 +269,11 @@ class AgentHooks(unittest.TestCase):
                 else:
                     included = self.repo / "included-config"
                     self.run_command("git", "config", "--file", str(included), "core.hooksPath", str(hooks), check=True)
-                    key = "include.path" if mode == "include" else f"includeIf.gitdir:{self.repo}/.path"
+                    # Git compares a `gitdir` pattern with the resolved path of the Git directory. It tries the path
+                    # under $PWD too, but the hook's $PWD never names this repository through a link, so the pattern
+                    # names the repository by its resolved path.
+                    pattern = f"gitdir:{os.path.realpath(self.repo)}/"
+                    key = "include.path" if mode == "include" else f"includeIf.{pattern}.path"
                     self.run_command("git", "config", "--global", key, str(included), check=True)
                 result = self.run_command(
                     "bash", str(ROOT / ".githooks/pre-push"), "origin", "remote-url",
@@ -1330,7 +1334,8 @@ class ChaosReceiptReplay(unittest.TestCase):
     def test_a_receipt_passes_until_its_outcome_build_or_out_of_scope_list_is_edited(self):
         temp = tempfile.TemporaryDirectory(prefix="kestrike-replay-")
         self.addCleanup(temp.cleanup)
-        tree = Path(temp.name)
+        # A judge refuses a receipt path that passes through a link, so the tree is named by its resolved path.
+        tree = Path(os.path.realpath(temp.name))
         (tree / "chaos").mkdir()
         for name in ("ledger.json", "project.yaml", "judges"):
             source = ROOT / "chaos" / name
@@ -1412,6 +1417,25 @@ class ChaosReceiptReplay(unittest.TestCase):
         if wait is None:
             self.fail("chaos/harness/run_scenario.py states no JUDGE_WAIT_S")
         self.assertEqual(module.JUDGE_WAIT_S, int(wait.group(1)))
+
+
+class LinkedTemporaryDirectory(unittest.TestCase):
+    """The cases that name a path under the temporary directory to Git or to a chaos judge pass where a symbolic
+    link leads to that directory."""
+
+    def test_the_cases_that_name_a_temporary_path_to_git_or_a_judge_pass_under_a_linked_temporary_directory(self):
+        # Git compares an `includeIf.gitdir` pattern with the resolved path of the Git directory, and a chaos judge
+        # refuses a receipt path that passes through a link. A child interpreter runs both cases with TMPDIR set to
+        # a link made here, so a path under the temporary directory differs from its resolved path on every host.
+        cases = (AgentHooks.test_pre_push_preserves_global_guard_arguments_input_and_failure,
+                 ChaosReceiptReplay.test_a_receipt_passes_until_its_outcome_build_or_out_of_scope_list_is_edited)
+        with tempfile.TemporaryDirectory(prefix="kestrike-linked-") as top:
+            Path(top, "real").mkdir()
+            Path(top, "link").symlink_to("real")
+            done = subprocess.run(
+                (sys.executable, str(ROOT / "scripts/test-agent-hooks.py"), *(case.__qualname__ for case in cases)),
+                env={**os.environ, "TMPDIR": str(Path(top, "link"))}, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 if __name__ == "__main__":

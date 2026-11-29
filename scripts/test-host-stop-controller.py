@@ -3445,22 +3445,34 @@ class Scratch(unittest.TestCase):
 
         def serving(*served):
             """`fcntl.fcntl` with a change of flags refused, as tmpfs refused O_DIRECT before Linux 6.6, for every
-            descriptor of a file outside the directories `served`."""
+            descriptor of a file outside the directories `served`. The kernel names a descriptor's file with every
+            link resolved, so each directory is compared by its resolved path."""
+            inside = tuple(f"{os.path.realpath(directory)}{os.sep}" for directory in served)
+
             def control(fd, command, *argument):
-                if command == fcntl.F_SETFL and not os.readlink(f"/proc/self/fd/{fd}").startswith(served):
+                if command == fcntl.F_SETFL and not os.readlink(f"/proc/self/fd/{fd}").startswith(inside):
                     raise OSError(errno.EINVAL, "Invalid argument")
                 return real(fd, command, *argument)
             return control
         top = Path(tempfile.mkdtemp(prefix="host-stop-scratch.", dir=SCRATCH))
         self.addCleanup(shutil.rmtree, top)
         own = top / "target" / "own"
-        with patched(fcntl, "fcntl", serving(f"{own}{os.sep}")):
+        with patched(fcntl, "fcntl", serving(own)):
             self.assertEqual(direct_scratch(own), str(own))
         self.assertTrue(own.is_dir())
+        # A build tree named through a symbolic link is served as well: the stand-in compares resolved paths.
+        (top / "link").symlink_to("target")
+        linked = top / "link" / "own"
+        with patched(fcntl, "fcntl", serving(linked)):
+            self.assertEqual(direct_scratch(linked), str(linked))
         with patched(fcntl, "fcntl", serving()), self.assertRaises(SystemExit) as ended:
             direct_scratch(own)
         self.assertIn(f"no file system under /dev/shm, {tempfile.gettempdir()}, {own} serves O_DIRECT",
                       str(ended.exception))
+        # The stand-in refuses the change of flags alone, as such a tmpfs does: a read of the flags of a file outside
+        # every served directory returns them.
+        with patched(fcntl, "fcntl", serving()), tempfile.TemporaryFile(dir=top) as unserved:
+            self.assertEqual(fcntl.fcntl(unserved.fileno(), fcntl.F_GETFL), real(unserved.fileno(), fcntl.F_GETFL))
 
 
 class Bytecode(unittest.TestCase):
