@@ -234,7 +234,8 @@ the token reader of the tools library. A macro invocation is a path, `!`
 and a group, where the path's last name is raw or no strict or reserved
 keyword, or `macro_rules`, `!`, a name and a group; its line is that of
 the path's first entry. A site is an invocation named `check` among no
-other invocation's tokens whose last argument is one C string literal,
+other invocation's tokens and inside no attribute's brackets, whose last
+argument is one C string literal,
 cooked or raw, with one trailing comma allowed. A message is credited
 where one site carries it, no other invocation stands on its line and
 none among its tokens. The pattern scan's rules for the first line and
@@ -246,7 +247,10 @@ opening with `path` behind its first comma, at any depth; it is compared
 by the line of its `#` and the text of its string literal. Each such
 sentence opens with the package's name, the source's path in it and the
 line. A check inactive under `cfg` counts on both sides, and neither
-reading sees a direct call of the function the macro expands to.
+reading sees a direct call of the function the macro expands to. The
+report lists the `check!` and case sentences of the token comparison
+ahead of every other refusal, and its path attribute sentences right
+behind those of the shared include scanner.
 
 The rows of a listed file that is not read are not matched; the file's
 own refusal names it. `check` prints one JSON report with the refusals,

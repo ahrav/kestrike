@@ -21,18 +21,18 @@ const KEYWORDS: &[&str] = &[
 ];
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Guard {
+pub(super) struct Guard {
     /// The `check!` comparison of each source in key order, then the coverage of each case.
-    pub checks: Vec<String>,
+    pub(super) checks: Vec<String>,
     /// The path attribute comparison of each source the token reader accepts, in key order.
-    pub paths: Vec<String>,
+    pub(super) paths: Vec<String>,
 }
 
 /// `sources` holds each decoded source text with its original line endings, and `kernels` the same keys
 /// with `\r\n` and a lone `\r` read as `\n`. `cases` holds the name and the `file` member of each case
 /// whose `expect` differs from `positive`. When `sources` is empty, `guard` returns an empty `Guard`
 /// before checking case coverage.
-pub fn guard(
+pub(super) fn guard(
     package: &Path,
     sources: &BTreeMap<String, String>,
     kernels: &BTreeMap<String, String>,
@@ -62,7 +62,7 @@ pub fn guard(
                 .into_iter()
                 .map(|(line, sentence)| format!("{}{sentence}", place(line))),
         );
-        let normalized = kernels.get(key).map_or("", String::as_str);
+        let normalized = kernels.get(key).expect("kernels holds each key of sources");
         found.paths.extend(
             compare_paths(normalized, &reading)
                 .into_iter()
@@ -87,6 +87,7 @@ struct Invocation {
     line: usize,
     group: usize,
     nested: bool,
+    holds: bool,
 }
 
 struct Reading<'t> {
@@ -106,18 +107,25 @@ impl<'t> Reading<'t> {
             .map(|(index, _)| Some(index));
         let mut invocations = Vec::new();
         let mut attributes = Vec::new();
+        let mut held = BTreeSet::new();
         for group in std::iter::once(None).chain(groups) {
             let list = direct(tokens, group);
             for at in 0..list.len() {
                 invocations.extend(invocation(text, &list, at));
-                if let Some((line, paths)) = attribute(text, tokens, &list, at) {
+                if let Some((line, group, paths)) = attribute(text, tokens, &list, at) {
+                    held.insert(group);
                     attributes.extend(paths.into_iter().map(|path| (line, path)));
                 }
             }
         }
-        let held: BTreeSet<usize> = invocations.iter().map(|found| found.group).collect();
+        held.extend(invocations.iter().map(|found| found.group));
+        let inner: BTreeSet<usize> = invocations
+            .iter()
+            .flat_map(|found| holders(tokens, found.first))
+            .collect();
         for found in &mut invocations {
             found.nested = holders(tokens, found.first).any(|group| held.contains(&group));
+            found.holds = inner.contains(&found.group);
         }
         Self {
             text,
@@ -177,11 +185,7 @@ impl<'t> Reading<'t> {
         {
             return Err(format!("another invocation stands on line {}", site.line));
         }
-        if self
-            .invocations
-            .iter()
-            .any(|found| holders(self.tokens, found.first).any(|group| group == site.group))
-        {
+        if site.holds {
             return Err("an invocation stands inside its group".to_owned());
         }
         Ok(site.line)
@@ -217,43 +221,45 @@ fn is_group(entry: &Entry, bracket: Option<Bracket>) -> bool {
     matches!(entry.kind(), Kind::Group { bracket: found, .. } if bracket.is_none_or(|bracket| *found == bracket))
 }
 
-fn invocation(text: &str, list: &[(usize, &Entry)], bang: usize) -> Option<Invocation> {
+fn invocation(text: &str, list: &[(usize, &Entry)], at: usize) -> Option<Invocation> {
     let sign = |at: usize, sign: &str| {
         list.get(at)
             .is_some_and(|(_, entry)| is_sign(text, entry, sign))
     };
-    if bang == 0 || !sign(bang, "!") {
+    if at == 0 || !sign(at, "!") {
         return None;
     }
-    let &(index, before) = list.get(bang - 1)?;
+    let &(index, before) = list.get(at - 1)?;
     let (name, raw) = word(text, before)?;
-    let &(_, after) = list.get(bang + 1)?;
+    let &(_, after) = list.get(at + 1)?;
     if (name, raw) == ("macro_rules", false) && matches!(after.kind(), Kind::Ident { .. }) {
-        let &(group, entry) = list.get(bang + 2)?;
+        let &(group, entry) = list.get(at + 2)?;
         return is_group(entry, None).then(|| Invocation {
             name: name.to_owned(),
             first: index,
             line: before.line(),
             group,
             nested: false,
+            holds: false,
         });
     }
     if !is_group(after, None) || (!raw && KEYWORDS.contains(&name)) {
         return None;
     }
-    let mut first = bang - 1;
-    while first >= 2 && sign(first - 1, "::") && word(text, list[first - 2].1).is_some() {
-        first -= 2;
+    let mut start = at - 1;
+    while start >= 2 && sign(start - 1, "::") && word(text, list[start - 2].1).is_some() {
+        start -= 2;
     }
-    if first >= 1 && sign(first - 1, "::") {
-        first -= 1;
+    if start >= 1 && sign(start - 1, "::") {
+        start -= 1;
     }
     Some(Invocation {
         name: name.to_owned(),
-        first: list[first].0,
-        line: list[first].1.line(),
-        group: list[bang + 1].0,
+        first: list[start].0,
+        line: list[start].1.line(),
+        group: list[at + 1].0,
         nested: false,
+        holds: false,
     })
 }
 
@@ -262,7 +268,7 @@ fn attribute(
     tokens: &Tokens,
     list: &[(usize, &Entry)],
     at: usize,
-) -> Option<(usize, Vec<Option<String>>)> {
+) -> Option<(usize, usize, Vec<Option<String>>)> {
     let (_, hash) = list[at];
     if !is_sign(text, hash, "#") {
         return None;
@@ -280,7 +286,7 @@ fn attribute(
     }
     let mut paths = Vec::new();
     meta(text, tokens, &direct(tokens, Some(group)), &mut paths);
-    Some((hash.line(), paths))
+    Some((hash.line(), group, paths))
 }
 
 fn meta(text: &str, tokens: &Tokens, segment: &[(usize, &Entry)], paths: &mut Vec<Option<String>>) {
@@ -376,7 +382,7 @@ fn compare_checks(text: &str, reading: &Reading<'_>) -> Vec<(usize, String)> {
 fn compare_paths(normalized: &str, reading: &Reading<'_>) -> Vec<(usize, String)> {
     let mut counts: BTreeMap<(usize, Option<&str>), (usize, usize)> = BTreeMap::new();
     for (line, path) in &reading.attributes {
-        counts.entry((*line, path.as_deref())).or_default().0 += 1;
+        counts.entry((*line, path.as_deref())).or_default().1 += 1;
     }
     for found in INCLUDED.captures_iter(normalized) {
         let whole = found.get_match();
@@ -385,12 +391,12 @@ fn compare_paths(normalized: &str, reading: &Reading<'_>) -> Vec<(usize, String)
         counts
             .entry((line_of(normalized, hash), Some(path)))
             .or_default()
-            .1 += 1;
+            .0 += 1;
     }
     counts
         .into_iter()
-        .filter(|(_, (by_tokens, by_scan))| by_tokens != by_scan)
-        .map(|((line, path), (by_tokens, by_scan))| {
+        .filter(|(_, (by_scan, by_tokens))| by_scan != by_tokens)
+        .map(|((line, path), (by_scan, by_tokens))| {
             let named = path.map_or_else(|| "no text".to_owned(), |path| Text::from(path).repr());
             (
                 line,
@@ -403,7 +409,6 @@ fn compare_paths(normalized: &str, reading: &Reading<'_>) -> Vec<(usize, String)
 }
 
 fn coverage(sources: &BTreeMap<String, String>, cases: &[(Text, Option<Value>)]) -> Vec<String> {
-    let file_name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
     let mut refused = Vec::new();
     for (name, file) in cases {
         let key = match file {
@@ -411,14 +416,17 @@ fn coverage(sources: &BTreeMap<String, String>, cases: &[(Text, Option<Value>)])
             _ => None,
         };
         let Some(key) = key else {
-            let named = file.as_ref().map_or_else(
-                || "no kernel file".to_owned(),
-                |file| format!("the kernel file {}", repr(file)),
-            );
-            refused.push(format!(
-                "the GenMC case {} names {named}, which is no source the token comparison reads",
-                name.repr()
-            ));
+            refused.push(match file {
+                Some(file) => format!(
+                    "the GenMC case {} names the kernel file {}, which is no source the token comparison reads",
+                    name.repr(),
+                    repr(file)
+                ),
+                None => format!(
+                    "the GenMC case {} holds no kernel file, so the token comparison reads none of its sources",
+                    name.repr()
+                ),
+            });
             continue;
         };
         for other in sources
@@ -434,6 +442,10 @@ fn coverage(sources: &BTreeMap<String, String>, cases: &[(Text, Option<Value>)])
         }
     }
     refused
+}
+
+fn file_name(path: &str) -> Option<&str> {
+    path.rsplit('/').next()
 }
 
 #[cfg(test)]

@@ -27,18 +27,6 @@ fn ran(fixture: &Fixture) -> (Option<i32>, Vec<String>) {
     (run.status.code(), messages)
 }
 
-fn guarded(messages: &[String]) -> Vec<String> {
-    messages
-        .iter()
-        .filter(|message| {
-            message.contains("the tokens")
-                || message.contains("token ")
-                || message.starts_with("the GenMC case '")
-        })
-        .cloned()
-        .collect()
-}
-
 fn planted(fixture: &Fixture, text: &str) -> (Option<i32>, Vec<String>) {
     replace_entry(&fixture.repo, PLANTED, text.as_bytes());
     ran(fixture)
@@ -53,13 +41,10 @@ fn read(by_pattern: usize, by_tokens: usize, message: &str, line: usize) -> Stri
 fn assert_refused(fixture: &Fixture, label: &str, row: &str, expected: &[String], control: &str) {
     let (code, messages) = planted(fixture, row);
     assert_eq!(code, Some(1), "{label}: {messages:?}");
-    assert_eq!(guarded(&messages), expected, "{label}");
+    assert_eq!(messages, expected, "{label}");
     let (code, messages) = planted(fixture, control);
     assert_eq!(code, Some(0), "{label}'s control: {messages:?}");
-    assert!(
-        guarded(&messages).is_empty(),
-        "{label}'s control: {messages:?}"
-    );
+    assert!(messages.is_empty(), "{label}'s control: {messages:?}");
 }
 
 #[test]
@@ -152,7 +137,7 @@ fn a_frontmatter_block_exits_1_with_the_readers_refusal() {
         let (code, messages) = planted(&fixture, &text);
         assert_eq!(code, Some(1), "{label}: {messages:?}");
         assert_eq!(
-            guarded(&messages),
+            messages,
             [format!(
                 "{AT}:{line}: the token reader refuses the kernel source: {}",
                 refusal.reason()
@@ -167,10 +152,7 @@ fn a_frontmatter_block_exits_1_with_the_readers_refusal() {
     ] {
         let (code, messages) = planted(&fixture, &format!("{lead}{blank}{checks}"));
         assert_eq!(code, Some(0), "{label}'s control: {messages:?}");
-        assert!(
-            guarded(&messages).is_empty(),
-            "{label}'s control: {messages:?}"
-        );
+        assert!(messages.is_empty(), "{label}'s control: {messages:?}");
     }
     let (code, messages) = planted(&fixture, &format!("#!/usr/bin/env kernel\n{blank}{checks}"));
     assert_eq!(code, Some(1), "{messages:?}");
@@ -179,10 +161,10 @@ fn a_frontmatter_block_exits_1_with_the_readers_refusal() {
             "{AT}:{line}: the tokens credit the check! message '{message}' at this line and the pattern scan does not: the text starts with `#!` and not with `#![`"
         )
     };
-    assert_eq!(
-        guarded(&messages),
-        [first_line("one", 5), first_line("two", 6)]
-    );
+    assert_eq!(messages, [first_line("one", 5), first_line("two", 6)]);
+    let (code, messages) = planted(&fixture, &format!("\u{feff}{checks}"));
+    assert_eq!(code, Some(1), "{messages:?}");
+    assert_eq!(messages, [read(0, 1, "one", 1)]);
 }
 
 #[test]
@@ -203,7 +185,7 @@ fn a_case_whose_kernel_file_is_no_compared_source_exits_1() {
     let (code, messages) = ran(&fixture);
     assert_eq!(code, Some(1), "{messages:?}");
     assert_eq!(
-        guarded(&messages),
+        messages,
         [
             "the GenMC case 'join-earlydetach' names the kernel file '../k.rs', which is no source the token comparison reads"
         ]
