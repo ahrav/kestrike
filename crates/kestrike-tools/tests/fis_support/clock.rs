@@ -78,6 +78,13 @@ impl Clock {
             .set(u64::try_from(step.as_nanos()).expect("a step fits"));
     }
 
+    pub(crate) fn still<T>(&self, body: impl FnOnce() -> T) -> T {
+        let step = self.0.step.replace(0);
+        let made = body();
+        self.0.step.set(step);
+        made
+    }
+
     /// Moves the clock by `length` with no read of a record, making the posts due by then and
     /// delivering a signal set for a time it reaches, as a step a reading takes does.
     pub(crate) fn advance(&self, length: Duration) {

@@ -39,6 +39,9 @@ pub(crate) enum Lost {
     /// Every reading this many seconds past the start.
     After(f64),
     AfterStop,
+    BehindTimeout {
+        late: bool,
+    },
 }
 
 /// The fake FIS's and EC2's answers, by the self-test's names.
@@ -73,6 +76,9 @@ pub(crate) struct Plan {
     /// A stop is accepted and answers this reply.
     pub(crate) stop_raw: Option<Value>,
     pub(crate) stop_replies: Vec<Option<Value>>,
+    /// After the fake accepts a stop, the first `unended_behind_stop` readings follow the ordinary
+    /// response rules.
+    pub(crate) unended_behind_stop: usize,
     /// Fields of the snapshot another principal's update changed: `actionId`, `parameters` (merged
     /// into the fault's), `resourceArns` (of the `Volumes` group), or any field of the experiment.
     pub(crate) mutated: Vec<(&'static str, Value)>,
@@ -105,6 +111,7 @@ impl Default for Plan {
             stop_lost: false,
             stop_raw: None,
             stop_replies: Vec::new(),
+            unended_behind_stop: 0,
             mutated: Vec::new(),
             impaired_samples: 0,
             volume_status: "ok",
@@ -135,6 +142,7 @@ pub(crate) struct LanePlan {
     pub(crate) linger_seconds: f64,
     /// Each observation's `monotonic_ns`, in place of the clock's reading, by name.
     pub(crate) readings: Vec<(&'static str, u64)>,
+    /// When `restored_under_fault` is true, the lane may append `restored` before the fault-end mark.
     pub(crate) restored_under_fault: bool,
     /// `raw_readings` maps observation names to JSON values for `monotonic_ns`.
     pub(crate) raw_readings: Vec<(&'static str, Value)>,
@@ -223,6 +231,11 @@ impl Lane {
     /// Whether the case finished its observations.
     fn done(&self, now: u64) -> bool {
         self.done.is_some_and(|done| done <= now)
+    }
+
+    fn posted(&self, name: &str) -> bool {
+        let mut appended = self.plan.observe.iter().take(self.next);
+        appended.any(|observed| *observed == name)
     }
 
     /// Appends each observation due by the clock's time, the first start request's time given.
@@ -344,6 +357,10 @@ pub(crate) struct Fis {
     limits: Vec<Duration>,
     /// The count of readings the plan lost.
     pub(crate) lost: usize,
+    /// The index in `log` of the first reading the plan lost.
+    pub(crate) first_lost: Option<usize>,
+    /// The count of readings since the fake accepted a stop.
+    behind_stop: usize,
     /// At each status sample, whether the fault-end mark stood.
     pub(crate) ended_at_samples: Vec<bool>,
     /// A signal to store during the call of this count, by verb, into this store.
@@ -372,6 +389,8 @@ impl Fis {
             times: Vec::new(),
             limits: Vec::new(),
             lost: 0,
+            first_lost: None,
+            behind_stop: 0,
             ended_at_samples: Vec::new(),
             signal: None,
             service: None,
@@ -428,7 +447,8 @@ impl Fis {
     }
 
     /// The reply to a `get-experiment` at `now`.
-    fn get(&mut self, now: u64, id: &str) -> Option<Value> {
+    /// `posted` indicates whether the log contained the lane's `timeout` when the call began.
+    fn get(&mut self, now: u64, id: &str, posted: bool) -> Option<Value> {
         let plan = &self.plan;
         self.gets += 1;
         if self.gets <= plan.raw_first_gets {
@@ -442,8 +462,12 @@ impl Fis {
             .clone()
             .unwrap_or(Value::Object(Object::new()));
         let past = plan.raw_first_gets.max(plan.lost_first_gets);
+        let stopped = self.stopped.is_some() && {
+            self.behind_stop += 1;
+            self.behind_stop > plan.unended_behind_stop
+        };
         if let Some(&last) = plan.gets.last() {
-            let (status, action) = if self.stopped.is_some() {
+            let (status, action) = if stopped {
                 ("stopped", "completed")
             } else {
                 plan.gets.get(self.gets - past - 1).copied().unwrap_or(last)
@@ -460,6 +484,7 @@ impl Fis {
                     return None;
                 }
             }
+            Some(Lost::BehindTimeout { .. }) if posted => return None,
             _ => {}
         }
         let mut duration = plan.run_seconds.unwrap_or_else(|| declared(&template));
@@ -477,9 +502,10 @@ impl Fis {
         let done = self.lane.done(now) && !plan.stop_refused && !plan.stop_lost;
         let alarmed = self.alarmed && ran > plan.alarm_at_seconds.unwrap_or(0.0) + lag;
         let stopping = nanoseconds(plan.stopping_seconds);
-        let stopped = self
-            .stopped
-            .is_some_and(|at| now.saturating_sub(at) >= stopping);
+        let stopped = stopped
+            && self
+                .stopped
+                .is_some_and(|at| now.saturating_sub(at) >= stopping);
         let status = if stopped || alarmed {
             "stopped"
         } else if ran > duration + lag || done {
@@ -678,6 +704,7 @@ impl Seam for Stage<'_> {
         if verb == "start-experiment" {
             fis.started.get_or_insert(now);
         }
+        let posted = fis.lane.posted("timeout");
         fis.lane.tick(&mut self.plane.clock, fis.started);
         if let Some(service) = fis.service.as_mut()
             && let Some(answer) = service(words, limit)
@@ -721,8 +748,16 @@ impl Seam for Stage<'_> {
                     .map_or_else(String::new, |at| shown(&words[at + 1]));
                 match verb.as_str() {
                     "get-experiment" => {
-                        let got = fis.get(now, &id);
-                        fis.lost += usize::from(got.is_none());
+                        let got = fis.get(now, &id, posted);
+                        if got.is_none() {
+                            fis.lost += 1;
+                            let first = fis.first_lost.is_none();
+                            fis.first_lost.get_or_insert(fis.log.len() - 1);
+                            if first && fis.plan.lost == Some(Lost::BehindTimeout { late: true }) {
+                                let taken = limit.saturating_sub(Duration::from_millis(10));
+                                self.plane.clock.pass(record, taken)?;
+                            }
+                        }
                         got
                     }
                     "stop-experiment" => fis.stop(now, &id),

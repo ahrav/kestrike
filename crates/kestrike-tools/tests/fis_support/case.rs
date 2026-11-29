@@ -28,6 +28,9 @@ struct State {
     killed_after: Cell<u64>,
     killed: Cell<bool>,
     lost_at: Cell<Option<u64>>,
+    gone: Cell<bool>,
+    waits: RefCell<Vec<Option<Duration>>>,
+    failed_looks: RefCell<Vec<u64>>,
     signals: RefCell<Vec<&'static str>>,
     log: RefCell<Option<File>>,
     beside: RefCell<Option<Beside>>,
@@ -38,11 +41,21 @@ type Beside = Box<dyn FnMut(&Handle, bool) -> Option<u64>>;
 impl State {
     /// The case's code, once it ended; an end set for a time the clock reached takes effect here.
     fn settled(&self) -> Option<i32> {
+        if self.gone.get() {
+            return None;
+        }
         let now = self.clock.now();
+        let lost = self.lost_at.get().filter(|at| *at <= now);
         if self.code.get().is_none()
-            && let Some((_, code)) = self.ends_at.get().filter(|(at, _)| *at <= now)
+            && let Some((_, code)) = self
+                .ends_at
+                .get()
+                .filter(|(at, _)| *at <= now && lost.is_none_or(|lost| *at <= lost))
         {
             self.code.set(Some(code));
+        }
+        if self.code.get().is_none() && lost.is_some() {
+            self.gone.set(true);
         }
         self.code.get()
     }
@@ -50,12 +63,13 @@ impl State {
     /// Whether the case is lost: it had not ended when the clock reached the time the test set for
     /// its loss.
     fn lost(&self) -> bool {
-        self.settled().is_none() && self.lost_at.get().is_some_and(|at| at <= self.clock.now())
+        self.settled();
+        self.gone.get()
     }
 
     /// Whether a setter may change the case's end: it has not ended and SIGKILL has not reached it.
     fn open(&self) -> bool {
-        self.settled().is_none() && !self.killed.get()
+        self.settled().is_none() && !self.gone.get() && !self.killed.get()
     }
 
     /// Sets the end to `code` at `at` on the clock, unless an earlier end stands.
@@ -86,6 +100,9 @@ impl Case {
             killed_after: Cell::new(0),
             killed: Cell::new(false),
             lost_at: Cell::new(None),
+            gone: Cell::new(false),
+            waits: RefCell::new(Vec::new()),
+            failed_looks: RefCell::new(Vec::new()),
             signals: RefCell::new(Vec::new()),
             log: RefCell::new(None),
             beside: RefCell::new(None),
@@ -122,6 +139,7 @@ impl Case {
         record: &mut Record<'_>,
         bound: Option<Duration>,
     ) -> Result<Option<i32>, Failure> {
+        self.state.waits.borrow_mut().push(bound);
         record.read()?;
         if self.state.lost() {
             return Err(echild());
@@ -129,6 +147,9 @@ impl Case {
         let begun = self.state.clock.now();
         loop {
             let due = self.beside(true);
+            if self.state.lost() {
+                return Err(echild());
+            }
             if let Some(code) = self.state.settled() {
                 return Ok(Some(code));
             }
@@ -136,6 +157,7 @@ impl Case {
             let left = bound.map(|bound| bound.saturating_sub(Duration::from_nanos(now - begun)));
             let spans = [
                 self.state.ends_at.get().map(|(at, _)| at),
+                self.state.lost_at.get().filter(|at| *at > now),
                 due.filter(|due| *due > now),
             ];
             let next = spans
@@ -155,7 +177,10 @@ impl Case {
             }
             let bounded = left.is_some_and(|left| span >= left);
             if bounded && !span.is_zero() {
-                self.beside(true);
+                self.state.clock.still(|| self.beside(true));
+            }
+            if self.state.lost() {
+                return Err(echild());
             }
             if bounded || self.state.beside.borrow().is_none() {
                 return Ok(self.state.settled());
@@ -216,7 +241,7 @@ impl Handle {
     ///
     /// The write's error, or `EBADF` for a case never started or one that ended.
     pub(crate) fn output(&self, bytes: &[u8]) -> io::Result<()> {
-        if self.0.settled().is_some() {
+        if self.0.settled().is_some() || self.0.gone.get() {
             return Err(io::Error::from_raw_os_error(libc::EBADF));
         }
         match self.0.log.borrow_mut().as_mut() {
@@ -236,14 +261,26 @@ impl Handle {
     pub(crate) fn signals(&self) -> Vec<&'static str> {
         self.0.signals.borrow().clone()
     }
+
+    pub(crate) fn waits(&self) -> Vec<Option<Duration>> {
+        self.0.waits.borrow().clone()
+    }
+
+    pub(crate) fn failed_looks(&self) -> Vec<u64> {
+        self.0.failed_looks.borrow().clone()
+    }
 }
 
 impl fis_controller::Case for Case {
     fn ended(&mut self) -> io::Result<Option<i32>> {
+        if !self.state.lost() {
+            self.beside(false);
+        }
         if self.state.lost() {
+            let now = self.state.clock.now();
+            self.state.failed_looks.borrow_mut().push(now);
             return Err(io::Error::from_raw_os_error(libc::ECHILD));
         }
-        self.beside(false);
         Ok(self.state.settled())
     }
 

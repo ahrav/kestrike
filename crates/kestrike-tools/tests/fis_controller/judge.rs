@@ -21,8 +21,7 @@ const STAND_IN: &str = r#"#!/bin/sh
 state="${0%/*}"
 printf '%s\n' "$$" > "$state/pid"
 for word in "$@"; do printf '%s\n' "$word"; done > "$state/words"
-/usr/bin/env > "$state/environment"
-mode="$(/usr/bin/cat "$state/mode")"
+read -r mode < "$state/mode"
 case "$mode" in
 never) exec /usr/bin/sleep 30 ;;
 early) printf '[]'; exit 0 ;;
@@ -34,6 +33,7 @@ held | held-fail | held-never)
   esac
   exec /usr/bin/sleep 30 ;;
 esac
+/usr/bin/env > "$state/environment"
 /usr/bin/cat > "$state/input"
 case "$mode" in
 fail) /usr/bin/cat "$state/answer"; printf 'the lane broke\n' >&2; exit 3 ;;
@@ -73,7 +73,7 @@ impl Bench {
     fn new(label: &str, mode: &str, answer: &str) -> Self {
         let scratch = Scratch::new(label);
         executable(&scratch.path().join("python3"), STAND_IN);
-        scratch.file("mode", mode.as_bytes());
+        scratch.file("mode", format!("{mode}\n").as_bytes());
         scratch.file("answer", answer.as_bytes());
         let environ = vec![
             (OsString::from("PATH"), scratch.path().into()),
@@ -124,6 +124,18 @@ impl Bench {
                 return pid.trim().to_owned();
             }
             assert!(Instant::now() < deadline, "the stand-in wrote its id");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn asleep(&self) {
+        let cmdline = format!("/proc/{}/cmdline", self.pid());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while fs::read(&cmdline).ok().as_deref() != Some(b"/usr/bin/sleep\x0030\x00") {
+            assert!(
+                Instant::now() < deadline,
+                "the stand-in reached its last sleep"
+            );
             thread::sleep(Duration::from_millis(5));
         }
     }
@@ -316,7 +328,7 @@ fn a_signal_while_the_child_runs_ends_the_judge_with_the_child_killed_and_reaped
     record.arm();
     let ended = thread::scope(|scope| {
         scope.spawn(|| {
-            bench.pid();
+            bench.asleep();
             store.deliver(Signal::Terminate);
         });
         judge(&mut record, &bench.judgment(b"{}", Duration::from_secs(25)))
@@ -371,7 +383,17 @@ fn an_answer_behind_a_write_that_has_not_ended_is_no_credit() {
 fn the_limit_and_a_signal_end_a_judge_whose_receipt_s_write_cannot_end() {
     let receipt = vec![b' '; pipe_capacity() + 1];
     let bench = Bench::new("judge-held-limit", "held-never", "");
+    let begun = Instant::now();
     let (judged, pipe) = bench.held(&mut unarmed(), &receipt, Duration::from_millis(1500));
+    let took = begun.elapsed();
+    assert!(
+        took >= Duration::from_millis(3500),
+        "one grace is spent: {took:?}"
+    );
+    assert!(
+        took < Duration::from_millis(5400),
+        "one grace and no more: {took:?}"
+    );
     let why = unjudged(judged.expect("no signal"));
     assert!(
         why.starts_with("the hardware judge gave no answer: timed out after 1.5s"),
@@ -388,6 +410,7 @@ fn the_limit_and_a_signal_end_a_judge_whose_receipt_s_write_cannot_end() {
     let (ended, sent, pipe) = thread::scope(|scope| {
         let holder = scope.spawn(|| {
             let pipe = bench.hold();
+            bench.asleep();
             store.deliver(Signal::Terminate);
             (Instant::now(), pipe)
         });
@@ -423,7 +446,6 @@ fn the_child_s_lines_are_the_ten_lines_and_name_three_names_the_lane_defines() {
         hexdigest(LINES.as_bytes()),
         "8e971ce9c5234e6afca18654b8f29ff034a879d5f039009d396889ba19cba145"
     );
-    assert_eq!(LINES.lines().count(), 10);
     let lane = fs::read_to_string(tree().join("scripts/hardware-lane.py")).expect("the lane reads");
     for defined in ["def judge_launch(", "FAULTS = (", "Stop = "] {
         assert!(
@@ -435,6 +457,59 @@ fn the_child_s_lines_are_the_ten_lines_and_name_three_names_the_lane_defines() {
             .trim_end_matches([' ', '=', '(']);
         assert!(LINES.contains(&format!("lane.{name}")), "{name}");
     }
+}
+
+#[test]
+fn a_signal_in_the_wait_for_the_receipt_s_writer_ends_the_judge_at_once() {
+    let receipt = vec![b' '; pipe_capacity() + 1];
+    let bench = Bench::new("judge-grace-signal", "held-never", "");
+    let store = delivered();
+    let mut record = Record::new(store);
+    record.arm();
+    let (ended, sent, pipe) = thread::scope(|scope| {
+        let holder = scope.spawn(|| {
+            let pipe = bench.hold();
+            let pid = bench.pid().parse().expect("a process id");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !gone(pid) {
+                assert!(Instant::now() < deadline, "the limit ends the stand-in");
+                thread::sleep(Duration::from_millis(5));
+            }
+            store.deliver(Signal::Terminate);
+            (Instant::now(), pipe)
+        });
+        let limit = Duration::from_millis(1500);
+        let ended = judge(&mut record, &bench.judgment(&receipt, limit));
+        let returned = Instant::now();
+        let (sent, pipe) = holder.join().expect("the stand-in's input opens");
+        (ended, returned.saturating_duration_since(sent), pipe)
+    });
+    assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
+    assert!(
+        sent < Duration::from_millis(1000),
+        "the signal ends the writer's wait: {sent:?}"
+    );
+    drop(pipe);
+}
+
+#[test]
+fn a_judgment_s_debug_text_counts_the_environment_and_the_receipt() {
+    let bench = Bench::new("judge-debug", "answer", "[]");
+    let mut environ = bench.environ.clone();
+    environ.push((
+        OsString::from("AWS_SECRET_ACCESS_KEY"),
+        OsString::from("sentinel-secret"),
+    ));
+    let receipt = b"sentinel-receipt-bytes";
+    let judgment = Judgment {
+        environ: &environ,
+        ..bench.judgment(receipt, Duration::from_secs(1))
+    };
+    let shown = format!("{judgment:?}");
+    assert!(!shown.contains("sentinel"), "{shown}");
+    assert!(!shown.contains("115, 101, 110"), "{shown}");
+    assert!(shown.contains("environ_variables: 3"), "{shown}");
+    assert!(shown.contains("receipt_bytes: 22"), "{shown}");
 }
 
 fn unarmed() -> Record<'static> {

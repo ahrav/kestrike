@@ -58,9 +58,12 @@ impl<C: Case> Episode<'_, C> {
         if self.experiment_id.is_none() {
             return Ok(());
         }
+        if self.section.contains("case_exit") {
+            return Err(ended_already());
+        }
         self.watch(seam, files, record)?;
-        let abandon = self.section.get("first_failure") != Some(&Value::Null);
-        self.finish(seam, files, record, abandon)
+        let abandon_first = self.section.get("first_failure") != Some(&Value::Null);
+        self.finish(seam, files, record, abandon_first)
     }
 
     /// # Errors
@@ -74,9 +77,9 @@ impl<C: Case> Episode<'_, C> {
         seam: &mut S,
         files: &impl Files,
         record: &mut Record<'_>,
-        abandon: bool,
+        abandon_first: bool,
     ) -> Result<(), Failure> {
-        let Some(code) = self.end_case(files, record, abandon)? else {
+        let Some(code) = self.end_case(files, record, abandon_first)? else {
             return Ok(());
         };
         self.insert("case_exit", Value::Integer(whole(i64::from(code))));
@@ -110,31 +113,31 @@ impl<C: Case> Episode<'_, C> {
         record: &mut Record<'_>,
         abandon_first: bool,
     ) -> Result<Option<i32>, Failure> {
-        let close = duration(self.close_seconds);
+        let close = case_bound(self.close_seconds);
         let effect = self.operator.effect_timeout_seconds();
         let Some(case) = self.case.as_mut() else {
             return Ok(None);
         };
         if self.section.contains("case_exit") {
-            return Err(Failure::Refused(Text::from(
-                "the episode's case has already been ended",
-            )));
+            return Err(ended_already());
         }
         if abandon_first {
             if case.ended().map_err(system)?.is_none() {
                 abandon(case, &self.marks, files, record, effect)?;
             }
         } else {
-            let seconds = Seconds::of(field(self.profile, "case_seconds")?)
-                .ok_or_else(|| {
-                    Failure::Unreadable(Text::from("the profile's case_seconds is no number"))
-                })?
-                .float()
-                .map_err(past)?;
-            let bound = if seconds.is_nan() {
-                Duration::MAX
-            } else {
-                duration(seconds)
+            let bound = match field(self.profile, "case_seconds")? {
+                Value::Null => Duration::MAX,
+                seconds => case_bound(
+                    Seconds::of(seconds)
+                        .ok_or_else(|| {
+                            Failure::Unreadable(Text::from(
+                                "the profile's case_seconds is no number",
+                            ))
+                        })?
+                        .float()
+                        .map_err(past)?,
+                ),
             };
             if let Some(code) = case.wait(record, bound)? {
                 return Ok(Some(code));
@@ -173,23 +176,23 @@ impl<C: Case> Episode<'_, C> {
             return Ok(Proof::Due);
         };
         if !reading.credited {
-            record.read()?;
             if reading.failed {
                 let reason = "the case's lane receipt is uncredited and its test failed";
-                self.section.disprove(Text::from(reason));
+                self.disprove(record, Text::from(reason))?;
             } else if let Some(died) = &reading.died {
                 let signal = died.to_string();
-                self.section.disprove(text!(
+                let reason = text!(
                     "the case's lane receipt is uncredited and its case died by signal ",
                     signal.trim_start_matches('-')
-                ));
+                );
+                self.disprove(record, reason)?;
             } else {
                 let first = reading.first_failure.as_ref();
                 let reason = text!(
                     "the case's lane receipt is uncredited with its test passing: ",
                     str_of(first.unwrap_or(&Value::Null))
                 );
-                self.section.fail(inconclusive, reason, None);
+                self.fail(record, inconclusive, reason, None)?;
             }
             return Ok(Proof::Due);
         }
@@ -218,7 +221,7 @@ impl<C: Case> Episode<'_, C> {
                 "the hardware judge rejects the case's lane receipt: ",
                 defect
             );
-            self.section.fail(inconclusive, reason, None);
+            self.fail(record, inconclusive, reason, None)?;
             return Ok(Proof::Withheld);
         }
         let Some(digest) = reading.manifest_sha256 else {
@@ -226,7 +229,9 @@ impl<C: Case> Episode<'_, C> {
                 "the credited lane receipt holds no manifest_sha256",
             )));
         };
-        let resolved = paths::resolve(manifest).map_err(system)?;
+        let resolved = paths::resolve(manifest).map_err(system);
+        record.read()?;
+        let resolved = resolved?;
         let mut named = Object::new();
         named.insert("path", Value::String(Text::from_os(resolved.as_os_str())));
         named.insert("sha256", digest);
@@ -245,6 +250,7 @@ impl<C: Case> Episode<'_, C> {
         record: &mut Record<'_>,
     ) -> Result<(), Failure> {
         if !self.section.get("first_timeout").is_some_and(truthy) {
+            record.read()?;
             return Ok(());
         }
         let ended = match self.section.get("effect_window") {
@@ -258,12 +264,31 @@ impl<C: Case> Episode<'_, C> {
                 None => false,
             };
         if proven {
+            record.read()?;
             self.insert("release_proof", Value::Bool(true));
             return Ok(());
         }
         let reason =
             "the case observed no restored bytes after the fault ended or proven stop under it";
         self.fail(record, Verdict::Inconclusive, Text::from(reason), None)
+    }
+
+    fn disprove(&mut self, record: &mut Record<'_>, reason: Text) -> Result<(), Failure> {
+        record.read()?;
+        self.section.disprove(reason);
+        Ok(())
+    }
+}
+
+fn ended_already() -> Failure {
+    Failure::Refused(Text::from("the episode's case has already been ended"))
+}
+
+fn case_bound(seconds: f64) -> Duration {
+    if seconds.is_nan() {
+        Duration::MAX
+    } else {
+        duration(seconds)
     }
 }
 

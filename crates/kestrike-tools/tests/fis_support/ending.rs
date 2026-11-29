@@ -123,6 +123,16 @@ pub(crate) struct Ended {
     pub(crate) took: Duration,
     pub(crate) deadline: Option<f64>,
     pub(crate) at: u64,
+    pub(crate) between: Option<Between>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Between {
+    pub(crate) abandoned_mark: bool,
+    pub(crate) signals: Vec<&'static str>,
+    pub(crate) took: Duration,
+    pub(crate) calls: usize,
+    pub(crate) section: Object,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -131,6 +141,7 @@ pub(crate) enum How {
     Finish { abandon: bool },
     Again,
     Twice,
+    Late,
 }
 
 impl Ended {
@@ -154,6 +165,7 @@ impl Ended {
             started_mark: started.exists(),
             abandoned_mark: abandoned.exists(),
             took,
+            between: None,
         }
     }
 
@@ -227,12 +239,8 @@ impl Scene {
         );
         let mut clock = self.plane.clock.clone();
         let early = owned(&log).len() + closing.early;
-        let mut closed = false;
         handle.beside(move |case, waiting| {
-            if closed {
-                return None;
-            }
-            let mut end = |settled: bool, code: i32| {
+            let end = |settled: bool, code: i32| {
                 fs::write(&receipt, closing.receipt(&lane, settled)).expect("the receipt writes");
                 if settled || !closing.no_receipt {
                     let line = format!("receipt: {}{}\n", receipt.display(), closing.line_suffix);
@@ -242,7 +250,6 @@ impl Scene {
                     store.deliver(Signal::Terminate);
                 }
                 case.end(code);
-                closed = true;
                 None
             };
             if abandoned.exists() && !closing.ignore_abandon {
@@ -295,6 +302,7 @@ impl Scene {
             None => self.handle.clone().unwrap_or_else(|| self.case()),
         };
         let paths = self.paths();
+        let abandoned = paths[2].clone();
         let clock = self.plane.clock.clone();
         self.staged_past(fis, |episode, stage, record| {
             prepare();
@@ -305,6 +313,7 @@ impl Scene {
             });
             let record = own.as_mut().unwrap_or(record);
             let begun = clock.now();
+            let mut between = None;
             let result = match how {
                 How::Complete => episode.complete(stage, &Disk, record),
                 How::Finish { abandon } => episode.finish(stage, &Disk, record, abandon),
@@ -322,18 +331,39 @@ impl Scene {
                     );
                     assert!(episode.section().get("case_exit").is_none());
                     assert!(episode.section().get("custody_unknown").is_none());
+                    between = Some(Between {
+                        abandoned_mark: abandoned.exists(),
+                        signals: handle.signals(),
+                        took: Duration::from_nanos(clock.now() - begun),
+                        calls: stage.fis.log.len(),
+                        section: section(episode),
+                    });
                     episode.finish(stage, &Disk, record, true)
+                }
+                How::Late => {
+                    let first = episode.finish(stage, &Disk, record, false);
+                    assert_eq!(first, Ok(()), "{:?}", episode.section());
+                    between = Some(Between {
+                        abandoned_mark: abandoned.exists(),
+                        signals: handle.signals(),
+                        took: Duration::from_nanos(clock.now() - begun),
+                        calls: stage.fis.log.len(),
+                        section: section(episode),
+                    });
+                    episode.complete(stage, &Disk, record)
                 }
             };
             let took = Duration::from_nanos(clock.now() - begun);
-            Ended::of(
+            let mut ended = Ended::of(
                 episode,
                 result,
                 &handle,
                 &stage.plane.judges.log,
                 paths,
                 (took, clock.now()),
-            )
+            );
+            ended.between = between;
+            ended
         })
     }
 
