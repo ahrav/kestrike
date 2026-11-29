@@ -47,7 +47,8 @@ pub struct LaneStart {
     environment: Environ,
 }
 
-/// The environment's names alone: its values can hold credentials.
+/// `LaneStart` reports only the variable count in debug output because environment values can
+/// contain credentials.
 impl fmt::Debug for LaneStart {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LaneStart")
@@ -104,14 +105,15 @@ impl LaneStart {
     }
 }
 
-/// What a look last read of a case's end.
+/// What a look or a failed signal last found of a case's end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum End {
     /// No look has read the case's end: the case is held unreaped.
     Open,
     /// The exit code a look read as it reaped the case.
     Code(i32),
-    /// A look failed with `ECHILD`: the kernel reaped the case, and its id may name another process.
+    /// A status check returning `ECHILD` or a signal attempt returning `ESRCH` marks the case as
+    /// `Lost`; its id may name another process.
     Lost,
 }
 

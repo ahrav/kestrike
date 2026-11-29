@@ -1413,7 +1413,7 @@ fn nan_graces(scene: &mut Scene) {
     assert_ne!(made, text, "the manifest holds graces");
     let path = scene.path("manifest-nan-graces.json");
     fs::write(&path, made).expect("the manifest is written");
-    scene.manifest = path;
+    scene.hardware = Some(path);
 }
 
 #[test]
@@ -1873,7 +1873,7 @@ fn the_section_names_the_manifest_s_resolved_path_and_the_judge_gets_the_path_as
     let mut scene = Scene::new("end-manifest-link", LATENCY);
     let link = scene.path("manifest-link.json");
     std::os::unix::fs::symlink(hardware_manifest(), &link).expect("the link is made");
-    scene.manifest = link.clone();
+    scene.hardware = Some(link.clone());
     let lane = LanePlan::default();
     let ended = told_on(scene, Plan::default(), lane, |_| {}, credit()).ended;
     assert_eq!(ended.judged[0].hardware_manifest, link);
@@ -1891,7 +1891,7 @@ fn the_section_names_the_manifest_s_resolved_path_and_the_judge_gets_the_path_as
     let mut scene = Scene::new("end-manifest-link-unjudged", LATENCY);
     let link = scene.path("manifest-link.json");
     std::os::unix::fs::symlink(hardware_manifest(), &link).expect("the link is made");
-    scene.manifest = link.clone();
+    scene.hardware = Some(link.clone());
     let lane = LanePlan::default();
     let closing = Closing::of(&lane);
     let mut fis = scene.fis(Plan::default(), lane);
