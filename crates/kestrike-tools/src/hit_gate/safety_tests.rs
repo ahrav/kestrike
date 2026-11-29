@@ -116,6 +116,7 @@ struct Row {
     campaign: Value,
     bound: &'static [&'static str],
     gaps: Vec<Text>,
+    script: Option<Vec<Text>>,
 }
 
 fn row(name: &'static str, safety: Value, gaps: &[&str]) -> Row {
@@ -125,6 +126,7 @@ fn row(name: &'static str, safety: Value, gaps: &[&str]) -> Row {
         campaign: campaign(),
         bound: &[],
         gaps: texts(gaps),
+        script: None,
     }
 }
 
@@ -136,6 +138,11 @@ impl Row {
 
     fn binding(mut self, bound: &'static [&'static str]) -> Self {
         self.bound = bound;
+        self
+    }
+
+    fn where_the_script_gives(mut self, gaps: &[&str]) -> Self {
+        self.script = Some(texts(gaps));
         self
     }
 }
@@ -171,7 +178,8 @@ fn checked(case: &str, table: Vec<Row>) {
         let recorded = recorded_inputs(case, row);
         let gaps = safety_gaps(&row.safety, &row.campaign, &texts(row.bound));
         let script: Vec<Text> = recorded_texts(recorded, "gaps");
-        assert_eq!(gaps, script, "{case}: {}", row.name);
+        let expected = row.script.as_ref().unwrap_or(&row.gaps);
+        assert_eq!(&script, expected, "{case}: {}", row.name);
         assert_eq!(gaps, row.gaps, "{case}: {}", row.name);
     }
 }
@@ -498,6 +506,15 @@ fn the_tag_gap_marks_every_resource_untagged() {
                 &[NO_TAG, UNTAGGED],
             )
             .on(value("7")),
+            row(
+                "three resources out of order, one id twice",
+                edited(&guarded(
+                    r#"{"resources": [{"id": "vol-b", "tags": GUARDED}, {"id": "i-1", "tags": GUARDED}, {"id": "i-1", "tags": GUARDED}],
+                        "teardown": ["i-1", "vol-b"]}"#,
+                )),
+                &[NO_TAG, "vol-b lacks the campaign tag or the ownership guard", UNTAGGED, UNTAGGED],
+            )
+            .on(quoted("c2")),
         ],
     );
 }
@@ -935,6 +952,8 @@ fn the_deadline_is_held_to_its_form() {
             "a full-width digit in the month",
             "2031-0\u{ff11}-01T00:00:00Z",
         ),
+        ("a space for T", "2031-01-01 00:00:00Z"),
+        ("another letter for Z", "2031-01-01T00:00:00X"),
     ];
     let mut table: Vec<Row> = Vec::new();
     table.extend(dated.map(|(name, text)| row(name, deadline(quoted(text)), &[])));
@@ -995,17 +1014,24 @@ fn a_deadline_the_script_reads_off_the_form_is_a_gap() {
             "a full-width digit as a one-digit second",
             "2031-01-01T00:00:\u{ff11}Z",
         ),
+        ("a lower-case t alone", "2031-01-01t00:00:00Z"),
+        ("a lower-case z alone", "2031-01-01T00:00:00z"),
+        ("a one-digit month", "2031-1-01T00:00:00Z"),
+        ("a one-digit day", "2031-01-1T00:00:00Z"),
+        ("a one-digit hour", "2031-01-01T0:00:00Z"),
+        ("a one-digit minute", "2031-01-01T00:0:00Z"),
+        ("a one-digit second", "2031-01-01T00:00:0Z"),
+        (
+            "a full-width digit as a one-digit minute",
+            "2031-01-01T00:\u{ff11}:00Z",
+        ),
     ];
-    let case = "a_deadline_the_script_reads_off_the_form_is_a_gap";
-    let built: BTreeSet<&str> = different.iter().map(|(name, _)| *name).collect();
-    assert_eq!(built, recorded_names(rows(case)));
-    for (name, text) in different {
-        let built = row(name, deadline(quoted(text)), &[NO_BUDGET]);
-        let script: Vec<Text> = recorded_texts(recorded_inputs(case, &built), "gaps");
-        assert_eq!(script, Vec::<Text>::new(), "{name}");
-        let gaps = safety_gaps(&built.safety, &built.campaign, &texts(built.bound));
-        assert_eq!(gaps, built.gaps, "{name}");
-    }
+    let table = (different.into_iter())
+        .map(|(name, text)| {
+            row(name, deadline(quoted(text)), &[NO_BUDGET]).where_the_script_gives(&[])
+        })
+        .collect();
+    checked("a_deadline_the_script_reads_off_the_form_is_a_gap", table);
 }
 
 fn nested(leaf: Value, depth: usize) -> Value {
@@ -1108,32 +1134,101 @@ fn values_at_the_readers_depth_bound_compare_and_write_on_an_eight_mebibyte_stac
 
 #[test]
 fn every_recorded_case_is_a_case_here() {
-    let recorded = recorded_names(cases());
-    let built = BTreeSet::from([
-        "a_guarded_campaign_has_no_gap",
-        "each_missing_guard_is_exactly_its_gap",
-        "each_bound_host_and_volume_is_a_guarded_create_or_a_standing_resource",
-        "a_safety_value_that_is_no_object_is_the_one_gap",
-        "the_tag_gap_stands_alone_on_a_manifest_with_no_resource",
-        "the_tag_key_is_read_from_the_manifest",
-        "the_tag_gap_marks_every_resource_untagged",
-        "the_ownership_gap_stands_alone_on_a_manifest_with_no_resource",
-        "the_id_record_gap_ends_the_list_and_drops_the_residue",
-        "a_resource_whose_tags_are_no_object_lacks_the_tag",
-        "each_resource_of_a_repeated_id_is_judged",
-        "ten_gaps_come_in_the_scripts_order",
-        "the_id_lists_are_compared_as_sets",
-        "a_resource_id_is_written_as_it_is",
-        "an_absent_residue_is_written_none",
-        "numbers_and_booleans_compare_by_value",
-        "an_empty_bound_binds_nothing",
-        "only_the_boolean_true_is_teardown_on_failure",
-        "the_deadline_is_held_to_its_form",
-        "a_deadline_the_script_reads_off_the_form_is_a_gap",
-        "a_budget_that_is_no_positive_number_is_a_gap",
-        "an_unassigned_code_point_is_written_as_it_is",
-    ]);
-    assert_eq!(recorded, built);
+    let built: [(&str, fn()); 22] = [
+        (
+            stringify!(a_guarded_campaign_has_no_gap),
+            a_guarded_campaign_has_no_gap,
+        ),
+        (
+            stringify!(each_missing_guard_is_exactly_its_gap),
+            each_missing_guard_is_exactly_its_gap,
+        ),
+        (
+            stringify!(each_bound_host_and_volume_is_a_guarded_create_or_a_standing_resource),
+            each_bound_host_and_volume_is_a_guarded_create_or_a_standing_resource,
+        ),
+        (
+            stringify!(a_safety_value_that_is_no_object_is_the_one_gap),
+            a_safety_value_that_is_no_object_is_the_one_gap,
+        ),
+        (
+            stringify!(the_tag_gap_stands_alone_on_a_manifest_with_no_resource),
+            the_tag_gap_stands_alone_on_a_manifest_with_no_resource,
+        ),
+        (
+            stringify!(the_tag_key_is_read_from_the_manifest),
+            the_tag_key_is_read_from_the_manifest,
+        ),
+        (
+            stringify!(the_tag_gap_marks_every_resource_untagged),
+            the_tag_gap_marks_every_resource_untagged,
+        ),
+        (
+            stringify!(the_ownership_gap_stands_alone_on_a_manifest_with_no_resource),
+            the_ownership_gap_stands_alone_on_a_manifest_with_no_resource,
+        ),
+        (
+            stringify!(the_id_record_gap_ends_the_list_and_drops_the_residue),
+            the_id_record_gap_ends_the_list_and_drops_the_residue,
+        ),
+        (
+            stringify!(a_resource_whose_tags_are_no_object_lacks_the_tag),
+            a_resource_whose_tags_are_no_object_lacks_the_tag,
+        ),
+        (
+            stringify!(each_resource_of_a_repeated_id_is_judged),
+            each_resource_of_a_repeated_id_is_judged,
+        ),
+        (
+            stringify!(ten_gaps_come_in_the_scripts_order),
+            ten_gaps_come_in_the_scripts_order,
+        ),
+        (
+            stringify!(the_id_lists_are_compared_as_sets),
+            the_id_lists_are_compared_as_sets,
+        ),
+        (
+            stringify!(a_resource_id_is_written_as_it_is),
+            a_resource_id_is_written_as_it_is,
+        ),
+        (
+            stringify!(an_absent_residue_is_written_none),
+            an_absent_residue_is_written_none,
+        ),
+        (
+            stringify!(numbers_and_booleans_compare_by_value),
+            numbers_and_booleans_compare_by_value,
+        ),
+        (
+            stringify!(an_empty_bound_binds_nothing),
+            an_empty_bound_binds_nothing,
+        ),
+        (
+            stringify!(only_the_boolean_true_is_teardown_on_failure),
+            only_the_boolean_true_is_teardown_on_failure,
+        ),
+        (
+            stringify!(the_deadline_is_held_to_its_form),
+            the_deadline_is_held_to_its_form,
+        ),
+        (
+            stringify!(a_deadline_the_script_reads_off_the_form_is_a_gap),
+            a_deadline_the_script_reads_off_the_form_is_a_gap,
+        ),
+        (
+            stringify!(a_budget_that_is_no_positive_number_is_a_gap),
+            a_budget_that_is_no_positive_number_is_a_gap,
+        ),
+        (
+            stringify!(an_unassigned_code_point_is_written_as_it_is),
+            an_unassigned_code_point_is_written_as_it_is,
+        ),
+    ];
+    let names: BTreeSet<&str> = built.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names.len(), built.len());
+    assert_eq!(recorded_names(cases()), names);
+    let members: BTreeSet<&str> = recorded_names(object(&RECORDED));
+    assert_eq!(members, BTreeSet::from(["recorded", "deep", "cases"]));
 }
 
 #[test]
@@ -1159,33 +1254,23 @@ fn a_budget_that_is_no_positive_number_is_a_gap() {
 
 #[test]
 fn an_unassigned_code_point_is_written_as_it_is() {
-    let case = "an_unassigned_code_point_is_written_as_it_is";
-    let table = [
-        (
+    checked(
+        "an_unassigned_code_point_is_written_as_it_is",
+        vec![
             row(
                 "in a teardown id",
                 edited(r#"{"resources": [], "teardown": ["vol-\u0378"]}"#),
                 &["teardown ['vol-\u{378}'] is not every create []"],
-            ),
-            r"teardown ['vol-\u0378'] is not every create []",
-        ),
-        (
+            )
+            .where_the_script_gives(&[r"teardown ['vol-\u0378'] is not every create []"]),
             row(
                 "in the residue",
                 edited(r#"{"residue": ["vol-\u0378"]}"#),
                 &["residue verification found ['vol-\u{378}']"],
-            ),
-            r"residue verification found ['vol-\u0378']",
-        ),
-    ];
-    let built: BTreeSet<&str> = table.iter().map(|(row, _)| row.name).collect();
-    assert_eq!(built, recorded_names(rows(case)));
-    for (built, script) in &table {
-        let recorded: Vec<Text> = recorded_texts(recorded_inputs(case, built), "gaps");
-        assert_eq!(recorded, texts::<Vec<Text>>(&[script]), "{}", built.name);
-        let gaps = safety_gaps(&built.safety, &built.campaign, &texts(built.bound));
-        assert_eq!(gaps, built.gaps, "{}", built.name);
-    }
+            )
+            .where_the_script_gives(&[r"residue verification found ['vol-\u0378']"]),
+        ],
+    );
 }
 
 fn recorded_names(rows: &Object) -> BTreeSet<&str> {

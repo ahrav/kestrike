@@ -21,7 +21,7 @@ pub fn safety_gaps(safety: &Value, campaign: &Value, bound: &BTreeSet<Text>) -> 
         ));
     }
     let owner = member(safety, "owner");
-    if !matches!(owner, Value::String(owner) if !owner.is_empty()) {
+    if non_empty_text(owner).is_none() {
         gaps.push(Text::from("no ownership guard"));
     }
     let dated = iso_time(member(safety, "deadline"), &Text::new()).is_ok();
@@ -63,20 +63,11 @@ pub fn safety_gaps(safety: &Value, campaign: &Value, bound: &BTreeSet<Text>) -> 
 }
 
 fn tag_key<'a>(safety: &'a Object, campaign: &Value) -> Option<&'a Text> {
-    let Value::String(id) = campaign else {
+    let Value::Object(tag) = member(safety, "tag") else {
         return None;
     };
-    let Some(Value::Object(tag)) = safety.get("tag") else {
-        return None;
-    };
-    match tag.get("key") {
-        Some(Value::String(key))
-            if !id.is_empty() && !key.is_empty() && equal(member(tag, "value"), campaign) =>
-        {
-            Some(key)
-        }
-        _ => None,
-    }
+    let key = non_empty_text(member(tag, "key"))?;
+    (non_empty_text(campaign).is_some() && equal(member(tag, "value"), campaign)).then_some(key)
 }
 
 fn member<'a>(object: &'a Object, key: &str) -> &'a Value {
@@ -98,15 +89,20 @@ impl<'a> Records<'a> {
         };
         let resources = (items.iter())
             .map(|item| match item {
-                Value::Object(resource) => Some((id_text(member(resource, "id"))?, resource)),
+                Value::Object(resource) => {
+                    Some((non_empty_text(member(resource, "id"))?, resource))
+                }
                 _ => None,
             })
             .collect::<Option<Vec<_>>>()?;
+        let teardown = ids(member(safety, "teardown"))?;
+        let preexisting = ids(member(safety, "preexisting"))?;
+        let standing = ids(member(safety, "standing"))?;
         Some(Self {
             created: resources.iter().map(|(id, _)| *id).collect(),
-            teardown: ids(member(safety, "teardown"))?,
-            preexisting: ids(member(safety, "preexisting"))?,
-            standing: ids(member(safety, "standing"))?,
+            teardown,
+            preexisting,
+            standing,
             resources,
         })
     }
@@ -161,7 +157,7 @@ impl<'a> Records<'a> {
     }
 }
 
-fn id_text(value: &Value) -> Option<&Text> {
+fn non_empty_text(value: &Value) -> Option<&Text> {
     match value {
         Value::String(id) if !id.is_empty() => Some(id),
         _ => None,
@@ -172,7 +168,7 @@ fn ids(value: &Value) -> Option<BTreeSet<&Text>> {
     let Value::Array(items) = value else {
         return None;
     };
-    items.iter().map(id_text).collect()
+    items.iter().map(non_empty_text).collect()
 }
 
 fn listed<'a>(ids: impl IntoIterator<Item = &'a Text>) -> String {
