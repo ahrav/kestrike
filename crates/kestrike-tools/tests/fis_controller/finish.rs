@@ -1246,3 +1246,33 @@ fn an_episode_with_no_first_timeout_gets_no_proof_and_no_failure_for_its_absence
     assert_eq!(ended.digests(), DIGESTS);
     assert!(!ended.proof());
 }
+
+#[test]
+fn a_restored_event_ahead_of_the_fault_end_mark_is_no_proof() {
+    for ahead in [true, false] {
+        let lane = if ahead {
+            LanePlan {
+                pre_observe: vec!["restored"],
+                ..observing(&["timeout"])
+            }
+        } else {
+            LanePlan::default()
+        };
+        let plan = Plan::default();
+        let told = told(
+            "end-restored-ahead",
+            LATENCY,
+            &[],
+            plan,
+            lane,
+            |_| {},
+            credit(),
+        );
+        assert_eq!(told.ended.proof(), !ahead);
+        if ahead {
+            assert_eq!(told.ended.verdict(), "INCONCLUSIVE");
+            assert!(told.ended.failure().contains("no restored bytes"));
+        }
+        told.credited();
+    }
+}
