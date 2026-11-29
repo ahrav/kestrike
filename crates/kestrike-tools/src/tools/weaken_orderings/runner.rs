@@ -918,6 +918,12 @@ fn result_record(lane: &str, test: &Text, members: &Object, verdict: &str, reaso
 /// `profile` is the lane profile of a call that runs the `fresh` cases of the declaration `declared`:
 /// `pr` where the set Python builds of `profiles.pr`, an array's elements, an object's keys or a string's
 /// code points, holds each case, and `scheduled` otherwise.
+///
+/// # Errors
+///
+/// Python's `KeyError` where `declared` holds no `profiles` member or its `profiles` no `pr` member; a
+/// failure where `profiles` is no object, where `pr` is a number, a boolean or null, or where it holds
+/// an array or an object.
 fn profile(declared: &Value, fresh: &[&Text]) -> Result<&'static str, Halt> {
     let pr = match json_path(declared, &["profiles"]) {
         None => return Err(Halt::failed("KeyError: 'profiles'")),

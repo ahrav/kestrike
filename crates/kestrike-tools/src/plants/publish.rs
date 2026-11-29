@@ -327,7 +327,7 @@ pub fn publish_staged(
         };
         match gated {
             Ok(()) if !renamed.get() => Err(io::Error::other(
-                "the gate returned without running the rename",
+                "the gate returned success without a successful rename",
             )),
             gated => gated,
         }

@@ -364,7 +364,7 @@ fn a_gate_runs_the_rename_once_the_staging_file_is_whole() {
     assert!(
         error
             .to_string()
-            .contains("the gate returned without running the rename"),
+            .contains("the gate returned success without a successful rename"),
         "{error}"
     );
     assert!(!error.renamed());
@@ -416,7 +416,7 @@ fn a_gate_runs_the_rename_once_the_staging_file_is_whole() {
         assert_eq!(
             error
                 .to_string()
-                .contains("the gate returned without running the rename"),
+                .contains("the gate returned success without a successful rename"),
             swallows,
             "{error}"
         );
