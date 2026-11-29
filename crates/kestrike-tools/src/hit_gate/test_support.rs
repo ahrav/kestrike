@@ -1,0 +1,111 @@
+//! The inputs the cases of the gate's rules share: the checkout's top, the committed manifest and
+//! catalog read in place, the revisions and digest of a campaign with its recorded seed and id, and the
+//! committed manifest with the open items an approved campaign fills.
+
+use std::path::PathBuf;
+
+use super::{MANIFEST, OBLIGATIONS, ObligationIds, obligation_ids};
+use crate::json::{self, Integer, Object, Value};
+use crate::text::Text;
+
+pub(crate) const MAIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(crate) const CANDIDATE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+/// A manifest digest of 64 `d`s.
+pub(crate) const DIGEST: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+/// The campaign seed of [`DIGEST`], [`MAIN`] and [`CANDIDATE`], recorded from the gate: the first 16 hex
+/// digits of the SHA-256 of `<DIGEST>/<MAIN>/<CANDIDATE>`.
+pub(crate) const SEED: u64 = 16_124_867_073_825_663_251;
+/// The campaign id of [`SEED`], recorded from the gate.
+pub(crate) const CAMPAIGN: &str = "hit-gate-dfc7092ba1c56913";
+/// The nominal workload's idle cell: workload, phase and permille.
+pub(crate) const CELL: (&str, &str, u64) = ("request-weighted", "idle", 0);
+pub(crate) const RATE: u64 = 2000;
+pub(crate) const REQUESTS: u64 = 25_000;
+/// The build environment of [`filled`]: one variable and its value.
+pub(crate) const BUILD: [(&str, &str); 1] = [("CARGO_PROFILE_DEV_OPT_LEVEL", "3")];
+
+/// The checkout's top level.
+pub(crate) fn top() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// The committed manifest, decoded.
+pub(crate) fn document() -> Value {
+    let path = top().join(MANIFEST);
+    let data = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    json::parse(std::str::from_utf8(&data).expect("the manifest is UTF-8"))
+        .expect("the manifest is JSON")
+}
+
+/// The committed catalog's ids.
+pub(crate) fn ids() -> ObligationIds {
+    obligation_ids(&top().join(OBLIGATIONS)).expect("the committed catalog gives its ids")
+}
+
+fn member<'a>(value: &'a mut Value, key: &str) -> &'a mut Value {
+    match value {
+        Value::Object(object) => object
+            .get_mut(key)
+            .unwrap_or_else(|| panic!("the manifest holds {key}")),
+        other => panic!("{key} is read from an object, not {other:?}"),
+    }
+}
+
+fn object(value: &mut Value) -> &mut Object {
+    match value {
+        Value::Object(object) => object,
+        other => panic!("an object, not {other:?}"),
+    }
+}
+
+/// The committed manifest with the open items an approved campaign fills: the x86-64 platform supported,
+/// the offered rate, the build environment, the protocol's counts and tolerances, the recovery's `n_max`
+/// and a qualified preservation, and no workload blocked. The phases other than idle and the recovery stay
+/// blocked, since no receipt binds their evidence.
+pub(crate) fn filled() -> Value {
+    let mut document = document();
+    let platform = member(member(&mut document, "platforms"), "x86_64-nitro-ebs");
+    object(platform).insert("supported", Value::Bool(true));
+    let q = object(member(&mut document, "qualification"));
+    q.insert("offered_rate", Value::Integer(Integer::from(RATE)));
+    let mut build = Object::new();
+    for (name, value) in BUILD {
+        build.insert(name, Value::String(Text::from(value)));
+    }
+    q.insert("build_environment", Value::Object(build));
+    let protocol = format!(
+        r#"{{"null_blocks": 2, "blocks": 2, "repeats": 1, "requests": {REQUESTS}, "max_lag_us": 1000,
+            "position_hits": 1000, "max_non_hits": 100, "band_coverage": 0.5,
+            "tolerance_ms": {{"p90": 0.05, "p99": 0.2}}}}"#
+    );
+    q.insert(
+        "protocol",
+        json::parse(&protocol).expect("the protocol is JSON"),
+    );
+    let workloads = object(
+        q.get_mut("workloads")
+            .expect("the qualification holds workloads"),
+    );
+    let names: Vec<Text> = workloads.iter().map(|(name, _)| name.clone()).collect();
+    for name in &names {
+        let workload = workloads.get_mut(name.to_str().expect("a workload's name is UTF-8"));
+        object(workload.expect("the workload stands"))
+            .remove("blocked")
+            .expect("each workload of the committed manifest is blocked");
+    }
+    let recovery = object(
+        q.get_mut("recovery")
+            .expect("the qualification holds a recovery"),
+    );
+    recovery.insert("n_max", Value::Integer(Integer::from(1_u64 << 28)));
+    let preservation = object(
+        q.get_mut("preservation")
+            .expect("the qualification holds a preservation"),
+    );
+    preservation.insert("qualified", Value::Bool(true));
+    document
+}
+
+#[cfg(test)]
+#[path = "test_support_tests.rs"]
+mod tests;

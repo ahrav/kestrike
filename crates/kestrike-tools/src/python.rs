@@ -7,6 +7,7 @@
 //! A JSON value stands for the Python value `json.loads` gives for it: an object is a `dict`, an array
 //! a `list`, `null` is `None`, and an integer, a float, a boolean and a string are Python's own.
 
+use std::borrow::Cow;
 use std::io::{self, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
@@ -345,7 +346,8 @@ pub fn returncode(status: ExitStatus) -> i32 {
 }
 
 /// `equal` compares objects by their members in any order and arrays by their items in order, and uses
-/// `Value`'s `PartialEq` implementation for scalar comparisons.
+/// `Value`'s `PartialEq` implementation for scalar comparisons, so `1`, `1.0` and `true` are three
+/// values; [`equal_by_value`] is Python's `==`, under which they are one.
 pub fn equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Object(left), Value::Object(right)) => {
@@ -365,6 +367,91 @@ pub fn equal(left: &Value, right: &Value) -> bool {
         }
         _ => left == right,
     }
+}
+
+/// `equal_by_value` is Python's `==` between two decoded values at any depth, where [`equal`] compares
+/// scalars of one kind alone. A number and a boolean compare by value, a boolean as 0 or 1, and an integer
+/// meets a float exactly, so `1`, `1.0` and `true` are equal and `2**53 + 1` differs from `2.0**53`. A string
+/// equals a string of the same code points and `null` equals `null`; a value of another kind equals none of
+/// these. Arrays are equal when their items are equal in order, and objects when they hold the same keys with
+/// equal values. Two NaN compared as operands are unequal. Inside two arrays or two objects a NaN equals a
+/// NaN at the same place, since the decoder gives one object for every NaN and a container compares an object
+/// with itself as equal.
+pub fn equal_by_value(left: &Value, right: &Value) -> bool {
+    equal_at(left, right, false)
+}
+
+/// `same_set_member` is whether two hashable decoded values are one member of a Python set: `==` by
+/// value as [`equal_by_value`] compares two scalars, with two NaN one member, since a set finds the one
+/// NaN object the decoder gives by identity.
+///
+/// An array or an object is no set member; a caller refuses one before it asks.
+pub fn same_set_member(left: &Value, right: &Value) -> bool {
+    debug_assert!(
+        ![left, right]
+            .iter()
+            .any(|value| matches!(value, Value::Array(_) | Value::Object(_))),
+        "a set member is a scalar"
+    );
+    equal_at(left, right, true)
+}
+
+/// `==` of two values, where `nan_is_nan` says whether two NaN stand as one object.
+fn equal_at(left: &Value, right: &Value, nan_is_nan: bool) -> bool {
+    match (number(left), number(right)) {
+        (Some(Number::Integer(left)), Some(Number::Integer(right))) => left == right,
+        (Some(Number::Float(left)), Some(Number::Float(right))) => {
+            left == right || (nan_is_nan && left.is_nan() && right.is_nan())
+        }
+        (Some(Number::Integer(integer)), Some(Number::Float(float)))
+        | (Some(Number::Float(float)), Some(Number::Integer(integer))) => {
+            whole(float).is_some_and(|whole| whole == *integer)
+        }
+        (None, None) => match (left, right) {
+            (Value::Array(left), Value::Array(right)) => {
+                left.len() == right.len()
+                    && left
+                        .iter()
+                        .zip(right)
+                        .all(|(left, right)| equal_at(left, right, true))
+            }
+            (Value::Object(left), Value::Object(right)) => {
+                left.len() == right.len()
+                    && left.iter().all(|(key, value)| {
+                        right
+                            .get_text(key)
+                            .is_some_and(|found| equal_at(value, found, true))
+                    })
+            }
+            _ => left == right,
+        },
+        _ => false,
+    }
+}
+
+/// A decoded number as Python's arithmetic reads it: an integer, a boolean as the integer 0 or 1, or a
+/// float.
+pub(crate) enum Number<'a> {
+    Integer(Cow<'a, Integer>),
+    Float(f64),
+}
+
+/// `number` is the number `value` stands for, and none for a string, an array, an object or `null`.
+pub(crate) fn number(value: &Value) -> Option<Number<'_>> {
+    match value {
+        Value::Integer(integer) => Some(Number::Integer(Cow::Borrowed(integer))),
+        Value::Bool(flag) => Some(Number::Integer(Cow::Owned(Integer::from(u64::from(*flag))))),
+        Value::Float(float) => Some(Number::Float(*float)),
+        _ => None,
+    }
+}
+
+/// `whole` is the integer a finite float with no fraction equals, and none for any other float.
+pub(crate) fn whole(float: f64) -> Option<Integer> {
+    if !float.is_finite() || float.fract() != 0.0 {
+        return None;
+    }
+    int(&Value::Float(float)).ok()
 }
 
 /// The code points outside category `Nd` for which Python 3.9's `str.isdigit()` holds, under Unicode 13.0.
