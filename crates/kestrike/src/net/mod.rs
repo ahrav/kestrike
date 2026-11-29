@@ -223,6 +223,8 @@ mod packet_tests;
 mod parked;
 #[cfg(test)]
 mod parked_tests;
+#[cfg(test)]
+mod peer_get_reserve_tests;
 mod permit;
 #[cfg(test)]
 mod permit_tests;
@@ -237,6 +239,8 @@ mod put_conflict_tests;
 mod put_expired_clock_tests;
 #[cfg(test)]
 mod put_fragment_length_tests;
+#[cfg(test)]
+mod put_permission_rekey_tests;
 #[cfg(test)]
 mod put_replay_tests;
 #[cfg(test)]
@@ -274,6 +278,8 @@ mod serve_tests;
 mod served;
 pub(crate) mod serving;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod serving_sigterm_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_tests;
 mod session;
 #[cfg(test)]
@@ -289,20 +295,36 @@ mod sha_lanes_tests;
 pub(crate) mod sha_one;
 mod slot_index;
 #[cfg(test)]
+mod sources_refusal_tests;
+#[cfg(test)]
 mod status_literal_tests;
 #[cfg(test)]
 mod tag_compare_tests;
 #[cfg(test)]
 mod tag_group_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod takeover_damaged_unit_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod takeover_history_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod takeover_serve_tests;
 #[cfg(test)]
 pub(crate) mod terminal_tests;
+#[cfg(test)]
+mod timer_last_timestamp_tests;
 #[cfg(test)]
 mod transport_tests;
 mod upload;
 #[cfg(test)]
+mod upload_close_abandon_tests;
+#[cfg(test)]
+mod upload_early_supply_tests;
+#[cfg(test)]
 mod upload_full_receipt_tests;
+#[cfg(test)]
+mod upload_grant_take_tests;
+#[cfg(test)]
+mod upload_not_started_tests;
 #[cfg(test)]
 mod upload_outcome_tests;
 #[cfg(test)]
@@ -310,9 +332,17 @@ mod upload_publication_tests;
 #[cfg(test)]
 mod upload_read_back_tests;
 #[cfg(test)]
+mod upload_resend_count_tests;
+#[cfg(test)]
+mod upload_retention_tests;
+#[cfg(test)]
+mod upload_retire_nic_tests;
+#[cfg(test)]
 mod upload_source_slot_tests;
 #[cfg(test)]
 mod upload_tests;
+#[cfg(test)]
+mod upload_untaken_begin_tests;
 #[cfg(test)]
 mod window_tests;
 #[cfg(test)]
