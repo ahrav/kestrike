@@ -513,7 +513,7 @@ const I3_COMPLETE_WITNESSES: &[&str] = &[
     "unrelated work progressed",
 ];
 
-fn prepare_len(world: &mut Mixed<'_, '_, '_>, body: usize) -> u64 {
+pub(super) fn prepare_len(world: &mut Mixed<'_, '_, '_>, body: usize) -> u64 {
     let id = world.history.put.expect("a PUT");
     match world.scene.clients[0].prepare(id, 0, body as u32, super::super::TTL_MS) {
         Ok(()) => mark(world, "upload prepared"),
@@ -526,11 +526,17 @@ pub(super) fn long_prepare(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 }
 
 pub(super) fn long_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    begin_fragmented(world, long_b(), now)
+}
+
+/// Begins the upload of `object`, which its supply step sends fragment by
+/// fragment.
+pub(super) fn begin_fragmented(world: &mut Mixed<'_, '_, '_>, object: Vec<u8>, now: u64) -> u64 {
     world.history.fragment = 0;
-    world.history.allowed = vec![version_a(), long_b()];
+    world.history.allowed = vec![version_a(), object.clone()];
     world.history.deadline = now + super::super::WAIT_US + RETENTION_US;
     world.history.wake = Some(world.history.deadline + 1);
-    put_begin_with(world, CacheVersion(0), long_b(), LABEL_B, now)
+    put_begin_with(world, CacheVersion(0), object, LABEL_B, now)
 }
 
 /// Microseconds the owner keeps a finished upload's result past the later
@@ -612,14 +618,19 @@ pub(super) fn judge_resolved(world: &mut Mixed<'_, '_, '_>, outcome: Option<Uplo
 }
 
 pub(super) fn long_supply(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    let id = world.history.put.expect("a PUT");
     let object = long_b();
-    let count = (object.len() as u32).div_ceil(FRAGMENT_LEN);
-    while world.history.fragment < count {
+    supply_below(world, &object, (object.len() as u32).div_ceil(FRAGMENT_LEN))
+}
+
+/// Supplies the fragments of `object` below `end` the client has yet to
+/// take, in order, and stays at the first one it refuses.
+pub(super) fn supply_below(world: &mut Mixed<'_, '_, '_>, object: &[u8], end: u32) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    while world.history.fragment < end {
         let at = (world.history.fragment * FRAGMENT_LEN) as usize;
-        let end = object.len().min(at + FRAGMENT_LEN as usize);
+        let stop = object.len().min(at + FRAGMENT_LEN as usize);
         if world.scene.clients[0]
-            .supply(id, world.history.fragment, &object[at..end])
+            .supply(id, world.history.fragment, &object[at..stop])
             .is_err()
         {
             return STAY;
@@ -643,7 +654,7 @@ fn drop_middle_fragment(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, "a fragment drop armed")
 }
 
-fn duplicate_fragments(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+pub(super) fn duplicate_fragments(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let data = Selector::All(vec![
         Selector::Kind(Kind::PutData),
         Selector::Toward(OWNER_SIDE),
@@ -802,7 +813,7 @@ fn result_as_failed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     judge_result(world, Some(UploadOutcome::Failed(Status::DeviceError)))
 }
 
-fn receipt_base(world: &Mixed<'_, '_, '_>) -> u32 {
+pub(super) fn receipt_base(world: &Mixed<'_, '_, '_>) -> u32 {
     world
         .history
         .put
@@ -820,23 +831,30 @@ fn credit_bounded(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 
 /// One PUT ACK the owner sent toward the client, beside the PUT DATA the
 /// link had carried toward the owner before it.
-struct Acked {
+pub(super) struct Acked {
     /// The cumulative receipt base the ACK carried.
-    base: u32,
+    pub(super) base: u32,
     /// The cumulative grant the ACK carried.
-    grant: u32,
+    pub(super) grant: u32,
     /// The contiguous PUT DATA fragment prefix carried before the ACK, which
     /// bounds a correct owner's receipt base.
-    prefix: u32,
-    copies: u32,
+    pub(super) prefix: u32,
+    pub(super) copies: u32,
+    /// The upload's fragment count.
+    pub(super) count: u32,
 }
 
-/// The upload's ACKs in link order.
+/// The ACKs of the upload of `LONG_B` in link order.
 fn acks(world: &Mixed<'_, '_, '_>) -> Vec<Acked> {
+    acks_of(world, fragments())
+}
+
+/// The ACKs of an upload of `count` fragments in link order.
+pub(super) fn acks_of(world: &Mixed<'_, '_, '_>, count: u32) -> Vec<Acked> {
     let net = world.scene.nets[0].borrow();
     let mut captures: Vec<_> = net.rules().captures().to_vec();
     captures.sort_by_key(|capture| capture.ordinal);
-    let mut carried = vec![false; fragments() as usize];
+    let mut carried = vec![false; count as usize];
     let mut copies = 0;
     let mut acks = Vec::new();
     for capture in &captures {
@@ -857,8 +875,9 @@ fn acks(world: &Mixed<'_, '_, '_>) -> Vec<Acked> {
                 acks.push(Acked {
                     base: capture.index.unwrap_or(0),
                     grant: capture.grant.unwrap_or(0),
-                    prefix: prefix.map_or(fragments(), |at| at as u32),
+                    prefix: prefix.map_or(count, |at| at as u32),
                     copies,
+                    count,
                 });
             }
             _ => {}
@@ -870,7 +889,28 @@ fn acks(world: &Mixed<'_, '_, '_>) -> Vec<Acked> {
 /// A control: the receipt an owner that credits every carried copy as a
 /// new fragment would acknowledge.
 fn credit_counted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    judge_credit(world, |ack| ack.copies.min(fragments()))
+    judge_credit(world, copies_counted)
+}
+
+/// The receipt of such an owner at `ack`: every copy the link had carried
+/// before it, up to the fragment count.
+fn copies_counted(ack: &Acked) -> u32 {
+    ack.copies.min(ack.count)
+}
+
+/// Some ACK carries credit no carried fragment gave it: a receipt, as
+/// `receipt` reads it, above the contiguous prefix the link had carried
+/// before the ACK, or a grant above that prefix plus the owner's window,
+/// capped at the fragment count. While the object has no more fragments
+/// than the owner's window, as `LONG_B` has, that cap is the fragment count
+/// at every prefix, and the frame parser refuses a PUT ACK whose grant is
+/// above its count: only the receipt can break the bound. An upload of more
+/// fragments than the window, as in `histories/window_grants.rs`, can break
+/// it with a grant.
+pub(super) fn credit_exceeded(acks: &[Acked], receipt: fn(&Acked) -> u32) -> bool {
+    let window = super::super::OWNER.caps.window;
+    acks.iter()
+        .any(|ack| receipt(ack) > ack.prefix || ack.grant > (ack.prefix + window).min(ack.count))
 }
 
 /// Counting copies as fragments raises the base above the prefix only at an
@@ -879,11 +919,7 @@ fn credit_counted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// the fragments the link carried, and within the object.
 fn judge_credit(world: &mut Mixed<'_, '_, '_>, receipt: fn(&Acked) -> u32) -> u64 {
     let acks = acks(world);
-    let window = super::super::OWNER.caps.window;
-    if acks
-        .iter()
-        .any(|ack| receipt(ack) > ack.prefix || ack.grant > (ack.prefix + window).min(fragments()))
-    {
+    if credit_exceeded(&acks, receipt) {
         return fail(
             world,
             Obligation::Resources,
@@ -892,7 +928,7 @@ fn judge_credit(world: &mut Mixed<'_, '_, '_>, receipt: fn(&Acked) -> u32) -> u6
     }
     let exposed = acks
         .iter()
-        .any(|ack| ack.prefix < fragments() && ack.copies > ack.prefix);
+        .any(|ack| ack.prefix < ack.count && ack.copies > ack.prefix);
     let duplicated = world.scene.nets[0]
         .borrow()
         .rules()
@@ -946,6 +982,172 @@ const I3_PUT_DUPLICATE_CREDIT: [Step; 16] = replaced(
     I3_PUT_DUPLICATE,
     "credit",
     step("credit-counted", always, credit_counted),
+);
+
+pub(super) const RESENT: &str =
+    "a second send of a carried fragment reached the owner before the middle one";
+
+/// Drops the first three sends of the middle fragment and duplicates every
+/// PUT DATA toward the owner. The three are the first send, the resend the
+/// receipt mask asks for and the resend of the client's retry. That retry
+/// also resends the last fragment, which the owner already holds.
+pub(super) fn duplicate_past_retry(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let data = Selector::All(vec![
+        Selector::Kind(Kind::PutData),
+        Selector::Toward(OWNER_SIDE),
+    ]);
+    set_rules(
+        world,
+        vec![
+            lost_middle().window(0, 3),
+            Rule::new(data, Effect::Duplicate),
+        ],
+    );
+    mark(world, "a fragment drop armed");
+    mark(world, "every fragment duplicated")
+}
+
+/// The link carried two sends of one fragment to the owner before it
+/// carried the middle one: a fragment the owner held reached it again
+/// while its receipt had a hole. A dropped PUT DATA counts as nothing
+/// carried.
+fn resent_before_middle(world: &Mixed<'_, '_, '_>, count: u32) -> bool {
+    let net = world.scene.nets[0].borrow();
+    let mut captures: Vec<_> = net.rules().captures().to_vec();
+    captures.sort_by_key(|capture| capture.ordinal);
+    let mut sends = vec![0u32; count as usize];
+    let mut resent = false;
+    for capture in &captures {
+        if capture.kind != Some(Kind::PutData)
+            || capture.toward != OWNER_SIDE
+            || capture.decision.drop.is_some()
+        {
+            continue;
+        }
+        let middle_missing = sends[1] == 0;
+        if let Some(seen) = capture
+            .index
+            .and_then(|index| sends.get_mut(index as usize))
+        {
+            *seen += 1;
+            resent |= middle_missing && *seen > 1;
+        }
+    }
+    resent
+}
+
+/// A PUT ACK on the link exceeds the credit bound with its receipt base
+/// as the receipt.
+fn credit_created(world: &Mixed<'_, '_, '_>) -> bool {
+    credit_exceeded(&acks(world), |ack| ack.base)
+}
+
+/// Such an ACK is on the link, or the client holds the receipt of every
+/// fragment or decided the upload.
+fn credit_due(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    credit_created(world) || long_acked(world, now) || put_decided(world, now)
+}
+
+/// Marks the second send of a held fragment when the link's captures show
+/// it.
+pub(super) fn mark_resent(world: &mut Mixed<'_, '_, '_>, count: u32) {
+    if resent_before_middle(world, count) {
+        mark(world, RESENT);
+    }
+}
+
+/// Marks the second send of a held fragment, then judges every PUT ACK so
+/// far.
+fn resent_credit(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    mark_resent(world, fragments());
+    credit_bounded(world, now)
+}
+
+/// A control: the credit step judges the receipt of an owner that credits
+/// every carried copy as a new fragment.
+fn resent_counted(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    mark_resent(world, fragments());
+    credit_counted(world, now)
+}
+
+fn published_within_credit(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let created = credit_created(world);
+    judge_published(world, created)
+}
+
+/// A control: the result step judges the receipt of an owner that credits
+/// every carried copy as a new fragment, after the credit step passed.
+fn published_within_counted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let created = credit_exceeded(&acks(world), copies_counted);
+    judge_published(world, created)
+}
+
+/// Fails an upload whose ACKs up to the client's decision `created`
+/// credit, then marks a published upload of `LONG_B`.
+fn judge_published(world: &mut Mixed<'_, '_, '_>, created: bool) -> u64 {
+    if created {
+        return fail(
+            world,
+            Obligation::Resources,
+            "a duplicate fragment created credit",
+        );
+    }
+    mark_published(world, long_b())
+}
+
+/// Marks a published upload of `object`. An upload that ended otherwise
+/// leaves the witness unmarked, so the run ends unsuccessful.
+pub(super) fn mark_published(world: &mut Mixed<'_, '_, '_>, object: Vec<u8>) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    if world.collect_put(id) != Some(UploadOutcome::Published) {
+        return 1;
+    }
+    world.history.allowed = vec![object];
+    mark(world, "upload published")
+}
+
+/// I3 for a held fragment sent again. `i3-put-duplicate` loses the middle
+/// fragment once, so the mask's resend fills the hole and every copy of a
+/// held fragment the owner sees is the link's. Here the middle fragment
+/// stays lost past the client's retry, which resends the last fragment
+/// under a new send while the receipt still has its hole. The rule is the
+/// one `i3-put-duplicate` judges, "a duplicate fragment created credit":
+/// the credit step runs as soon as an ACK that breaks it is on the link,
+/// and otherwise once the client holds the receipt of every fragment or
+/// decided the upload, and the result step judges the ACKs again.
+const I3_PUT_DUPLICATE_RESENT: [Step; 7] = [
+    step("arm-duplicate", always, duplicate_past_retry),
+    step("put-begin", active_put, long_begin),
+    step("put-prepare", always, long_prepare),
+    step("put-supply", always, long_supply),
+    step("credit", credit_due, resent_credit),
+    step("put-result", put_decided, published_within_credit),
+    JUDGE,
+];
+
+/// The same steps with the middle fragment lost once, the fault of
+/// `i3-put-duplicate`: the mask's resend fills the hole, so no retry
+/// resends a held fragment.
+const I3_PUT_DUPLICATE_FILLED: [Step; 7] = replaced(
+    I3_PUT_DUPLICATE_RESENT,
+    "arm-duplicate",
+    step("arm-duplicate", always, duplicate_fragments),
+);
+
+/// A control: `i3-put-duplicate-resent` whose credit step judges copies
+/// counted as fragments.
+const I3_PUT_DUPLICATE_RESENT_CREDIT: [Step; 7] = replaced(
+    I3_PUT_DUPLICATE_RESENT,
+    "credit",
+    step("credit-counted", credit_due, resent_counted),
+);
+
+/// A control: `i3-put-duplicate-resent` whose result step judges copies
+/// counted as fragments.
+const I3_PUT_DUPLICATE_RESENT_RESULT: [Step; 7] = replaced(
+    I3_PUT_DUPLICATE_RESENT,
+    "put-result",
+    step("put-result-counted", put_decided, published_within_counted),
 );
 
 const I3_PUT_RETRY: [Step; 16] = replaced(
@@ -1062,6 +1264,21 @@ const I3_DUPLICATE_WITNESSES: &[&str] = &[
     "unrelated work progressed",
     "the upload's outcome stayed consistent",
     "the GET agreed with the upload's outcome",
+];
+
+pub(super) const I3_RESENT_WITNESSES: &[&str] = &[
+    "a fragment drop armed",
+    "every fragment duplicated",
+    RESENT,
+    "duplicates granted no extra credit",
+    "upload published",
+];
+
+pub(super) const I3_FILLED_WITNESSES: &[&str] = &[
+    "a fragment drop armed",
+    "every fragment duplicated",
+    "duplicates granted no extra credit",
+    "upload published",
 ];
 
 const I3_RETRY_WITNESSES: &[&str] = &[
@@ -2218,11 +2435,11 @@ const I4_REQUEST_WITNESSES: &[&str] = &[
     "qualified exact read",
 ];
 
-fn many_fragments() -> Vec<u8> {
+pub(super) fn many_fragments() -> Vec<u8> {
     payload(MANY_FRAGMENTS_LEN, 5)
 }
 
-const MANY_FRAGMENTS_LEN: usize = 6 * FRAGMENT_LEN as usize - 100;
+pub(super) const MANY_FRAGMENTS_LEN: usize = 6 * FRAGMENT_LEN as usize - 100;
 
 /// The source bytes the uploading client holds at once while it uploads
 /// `many_fragments()`: every one of its source slots full.
@@ -2266,7 +2483,7 @@ fn many_get(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     }
 }
 
-fn many_prepare(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+pub(super) fn many_prepare(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     prepare_len(world, MANY_FRAGMENTS_LEN)
 }
 
@@ -5101,6 +5318,7 @@ const I3_DUPLICATE: &[Obligation] = &[
     Obligation::Resources,
     Obligation::Progress,
 ];
+pub(super) const I3_CREDIT: &[Obligation] = &[Obligation::Resources];
 const I3_RESULT: &[Obligation] = &[Obligation::Bytes, Obligation::History, Obligation::Progress];
 const I4_SHARE: &[Obligation] = &[Obligation::Resources, Obligation::Progress];
 const I4_GET_SPACE_OBLIGATIONS: &[Obligation] = &[Obligation::History, Obligation::Progress];
@@ -7666,6 +7884,71 @@ pub(crate) const INCIDENTS: [History; 110] = [
     ),
 ];
 
+/// The histories of a held fragment sent again while the receipt has a
+/// hole, their sibling and the controls of their credit and result steps.
+/// They stand in an array of their own beside `INCIDENTS`, so that
+/// neither array passes the size clippy admits for a `const` array.
+pub(crate) const RESENT_FRAGMENTS: [History; 4] = [
+    getting(
+        uploading(
+            history(
+                "i3-put-duplicate-resent",
+                &I3_PUT_DUPLICATE_RESENT,
+                I3_RESENT_WITNESSES,
+                I3_CREDIT,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        [0, 0],
+    ),
+    control(
+        getting(
+            uploading(
+                history(
+                    "i3-put-duplicate-resent-credit",
+                    &I3_PUT_DUPLICATE_RESENT_CREDIT,
+                    I3_RESENT_WITNESSES,
+                    I3_CREDIT,
+                    Expect::Violation(Obligation::Resources, "a duplicate fragment created credit"),
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        &["every fragment duplicated", RESENT],
+    ),
+    control(
+        getting(
+            uploading(
+                history(
+                    "i3-put-duplicate-resent-result",
+                    &I3_PUT_DUPLICATE_RESENT_RESULT,
+                    I3_RESENT_WITNESSES,
+                    I3_CREDIT,
+                    Expect::Violation(Obligation::Resources, "a duplicate fragment created credit"),
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        &["every fragment duplicated", RESENT],
+    ),
+    getting(
+        uploading(
+            history(
+                "i3-put-duplicate-filled",
+                &I3_PUT_DUPLICATE_FILLED,
+                I3_FILLED_WITNESSES,
+                I3_CREDIT,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        [0, 0],
+    ),
+];
+
 /// The I10 histories whose close meets a device set to prove its stop.
 /// They stand apart from `INCIDENTS`, whose const array is at the size
 /// clippy's `large_const_arrays` admits.
@@ -7702,7 +7985,7 @@ mod tests {
     use super::super::super::bundle::{Site, admit, failure_code, traced};
     use super::super::super::replay::{FailureIdentity, Replayed, replay, violated};
     use super::super::Expect;
-    use super::{INCIDENTS, PROVEN_STOP_CLOSES};
+    use super::{INCIDENTS, PROVEN_STOP_CLOSES, RESENT_FRAGMENTS};
     use crate::net::observe::Failure;
     use crate::net::terminal_tests::{OBLIGATIONS, record_controls};
 
@@ -8194,12 +8477,18 @@ mod tests {
         );
     }
 
-    /// The passing histories of `INCIDENTS` and of `PROVEN_STOP_CLOSES`.
-    fn passing() -> impl Iterator<Item = &'static super::History> {
+    /// The incident histories of `INCIDENTS`, of `RESENT_FRAGMENTS` and of
+    /// `PROVEN_STOP_CLOSES`.
+    fn incidents() -> impl Iterator<Item = &'static super::History> {
         INCIDENTS
             .iter()
+            .chain(RESENT_FRAGMENTS.iter())
             .chain(PROVEN_STOP_CLOSES.iter())
-            .filter(|i| i.expect == Expect::Pass)
+    }
+
+    /// The passing histories of the three arrays.
+    fn passing() -> impl Iterator<Item = &'static super::History> {
+        incidents().filter(|i| i.expect == Expect::Pass)
     }
 
     #[test]
@@ -8227,6 +8516,22 @@ mod tests {
                     "{}: {obligation:?} has no witnessed check",
                     incident.name
                 );
+            }
+        }
+    }
+
+    /// Under each sampled root a retry's second send of a held fragment,
+    /// carried while the middle fragment is still lost, raises no ACK's
+    /// receipt base past the fragments the link carried, and the same
+    /// upload with the hole filled by the mask's resend passes as well.
+    /// The histories show nothing for the grant: for this three-fragment
+    /// object its bound is the fragment count, which every PUT ACK that
+    /// parses keeps.
+    #[test]
+    fn a_held_fragment_sent_again_before_a_lost_one_creates_no_credit() {
+        for name in ["i3-put-duplicate-resent", "i3-put-duplicate-filled"] {
+            for root in [1, 250, 500] {
+                passes_at(name, root);
             }
         }
     }
@@ -8320,6 +8625,16 @@ mod tests {
             ),
             (
                 "i3-put-duplicate-credit",
+                Resources,
+                "a duplicate fragment created credit",
+            ),
+            (
+                "i3-put-duplicate-resent-credit",
+                Resources,
+                "a duplicate fragment created credit",
+            ),
+            (
+                "i3-put-duplicate-resent-result",
                 Resources,
                 "a duplicate fragment created credit",
             ),
@@ -8540,7 +8855,7 @@ mod tests {
             ),
         ];
         for (name, obligation, rule) in killed {
-            let declared = INCIDENTS.iter().find(|i| i.name == name).expect(name);
+            let declared = incidents().find(|i| i.name == name).expect(name);
             assert_eq!(
                 declared.expect,
                 Expect::Violation(obligation, rule),
@@ -8559,10 +8874,7 @@ mod tests {
         }
         let (outcome, violation, _) = ran("i5-get-masking");
         assert_eq!((outcome, violation), (Outcome::Unsuccessful, None));
-        let controls = INCIDENTS
-            .iter()
-            .filter(|i| i.expect != Expect::Pass)
-            .count();
+        let controls = incidents().filter(|i| i.expect != Expect::Pass).count();
         assert_eq!(controls, killed.len() + 1);
     }
 

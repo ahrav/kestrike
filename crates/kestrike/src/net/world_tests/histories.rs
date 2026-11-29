@@ -74,6 +74,7 @@ mod share_charges;
 mod silent_owners;
 mod stalled_uploads;
 mod warm_loads;
+mod window_grants;
 
 /// The outcome a step returns when it must run again: the history stays at
 /// that step.
@@ -4348,6 +4349,7 @@ pub(crate) fn every() -> impl Iterator<Item = &'static History> {
         .chain(incidents::descending::DESCENDING.iter())
         .chain(incidents::unknowns::UNKNOWNS.iter())
         .chain(incidents::INCIDENTS.iter())
+        .chain(incidents::RESENT_FRAGMENTS.iter())
         .chain(incidents::PROVEN_STOP_CLOSES.iter())
         .chain(cohorts::COHORTS.iter())
         .chain(handshakes::HANDSHAKES.iter())
@@ -4361,6 +4363,7 @@ pub(crate) fn every() -> impl Iterator<Item = &'static History> {
         .chain(resolved_uploads::RESOLVED_UPLOADS.iter())
         .chain(delayed_results::DELAYED_RESULTS.iter())
         .chain(lost_results::LOST_RESULTS.iter())
+        .chain(window_grants::WINDOW_GRANTS.iter())
         .chain(lost_completes::LOST_COMPLETES.iter())
         .chain(closed_references::CLOSED_REFERENCES.iter())
         .chain(old_rights::OLD_RIGHTS.iter())
@@ -4582,11 +4585,12 @@ mod tests {
 
     /// The families that each hold one property's history, its sibling and
     /// the controls of their checks.
-    const SIBLING_FAMILIES: [&[super::History]; 10] = [
+    const SIBLING_FAMILIES: [&[super::History]; 11] = [
         &super::healed_uploads::HEALED_UPLOADS,
         &super::stalled_uploads::STALLED_UPLOADS,
         &super::resolved_uploads::RESOLVED_UPLOADS,
         &super::lost_results::LOST_RESULTS,
+        &super::window_grants::WINDOW_GRANTS,
         &super::lost_completes::LOST_COMPLETES,
         &super::closed_references::CLOSED_REFERENCES,
         &super::old_rights::OLD_RIGHTS,
@@ -4601,8 +4605,13 @@ mod tests {
     /// test below runs each control under the pinned roots.
     #[test]
     fn every_sibling_family_control_fails_through_its_named_check() {
-        use crate::oracle::Obligation::{Bytes, Contain, History};
+        use crate::oracle::Obligation::{Bytes, Contain, History, Resources};
         let killed = [
+            (
+                "wg1-put-grant-counted",
+                Resources,
+                "a duplicate fragment created credit",
+            ),
             (
                 "ru1-put-result-left-unknown",
                 History,
