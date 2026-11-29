@@ -487,6 +487,33 @@ fn barred(name: &str) -> bool {
     LAUNCHES.contains(&name) || name.starts_with("exec") || NETWORK_CALLS.contains(&name)
 }
 
+/// `CACHE_DROPS` groups libc page-cache advice APIs with the kernel's `drop_caches` control.
+const CACHE_DROPS: [&str; 5] = [
+    "posix_fadvise",
+    "posix_fadvise64",
+    "madvise",
+    "posix_madvise",
+    "drop_caches",
+];
+
+/// `cache_kept` reports the first identifier equal to a [`CACHE_DROPS`] entry or string literal
+/// containing one.
+fn cache_kept(sources: &[Source]) -> Result<(), String> {
+    for source in sources {
+        for token in &source.tokens {
+            let named = match token {
+                Token::Ident(name) => CACHE_DROPS.contains(&name.as_str()),
+                Token::Str(text) => CACHE_DROPS.iter().any(|name| text.contains(name)),
+                Token::Punct(_) => false,
+            };
+            if named {
+                return Err(format!("{}: {token:?} drops cached pages", source.path));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The process check over `sources`: `Command::new` stands once, in the launch's file, which alone
 /// names `process`; no `use` renames an item of `std` or `libc`, renames `launch`, `call` or
 /// `reply`, takes a launch of `libc` or takes every name of `libc`; no `libc` call starts a program
@@ -602,6 +629,27 @@ fn one_launch(sources: &[Source]) -> Result<(), String> {
         return Err(format!("Command::new stands in {news:?}"));
     }
     Ok(())
+}
+
+/// The planted libc calls exercise identifier matching; the `/proc/sys/vm/drop_caches` path
+/// exercises substring matching in string literals.
+#[test]
+fn no_call_drops_cached_pages() {
+    let sources = scanned();
+    assert_eq!(cache_kept(&sources), Ok(()));
+    for plant in [
+        "fn f(fd: i32) { let _ = unsafe { libc::posix_fadvise(fd, 0, 0, libc::POSIX_FADV_DONTNEED) }; }\n",
+        "fn f(a: *mut c_void, n: usize) { let _ = unsafe { libc::madvise(a, n, 4) }; }\n",
+        "fn f() { let _ = std::fs::write(\"/proc/sys/vm/drop_caches\", \"1\"); }\n",
+    ] {
+        let mut planted = sources.clone();
+        planted.push(Source {
+            path: "src/gameday/plant.rs".to_owned(),
+            tokens: tokens(plant),
+        });
+        let failed = format!("{:?}", cache_kept(&planted));
+        assert!(failed.contains("drops cached pages"), "{plant}: {failed}");
+    }
 }
 
 /// The calls of the controller through `Controller::aws` are the five calls: the stop request

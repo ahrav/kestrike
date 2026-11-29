@@ -187,7 +187,7 @@ fn read_sized(
     sync: Option<&SyncSteps<'_>>,
 ) -> Result<Vec<u8>, Refusal> {
     let failed = |error: &io::Error| match sync {
-        None => Refusal::new(said!(what, " cannot be read: ", strerror(error))),
+        None => unread(what, error),
         Some(_) => Refusal::new(said!(
             what,
             " cannot be read and synced: ",
@@ -217,8 +217,9 @@ fn read_sized(
     Ok(data)
 }
 
-/// The remedy of a failed synced read. A regular file's read and sync report `EINVAL` only for the read
-/// past the cache: the flag or the buffer's alignment.
+/// `EINVAL` from any step picks the file system remedy: an unsupported `O_DIRECT` flag or buffer
+/// alignment reports `EINVAL`, and so does a sync on a file system with no sync, such as `/proc`.
+/// Every other code picks the storage remedy.
 fn remedy(error: &io::Error) -> &'static str {
     if error.raw_os_error() == Some(libc::EINVAL) {
         "its file system serves no read past the page cache (O_DIRECT), so seal the evidence on one that does"
@@ -227,15 +228,16 @@ fn remedy(error: &io::Error) -> &'static str {
     }
 }
 
-/// Whether the open regular file holds `data` in a read past the page cache: `O_DIRECT` is set on it and
-/// it is read from its start into a page-aligned buffer of `DIRECT_BLOCK` bytes, each read at the offset
-/// the earlier reads reached, until one ends inside a page or at the end of the file. A read that returns
-/// other bytes than `data` holds from its offset on, or more of them, ends the loop as not stored; each
-/// read advances the offset, which `data`'s length bounds, so the loop ends.
+/// `stored` checks whether the open regular file matches `data` in reads that bypass the page cache.
+/// It sets `O_DIRECT` and reads from offset 0 into a page-aligned buffer of `DIRECT_BLOCK` bytes until
+/// a read ends inside a page or at the end of the file. It returns `Ok(false)` if a read extends past
+/// the end of `data` or its bytes differ from `data` at the same offset. Each read that returns bytes
+/// advances the offset, which `data`'s length bounds; `stored` retries interrupted reads at the same
+/// offset.
 fn stored(file: &File, data: &[u8], steps: &SyncSteps<'_>) -> io::Result<bool> {
     (steps.direct)(file)?;
     let page = page_size()?;
-    mapped(DIRECT_BLOCK, |block| {
+    mapped(|block| {
         let mut total = 0;
         loop {
             let offset = u64::try_from(total).expect("a length fits a u64");
@@ -252,7 +254,7 @@ fn stored(file: &File, data: &[u8], steps: &SyncSteps<'_>) -> io::Result<bool> {
                 return Ok(total == data.len());
             }
         }
-    })?
+    })
 }
 
 /// `fcntl(F_GETFL)`, then `fcntl(F_SETFL)` with `O_DIRECT` added, on the read's own open file, whose
@@ -274,25 +276,28 @@ fn direct(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-/// The page size the system reports at run time.
+/// A `sysconf(_SC_PAGESIZE)` result of zero or less is an error with no system code, which picks the
+/// storage remedy.
 fn page_size() -> io::Result<usize> {
     // SAFETY: `sysconf` reads a value of the system and touches no memory of the process.
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     usize::try_from(page)
         .ok()
         .filter(|&page| page > 0)
-        .ok_or_else(io::Error::last_os_error)
+        .ok_or_else(|| io::Error::other("the system reports no page size"))
 }
 
-/// The value of `body` over an anonymous shared mapping of `length` bytes, zero-filled and page-aligned,
-/// which is unmapped once `body` returns or unwinds.
-fn mapped<T>(length: usize, body: impl FnOnce(&mut [u8]) -> T) -> io::Result<T> {
-    struct Mapping(*mut c_void, usize);
+/// `body` gets `DIRECT_BLOCK` zero-filled, page-aligned bytes of an anonymous shared mapping, which
+/// `Mapping::drop` unmaps when `body` returns or unwinds. The shared mapping keeps parent and child on
+/// the same pages if another thread forks during a direct read.
+fn mapped<T>(body: impl FnOnce(&mut [u8]) -> io::Result<T>) -> io::Result<T> {
+    const _: () = assert!(DIRECT_BLOCK > 0 && DIRECT_BLOCK <= isize::MAX as usize);
+    struct Mapping(*mut c_void);
     impl Drop for Mapping {
         fn drop(&mut self) {
-            // SAFETY: the pointer and length are those of a mapping this value alone holds, and no
-            // borrow of its bytes outlives the body that took it.
-            unsafe { libc::munmap(self.0, self.1) };
+            // SAFETY: the pointer is that of a mapping of `DIRECT_BLOCK` bytes this value alone
+            // holds, and no borrow of its bytes outlives the body that took it.
+            unsafe { libc::munmap(self.0, DIRECT_BLOCK) };
         }
     }
     // SAFETY: a mapping with no address hint, no descriptor and offset 0 takes fresh pages and changes
@@ -300,7 +305,7 @@ fn mapped<T>(length: usize, body: impl FnOnce(&mut [u8]) -> T) -> io::Result<T> 
     let at = unsafe {
         libc::mmap(
             std::ptr::null_mut(),
-            length,
+            DIRECT_BLOCK,
             libc::PROT_READ | libc::PROT_WRITE,
             libc::MAP_SHARED | libc::MAP_ANONYMOUS,
             -1,
@@ -310,13 +315,14 @@ fn mapped<T>(length: usize, body: impl FnOnce(&mut [u8]) -> T) -> io::Result<T> 
     if at == libc::MAP_FAILED {
         return Err(io::Error::last_os_error());
     }
-    let mapping = Mapping(at, length);
-    // SAFETY: the mapping holds `length` readable and writable bytes until `mapping` drops, after
-    // `body` returns, and this slice is the only reference to them.
-    let bytes = unsafe { std::slice::from_raw_parts_mut(at.cast::<u8>(), length) };
+    let mapping = Mapping(at);
+    // SAFETY: the mapping holds `DIRECT_BLOCK` readable and writable bytes until `mapping` drops
+    // after `body` returns, and this slice is the only reference to them. The assertion above keeps
+    // that length above 0 and at most `isize::MAX`, the bound of a slice.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(at.cast::<u8>(), DIRECT_BLOCK) };
     let value = body(bytes);
     drop(mapping);
-    Ok(value)
+    value
 }
 
 #[cfg(test)]

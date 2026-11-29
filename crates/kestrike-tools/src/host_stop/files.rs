@@ -58,7 +58,8 @@ pub trait Files {
     }
 
     /// One `pread(2)` of `file` at `offset` into `buffer`, which may return fewer bytes than the
-    /// buffer holds. A read of a file whose status flags hold `O_DIRECT` passes the page cache.
+    /// buffer holds. Reads with `O_DIRECT` bypass the page cache. `O_DIRECT` belongs to the open
+    /// file description, so duplicates of `file` share the flag.
     fn read_at(&self, file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
         file.read_at(buffer, offset)
     }

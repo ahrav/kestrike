@@ -14,6 +14,10 @@
 //! pages whose writeback failed under the earlier descriptors, while the page cache keeps the bytes
 //! written; the read past the cache returns what storage holds, so the seal refuses such a file for
 //! as long as storage returns other bytes.
+//!
+//! Detecting a difference between cached and stored bytes requires the `O_DIRECT` read to bypass the
+//! page cache. On a file system that serves that read from the cache, the second read returns the
+//! cached bytes.
 
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
@@ -71,8 +75,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     /// ends its hold.
     ///
     /// Each file's bytes are sealed only when a read past the page cache after its sync returns
-    /// them, so a seal that succeeds after an earlier seal's refused sync names bytes that storage
-    /// returned; a refusal asks for the file to be written again from its source.
+    /// them.
     ///
     /// # Errors
     ///

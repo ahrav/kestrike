@@ -223,7 +223,7 @@ fn the_cases_stand_where_o_direct_is_served_or_the_self_test_ends_naming_the_dir
     let serving = |served: Vec<PathBuf>| {
         move |directory: &Path| {
             if served.iter().any(|path| directory.starts_with(path)) {
-                takes_o_direct(directory)
+                Ok(())
             } else {
                 Err(io::Error::from_raw_os_error(libc::EINVAL))
             }
