@@ -4,7 +4,7 @@ use crate::measurement_frame::edits_support::{
     all_rows, assert_outcome, built, line_of, prior, rows_at, string,
 };
 use crate::measurement_frame::records_support::committed;
-use crate::measurement_frame::test_support::members;
+use crate::measurement_frame::test_support::{items, members};
 
 const LINES: [u64; 4] = [1209, 1212, 1215, 1220];
 
@@ -16,14 +16,17 @@ fn kind_named(name: &Text) -> RecordKind {
 }
 
 fn run(line: Option<u64>) -> usize {
-    let rows = rows_at("log", line);
+    let rows: Vec<_> = rows_at("log", line)
+        .into_iter()
+        .filter(|row| members(row).get("raises").is_none())
+        .collect();
     for row in &rows {
         let (records, log) = built(row);
         let prior = prior(row);
         let found = check_log(&records, &log, prior.as_ref());
         assert_outcome(row, &found, |sentence| {
             let Some(kind) = members(row).get("record") else {
-                return sentence.to_owned();
+                return sentence.clone();
             };
             let record = records.get(kind_named(string(kind)));
             let version = match record.document() {
@@ -31,11 +34,11 @@ fn run(line: Option<u64>) -> usize {
                 _ => None,
             };
             sentence
+                .replace(&Text::from("<sha256>"), &Text::from(record.sha256()))
                 .replace(
-                    "<version>",
-                    &version.unwrap_or_else(|| Text::from("None")).to_string(),
+                    &Text::from("<version>"),
+                    &version.unwrap_or_else(|| Text::from("None")),
                 )
-                .replace("<sha256>", record.sha256())
         });
     }
     rows.len()
@@ -89,21 +92,25 @@ fn an_earlier_log_of_another_shape_is_a_fault_once_its_kind_is_reached() {
         let found = check_log(&records, &log, prior(row).as_ref());
         let refusal = found.expect_err("an earlier log of another shape faults");
         assert_eq!(refusal.kind(), Kind::Fault, "{refusal}");
-        let missing = Text::from("the earlier revision log lists no ");
         let raised = string(members(row).get("raises").expect("an exception class"));
-        if *raised == "KeyError" {
+        let held = members(members(row).get("prior").expect("an earlier log"));
+        let expected = if *raised == "KeyError" {
             let key = string(members(row).get("key").expect("the missing key"));
-            assert_eq!(refusal.sentence(), &text!(missing, key), "{refusal}");
+            text!("the earlier revision log lists no ", key)
+        } else if held.get("value").is_some() {
+            assert_eq!(raised, &Text::from("TypeError"));
+            Text::from("the earlier revision log is no object")
         } else {
             assert_eq!(raised, &Text::from("TypeError"));
-            assert!(
-                refusal
-                    .sentence()
-                    .starts_with(&Text::from("the earlier revision log"))
-                    && !refusal.sentence().starts_with(&missing),
-                "{refusal}"
-            );
-        }
+            let edit = items(&items(held.get("log").expect("the earlier log's edits"))[0]);
+            let kind = string(&items(&edit[1])[0]);
+            text!(
+                "the earlier revision log's ",
+                kind,
+                " entries have no length"
+            )
+        };
+        assert_eq!(refusal.sentence(), &expected, "{refusal}");
     }
 }
 

@@ -118,11 +118,17 @@ fn classed(only: &Value, rows: &Object) -> bool {
     };
     only.iter().all(|(name, classes)| {
         rows.get_text(name).is_some()
-            && texts(classes)
-            && matches!(classes, Value::Array(classes) if classes.iter().all(|class| {
-                matches!(class, Value::String(class) if CLASSES.iter().any(|(name, _)| class == name))
-            }))
+            && names_of(classes, |class| {
+                CLASSES.iter().any(|(known, _)| class == known)
+            })
     })
+}
+
+fn names_of(list: &Value, known: impl Fn(&Text) -> bool) -> bool {
+    texts(list)
+        && matches!(list, Value::Array(names) if names.iter().all(|name| {
+            matches!(name, Value::String(name) if known(name))
+        }))
 }
 
 fn columns() -> Value {
@@ -151,10 +157,7 @@ fn sized(sizing: &Value, terms: &Object) -> bool {
     };
     sizing.len() == 2
         && equal(owner, &Value::String(Text::from(SIZING)))
-        && texts(fields)
-        && matches!(fields, Value::Array(fields) if fields.iter().all(|field| {
-            matches!(field, Value::String(field) if terms.get_text(field).is_some())
-        }))
+        && names_of(fields, |field| terms.get_text(field).is_some())
 }
 
 #[cfg(test)]

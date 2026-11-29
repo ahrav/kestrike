@@ -1,6 +1,6 @@
 use super::*;
 use crate::measurement_frame::edits_support::{
-    all_rows, assert_outcome, built, line_of, name, rows_at, string,
+    all_rows, apply, assert_outcome, built, line_of, name, rows_at, string,
 };
 use crate::measurement_frame::records_support::committed;
 use crate::measurement_frame::test_support::{items, members};
@@ -75,15 +75,19 @@ fn run(line: u64) {
         let document = edited(row);
         let found = check_statistics(&document);
         assert_outcome(row, &found, |sentence| {
-            if !sentence.contains("<fixed>") {
-                return sentence.to_owned();
+            let marker = Text::from("<fixed>");
+            if !sentence.contains(&marker) {
+                return sentence.clone();
             }
             sentence
                 .replace(
-                    "<fixed>",
-                    &fixed(RecordKind::Statistics, &document).expect("a fixed digest"),
+                    &marker,
+                    &Text::from(fixed(RecordKind::Statistics, &document).expect("a fixed digest")),
                 )
-                .replace("<FIXED>", pinned().expect("the statistics digest"))
+                .replace(
+                    &Text::from("<FIXED>"),
+                    &Text::from(pinned().expect("the statistics digest")),
+                )
         });
     }
 }
@@ -98,14 +102,19 @@ fn the_committed_statistics_give_the_items_of_their_own_nulls_and_statuses() {
 
 #[test]
 fn filling_one_input_or_accepting_one_value_removes_exactly_its_item() {
-    let base = own_items(committed_statistics());
     let rows: Vec<_> = rows_at("statistics", None)
         .into_iter()
         .filter(|row| members(row).get("removes").is_some())
         .collect();
     assert!(rows.len() >= 13);
     for row in rows {
+        let mut opened = committed_statistics().clone();
+        apply(&mut opened, members(row).get("opens").expect("opens"));
+        let base = check_statistics(&opened).expect("the opened statistics pass");
         let removes = texts_of(members(row).get("removes").expect("removes"));
+        for item in &removes {
+            assert!(base.contains(item), "{}: {item} stands open", name(row));
+        }
         let expected: Vec<Text> = base
             .iter()
             .filter(|item| !removes.contains(item))

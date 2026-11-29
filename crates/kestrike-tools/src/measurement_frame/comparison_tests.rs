@@ -28,7 +28,7 @@ fn run(line: Option<u64>) -> usize {
     for row in &rows {
         let (records, _) = built(row);
         let (comparison, terms) = parts(records.get(RecordKind::Frame).document());
-        assert_outcome(row, &check_comparison(comparison, &terms), str::to_owned);
+        assert_outcome(row, &check_comparison(comparison, &terms), Text::clone);
     }
     rows.len()
 }

@@ -16,14 +16,6 @@ const PROSE_WRITTEN: &str =
 const HORIZON: &str = "the horizon is not fixed without extension over a block count from 2 to \
                        4096, the most blocks a campaign holds";
 
-const INPUTS: [&str; 5] = [
-    "horizon block count",
-    "sample size from the power target",
-    "plateau bands",
-    "calibration drift band",
-    "comparison strata",
-];
-
 pub fn check_statistics(statistics: &Value) -> Result<Vec<Text>, Refusal> {
     let Some(record) = named(statistics) else {
         return Err(refused("statistics keys, record name or version"));
@@ -112,10 +104,13 @@ pub fn check_statistics(statistics: &Value) -> Result<Vec<Text>, Refusal> {
             expected
         )));
     }
-    for (label, value) in INPUTS
-        .into_iter()
-        .zip([blocks, sample, bands, drift, strata])
-    {
+    for (label, value) in [
+        ("horizon block count", blocks),
+        ("sample size from the power target", sample),
+        ("plateau bands", bands),
+        ("calibration drift band", drift),
+        ("comparison strata", strata),
+    ] {
         if matches!(value, Value::Null) {
             items.push(text!("the statistics version declares no ", label));
         }

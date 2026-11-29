@@ -5,7 +5,7 @@ use super::records::{RecordKind, Records, pin};
 use super::values::{is_pin, malformed};
 use crate::hit_gate::{Refusal, integer};
 use crate::json::{Integer, Value};
-use crate::python::{equal, len, str_of};
+use crate::python::{equal, len, same, str_of};
 use crate::text::{Text, text};
 
 const KINDS_WRITTEN: &str = "('frame', 'statistics', 'policy')";
@@ -100,15 +100,24 @@ fn earlier(kind: RecordKind, entries: &[Value], prior: &Value) -> Result<(), Ref
             kind.name()
         )));
     };
-    let Some(length) = len(held) else {
+    if len(held).is_none() {
         return Err(Refusal::fault(text!(
             "the earlier revision log's ",
             kind.name(),
             " entries have no length"
         )));
+    }
+    let start = match held {
+        Value::Array(held) => {
+            held.len() <= entries.len()
+                && held
+                    .iter()
+                    .zip(entries)
+                    .all(|(held, entry)| same(entry, held))
+        }
+        _ => false,
     };
-    let start = Value::Array(entries[..length.min(entries.len())].to_vec());
-    if equal(&start, held) {
+    if start {
         return Ok(());
     }
     Err(malformed(&text!(

@@ -57,13 +57,16 @@ pub(crate) fn apply(value: &mut Value, edits: &Value) {
         let edit = items(edit);
         let operation = string(&edit[0]).to_string();
         let path = items(&edit[1]);
+        let argument = edit.get(2);
         match (operation.as_str(), path.split_last()) {
             ("set", None) => *value = edit[2].clone(),
             ("reverse", None) => reverse(value),
-            (operation, Some((key, parents))) => {
-                let parent = parents.iter().fold(&mut *value, slot);
-                change(parent, key, operation, edit.get(2));
-            }
+            ("set" | "drop", Some((key, parents))) => within(value, parents, &mut |parent| {
+                place(parent, key, &operation, argument);
+            }),
+            (operation, Some(_)) => within(value, path, &mut |target| {
+                alter(target, operation, argument);
+            }),
             (operation, None) => panic!("{operation} names a member"),
         }
     }
@@ -78,31 +81,44 @@ fn index(array: &[Value], key: &Value) -> usize {
     usize::try_from(if key < 0 { key + length } else { key }).expect("an index inside the array")
 }
 
-fn slot<'a>(value: &'a mut Value, key: &Value) -> &'a mut Value {
+fn within(value: &mut Value, path: &[Value], edit: &mut dyn FnMut(&mut Value)) {
+    let Some((key, rest)) = path.split_first() else {
+        edit(value);
+        return;
+    };
     match value {
-        Value::Object(object) => object
-            .get_mut(&string(key).to_string())
-            .unwrap_or_else(|| panic!("the object holds {key:?}")),
+        Value::Object(object) => {
+            let key = string(key);
+            let mut member = object
+                .get_text(key)
+                .unwrap_or_else(|| panic!("the object holds {key:?}"))
+                .clone();
+            within(&mut member, rest, edit);
+            object.insert(key.clone(), member);
+        }
         Value::Array(array) => {
             let at = index(array, key);
-            &mut array[at]
+            within(&mut array[at], rest, edit);
         }
         other => panic!("a container, not {other:?}"),
     }
 }
 
 fn reverse(value: &mut Value) {
-    let Value::Object(object) = value else {
-        panic!("a reversed value is an object, not {value:?}");
-    };
-    let mut reversed = Object::new();
-    for (key, member) in object.iter().collect::<Vec<_>>().into_iter().rev() {
-        reversed.insert(key.clone(), member.clone());
+    match value {
+        Value::Object(object) => {
+            let mut reversed = Object::new();
+            for (key, member) in object.iter().collect::<Vec<_>>().into_iter().rev() {
+                reversed.insert(key.clone(), member.clone());
+            }
+            *object = reversed;
+        }
+        Value::Array(array) => array.reverse(),
+        other => panic!("a reversed value is an object or an array, not {other:?}"),
     }
-    *object = reversed;
 }
 
-fn change(parent: &mut Value, key: &Value, operation: &str, argument: Option<&Value>) {
+fn place(parent: &mut Value, key: &Value, operation: &str, argument: Option<&Value>) {
     let argument = || argument.expect("the edit holds its value").clone();
     match (operation, parent) {
         ("set", Value::Object(object)) => object.insert(string(key).clone(), argument()),
@@ -111,33 +127,38 @@ fn change(parent: &mut Value, key: &Value, operation: &str, argument: Option<&Va
             array[at] = argument();
         }
         ("drop", Value::Object(object)) => {
-            object
-                .remove(&string(key).to_string())
-                .unwrap_or_else(|| panic!("the object holds {key:?}"));
+            let key = string(key);
+            assert!(object.get_text(key).is_some(), "the object holds {key:?}");
+            let mut kept = Object::new();
+            for (name, member) in object.iter().filter(|(name, _)| name != key) {
+                kept.insert(name.clone(), member.clone());
+            }
+            *object = kept;
         }
         ("drop", Value::Array(array)) => {
             let at = index(array, key);
             array.remove(at);
         }
-        ("reverse", parent) => reverse(slot(parent, key)),
-        ("append", parent) => match (slot(parent, key), argument()) {
-            (Value::String(text), Value::String(tail)) => text.push_text(&tail),
+        (operation, parent) => panic!("{operation} edits no {parent:?}"),
+    }
+}
+
+fn alter(target: &mut Value, operation: &str, argument: Option<&Value>) {
+    let argument = || argument.expect("the edit holds its value").clone();
+    match (operation, &mut *target) {
+        ("reverse", _) => reverse(target),
+        ("append", Value::String(text)) => match argument() {
+            Value::String(tail) => text.push_text(&tail),
             other => panic!("append joins two texts, not {other:?}"),
         },
-        ("push", parent) => match slot(parent, key) {
-            Value::Array(array) => array.push(argument()),
-            other => panic!("push extends an array, not {other:?}"),
-        },
-        ("add", parent) => {
-            let target = slot(parent, key);
-            match (&*target, argument()) {
-                (Value::Integer(left), Value::Integer(right)) => {
-                    *target = Value::Integer(Integer::sum([left, &right]).expect("a sum in range"));
-                }
-                other => panic!("add sums two integers, not {other:?}"),
+        ("push", Value::Array(array)) => array.push(argument()),
+        ("add", Value::Integer(left)) => match argument() {
+            Value::Integer(right) => {
+                *target = Value::Integer(Integer::sum([&*left, &right]).expect("a sum in range"));
             }
-        }
-        (operation, parent) => panic!("{operation} edits no {parent:?}"),
+            other => panic!("add sums two integers, not {other:?}"),
+        },
+        (operation, target) => panic!("{operation} edits no {target:?}"),
     }
 }
 
@@ -178,12 +199,12 @@ pub(crate) fn prior(row: &Value) -> Option<Value> {
 pub(crate) fn assert_outcome<T: std::fmt::Debug>(
     row: &Value,
     found: &Result<T, Refusal>,
-    fill: impl Fn(&str) -> String,
+    fill: impl Fn(&Text) -> Text,
 ) {
     let name = name(row);
     let row = members(row);
     if let Some(sentence) = row.get("refusal") {
-        let expected = Text::from(fill(&string(sentence).to_string()));
+        let expected = fill(string(sentence));
         match found {
             Err(refusal) => {
                 assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
@@ -191,12 +212,12 @@ pub(crate) fn assert_outcome<T: std::fmt::Debug>(
             }
             Ok(value) => panic!("{name}: passed with {value:?}, not {expected}"),
         }
-    } else if row.get("raises").is_some() {
-        match found {
-            Err(refusal) => assert_eq!(refusal.kind(), Kind::Fault, "{name}: {refusal}"),
-            Ok(value) => panic!("{name}: passed with {value:?}, not a fault"),
-        }
     } else {
+        assert!(
+            matches!(row.get("line"), Some(Value::Null))
+                && matches!(row.get("passes"), Some(Value::Bool(true))),
+            "{name} records a pass at no line"
+        );
         assert!(found.is_ok(), "{name}: {found:?}");
     }
 }
