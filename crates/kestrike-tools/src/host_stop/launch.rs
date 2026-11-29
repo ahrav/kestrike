@@ -15,8 +15,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use super::record::{Interrupted, Record, SLICE, ignored, left_at};
+use super::record::{Interrupted, Record, SLICE, left_at};
 use crate::environ;
+use crate::process::refuse_ignored_sigchld;
 use crate::python::returncode;
 use crate::text::{newlines, strip_str};
 
@@ -170,9 +171,9 @@ fn run(
 ///
 /// # Errors
 ///
-/// [`Ended::Interrupted`] for a signal the record raised in the wait; [`Ended::Failed`] for an ignored
-/// SIGCHLD, a start, a reader thread, a wait or a read that fails, output other than UTF-8, the cut,
-/// or an exit other than 0.
+/// [`Ended::Interrupted`] for a signal the record raised in the wait; [`Ended::Failed`] for a SIGCHLD
+/// that is ignored or carries `SA_NOCLDWAIT`, a start, a reader thread, a wait or a read that fails,
+/// output other than UTF-8, the cut, or an exit other than 0.
 pub fn output(
     record: &mut Record<'_>,
     mut command: Command,
@@ -232,16 +233,12 @@ pub fn output(
     Ok(stdout)
 }
 
-/// `readable_exit` refuses, before any spawn, a process whose SIGCHLD is ignored, since the child's
-/// exit status then cannot be read.
+/// `readable_exit` refuses, before any spawn, a process whose SIGCHLD is ignored or carries
+/// `SA_NOCLDWAIT`: under either the kernel reaps each child as it ends, so the child's exit status
+/// cannot be read. It judges one read of the action and gives the sentence of
+/// [`refuse_ignored_sigchld`].
 fn readable_exit(argv: &[&str]) -> Result<(), Ended> {
-    let no_answer = |reason: &dyn fmt::Display| Ended::Failed(CallFailed::no_answer(argv, reason));
-    if ignored(libc::SIGCHLD).map_err(|error| no_answer(&error))? {
-        return Err(no_answer(
-            &"SIGCHLD is ignored, so the child's exit cannot be read",
-        ));
-    }
-    Ok(())
+    refuse_ignored_sigchld().map_err(|reason| Ended::Failed(CallFailed::no_answer(argv, reason)))
 }
 
 fn unstopped(reason: impl fmt::Display, stopped: io::Result<()>) -> String {

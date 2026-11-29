@@ -78,6 +78,15 @@ impl Clock {
             .set(u64::try_from(step.as_nanos()).expect("a step fits"));
     }
 
+    /// Moves the clock by `length` with no read of a record, making the posts due by then and
+    /// delivering a signal set for a time it reaches, as a step a reading takes does.
+    pub(crate) fn advance(&self, length: Duration) {
+        let length = u64::try_from(length.as_nanos()).unwrap_or(u64::MAX);
+        self.0.now.set(self.now().saturating_add(length));
+        self.deliver_due();
+        self.post_due(self.now());
+    }
+
     /// Makes each later reading fail with `EIO`.
     pub(crate) fn fail(&self) {
         self.0.failing.set(true);

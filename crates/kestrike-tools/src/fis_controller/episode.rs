@@ -1,7 +1,8 @@
 //! [`Episode`], one FIS episode's state, which the run of [`Episode::run`] and the phases after it
 //! read and record.
 //!
-//! [`Episode::new`] rejects a link at the observer log's path or at the receipt's path and resolves
+//! [`Episode::new`] rejects a profile name the profiles file declares no profile under, then a link
+//! at the observer log's path or at the receipt's path, and resolves
 //! the artifacts directory once, so each mark keeps its own name under the resolved directory and a
 //! link at that name reads as a link. It reads the profiles file, the kernel's NVMe timeout and the
 //! hardware manifest, and makes and changes no file.
@@ -33,7 +34,7 @@ use crate::json::Value;
 use crate::text::{Text, text};
 
 /// The controller's arguments and environment that an episode reads.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Invocation<'a> {
     /// One file name component, which the caller admits with
     /// [`episode_name`](crate::hardware_lane::episode_name).
@@ -51,12 +52,34 @@ pub struct Invocation<'a> {
     /// revision.
     pub top: &'a Path,
     /// The controller's own environment, as the process holds it: `KESTRIKE_MAPPINGS` names the
-    /// mappings file of the target check and of the launch identity, the revision's `git` starts
-    /// with these variables alone, and the case inherits the process's environment, so a caller
-    /// that passes other variables records an identity the case does not run under.
+    /// mappings file of the target check and of the launch identity, and the revision's `git` starts
+    /// with these variables alone. The case runs under the environment its
+    /// [`LaneStart`](super::LaneStart) holds, so the caller gives [`LaneStart::new`] this same value;
+    /// one that gives another records an identity the case does not run under.
+    ///
+    /// [`LaneStart::new`]: super::LaneStart::new
     pub environ: &'a Environ,
     /// The host reservation, where the controller holds one; the case starts holding it.
     pub reservation: Option<&'a Reservation>,
+}
+
+/// The environment's count of variables in place of its values, which can hold credentials.
+impl fmt::Debug for Invocation<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Invocation")
+            .field("episode", &self.episode)
+            .field("observer", &self.observer)
+            .field("artifacts", &self.artifacts)
+            .field("custody", &self.custody)
+            .field("hardware_manifest", &self.hardware_manifest)
+            .field("lane", &self.lane)
+            .field("aws_seconds", &self.aws_seconds)
+            .field("poll", &self.poll)
+            .field("top", &self.top)
+            .field("variables", &self.environ.len())
+            .field("reservation", &self.reservation)
+            .finish()
+    }
 }
 
 /// Why an episode's construction or run ended before its end. The state stands as the step that
@@ -64,7 +87,8 @@ pub struct Invocation<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stopped {
     /// The controller's rejection: a link at a name the episode writes or removes, or, at the
-    /// construction, a profile or a hardware manifest the lane's close seconds cannot be read from.
+    /// construction, a profile name the profiles file declares no profile under, or a profile or a
+    /// hardware manifest the lane's close seconds cannot be read from.
     Rejected(Rejected),
     /// A bound that converts a whole number past the largest float, or a lane that names no item of
     /// a list of the hardware manifest. A conversion from [`Error`] gives a rejection as
@@ -139,6 +163,8 @@ pub struct Episode<'a, C> {
     pub(super) experiment_id: Option<Text>,
     pub(super) terminal: bool,
     pub(super) restoration: Option<bool>,
+    /// Whether [`Episode::run`] has been called.
+    pub(super) ran: bool,
 }
 
 impl<'a, C> Episode<'a, C> {
@@ -190,7 +216,7 @@ impl<'a, C> Episode<'a, C> {
         let multi_attach =
             matches!(&opening.attachment, Value::String(mode) if *mode == ATTACHMENT_MODES[1]);
         let section = Section::new(opening);
-        let (lane_profile, lane_role) = lane(profile)?;
+        let lane_profile = lane(profile, "profile")?;
         let observer = observer(
             invocation.observer,
             invocation.episode,
@@ -211,6 +237,7 @@ impl<'a, C> Episode<'a, C> {
             return Err(linked("the receipt path ", &receipt));
         }
         let close_seconds = close_seconds(profile, invocation.hardware_manifest)?;
+        let lane_role = lane(profile, "role")?;
         let least = least_latency(profiles)?;
         let marks = Marks::new(Path::new(invocation.artifacts), invocation.episode)?;
         let marker = Marker::new(
@@ -248,6 +275,7 @@ impl<'a, C> Episode<'a, C> {
             experiment_id: None,
             terminal: false,
             restoration: None,
+            ran: false,
         })
     }
 
@@ -321,10 +349,10 @@ pub(super) fn field<'v>(value: &'v Value, key: &str) -> Result<&'v Value, Failur
     .ok_or_else(|| Failure::Unreadable(text!("the FIS profiles file holds no ", key)))
 }
 
-/// The lane's profile and role of `profile`, each a string.
-pub(super) fn lane(profile: &Value) -> Result<(Text, Text), Failure> {
-    let lane = field(profile, "lane")?;
-    let named = |key: &str| match field(lane, key)? {
+/// The member `key` of the lane of `profile`, a string: the construction reads the lane's profile
+/// where it names the observer log, and its role behind the lane's close seconds.
+pub(super) fn lane(profile: &Value, key: &str) -> Result<Text, Failure> {
+    match field(field(profile, "lane")?, key)? {
         Value::String(name) => Ok(name.clone()),
         other => Err(Failure::Unreadable(text!(
             "the profile's lane ",
@@ -333,8 +361,7 @@ pub(super) fn lane(profile: &Value) -> Result<(Text, Text), Failure> {
             crate::python::repr(other),
             " is no string"
         ))),
-    };
-    Ok((named("profile")?, named("role")?))
+    }
 }
 
 /// The controller's rejection of a link at `path`, which `what` names.

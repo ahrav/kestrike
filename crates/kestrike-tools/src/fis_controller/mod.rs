@@ -58,8 +58,8 @@
 //! template, and [`Binding::unbound`] compares the first observed experiment with it.
 //!
 //! The run of one episode to its start's acknowledgement: [`Episode::new`] builds an episode's state
-//! from the profiles file, the contract and the [`Invocation`], rejecting a link at the observer
-//! log's or the receipt's name; [`Episode::run`] makes the target check, starts the lane's case,
+//! from the profiles file, the contract and the [`Invocation`], rejecting a profile name the file
+//! declares no profile under and a link at the observer log's or the receipt's name; [`Episode::run`] makes the target check, starts the lane's case,
 //! waits for its readiness, arms the custody marker, creates the template and starts the experiment
 //! under one client token, and ends there or at the first failure, which it records in the section
 //! or returns as [`Stopped`]. The run stops nothing itself. [`LaneStart`] starts the real case and

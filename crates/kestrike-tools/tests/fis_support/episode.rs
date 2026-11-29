@@ -151,8 +151,8 @@ pub(crate) struct Scene {
     pub(crate) reservation: Option<Reservation>,
     /// A signal store the run's record is armed over, where a case delivers a signal to the run.
     pub(crate) signals: Option<&'static Delivered>,
-    /// The handle of the case the next start hands out, once a case is held.
-    pub(crate) handle: Option<Handle>,
+    /// Whether [`Scene::case`] has held a case for the run's start.
+    pub(crate) held: bool,
 }
 
 /// What a run recorded: the receipt's section, the error it stopped with, and the episode's state.
@@ -250,7 +250,7 @@ impl Scene {
             lane: LANE.to_owned(),
             reservation: None,
             signals: None,
-            handle: None,
+            held: false,
         }
     }
 
@@ -364,7 +364,7 @@ impl Scene {
         let (case, handle) = Case::new(self.plane.clock.clone());
         let launch = self.launch();
         self.plane.hold(case, launch);
-        self.handle = Some(handle.clone());
+        self.held = true;
         handle
     }
 
@@ -373,22 +373,29 @@ impl Scene {
         self.plane.calls = super::calls::Calls::new(replies);
     }
 
-    /// The lane's event of `kind` and `ordinal` as a line of the observer log.
+    /// The lane's event of `kind` and `ordinal` as a line of the observer log, stamped 1 ns.
     pub(crate) fn event(&self, kind: &str, ordinal: u64) -> Vec<u8> {
+        self.event_stamped(kind, ordinal, 1)
+    }
+
+    /// The lane's event of `kind` and `ordinal`, stamped `monotonic_ns`, as a line of the observer log.
+    pub(crate) fn event_stamped(&self, kind: &str, ordinal: u64, monotonic_ns: u64) -> Vec<u8> {
         let lane = self.lane_profile();
         format!(
-            r#"{{"case": "case", "episode": "{EPISODE}", "host": "h", "kind": "{kind}", "monotonic_ns": 1, "ordinal": {ordinal}, "profile": "{lane}", "role": "owner", "wall_diagnostic": 1.0}}
+            r#"{{"case": "case", "episode": "{EPISODE}", "host": "h", "kind": "{kind}", "monotonic_ns": {monotonic_ns}, "ordinal": {ordinal}, "profile": "{lane}", "role": "owner", "wall_diagnostic": 1.0}}
 "#
         )
         .into_bytes()
     }
 
-    /// Posts the lane's `ready` event of `ordinal` to the observer log at `seconds` on the clock.
+    /// Posts the lane's `ready` event of `ordinal` to the observer log at `seconds` on the clock,
+    /// stamped with that time in nanoseconds, as the lane stamps an event with its reading.
     pub(crate) fn ready_at(&self, seconds: f64, ordinal: u64) {
+        let stamp = super::clock::nanoseconds(seconds);
         self.plane.clock.post_at(
             seconds,
             self.log(),
-            Post::Append(self.event("ready", ordinal)),
+            Post::Append(self.event_stamped("ready", ordinal, stamp)),
         );
     }
 
@@ -448,7 +455,7 @@ impl Scene {
     ///
     /// Where the episode cannot be built.
     pub(crate) fn run(&mut self) -> Ran {
-        if self.plane.starts.left() == 0 && self.handle.is_none() {
+        if self.plane.starts.left() == 0 && !self.held {
             self.case();
         }
         self.run_over(&Disk)

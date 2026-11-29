@@ -3659,7 +3659,7 @@ refinement mapping to the implementation is claimed.
 
 ### Replay against the burst transport
 
-`python3 quint/burst_fixtures.py --quint QUINT --output DIR` writes fourteen
+`bash scripts/tool.sh burst_fixtures --quint QUINT --output DIR` writes fourteen
 traces with `quint run --mbt`: ten directed recipes (`uncertain_settles`,
 `unproven_holds`, `down`, `lost_after_restart`, `freed`, `kept_unsettled`,
 `lost_then_settled`, `unsettled_kept`, `unsettled_untaken`, `cleanup`) and
@@ -3667,9 +3667,10 @@ four traces of ten steps of the model's own `step` under pinned seeds. They
 are committed under
 `crates/kestrike/src/native/burst_tests/replay_fixtures`, each naming the
 model's sha256, its recipe, its seed and its step count, and
-`scripts/test-judge-quint.py` requires the committed traces to carry the
-names and the metadata `burst_fixtures.fixtures()` declares and one state
-for `init` and one for each step. `native::burst_tests::replay` replays them
+`each_committed_trace_is_written_byte_for_byte` of
+`crates/kestrike-tools/tests/fixture_writers.rs` requires the committed
+traces to carry the names and the metadata the tool's tables give and one
+more state than its recorded steps. `native::burst_tests::replay` replays them
 against the production `Burst` over the mock port and the mock arena, on one
 thread. The replay refuses a directed trace whose state records another
 action or argument than its recipe entry. Each step sets the mock device's
@@ -3952,18 +3953,19 @@ the two sessions. `settle.qnt` is unchanged, so the fixtures' digests stand.
 
 ### Replay against `Namespace` with settle
 
-`python3 quint/settle_fixtures.py --quint QUINT --output DIR` writes eight
+`bash scripts/tool.sh settle_fixtures --quint QUINT --output DIR` writes eight
 traces with `quint run --mbt`: four directed recipes (`refused_order`,
 `free_slot`, `pressure`, `replaced`) and four traces of 24 steps of the
 model's own `step` under pinned seeds. They are committed under
 `crates/kestrike/src/net/settle_replay_fixtures`, each naming the model's
 sha256, its recipe, its seed and its step count, and
-`scripts/test-judge-quint.py` requires the committed traces to carry the
-names and the metadata `settle_fixtures.fixtures()` declares and one state
-for `init` and one for each step. `net::settle_replay_tests` replays them
+`each_committed_trace_is_written_byte_for_byte` of
+`crates/kestrike-tools/tests/fixture_writers.rs` requires the committed
+traces to carry the names and the metadata the tool's tables give and one
+more state than its recorded steps. `net::settle_replay_tests` replays them
 against `Namespace` with one peer, a width of one and a table of two. The
-replay refuses a trace whose states differ in number from its recorded steps
-and a directed trace whose state records another action or argument than
+replay refuses a trace whose states number other than its recorded steps
+plus one and a directed trace whose state records another action or argument than
 its recipe entry. Each action is the namespace call it names; `settle`
 returns nothing, so its outcome is judged by the state after it. At an `end`
 the replay reads the slot before the call and retains a row exactly when the
@@ -4050,16 +4052,17 @@ refinement mapping to the implementation is claimed.
 
 ### Replay against the rearmable worker
 
-`python3 quint/watchdog_fixtures.py --quint QUINT --output DIR` writes ten
+`bash scripts/tool.sh watchdog_fixtures --quint QUINT --output DIR` writes ten
 traces with `quint run --mbt`: four directed recipes
 (`idle_then_full_deadline`, `disarm_then_rearm`, `partial_then_expiry`,
 `three_episodes`) and six traces of ten steps of the model's own `step`
 under pinned seeds. They are committed under
 `crates/kestrike/src/native/watchdog_tests/replay_fixtures`, each naming
 the model's sha256, its recipe, its seed and its step count, and
-`scripts/test-judge-quint.py` requires the committed traces to carry the
-names and the metadata `watchdog_fixtures.fixtures()` declares and one state
-for `init` and one for each step. `native::watchdog_tests::replay` replays
+`each_committed_trace_is_written_byte_for_byte` of
+`crates/kestrike-tools/tests/fixture_writers.rs` requires the committed
+traces to carry the names and the metadata the tool's tables give and one
+more state than its recorded steps. `native::watchdog_tests::replay` replays
 them against the production `Rearmable` and its worker thread over the
 tests' scripted timer, one tick a second on that clock. The replay refuses a
 directed trace whose state records another action or `dt` than its recipe

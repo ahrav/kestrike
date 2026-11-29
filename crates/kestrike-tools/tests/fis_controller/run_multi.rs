@@ -4,6 +4,8 @@
 //! end. The lane posts its readiness while the wait's describe is in flight, as a lane that readies
 //! during the controller's poll does.
 
+use kestrike_tools::fis_controller::{Failure, Stopped};
+use kestrike_tools::host_stop::{Interrupted, Signal};
 use kestrike_tools::json::Value;
 
 use crate::fis_support::calls::Reply;
@@ -149,12 +151,10 @@ fn common(scene: &Scene, ran: &crate::fis_support::episode::Ran) {
         ("start-experiment", "--client-token", "start_token"),
     ] {
         let sent = scene.sent(verb, flag);
-        if !sent.is_empty() {
-            assert!(
-                sent.iter().all(|one| *one == ran.text(key)),
-                "{verb}: {sent:?}"
-            );
-        }
+        assert!(
+            sent.iter().all(|one| *one == ran.text(key)),
+            "{verb}: {sent:?}"
+        );
     }
 }
 
@@ -755,4 +755,55 @@ fn a_refusal_at_each_point_of_the_target_check_sends_no_creation_and_no_start() 
         );
         assert_eq!(scene.plane.starts.log.is_empty(), point == Point::Before);
     }
+}
+
+/// A signal the run's last clock reading delivers, ahead of the failure the readiness wait records
+/// for targets the deadline left undescribed, ends the run with the interruption and records
+/// nothing. The control is the same scene with no signal, which records the failure; the twin sets
+/// the signal for the time the control's run ended at.
+#[test]
+fn a_signal_ahead_of_the_undescribed_readiness_failure_records_nothing() {
+    let arrange = |scene: &mut Scene| {
+        scene.profile_set("ready_seconds", "3");
+        script(
+            scene,
+            Point::Waiting(1),
+            Some(described(&[multi_attach(&[])])),
+            20.0,
+            Resend::Not,
+        );
+    };
+    let mut control = Scene::new("ready-describe-signal", "fis-read-latency-multi-attach");
+    arrange(&mut control);
+    let ran = control.run();
+    assert_eq!(ran.stopped, None);
+    assert!(
+        ran.verdict()
+            .1
+            .contains("not described before the readiness deadline"),
+        "{:?}",
+        ran.verdict()
+    );
+    let ended = control.plane.clock.now();
+    let mut scene = Scene::new("ready-describe-signal", "fis-read-latency-multi-attach");
+    arrange(&mut scene);
+    let delivered = crate::fis_support::delivered();
+    scene.signals = Some(delivered);
+    scene
+        .plane
+        .clock
+        .signal_at(ended as f64 / 1e9, Signal::Terminate, delivered);
+    let ran = scene.run();
+    assert_eq!(
+        ran.stopped,
+        Some(Stopped::Failed(Failure::Interrupted(Interrupted(
+            Signal::Terminate
+        ))))
+    );
+    assert_eq!(ran.verdict().0, "HELD", "nothing is recorded");
+    assert_eq!(
+        scene.plane.clock.now(),
+        ended,
+        "the twin ran to the control's end"
+    );
 }

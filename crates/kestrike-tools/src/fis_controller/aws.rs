@@ -91,12 +91,13 @@ fn reply(
 }
 
 /// The words of one call: `call`, then `--region`, the contract's region, `--output` and `json`.
-/// [`words`] returns `None` if the region or a `call` word contains a surrogate that an OS argument cannot represent.
+/// [`words`] returns `None` if the region or a `call` word contains U+0000 or a surrogate that an OS
+/// argument cannot represent.
 pub fn words(call: &[&Text], operator: &Operator) -> Option<Vec<OsString>> {
-    let region = operator.region().to_os()?;
+    let region = argument(operator.region())?;
     let mut words = call
         .iter()
-        .map(|word| word.to_os())
+        .map(|word| argument(word))
         .collect::<Option<Vec<OsString>>>()?;
     words.extend([
         OsString::from("--region"),
@@ -105,6 +106,15 @@ pub fn words(call: &[&Text], operator: &Operator) -> Option<Vec<OsString>> {
         OsString::from("json"),
     ]);
     Some(words)
+}
+
+/// `word` as one OS argument, or `None` for a word that holds U+0000, which ends an argument, or a
+/// surrogate that [`Text::to_os`] refuses.
+fn argument(word: &Text) -> Option<OsString> {
+    if word.code_points().any(|code| code == 0) {
+        return None;
+    }
+    word.to_os()
 }
 
 #[cfg(test)]

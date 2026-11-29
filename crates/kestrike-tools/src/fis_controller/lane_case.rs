@@ -16,17 +16,20 @@
 //! catches is at its default there; the standard library sets SIGPIPE back to its default.
 //!
 //! A program file with no interpreter line that the system refuses to execute starts under `/bin/sh`
-//! where the launch holds the reservation, since that start goes through `execvp`; without the
-//! reservation the start fails with `ENOEXEC`.
+//! where the start goes through `execvp`: where the launch holds the reservation, and where the
+//! program is a bare name found on the environment's `PATH`. A program named by a path, started
+//! without the reservation, fails with `ENOEXEC`.
 //!
 //! A started case is held until a look or a wait reaps it; the exit code it then reads is kept, so
 //! a signal goes to the case's process id only while the case is held unreaped and the id names it.
 //! That holds while this value is the case's one waiter and SIGCHLD is neither ignored nor set with
 //! `SA_NOCLDWAIT` from the start to the last signal: under either the kernel reaps the case as it
 //! ends, a look fails with `ECHILD`, and the id can name another process. [`LaneStart::start`]
-//! refuses to start a case under either disposition. A look that fails with `ECHILD` marks the case
-//! lost: each later look returns `ECHILD`, and no signal is sent to its id.
+//! refuses to start a case under either disposition. A look that fails with `ECHILD`, and a signal
+//! that fails with `ESRCH`, mark the case lost: each later look returns `ECHILD`, and no signal is sent
+//! to its id. SIGTERM and SIGKILL go to a case held unreaped with no look at its end first.
 
+use std::fmt;
 use std::io;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -39,9 +42,18 @@ use crate::process::refuse_ignored_sigchld;
 use crate::python::returncode;
 
 /// The start of the lane's case, with the environment each case starts under.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct LaneStart {
     environment: Environ,
+}
+
+/// The environment's names alone: its values can hold credentials.
+impl fmt::Debug for LaneStart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LaneStart")
+            .field("variables", &self.environment.len())
+            .finish()
+    }
 }
 
 impl LaneStart {
@@ -51,14 +63,17 @@ impl LaneStart {
         Self { environment }
     }
 
-    /// Starts the case `launch` describes, as the module states.
+    /// Starts the case `launch` describes, as the module states. The case's signals name its process
+    /// id, so the returned [`LaneCase`] is the case's one waiter: nothing else of the process waits
+    /// for the case, and SIGCHLD stays waitable, neither ignored nor set with `SA_NOCLDWAIT`, until
+    /// its last signal.
     ///
     /// # Errors
     ///
-    /// `InvalidInput` for a launch with no words, or an environment's name that holds `=` behind
-    /// its first byte; an error with the refusal's sentence where SIGCHLD
-    /// is ignored or set with `SA_NOCLDWAIT`, or its disposition cannot be read, with no case
-    /// started; the error of a log's duplication and of the start.
+    /// `InvalidInput` for a launch with no words, or a name of the held environment or of the
+    /// launch's variables that holds `=` behind its first byte; an error with the refusal's sentence
+    /// where SIGCHLD is ignored or set with `SA_NOCLDWAIT`, or its disposition cannot be read, with
+    /// no case started; the error of a log's duplication and of the start.
     pub fn start(&mut self, launch: &Launch<'_>) -> io::Result<LaneCase> {
         let Some((program, arguments)) = launch.words.split_first() else {
             return Err(io::Error::new(
@@ -67,6 +82,7 @@ impl LaneStart {
             ));
         };
         environ::check(&self.environment)?;
+        environ::check(launch.environment)?;
         refuse_ignored_sigchld().map_err(io::Error::other)?;
         let mut command = Command::new(program);
         command.env_clear();
@@ -99,7 +115,9 @@ enum End {
     Lost,
 }
 
-/// A case [`LaneStart::start`] started, with its exit code once a look or a wait reads it.
+/// A case [`LaneStart::start`] started, with its exit code once a look or a wait reads it. Its
+/// signals go to the case's process id while it is held unreaped, under the conditions of
+/// [`LaneStart::start`].
 #[derive(Debug)]
 pub struct LaneCase {
     child: Child,
@@ -162,17 +180,28 @@ impl Case for LaneCase {
         if self.end != End::Open {
             return Ok(());
         }
-        sigterm(self.child.id())
+        signalled(&mut self.end, sigterm(self.child.id()))
     }
 
     fn kill(&mut self, record: &mut Record<'_>) -> Result<i32, Failure> {
         if self.end == End::Open {
-            self.child.kill().map_err(system)?;
+            signalled(&mut self.end, self.child.kill()).map_err(system)?;
         }
         // A lost case returns `ECHILD` from the wait's first look, behind the record's read.
         let code = self.waited(record, None)?;
         Ok(code.expect("a wait with no bound returns at the case's end"))
     }
+}
+
+/// The signal's result `sent`, with the case marked lost where the signal failed with `ESRCH`: no
+/// process has the id, so the kernel reaped the case and the id may name another process later.
+fn signalled(end: &mut End, sent: io::Result<()>) -> io::Result<()> {
+    if let Err(error) = &sent
+        && error.raw_os_error() == Some(libc::ESRCH)
+    {
+        *end = End::Lost;
+    }
+    sent
 }
 
 /// The id `id` as the one process a signal names: above zero and within `pid_t`.
