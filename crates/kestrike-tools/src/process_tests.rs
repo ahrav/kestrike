@@ -485,14 +485,16 @@ fn a_failed_signal_after_a_reap_elsewhere_sends_no_further_signal() {
 fn a_failed_signal_while_the_leader_is_a_zombie_still_kills_its_group() {
     let scratch = crate::paths::tests::Scratch::new("zombie-group");
     let marker = scratch.0.join("member");
+    let started = Instant::now();
     let mut child = {
         use std::os::unix::process::CommandExt;
         Command::new("sh")
             .args([
                 "-c",
-                "trap '' TERM; \
-                 (n=0; while [ -d \"$2\" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n+1)); done) & \
-                 echo $! > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"",
+                &format!(
+                    "trap '' TERM; ({}) & echo $! > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"",
+                    lingering("$2")
+                ),
                 "sh",
             ])
             .arg(&marker)
@@ -502,10 +504,10 @@ fn a_failed_signal_while_the_leader_is_a_zombie_still_kills_its_group() {
             .expect("the leader starts")
     };
     let pid = child.id();
-    let state = super::leader_left_within(pid, WAIT, PAUSE, &|| false);
+    let state = super::leader_left_within(pid, WATCH_BEGINS, PAUSE, &|| false);
     assert_eq!(state.expect("the state reads"), super::Leader::Exited);
     let member = std::fs::read_to_string(&marker).expect("the leader wrote its member");
-    let member = Member::watch(&pid.to_string(), &member);
+    let member = Member::watch(&pid.to_string(), &member).began(started);
     let mut sent = Vec::new();
     let mut send = |group: libc::pid_t, signal: i32| {
         sent.push((signal, super::leader(pid).expect("the state reads")));
@@ -681,6 +683,43 @@ const GONE: Duration = Duration::from_secs(30);
 /// scratch directory is gone or 120 seconds after its start, and a watch begins within 30 seconds of it.
 const LIFETIME: Duration = Duration::from_secs(80);
 
+/// [`lingering`] takes at least `MEMBER_ENDS` to complete its loop while its directory exists.
+pub(crate) const MEMBER_ENDS: Duration = Duration::from_secs(120);
+
+/// `WATCH_BEGINS` bounds the startup wait before a case watches a member.
+pub(crate) const WATCH_BEGINS: Duration = Duration::from_secs(30);
+
+// While the scratch directory exists, a member that completes its loop has a watch age of at least
+// `MEMBER_ENDS - WATCH_BEGINS` if the watch began within `WATCH_BEGINS` of startup. `LIFETIME` stays
+// below that age.
+const _: () = assert!(LIFETIME.as_millis() + WATCH_BEGINS.as_millis() < MEMBER_ENDS.as_millis());
+
+/// The fixture member exits when `directory` disappears or the loop completes [`MEMBER_ENDS`] of
+/// sleeps.
+pub(crate) fn lingering(directory: &str) -> String {
+    let rounds = MEMBER_ENDS.as_millis() / 100;
+    format!(
+        "n=0; while [ -d \"{directory}\" ] && [ $n -lt {rounds} ]; do sleep 0.1; n=$((n+1)); done"
+    )
+}
+
+/// The worker ignores SIGTERM; the leader ignores SIGTERM when `leader_ignores_term` is true. Both run
+/// [`lingering`] on the marker directory, the script's first argument.
+pub(crate) fn group_script(leader_ignores_term: bool) -> String {
+    let trap = if leader_ignores_term {
+        "trap '' TERM; "
+    } else {
+        ""
+    };
+    let linger = lingering("$1");
+    format!(
+        "{trap}sh -c 'trap \"\" TERM; echo $$ > \"$1/worker\"; {linger}' sh \"$1\" & \
+         n=0; while [ ! -s \"$1/worker\" ]; do \
+         if [ ! -d \"$1\" ] || [ $n -ge 2400 ]; then exit 1; fi; sleep 0.05; n=$((n+1)); done; \
+         echo $$ > \"$1/leader\"; {linger}"
+    )
+}
+
 /// `gone_within` calls `probe` every 10 ms until one call returns `Ok` or a call that began at or past
 /// `limit` has returned, and returns that call's result: the read that ends the poll is the read that
 /// decides, and a member counts as staying only by a read begun once the limit has passed.
@@ -719,6 +758,21 @@ impl Member {
     pub(crate) fn watch(group: &str, pid: &str) -> Self {
         Self::watch_under(Path::new("/proc"), std::process::id(), group, pid)
             .unwrap_or_else(|refused| panic!("{refused}"))
+    }
+
+    /// `started` marks the fixture's start.
+    ///
+    /// # Panics
+    ///
+    /// `began` panics when the watch opened [`WATCH_BEGINS`] or more after `started`.
+    pub(crate) fn began(self, started: Instant) -> Self {
+        let age = self.since.saturating_duration_since(started);
+        assert!(
+            age < WATCH_BEGINS,
+            "the watch of {} began {age:?} after its fixture's start",
+            self.pid
+        );
+        self
     }
 
     /// `watch_under` is [`Member::watch`] with `root` as the procfs and `own` as this process's id.
@@ -798,19 +852,8 @@ impl Member {
 /// `marker` is gone or after about 120 seconds, and the leader exits without its marker where the
 /// worker's never appears, so a case that fails leaves no process past its scratch directory.
 fn worker_group(marker: &Path, leader_ignores_term: bool) -> (std::process::Child, Member) {
-    let trap = if leader_ignores_term {
-        "trap '' TERM; "
-    } else {
-        ""
-    };
-    let script = format!(
-        "{trap}sh -c 'trap \"\" TERM; echo $$ > \"$1/worker\"; n=0; \
-         while [ -d \"$1\" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n+1)); done' sh \"$1\" & \
-         n=0; while [ ! -s \"$1/worker\" ]; do \
-         if [ ! -d \"$1\" ] || [ $n -ge 2400 ]; then exit 1; fi; sleep 0.05; n=$((n+1)); done; \
-         echo $$ > \"$1/leader\"; \
-         n=0; while [ -d \"$1\" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n+1)); done"
-    );
+    let script = group_script(leader_ignores_term);
+    let start = Instant::now();
     let child = {
         use std::os::unix::process::CommandExt;
         Command::new("sh")
@@ -820,13 +863,15 @@ fn worker_group(marker: &Path, leader_ignores_term: bool) -> (std::process::Chil
             .spawn()
             .expect("the leader starts")
     };
-    let start = Instant::now();
     while !marker.join("leader").exists() {
-        assert!(start.elapsed() < WAIT, "the group stands within {WAIT:?}");
+        assert!(
+            start.elapsed() < WATCH_BEGINS,
+            "the group stands within {WATCH_BEGINS:?}"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     let worker = std::fs::read_to_string(marker.join("worker")).expect("the worker wrote its pid");
-    let worker = Member::watch(&child.id().to_string(), &worker);
+    let worker = Member::watch(&child.id().to_string(), &worker).began(start);
     (child, worker)
 }
 
@@ -1419,6 +1464,14 @@ fn pid_in(marker: &Path) -> String {
         .to_owned()
 }
 
+fn live(pid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rfind(')')
+            .and_then(|end| stat[end + 1..].split_whitespace().next())
+            .is_some_and(|state| state != "Z" && state != "X")
+    })
+}
+
 #[test]
 fn a_bounded_capture_returns_the_output_of_an_exit_within_its_limit() {
     let scratch = crate::paths::tests::Scratch::new("bounded-exit");
@@ -1452,18 +1505,18 @@ fn a_bounded_capture_kills_and_reaps_a_running_child_at_its_limit_and_leaves_a_d
             "exit 0"
         };
         let script = format!(
-            "/bin/sleep 3 & echo \"$$ $!\" > \"$1.tmp\" && /bin/mv \"$1.tmp\" \"$1\"; {tail}"
+            "/bin/sleep 30 & echo \"$$ $!\" > \"$1.tmp\" && /bin/mv \"$1.tmp\" \"$1\"; {tail}"
         );
         let begun = Instant::now();
         let captured = bounded(
             &script,
             &marker,
-            Duration::from_millis(300),
+            Duration::from_millis(2500),
             &Interrupt::new(),
         );
         assert!(matches!(captured, Ok(Ok(None))), "{captured:?}");
         assert!(
-            begun.elapsed() < Duration::from_secs(3),
+            begun.elapsed() < Duration::from_secs(10),
             "{:?}",
             begun.elapsed()
         );
@@ -1474,7 +1527,7 @@ fn a_bounded_capture_kills_and_reaps_a_running_child_at_its_limit_and_leaves_a_d
             "the child {child} is reaped before the return"
         );
         assert!(
-            Path::new(&format!("/proc/{descendant}")).exists(),
+            live(descendant),
             "the descendant {descendant} that holds the pipes runs on"
         );
     }
@@ -1482,28 +1535,122 @@ fn a_bounded_capture_kills_and_reaps_a_running_child_at_its_limit_and_leaves_a_d
 
 #[test]
 fn a_signal_recorded_during_a_bounded_capture_kills_and_reaps_the_child() {
-    let interrupt = Interrupt::new();
-    let scratch = crate::paths::tests::Scratch::new("bounded-signal");
-    let marker = scratch.0.join("marker");
-    let stop = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let begun = Instant::now();
-            while !marker.exists() && begun.elapsed() < Duration::from_secs(30) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            interrupt.record(libc::SIGHUP);
+    for running in [true, false] {
+        let interrupt = Interrupt::new();
+        let scratch = crate::paths::tests::Scratch::new("bounded-signal");
+        let marker = scratch.0.join("marker");
+        let script = if running {
+            "echo \"$$ $$\" > \"$1.tmp\" && /bin/mv \"$1.tmp\" \"$1\"; exec /bin/sleep 600"
+        } else {
+            "/bin/sleep 30 & echo \"$$ $!\" > \"$1.tmp\" && /bin/mv \"$1.tmp\" \"$1\"; exit 0"
+        };
+        let (stop, elapsed) = std::thread::scope(|scope| {
+            let signaller = scope.spawn(|| {
+                let begun = Instant::now();
+                while !marker.exists() && begun.elapsed() < Duration::from_secs(30) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if !running {
+                    let child = pid_in(&marker);
+                    let (child, _) = child.split_once(' ').expect("two ids");
+                    while Path::new(&format!("/proc/{child}")).exists()
+                        && begun.elapsed() < Duration::from_secs(30)
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                interrupt.record(libc::SIGHUP);
+                Instant::now()
+            });
+            let stop = bounded(script, &marker, Duration::from_secs(600), &interrupt);
+            let returned = Instant::now();
+            let signalled = signaller.join().expect("the signalling thread ends");
+            (stop, returned.saturating_duration_since(signalled))
         });
-        bounded(
-            "echo $$ > \"$1.tmp\" && /bin/mv \"$1.tmp\" \"$1\"; exec /bin/sleep 600",
-            &marker,
-            Duration::from_secs(600),
-            &interrupt,
-        )
-    });
-    assert_eq!(stop.map(|_| ()), Err(Interrupted(libc::SIGHUP)));
-    let pid = pid_in(&marker);
-    assert!(
-        !Path::new(&format!("/proc/{pid}")).exists(),
-        "the child {pid} is reaped"
+        assert_eq!(stop.map(|_| ()), Err(Interrupted(libc::SIGHUP)));
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "returned {elapsed:?} after the signal"
+        );
+        let ids = pid_in(&marker);
+        let (child, descendant) = ids.split_once(' ').expect("two ids");
+        assert!(
+            !Path::new(&format!("/proc/{child}")).exists(),
+            "the child {child} is reaped"
+        );
+        if !running {
+            assert!(live(descendant), "the descendant {descendant} runs on");
+        }
+    }
+}
+
+#[test]
+fn a_bounded_capture_reads_the_signal_and_the_clock_after_it_sees_the_exit() {
+    for (limit, recorded) in [(Duration::ZERO, false), (Duration::from_secs(30), true)] {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("the child starts");
+        let pid = child.id();
+        let begun = Instant::now();
+        while live(&pid.to_string()) && begun.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let interrupt = Interrupt::new();
+        if recorded {
+            interrupt.record(libc::SIGINT);
+        }
+        let captured = super::captured_within(child, limit, &interrupt);
+        if recorded {
+            assert_eq!(captured.map(|_| ()), Err(Interrupted(libc::SIGINT)));
+        } else {
+            assert!(matches!(captured, Ok(Ok(None))), "{captured:?}");
+        }
+        assert!(
+            !Path::new(&format!("/proc/{pid}")).exists(),
+            "the exited child {pid} is reaped"
+        );
+    }
+}
+
+#[test]
+fn a_descendant_that_writes_past_the_limit_meets_a_closed_pipe() {
+    let scratch = crate::paths::tests::Scratch::new("bounded-writer");
+    let marker = scratch.0.join("marker");
+    let captured = bounded(
+        "/usr/bin/timeout 60 /bin/sh -c 'while :; do echo x || exit; done' & echo \"$!\" > \"$1.tmp\" && /bin/mv \"$1.tmp\" \"$1\"; exit 0",
+        &marker,
+        Duration::from_secs(1),
+        &Interrupt::new(),
     );
+    assert!(matches!(captured, Ok(Ok(None))), "{captured:?}");
+    let descendant = pid_in(&marker);
+    let begun = Instant::now();
+    while live(&descendant) && begun.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !live(&descendant),
+        "the writer {descendant} ends at the closed pipe within {:?}",
+        begun.elapsed()
+    );
+}
+
+/// A watch is refused where its fixture's start stands [`WATCH_BEGINS`] before the watch's own instant,
+/// the bound itself.
+#[test]
+fn a_watch_that_begins_late_is_refused() {
+    let scratch = crate::paths::tests::Scratch::new("late-watch");
+    let (mut child, worker) = worker_group(&scratch.0, true);
+    let late = worker
+        .since
+        .checked_sub(WATCH_BEGINS)
+        .expect("the clock reads past the bound");
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.began(late)));
+    drop(scratch);
+    child.wait().expect("the leader ends with its directory");
+    assert!(refused.is_err(), "a watch past the bound is refused");
 }

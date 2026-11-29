@@ -1,5 +1,7 @@
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -119,7 +121,7 @@ thread_local! {
     };
 }
 
-enum Failed {
+pub(super) enum Failed {
     Reason(Text),
     Interrupted(Interrupted),
 }
@@ -130,19 +132,11 @@ impl From<Text> for Failed {
     }
 }
 
-pub(super) fn replayed(
+pub(super) fn replay(
     judging: &Judging<'_>,
     receipt: &Path,
     data: &Value,
-) -> Result<Result<Vec<Text>, Text>, Interrupted> {
-    match replay(judging, receipt, data) {
-        Ok(lines) => Ok(Ok(lines)),
-        Err(Failed::Reason(reason)) => Ok(Err(reason)),
-        Err(Failed::Interrupted(stop)) => Err(stop),
-    }
-}
-
-fn replay(judging: &Judging<'_>, receipt: &Path, data: &Value) -> Result<Vec<Text>, Failed> {
+) -> Result<Vec<Text>, Failed> {
     let where_ = Text::from_os(receipt.as_os_str());
     let key = member(data, "key")?;
     let run_id = member(member(data, "run")?, "run_id")?;
@@ -166,6 +160,8 @@ fn replay(judging: &Judging<'_>, receipt: &Path, data: &Value) -> Result<Vec<Tex
     fs::create_dir_all(&directory)
         .map_err(|error| Text::from(PathError::new(&directory, error).to_string()))?;
     let words = [
+        &Text::from("-I"),
+        &Text::from("-B"),
         file,
         word,
         &Text::from("--evidence"),
@@ -185,11 +181,10 @@ fn replay(judging: &Judging<'_>, receipt: &Path, data: &Value) -> Result<Vec<Tex
     let code = python::returncode(output.status);
     let stdout = decoded(output.stdout, "standard output")?;
     let stderr = decoded(output.stderr, "standard error")?;
-    let mut lines = Vec::new();
+    let mut lines = build(&where_, key)?;
     let written = match read_json(&judging.scratch.join(receipt)) {
         Ok(written) => written,
         Err(reason) => {
-            lines.extend(build(&where_, key)?);
             lines.push(text!(
                 where_,
                 " has no receipt of its judge to compare with on ",
@@ -209,7 +204,6 @@ fn replay(judging: &Judging<'_>, receipt: &Path, data: &Value) -> Result<Vec<Tex
     let rule = lookup(&judging.ledger.rules, row)?
         .cloned()
         .unwrap_or(Value::Null);
-    lines.extend(build(&where_, key)?);
     if !names.is_empty() {
         lines.push(text!(
             where_,
@@ -254,13 +248,19 @@ fn replay(judging: &Judging<'_>, receipt: &Path, data: &Value) -> Result<Vec<Tex
 fn started(judging: &Judging<'_>, arguments: &[OsString]) -> Result<Output, Failed> {
     #[cfg(test)]
     LIMITS.with_borrow_mut(|limits| limits.push(judging.limit));
+    let null = File::options()
+        .read(true)
+        .write(true)
+        .open("/dev/null")
+        .map_err(|error| text!("python3 cannot be started: /dev/null: ", error.to_string()))?;
+    environ::check(judging.environ)
+        .map_err(|error| text!("python3 cannot be started: ", error.to_string()))?;
     let mut command = Command::new("python3");
     command
-        .args(["-I", "-B"])
         .args(arguments)
         .current_dir(judging.scratch)
         .env_clear()
-        .stdin(Stdio::null())
+        .stdin(null)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     environ::give(&mut command, judging.environ);
@@ -280,11 +280,7 @@ fn started(judging: &Judging<'_>, arguments: &[OsString]) -> Result<Output, Fail
 }
 
 fn seconds(limit: Duration) -> String {
-    if limit.subsec_nanos() == 0 {
-        limit.as_secs().to_string()
-    } else {
-        limit.as_secs_f64().to_string()
-    }
+    limit.as_secs_f64().to_string()
 }
 
 /// `decoded` reads a judge's output as UTF-8 and reads `\r\n` and `\r` as `\n`.
@@ -304,9 +300,31 @@ fn tail(text: &Text, count: usize) -> Text {
 ///
 /// `read_json` returns the reason the read, the UTF-8 decoding or the parse fails.
 pub(super) fn read_json(path: &Path) -> Result<Value, String> {
-    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    let bytes = read_record(path).map_err(|error| error.to_string())?;
     let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
     json::parse(&text).map_err(|error| error.to_string())
+}
+
+/// `read_record` opens `path` once with `O_NONBLOCK`, so the open of a FIFO returns without a writer.
+///
+/// # Errors
+///
+/// `read_record` returns the open, status or read error, and refuses a FIFO, a socket or a device.
+pub(super) fn read_record(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
+    let kind = file.metadata()?.file_type();
+    if kind.is_fifo() || kind.is_socket() || kind.is_block_device() || kind.is_char_device() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "is a FIFO, a socket or a device, which the replay refuses",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 const VOLATILE: [(&str, &str); 2] = [("run", "judged"), ("run", "interpreter")];

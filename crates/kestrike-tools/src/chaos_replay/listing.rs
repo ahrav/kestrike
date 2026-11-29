@@ -4,7 +4,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use crate::ownership::PathError;
+use crate::ownership::{PathError, ignored};
 use crate::text::Text;
 
 /// `receipts` lists `<root>/chaos/receipts/*/*.json`: each directory under `chaos/receipts`, a link to
@@ -13,7 +13,7 @@ use crate::text::Text;
 pub(super) fn receipts(root: &Path) -> Result<Vec<PathBuf>, PathError> {
     found(root, Path::new("chaos/receipts"), |directory| {
         let mut names = Vec::new();
-        for entry in entries(directory)?.unwrap_or_default() {
+        for entry in entries(directory)? {
             let name = entry.file_name();
             if name.as_bytes().ends_with(b".json") {
                 names.push(name);
@@ -31,7 +31,7 @@ pub(super) fn runs(root: &Path) -> Result<Vec<PathBuf>, PathError> {
         let path = directory.join("run.json");
         match fs::metadata(&path) {
             Ok(_) => Ok(vec!["run.json".into()]),
-            Err(error) if passed_over(&error) || denied(&error) => Ok(Vec::new()),
+            Err(error) if ignored(&error) || denied(&error) => Ok(Vec::new()),
             Err(error) => Err(PathError::new(&path, error)),
         }
     })
@@ -50,11 +50,11 @@ fn found(
     match fs::metadata(&start) {
         Ok(status) if status.is_dir() => {}
         Ok(_) => return Ok(Vec::new()),
-        Err(error) if passed_over(&error) => return Ok(Vec::new()),
+        Err(error) if ignored(&error) => return Ok(Vec::new()),
         Err(error) => return Err(PathError::new(&start, error)),
     }
     let mut paths = Vec::new();
-    for entry in entries(&start)?.unwrap_or_default() {
+    for entry in entries(&start)? {
         let path = entry.path();
         let kind = entry.file_type().and_then(|kind| {
             if kind.is_symlink() {
@@ -65,7 +65,7 @@ fn found(
         });
         let directory = match kind {
             Ok(kind) => kind.is_dir(),
-            Err(error) if passed_over(&error) => false,
+            Err(error) if ignored(&error) => false,
             Err(error) if denied(&error) => break,
             Err(error) => return Err(PathError::new(&path, error)),
         };
@@ -84,24 +84,14 @@ fn found(
     Ok(paths)
 }
 
-/// `entries` lists `directory` whole, or gives `None` where the listing is denied.
-fn entries(directory: &Path) -> Result<Option<Vec<fs::DirEntry>>, PathError> {
+fn entries(directory: &Path) -> Result<Vec<fs::DirEntry>, PathError> {
     let listed =
         fs::read_dir(directory).and_then(|entries| entries.collect::<io::Result<Vec<_>>>());
     match listed {
-        Ok(entries) => Ok(Some(entries)),
-        Err(error) if denied(&error) => Ok(None),
+        Ok(entries) => Ok(entries),
+        Err(error) if denied(&error) => Ok(Vec::new()),
         Err(error) => Err(PathError::new(directory, error)),
     }
-}
-
-/// `passed_over` holds for `ENOENT`, `ENOTDIR`, `EBADF` and `ELOOP`, the status errors the walk reads
-/// as a missing path.
-fn passed_over(error: &io::Error) -> bool {
-    matches!(
-        error.raw_os_error(),
-        Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
-    )
 }
 
 fn denied(error: &io::Error) -> bool {
