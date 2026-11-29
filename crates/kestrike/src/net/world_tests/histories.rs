@@ -134,8 +134,10 @@ pub(super) struct State<'s, 'm> {
     /// the cancel began.
     cancelled: Option<(PeerId, u32)>,
     /// The owner's live requests when a cancel or stop began, the volume's
-    /// count of reads that waited when SS2's peer GET was issued, or the
-    /// table slot of the one PUT the owner held when LW's waiter began.
+    /// count of reads that waited when SS2's peer GET was issued, the table
+    /// slot of the one PUT the owner held when LW's waiter began, or the
+    /// length of the volume's record of bound commands when the fill-serial
+    /// histories' upload began.
     kept: u64,
     /// Frames the owner had sent when it closed.
     sent: u64,
@@ -800,7 +802,7 @@ const I10_HELD_COUNT_READ: &str =
     "every ready upload's held count equalled its lane ring's entries at both reads";
 
 /// The obligation each check's mark judges.
-const CHECKS: [(&str, Obligation); 65] = [
+const CHECKS: [(&str, Obligation); 66] = [
     ("old right returned its version", Obligation::Bytes),
     (INCOMPLETE_OVER_PREFIX, Obligation::Contain),
     ("fresh GET missed", Obligation::History),
@@ -949,6 +951,7 @@ const CHECKS: [(&str, Obligation); 65] = [
     ),
     (BELOW_BASE_REFUSED, Obligation::Custody),
     (PAST_MANIFEST_REFUSED, Obligation::History),
+    (FILL_SERIAL_NAMED, Obligation::History),
     (
         "every fragment handed out named the published allocation",
         Obligation::Bytes,
@@ -1939,6 +1942,132 @@ fn past_manifest_supply_first(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 
 fn past_manifest_supply_second(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     past_manifest_supply(world, 1, PAST_MANIFEST_SECOND)
+}
+
+const FILL_SERIAL_WHOLE: &str = "the volume's record of bound commands kept every acceptance";
+const FILL_SERIAL_BOUND: &str = "the volume bound a write command after the upload began";
+const FILL_SERIAL_HELD: &str = "the client held the upload's serial";
+const FILL_SERIAL_NAMED: &str =
+    "every write command bound for the upload named the client's serial";
+
+/// Notes the commands the volume has bound, so the resident object's write
+/// is skipped, then starts the upload of `object` under key 1. The upload
+/// is the only fill after that reading, so every write command bound later
+/// belongs to it.
+fn fill_serial_begin(world: &mut Mixed<'_, '_, '_>, object: Vec<u8>, now: u64) -> u64 {
+    world.history.kept = world.scene.owner.volume_bound().0.len() as u64;
+    world.history.fragment = 0;
+    put_begin_with(world, CacheVersion(0), object, LABEL_B, now)
+}
+
+fn fill_serial_short_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    fill_serial_begin(world, version_b(), now)
+}
+
+fn fill_serial_long_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    fill_serial_begin(world, long_b(), now)
+}
+
+/// The serial of each write command the volume bound after the begin
+/// step's reading, in acceptance order, and whether the record lost an
+/// acceptance.
+fn fill_serial_writes(world: &Mixed<'_, '_, '_>) -> (Vec<u64>, bool) {
+    let (bound, overflow) = world.scene.owner.volume_bound();
+    let noted = world.history.kept as usize;
+    let serials = bound
+        .get(noted..)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|(_, owner)| match owner {
+            crate::storage::Bound::Write { serial, .. } => Some(*serial),
+            _ => None,
+        })
+        .collect();
+    (serials, overflow)
+}
+
+/// The volume bound a write command after the upload began, or the client
+/// decided the upload.
+fn fill_serial_write_bound(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    !fill_serial_writes(world).0.is_empty() || put_decided(world, now)
+}
+
+/// Marks `witness` once when `formed`. Otherwise ends the run unsuccessful
+/// under it; `Err` carries the failed step's outcome.
+fn fill_serial_premise(
+    world: &mut Mixed<'_, '_, '_>,
+    formed: bool,
+    witness: &'static str,
+) -> Result<(), u64> {
+    if !formed {
+        world.first.record(Failure::Unsuccessful(witness));
+        return Err(0);
+    }
+    if !world.history.marks.contains(&witness) {
+        mark(world, witness);
+    }
+    Ok(())
+}
+
+/// Judges the write commands bound since the upload began against the
+/// serial the client holds for the upload, read while the upload is live:
+/// the rule when one names another serial. The premises are a whole record,
+/// a write command of the upload and a serial the client holds. A control
+/// passes `foreign`, and its judgment then reads each bound command's
+/// serial advanced by one, as a volume that bound the upload's writes for
+/// another fill would record them; the premises are the volume's and the
+/// client's own.
+fn fill_serial_judge(world: &mut Mixed<'_, '_, '_>, foreign: bool) -> Result<(), u64> {
+    let (serials, overflow) = fill_serial_writes(world);
+    let id = world.history.put.expect("a PUT");
+    let held = world.scene.clients[0]
+        .put_receipt(id)
+        .map(|(serial, _, _)| serial);
+    fill_serial_premise(world, !overflow, FILL_SERIAL_WHOLE)?;
+    fill_serial_premise(world, !serials.is_empty(), FILL_SERIAL_BOUND)?;
+    fill_serial_premise(world, held.is_some(), FILL_SERIAL_HELD)?;
+    if serials
+        .iter()
+        .any(|&serial| Some(serial + u64::from(foreign)) != held)
+    {
+        return Err(fail(
+            world,
+            Obligation::History,
+            "the rows of one attempt name two serials",
+        ));
+    }
+    Ok(())
+}
+
+fn fill_serial_named(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    match fill_serial_judge(world, false) {
+        Ok(()) => mark(world, FILL_SERIAL_NAMED),
+        Err(outcome) => outcome,
+    }
+}
+
+/// A control: the commands bound for the upload are judged under the serial
+/// after their own, the record of a volume that bound them for another
+/// fill than the one the client's serial names.
+fn fill_serial_named_foreign(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    match fill_serial_judge(world, true) {
+        Ok(()) => mark(world, FILL_SERIAL_NAMED),
+        Err(outcome) => outcome,
+    }
+}
+
+/// Judges the commands bound up to the client's decision, then marks a
+/// published upload. An upload that ended otherwise leaves its publication
+/// unmarked, which the last step reports as an unsuccessful run.
+fn fill_serial_result(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if let Err(outcome) = fill_serial_judge(world, false) {
+        return outcome;
+    }
+    let id = world.history.put.expect("a PUT");
+    if world.collect_put(id) != Some(UploadOutcome::Published) {
+        return 1;
+    }
+    mark(world, "upload published")
 }
 
 /// Cancels the upload after its DATA was accepted.
@@ -3392,6 +3521,62 @@ const H1_PUT_PAST_MANIFEST_UNOFFERED: [Step; 6] = [
     JUDGE,
 ];
 
+/// The serial an upload's AUTHORITY names: the serial the owner gives the
+/// client for an upload is the serial of the fill whose write commands the
+/// volume accepts. One upload of the one-fragment replacement is the only
+/// fill after the begin step's reading of the volume's bound commands. Once
+/// the volume bound a write command after that reading, and again at the
+/// client's decision, every such command must name the serial the client
+/// holds for the upload; another serial is the rule "the rows of one
+/// attempt name two serials". `h1-put-fill-serial-long` uploads the
+/// three-fragment replacement and is judged the same way.
+///
+/// Property: the `net::frame` module documentation, "PUT AUTHORITY carries
+/// the request, the key and the nonzero fill serial in the allocation
+/// field, and every later PUT kind names its fill attempt by that serial",
+/// and the `oracle::attempts` module documentation, "Each remote upload's
+/// client rows agree with the owner rows of the same attempt", whose check
+/// of an attempt's owner rows raises the rule text over every history's
+/// recorded rows. The text is in `narrate/rules.rs`;
+/// `h1-put-fill-serial-judged-foreign` is its control here, which the
+/// obligation record
+/// `composed-custody-histories-hold-their-witnesses-and-replay` of
+/// `verification/obligations.json` lists.
+const H1_PUT_FILL_SERIAL: [Step; 6] = [
+    step("put-begin", active_put, fill_serial_short_begin),
+    step("put-prepare", always, put_prepare),
+    step("put-supply", always, put_supply),
+    step("serial", fill_serial_write_bound, fill_serial_named),
+    step("put-result", put_decided, fill_serial_result),
+    JUDGE,
+];
+
+const H1_PUT_FILL_SERIAL_LONG: [Step; 6] = replaced(
+    replaced(
+        replaced(
+            H1_PUT_FILL_SERIAL,
+            "put-begin",
+            step("put-begin", active_put, fill_serial_long_begin),
+        ),
+        "put-prepare",
+        step("put-prepare", always, incidents::long_prepare),
+    ),
+    "put-supply",
+    step("put-supply", always, incidents::long_supply),
+);
+
+/// The control of the serial check: the steps of `h1-put-fill-serial`,
+/// with the bound commands judged under another serial than their own once
+/// the volume bound a write command for the upload.
+const H1_PUT_FILL_SERIAL_FOREIGN: [Step; 6] = replaced(
+    H1_PUT_FILL_SERIAL,
+    "serial",
+    step(
+        "serial-foreign",
+        fill_serial_write_bound,
+        fill_serial_named_foreign,
+    ),
+);
 /// H1 with no hold but the publishing lease: a replacement of one fragment
 /// is filled and published, and a GET of its key hands out fragments that
 /// each name the allocation the lease names. A fragment that names another
@@ -4432,6 +4617,15 @@ const H1_PAST_MANIFEST_UNOFFERED_WITNESSES: &[&str] = &[
     PAST_MANIFEST_SECOND,
     "upload published",
 ];
+const H1_FILL_SERIAL_WITNESSES: &[&str] = &[
+    FILL_SERIAL_WHOLE,
+    FILL_SERIAL_BOUND,
+    FILL_SERIAL_HELD,
+    FILL_SERIAL_NAMED,
+    "upload published",
+];
+/// The marks the serial step holds before it judges the bound commands.
+const H1_FILL_SERIAL_PREMISE: &[&str] = &[FILL_SERIAL_WHOLE, FILL_SERIAL_BOUND, FILL_SERIAL_HELD];
 const H1_NAMED_WITNESSES: &[&str] = &[
     "replacement published",
     "the GET ended Complete",
@@ -4778,7 +4972,7 @@ impl History {
     }
 }
 
-pub(crate) const HISTORIES: [History; 85] = [
+pub(crate) const HISTORIES: [History; 88] = [
     history("h1-get", &H1_GET, H1_WITNESSES, H1, Expect::Pass),
     control(
         history(
@@ -4980,6 +5174,51 @@ pub(crate) const HISTORIES: [History; 85] = [
             1,
         ),
         H1_PAST_MANIFEST_PREMISE,
+    ),
+    getting(
+        uploading(
+            history(
+                "h1-put-fill-serial",
+                &H1_PUT_FILL_SERIAL,
+                H1_FILL_SERIAL_WITNESSES,
+                HISTORY,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        [0, 0],
+    ),
+    getting(
+        uploading(
+            history(
+                "h1-put-fill-serial-long",
+                &H1_PUT_FILL_SERIAL_LONG,
+                H1_FILL_SERIAL_WITNESSES,
+                HISTORY,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        [0, 0],
+    ),
+    control(
+        getting(
+            uploading(
+                history(
+                    "h1-put-fill-serial-judged-foreign",
+                    &H1_PUT_FILL_SERIAL_FOREIGN,
+                    H1_FILL_SERIAL_WITNESSES,
+                    HISTORY,
+                    Expect::Violation(
+                        Obligation::History,
+                        "the rows of one attempt name two serials",
+                    ),
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        H1_FILL_SERIAL_PREMISE,
     ),
     history(
         "h1-get-names-its-allocation",
@@ -6537,6 +6776,41 @@ mod tests {
         assert_eq!(verdicts, [true, true, false, false, false]);
     }
 
+    /// Every write command the volume binds for an upload names the serial the
+    /// client holds for it, under three pinned roots, for an upload of one
+    /// fragment and of three: each root ends with the declared pass and
+    /// replays equal. Passing requires completion: a run that a limit stops
+    /// at a waiting step records no failure.
+    #[test]
+    fn an_uploads_write_commands_name_the_clients_serial_at_pinned_roots() {
+        for name in ["h1-put-fill-serial", "h1-put-fill-serial-long"] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(history.expect, Expect::Pass, "{name}");
+            for root in [1, 250, 500] {
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// The control of the serial check ends in its violation and replays
+    /// equal under the same three roots.
+    #[test]
+    fn an_uploads_write_commands_judged_under_another_serial_fail_history_under_pinned_roots() {
+        let name = "h1-put-fill-serial-judged-foreign";
+        let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+        assert_eq!(
+            history.expect,
+            Expect::Violation(
+                crate::oracle::Obligation::History,
+                "the rows of one attempt name two serials",
+            ),
+            "{name}"
+        );
+        for root in [1, 250, 500] {
+            ends_as_declared_at(history, root);
+        }
+    }
+
     /// A supply of a fragment the receipt base passed is refused by its index
     /// under three pinned roots, and the upload publishes with and without
     /// that supply. Each run ends as its history declares and replays
@@ -6799,6 +7073,11 @@ mod tests {
                 "h1-put-past-manifest-judged-accepted",
                 History,
                 "a source slot named a fragment beyond the attempt's manifest",
+            ),
+            (
+                "h1-put-fill-serial-judged-foreign",
+                History,
+                "the rows of one attempt name two serials",
             ),
             (
                 "h1-get-judged-by-another-allocation",
