@@ -201,20 +201,23 @@ static VARIANT: LazyLock<Regex> = LazyLock::new(|| compiled("(?:SeqCst|AcqRel|Ac
 
 static FENCE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\$?{WORD}*fence{WORD}*")));
 
+/// A gap between the tokens of a fence path: a character of [`SPACE`], or U+200E or U+200F, which
+/// Rust's lexer also reads as white space.
+pub(super) const GAP: &str = r"[\s\x1c-\x1f\x{200e}\x{200f}]";
+
 /// The path before a fence name, at the end of a window. [`fence_path`] also tries the window without a
 /// final newline.
 static FENCE_PATH: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?:::{SPACE}*)?(?:(?:<(?:[^<>]|<[^<>]*>)*>|{WORD}+){SPACE}*::{SPACE}*)*\$?{WORD}*\z"
+        r"(?:::{GAP}*)?(?:(?:<(?:[^<>]|<[^<>]*>)*>|{WORD}+){GAP}*::{GAP}*)*\$?{WORD}*\z"
     ))
 });
 
 /// The first segment of a path and the `::` after it.
-static LEADING: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A({WORD}+){SPACE}*::")));
+static LEADING: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A({WORD}+){GAP}*::")));
 
-/// `r#` before a fence name, with `::` before it and white space, as Rust's lexer reads it, between.
-static RAW_NAME: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"::(?:{SPACE}|[\x{{200e}}\x{{200f}}])*r#\z")));
+/// `r#` before a fence name, with `::` before it and a [`GAP`] between.
+static RAW_NAME: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"::{GAP}*r#\z")));
 
 /// The strict and reserved keywords of the 2024 edition that are no path segment: all of them but
 /// `crate`, `self`, `super` and `Self` (Rust Reference, Keywords and Paths).

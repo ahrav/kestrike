@@ -4240,25 +4240,52 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
 /// `r#fence(..)` call is a site that starts at `fence`.
 #[test]
 fn a_fence_row_that_keeps_a_raw_path_prefix_is_refused() {
-    let call = "std::sync::atomic::r#fence(Ordering::SeqCst);";
-    let planted = |replace: &str| {
+    let planted = |call: &str, replace: &str| {
         let fields = [("find", string(call)), ("replace", string(replace))];
         with_extra(
             &format!("fn extra() {{\n    {call}\n}}"),
             vec![planted_row(&fields)],
         )
     };
-    let report = refused(
-        planted("std::sync::atomic::r#"),
-        "step",
-        "planted: its replace is not its find after one fence step",
-    );
-    assert_eq!(
-        messages_of(&report, "step"),
-        ["planted: its replace is not its find after one fence step"]
-    );
-    accepted(planted(""));
+    for (call, kept) in [
+        (
+            "std::sync::atomic::r#fence(Ordering::SeqCst);",
+            "std::sync::atomic::r#",
+        ),
+        (
+            "std::sync::atomic\u{200e}::r#fence(Ordering::SeqCst);",
+            "std::sync::atomic\u{200e}",
+        ),
+        (
+            "std::\u{200e}sync::atomic::r#fence(Ordering::SeqCst);",
+            "std::\u{200e}",
+        ),
+        (
+            "std::\u{200f}sync::atomic::fence(Ordering::SeqCst);",
+            "std::\u{200f}",
+        ),
+    ] {
+        let report = refused(
+            planted(call, kept),
+            "step",
+            "planted: its replace is not its find after one fence step",
+        );
+        assert_eq!(
+            messages_of(&report, "step"),
+            ["planted: its replace is not its find after one fence step"],
+            "{call}"
+        );
+        accepted(planted(call, ""));
+    }
     for (call, site) in [
+        (
+            "std::sync::atomic\u{200f}::r#fence(Ordering::SeqCst);",
+            "std::sync::atomic\u{200f}::r#fence(Ordering::SeqCst);",
+        ),
+        (
+            "std::\u{200e}sync::atomic::fence(Ordering::SeqCst);",
+            "std::\u{200e}sync::atomic::fence(Ordering::SeqCst);",
+        ),
         (
             "std::sync::atomic::\u{200e}r#fence(Ordering::SeqCst);",
             "std::sync::atomic::\u{200e}r#fence(Ordering::SeqCst);",
