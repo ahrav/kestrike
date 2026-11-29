@@ -6,9 +6,15 @@ use super::{End, LaneCase, LaneStart, one_process, signalled};
 use crate::fis_controller::{Case, Failure, Launch};
 use crate::host_stop::{Delivered, Record};
 
-fn reaped_behind_the_launcher() -> LaneCase {
+fn reaped_behind_the_launcher() -> (LaneCase, libc::pid_t) {
     let log = File::open("/dev/null").expect("the log opens");
-    let words = ["/bin/sh", "-c", "exit 0"].map(OsString::from);
+    let words = [
+        "/usr/bin/setsid",
+        "/bin/sh",
+        "-c",
+        "/usr/bin/sleep 20 & exit 0",
+    ]
+    .map(OsString::from);
     let case = LaneStart::new(Vec::new())
         .start(&Launch {
             words: &words,
@@ -23,19 +29,31 @@ fn reaped_behind_the_launcher() -> LaneCase {
     // the call.
     let reaped = unsafe { libc::waitpid(id, &mut status, 0) };
     assert_eq!(reaped, id, "{}", io::Error::last_os_error());
+    assert_eq!(status, 0, "the case's leader made its group and exited 0");
+    // SAFETY: `kill` takes the group and the signal 0 by value.
+    let group = unsafe { libc::kill(-id, 0) };
+    assert_eq!(group, 0, "the sleeper holds the group, and with it the id");
     assert_eq!(case.end, End::Open, "the launcher has not looked");
-    case
+    (case, id)
+}
+
+fn end_group(id: libc::pid_t) {
+    // SAFETY: `kill` takes the group and the signal by value; the group `id` holds the sleeper
+    // this case started.
+    let ended = unsafe { libc::kill(-id, libc::SIGKILL) };
+    assert_eq!(ended, 0, "{}", io::Error::last_os_error());
 }
 
 #[test]
 fn a_signal_to_a_case_reaped_behind_the_launcher_marks_it_lost() {
-    let mut case = reaped_behind_the_launcher();
+    let (mut case, id) = reaped_behind_the_launcher();
     let refused = case.terminate().expect_err("the id names no process");
     assert_eq!(refused.raw_os_error(), Some(libc::ESRCH));
     assert_eq!(case.end, End::Lost, "SIGTERM marks the case lost");
     case.terminate().expect("a lost case is sent no signal");
+    end_group(id);
 
-    let mut case = reaped_behind_the_launcher();
+    let (mut case, id) = reaped_behind_the_launcher();
     let delivered = Delivered::new();
     let Err(Failure::System(refused)) = case.kill(&mut Record::new(&delivered)) else {
         panic!("the id names no process");
@@ -44,6 +62,7 @@ fn a_signal_to_a_case_reaped_behind_the_launcher_marks_it_lost() {
     assert_eq!(case.end, End::Lost, "SIGKILL marks the case lost");
     let looked = case.ended().expect_err("a lost case has no end to read");
     assert_eq!(looked.raw_os_error(), Some(libc::ECHILD));
+    end_group(id);
 }
 
 #[test]

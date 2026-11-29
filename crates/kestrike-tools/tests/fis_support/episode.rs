@@ -271,6 +271,10 @@ impl Scene {
         self.scratch.path().join(name)
     }
 
+    fn hardware(&self) -> PathBuf {
+        self.hardware.clone().unwrap_or_else(hardware_manifest)
+    }
+
     /// The observer log the lane and the controller append to.
     pub(crate) fn log(&self) -> PathBuf {
         self.path("observer").join(format!("{EPISODE}.jsonl"))
@@ -316,7 +320,7 @@ impl Scene {
             shown(self.path("artifacts")),
             shown(self.path("custody")),
         );
-        let manifest = shown(hardware_manifest());
+        let manifest = shown(self.hardware());
         let words = [
             "/usr/bin/env",
             "lane stand-in",
@@ -415,7 +419,7 @@ impl Scene {
             self.path("artifacts").into_os_string(),
             self.path("custody").into_os_string(),
         );
-        let manifest = self.hardware.clone().unwrap_or_else(hardware_manifest);
+        let manifest = self.hardware();
         let lane = Text::from(self.lane.as_str());
         let top = tree();
         let invocation = Invocation {

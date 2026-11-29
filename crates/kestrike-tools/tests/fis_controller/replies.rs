@@ -223,26 +223,45 @@ fn an_experiment_is_asked_for_three_times_with_a_poll_after_each_unread_reply() 
 #[test]
 fn an_experiment_id_no_argument_can_carry_is_polled_three_times_with_no_call() {
     let running = value(r#"{"experiment": {"id": "EXP1", "state": {"status": "running"}}}"#);
-    for (point, calls, sleeps) in [(0xd800, 0, 3), (0, 0, 3), (u32::from(b'1'), 1, 0)] {
-        let mut id = Text::from("EXP");
-        id.push_code_point(point).expect("a code point");
-        let clock = Clock::at(100.0);
-        let get = ["fis", "get-experiment", "--id", "EXP1"];
-        let scripted = vec![Reply::to(&get, Some(running.clone()), Duration::ZERO)];
-        let mut plane = Plane::new(clock.clone(), scripted);
-        let deadlines = Deadlines::new(0.5, 10.0).expect("the seconds are admitted");
-        let delivered = Delivered::new();
-        let mut record = Record::new(&delivered);
-        let got = experiment(&mut plane, &deadlines, &mut record, &contract(), &id, None)
+    for deadline in [None, Some(160.0)] {
+        for (point, calls, sleeps) in [(0xd800, 0, 3), (0, 0, 3), (u32::from(b'1'), 1, 0)] {
+            let mut id = Text::from("EXP");
+            id.push_code_point(point).expect("a code point");
+            let clock = Clock::at(100.0);
+            let get = ["fis", "get-experiment", "--id", "EXP1"];
+            let scripted = vec![Reply::to(&get, Some(running.clone()), Duration::ZERO)];
+            let mut plane = Plane::new(clock.clone(), scripted);
+            let deadlines = Deadlines::new(0.5, 10.0).expect("the seconds are admitted");
+            let delivered = Delivered::new();
+            let mut record = Record::new(&delivered);
+            let got = experiment(
+                &mut plane,
+                &deadlines,
+                &mut record,
+                &contract(),
+                &id,
+                deadline,
+            )
             .expect("the tries end");
-        assert_eq!(got.is_some(), calls == 1, "{point:#x}");
-        assert_eq!(plane.calls.log.len(), calls, "{point:#x}");
-        assert_eq!(clock.readings(), 0, "{point:#x}: no try reads the clock");
-        assert_eq!(
-            clock.sleeps(),
-            vec![Duration::from_millis(500); sleeps],
-            "{point:#x}"
-        );
+            let case = format!("{point:#x} {deadline:?}");
+            assert_eq!(got.is_some(), calls == 1, "{case}");
+            assert_eq!(plane.calls.log.len(), calls, "{case}");
+            assert_eq!(
+                clock.sleeps(),
+                vec![Duration::from_millis(500); sleeps],
+                "{case}"
+            );
+            let readings = if deadline.is_some() {
+                sleeps + calls
+            } else {
+                0
+            };
+            assert_eq!(
+                clock.readings(),
+                readings,
+                "{case}: one reading for each poll and each call's limit under a deadline"
+            );
+        }
     }
 }
 

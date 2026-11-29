@@ -55,19 +55,12 @@ pub fn mapped_volume(mappings: Option<&OsStr>) -> Result<Text, Rejected> {
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, SystemError> {
-    read_closing(path, close)
+    read_closing(path, File::metadata, close)
 }
 
 /// `read_closing` opens `path`, reads it through the open descriptor and then hands the file to `close`.
 /// A failed close takes the place of the read's outcome, its error naming no file.
 fn read_closing(
-    path: &Path,
-    close: impl FnOnce(File) -> io::Result<()>,
-) -> Result<Vec<u8>, SystemError> {
-    read_by(path, File::metadata, close)
-}
-
-fn read_by(
     path: &Path,
     metadata: impl FnMut(&File) -> io::Result<Metadata>,
     close: impl FnOnce(File) -> io::Result<()>,

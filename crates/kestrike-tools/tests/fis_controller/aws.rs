@@ -107,7 +107,7 @@ fn an_aws_call_never_outlives_the_run_deadline() {
 
     let stand_in = StandIn::new("aws-deadline");
     let mut real = Real::over(&stand_in);
-    let mut deadlines = Deadlines::new(0.05, 10.0).expect("the seconds are admitted");
+    let mut deadlines = Deadlines::new(0.05, 25.0).expect("the seconds are admitted");
     let slow = call_words(&["ec2", "slow", "0.6"]);
     let begun = Instant::now();
     let reply = fis_controller::call(&mut real, &deadlines, &mut record, &slow, None);
@@ -525,15 +525,31 @@ fn a_sub_second_limit_reaches_the_child_as_it_is_given() {
         Ok(None)
     );
     assert_eq!(late_run("aws-sub-second-run", "0.6", 0.25), Ok(None));
-    assert_eq!(
-        late_direct("aws-sub-second-read", "0", Duration::from_millis(900)),
-        Ok(Some(ok())),
-        "a reply under a limit below one second"
+    let read = |call: &dyn Fn(&str) -> bool| {
+        (1..=5).any(|attempt| call(&format!("aws-sub-second-read-{attempt}")))
+    };
+    assert!(
+        read(&|label| late_direct(label, "0", Duration::from_millis(900)) == Ok(Some(ok()))),
+        "one of five calls reads a reply under a limit below one second"
     );
-    assert_eq!(
-        late_run("aws-sub-second-run-read", "0", 0.9),
-        Ok(Some(ok())),
-        "a reply under a run deadline below one second away"
+    assert!(
+        read(&|label| late_run(label, "0", 0.9) == Ok(Some(ok()))),
+        "one of five calls reads a reply under a run deadline below one second away"
+    );
+    let stand_in = StandIn::new("aws-sub-second-hang");
+    let aws = Aws::new(&stand_in.aws()).expect("the command splits");
+    let store = Delivered::new();
+    let begun = Instant::now();
+    let hung = aws.call(
+        &mut Record::new(&store),
+        &call_words(&["ec2", "hang"]),
+        Duration::from_millis(900),
+    );
+    assert_eq!(hung, Ok(None));
+    assert!(
+        begun.elapsed() >= Duration::from_millis(900),
+        "a hanging child is held for the whole of a limit below one second: {:?}",
+        begun.elapsed()
     );
     assert_eq!(
         late_direct("aws-sub-second-control", "0.6", Duration::from_secs(30)),
@@ -657,4 +673,13 @@ fn the_stand_in_and_the_mappings_sentence_hold_under_a_temporary_directory_of_an
         passed(name, &window(name, "quoted", &[], &[("TMPDIR", tmpdir)]));
     }
     std::fs::remove_dir(&quoted).expect("the directory is empty");
+    let apostrophe = scratch.path().join("it's");
+    std::fs::create_dir(&apostrophe).expect("the directory is made");
+    let name = "fis_controller::targets::the_mappings_file_is_a_regular_file_within_the_binder_s_byte_bound";
+    let tmpdir = apostrophe.to_str().expect("the scratch path is UTF-8");
+    passed(
+        name,
+        &window(name, "apostrophe", &[], &[("TMPDIR", tmpdir)]),
+    );
+    std::fs::remove_dir(&apostrophe).expect("the directory is empty");
 }

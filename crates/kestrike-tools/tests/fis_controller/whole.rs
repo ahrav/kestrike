@@ -59,17 +59,22 @@ fn written(files: &Steps, target: &Path) -> Result<(), String> {
 fn the_published_file_is_the_file_that_was_synced() {
     use std::os::unix::fs::MetadataExt;
     let scratch = Scratch::new("write-identity");
+    let entry = |path: &Path| {
+        let found = fs::symlink_metadata(path).expect("the entry stands");
+        assert!(found.is_file(), "a regular file stands at the name");
+        (found.dev(), found.ino())
+    };
     for previous in [false, true] {
         let (_, target) = place(&scratch, &format!("identity-{previous}"));
         let before = previous.then(|| {
             fs::write(&target, "old").expect("the file is written");
-            fs::metadata(&target).expect("the file stands").ino()
+            entry(&target)
         });
         let files = Steps::default();
         written(&files, &target).expect("the write passes");
-        let published = fs::metadata(&target).expect("the file stands").ino();
+        let published = entry(&target);
         assert_eq!(
-            *files.synced_inodes.borrow(),
+            *files.synced_files.borrow(),
             [published],
             "previous {previous}: one sync, of the file now at the name"
         );
@@ -240,14 +245,14 @@ fn a_directory_another_maker_made_first_is_taken() {
         if made {
             assert_eq!(result, Ok(()));
             let steps = files.steps(&scratch);
-            let raced = format!("mkdir {}", scratch.shown(&base.join("sub")));
-            let synced = format!("sync {}", scratch.shown(&base));
+            let raced = "mkdir <d>/raced-true/sub";
+            let synced = "sync <d>/raced-true";
             let after = steps
                 .iter()
                 .position(|step| *step == raced)
                 .expect("the raced mkdir is logged");
             assert!(
-                steps[after..].contains(&synced),
+                steps[after..].iter().any(|step| step == synced),
                 "the parent is synced after the raced mkdir: {steps:?}"
             );
             assert_eq!(fs::read_to_string(&target).expect("reads"), "new\n");

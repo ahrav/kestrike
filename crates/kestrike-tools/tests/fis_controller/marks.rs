@@ -889,10 +889,16 @@ fn an_observer_failure_keeps_a_log_name_that_is_no_utf8() {
             format!("{named} stayed locked for 5.0 s"),
             "{label}"
         );
-        let debugged = format!("{error:?}");
-        assert!(
-            own(&debugged).starts_with(&format!("{named} stayed locked for 5.0 s")),
-            "{label}: {debugged}"
+        let errno = error.errno().expect("the held lock's error holds a number");
+        let words = held
+            .strip_prefix(&format!("[Errno {errno}] "))
+            .expect("the text opens with the error number");
+        let flattened =
+            kestrike_tools::fis_controller::SystemError::worded(Some(errno), words, &[]);
+        assert_eq!(
+            error == flattened,
+            label == "utf8",
+            "{label}: the text holds the name's code points, where its printed form holds an escape"
         );
         drop(holder);
 

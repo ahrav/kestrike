@@ -20,51 +20,55 @@ use kestrike_tools::host_stop::Record;
 
 use super::clock::{Clock, nanoseconds};
 
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    Open,
+    Code(i32),
+    Lost,
+}
+
 struct State {
     clock: Clock,
-    code: Cell<Option<i32>>,
+    end: Cell<End>,
     ends_at: Cell<Option<(u64, i32)>>,
     closes: Cell<Option<(u64, i32)>>,
     killed_after: Cell<u64>,
     killed: Cell<bool>,
     lost_at: Cell<Option<u64>>,
-    lost: Cell<bool>,
     signals: RefCell<Vec<&'static str>>,
     log: RefCell<Option<File>>,
 }
 
 impl State {
-    fn settle(&self) {
-        if self.lost.get() || self.code.get().is_some() {
-            return;
-        }
+    fn exited(&self) -> Option<i32> {
         let now = self.clock.now();
-        let end = self.ends_at.get().filter(|(at, _)| *at <= now);
-        let loss = self.lost_at.get().filter(|at| *at <= now);
-        match (end, loss) {
-            (Some((at, code)), Some(lost)) if at < lost => self.code.set(Some(code)),
-            (_, Some(_)) => self.lost.set(true),
-            (Some((_, code)), None) => self.code.set(Some(code)),
-            (None, None) => {}
+        self.ends_at
+            .get()
+            .filter(|(at, _)| *at <= now)
+            .map(|(_, code)| code)
+    }
+
+    fn reaped(&self) -> bool {
+        self.lost_at.get().is_some_and(|at| at <= self.clock.now())
+    }
+
+    fn look(&self) -> End {
+        if self.end.get() == End::Open {
+            if self.reaped() {
+                self.end.set(End::Lost);
+            } else if let Some(code) = self.exited() {
+                self.end.set(End::Code(code));
+            }
         }
+        self.end.get()
     }
 
-    /// The case's code, once it ended; an end set for a time the clock reached takes effect here.
-    fn settled(&self) -> Option<i32> {
-        self.settle();
-        self.code.get()
+    fn runs(&self) -> bool {
+        self.end.get() == End::Open && self.exited().is_none() && !self.reaped()
     }
 
-    /// Whether the case is lost: it had not ended when the clock reached the time the test set for
-    /// its loss.
-    fn lost(&self) -> bool {
-        self.settle();
-        self.lost.get()
-    }
-
-    /// Whether a setter may change the case's end: it has not ended and SIGKILL has not reached it.
     fn open(&self) -> bool {
-        self.settled().is_none() && !self.lost.get() && !self.killed.get()
+        self.runs() && !self.killed.get()
     }
 
     /// Sets the end to `code` at `at` on the clock, unless an earlier end stands.
@@ -89,13 +93,12 @@ impl Case {
     pub(crate) fn new(clock: Clock) -> (Self, Handle) {
         let state = Rc::new(State {
             clock,
-            code: Cell::new(None),
+            end: Cell::new(End::Open),
             ends_at: Cell::new(None),
             closes: Cell::new(None),
             killed_after: Cell::new(0),
             killed: Cell::new(false),
             lost_at: Cell::new(None),
-            lost: Cell::new(false),
             signals: RefCell::new(Vec::new()),
             log: RefCell::new(None),
         });
@@ -123,11 +126,10 @@ impl Case {
         bound: Option<Duration>,
     ) -> Result<Option<i32>, Failure> {
         record.read()?;
-        if self.state.lost() {
-            return Err(echild());
-        }
-        if let Some(code) = self.state.settled() {
-            return Ok(Some(code));
+        match self.state.look() {
+            End::Lost => return Err(echild()),
+            End::Code(code) => return Ok(Some(code)),
+            End::Open => {}
         }
         let now = self.state.clock.now();
         let until = |at: u64| Duration::from_nanos(at.saturating_sub(now));
@@ -141,10 +143,11 @@ impl Case {
             (None, None) => panic!("a wait with no bound needs an end the case will reach"),
         };
         self.state.clock.pass(record, span)?;
-        if self.state.lost() {
-            return Err(echild());
+        match self.state.look() {
+            End::Lost => Err(echild()),
+            End::Code(code) => Ok(Some(code)),
+            End::Open => Ok(None),
         }
-        Ok(self.state.settled())
     }
 }
 
@@ -160,7 +163,7 @@ impl Handle {
     /// Ends the case now with `code`.
     pub(crate) fn end(&self, code: i32) {
         if self.0.open() {
-            self.0.code.set(Some(code));
+            self.0.ends_at.set(Some((self.0.clock.now(), code)));
         }
     }
 
@@ -200,7 +203,7 @@ impl Handle {
     ///
     /// The write's error, or `EBADF` for a case never started or one that ended.
     pub(crate) fn output(&self, bytes: &[u8]) -> io::Result<()> {
-        if self.0.settled().is_some() || self.0.lost() {
+        if !self.0.runs() {
             return Err(io::Error::from_raw_os_error(libc::EBADF));
         }
         match self.0.log.borrow_mut().as_mut() {
@@ -216,10 +219,11 @@ impl Handle {
 
 impl fis_controller::Case for Case {
     fn ended(&mut self) -> io::Result<Option<i32>> {
-        if self.state.lost() {
-            return Err(io::Error::from_raw_os_error(libc::ECHILD));
+        match self.state.look() {
+            End::Lost => Err(io::Error::from_raw_os_error(libc::ECHILD)),
+            End::Code(code) => Ok(Some(code)),
+            End::Open => Ok(None),
         }
-        Ok(self.state.settled())
     }
 
     fn wait(&mut self, record: &mut Record<'_>, bound: Duration) -> Result<Option<i32>, Failure> {
@@ -227,7 +231,14 @@ impl fis_controller::Case for Case {
     }
 
     fn terminate(&mut self) -> io::Result<()> {
-        if self.state.settled().is_none() && !self.state.lost() {
+        if self.state.end.get() != End::Open {
+            return Ok(());
+        }
+        if self.state.reaped() {
+            self.state.end.set(End::Lost);
+            return Err(io::Error::from_raw_os_error(libc::ESRCH));
+        }
+        if self.state.exited().is_none() {
             self.state.signals.borrow_mut().push("SIGTERM");
             if !self.state.killed.get()
                 && let Some((delay, code)) = self.state.closes.take()
@@ -240,7 +251,14 @@ impl fis_controller::Case for Case {
     }
 
     fn kill(&mut self, record: &mut Record<'_>) -> Result<i32, Failure> {
-        if self.state.settled().is_none() && !self.state.lost() {
+        if self.state.end.get() == End::Open && self.state.reaped() {
+            self.state.end.set(End::Lost);
+            return Err(Failure::System(fis_controller::SystemError::of(
+                &io::Error::from_raw_os_error(libc::ESRCH),
+                &[],
+            )));
+        }
+        if self.state.end.get() == End::Open && self.state.exited().is_none() {
             self.state.signals.borrow_mut().push("SIGKILL");
             self.state.killed.set(true);
             let at = self

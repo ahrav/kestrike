@@ -62,7 +62,7 @@ use std::path::Path;
 use super::aws::words;
 use super::bounds::{phase_bound, run_bound};
 use super::deadline::{now, start};
-use super::episode::{Episode, Invocation, Stopped, field, linked};
+use super::episode::{Episode, Invocation, Stopped, field, lane, linked};
 use super::error::Error;
 use super::failure::{Failure, SystemError, observer_failure};
 use super::marker::Moment;
@@ -226,10 +226,7 @@ impl<C: Case> Episode<'_, C> {
             }
             remove_mark(mark)?;
         }
-        if let Some(refusal) = &self.role_refusal {
-            return Err(refusal.clone().into());
-        }
-        let argv = case_words(&invocation, &lane_profile, &lane_role)?;
+        let argv = case_words(&invocation, &lane_profile, profile)?;
         let mappings = environ::get(invocation.environ, "KESTRIKE_MAPPINGS")
             .cloned()
             .unwrap_or_default();
@@ -653,13 +650,13 @@ fn uuid4() -> Result<String, Failure> {
 fn case_words(
     invocation: &Invocation<'_>,
     lane_profile: &Text,
-    lane_role: &Text,
+    profile: &Value,
 ) -> Result<Vec<OsString>, Failure> {
     let mut argv = lane_words(invocation.lane)?;
     argv.push("run".into());
     for (flag, value) in [
         ("--profile", os(lane_profile)?.as_os_str()),
-        ("--role", os(lane_role)?.as_os_str()),
+        ("--role", os(&lane(profile, "role")?)?.as_os_str()),
         ("--episode", invocation.episode),
         ("--observer", invocation.observer),
         ("--artifacts", invocation.artifacts),

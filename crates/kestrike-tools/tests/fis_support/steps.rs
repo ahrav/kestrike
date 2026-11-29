@@ -52,7 +52,7 @@ pub(crate) struct Steps {
     pub(crate) stood_at_sync: RefCell<Vec<bool>>,
     /// The bytes at [`Steps::at_sync`] at each sync of its directory, or none where no file stood.
     pub(crate) seen_at_sync: RefCell<Vec<Option<Vec<u8>>>>,
-    pub(crate) synced_inodes: RefCell<Vec<u64>>,
+    pub(crate) synced_files: RefCell<Vec<(u64, u64)>>,
     /// Each step, in order: `mkdir <path>`, `write <count>`, `fsync`, `open <path>` and
     /// `sync <path>`.
     pub(crate) log: RefCell<Vec<String>>,
@@ -109,13 +109,16 @@ impl Files for Steps {
 
     fn fsync(&self, file: &File) -> io::Result<()> {
         self.note("fsync".to_owned());
-        self.synced_inodes.borrow_mut().push(file.metadata()?.ino());
         if self.file_sync {
             if let Some(probe) = &self.probe {
                 *self.probed.borrow_mut() = Some(fs::symlink_metadata(probe).is_ok());
             }
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }
+        let synced = file.metadata().expect("the synced file's metadata reads");
+        self.synced_files
+            .borrow_mut()
+            .push((synced.dev(), synced.ino()));
         file.sync_all()
     }
 

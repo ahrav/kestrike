@@ -246,19 +246,7 @@ fn a_nul_byte_in_a_start_or_a_call_starts_nothing() {
         let started = plane.start(&launch);
         assert_eq!(started.is_err(), nul);
         let id = if nul { "EX\0P1" } else { "EXP1" };
-        let words: Vec<OsString> = [
-            "fis",
-            "get-experiment",
-            "--id",
-            id,
-            "--region",
-            "r-1",
-            "--output",
-            "json",
-        ]
-        .iter()
-        .map(OsString::from)
-        .collect();
+        let words = get_experiment(id);
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
         let reply = plane.call(&mut record, &words, Duration::from_secs(1));
@@ -718,21 +706,7 @@ fn a_reading_s_step_delivers_a_signal_it_reaches() {
 #[test]
 #[should_panic(expected = "the reply answers the call's request")]
 fn a_call_with_another_id_takes_no_reply() {
-    let request = |id: &str| -> Vec<OsString> {
-        [
-            "fis",
-            "get-experiment",
-            "--id",
-            id,
-            "--region",
-            "r-1",
-            "--output",
-            "json",
-        ]
-        .iter()
-        .map(OsString::from)
-        .collect()
-    };
+    let request = get_experiment;
     let get = ["fis", "get-experiment", "--id", "EXP1"];
     let mut plane = Plane::new(
         Clock::at(100.0),
@@ -890,6 +864,17 @@ fn a_lost_fake_case_fails_its_looks_and_gets_no_signal() {
     assert!(handle.signals().is_empty(), "no signal was sent");
 }
 
+fn panicked(caught: std::thread::Result<()>) -> String {
+    let payload = caught.expect_err("the fake stops the case");
+    match payload.downcast::<String>() {
+        Ok(message) => *message,
+        Err(payload) => (*payload
+            .downcast::<&str>()
+            .expect("a panic carries its message"))
+        .to_owned(),
+    }
+}
+
 fn get_experiment(id: &str) -> Vec<OsString> {
     [
         "fis",
@@ -918,7 +903,11 @@ fn a_call_of_another_request_leaves_the_replies_as_they_were() {
     let other = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         plane.call(&mut record, &get_experiment("EXP2"), Duration::from_secs(1))
     }));
-    assert!(other.is_err(), "the other request stops the case");
+    let stopped = panicked(other.map(|_| ()));
+    assert!(
+        stopped.contains("the reply answers the call's request"),
+        "{stopped}"
+    );
     assert_eq!(plane.calls.left(), 1, "the reply stays queued");
     let own = plane.call(&mut record, &get_experiment("EXP1"), Duration::from_secs(1));
     assert_eq!(own, Ok(Some(Value::Bool(true))), "the reply's own request");
@@ -942,7 +931,11 @@ fn a_start_of_another_launch_leaves_the_held_cases_as_they_were() {
     let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         plane.start(&launch(&other)).map(|_| ())
     }));
-    assert!(refused.is_err(), "the other launch stops the case");
+    let stopped = panicked(refused.map(|_| ()));
+    assert!(
+        stopped.contains("the held case answers this start's launch"),
+        "{stopped}"
+    );
     assert_eq!(plane.starts.left(), 1, "the case stays held");
     let run: Vec<OsString> = ["lane", "run"].iter().map(OsString::from).collect();
     let mut started = plane.start(&launch(&run)).expect("the held launch starts");
@@ -966,9 +959,9 @@ fn a_loop_of_9_999_zero_sleeps_at_one_time_passes() {
 
 #[test]
 fn a_call_past_the_seam_s_bound_stops_the_case_unlogged() {
-    use crate::fis_support::calls::BOUND;
+    let bound = Duration::from_millis(2_147_483_647);
     let get = ["fis", "get-experiment", "--id", "EXP1"];
-    for (limit, taken) in [(BOUND, true), (BOUND + Duration::from_nanos(1), false)] {
+    for (limit, taken) in [(bound, true), (bound + Duration::from_nanos(1), false)] {
         let mut plane = Plane::new(
             Clock::at(100.0),
             vec![Reply::to(&get, Some(Value::Bool(true)), Duration::ZERO)],
@@ -983,10 +976,138 @@ fn a_call_past_the_seam_s_bound_stops_the_case_unlogged() {
                 assert!(taken, "{limit:?} is past the bound");
                 assert_eq!(reply, Ok(Some(Value::Bool(true))));
             }
-            Err(_) => assert!(!taken, "{limit:?} is the bound"),
+            Err(payload) => {
+                assert!(!taken, "{limit:?} is the bound");
+                let stopped = panicked(Err(payload));
+                assert!(
+                    stopped.contains("stands within the seam's bound"),
+                    "{stopped}"
+                );
+            }
         }
         assert_eq!(plane.calls.log.len(), usize::from(taken), "{limit:?}");
         assert_eq!(plane.calls.left(), usize::from(!taken), "{limit:?}");
+    }
+    let mut plane = Plane::new(
+        Clock::at(100.0),
+        vec![Reply::to(&get, Some(Value::Bool(true)), Duration::ZERO)],
+    );
+    let store = delivered();
+    store.deliver(Signal::Terminate);
+    let mut record = Record::new(store);
+    record.arm();
+    let past = bound + Duration::from_nanos(1);
+    assert_eq!(
+        plane.call(&mut record, &get_experiment("EXP1"), past),
+        Err(Interrupted(Signal::Terminate)),
+        "a stored signal is raised ahead of the bound's check"
+    );
+    assert!(plane.calls.log.is_empty());
+    assert_eq!(plane.calls.left(), 1);
+}
+
+#[test]
+fn a_reply_that_takes_its_whole_limit_is_cut_with_no_teardown() {
+    let get = ["fis", "get-experiment", "--id", "EXP1"];
+    for (takes, ends_at) in [(1_000_000_000, 101.0), (1_000_000_001, 103.0)] {
+        let store = delivered();
+        let clock = Clock::at(100.0);
+        clock.signal_at(101.5, Signal::Terminate, store);
+        let reply = Reply::to(&get, Some(Value::Bool(true)), Duration::from_nanos(takes));
+        let mut plane = Plane::new(
+            clock.clone(),
+            vec![reply.torn_down_in(Duration::from_secs(2))],
+        );
+        let mut record = Record::new(store);
+        let called = plane.call(&mut record, &get_experiment("EXP1"), Duration::from_secs(1));
+        assert_eq!(called, Ok(None), "{takes}");
+        assert_eq!(clock.now(), nanoseconds(ends_at), "{takes}");
+        let delivered = takes > 1_000_000_000;
+        assert_eq!(
+            store.stored(),
+            delivered.then_some(Signal::Terminate),
+            "{takes}: the signal falls inside the teardown alone"
+        );
+    }
+}
+
+#[test]
+fn a_first_signal_to_a_case_reaped_unseen_fails_with_esrch() {
+    let esrch = Failure::System(fis_controller::SystemError::of(
+        &io::Error::from_raw_os_error(libc::ESRCH),
+        &[],
+    ));
+    let echild = Failure::System(fis_controller::SystemError::of(
+        &io::Error::from_raw_os_error(libc::ECHILD),
+        &[],
+    ));
+    for first in ["terminate", "kill"] {
+        let clock = Clock::at(100.0);
+        let (mut case, handle) = Case::new(clock.clone());
+        handle.lose_at(101.0);
+        clock.advance(Duration::from_secs(2));
+        let store = delivered();
+        store.deliver(Signal::Interrupt);
+        let mut record = Record::new(store);
+        record.arm();
+        if first == "terminate" {
+            let refused = case.terminate().expect_err("the id names no process");
+            assert_eq!(refused.raw_os_error(), Some(libc::ESRCH));
+        } else {
+            assert_eq!(case.kill(&mut record), Err(esrch.clone()));
+            assert!(record.is_armed(), "the failed send reads no record");
+        }
+        assert_eq!(store.stored(), Some(Signal::Interrupt), "{first}");
+        case.terminate().expect("a found loss is sent nothing");
+        let looked = case.ended().expect_err("a look at a lost case fails");
+        assert_eq!(looked.raw_os_error(), Some(libc::ECHILD), "{first}");
+        assert_eq!(
+            case.kill(&mut record),
+            Err(Failure::Interrupted(Interrupted(Signal::Interrupt))),
+            "{first}: a kill of a found loss reads the record first"
+        );
+        assert_eq!(case.kill(&mut record), Err(echild.clone()), "{first}");
+        assert!(handle.signals().is_empty(), "{first}: no signal was sent");
+    }
+    let clock = Clock::at(100.0);
+    let (mut case, handle) = Case::new(clock);
+    handle.lose_at(101.0);
+    case.terminate()
+        .expect("the control runs and takes the signal");
+    assert_eq!(handle.signals(), ["SIGTERM"]);
+}
+
+#[test]
+fn a_first_look_behind_an_exit_and_a_loss_finds_the_loss() {
+    let delivered = Delivered::new();
+    for (exit, loss, between, found) in [
+        (100.5, 101.0, true, Ok(Some(0))),
+        (100.5, 101.0, false, Err(Some(libc::ECHILD))),
+        (103.0, 101.0, false, Err(Some(libc::ECHILD))),
+        (101.0, 101.0, false, Err(Some(libc::ECHILD))),
+    ] {
+        let clock = Clock::at(100.0);
+        let (mut case, handle) = Case::new(clock.clone());
+        handle.end_at(exit, 0);
+        handle.lose_at(loss);
+        let mut record = Record::new(&delivered);
+        if between {
+            clock.advance(Duration::from_millis(700));
+            assert_eq!(
+                case.ended().map_err(|error| error.raw_os_error()),
+                Ok(Some(0)),
+                "a look between the exit and the loss collects the code"
+            );
+        }
+        clock
+            .pass(&mut record, Duration::from_secs(5))
+            .expect("time passes");
+        handle.end(3);
+        assert!(handle.output(b"late\n").is_err(), "{exit} {loss}");
+        let looked = case.ended().map_err(|error| error.raw_os_error());
+        assert_eq!(looked, found, "exit {exit}, loss {loss}, between {between}");
+        let again = case.ended().map_err(|error| error.raw_os_error());
+        assert_eq!(again, found, "the found end stays");
     }
 }
 

@@ -243,10 +243,6 @@ impl Scratch {
     pub(crate) fn norm(&self, text: &str) -> String {
         text.replace(&self.0.display().to_string(), "<d>")
     }
-
-    pub(crate) fn shown(&self, path: &Path) -> String {
-        self.norm(&path.display().to_string())
-    }
 }
 
 impl Drop for Scratch {

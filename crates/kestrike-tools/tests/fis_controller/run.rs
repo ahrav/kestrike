@@ -1072,9 +1072,7 @@ fn a_launch_that_fails_ahead_of_the_start_starts_no_case() {
             Fault::GitBytes => {
                 let git = scene.path("bin").join("git");
                 fs::remove_file(&git).expect("the scene's git is unlinked");
-                fs::write(&git, "#!/bin/sh\nprintf '\\377\\n'\n").expect("the git is written");
-                fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-                    .expect("the git runs");
+                crate::pre_push_checks::push::executable(&git, "#!/bin/sh\nprintf '\\377\\n'\n");
             }
             Fault::MarkDirectory => {
                 fs::create_dir_all(scene.mark("ended")).expect("a directory stands at the mark");
@@ -1614,9 +1612,10 @@ fn a_second_run_of_an_episode_is_refused_and_changes_nothing() {
                     episode.lost_creation().cloned(),
                 )
             };
+            assert!(episode.case().is_some(), "the first run holds its case");
+            assert!(episode.launch_identity().is_some());
+            assert!(episode.lost_creation().is_some());
             let before = state(episode);
-            assert!(before.6, "the first run holds its case");
-            assert!(before.8.is_some() && before.9.is_some());
             let (calls, starts) = (plane.calls.log.len(), plane.starts.log.len());
             assert_eq!(
                 episode.run(plane, &Disk, record),
@@ -1630,6 +1629,32 @@ fn a_second_run_of_an_episode_is_refused_and_changes_nothing() {
             assert_eq!(plane.starts.log.len(), starts, "interrupted {interrupted}");
         });
     }
+    let mut scene = Scene::new("second-run-early", "fis-read-latency");
+    scene.replies(vec![describe(None, 0.0), describes(&volume(&[]))]);
+    scene.case();
+    scene.with_episode(|episode, plane, record| {
+        let episode = episode.expect("the episode is built");
+        assert_eq!(episode.run(plane, &Disk, record), Ok(()));
+        assert!(
+            episode.case().is_none(),
+            "the first run ended ahead of its launch"
+        );
+        assert_eq!(
+            episode.section().get("verdict"),
+            Some(&Value::String("INCONCLUSIVE".into()))
+        );
+        let before = episode.section().receipt();
+        assert_eq!(
+            episode.run(plane, &Disk, record),
+            Err(Stopped::Failed(Failure::Refused(
+                "the episode has run once".into()
+            )))
+        );
+        assert_eq!(episode.section().receipt(), before);
+        assert_eq!(plane.calls.log.len(), 1, "the second run makes no call");
+        assert_eq!(plane.calls.left(), 1, "the queued describe stays");
+        assert!(plane.starts.log.is_empty(), "no case starts");
+    });
 }
 
 /// A profile name the profiles file declares no profile under is rejected at the construction,
@@ -1646,11 +1671,17 @@ fn an_undeclared_profile_name_is_rejected_at_construction() {
     assert!(scene.plane.calls.log.is_empty() && scene.plane.starts.log.is_empty());
 }
 
-/// A profile whose lane names no role is read in the construction's order: a link at the observer
-/// log's name, then at the receipt's name, is the rejection ahead of the missing role; with no link,
-/// the lane's close seconds give their rejection first.
-#[test]
-fn a_lane_with_no_role_is_read_behind_the_links_and_the_close_seconds() {
+fn listed_hardware(scene: &mut Scene, path: &[&str], kept: &str) {
+    use crate::fis_support::{hardware_manifest, member, member_mut, value};
+    let mut hardware = value(&fs::read_to_string(hardware_manifest()).expect("the manifest reads"));
+    let members = member_mut(&mut hardware, path);
+    let one = member(members, &[kept]).clone();
+    *members = Value::Array(vec![one]);
+    let listed = kestrike_tools::json::dump(&hardware);
+    scene.hardware = Some(scene.scratch.file("hardware.json", listed.as_bytes()));
+}
+
+fn lane_refusals(label: &str, key: &str, new: Option<&str>, unlinked: &str) {
     for (directory, name, what) in [
         ("observer", "e1.jsonl", Some("the observer log ")),
         (
@@ -1660,11 +1691,11 @@ fn a_lane_with_no_role_is_read_behind_the_links_and_the_close_seconds() {
         ),
         ("artifacts", "fis-fis-read-latency-e1.json", None),
     ] {
-        let mut scene = Scene::new("no-role", "fis-read-latency");
+        let mut scene = Scene::new(label, "fis-read-latency");
         crate::fis_support::place(
             &mut scene.profiles,
-            &["profiles", "fis-read-latency", "lane", "role"],
-            None,
+            &["profiles", "fis-read-latency", "lane", key],
+            new,
         );
         let at = scene.path(directory).join(name);
         if what.is_some() {
@@ -1679,89 +1710,181 @@ fn a_lane_with_no_role_is_read_behind_the_links_and_the_close_seconds() {
         let sentence = rejected.sentence().to_string();
         match what {
             Some(what) => assert_eq!(sentence, format!("{what}{} is a symlink", at.display())),
-            None => assert_eq!(
-                sentence,
-                "the hardware manifest names no lane role for {'profile': 'fis-read'}: 'role'"
-            ),
+            None => assert_eq!(sentence, unlinked),
         }
     }
 }
 
 #[test]
+fn a_lane_with_no_role_is_read_behind_the_links_and_the_close_seconds() {
+    lane_refusals(
+        "no-role",
+        "role",
+        None,
+        "the hardware manifest names no lane role for {'profile': 'fis-read'}: 'role'",
+    );
+}
+
+#[test]
 fn a_lane_profile_that_is_no_string_is_read_behind_the_links_and_the_close_seconds() {
-    for (directory, name, what) in [
-        ("observer", "e1.jsonl", Some("the observer log ")),
-        (
-            "artifacts",
-            "fis-fis-read-latency-e1.json",
-            Some("the receipt path "),
-        ),
-        ("artifacts", "fis-fis-read-latency-e1.json", None),
-    ] {
-        let mut scene = Scene::new("profile-number", "fis-read-latency");
+    lane_refusals(
+        "profile-number",
+        "profile",
+        Some("5"),
+        "the hardware manifest names no lane role for {'profile': 5, 'role': 'owner'}: 5",
+    );
+    let mut scene = Scene::new("profile-listed", "fis-read-latency");
+    listed_hardware(&mut scene, &["profiles"], "fis-read");
+    crate::fis_support::place(
+        &mut scene.profiles,
+        &["profiles", "fis-read-latency", "lane", "profile"],
+        Some("0"),
+    );
+    assert_eq!(
+        scene.refused(),
+        Some(Stopped::Failed(Failure::Unreadable(
+            "the profile's lane profile 0 is no string".into()
+        ))),
+        "the close seconds admit the number, and the construction asks for a string behind them"
+    );
+    assert!(scene.plane.calls.log.is_empty() && scene.plane.starts.log.is_empty());
+}
+
+#[test]
+fn a_lane_with_no_profile_is_refused_ahead_of_a_link_at_the_observer_log() {
+    for linked in [true, false] {
+        let mut scene = Scene::new("no-lane-profile", "fis-read-latency");
         crate::fis_support::place(
             &mut scene.profiles,
             &["profiles", "fis-read-latency", "lane", "profile"],
-            Some("5"),
+            None,
         );
-        let at = scene.path(directory).join(name);
-        if what.is_some() {
+        if linked {
             let target = scene.scratch.file("elsewhere", b"kept\n");
-            fs::create_dir(scene.path(directory)).expect("the directory is made");
-            symlink(&target, &at).expect("the link is planted");
+            fs::create_dir(scene.path("observer")).expect("the directory is made");
+            symlink(&target, scene.log()).expect("the link is planted");
         }
-        let refused = scene.refused();
-        let Some(Stopped::Rejected(rejected)) = &refused else {
-            panic!("{what:?}: the construction is rejected: {refused:?}");
-        };
-        let sentence = rejected.sentence().to_string();
-        match what {
-            Some(what) => assert_eq!(sentence, format!("{what}{} is a symlink", at.display())),
-            None => assert_eq!(
-                sentence,
-                "the hardware manifest names no lane role for {'profile': 5, 'role': 'owner'}: 5"
-            ),
-        }
+        assert_eq!(
+            scene.refused(),
+            Some(Stopped::Failed(Failure::Unreadable(
+                "the FIS profiles file holds no profile".into()
+            ))),
+            "linked {linked}"
+        );
     }
 }
 
 #[test]
 fn a_lane_role_that_is_no_string_builds_and_is_refused_at_the_case_s_words() {
-    use crate::fis_support::{hardware_manifest, member, member_mut, place, value};
-    let mut scene = Scene::new("role-number", "fis-read-latency");
-    let mut hardware = value(&fs::read_to_string(hardware_manifest()).expect("the manifest reads"));
-    let roles = member_mut(&mut hardware, &["profiles", "fis-read", "roles"]);
-    let owner = member(roles, &["owner"]).clone();
-    *roles = Value::Array(vec![owner]);
-    let listed = kestrike_tools::json::dump(&hardware);
-    scene.hardware = Some(scene.scratch.file("hardware.json", listed.as_bytes()));
-    place(
-        &mut scene.profiles,
-        &["profiles", "fis-read-latency", "lane", "role"],
-        Some("0"),
-    );
-    assert_eq!(scene.refused(), None, "the construction builds");
+    for (lane, refusal) in [
+        (
+            None,
+            Failure::Unreadable("the profile's lane role 0 is no string".into()),
+        ),
+        (
+            Some("/usr/bin/env 'lane"),
+            Failure::Refused("No closing quotation".into()),
+        ),
+    ] {
+        let mut scene = Scene::new("role-number", "fis-read-latency");
+        listed_hardware(&mut scene, &["profiles", "fis-read", "roles"], "owner");
+        crate::fis_support::place(
+            &mut scene.profiles,
+            &["profiles", "fis-read-latency", "lane", "role"],
+            Some("0"),
+        );
+        if let Some(lane) = lane {
+            scene.lane = lane.to_owned();
+        }
+        assert_eq!(scene.refused(), None, "the construction builds");
+        scene.replies(vec![describes(&volume(&[]))]);
+        fs::create_dir(scene.path("artifacts")).expect("the directory is made");
+        fs::write(scene.mark("started"), "7").expect("a stale mark is written");
+        let ran = scene.run_over(&Disk);
+        assert_eq!(ran.stopped, Some(Stopped::Failed(refusal)), "{lane:?}");
+        assert_eq!(scene.calls(), [DESCRIBE], "the first target check is made");
+        assert!(
+            crate::fis_support::absent(&scene.mark("started")),
+            "the marks are removed ahead of the case's words"
+        );
+        assert!(scene.plane.starts.log.is_empty(), "no start is asked for");
+        assert_eq!(ran.launch_identity, None);
+        assert!(crate::fis_support::absent(
+            &scene.path("artifacts").join("fis-e1.case.log")
+        ));
+        assert_eq!(ran.verdict(), held());
+    }
+}
+
+#[test]
+fn a_hardware_manifest_at_another_path_reaches_the_case_s_words() {
+    let mut scene = Scene::new("hardware-path", "fis-read-latency");
+    let copy = fs::read(crate::fis_support::hardware_manifest()).expect("the manifest reads");
+    let path = scene.scratch.file("hardware-copy.json", &copy);
+    scene.hardware = Some(path.clone());
     scene.replies(vec![describes(&volume(&[]))]);
-    fs::create_dir(scene.path("artifacts")).expect("the directory is made");
-    fs::write(scene.mark("started"), "7").expect("a stale mark is written");
-    let ran = scene.run_over(&Disk);
-    assert_eq!(
-        ran.stopped,
-        Some(Stopped::Failed(Failure::Unreadable(
-            "the profile's lane role 0 is no string".into()
-        )))
-    );
-    assert_eq!(scene.calls(), [DESCRIBE], "the first target check is made");
+    scene.profile_set("ready_seconds", "1");
+    let ran = scene.run();
     assert!(
-        crate::fis_support::absent(&scene.mark("started")),
-        "the marks are removed ahead of the case's words"
+        ran.started,
+        "the held case answers the launch: {:?}",
+        ran.stopped
     );
-    assert!(scene.plane.starts.log.is_empty(), "no start is asked for");
-    assert_eq!(ran.launch_identity, None);
-    assert!(crate::fis_support::absent(
-        &scene.path("artifacts").join("fis-e1.case.log")
-    ));
-    assert_eq!(ran.verdict(), held());
+    let words = &scene.plane.starts.log[0].words;
+    let at = words
+        .iter()
+        .position(|word| word == "--manifest")
+        .expect("the start names the manifest");
+    assert_eq!(words[at + 1], path.as_os_str());
+}
+
+#[test]
+fn a_case_that_ends_or_is_lost_ahead_of_a_resend_keeps_the_sent_start_s_reading() {
+    for lost in [false, true] {
+        let mut scene = Scene::new("gone-ahead-of-resend", "fis-read-latency");
+        let eligible = volume(&[]);
+        scene.replies(vec![
+            describes(&eligible),
+            describes(&eligible),
+            create(Some(CREATED), 0.0),
+            describes(&eligible),
+            start(None, 1.0),
+        ]);
+        scene.ready_at(T0 + 0.01, 1);
+        let handle = scene.case();
+        if lost {
+            handle.lose_at(T0 + 0.5);
+        } else {
+            handle.end_at(T0 + 0.5, 1);
+        }
+        let ran = scene.run();
+        assert_eq!(
+            scene.calls(),
+            [DESCRIBE, DESCRIBE, CREATE, DESCRIBE, START],
+            "lost {lost}: one start, and no check for a resend"
+        );
+        assert!(
+            ran.requested_ns.is_some(),
+            "lost {lost}: the sent start keeps its reading"
+        );
+        if lost {
+            let Some(Stopped::Failed(Failure::System(error))) = &ran.stopped else {
+                panic!("the look's error ends the run: {:?}", ran.stopped);
+            };
+            assert_eq!(error.errno(), Some(libc::ECHILD));
+            assert_eq!(ran.verdict(), held());
+        } else {
+            assert_eq!(ran.stopped, None);
+            assert_eq!(
+                ran.verdict(),
+                (
+                    "INCONCLUSIVE".to_owned(),
+                    "the case ended before the experiment started".to_owned()
+                )
+            );
+            assert_eq!(ran.status(), "FAILED_TO_INJECT");
+        }
+    }
 }
 
 /// The case log is made with mode 0644: under a umask of 0, which leaves every bit the open asks

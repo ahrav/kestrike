@@ -629,30 +629,6 @@ fn a_signal_stored_during_the_limit_s_reading_ends_the_call_unasked() {
     }
 }
 
-/// A call whose limit passes 2,147,483,647 ms, the range of the call's timeout, is refused with no
-/// call. Control: a limit of exactly that range is asked.
-#[test]
-fn a_call_past_the_timeout_s_range_is_refused() {
-    let delivered = Delivered::new();
-    let mut record = Record::new(&delivered);
-    for (seconds, asked) in [(2_147_483.647, true), (2_147_483.648, false)] {
-        let mut seam = Unread::at(100.0);
-        let got = call(
-            &mut seam,
-            &rules(2.0, seconds, None),
-            &mut record,
-            &words(),
-            None,
-        );
-        if asked {
-            assert_eq!(got, Ok(None), "{seconds}");
-        } else {
-            assert!(matches!(got, Err(Failure::Refused(_))), "{got:?}");
-        }
-        assert_eq!(seam.asked, usize::from(asked), "{seconds}");
-    }
-}
-
 /// A cut call takes its limit and then the time its child takes to be stopped and reaped, so a
 /// retry toward one deadline gets less time. Control: with no teardown the retry gets the rest.
 #[test]
@@ -782,7 +758,14 @@ fn the_call_s_cap_holds_to_the_nanosecond() {
         }
         let mut seam = Unread::at(100.0);
         let got = call(&mut seam, &rules, &mut record, &words(), None);
-        assert_eq!(got.is_ok(), admitted, "{seconds}: {got:?}");
+        if admitted {
+            assert_eq!(got, Ok(None), "{seconds}");
+        } else {
+            assert!(
+                matches!(got, Err(Failure::Refused(_))),
+                "{seconds}: {got:?}"
+            );
+        }
         assert_eq!(seam.asked, usize::from(admitted), "{seconds}");
     }
 }

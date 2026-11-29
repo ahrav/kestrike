@@ -37,7 +37,7 @@ use super::clock::Clock;
 pub(crate) const ANY: &str = "\0any";
 
 /// The maximum `limit` a seam call accepts.
-pub(crate) const BOUND: Duration = Duration::from_millis(2_147_483_647);
+const BOUND: Duration = Duration::from_millis(2_147_483_647);
 
 /// One reply: the words of the request it answers, its value, or none for a call that ended without
 /// one, and the time it takes.
@@ -163,9 +163,11 @@ impl Calls {
         let cut = reply.takes >= limit;
         let waited = clock.pass(record, if cut { limit } else { reply.takes });
         if cut || waited.is_err() {
-            let quiet = Delivered::new();
-            let mut unarmed = Record::new(&quiet);
-            clock.pass(&mut unarmed, reply.teardown)?;
+            if reply.takes > limit || waited.is_err() {
+                let quiet = Delivered::new();
+                let mut unarmed = Record::new(&quiet);
+                clock.pass(&mut unarmed, reply.teardown)?;
+            }
             waited?;
             record.read()?;
             return Ok(None);

@@ -382,18 +382,33 @@ fn the_mappings_file_is_a_regular_file_within_the_binder_s_byte_bound() {
                 panic!("{checked:?} is the refusal");
             };
             let sentence = sentence.to_str().expect("the sentence is UTF-8");
-            let name = scratch.path().file_name().and_then(OsStr::to_str);
-            let name = name.expect("the scratch directory's name is text");
-            let quoted = crate::fis_support::window::role().as_deref() == Some("quoted");
-            let parent = scratch.path().parent().and_then(Path::file_name);
-            assert_eq!(parent == Some(OsStr::new("it's a \\ \"dir")), quoted);
-            let parent = if quoted { "/it\\'s a \\\\ \"dir" } else { "" };
-            let head = "the mappings file cannot be read: [Errno 22] not a regular file: '/";
-            assert!(sentence.starts_with(head), "{sentence}");
-            assert!(
-                sentence.ends_with(&format!("{parent}/{name}/mappings'")),
-                "{sentence}"
+            let shown = path.to_str().expect("the scratch path is UTF-8");
+            let double = shown.contains('\'') && !shown.contains('"');
+            let quote = if double { '"' } else { '\'' };
+            let mut quoted = String::from(quote);
+            for character in shown.chars() {
+                if character == '\\' || character == quote {
+                    quoted.push('\\');
+                }
+                quoted.push(character);
+            }
+            quoted.push(quote);
+            assert_eq!(
+                sentence,
+                format!(
+                    "the mappings file cannot be read: [Errno 22] not a regular file: {quoted}"
+                )
             );
+            if crate::fis_support::window::role().as_deref() == Some("quoted") {
+                let parent = scratch.path().parent().and_then(Path::file_name);
+                assert_eq!(parent, Some(OsStr::new("it's a \\ \"dir")));
+                let name = scratch.path().file_name().and_then(OsStr::to_str);
+                let name = name.expect("the scratch directory's name is text");
+                assert!(
+                    sentence.ends_with(&format!("/it\\'s a \\\\ \"dir/{name}/mappings'")),
+                    "{sentence}"
+                );
+            }
             assert!(
                 plane.calls.log.is_empty(),
                 "nothing was described or injected"

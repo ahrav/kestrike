@@ -41,7 +41,6 @@ for name in KESTRIKE_FIS_TIMEOUT_US KESTRIKE_FIS_STARTED KESTRIKE_FIS_ENDED KEST
 done > "$state/variables"
 printf '%s\n' "$PATH" > "$state/path"
 for fd in /proc/$$/fd/*; do /usr/bin/readlink "$fd"; done > "$state/descriptors"
-/usr/bin/readlink /proc/$$/fd/0 > "$state/stdin"
 read -r stat < /proc/$$/stat
 printf '%s\n' "$stat" > "$state/stat"
 if [ "$2" = stays ]; then
@@ -514,9 +513,17 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
     let id_file = scratch.path().join("id");
     let begun = Instant::now();
     let id: libc::pid_t = loop {
-        let written = fs::read_to_string(&id_file).unwrap_or_default();
-        if let Some(id) = written.strip_suffix('\n').and_then(|id| id.parse().ok()) {
-            break id;
+        let written = match fs::read(&id_file) {
+            Ok(written) => written,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => panic!("{}: {error}", id_file.display()),
+        };
+        if let Some(digits) = written.strip_suffix(b"\n") {
+            let canonical =
+                !digits.is_empty() && digits[0] != b'0' && digits.iter().all(u8::is_ascii_digit);
+            assert!(canonical, "the case wrote no process ID: {written:?}");
+            let digits = std::str::from_utf8(digits).expect("digits are UTF-8");
+            break digits.parse().expect("the process ID fits");
         }
         assert!(
             begun.elapsed() < Duration::from_secs(20),
@@ -554,7 +561,7 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
     assert_eq!(again.raw_os_error(), Some(libc::ECHILD));
     // SAFETY: `pidfd_send_signal` takes the descriptor, the signal 0 and the flags by value, and a
     // null `siginfo_t` pointer that selects kernel-generated signal information.
-    let probe = unsafe {
+    let probe = || unsafe {
         libc::syscall(
             libc::SYS_pidfd_send_signal,
             process,
@@ -563,9 +570,17 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
             0,
         )
     };
+    let begun = Instant::now();
+    while probe() == 0 {
+        assert!(
+            begun.elapsed() < Duration::from_secs(20),
+            "the kernel releases the case's process"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(
-        (probe, std::io::Error::last_os_error().raw_os_error()),
-        (-1, Some(libc::ESRCH)),
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH),
         "the case's process is gone, so a signal to it would fail"
     );
     // SAFETY: `process` is a descriptor this case opened and closes once.
@@ -707,12 +722,12 @@ fn the_real_case_inherits_the_controller_s_standard_input() {
     let name = "fis_controller::lane_case::the_real_case_inherits_the_controller_s_standard_input";
     let Some(role) = role() else {
         let scratch = Scratch::new("lane-stdin");
-        let input = scratch.file("input", b"");
         let file = OpenOptions::new()
             .read(true)
             .write(true)
-            .open(&input)
-            .expect("the input opens");
+            .create_new(true)
+            .open(scratch.path().join("input"))
+            .expect("the input is made");
         let output = window_with_input(name, "stdin", &[], &[], std::process::Stdio::from(file));
         passed("stdin", &output);
         return;
@@ -757,6 +772,41 @@ fn the_real_case_inherits_the_controller_s_standard_input() {
             "two\n",
             "reserved {reserved}: the case reads from the offset the window left"
         );
+        assert_eq!(
+            inherited.stream_position().expect("the offset reads"),
+            8,
+            "reserved {reserved}: the case's read moved the window's own offset"
+        );
+    }
+}
+
+#[test]
+fn the_real_case_receives_an_empty_added_name_and_the_last_entry_of_a_name() {
+    let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+    for (label, added, prefix, entry) in [
+        ("empty", vec![pair("", "v")], &b"="[..], &b"=v"[..]),
+        (
+            "replaced",
+            vec![pair("GOOD", "v\0w"), pair("GOOD", "v")],
+            &b"GOOD="[..],
+            &b"GOOD=v"[..],
+        ),
+    ] {
+        let scratch = Scratch::new("lane-environment-entries");
+        let words = ["/usr/bin/cat", "/proc/self/environ"].map(OsString::from);
+        let mut case = start_under(Vec::new(), &words, &added, None, &scratch, "environ")
+            .expect("the case starts");
+        let delivered = Delivered::new();
+        let code = case
+            .wait(&mut Record::new(&delivered), Duration::from_secs(20))
+            .expect("the wait reads");
+        assert_eq!(code, Some(0), "{label}");
+        let written = fs::read(scratch.path().join("environ")).expect("the case reports");
+        let entries: Vec<&[u8]> = written
+            .split(|byte| *byte == 0)
+            .filter(|entry| entry.starts_with(prefix))
+            .collect();
+        assert_eq!(entries, [entry], "{label}: {written:?}");
     }
 }
 

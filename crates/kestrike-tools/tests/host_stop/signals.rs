@@ -266,9 +266,7 @@ fn an_ignored_sigchld_refuses_the_call_before_any_child_starts() {
             "sts get-caller-identity gave no answer: SIGCHLD is ignored, so the child's exit cannot be read"
         );
         assert!(!pid.exists(), "no child started");
-        let empty = place.join("empty");
-        fs::create_dir(&empty).expect("the directory is made");
-        let bare = vec![("PATH".into(), empty.into_os_string())];
+        let bare: Vec<(std::ffi::OsString, std::ffi::OsString)> = Vec::new();
         let call = Call {
             argv: &argv,
             retry: true,
@@ -281,7 +279,7 @@ fn an_ignored_sigchld_refuses_the_call_before_any_child_starts() {
         assert_eq!(
             failed.to_string(),
             "sts get-caller-identity gave no answer: SIGCHLD is ignored, so the child's exit cannot be read",
-            "the refusal comes ahead of the search of a PATH that holds no aws"
+            "the refusal takes precedence over an environment with no PATH to find aws on"
         );
         return;
     }
