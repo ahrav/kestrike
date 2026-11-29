@@ -3,9 +3,9 @@ use std::collections::BTreeSet;
 use super::RULES;
 use crate::gameday::facts::{Facts, Observed, RuleResult, reading};
 use crate::gameday::test_support::{
-    Fixture, Judging, Plant, aborted, budgets, control, controls, edits, field, field_mut, flood,
-    guardrail, int, list_mut, names, origin_rows, planted, receipt, replaced, results, simulation,
-    text, unenrolled, update, value, witness_rows,
+    Fixture, Judging, Plant, aborted, budgets, control, controls, edits, entry, field, field_mut,
+    flood, guardrail, int, list_mut, names, origin_rows, planted, receipt, replaced, results,
+    simulation, text, unenrolled, update, value, witness_rows,
 };
 use crate::json::{Object, Value, text_sorted};
 use crate::python::str_of;
@@ -18,7 +18,7 @@ const SAFETY: [&str; 5] = [
     "changes-hands-once",
 ];
 
-const UNGRADED: [&str; 6] = [
+pub(super) const UNGRADED: [&str; 6] = [
     "takeover",
     "others-keep-owner",
     "standby-again",
@@ -76,10 +76,6 @@ fn located(rule: &str) -> Value {
 
 type Grade = fn(&Observed<'_>, &Facts) -> RuleResult;
 
-fn rule_of<'r>(record: &'r Value, rule: &str) -> &'r Value {
-    field(field(record, "rules"), rule)
-}
-
 #[test]
 fn each_rule_has_controls_that_end_completed_disproven_naming_it_and_its_text() {
     let all = controls();
@@ -95,7 +91,7 @@ fn each_rule_has_controls_that_end_completed_disproven_naming_it_and_its_text() 
             let plant = edits(control.edits.clone());
             let record =
                 judging.assert_disproven(&planted(&[&plant]), &[control.rule], "COMPLETED");
-            let named = rule_of(&record, control.rule);
+            let named = entry(&record, control.rule);
             let label = format!("{} {}", control.rule, control.name);
             assert_eq!(
                 *field(named, "guardrail"),
@@ -424,7 +420,7 @@ fn history_from_takeover(ev: &mut Fixture) {
         .retain(|a| *field(a, "shard") != text("s1"));
 }
 
-fn drop_rel(rel: &'static str) -> impl Fn(&mut Fixture) {
+pub(super) fn drop_rel(rel: &'static str) -> impl Fn(&mut Fixture) {
     move |ev: &mut Fixture| ev.drop_file(rel)
 }
 
@@ -434,7 +430,6 @@ fn mark(rel: &'static str, changes: Vec<(&'static str, Value)>) -> impl Fn(&mut 
 
 #[test]
 fn an_unmet_reach_fails_to_inject_and_keeps_a_safety_violation() {
-    let roles_at = |at: i64| move |ev: &mut Fixture| update(ev.roles(), &[("time", int(at))]);
     let standby_state = |host: &'static str, key: &'static str, word: &'static str| {
         move |ev: &mut Fixture| {
             let standbys = field_mut(ev.roles(), "standbys");
@@ -472,10 +467,7 @@ fn an_unmet_reach_fails_to_inject_and_keeps_a_safety_violation() {
         };
         standbys.remove("h3").expect("h3 stands by");
     };
-    let another_request = |ev: &mut Fixture| {
-        let request = field_mut(ev.file("injection/stopped.json"), "request");
-        update(request, &[("identity", text("someone-else"))]);
-    };
+    let another_request = requested_by("someone-else");
     let keeps_standby = |ev: &mut Fixture| {
         let row = copied(
             ev,
@@ -507,7 +499,7 @@ fn an_unmet_reach_fails_to_inject_and_keeps_a_safety_violation() {
     let before = mark("injection/stopped.json", vec![("time", int(90))]);
     let after_run = mark("injection/stopped.json", vec![("time", int(5000))]);
     let at_end = mark("injection/stopped.json", vec![("time", int(400))]);
-    let (at_stop, after_stop) = (roles_at(110), roles_at(111));
+    let (at_stop, after_stop) = (read_at(110), read_at(111));
     let unmet: [(&str, Plant<'_>); 21] = [
         ("stands by for none", &stands_by_for_none),
         ("owns one", &owns_one),
@@ -564,7 +556,7 @@ fn an_unmet_reach_fails_to_inject_and_keeps_a_safety_violation() {
             "FAILED_TO_INJECT",
             "INCONCLUSIVE",
         );
-        let named = rule_of(&record, "others-keep-owner");
+        let named = entry(&record, "others-keep-owner");
         let seen = (
             field(named, "result").clone(),
             field(named, "guardrail").clone(),
@@ -594,7 +586,7 @@ fn an_unmet_reach_fails_to_inject_and_keeps_a_safety_violation() {
             "INCONCLUSIVE",
         );
         assert_eq!(
-            *field(rule_of(&record, "standby-again"), "guardrail"),
+            *field(entry(&record, "standby-again"), "guardrail"),
             Value::Null
         );
         let record = judging.assert_pair(
@@ -603,7 +595,7 @@ fn an_unmet_reach_fails_to_inject_and_keeps_a_safety_violation() {
             "INCONCLUSIVE",
         );
         assert_eq!(
-            *field(rule_of(&record, "others-keep-owner"), "guardrail"),
+            *field(entry(&record, "others-keep-owner"), "guardrail"),
             text(guardrail("others-keep-owner"))
         );
         let unshown = aborted("stop-not-shown", None, 130);
@@ -661,7 +653,7 @@ fn an_abort_mark_halts_and_keeps_a_contradiction() {
                 &["no-replacement-receipt"],
                 "HALTED",
             );
-            let named = rule_of(&record, "no-replacement-receipt");
+            let named = entry(&record, "no-replacement-receipt");
             assert_eq!(*field(named, "past_stop_condition"), Value::Bool(*past));
             let tail = if *past {
                 ", past its stop condition"
@@ -707,7 +699,7 @@ fn an_abort_mark_halts_and_keeps_a_contradiction() {
 #[test]
 fn owner_changes_after_an_early_roles_read_are_read() {
     let read_early = |ev: &mut Fixture| {
-        update(ev.roles(), &[("time", int(60))]);
+        read_at(60)(ev);
         let rows = [
             r#"{"time": 70, "owner": "h4", "standby": "h3", "generation": 5, "volume": "vol-s5", "attempts": 2}"#,
             r#"{"time": 90, "owner": "h3", "standby": "h4", "generation": 5, "volume": "vol-s5", "attempts": 3}"#,
@@ -726,22 +718,13 @@ fn no_activation_line(ev: &mut Fixture) {
 
 #[test]
 fn an_unobserved_rule_ends_completed_inconclusive() {
-    let never_requested = |ev: &mut Fixture| {
-        ev.rows("witness.jsonl")
-            .retain(|r| *field(r, "key") != text("img/k3"))
-    };
-    let drain_past_the_window = |ev: &mut Fixture| {
-        update(field_mut(ev.package(), "run"), &[("end", int(190))]);
-        ev.records("s4")
-            .retain(|v| !crate::python::equal(field(v, "time"), &int(180)));
-    };
     let rows: [(Plant<'_>, &[&str]); 3] = [
         (&no_activation_line, &["one-owner-per-tenure"]),
         (
             &never_requested,
             &["witness-first-hit", "no-origin-before-hit"],
         ),
-        (&drain_past_the_window, &["standby-again"]),
+        (&short_run, &["standby-again"]),
     ];
     for judging in Judging::both() {
         for (plant, rules) in &rows {
@@ -805,7 +788,7 @@ fn a_null_budget_with_no_working_value_leaves_its_rule_unobserved() {
             );
             if set == Value::Null {
                 assert_eq!(results(&record, "unobserved"), names(&[rule]));
-                assert_eq!(*field(rule_of(&record, rule), "guardrail"), Value::Null);
+                assert_eq!(*field(entry(&record, rule), "guardrail"), Value::Null);
             }
         }
     }
@@ -941,6 +924,28 @@ fn the_judge_takes_the_zone_the_coverage_and_the_revision_as_their_writers_decla
     }
 }
 
+pub(super) fn read_at(at: i64) -> impl Fn(&mut Fixture) {
+    move |ev: &mut Fixture| update(ev.roles(), &[("time", int(at))])
+}
+
+pub(super) fn requested_by(identity: &'static str) -> impl Fn(&mut Fixture) {
+    move |ev: &mut Fixture| {
+        let request = field_mut(ev.file("injection/stopped.json"), "request");
+        update(request, &[("identity", text(identity))]);
+    }
+}
+
+pub(super) fn kept(ev: &mut Fixture) {
+    ev.records("s1").truncate(1);
+    ev.activations("h2")
+        .retain(|a| *field(a, "shard") != text("s1"));
+}
+
+fn never_requested(ev: &mut Fixture) {
+    ev.rows("witness.jsonl")
+        .retain(|r| *field(r, "key") != text("img/k3"))
+}
+
 fn short_run(ev: &mut Fixture) {
     update(field_mut(ev.package(), "run"), &[("end", int(190))]);
     ev.records("s4")
@@ -976,22 +981,17 @@ fn an_unmet_reach_reads_witness_keys_of_shards_the_target_lost_and_the_guardrail
             "HALTED",
         );
         let flooded = flood(190.0, 100, "flood");
-        let cases: [(&str, Plant<'_>, &str, &str); 2] = [
-            (
-                "standby-again",
-                &unenrolled,
-                "standby-again",
-                "s1 names no enrolled standby",
-            ),
-            ("origin-load", &flooded, "origin-load", "holds"),
+        let cases: [(&str, Plant<'_>, &str); 2] = [
+            ("standby-again", &unenrolled, "s1 names no enrolled standby"),
+            ("origin-load", &flooded, "holds"),
         ];
-        for (rule, plant, _, words) in cases {
+        for (rule, plant, words) in cases {
             let record = judging.assert_pair(
                 &planted(&[&stands_by_for_none, plant]),
                 "FAILED_TO_INJECT",
                 "INCONCLUSIVE",
             );
-            let named = rule_of(&record, rule);
+            let named = entry(&record, rule);
             let seen = (
                 field(named, "result").clone(),
                 field(named, "guardrail").clone(),
@@ -1051,7 +1051,7 @@ fn the_drain_counts_nothing_at_or_after_the_run_windows_end() {
                 "{name}"
             );
             assert_eq!(
-                *field(rule_of(&record, "standby-again"), "guardrail"),
+                *field(entry(&record, "standby-again"), "guardrail"),
                 Value::Null,
                 "{name}"
             );
@@ -1062,11 +1062,6 @@ fn the_drain_counts_nothing_at_or_after_the_run_windows_end() {
 
 #[test]
 fn an_owned_shard_never_taken_over_starts_no_drain() {
-    let kept = |ev: &mut Fixture| {
-        ev.records("s1").truncate(1);
-        ev.activations("h2")
-            .retain(|a| *field(a, "shard") != text("s1"));
-    };
     let taken_over_at_the_window_end = |ev: &mut Fixture| {
         let later = copied(ev, "s1", 1, &[("time", int(400))]);
         let rows = ev.records("s1");
@@ -1093,7 +1088,7 @@ fn an_owned_shard_never_taken_over_starts_no_drain() {
                 &["takeover", "witness-first-hit"],
                 "COMPLETED",
             );
-            let named = rule_of(&record, "standby-again");
+            let named = entry(&record, "standby-again");
             let seen = (
                 field(named, "result").clone(),
                 field(named, "guardrail").clone(),
@@ -1127,7 +1122,7 @@ fn origin_load_grades_the_requests_from_the_stop_on_exactly() {
     for judging in Judging::both() {
         let record = judging.assert_pair(&planted(&[&early_burst]), "COMPLETED", "HELD");
         assert_eq!(
-            *field(rule_of(&record, "origin-load"), "guardrail"),
+            *field(entry(&record, "origin-load"), "guardrail"),
             Value::Null
         );
         let base: Vec<(f64, String)> = (0..120_u32)
@@ -1168,7 +1163,7 @@ fn origin_load_grades_the_requests_from_the_stop_on_exactly() {
         let detail = value(
             r#"["[165.1, 165.2) holds 2 origin requests in 0.1 s against the baseline's 1200 in 100 s"]"#,
         );
-        assert_eq!(*field(rule_of(&record, "origin-load"), "detail"), detail);
+        assert_eq!(*field(entry(&record, "origin-load"), "detail"), detail);
         judging.assert_pair(&planted(&[&tenths(&[165.05, 165.1])]), "COMPLETED", "HELD");
     }
 }
@@ -1188,10 +1183,6 @@ fn a_contradiction_outranks_an_unobserved_cause_inside_one_rule() {
             .expect("the hit of img/k2");
         update(hit, &[("host", text("h2"))]);
     };
-    let never = |ev: &mut Fixture| {
-        ev.rows("witness.jsonl")
-            .retain(|r| *field(r, "key") != text("img/k3"))
-    };
     for judging in Judging::both() {
         let both: [(&str, Vec<Plant<'_>>); 2] = [
             ("COMPLETED", vec![&h3_activates, &no_activation_line]),
@@ -1203,16 +1194,20 @@ fn a_contradiction_outranks_an_unobserved_cause_inside_one_rule() {
         for (status, plants) in both {
             let record =
                 judging.assert_disproven(&planted(&plants), &["one-owner-per-tenure"], status);
-            let named = rule_of(&record, "one-owner-per-tenure");
+            let named = entry(&record, "one-owner-per-tenure");
             assert_eq!(
                 *field(named, "guardrail"),
                 text(guardrail("one-owner-per-tenure")),
                 "{status}"
             );
         }
-        let record = judging.assert_pair(&planted(&[&never, &k2_on_h2]), "COMPLETED", "DISPROVEN");
+        let record = judging.assert_pair(
+            &planted(&[&never_requested, &k2_on_h2]),
+            "COMPLETED",
+            "DISPROVEN",
+        );
         assert_eq!(
-            *field(rule_of(&record, "witness-first-hit"), "result"),
+            *field(entry(&record, "witness-first-hit"), "result"),
             text("disproven")
         );
     }

@@ -816,6 +816,14 @@ pub(crate) struct Judging {
 }
 
 impl Judging {
+    pub(crate) fn blocked_alone() -> Self {
+        Self {
+            catalog: blocked_catalog(),
+            blocked: true,
+            profiles: profiles(),
+        }
+    }
+
     pub(crate) fn both() -> [Self; 2] {
         let profiles = profiles();
         [
@@ -912,7 +920,7 @@ fn outcome(judged: Result<Value, Refusal>) -> Judged {
         Ok(record) => {
             let data = encode(&record).expect("the record encodes");
             let written = std::str::from_utf8(&data).expect("the record is UTF-8");
-            let decoded = parse_unique(written).expect("the record decodes");
+            let decoded = parse_strict(written).expect("the record decodes");
             let same = text_sorted(&decoded) == text_sorted(&record);
             assert!(same, "the record's bytes decode to the record");
             let held = *field(&record, "verdict") == text("HELD");
@@ -937,6 +945,31 @@ fn recorded(judged: Judged) -> (i32, Value) {
     }
 }
 
+pub(crate) fn entry<'r>(record: &'r Value, rule: &str) -> &'r Value {
+    field(field(record, "rules"), rule)
+}
+
+pub(crate) fn result(record: &Value, rule: &str) -> Value {
+    field(entry(record, rule), "result").clone()
+}
+
+pub(crate) fn strings(list: &Value) -> Vec<String> {
+    match list {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(_) => str_of(item).to_string(),
+                other => panic!("expected a string, got {other:?}"),
+            })
+            .collect(),
+        other => panic!("expected a list, got {other:?}"),
+    }
+}
+
+pub(crate) fn detail(record: &Value, rule: &str) -> Vec<String> {
+    strings(field(entry(record, rule), "detail"))
+}
+
 pub(crate) fn names(rules: &[&str]) -> BTreeSet<String> {
     rules.iter().map(|rule| (*rule).to_owned()).collect()
 }
@@ -959,16 +992,13 @@ pub(crate) fn holds(_: &Observed<'_>, _: &Facts) -> RuleResult {
 }
 
 pub(crate) fn replaced(rule: &str) -> Vec<Rule> {
-    RULES
-        .iter()
-        .map(|row| {
-            if row.name == rule {
-                row.graded_by(Evaluator::new(holds, Span::Run))
-            } else {
-                *row
-            }
-        })
-        .collect()
+    let mut rules = RULES.to_vec();
+    let row = rules
+        .iter_mut()
+        .find(|row| row.name == rule)
+        .unwrap_or_else(|| panic!("no rule is named {rule}"));
+    *row = row.graded_by(Evaluator::new(holds, Span::Run));
+    rules
 }
 
 const GUARDED: [(&str, usize); 8] = [
@@ -992,7 +1022,10 @@ pub(crate) fn guardrail(rule: &str) -> &'static str {
 
 pub(crate) fn origin_rows(rows: Vec<(f64, String)>) -> impl Fn(&mut Fixture) + use<> {
     let mut rows = rows;
-    rows.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    rows.sort_by(|a, b| {
+        let by_time = a.0.partial_cmp(&b.0).expect("a finite time");
+        by_time.then_with(|| a.1.cmp(&b.1))
+    });
     let rows: Vec<Value> = rows
         .into_iter()
         .map(|(at, key)| {
