@@ -154,7 +154,15 @@ impl<C: Case> Episode<'_, C> {
             self.deadlines
                 .nap(seam.clocks(), record, &[Some(deadline)])?;
         };
-        self.stop_listed(seam, record, &merged)
+        let bound = merged.iter().any(|found| mine(found, token.as_ref()));
+        self.stop_listed(seam, record, &merged)?;
+        // The merge keeps the last row of an ID, so a later row under another tag can displace the
+        // row under the start's token; if that row was the only token match, the fault's end stays
+        // unconfirmed.
+        if !bound {
+            self.insert("fault_end_unconfirmed", Value::Bool(true));
+        }
+        Ok(())
     }
 
     pub(super) fn stop_listed<S: Seam>(

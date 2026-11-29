@@ -2014,7 +2014,7 @@ fn a_failure_behind_the_first_listed_stop_leaves_the_live_ids_unnamed_and_the_en
 }
 
 #[test]
-fn a_listing_that_names_the_start_s_id_again_under_another_tag_ends_the_discovery_unbound() {
+fn a_listing_that_names_the_start_s_id_again_under_another_tag_keeps_the_fault_s_end_unconfirmed() {
     let mut scene = Scene::new("clean-retagged", LATENCY);
     let cleaned = scene.cleaned(Run {
         aws: Aws {
@@ -2039,8 +2039,29 @@ fn a_listing_that_names_the_start_s_id_again_under_another_tag_ends_the_discover
     assert_eq!(cleaned.stopped.first().map(String::as_str), Some("EXP1"));
     assert_eq!(cleaned.restoration, Some(true));
     assert!(
+        cleaned.unconfirmed(),
+        "a start no merged row binds keeps the fault's end unconfirmed: {:?}",
+        cleaned.section
+    );
+
+    let mut scene = Scene::new("clean-tagged-once", LATENCY);
+    let cleaned = scene.cleaned(Run {
+        aws: Aws {
+            discovery_pages: Some(vec![page("", &["own"])]),
+            experiment_pages: Some(vec![Page {
+                own_status: "stopped",
+                ..page("", &["own"])
+            }]),
+            ..lost_start()
+        },
+        ..Run::default()
+    });
+    settled(&cleaned);
+    assert_eq!(cleaned.text("experiment_id"), "EXP1");
+    assert_eq!(cleaned.restoration, Some(true));
+    assert!(
         !cleaned.unconfirmed(),
-        "with the start unbound and restored nothing keeps the fault's end unconfirmed: {:?}",
+        "the control arm: a start its one row binds, ended and restored, is confirmed: {:?}",
         cleaned.section
     );
 }
