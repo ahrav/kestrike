@@ -515,7 +515,10 @@ fn pin_gives_the_version_and_the_digest_and_faults_without_a_version() {
         record(unset),
     ]);
     let pinned = pin(&fake, RecordKind::Policy).expect("a null version is pinned");
-    assert_eq!(members(&pinned).get("version"), Some(&Value::Null));
+    let mut expected = Object::new();
+    expected.insert("version", Value::Null);
+    expected.insert("sha256", Value::String("0".repeat(64).into()));
+    assert_eq!(pinned, Value::Object(expected));
 }
 
 #[test]
@@ -599,6 +602,14 @@ fn build_keeps_an_unedited_record_and_relogs_an_edited_one() {
             kind.name()
         );
         assert!(
+            equal(
+                &Value::Array(entries[..committed_entries.len()].to_vec()),
+                &Value::Array(committed_entries.to_vec())
+            ),
+            "{} keeps its committed entries",
+            kind.name()
+        );
+        assert!(
             equal(entries.last().expect("an entry"), &pinned),
             "{}",
             kind.name()
@@ -612,6 +623,10 @@ fn build_keeps_an_unedited_record_and_relogs_an_edited_one() {
         committed_policies.len(),
         "the policy keeps its version"
     );
+    assert!(equal(
+        &Value::Array(policies[..policies.len() - 1].to_vec()),
+        &Value::Array(committed_policies[..committed_policies.len() - 1].to_vec())
+    ));
     let policy_pin = pin(&kept, RecordKind::Policy).expect("a version");
     assert!(equal(policies.last().expect("an entry"), &policy_pin));
     assert!(!equal(
@@ -710,16 +725,20 @@ fn load_passes_on_the_fault_of_a_read() {
 }
 
 #[test]
-fn load_refuses_a_record_in_utf16_as_no_json() {
+fn load_refuses_a_record_in_utf16_or_utf32_as_no_json() {
     let scratch = Scratch::new("records-utf16");
     copy_records(&scratch.0);
     let frame = scratch.0.join("frame.json");
     let text = fs::read_to_string(&frame).expect("the frame reads");
-    let mut data = vec![0xff, 0xfe];
-    data.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
-    fs::write(&frame, data).expect("the frame is written");
-    let refusal = load(&scratch.0).expect_err("the frame is refused");
-    assert_eq!(cut(refusal.sentence(), &scratch.0), "frame is not JSON: ");
+    let mut sixteen = vec![0xff, 0xfe];
+    sixteen.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    let mut thirty_two = vec![0xff, 0xfe, 0, 0];
+    thirty_two.extend(text.chars().flat_map(|code| u32::from(code).to_le_bytes()));
+    for data in [sixteen, thirty_two] {
+        fs::write(&frame, data).expect("the frame is written");
+        let refusal = load(&scratch.0).expect_err("the frame is refused");
+        assert_eq!(cut(refusal.sentence(), &scratch.0), "frame is not JSON: ");
+    }
     fs::write(&frame, text).expect("the frame is written");
     assert!(load(&scratch.0).is_ok(), "the same record in UTF-8 loads");
 }
