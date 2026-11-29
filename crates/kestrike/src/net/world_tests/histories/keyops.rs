@@ -171,6 +171,26 @@
 //! check: it skips the close, the open owner keeps the promise, and the
 //! check fails it through the rule.
 //!
+//! K10 starts from the deadline rule `k1-publish-expired` starts from, for a
+//! lookup (the oracle's rule for a hit at or past the deadline):
+//! `k10-lookup-at-deadline` publishes the replacement with a deadline at a
+//! whole second, leases it under a storage sample one second below the
+//! deadline, and then looks it up under a sample equal to the deadline and
+//! under one a second past it. Each lookup is refused `Expired`, and a GET
+//! served under the held sample misses. `k10-lookup-below-deadline` takes
+//! its sample one tick below the deadline: the lookup is leased and the
+//! GET reads the replacement exactly. Each K10 control gives one judged
+//! step the check of the other side of the deadline:
+//! `k10-lookup-below-judged-at-deadline` judges the lookup one tick below
+//! the deadline as one at it, `k10-get-below-judged-past-deadline` judges
+//! the GET served one tick below the deadline as one past it,
+//! `k10-get-bytes-judged-missed-past-deadline` judges that GET's bytes as
+//! those of a GET past the deadline that ended `Missing`,
+//! `k10-lookup-at-judged-below-deadline` judges the lookup at the deadline
+//! as one below it, and `k10-lookup-below-judged-after-invalidation`
+//! judges the lookup one tick below the deadline after an acknowledged
+//! invalidation removed the version.
+//!
 //! Each control runs its history's check where the fault never formed, so
 //! the outcome the check forbids happens and the check fails it through its
 //! rule: an invalidation skipped, a live deadline, a publication after the
@@ -181,8 +201,11 @@
 //! acknowledges, a search and a GET of a published version that stays
 //! the key's mapping, a kept placement the open owner grants, a
 //! placement the open owner promised, judged as the answer to a promise
-//! after the close, and a granted placement that keeps its claim, judged
-//! as a `Closed` answer.
+//! after the close, a granted placement that keeps its claim, judged
+//! as a `Closed` answer, a lookup and a GET one tick below the deadline,
+//! judged as at or past it, a lookup at the deadline, judged as one
+//! below it, and a lookup of a version an invalidation removed, judged as
+//! one of the live version.
 
 use crate::index::ShardIndex;
 use crate::storage::device::sim::Fault;
@@ -243,15 +266,26 @@ const PLACEMENT_PROMISED: &str = "a two-extent placement was promised";
 const PLACEMENT_REVOKED: &str = "an invalidation revoked the placement";
 const PLACEMENT_REFUSED: &str = "the closed owner refused the placement";
 const PROMISE_REFUSED: &str = "the closed owner refused the promise";
+const EXPIRING_PUBLISHED: &str = "replacement published with a deadline at a whole second";
+const LEASED_BEFORE: &str = "a lookup a second below the deadline leased the version";
+const NO_LEASE_AT: &str = "a lookup at the deadline returned no lease";
+const NO_LEASE_PAST: &str = "a lookup a second past the deadline returned no lease";
+const LEASED_ONE_BELOW: &str = "a lookup one tick below the deadline leased the version";
+const LIVE_GET_DELIVERED: &str = "the GET one tick below the deadline completed with bytes";
+const OWNER_SAMPLED_PAST: &str = "an owner turn took its last sample a second past the deadline";
+const OWNER_SAMPLED_BELOW: &str = "an owner turn took its last sample one tick below the deadline";
 
 /// The obligation each key-operation check's mark judges.
-pub(super) const CHECKS: [(&str, Obligation); 22] = [
+pub(super) const CHECKS: [(&str, Obligation); 25] = [
     (INVALIDATE_REFUSED, Obligation::History),
     (INVALIDATE_ACKNOWLEDGED, Obligation::History),
     (LIMIT_REFUSED, Obligation::History),
     (BELOW_LEASED, Obligation::History),
     (CLOSED_REFUSED, Obligation::History),
     (OPEN_ADMITTED, Obligation::History),
+    (NO_LEASE_AT, Obligation::History),
+    (NO_LEASE_PAST, Obligation::History),
+    (LEASED_ONE_BELOW, Obligation::Bytes),
     (RECEIVE_REFUSED, Obligation::History),
     (SPACE_REFUSED, Obligation::Custody),
     (ROOM_GRANTED, Obligation::Custody),
@@ -1751,12 +1785,31 @@ fn search_after_publication(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 
 /// After eviction, a GET of key 1 must end `Missing`.
 fn key_missed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    get_missed(world, REMOVED_HIT, "fresh GET missed")
+}
+
+/// Judges the fresh GET of a key with no version to serve.
+fn get_missed(world: &mut Mixed<'_, '_, '_>, rule: &'static str, ended: &'static str) -> u64 {
     let (outcome, bytes) = fresh_result(world);
+    missed(world, outcome, &bytes, rule, ended)
+}
+
+/// Judges `outcome` and `bytes` as the ending of a GET of a key with no
+/// version to serve: a complete read or any delivered byte fails through
+/// `rule`, and an ending other than `Missing` leaves the premise `ended`
+/// unformed.
+fn missed(
+    world: &mut Mixed<'_, '_, '_>,
+    outcome: Option<Outcome>,
+    bytes: &[u8],
+    rule: &'static str,
+    ended: &'static str,
+) -> u64 {
     if outcome == Some(Outcome::Complete) || !bytes.is_empty() {
-        return fail(world, Obligation::History, REMOVED_HIT);
+        return fail(world, Obligation::History, rule);
     }
     if outcome != Some(Outcome::Missing) {
-        return unformed(world, "fresh GET missed");
+        return unformed(world, ended);
     }
     mark(world, "fresh GET missed")
 }
@@ -2084,6 +2137,284 @@ const BELOW_WITNESSES: &[&str] = &[
     BELOW_LEASED,
     "the incumbent stayed exact",
 ];
+/// Storage ticks in a second: a record keeps its deadline in whole seconds.
+const SECOND: u64 = 1_000_000_000;
+
+/// Whole seconds between the publication's second and the K10 deadline.
+const LOOKUP_EXPIRY_S: u64 = 3;
+
+/// Publishes the written fill with a deadline at a whole second, more than
+/// two seconds ahead of world time. A refused publication, or a deadline
+/// that is neither, leaves the premise unformed.
+fn publish_whole_second(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let fill = world.history.fill.take().expect("a written fill");
+    let deadline = (ticks(now) / SECOND + LOOKUP_EXPIRY_S) * SECOND;
+    world.history.deadline = deadline;
+    let published = world
+        .scene
+        .owner
+        .publish_fill(fill, deadline, 2, &mut budget())
+        .is_ok();
+    world.owner_due = now;
+    let whole = deadline.is_multiple_of(SECOND) && ticks(now) + 2 * SECOND < deadline;
+    if !(published && whole) {
+        return unformed(world, EXPIRING_PUBLISHED);
+    }
+    mark(world, EXPIRING_PUBLISHED)
+}
+
+/// Holds the owner's storage clock at `sample` for every later owner-side
+/// turn, sets the storage's sample to it for this step and looks key 1 up
+/// on a new reader of the owner's storage, whose lease is released at once.
+/// `None` when the storage refused the reader. The step that judges a
+/// lookup sets the sample and looks up in one call, so no owner turn can
+/// sweep the version away between the two.
+fn looked_up_at(world: &mut Mixed<'_, '_, '_>, sample: u64) -> Option<Result<(), LookupError>> {
+    world.history.clock = Some(sample);
+    let storage = world.storage();
+    crate::storage::owner_fixture::set_clock(storage, &[Some(sample)]);
+    let mut reader = storage.register().ok()?;
+    Some(reader.lookup(&key(1), 2, &mut budget()).map(drop))
+}
+
+/// The premise that the version was live and leased before it expired:
+/// under a sample one second below the deadline the lookup is leased.
+fn leased_before(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let sample = world.history.deadline - SECOND;
+    if looked_up_at(world, sample) != Some(Ok(())) {
+        return unformed(world, LEASED_BEFORE);
+    }
+    mark(world, LEASED_BEFORE)
+}
+
+/// Judges one lookup under `sample`, at or past the deadline: a lease is
+/// the violation, `Expired` marks `check`, and any other answer leaves the
+/// premise `answered` unformed.
+fn no_lease_at(
+    world: &mut Mixed<'_, '_, '_>,
+    sample: u64,
+    (answered, check): (&'static str, &'static str),
+) -> u64 {
+    match looked_up_at(world, sample) {
+        Some(Ok(())) => fail(world, Obligation::History, "a hit at or past the deadline"),
+        Some(Err(LookupError::Expired)) => mark(world, check),
+        _ => unformed(world, answered),
+    }
+}
+
+/// Looks the version up under a sample equal to the deadline and then under
+/// a sample one second past it, which every later owner-side turn keeps.
+fn no_lease_at_or_past(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let deadline = world.history.deadline;
+    let at = (
+        "the lookup at the deadline answered a lease or Expired",
+        NO_LEASE_AT,
+    );
+    if no_lease_at(world, deadline, at) == 0 {
+        return 0;
+    }
+    let past = (
+        "the lookup a second past the deadline answered a lease or Expired",
+        NO_LEASE_PAST,
+    );
+    no_lease_at(world, deadline + SECOND, past)
+}
+
+/// The premise a GET past the deadline leaves unformed when it ends
+/// neither `Complete` nor `Missing`.
+const PAST_GET_ENDED: &str = "the GET under the sample past the deadline ended Complete or Missing";
+
+/// Judges the fresh GET as one the owner served past the deadline, once
+/// the premise `sampled` forms: the history holds the owner's clock at
+/// `held`, and an owner turn armed that tick and left it as the platform's
+/// last sample. A complete read or any delivered byte is the violation,
+/// and the GET must end `Missing` with no bytes.
+fn missed_under(world: &mut Mixed<'_, '_, '_>, held: u64, sampled: &'static str) -> u64 {
+    let formed = world.history.clock == Some(held) && super::expiry_samples::sampled(world, held);
+    if premised(world, formed, sampled) == 0 {
+        return 0;
+    }
+    get_missed(world, "a hit at or past the deadline", PAST_GET_ENDED)
+}
+
+/// Judges the GET served under the sample held one second past the
+/// deadline.
+fn no_read_past(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let held = world.history.deadline + SECOND;
+    missed_under(world, held, OWNER_SAMPLED_PAST)
+}
+
+/// A control: the GET served under the sample held one tick below the
+/// deadline, which reads the live version, is judged as one served past
+/// the deadline.
+fn below_read_judged_past(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let held = world.history.deadline - 1;
+    missed_under(world, held, OWNER_SAMPLED_BELOW)
+}
+
+/// A control: the bytes the GET served one tick below the deadline
+/// delivered are judged as those of a GET past the deadline that ended
+/// `Missing`, so the delivered bytes alone fail the check.
+fn bytes_judged_missed_past(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let (outcome, bytes) = fresh_result(world);
+    if outcome != Some(Outcome::Complete) || bytes.is_empty() {
+        return unformed(world, LIVE_GET_DELIVERED);
+    }
+    mark(world, LIVE_GET_DELIVERED);
+    let missing = Some(Outcome::Missing);
+    missed(
+        world,
+        missing,
+        &bytes,
+        "a hit at or past the deadline",
+        PAST_GET_ENDED,
+    )
+}
+
+/// Judges one lookup under `sample`, below the deadline, where the version
+/// is live: a lease marks the check, `Expired` or `Missing` is the
+/// violation, and any other answer leaves the premise unformed.
+fn leased_below(world: &mut Mixed<'_, '_, '_>, sample: u64) -> u64 {
+    match looked_up_at(world, sample) {
+        Some(Ok(())) => mark(world, LEASED_ONE_BELOW),
+        Some(Err(LookupError::Expired | LookupError::Missing)) => fail(
+            world,
+            Obligation::Bytes,
+            "a sample below the deadline missed the live version",
+        ),
+        _ => unformed(
+            world,
+            "the lookup one tick below the deadline answered a lease, Expired or Missing",
+        ),
+    }
+}
+
+/// The lookup under a sample one tick below the deadline, the last sample
+/// at which the version is live: it must be leased.
+fn leased_one_below(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let sample = world.history.deadline - 1;
+    leased_below(world, sample)
+}
+
+/// A control: the lookup one tick below the deadline, which is leased, is
+/// judged as one at the deadline.
+fn below_judged_at(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let sample = world.history.deadline - 1;
+    let at = (
+        "the lookup one tick below the deadline answered a lease or Expired",
+        NO_LEASE_AT,
+    );
+    no_lease_at(world, sample, at)
+}
+
+/// A control: the lookup at the deadline, which is refused `Expired`, is
+/// judged as one below the deadline.
+fn at_judged_below(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let sample = world.history.deadline;
+    leased_below(world, sample)
+}
+
+/// A control: an acknowledged invalidation removes the version ahead of the
+/// lookup one tick below the deadline, which then answers `Missing` and is
+/// judged as the lookup of the live version.
+fn removed_judged_below(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if invalidate_open(world, now) == 0 {
+        return 0;
+    }
+    leased_one_below(world, now)
+}
+
+const K10_AT_DEADLINE: [Step; 7] = [
+    step("fill-replacement", always, fill_b),
+    step("publish-expiring", fill_written, publish_whole_second),
+    step("lookup-before-deadline", always, leased_before),
+    step("lookup-at-and-past-deadline", always, no_lease_at_or_past),
+    step("past-deadline-get", active_put, fresh_get),
+    step("past-deadline-read", fresh_decided, no_read_past),
+    JUDGE,
+];
+
+const K10_BELOW_DEADLINE: [Step; 7] = [
+    step("fill-replacement", always, fill_b),
+    step("publish-expiring", fill_written, publish_whole_second),
+    step("lookup-before-deadline", always, leased_before),
+    step("lookup-below-deadline", always, leased_one_below),
+    step("below-deadline-get", active_put, fresh_get),
+    step("below-deadline-read", fresh_decided, fresh_exact_b),
+    JUDGE,
+];
+
+/// A control: the sibling's live lookup takes the check of a lookup at the
+/// deadline, which fails its lease through the rule.
+const K10_BELOW_JUDGED_AT: [Step; 7] = replaced(
+    K10_BELOW_DEADLINE,
+    "lookup-below-deadline",
+    step("lookup-below-judged-at-deadline", always, below_judged_at),
+);
+
+/// A control: the sibling's GET, which reads the live version, takes the
+/// check of a GET past the deadline, which fails its complete read through
+/// the rule.
+const K10_BELOW_READ_JUDGED_PAST: [Step; 7] = replaced(
+    K10_BELOW_DEADLINE,
+    "below-deadline-read",
+    step(
+        "below-deadline-read-judged-past",
+        fresh_decided,
+        below_read_judged_past,
+    ),
+);
+
+/// A control: the bytes of the sibling's GET take the check of a GET past
+/// the deadline under a `Missing` ending, which fails them through the
+/// rule.
+const K10_BELOW_BYTES_JUDGED_MISSED: [Step; 7] = replaced(
+    K10_BELOW_DEADLINE,
+    "below-deadline-read",
+    step(
+        "below-deadline-bytes-judged-missed",
+        fresh_decided,
+        bytes_judged_missed_past,
+    ),
+);
+
+/// A control: the lookup at the deadline takes the check of a lookup below
+/// it, which fails the `Expired` answer through its rule.
+const K10_AT_JUDGED_BELOW: [Step; 7] = replaced(
+    K10_AT_DEADLINE,
+    "lookup-at-and-past-deadline",
+    step("lookup-at-judged-below-deadline", always, at_judged_below),
+);
+
+/// A control: an invalidation ahead of the sibling's lookup removes the
+/// version, and the below-deadline check fails the `Missing` answer
+/// through its rule.
+const K10_BELOW_REMOVED: [Step; 7] = replaced(
+    K10_BELOW_DEADLINE,
+    "lookup-below-deadline",
+    step(
+        "invalidate-lookup-below-deadline",
+        always,
+        removed_judged_below,
+    ),
+);
+
+const AT_DEADLINE_WITNESSES: &[&str] = &[
+    EXPIRING_PUBLISHED,
+    LEASED_BEFORE,
+    NO_LEASE_AT,
+    NO_LEASE_PAST,
+    OWNER_SAMPLED_PAST,
+    "fresh GET missed",
+];
+
+const BELOW_DEADLINE_WITNESSES: &[&str] = &[
+    EXPIRING_PUBLISHED,
+    LEASED_BEFORE,
+    LEASED_ONE_BELOW,
+    "qualified exact read",
+];
+
 const OPEN_WITNESSES: &[&str] = &[READER_REGISTERED, "replacement filled", OPEN_ADMITTED];
 const EVICTED_WITNESSES: &[&str] = &[
     "replacement filled",
@@ -2208,6 +2539,10 @@ const AFTER_PUBLICATION_WITNESSES: &[&str] = &[
 
 const KEYED: &[Obligation] = &[Obligation::History];
 
+/// A history that also judges a lookup below the deadline, whose check
+/// fails under `Bytes`.
+const KEYED_LIVE: &[Obligation] = &[Obligation::History, Obligation::Bytes];
+
 const KEYED_PUBLISHED: &[Obligation] = &[Obligation::History, Obligation::Progress];
 const FILLED: &[&str] = &["replacement filled"];
 const PUBLISHED: &[&str] = &["replacement published"];
@@ -2233,7 +2568,7 @@ const fn cramped(history: History) -> History {
 
 const HALF: &[&str] = &[HALF_RECEIVED];
 
-pub(super) const KEYOPS: [History; 50] = [
+pub(super) const KEYOPS: [History; 57] = [
     keyed(
         "k1-publish-admitted",
         &K1_ADMITTED,
@@ -2620,6 +2955,91 @@ pub(super) const KEYOPS: [History; 50] = [
         ),
         &[OWNER_OPEN],
     )),
+    history(
+        "k10-lookup-at-deadline",
+        &K10_AT_DEADLINE,
+        AT_DEADLINE_WITNESSES,
+        KEYED,
+        Expect::Pass,
+    ),
+    history(
+        "k10-lookup-below-deadline",
+        &K10_BELOW_DEADLINE,
+        BELOW_DEADLINE_WITNESSES,
+        KEYED_LIVE,
+        Expect::Pass,
+    ),
+    control(
+        history(
+            "k10-lookup-below-judged-at-deadline",
+            &K10_BELOW_JUDGED_AT,
+            BELOW_DEADLINE_WITNESSES,
+            KEYED_LIVE,
+            Expect::Violation(Obligation::History, "a hit at or past the deadline"),
+        ),
+        &[EXPIRING_PUBLISHED, LEASED_BEFORE],
+    ),
+    control(
+        history(
+            "k10-get-below-judged-past-deadline",
+            &K10_BELOW_READ_JUDGED_PAST,
+            BELOW_DEADLINE_WITNESSES,
+            KEYED_LIVE,
+            Expect::Violation(Obligation::History, "a hit at or past the deadline"),
+        ),
+        &[
+            EXPIRING_PUBLISHED,
+            LEASED_BEFORE,
+            LEASED_ONE_BELOW,
+            OWNER_SAMPLED_BELOW,
+        ],
+    ),
+    control(
+        history(
+            "k10-get-bytes-judged-missed-past-deadline",
+            &K10_BELOW_BYTES_JUDGED_MISSED,
+            BELOW_DEADLINE_WITNESSES,
+            KEYED_LIVE,
+            Expect::Violation(Obligation::History, "a hit at or past the deadline"),
+        ),
+        &[
+            EXPIRING_PUBLISHED,
+            LEASED_BEFORE,
+            LEASED_ONE_BELOW,
+            LIVE_GET_DELIVERED,
+        ],
+    ),
+    control(
+        history(
+            "k10-lookup-at-judged-below-deadline",
+            &K10_AT_JUDGED_BELOW,
+            AT_DEADLINE_WITNESSES,
+            KEYED_LIVE,
+            Expect::Violation(
+                Obligation::Bytes,
+                "a sample below the deadline missed the live version",
+            ),
+        ),
+        &[EXPIRING_PUBLISHED, LEASED_BEFORE],
+    ),
+    control(
+        history(
+            "k10-lookup-below-judged-after-invalidation",
+            &K10_BELOW_REMOVED,
+            BELOW_DEADLINE_WITNESSES,
+            KEYED_LIVE,
+            Expect::Violation(
+                Obligation::Bytes,
+                "a sample below the deadline missed the live version",
+            ),
+        ),
+        &[
+            EXPIRING_PUBLISHED,
+            LEASED_BEFORE,
+            INVALIDATE_ACKNOWLEDGED,
+            MAPPING_REMOVED,
+        ],
+    ),
 ];
 
 #[cfg(test)]
@@ -2782,6 +3202,31 @@ mod tests {
                 History,
                 "a fill admitted after the cache closed",
             ),
+            (
+                "k10-lookup-below-judged-at-deadline",
+                History,
+                "a hit at or past the deadline",
+            ),
+            (
+                "k10-get-below-judged-past-deadline",
+                History,
+                "a hit at or past the deadline",
+            ),
+            (
+                "k10-get-bytes-judged-missed-past-deadline",
+                History,
+                "a hit at or past the deadline",
+            ),
+            (
+                "k10-lookup-at-judged-below-deadline",
+                Obligation::Bytes,
+                "a sample below the deadline missed the live version",
+            ),
+            (
+                "k10-lookup-below-judged-after-invalidation",
+                Obligation::Bytes,
+                "a sample below the deadline missed the live version",
+            ),
         ];
         let controls: Vec<_> = KEYOPS
             .iter()
@@ -2932,6 +3377,30 @@ mod tests {
             .filter(|history| history.name.starts_with("k9-"))
             .collect();
         assert_eq!(family.len(), 9);
+        for declared in family {
+            for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+                assert_eq!(
+                    super::super::tests::first_failure(declared.name, root),
+                    declared.expect.failure(),
+                    "{} at {root}",
+                    declared.name
+                );
+                super::super::tests::ends_as_declared_at(declared, root);
+            }
+        }
+    }
+
+    /// Under three pinned roots, each history of the deadline family
+    /// records the first failure it declares: the controls their rule, the
+    /// two passing histories none. Each recorded bundle ends as declared
+    /// and replays equal.
+    #[test]
+    fn the_deadline_family_ends_as_declared_under_pinned_roots() {
+        let family: Vec<_> = KEYOPS
+            .iter()
+            .filter(|history| history.name.starts_with("k10-"))
+            .collect();
+        assert_eq!(family.len(), 7);
         for declared in family {
             for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
                 assert_eq!(
