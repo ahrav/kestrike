@@ -934,20 +934,15 @@ fn a_link_at_the_observer_log_s_or_the_receipt_s_name_is_rejected_at_constructio
     );
 }
 
-/// A signal that stands when the target check refuses its targets ends the run with the
-/// interruption and records nothing: the section holds no first failure, where the same refusal
-/// with no signal is recorded as INVALID. The refusal comes from the first describe's reply, which
-/// takes half a second, and the signal at the time the control's run ended, so the run read no
-/// signal at its entry and the describe was asked for.
 #[test]
 fn a_signal_that_stands_at_a_refusal_returns_the_interruption_and_records_no_failure() {
     let arrange = |scene: &mut Scene| {
-        scene.replies(vec![describe(
-            Some(crate::fis_support::episode::described(&[volume(&[(
-                "Tags", "[]",
-            )])])),
-            0.5,
-        )]);
+        scene.replies(vec![describes(&volume(&[]))]);
+        scene
+            .plane
+            .clock
+            .post_at(T0 + 0.2, scene.path("mappings"), Post::Remove);
+        scene.ready_at(T0 + 0.5, 1);
     };
     let mut control = Scene::new("signal-at-refusal", "fis-read-latency");
     arrange(&mut control);
@@ -955,6 +950,10 @@ fn a_signal_that_stands_at_a_refusal_returns_the_interruption_and_records_no_fai
     assert_eq!(ran.stopped, None);
     let (verdict, reason) = ran.verdict();
     assert_eq!(verdict, "INVALID", "{reason}");
+    assert!(
+        reason.starts_with("the mappings file cannot be read"),
+        "{reason}"
+    );
     assert_eq!(control.calls(), [DESCRIBE]);
     let ended = control.plane.clock.now();
     let mut scene = Scene::new("signal-at-refusal", "fis-read-latency");
@@ -966,12 +965,13 @@ fn a_signal_that_stands_at_a_refusal_returns_the_interruption_and_records_no_fai
         .clock
         .signal_at(ended as f64 / 1e9, Signal::Terminate, delivered);
     let ran = scene.run();
+    assert_eq!(scene.calls(), [DESCRIBE], "the refused check asks nothing");
+    assert!(ran.started, "the case had started");
     assert_eq!(
-        scene.plane.calls.left(),
-        0,
-        "the describe was asked for ahead of the signal, which came at its end"
+        scene.plane.clock.now(),
+        ended,
+        "the twin ran to the control's end"
     );
-    assert!(scene.plane.starts.log.is_empty(), "no case started");
     assert_eq!(
         ran.stopped,
         Some(Stopped::Failed(Failure::Interrupted(Interrupted(
@@ -983,6 +983,7 @@ fn a_signal_that_stands_at_a_refusal_returns_the_interruption_and_records_no_fai
         held(),
         "nothing is recorded beside the interruption"
     );
+    assert_eq!(ran.status(), "NOT_STARTED");
 }
 
 /// A case's start that fails is the run's error: the episode holds no case and no run deadline, one
@@ -1569,7 +1570,10 @@ fn a_second_run_of_an_episode_is_refused_and_changes_nothing() {
             describes(&eligible),
             create(Some(CREATED), 0.0),
             describes(&eligible),
-            start(if interrupted { None } else { Some(STARTED) }, 5.0),
+            start(
+                if interrupted { None } else { Some(STARTED) },
+                if interrupted { 5.0 } else { 0.5 },
+            ),
         ]);
         scene.ready_at(T0 + 0.01, 1);
         if interrupted {
@@ -1580,15 +1584,22 @@ fn a_second_run_of_an_episode_is_refused_and_changes_nothing() {
                 .clock
                 .signal_at(T0 + 1.0, Signal::Terminate, delivered);
         }
-        scene.case();
+        let handle = scene.case();
         scene.with_episode(|episode, plane, record| {
             let episode = episode.expect("the episode is built");
             let first = episode.run(plane, &Disk, record);
-            assert_eq!(
-                first.is_err(),
-                interrupted,
-                "interrupted {interrupted}: {first:?}"
-            );
+            if interrupted {
+                assert_eq!(
+                    first,
+                    Err(Stopped::Failed(Failure::Interrupted(Interrupted(
+                        Signal::Terminate
+                    ))))
+                );
+                assert_eq!(episode.experiment_id(), None);
+            } else {
+                assert_eq!(first, Ok(()));
+                assert_eq!(episode.experiment_id(), Some(&"EXP1".into()));
+            }
             let state = |episode: &kestrike_tools::fis_controller::Episode<'_, _>| {
                 (
                     episode.section().receipt(),
@@ -1597,9 +1608,15 @@ fn a_second_run_of_an_episode_is_refused_and_changes_nothing() {
                     episode.requested_ns(),
                     episode.case_log().map(std::path::Path::to_path_buf),
                     episode.deadlines().run(),
+                    episode.case().is_some(),
+                    handle.signals(),
+                    episode.launch_identity().cloned(),
+                    episode.lost_creation().cloned(),
                 )
             };
             let before = state(episode);
+            assert!(before.6, "the first run holds its case");
+            assert!(before.8.is_some() && before.9.is_some());
             let (calls, starts) = (plane.calls.log.len(), plane.starts.log.len());
             assert_eq!(
                 episode.run(plane, &Disk, record),
@@ -1712,8 +1729,7 @@ fn a_lane_profile_that_is_no_string_is_read_behind_the_links_and_the_close_secon
 fn a_lane_role_that_is_no_string_builds_and_is_refused_at_the_case_s_words() {
     use crate::fis_support::{hardware_manifest, member, member_mut, place, value};
     let mut scene = Scene::new("role-number", "fis-read-latency");
-    let mut hardware =
-        value(&fs::read_to_string(hardware_manifest()).expect("the manifest reads"));
+    let mut hardware = value(&fs::read_to_string(hardware_manifest()).expect("the manifest reads"));
     let roles = member_mut(&mut hardware, &["profiles", "fis-read", "roles"]);
     let owner = member(roles, &["owner"]).clone();
     *roles = Value::Array(vec![owner]);
@@ -1849,6 +1865,7 @@ fn a_signal_behind_the_last_reading_ahead_of_a_recorded_failure_records_nothing(
             "{label}"
         );
         assert_eq!(ran.verdict(), held(), "{label}: nothing is recorded");
+        assert_eq!(ran.status(), "NOT_STARTED", "{label}: the status stands");
         assert_eq!(
             scene.plane.clock.now(),
             ended,

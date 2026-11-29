@@ -775,7 +775,10 @@ fn the_call_s_cap_holds_to_the_nanosecond() {
         if admitted {
             assert_eq!(limit, Ok(Some(longest)), "{seconds}");
         } else {
-            assert!(matches!(limit, Err(Failure::Refused(_))), "{seconds}: {limit:?}");
+            assert!(
+                matches!(limit, Err(Failure::Refused(_))),
+                "{seconds}: {limit:?}"
+            );
         }
         let mut seam = Unread::at(100.0);
         let got = call(&mut seam, &rules, &mut record, &words(), None);

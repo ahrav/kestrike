@@ -578,7 +578,11 @@ fn a_failed_append_leaves_the_section_and_the_mark_as_they_were() {
                     marked,
                     Err(Failure::Interrupted(Interrupted(Signal::Terminate)))
                 );
-                assert_eq!(clock.readings(), 2, "the entry's read passed, one try refused");
+                assert_eq!(
+                    clock.readings(),
+                    2,
+                    "the entry's read passed, one try refused"
+                );
                 assert_eq!(clock.sleeps(), [POLL], "the wait's first sleep raises it");
                 assert_eq!(clock.now(), nanoseconds(100.02));
             }

@@ -1,6 +1,50 @@
+use std::ffi::OsString;
+use std::fs::File;
 use std::io;
 
-use super::{End, one_process, signalled};
+use super::{End, LaneCase, LaneStart, one_process, signalled};
+use crate::fis_controller::{Case, Failure, Launch};
+use crate::host_stop::{Delivered, Record};
+
+fn reaped_behind_the_launcher() -> LaneCase {
+    let log = File::open("/dev/null").expect("the log opens");
+    let words = ["/bin/sh", "-c", "exit 0"].map(OsString::from);
+    let case = LaneStart::new(Vec::new())
+        .start(&Launch {
+            words: &words,
+            environment: &[],
+            log: &log,
+            reservation: None,
+        })
+        .expect("the case starts");
+    let id = one_process(case.child.id()).expect("the case's id names one process");
+    let mut status = 0;
+    // SAFETY: `waitpid` writes the status through a pointer to a local `c_int`, which lives across
+    // the call.
+    let reaped = unsafe { libc::waitpid(id, &mut status, 0) };
+    assert_eq!(reaped, id, "{}", io::Error::last_os_error());
+    assert_eq!(case.end, End::Open, "the launcher has not looked");
+    case
+}
+
+#[test]
+fn a_signal_to_a_case_reaped_behind_the_launcher_marks_it_lost() {
+    let mut case = reaped_behind_the_launcher();
+    let refused = case.terminate().expect_err("the id names no process");
+    assert_eq!(refused.raw_os_error(), Some(libc::ESRCH));
+    assert_eq!(case.end, End::Lost, "SIGTERM marks the case lost");
+    case.terminate().expect("a lost case is sent no signal");
+
+    let mut case = reaped_behind_the_launcher();
+    let delivered = Delivered::new();
+    let Err(Failure::System(refused)) = case.kill(&mut Record::new(&delivered)) else {
+        panic!("the id names no process");
+    };
+    assert_eq!(refused.errno(), Some(libc::ESRCH));
+    assert_eq!(case.end, End::Lost, "SIGKILL marks the case lost");
+    let looked = case.ended().expect_err("a lost case has no end to read");
+    assert_eq!(looked.raw_os_error(), Some(libc::ECHILD));
+}
 
 #[test]
 fn an_id_that_names_a_group_or_passes_pid_t_is_no_one_process() {

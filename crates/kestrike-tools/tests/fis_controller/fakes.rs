@@ -1019,9 +1019,16 @@ fn a_lost_fake_case_stays_lost_through_a_later_exit() {
         handle.end(3);
         handle.end_at(110.0, 4);
         let looked = case.ended().map_err(|error| error.raw_os_error());
-        let want = if lost { Err(Some(libc::ECHILD)) } else { Ok(Some(0)) };
+        let want = if lost {
+            Err(Some(libc::ECHILD))
+        } else {
+            Ok(Some(0))
+        };
         assert_eq!(looked, want, "exit at {exit}: a look past both times");
-        assert_eq!(case.wait(&mut record, Duration::from_secs(5)).is_err(), lost);
+        assert_eq!(
+            case.wait(&mut record, Duration::from_secs(5)).is_err(),
+            lost
+        );
         let written = handle.output(b"late\n").expect_err("the case is gone");
         assert_eq!(written.raw_os_error(), Some(libc::EBADF), "exit at {exit}");
         case.terminate().expect("nothing is sent");
