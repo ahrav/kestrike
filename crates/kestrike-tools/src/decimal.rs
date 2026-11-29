@@ -1,5 +1,6 @@
 //! Exact decimal numbers: a sign, decimal digits and a power of ten, with the sum, the difference, the
-//! product, the order, the floor quotient and the whole-quotient test of Python's fractions.
+//! product of two decimals and the product by a whole number, the order, the floor quotient and the
+//! whole-quotient test of Python's fractions.
 //!
 //! A [`Decimal`] holds its digits with no leading or trailing zero, and zero as no digits and no sign, so
 //! two decimals of one value are equal and [`Ord`] orders them by value. Its constructors take a JSON
@@ -301,6 +302,17 @@ fn times(digits: &[u8], factor: u32) -> Vec<u8> {
     }
     out.reverse();
     out
+}
+
+/// The exact product of a decimal and a whole number: the digits times `factor` at the decimal's
+/// exponent, so no product rounds, and a zero factor gives zero.
+#[cfg(target_os = "linux")]
+impl std::ops::Mul<u32> for &Decimal {
+    type Output = Decimal;
+
+    fn mul(self, factor: u32) -> Decimal {
+        Decimal::normal(self.negative, times(&self.digits, factor), self.exponent)
+    }
 }
 
 /// The order of two whole numbers, each written with no leading zero.
