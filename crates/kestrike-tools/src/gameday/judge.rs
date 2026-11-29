@@ -604,7 +604,8 @@ impl std::error::Error for Unfound {}
 /// `run_rule`, the member of `budgets` for each bound the entry's hypothesis names, and `profile`.
 /// When [`truthy`] accepts the `profiles` row named by `injection.profile`, `profile` holds that row,
 /// the `eligible_types` of its action, and the profiles' `production_timeout_io_us` and `bounds`;
-/// otherwise `profile` holds the row, or null for a name the table lacks.
+/// otherwise `profile` holds the row, or null for a name the table lacks. Callers must pass an `entry`
+/// that [`gd2_entry`](super::gd2_entry) admitted.
 ///
 /// # Errors
 ///
