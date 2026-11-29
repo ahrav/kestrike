@@ -4697,9 +4697,10 @@ fn a_package_that_names_no_directory_is_unreadable() {
     fs::write(root.join("file"), "").expect("the file is written");
     std::os::unix::fs::symlink("missing", root.join("dangling")).expect("the link is made");
     std::os::unix::fs::symlink("empty", root.join("linked")).expect("the link is made");
-    let planted = |package: &str| {
+    fs::create_dir(root.join("quo\"te\\d")).expect("the directory is made");
+    let planted = |package: Value| {
         let mut declared = value(&committed(super::GENMC));
-        object(&mut declared).insert("package", value(&format!("\"{package}\"")));
+        object(&mut declared).insert("package", package);
         vec![
             (CATALOG, text(r#"{"files": [], "rows": []}"#.to_owned())),
             (super::GENMC, text(json::dump(&declared))),
@@ -4712,7 +4713,7 @@ fn a_package_that_names_no_directory_is_unreadable() {
         "missing\\udcff",
         "missing\\\\udcff",
     ] {
-        let (report, code) = checked_at(&root, planted(package), EXTERNAL);
+        let (report, code) = checked_at(&root, planted(value(&format!("\"{package}\""))), EXTERNAL);
         let mut expected = Object::new();
         expected.insert(
             "error",
@@ -4729,9 +4730,10 @@ fn a_package_that_names_no_directory_is_unreadable() {
         ".",
         "",
         "../top/empty",
+        "quo\"te\\d",
         absolute.as_str(),
     ] {
-        let (report, code) = checked_at(&root, planted(package), EXTERNAL);
+        let (report, code) = checked_at(&root, planted(string(package)), EXTERNAL);
         assert_eq!(
             (
                 code,
