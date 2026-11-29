@@ -841,6 +841,7 @@ fn an_invocation_s_debug_text_holds_no_value_of_its_environment() {
         top: Path::new("."),
         environ: &environ,
         reservation: None,
+        profiles_sha256: None,
     };
     let text = format!("{invocation:?}");
     assert!(!text.contains("sentinel-value-4711"), "{text}");

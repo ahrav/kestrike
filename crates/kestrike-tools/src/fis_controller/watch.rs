@@ -422,9 +422,9 @@ impl<C: Case> Episode<'_, C> {
             after,
             profile,
             role,
-        )?;
+        );
         record.read()?;
-        Ok(found)
+        found
     }
 
     /// The terminal window's length: the profile's `duration_seconds` plus the contract's effect

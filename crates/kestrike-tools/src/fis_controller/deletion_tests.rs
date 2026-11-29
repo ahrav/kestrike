@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::fis_controller::{
-    Case, Episode, Failure, Invocation, Launch, Seam, Status, check_manifest, check_operator,
+    Case, Episode, Failure, Invocation, Judged, Judgment, Launch, Seam, Status, check_manifest,
+    check_operator,
 };
 use crate::hardware_host::Clocks;
 use crate::hardware_lane::manifest_path;
@@ -127,6 +128,10 @@ impl Seam for Plane {
     fn start(&mut self, _: &Launch<'_>) -> io::Result<Unstarted> {
         unreachable!("no row starts a case")
     }
+
+    fn judge(&mut self, _: &mut Record<'_>, _: &Judgment<'_>) -> Result<Judged, Interrupted> {
+        Ok(Judged::Unjudged(Text::from("these cases judge nothing")))
+    }
 }
 
 fn top() -> PathBuf {
@@ -207,6 +212,7 @@ fn with_contract<T>(
         top: &top,
         environ: &environ,
         reservation: None,
+        profiles_sha256: None,
     };
     let name = Text::from("fis-read-latency");
     let mut episode: Episode<'_, Unstarted> =

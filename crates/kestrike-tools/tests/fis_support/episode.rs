@@ -38,6 +38,9 @@ pub(crate) const LANE: &str = "/usr/bin/env 'lane stand-in' ''";
 /// The program the scene's `git` links to: it prints its words on one line.
 pub(crate) const ECHO: &str = "/usr/bin/echo";
 
+pub(crate) const PROFILES_SHA256: &str =
+    "1f1e1d1c1b1a19181716151413121110f0e0d0c0b0a090807060504030201000";
+
 /// The episode of every scene.
 pub(crate) const EPISODE: &str = "e1";
 
@@ -154,6 +157,8 @@ pub(crate) struct Scene {
     /// Whether [`Scene::case`] has held a case for the run's start.
     pub(crate) held: bool,
     pub(crate) hardware: Option<PathBuf>,
+    pub(crate) profiles_sha256: Option<String>,
+    pub(crate) handle: Option<Handle>,
 }
 
 /// What a run recorded: the receipt's section, the error it stopped with, and the episode's state.
@@ -253,6 +258,8 @@ impl Scene {
             signals: None,
             held: false,
             hardware: None,
+            profiles_sha256: Some(PROFILES_SHA256.to_owned()),
+            handle: None,
         }
     }
 
@@ -371,6 +378,7 @@ impl Scene {
         let launch = self.launch();
         self.plane.hold(case, launch);
         self.held = true;
+        self.handle = Some(handle.clone());
         handle
     }
 
@@ -434,6 +442,7 @@ impl Scene {
             top: &top,
             environ: &self.environ,
             reservation: self.reservation.as_ref(),
+            profiles_sha256: self.profiles_sha256.as_deref(),
         };
         let manifest = check_manifest(&self.profiles).expect("the scene's profiles are admitted");
         let mut episode: Result<Episode<'_, Case>, Stopped> =
