@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::exact::shown;
 use super::facts::{Facts, Observed, Verdict, Word, found_or_held, in_run, inside, records, role};
-use super::order::{later, later_exact};
+use super::order::{later, later_exact, time};
 use super::package::number;
 use super::refusal::said;
 use super::schema::{checked_field, checked_list, checked_member, checked_object, checked_text};
@@ -244,10 +244,6 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> Verdict {
         " s"
     );
     found_or_held(late, held, true, unknown)
-}
-
-fn time(row: &Value) -> Decimal {
-    time_at(row, "time")
 }
 
 /// `origin_load` grades the origin load of `origin.jsonl` from the stop on, or from the run window's

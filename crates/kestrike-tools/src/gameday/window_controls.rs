@@ -8,7 +8,6 @@ use std::sync::LazyLock;
 use super::exact::exact;
 use super::test_support::{Edit, object, tree, value};
 use crate::json::{Object, Value, line};
-use crate::python::repr_float;
 use crate::text::Text;
 
 /// `Control` is one plant of the rule `rule`, named `name`, and the GD-2 guardrail text its condition
@@ -29,15 +28,14 @@ fn flood(start: u32, count: u32) -> String {
     for i in 0..count {
         let mut row = Object::new();
         let at = f64::from(start) + f64::from(i) / 4.0;
-        row.insert("time", value(&repr_float(at)));
+        row.insert("time", Value::Float(at));
         row.insert("key", Value::String(Text::from(format!("img/flood-{i}"))));
         rows.push(Value::Object(row));
     }
     rows.sort_by_key(|row| {
         exact(object(row).get("time").expect("a row's time")).expect("a row's time is a number")
     });
-    let rows: Vec<String> = rows.iter().map(line).collect();
-    format!("[{}]", rows.join(", "))
+    line(&Value::Array(rows))
 }
 
 /// A hundred requests from 190, inside the interval from 190 to 220.

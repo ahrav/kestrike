@@ -12,7 +12,8 @@ use crate::json::{Integer, Object, Value};
 use crate::python::repr;
 use crate::text::Text;
 
-fn time(row: &Value) -> Decimal {
+/// The exact time of `row`'s `time` member.
+pub(super) fn time(row: &Value) -> Decimal {
     number(checked_field(row, "time"))
 }
 
