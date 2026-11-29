@@ -30,10 +30,26 @@ first executable regular file named `rustup`, passing over a shell function of t
 `PATH` reads as `/bin:/usr/bin`, the C library's default. An empty `CARGO_HOME` stays empty, and an empty
 `RUSTUP_HOME` is unset for the launcher's own rustup and Cargo calls; rustup and Cargo read both forms as
 unset, and Cargo's rustc cache stays on. Before all of this, the launcher refuses where a variable it
-clears or sets below, or `RUSTUP_HOME` or `CARGO_HOME`, is readonly in its own shell, as a `BASH_ENV`
-file can make one: bash keeps a readonly variable's value when `unset`, `export` or an assignment of it
-fails. It reads each variable's attributes in bash, set or unset. The launcher needs bash 4.4 or later,
-for `mapfile -d`. On every call it:
+clears or sets below, or `RUSTUP_HOME` or `CARGO_HOME`, carries an attribute other than export in its own
+shell, as a `BASH_ENV` file can give it one: bash keeps a readonly variable's value when `unset`, `export`
+or an assignment of it fails, applies each of them to the target of a name reference, exports no array,
+and stores an assigned value changed under the integer and case attributes. It reads each variable's
+attributes in bash, set or unset, from the record that `declare -p` prints for the name. It reads each
+name it lists one by one whether or not the name holds a value, and of the `CARGO_PROFILE_*`,
+`CARGO_BUILD_*` and `CARGO_TARGET_*` names those that hold a value, the empty string included: a name of
+those classes that holds none is not exported, and the launcher leaves it as it is. `CARGO_BUILD_JOBS`
+may carry any attribute. One subshell assigns the empty string to each name and prints the records, so
+each record the check passes is one line whatever the caller's value held; the subshell is the one
+process the check starts, and it runs no program. A shell function under the name of a builtin the
+launcher uses, `export` say, runs in place of that builtin, whether a `BASH_ENV` file defines it or the
+caller's environment exports it, and the check sees no function. The launcher needs bash 4.4 or later,
+for `mapfile -d`, in posix mode too. The launcher's cases in `crates/kestrike-tools/tests/launcher.rs`
+start the first `bash` on `PATH`, and no lane runs them under bash 4.4: a change to the launcher runs
+`cargo test -p kestrike-tools --test tools launcher::` with the directory of a bash 4.4 build first on
+`PATH` and states the release it ran. Two of bash's answers differ by release. On bash 4.4 `${name@a}`
+is empty for a declared name that holds no value, which the rows `an unset RUSTC` and
+`a RUSTC made readonly with no value` show. Up to bash 5.1 `declare -p` prints a line feed of a value
+as it stands, which the row `values that hold lines like records` shows. On every call the launcher:
 
 1. Reads the stable toolchain that `.github/workflows/agent-checks.yml` pins as `STABLE`, and checks
    that `rustup toolchain list` names `<pin>-<host>` as the first word of a line. The launcher installs
@@ -100,7 +116,8 @@ its own for that; a tool's own ownership checks run after the build.
 
 | Exit | Cause | Output |
 | --- | --- | --- |
-| 127 | A variable the launcher clears or sets is readonly in its shell | `tool.sh: the variable <name> is readonly` on standard error |
+| 127 | A variable the launcher clears or sets carries an attribute other than export in its shell | `tool.sh: the variable <name> is a name reference`, `... is readonly`, `... is an array`, `... is an integer`, `... carries a case attribute` or, for any other attribute, `... carries the attribute <letters>`, on standard error. Where a variable carries several, the line names the first in this order |
+| 127 | The read of those variables' attributes gives no record for a name: the `declare` builtin is disabled, say, or a shell function stands in the place of `builtin` | `tool.sh: cannot read the attributes of the build's variables` |
 | 127 | The top level cannot be found | `tool.sh: cannot find the top level` |
 | 127 | The workflow path is absent, a directory, a FIFO, a device or another file that is not a regular file once links are followed | `tool.sh: <path> is not a regular file` |
 | 127 | The workflow is a regular file that cannot be opened, or a read of it fails | `tool.sh: cannot read <path>` |
@@ -224,6 +241,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/gameday/` | `scripts/gameday-judge.py` | The load of a game-day evidence directory, under the same names in both: `open_dir`, `entries` and `ordered`; `read_evidence`, `package_of`, `collected`, `layout_of`, `admit` and `load_evidence`; `check_seal`; `check_order`, `ends_observation` and `later`; and the constants they read, `LAYOUT_DIRS`, `COLLECTED` and `MARKS`. |
 | `crates/kestrike-tools/src/gameday/constants.rs` | `scripts/readiness.py` | The mark of a prerequisite the readiness catalog leaves unmet, which blocks a run: `TBD` in both. |
 | `crates/kestrike-tools/src/gameday/facts.rs` | `scripts/gameday-judge.py` | What the rules read from loaded evidence, under the same names in both: `inside` and `in_run`; `observed`; `history`; `placed`; `found_or_held`; `takeover_write`; `bounds` with `BUDGETS`; and `reach`; and the facts and the refusals of `judge` before it grades a rule, `reading` in the Rust module. |
+| `crates/kestrike-tools/src/gameday/version_rules.rs` | `scripts/gameday-judge.py` | The five GD-2 rules over a shard's versions and the hosts' activations, under the same names in both: `takeover`, `others_keep_owner`, `no_generation_change`, `one_owner_per_tenure` and `changes_hands_once`. |
 | `crates/kestrike-tools/src/genmc/case.rs` | `scripts/judge-genmc.py` | The judgment of one case run: `check_line`, `check_graph` and `judge_case`, with the patterns `ABORTS`, `ERROR_EVENT`, `GRAPH_EVENT`, `GRAPH_ERROR` and `TEXT_EVENT`, under the same names in both, and the order of the declared intrinsics, `sorted_values` in the Rust module and `sorted(declared["intrinsics"])` of `judge_case` in the Python file. The two versions of `check_line` agree on the recorded inputs of the shared table, `scripts/judge-genmc-fixtures/check-lines.json`, which the tests of both files read: a kernel text with the line of each message, the count of the candidates that carry it or the line it shares with another call, kernel texts whose first line decides, and kernel texts that give `check` another name or spell those words where none is given. Beyond the table the agreement is that of the scan both read, for a declared message that is a text and a declared package and kernel file that are relative UTF-8 paths without a `..` component under the checkout, within the lexer's limit that the row of `crates/kestrike-tools/src/orderings/sources.rs` states. The Rust module alone refuses a declared package that is absolute or holds a `..` component and a declared kernel file that is absolute, holds one or leaves the checkout through a link; the Python file attempts the read. A file name with a byte outside UTF-8 names no kernel file in the Rust module, and the Python file reads it. |
 | `crates/kestrike-tools/src/genmc/correspondence.rs` | `scripts/judge-genmc.py` | A case's litmus tests against its expectation: `check_correspondence`. |
 | `crates/kestrike-tools/src/genmc/evidence.rs` | `scripts/judge-genmc.py` | The lane's recorded build and command: `check_config` with `SHAPING_TABLES`, `SHAPING_BUILD_KEYS`, `SHAPING_ENV_PREFIXES` and `ADMITTED_TARGET`, and `check_command`, under the same names in both. |
