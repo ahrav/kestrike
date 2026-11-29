@@ -883,8 +883,8 @@ fn a_run_with_no_workload_or_one_the_manifest_lacks_is_a_fault() {
     for (name, run, sentence) in rows {
         let setup = Setup { run, ..SETUP };
         let name = format!("a_run_with_no_workload_or_one_the_manifest_lacks_is_a_fault/{name}");
-        check(&name, &setup).expect_err(&name);
-        assert_eq!(fault_of(&name, &setup), sentence, "{name}");
+        let fault = check(&name, &setup).expect_err(&name);
+        assert_eq!(fault.sentence().to_string(), sentence, "{name}");
     }
 }
 
@@ -948,9 +948,10 @@ fn a_case_or_an_observed_entry_that_is_no_object_is_a_fault() {
 fn records_with_no_length_are_a_fault() {
     let edit = workload_edit("records", integer_value(5));
     let setup = Setup { q: &edit, ..SETUP };
-    check("records_with_no_length_are_a_fault", &setup).expect_err("records of no length");
+    let fault =
+        check("records_with_no_length_are_a_fault", &setup).expect_err("records of no length");
     assert_eq!(
-        fault_of("records", &setup),
+        fault.sentence().to_string(),
         "the run's workload's records have no length: 5"
     );
 }
@@ -1096,26 +1097,35 @@ fn bytes_after_the_last_line_feed_are_another_count() {
 
 #[test]
 fn header_values_written_as_floats_bind() {
-    let floats = header_edit(|head| {
-        head.insert(
-            "records",
-            parsed("[[8192.0, 48.0], [15743.0, 48.0], [241011.0, 48.0], [8076.0, 0.0]]"),
-        );
-        head.insert("weights", parsed("[1.0, 1.0, 1.0, 1.0]"));
+    fn floats(value: &Value) -> Value {
+        match value {
+            Value::Array(items) => Value::Array(items.iter().map(floats).collect()),
+            Value::Integer(integer) => {
+                Value::Float(integer.to_string().parse().expect("an integer has a float"))
+            }
+            other => panic!("a list or an integer, not {other:?}"),
+        }
+    }
+    let written = header_edit(|head| {
+        for key in ["records", "weights"] {
+            let found = floats(head.get(key).expect("the header holds the key"));
+            head.insert(key, found);
+        }
     });
-    let manifest = document();
-    let workloads = at(at(&manifest, "qualification"), "workloads");
-    let records = at(at(workloads, "request-weighted"), "records");
-    assert_eq!(
-        *records,
-        parsed("[[8192, 48], [15743, 48], [241011, 48], [8076, 0]]"),
-        "the row writes the manifest's records as floats"
-    );
     let setup = Setup {
-        text: &floats,
+        text: &written,
         ..SETUP
     };
-    check("header_values_written_as_floats_bind", &setup).expect("floats equal the integers");
+    let bound =
+        check("header_values_written_as_floats_bind", &setup).expect("floats equal the integers");
+    let weights = bound
+        .header()
+        .get("weights")
+        .expect("the header holds weights");
+    assert!(
+        matches!(weights, Value::Array(items) if matches!(items[0], Value::Float(_))),
+        "the bound header keeps the floats"
+    );
 }
 
 #[test]
@@ -1459,5 +1469,208 @@ fn a_count_or_rate_that_is_null_is_a_fault() {
         let name = format!("a_count_or_rate_that_is_null_is_a_fault/{name}");
         assert_eq!(fault_of(&name, &setup), sentence, "{name}");
         assert_eq!(as_text(at(recorded(&name), "refused")), refused, "{name}");
+    }
+}
+
+#[test]
+fn workloads_that_are_a_text_are_a_fault() {
+    let listed = |_: &Arranged| format!("[]\n{}", body(&manifest_weights(), 200, 0));
+    let setup = Setup {
+        q: &|q| as_object_mut(q).insert("workloads", text("abc")),
+        text: &listed,
+        run: &|written, _| written.insert("workload", integer_value(1)),
+        ..SETUP
+    };
+    let name = "workloads_that_are_a_text_are_a_fault";
+    assert_eq!(
+        fault_of(name, &setup),
+        "qualification.workloads is no object: str"
+    );
+    assert_eq!(as_text(at(recorded(name), "refused")), KEYS);
+}
+
+#[test]
+fn records_past_two_to_the_53_compare_exactly() {
+    let big = |q: &mut Value| {
+        let workload = at_mut(at_mut(q, "workloads"), "request-weighted");
+        let Value::Array(records) = at_mut(workload, "records") else {
+            panic!("the records are a list");
+        };
+        let Value::Array(first) = &mut records[0] else {
+            panic!("a record is a list");
+        };
+        first[0] = parsed("9007199254740993");
+    };
+    let setup = Setup { q: &big, ..SETUP };
+    check(
+        "records_past_two_to_the_53_compare_exactly/the integer",
+        &setup,
+    )
+    .expect("the integer binds");
+    let float = header_edit(|head| {
+        let Some(Value::Array(records)) = head.get_mut("records") else {
+            panic!("the header holds records");
+        };
+        let Value::Array(first) = &mut records[0] else {
+            panic!("a record is a list");
+        };
+        first[0] = parsed("9007199254740992.0");
+    });
+    let setup = Setup {
+        q: &big,
+        text: &float,
+        ..SETUP
+    };
+    let name = "records_past_two_to_the_53_compare_exactly/the nearest float";
+    assert_eq!(
+        check(name, &setup).expect_err(name).sentence().to_string(),
+        WORKLOAD
+    );
+}
+
+#[test]
+fn the_first_of_two_broken_rules_of_the_binding_is_the_refusal() {
+    let case = "the_first_rule_broken_is_the_refusal";
+    let absent = |written: &mut Object, run: &Arranged| {
+        let path = run.dir().join("absent");
+        written.insert(
+            "samples",
+            text(path.to_str().expect("the scratch path is UTF-8")),
+        );
+    };
+    let setup = Setup {
+        section: &|section, _| first_observed(section).insert("detail", text("samples 5 hits 5")),
+        run: &absent,
+        ..SETUP
+    };
+    let name = format!("{case}/the printed line before the path");
+    check(&name, &setup).expect_err(&name);
+    let no_header = |run: &Arranged| replaced(&standard(run), 0, "not json");
+    let setup = Setup {
+        text: &no_header,
+        count: REQUESTS - 1,
+        ..SETUP
+    };
+    let name = format!("{case}/the count before the header");
+    check(&name, &setup).expect_err(&name);
+    let keys = header_edit(|head| {
+        head.remove("previous");
+        head.insert("slots", text("x"));
+    });
+    refused_as(case, "the header's keys before its fields", &keys, KEYS);
+    let field = header_edit(|head| {
+        head.insert("slots", text("x"));
+        head.insert("weights", parsed("[0, 0, 1, 0]"));
+    });
+    refused_as(
+        case,
+        "a header field before the workload",
+        &field,
+        MALFORMED,
+    );
+    let seed = header_edit(|head| head.insert("seed", integer_value(SEED + 1)));
+    let plan = |run: &Arranged| replaced(&seed(run), 3, "not json");
+    refused_as(
+        case,
+        "the plan before a sample that is no JSON",
+        &plan,
+        PLAN,
+    );
+    let t = 1_000_000 / RATE;
+    let d = (draw(SEED, 1, &manifest_weights()).expect("the manifest's weights draw") + 1) % 4;
+    let line = format!("[{t},{t},{t},{},{d},\"hit\",0]", t + 200);
+    let drawn = |run: &Arranged| replaced(&replaced(&standard(run), 2, &line), 4, "[]");
+    refused_as(
+        case,
+        "an earlier sample's draw before a later sample's shape",
+        &drawn,
+        "sample 1's record is not the seeded draw",
+    );
+}
+
+#[test]
+fn a_samples_file_past_the_read_limit_is_refused_unread() {
+    let sparse = |written: &mut Object, run: &Arranged| {
+        let path = run.dir().join("big");
+        let file = fs::File::create(&path).expect("the file is made");
+        file.set_len(crate::hit_gate::READ_LIMIT + 1)
+            .expect("the file is sized");
+        written.insert(
+            "samples",
+            text(path.to_str().expect("the scratch path is UTF-8")),
+        );
+    };
+    let setup = Setup {
+        run: &sparse,
+        ..SETUP
+    };
+    let name = "each_state_of_the_samples_path/a file past the read limit";
+    let refusal = check(name, &setup).expect_err(name);
+    assert!(
+        refusal
+            .sentence()
+            .to_string()
+            .ends_with("/big' exceeds 1073741824 bytes"),
+        "{refusal}"
+    );
+}
+
+fn escaped(run: &Arranged, name: &str) -> Value {
+    let dir = run.dir().to_str().expect("the scratch path is UTF-8");
+    parsed(&format!("\"{dir}/{name}\\udcc3\\udca9\""))
+}
+
+#[test]
+fn a_samples_path_of_escaped_bytes_names_the_file_those_bytes_spell() {
+    let case = "each_state_of_the_samples_path";
+    let moved = |written: &mut Object, run: &Arranged| {
+        let from = run.dir().join(format!("{EPISODE}.samples"));
+        fs::rename(from, run.dir().join("x\u{e9}")).expect("the file moves");
+        written.insert("samples", escaped(run, "x"));
+    };
+    check(
+        &format!("{case}/a name of escaped bytes"),
+        &Setup {
+            run: &moved,
+            ..SETUP
+        },
+    )
+    .expect("the escaped bytes name the file");
+    let other = |written: &mut Object, run: &Arranged| {
+        fs::write(run.dir().join("x\u{e9}"), "[]\n").expect("the file is written");
+        written.insert("samples", escaped(run, "x"));
+    };
+    let name = format!("{case}/another file under a name of escaped bytes");
+    check(
+        &name,
+        &Setup {
+            run: &other,
+            ..SETUP
+        },
+    )
+    .expect_err(&name);
+    let absent =
+        |written: &mut Object, run: &Arranged| written.insert("samples", escaped(run, "absent"));
+    let (result, scratch) = arranged(&Setup {
+        run: &absent,
+        ..SETUP
+    });
+    let name = format!("{case}/an absent name of escaped bytes");
+    let found = crate::hit_gate::run_support::sentence(&result.expect_err(&name), scratch.dir());
+    assert_eq!(
+        found,
+        "samples file '{dir}/absent\u{e9}' is unreadable: No such file or directory"
+    );
+    assert!(
+        as_text_lossy(at(recorded(&name), "refused"))
+            .starts_with("samples file '{dir}/absent\\udcc3\\udca9' is"),
+        "the gate writes the path as given"
+    );
+}
+
+fn as_text_lossy(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.to_string(),
+        other => panic!("a text, not {other:?}"),
     }
 }

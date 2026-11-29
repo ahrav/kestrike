@@ -5,7 +5,8 @@ use std::sync::LazyLock;
 use super::{Admitted, admit};
 use crate::hit_gate::run_support::{
     Arranged, EPISODE, address, as_object_mut, as_text, assert_prefix, assert_refusal,
-    assert_samples, at, at_mut, integer_value, parsed, stand_in, text,
+    assert_samples, at, at_mut, integer_value, own_plan, parsed, printed_hits, recorded_records,
+    stand_in, strata, text,
 };
 use crate::hit_gate::test_support::{CANDIDATE, DIGEST, MAIN, SEED, document};
 use crate::hit_gate::{Kind, Refusal};
@@ -28,6 +29,8 @@ struct Setup<'a> {
     edit: Arrange<'a>,
     run: RunEdit<'a>,
     text: Option<&'a dyn Fn(&Arranged) -> String>,
+    count: u64,
+    lane: &'a crate::hit_gate::Lane<'a>,
 }
 
 const SETUP: Setup<'static> = Setup {
@@ -36,6 +39,8 @@ const SETUP: Setup<'static> = Setup {
     edit: &|_| {},
     run: &|_, _| {},
     text: None,
+    count: 25_000,
+    lane: &stand_in,
 };
 
 fn arranged(setup: &Setup<'_>) -> (Result<Admitted, Refusal>, Arranged) {
@@ -44,11 +49,11 @@ fn arranged(setup: &Setup<'_>) -> (Result<Admitted, Refusal>, Arranged) {
         Some(text) => text(&run),
         None => run.samples_text(200, text("none"), None, &[]),
     };
-    let mut written = run.write_run(EPISODE, setup.written, &samples, 25_000, 1);
+    let mut written = run.write_run(EPISODE, setup.written, &samples, setup.count, 1);
     (setup.edit)(&mut run);
     (setup.run)(&mut written, &run);
     let result = admit(
-        &stand_in,
+        setup.lane,
         &run.document,
         &Text::from(DIGEST),
         &written,
@@ -164,6 +169,8 @@ fn a_run_whose_receipts_credit_and_bind_is_admitted() {
     let admitted = check("a_run_whose_receipts_credit_and_bind_is_admitted", &SETUP)
         .expect("the run is admitted");
     assert_eq!(admitted.samples().len(), 25_000);
+    let first = admitted.samples()[0];
+    assert_eq!(admitted.into_samples()[0], first);
 }
 
 #[test]
@@ -785,32 +792,24 @@ fn admitted_by(
     lane: &crate::hit_gate::Lane<'_>,
     written: &str,
 ) -> (Result<Admitted, Refusal>, Arranged) {
-    let run = Arranged::new();
-    let samples = run.samples_text(200, text("none"), None, &[]);
-    let run_object = run.write_run(EPISODE, written, &samples, 25_000, 1);
-    let result = admit(
+    arranged(&Setup {
+        written,
         lane,
-        &run.document,
-        &Text::from(DIGEST),
-        &run_object,
-        &Text::from(EPISODE),
-        &Text::from(MAIN),
-        SEED,
-    );
-    (result, run)
+        ..SETUP
+    })
 }
 
 #[test]
 fn the_lane_judges_the_manifests_rows_and_the_decoded_receipts() {
     type Asked = (Value, Text, Value, Vec<Value>, Text, Text);
-    let asked: RefCell<Option<Asked>> = RefCell::new(None);
+    let asked: RefCell<Vec<Asked>> = RefCell::new(Vec::new());
     let lane = |platforms: &Value,
                 name: &Text,
                 profile: &Value,
                 receipts: &[Value],
                 digest: &Text,
                 revision: &Text| {
-        *asked.borrow_mut() = Some((
+        asked.borrow_mut().push((
             platforms.clone(),
             name.clone(),
             profile.clone(),
@@ -822,8 +821,10 @@ fn the_lane_judges_the_manifests_rows_and_the_decoded_receipts() {
     };
     let (result, run) = admitted_by(&lane, CANDIDATE);
     result.expect("a lane that gives no reason credits the run");
+    let mut calls = asked.take();
+    assert_eq!(calls.len(), 1, "the lane is asked once");
     let (platforms, name, profile, receipts, digest, revision) =
-        asked.take().expect("the lane was asked");
+        calls.pop().expect("the lane was asked");
     assert_eq!(platforms, *at(&run.document, "platforms"));
     assert_eq!(Value::String(name.clone()), *at(run.q(), "profile"));
     assert_eq!(
@@ -1420,4 +1421,251 @@ fn the_stand_in_lane_sorts_the_revisions_it_names() {
         let fault = check(&name, &Setup { edit, ..SETUP }).expect_err(&name);
         assert_eq!(fault.sentence().to_string(), sentence, "{name}");
     }
+}
+
+fn credit(
+    _: &Value,
+    _: &Text,
+    _: &Value,
+    _: &[Value],
+    _: &Text,
+    _: &Text,
+) -> Result<Vec<Text>, Text> {
+    Ok(Vec::new())
+}
+
+#[test]
+fn a_receipt_or_its_hardware_that_is_no_object_is_a_fault() {
+    let rows = [
+        (
+            "a receipt that is a list",
+            "[1]",
+            "receipt 0 is no object: list",
+        ),
+        (
+            "no hardware",
+            r#"{"other": 1}"#,
+            "receipt 0.hardware is missing",
+        ),
+        (
+            "hardware that is a text",
+            r#"{"hardware": "x"}"#,
+            "receipt 0.hardware is no object: str",
+        ),
+    ];
+    for (name, written, sentence) in rows {
+        let edit = move |run: &mut Arranged| {
+            fs::write(run.receipt_path(EPISODE, "owner"), written).expect("the receipt is written");
+        };
+        let name = format!("a_receipt_or_its_hardware_that_is_no_object_is_a_fault/{name}");
+        let setup = Setup {
+            edit: &edit,
+            lane: &credit,
+            ..SETUP
+        };
+        let fault = check(&name, &setup).expect_err(&name);
+        assert_eq!(fault.sentence().to_string(), sentence, "{name}");
+    }
+}
+
+#[test]
+fn the_first_of_two_broken_rules_of_the_admission_is_the_refusal() {
+    let case = "the_first_rule_broken_is_the_refusal";
+    let absent = |written: &mut Object, run: &Arranged| {
+        let path = run.dir().join("absent");
+        receipts(written)[1] = text(path.to_str().expect("the scratch path is UTF-8"));
+    };
+    let garbled = |run: &mut Arranged| {
+        fs::write(run.receipt_path(EPISODE, "owner"), "not json").expect("the receipt is written");
+    };
+    let (result, run) = arranged(&Setup {
+        edit: &garbled,
+        run: &absent,
+        ..SETUP
+    });
+    let name =
+        format!("{case}/an earlier receipt that is no JSON before a later one that is absent");
+    let own = "receipt {dir}/r0.owner.json is not JSON: expected a value at byte 0";
+    assert_prefix(
+        &result.expect_err(&name),
+        recorded(&name),
+        run.dir(),
+        "is not JSON: ",
+        own,
+        &name,
+    );
+    let (result, run) = arranged(&Setup {
+        written: CANDIDATE,
+        run: &absent,
+        ..SETUP
+    });
+    let name = format!("{case}/an unreadable receipt before the lane");
+    let own = "receipt '{dir}/absent' is unreadable: No such file or directory";
+    assert_prefix(
+        &result.expect_err(&name),
+        recorded(&name),
+        run.dir(),
+        "is unreadable: ",
+        own,
+        &name,
+    );
+    let after = role("owner", |hardware| {
+        first_case(hardware).insert("mappings_after", text(&"e".repeat(64)));
+    });
+    let volume = mapping("owner", "volume", text(""));
+    let owner_address = mapping("owner", "address", text(""));
+    let unbound = mapping("owner", "volume", Value::Null);
+    let client_address = mapping("client", "address", text(""));
+    let volume_first = [&volume as Arrange<'_>, &after];
+    let digest_first = [&after as Arrange<'_>, &owner_address];
+    let later_role = [&unbound as Arrange<'_>, &client_address];
+    let (volume_first, digest_first, later_role) =
+        (both(&volume_first), both(&digest_first), both(&later_role));
+    let rows: [(&str, Arrange<'_>, &str); 3] = [
+        (
+            "a role's volume before its digest",
+            &volume_first,
+            "run r0 role owner records a malformed volume ['']",
+        ),
+        (
+            "a role's digest before its address",
+            &digest_first,
+            "run r0 role owner's mappings file has another digest at its case's end than before it, or none",
+        ),
+        (
+            "a later role's address before an earlier role's bound volume",
+            &later_role,
+            "run r0 role client records no ENI address",
+        ),
+    ];
+    for (name, edit, sentence) in rows {
+        refused_as(
+            &format!("{case}/{name}"),
+            &Setup { edit, ..SETUP },
+            sentence,
+        );
+    }
+}
+
+#[test]
+fn a_receipt_past_the_read_limit_is_refused_before_the_lane_is_asked() {
+    let calls = std::cell::Cell::new(0_u32);
+    let counting = |_: &Value, _: &Text, _: &Value, _: &[Value], _: &Text, _: &Text| {
+        calls.set(calls.get() + 1);
+        Ok(Vec::new())
+    };
+    let sparse = |written: &mut Object, run: &Arranged| {
+        let path = run.dir().join("big");
+        let file = fs::File::create(&path).expect("the file is made");
+        file.set_len(crate::hit_gate::READ_LIMIT + 1)
+            .expect("the file is sized");
+        receipts(written)[0] = text(path.to_str().expect("the scratch path is UTF-8"));
+    };
+    let name = "a_receipt_that_cannot_be_read_or_is_no_json_is_refused/a file past the read limit";
+    let setup = Setup {
+        run: &sparse,
+        lane: &counting,
+        ..SETUP
+    };
+    let refusal = check(name, &setup).expect_err(name);
+    assert!(
+        refusal
+            .sentence()
+            .to_string()
+            .ends_with("/big' exceeds 1073741824 bytes"),
+        "{refusal}"
+    );
+    assert_eq!(calls.get(), 0, "the lane is not asked");
+    arranged(&Setup {
+        lane: &counting,
+        ..SETUP
+    })
+    .0
+    .expect("the receipts as written are admitted");
+    assert_eq!(calls.get(), 1, "with both receipts read the lane is asked");
+}
+
+#[test]
+fn a_receipt_under_a_name_of_escaped_bytes_is_read() {
+    let moved = |written: &mut Object, run: &Arranged| {
+        let dir = run.dir().to_str().expect("the scratch path is UTF-8");
+        fs::rename(
+            run.receipt_path(EPISODE, "owner"),
+            run.dir().join("o\u{e9}.json"),
+        )
+        .expect("the file moves");
+        receipts(written)[0] = parsed(&format!("\"{dir}/o\\udcc3\\udca9.json\""));
+    };
+    check(
+        "a_receipt_under_a_name_of_escaped_bytes_is_read",
+        &Setup {
+            run: &moved,
+            ..SETUP
+        },
+    )
+    .expect("the escaped bytes name the receipt");
+}
+
+#[test]
+fn a_plan_of_unequal_weights_and_its_own_slots_is_admitted() {
+    let name = "a_plan_of_unequal_weights_and_its_own_slots_is_admitted";
+    let records = recorded_records(at(recorded(name), "samples"));
+    let weighted = |run: &Arranged| run.own_samples(&records);
+    let plan = |run: &mut Arranged| own_plan(run.q_mut());
+    let setup = Setup {
+        edit: &plan,
+        text: Some(&weighted),
+        count: 5,
+        ..SETUP
+    };
+    let admitted = check(name, &setup).expect("the weighted plan is admitted");
+    assert_eq!((admitted.plan(), admitted.source()), ((7, 3), 3));
+}
+
+#[test]
+fn samples_of_every_stratum_are_admitted() {
+    let mixed = |run: &Arranged| strata(&run.samples_text(200, text("none"), None, &[]));
+    let three = role("client", |hardware| {
+        let Some(Value::Array(observed)) = first_case(hardware).get_mut("observed") else {
+            panic!("the case holds its observed lines");
+        };
+        printed_hits(as_object_mut(&mut observed[0]), 25_000 - 3);
+    });
+    let setup = Setup {
+        edit: &three,
+        text: Some(&mixed),
+        ..SETUP
+    };
+    let admitted =
+        check("samples_of_every_stratum_are_admitted", &setup).expect("each stratum is admitted");
+    let found: Vec<&str> = admitted.samples()[..4]
+        .iter()
+        .map(|sample| sample.stratum().name())
+        .collect();
+    assert_eq!(found, ["hit", "miss", "refused", "error"]);
+}
+
+#[test]
+fn profiles_that_are_a_text_are_a_fault() {
+    let edit = |run: &mut Arranged| {
+        as_object_mut(run.q_mut()).insert("profile", integer_value(0));
+        as_object_mut(&mut run.document).insert("profiles", text("abc"));
+    };
+    let name = "profiles_that_are_a_text_are_a_fault";
+    let (result, _) = arranged(&Setup {
+        edit: &edit,
+        ..SETUP
+    });
+    let fault = result.expect_err(name);
+    assert_eq!(
+        (fault.kind(), fault.sentence().to_string()),
+        (
+            Kind::Fault,
+            "the manifest's profiles is no object: str".to_owned()
+        )
+    );
+    assert!(
+        matches!(at(recorded(name), "samples"), Value::Object(_)),
+        "the gate admits the run"
+    );
 }

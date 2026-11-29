@@ -446,6 +446,8 @@ fn checked_samples(
         body.split_inclusive(|&byte| byte == b'\n')
             .map(|line| line.strip_suffix(b"\n").unwrap_or(line))
     };
+    // A JSON parse error takes precedence over a sample shape error even when the malformed JSON
+    // appears on a later line.
     for line in lines() {
         parse(line, &what)?;
     }
