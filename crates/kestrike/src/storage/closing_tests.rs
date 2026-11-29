@@ -8,7 +8,7 @@ use std::sync::{Arc, Barrier};
 
 use super::budget::WorkBudget;
 use super::closing::{CloseError, CloseStage, ClosingReport};
-use super::finalize::{Finalization, FinalizeError, Phase, Progress};
+use super::finalize::{Blockers, Finalization, FinalizeError, Phase, Progress};
 use super::lookup_tests::hit_key;
 use super::lookup_tests::{body, key, lookup, publish, ready, reserved, ticks};
 use super::owner::Storage;
@@ -127,7 +127,7 @@ fn close_service_sweeps_around_a_live_registration_and_lease_then_finalization_d
 /// next call while the stages after it run; a poisoned pool gate is counted;
 /// an unfunded suffix stops at the stage boundary with the cursor resuming
 /// there; a forgotten registration and a pending mark block finalization
-/// without releasing an extent.
+/// without releasing an extent, and a dropped registration blocks nothing.
 #[test]
 fn each_blocker_alone_is_named_and_the_cursor_resumes() {
     // A busy gate: the call returns while another thread holds the pool.
@@ -226,12 +226,35 @@ fn each_blocker_alone_is_named_and_the_cursor_resumes() {
     assert_eq!(blockers.registrations, 1);
     assert!(log.calls(Op::Unmap).is_empty());
     assert_eq!(storage.phase(), Phase::Live);
-    // The blocked call closed admission; once the claim ends, it drains.
+    // The call names the registration and no other blocker.
+    assert_eq!(
+        blockers,
+        Blockers {
+            registrations: 1,
+            ..Blockers::default()
+        }
+    );
+    // The blocked call closed admission; once the claim ends, it drains and
+    // unmaps each mapping.
     assert!(storage.is_closed());
     storage.registrations()[index.0]
         .claimed
         .store(false, std::sync::atomic::Ordering::Release);
     assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
+    assert_eq!(storage.phase(), Phase::Drained);
+    let maps = log.calls(Op::Map).len();
+    assert!(maps > 0, "premise: the storage mapped its extents");
+    assert_eq!(log.calls(Op::Unmap).len(), maps);
+    // The control: the same storage with its handle dropped drains on the
+    // first call.
+    let platform = TestPlatform::heap(PAGE);
+    let log = platform.log();
+    let mut storage = storage_with(slot_count, &index_config(&limits, (1, 1), 1), platform);
+    drop(storage.register().unwrap());
+    assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
+    assert_eq!(storage.phase(), Phase::Drained);
+    assert_eq!(log.calls(Op::Unmap).len(), maps);
+    assert_eq!(log.calls(Op::Map).len(), maps);
 
     // A pending mark blocks it too, until service discharges the mark.
     let platform = TestPlatform::heap(PAGE);

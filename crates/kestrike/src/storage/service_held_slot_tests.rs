@@ -4,8 +4,9 @@
 //! Each history runs on the storage of `grace_tests`: four slots, a volume of five units,
 //! objects of one unit. After every `Storage::service` call, funded with 400 visits, it reads
 //! the call's report and, under the pool gate, each watched slot's state, incarnation and
-//! count, whether a free run of the allocator covers a unit of the object's extent, and the
-//! volume's free units. A service call runs under `catch_unwind`: `return_extent` asserts in
+//! count, whether its word is anchored, whether the slot is in the free-slot set, whether a
+//! free run of the allocator covers a unit of the object's extent, and the volume's free
+//! units. A service call runs under `catch_unwind`: `return_extent` asserts in
 //! every build that no right and no anchor is outstanding, and that panic poisons the gate, so
 //! a history whose call panicked or returned an error ends there with `Err` naming the call and
 //! the message, and reads nothing more. Residents, owners and leases are held without their
@@ -13,11 +14,14 @@
 //! its destructor and asserts on the returned value alone.
 //!
 //! - `service_holds_a_retired_slot_until_its_last_lease_ends`: an object is handed off, its
-//!   lease duplicated and its authority retired, and a certification covers the retirement. Two
-//!   service calls run while both leases live, one after the first lease's drop, and two after
-//!   the second's. The first call releases the anchor and no more; the slot stays `Retired`
-//!   under its incarnation with its extent allocated while either lease lives; the call after
-//!   the last drop returns the slot, once.
+//!   lease duplicated and its authority retired. One service call runs before the
+//!   certification that covers the retirement, two after it while both leases live, one after
+//!   the first lease's drop and a second certification, and three after the second's drop. The
+//!   call before the certification releases nothing; the first call after it releases the
+//!   anchor and no more; the slot stays `Retired` under its incarnation, out of the free-slot
+//!   set and with its extent allocated, while either lease lives; the last lease's drop
+//!   leaves a count of zero and returns nothing by itself; the call after it returns the slot,
+//!   once, and nothing is outstanding.
 //!
 //! - `service_returns_no_slot_its_owner_still_holds`: a `Completed` owner and a `Resident`
 //!   authority that is not retired share one storage. Two service calls after a certification
@@ -25,8 +29,9 @@
 //!   returns both.
 //!
 //! - `service_returns_a_retired_slot_with_no_right_left`: the same steps as the first history
-//!   with both leases dropped before the certification: the first service call releases the
-//!   anchor and returns the slot.
+//!   with both leases dropped before the certification, one before the retirement and one
+//!   after it: the first service call after the certification releases the anchor and returns
+//!   the slot.
 
 use std::mem::ManuallyDrop;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -39,6 +44,7 @@ use super::layout::IO_UNIT;
 use super::owner::Storage;
 use super::tables::SlotState;
 use super::test_platform::TestPlatform;
+use super::word::ANCHORED;
 use super::{AllocationId, RetireOutcome};
 
 /// One object the history watches: its slot, the incarnation it was placed under and its extent
@@ -58,6 +64,10 @@ struct Slot {
     incarnation: Option<u32>,
     /// The slot's count of rights, the anchor included.
     refs: usize,
+    /// Whether the slot's word carries `ANCHORED`.
+    anchored: bool,
+    /// Whether the slot is in the free-slot set.
+    slot_free: bool,
     /// Whether a free run of the allocator covers a unit of the object's extent.
     extent_free: bool,
 }
@@ -133,10 +143,25 @@ fn service(
             ));
         }
     };
+    let (slots, free_units) = read(storage, objects)?;
+    Ok(Call {
+        held: report.held,
+        released: report.released,
+        serviced: report.serviced,
+        partial: report.partial,
+        reclaimed: report.reclaimed_bytes / IO_UNIT,
+        slots,
+        free_units,
+    })
+}
+
+/// What the pool shows of `objects`, and the allocator's free units, read under the gate.
+fn read(storage: &Storage<TestPlatform>, objects: &[Object]) -> Result<(Vec<Slot>, u64), String> {
     let live = storage.live_pool().ok_or("premise: the pool is live")?;
     let mut access = live.lock().ok_or("premise: the gate opens")?;
     let mut tables = access.tables();
     let free = tables.extents().free_set();
+    let free_slots = tables.free_slots();
     let slots = objects
         .iter()
         .map(|object| {
@@ -146,21 +171,15 @@ fn service(
                 state,
                 incarnation: (state != SlotState::Free).then_some(incarnation),
                 refs: live.refs(object.slot),
+                anchored: live.flags(object.slot) & ANCHORED != 0,
+                slot_free: free_slots.contains(object.slot),
                 extent_free: free
                     .iter()
                     .any(|&(run, units)| run < start + len && start < run + units),
             }
         })
         .collect();
-    Ok(Call {
-        held: report.held,
-        released: report.released,
-        serviced: report.serviced,
-        partial: report.partial,
-        reclaimed: report.reclaimed_bytes / IO_UNIT,
-        slots,
-        free_units: tables.free_units(),
-    })
+    Ok((slots, tables.free_units()))
 }
 
 /// A certification funded to complete its pass, which must certify the era after the first: every
@@ -182,10 +201,24 @@ fn certify(storage: &Storage<TestPlatform>) -> Result<(), String> {
 const FREE: u64 = SLOTS as u64 + 1;
 const UNITS: u64 = 1;
 
+/// What a `retired` history saw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Retired {
+    /// The service calls, in order.
+    calls: Vec<Call>,
+    /// The slot and the free units between the last lease's drop and the next service call;
+    /// `None` in the history with no lease outstanding at the certification.
+    after_last_drop: Option<(Slot, u64)>,
+    /// `Outstanding::is_clear` after the last call.
+    clear: bool,
+}
+
 /// A retired object with `leases` leases outstanding at the certification, zero or two. The
-/// history runs two service calls, drops the first lease, runs one, drops the second and runs two
-/// more; with no lease it runs the first two calls alone.
-fn retired(storage: &Storage<TestPlatform>, leases: usize) -> Result<(Object, Vec<Call>), String> {
+/// history runs one service call before the certification and two after it, drops the first
+/// lease, certifies again and runs one, drops the second, reads the slot and runs three more; with
+/// no lease, one dropped before the retirement and one after it, it runs the first three calls
+/// alone.
+fn retired(storage: &Storage<TestPlatform>, leases: usize) -> Result<(Object, Retired), String> {
     let free = free_units(storage)?;
     if free != FREE {
         return Err(format!(
@@ -196,7 +229,8 @@ fn retired(storage: &Storage<TestPlatform>, leases: usize) -> Result<(Object, Ve
     let resident = ManuallyDrop::new(resident);
     let lease = ManuallyDrop::new(lease);
     let duplicate = ManuallyDrop::new(lease.duplicate());
-    let object = placed(storage, resident.id())?;
+    let id = resident.id();
+    let object = placed(storage, id)?;
     if object.extent.1 != UNITS {
         return Err(format!(
             "premise: the object holds {UNITS} unit, saw {object:?}"
@@ -205,7 +239,6 @@ fn retired(storage: &Storage<TestPlatform>, leases: usize) -> Result<(Object, Ve
     let (mut lease, mut duplicate) = (Some(lease), Some(duplicate));
     if leases == 0 {
         drop(lease.take().map(ManuallyDrop::into_inner));
-        drop(duplicate.take().map(ManuallyDrop::into_inner));
     }
     let outcome = ManuallyDrop::into_inner(resident).retire();
     if outcome != RetireOutcome::Recorded {
@@ -213,33 +246,49 @@ fn retired(storage: &Storage<TestPlatform>, leases: usize) -> Result<(Object, Ve
             "premise: the retirement is recorded, saw {outcome:?}"
         ));
     }
-    certify(storage)?;
+    if leases == 0 {
+        drop(duplicate.take().map(ManuallyDrop::into_inner));
+    }
 
     let watched = [object];
     let mut calls = Vec::new();
+    calls.push(service(storage, &watched, "0 (before the certification)")?);
+    certify(storage)?;
     calls.push(service(
         storage,
         &watched,
         "1 (the first after the certification)",
     )?);
     calls.push(service(storage, &watched, "2")?);
+    let ended = |calls, after_last_drop| Retired {
+        calls,
+        after_last_drop,
+        clear: storage.outstanding().is_clear(),
+    };
     if leases == 0 {
-        return Ok((object, calls));
+        return Ok((object, ended(calls, None)));
+    }
+    if lease.as_ref().map(|lease| lease.id()) != Some(id) {
+        return Err(format!("the held lease no longer names {id:?}"));
     }
     drop(lease.take().map(ManuallyDrop::into_inner));
+    // A certification repeated while a lease lives covers the same era.
+    certify(storage)?;
     calls.push(service(
         storage,
         &watched,
         "3 (after the first lease's drop)",
     )?);
     drop(duplicate.take().map(ManuallyDrop::into_inner));
+    let (slots, free_units) = read(storage, &watched)?;
     calls.push(service(
         storage,
         &watched,
         "4 (after the last lease's drop)",
     )?);
     calls.push(service(storage, &watched, "5")?);
-    Ok((object, calls))
+    calls.push(service(storage, &watched, "6")?);
+    Ok((object, ended(calls, Some((slots[0], free_units)))))
 }
 
 /// A call that returned nothing and left `slot` and `free_units` behind.
@@ -260,64 +309,96 @@ const RETURNED: Slot = Slot {
     state: SlotState::Free,
     incarnation: None,
     refs: 0,
+    anchored: false,
+    slot_free: true,
     extent_free: true,
 };
 
 /// while a lease or its duplicate lives, each service call returns `Ok`, reports the
-/// slot held and leaves it `Retired` under its incarnation with its extent allocated. The first
-/// call releases the anchor and no more. The call after the last lease's drop returns the slot,
-/// and the call after that returns nothing.
+/// slot held and leaves it `Retired` under its incarnation, out of the free-slot set and with
+/// its extent allocated. The call before the certification releases nothing, and the first call
+/// after it releases the anchor and no more. The last lease's drop leaves a count of zero and
+/// returns nothing. The call after it returns the slot, the two calls after that return
+/// nothing, and nothing is outstanding.
 #[test]
 fn service_holds_a_retired_slot_until_its_last_lease_ends() {
     let storage = ManuallyDrop::new(storage(SLOTS, 1));
     // The history holds no fixture once it returned, so a panic here unwinds to the result line.
-    let (object, calls) = match retired(&storage, 2) {
+    let (object, seen) = match retired(&storage, 2) {
         Ok(seen) => seen,
         Err(fault) => panic!("{fault}"),
     };
-    let held = |refs| Slot {
+    let held = |refs, anchored| Slot {
         state: SlotState::Retired,
         incarnation: Some(object.incarnation),
         refs,
+        anchored,
+        slot_free: false,
         extent_free: false,
     };
     assert_eq!(
-        calls,
+        seen.calls,
         [
+            idle(1, held(3, true), FREE - UNITS),
             Call {
                 released: 1,
-                ..idle(1, held(2), FREE - UNITS)
+                ..idle(1, held(2, false), FREE - UNITS)
             },
-            idle(1, held(2), FREE - UNITS),
-            idle(1, held(1), FREE - UNITS),
+            idle(1, held(2, false), FREE - UNITS),
+            idle(1, held(1, false), FREE - UNITS),
             Call {
                 serviced: 1,
                 reclaimed: UNITS as usize,
                 ..idle(0, RETURNED, FREE)
             },
+            idle(0, RETURNED, FREE),
             idle(0, RETURNED, FREE),
         ],
         "service returns a retired slot only after its anchor and every right have ended"
     );
+    assert_eq!(
+        seen.after_last_drop,
+        Some((held(0, false), FREE - UNITS)),
+        "the last lease's drop releases its right and leaves the return to service"
+    );
+    assert!(seen.clear, "nothing is outstanding once the slot returned");
 }
 
 /// The contrast: no lease is outstanding when the certification covers the retirement, so the
-/// first service call releases the anchor and returns the slot, and the second returns nothing.
+/// call before it holds the slot on its anchor alone, the first call after it releases the
+/// anchor and returns the slot, and the next returns nothing.
 #[test]
 fn service_returns_a_retired_slot_with_no_right_left() {
     let storage = ManuallyDrop::new(storage(SLOTS, 1));
-    let seen = retired(&storage, 0);
+    // The history holds no fixture once it returned, so a panic here unwinds to the result line.
+    let (object, seen) = match retired(&storage, 0) {
+        Ok(seen) => seen,
+        Err(fault) => panic!("{fault}"),
+    };
+    let anchor_alone = Slot {
+        state: SlotState::Retired,
+        incarnation: Some(object.incarnation),
+        refs: 1,
+        anchored: true,
+        slot_free: false,
+        extent_free: false,
+    };
     assert_eq!(
-        seen.map(|(_, calls)| calls),
-        Ok(vec![
-            Call {
-                released: 1,
-                serviced: 1,
-                reclaimed: UNITS as usize,
-                ..idle(0, RETURNED, FREE)
-            },
-            idle(0, RETURNED, FREE),
-        ]),
+        seen,
+        Retired {
+            calls: vec![
+                idle(1, anchor_alone, FREE - UNITS),
+                Call {
+                    released: 1,
+                    serviced: 1,
+                    reclaimed: UNITS as usize,
+                    ..idle(0, RETURNED, FREE)
+                },
+                idle(0, RETURNED, FREE),
+            ],
+            after_last_drop: None,
+            clear: true,
+        },
         "a retired slot with no right left returns on the visit that releases its anchor"
     );
 }

@@ -414,6 +414,18 @@ fn the_chain_summary_is_exact_after_an_insert_and_a_superset_after_a_removal() {
     let observed = super::probe::counts();
     assert_eq!(outcome.err(), Some(super::LookupError::Missing));
     assert_eq!(observed.loads, GUARD_LOADS + 4 + ABSENCE_LOADS);
+    // A second lookup of the removed key, and a lookup of a tag the chain
+    // never held, are excluded the same way: each costs what the first
+    // cost and loads no bucket.
+    assert!(excludes(summary(&storage), 32));
+    for absent in [excluded, tagged(32)] {
+        super::probe::arm();
+        let outcome = reader.lookup(&absent, RETRIES, &mut budget());
+        super::probe::disarm();
+        let observed = super::probe::counts();
+        assert_eq!(outcome.err(), Some(super::LookupError::Missing));
+        assert_eq!(observed.loads, GUARD_LOADS + 3 + ABSENCE_LOADS);
+    }
     assert_eq!(SUMMARY_BITS, 64);
 }
 
