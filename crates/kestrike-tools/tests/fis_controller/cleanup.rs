@@ -1653,7 +1653,7 @@ fn a_stop_or_a_wait_behind_a_deadline_that_passes_inside_cleanup_makes_no_call()
 }
 
 #[test]
-fn an_unbound_experiment_whose_restoration_poll_cleanup_runs_again_loses_its_unconfirmed_end() {
+fn an_unbound_experiment_whose_restoration_poll_cleanup_runs_again_keeps_its_unconfirmed_end() {
     for interrupted in [false, true] {
         let mut scene = Scene::new("clean-unbound-poll", LATENCY);
         let cleaned = scene.cleaned(Run {
@@ -1667,9 +1667,8 @@ fn an_unbound_experiment_whose_restoration_poll_cleanup_runs_again_loses_its_unc
         settled(&cleaned);
         assert_eq!(cleaned.strings("unbound_targets"), [OTHER]);
         assert_eq!(cleaned.restoration, Some(true), "interrupted {interrupted}");
-        assert_eq!(
+        assert!(
             cleaned.unconfirmed(),
-            !interrupted,
             "interrupted {interrupted}: {:?}",
             cleaned.section
         );

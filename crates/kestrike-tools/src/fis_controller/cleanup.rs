@@ -83,6 +83,11 @@ impl<C: Case> Episode<'_, C> {
             self.await_end(seam, record)?;
         } else if experiment && self.restoration.is_none() {
             self.restored(seam, record)?;
+            // The poll reads the contract's volumes alone, and an unbound experiment may have faulted
+            // other targets, so its end stays unconfirmed whatever the poll found.
+            if self.section.contains("unbound_targets") {
+                self.insert("fault_end_unconfirmed", Value::Bool(true));
+            }
         } else if !experiment
             && self.requested_ns.is_some()
             && self.abort_is_null()
