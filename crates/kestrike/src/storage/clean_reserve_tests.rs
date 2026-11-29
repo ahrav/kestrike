@@ -26,7 +26,7 @@ const RESERVE: u64 = 1;
 /// A body that, with the fixtures' 4 metadata bytes, makes a 4,092-byte
 /// payload: it fits one unit's bytes while its header pushes the charged
 /// record to two units.
-const TWO_UNIT_BODY: usize = IO_UNIT - 8;
+pub(super) const TWO_UNIT_BODY: usize = IO_UNIT - 8;
 
 /// An indexed storage of `units` units and eight slots with the fixtures'
 /// one-unit reserve.
@@ -65,7 +65,7 @@ fn indexed(config: &StorageConfig) -> Storage<TestPlatform> {
     storage
 }
 
-fn budget() -> WorkBudget {
+pub(super) fn budget() -> WorkBudget {
     WorkBudget::new(1 << 12)
 }
 
@@ -73,14 +73,14 @@ fn budget() -> WorkBudget {
 /// state with the slot ledger and the claim cursor, the raw ledger,
 /// the free runs the extent bitmap holds, and every slot's word.
 #[derive(Debug, PartialEq)]
-struct Snapshot {
+pub(super) struct Snapshot {
     state: PoolState,
     raw: RawPartition,
     free_runs: Vec<(u64, u64)>,
     words: Vec<u64>,
 }
 
-fn snapshot(storage: &Storage<TestPlatform>) -> Snapshot {
+pub(super) fn snapshot(storage: &Storage<TestPlatform>) -> Snapshot {
     let live = storage.live_pool().unwrap();
     let mut access = live.lock().unwrap();
     let mut tables = access.tables();
@@ -113,7 +113,7 @@ fn hold_until(
     held
 }
 
-fn admitted(storage: &Storage<TestPlatform>, body: usize) -> super::Admitted {
+pub(super) fn admitted(storage: &Storage<TestPlatform>, body: usize) -> super::Admitted {
     match storage.decide_admission(Some(4), Some(body)) {
         Decision::Admit(admitted) => admitted,
         other => panic!("expected Admit, got {other:?}"),

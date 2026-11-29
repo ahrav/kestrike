@@ -3,7 +3,7 @@
 //! until they do. The certificate is `certify::disable_proven`'s; `SpdkDisk::quiesce` asks it
 //! once per stop call after the disable started, through `CommandTable::quiesce`.
 //!
-//! Three tests. Two run a command table on a leased scripted SPDK driver that holds two
+//! Four tests. Three run a command table on a leased scripted SPDK driver that holds two
 //! accepted reads and one accepted write when a completion poll fails, so the commands stay
 //! outstanding and the stop needs the register proof:
 //!
@@ -16,18 +16,24 @@
 //!   `Quiesced(DeviceStopped)`, free the qpair once, deliver one `Terminal::Quiesced` per
 //!   command and yield the stop proof.
 //!
+//! - `valid_register_reads_with_en_or_rdy_set_prove_no_stop`: the register reads are scripted as
+//!   two valid reads with CC.EN set and CSTS.RDY clear, two with CC.EN clear and CSTS.RDY set,
+//!   and then the valid pair with both clear. Every stop call that read a pair with a bit set
+//!   must keep what a call after a failed access keeps, and each command's evidence; the call
+//!   that read the last pair proves the stop as above.
+//!
 //! - `a_first_valid_disabled_read_proves_the_stop`: the same table and the same failed poll
 //!   with no failed access scripted: the first register read is the valid pair, and the call
 //!   that made it ends the three commands.
 //!
-//! The third, `the_certificate_refuses_every_all_ones_register`, asks `certify::disable_proven`
+//! The fourth, `the_certificate_refuses_every_all_ones_register`, asks `certify::disable_proven`
 //! itself under the native masks: an all-ones CC or CSTS proves nothing whatever the other
 //! register holds, and a valid pair proves the stop exactly when both bits are clear.
 //!
 //! Each table test decides its observations into plain values inside `run`, which releases the
 //! table, the arena and the registration when it returns, and asserts afterwards: the scene's
 //! premises, then each stop call in order by the registers it read, then the premise that every
-//! failed access was read, then the proving call.
+//! scripted unproven pair was read, then the proving call.
 
 use super::super::super::ledger::EngineBudget;
 use super::super::{
@@ -145,7 +151,15 @@ fn run(address: &str, reads: &[(u32, u32)]) -> Seen {
             .expect("premise not formed: the driver accepted the write"),
     );
     let tokens = seen.tokens.clone();
-    let evidence: Vec<_> = tokens.iter().map(|token| table.evidence(*token)).collect();
+    let evidence: Vec<_> =
+        tokens
+            .iter()
+            .map(|token| {
+                Some(table.evidence(*token).expect(
+                    "premise not formed: the table holds evidence of each accepted command",
+                ))
+            })
+            .collect();
     // The completion poll fails before any callback ran: the pick delivers nothing and certifies
     // nothing. The disable then reads `reads` and after them the scripted driver's default pair of zeros.
     SCRIPT.with_borrow_mut(|script| {
@@ -204,7 +218,7 @@ fn kept(stop: &Stop) -> bool {
         && !stop.proof
 }
 
-/// The premises both table tests share: the failed pick delivered nothing and left the three commands
+/// The premises the table tests share: the failed pick delivered nothing and left the three commands
 /// accepted with no staged terminal, and the first stop call, which started the disable, read no
 /// register, proved nothing and kept everything.
 fn require_outstanding(seen: &Seen) {
@@ -228,7 +242,7 @@ fn require_outstanding(seen: &Seen) {
     );
 }
 
-/// The proving call's judgment, shared by both table tests under `label`: the valid CC.EN = 0,
+/// The proving call's judgment, shared by the table tests under `label`: the valid CC.EN = 0,
 /// CSTS.RDY = 0 read is the certificate, and the call that made it ends each command once.
 fn require_proven_stop(seen: &Seen, label: &str) {
     let last = seen.stops.last().copied();
@@ -329,6 +343,65 @@ fn all_ones_register_reads_prove_no_stop() {
         seen.stops
     );
     require_proven_stop(&seen, "after the failed reads");
+}
+
+/// A valid register read with CC.EN still set, or with CSTS.RDY still set, proves no stop: the stop call
+/// that made it reports the read unproven, frees no qpair, delivers nothing and keeps the lease, every
+/// buffer and every command's evidence. The first valid read with both bits clear then proves the stop.
+#[test]
+fn valid_register_reads_with_en_or_rdy_set_prove_no_stop() {
+    let unproven = unproven_registers();
+    let enabled = [unproven[2], unproven[3]];
+    let mut reads: Vec<(u32, u32)> = enabled.iter().flat_map(|pair| [*pair, *pair]).collect();
+    reads.push(DISABLED);
+    let seen = run("scripted:enabled-registers-prove-no-stop", &reads);
+
+    let (en, rdy) = seen.masks;
+    assert!(
+        en != 0 && rdy != 0 && DISABLED.0 & en == 0 && DISABLED.1 & rdy == 0,
+        "premise not formed: the proving pair has CC.EN and CSTS.RDY clear under masks {en:#x} and {rdy:#x}"
+    );
+    assert_eq!(
+        enabled,
+        [(en, 0), (0, rdy)],
+        "premise not formed: the scripted reads are valid, one with CC.EN set alone and one with CSTS.RDY set alone"
+    );
+    require_outstanding(&seen);
+    // Each stop call is judged in order by the registers it read.
+    for (at, stop) in seen.stops.iter().enumerate() {
+        let Some(report) = stop.report else {
+            continue;
+        };
+        if (report.cc, report.csts) == DISABLED {
+            continue;
+        }
+        assert!(
+            !report.proven,
+            "call {at}: registers CC {:#010x} CSTS {:#010x} are not a valid CC.EN = 0, CSTS.RDY = 0 read and prove no stop",
+            report.cc, report.csts
+        );
+        assert!(
+            kept(stop),
+            "call {at}: a disable whose valid read shows CC.EN or CSTS.RDY set stays unproven: no Quiesced, no terminal, no qpair free, the lease, every buffer and every command's evidence kept, no stop proof: {stop:?}"
+        );
+    }
+    // Both pairs reached a stop call's register read, so the judgments above cover each.
+    for pair in enabled {
+        assert!(
+            seen.stops
+                .iter()
+                .any(|stop| stop.report.map(|report| (report.cc, report.csts)) == Some(pair)),
+            "premise not formed: a stop call read the registers {pair:x?}; stops {:#?}",
+            seen.stops
+        );
+    }
+    assert_eq!(
+        seen.stops.last().map(|stop| stop.reads),
+        Some(reads.len()),
+        "the disable stays pending through every read with a bit set and is proven by the read after them; stops {:#?}",
+        seen.stops
+    );
+    require_proven_stop(&seen, "after the reads with a bit set");
 }
 
 /// The same table and the same failed poll with no failed access: the first register read is valid with

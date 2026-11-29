@@ -644,6 +644,8 @@ pub(crate) mod churn_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod claim_exit_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod claimable_units_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod clean_reserve_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod closing;
@@ -666,13 +668,21 @@ pub mod device;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod drain_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod drop_unmap_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod entropy_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod evict;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod evict_departed_attempt_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod evict_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod expire;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod expire_clock_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod expire_incumbent_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod expire_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -700,13 +710,19 @@ mod check_bound_policy_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod checkpoint;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod claim_reserve_bound_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod clean_service_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod config_index_limit_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod config_reserve_fit_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod coverage_advance_refusal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod coverage_hull_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod entry_close_pin_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fill_close_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

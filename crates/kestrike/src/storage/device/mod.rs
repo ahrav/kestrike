@@ -77,7 +77,11 @@ pub(crate) mod identify_fixture;
 #[cfg(test)]
 mod identify_tests;
 #[cfg(test)]
+mod nic_held_return_tests;
+#[cfg(test)]
 mod nic_tests;
+#[cfg(test)]
+mod nvme_status_table_tests;
 #[cfg(test)]
 mod own_record_count_tests;
 mod packet;
@@ -97,6 +101,8 @@ mod profile;
 mod profile_tests;
 #[cfg(test)]
 mod refused_report_bytes_tests;
+#[cfg(test)]
+mod report_over_bound_tests;
 mod reservation;
 #[cfg(test)]
 mod reserved_completion_tests;
@@ -117,13 +123,19 @@ mod table_admit_tests;
 #[cfg(test)]
 mod table_cancel_closed_tests;
 #[cfg(test)]
+mod table_capacity_tests;
+#[cfg(test)]
 mod table_charge_tests;
+#[cfg(test)]
+mod table_custody_tests;
 #[cfg(test)]
 mod table_driver_refusal_tests;
 #[cfg(test)]
 mod table_stopped_drain_tests;
 #[cfg(test)]
 mod table_tests;
+#[cfg(test)]
+mod table_unaligned_tests;
 mod torn_write;
 
 pub use arena::{

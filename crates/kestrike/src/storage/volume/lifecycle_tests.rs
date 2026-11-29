@@ -8,13 +8,14 @@ use super::super::device::sim::{
     Fault, QuiesceMode, ScriptReason, ScriptRefusal, SimControl, Unwind,
 };
 use super::super::device::{
-    Admission, DeviceStatus, PoolKind, QuiesceProgress, Quiesced, Refusal, RefusalReason, Released,
-    SubmitRefusal,
+    Admission, BufferArena, DeviceStatus, PoolKind, QuiesceProgress, Quiesced, Refusal,
+    RefusalReason, Released, SubmitRefusal,
 };
 use super::super::fill::FillSerial;
 use super::super::grace_tests::refs;
 use super::super::record::HeaderMismatch;
 use super::super::seeded::SplitMix64;
+use super::super::test_platform::TestPlatform;
 use super::volume_tests::{
     CHUNK, DEPTH, Record, SESSION, TICK, TestVolume, arena, arena_with, attach, last_submitted,
     place, record, storage, write, write_set,
@@ -49,6 +50,36 @@ pub(super) fn step<'a>(
         Act::new(Actor::Disk(0), &mut tick),
         Act::new(Actor::Volume(0), &mut poll),
     ]);
+}
+
+/// The custody of a read whose deadline passed, read at one point of its history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Custody {
+    /// `VolumeReport::quarantines`: commands the volume cancelled and left to their terminals.
+    quarantines: u64,
+    /// `VolumeReport::timed_out`.
+    timed_out: u64,
+    /// The command table's abandoned count.
+    abandoned: u32,
+    /// The read-response pool's quarantined and free buffers.
+    quarantined: u32,
+    free: u32,
+    /// Whether a read's record is live in the volume's operation slots.
+    record_held: bool,
+}
+
+/// Reads the [`Custody`] of `volume` over `arena`.
+fn custody(volume: &TestVolume<'_, '_>, arena: &BufferArena<TestPlatform>) -> Custody {
+    let report = volume.report();
+    let pool = arena.report(PoolKind::ReadResponse);
+    Custody {
+        quarantines: report.quarantines,
+        timed_out: report.timed_out,
+        abandoned: volume.table_report().abandoned,
+        quarantined: pool.quarantined,
+        free: pool.free,
+        record_held: volume.reads.live() == 1,
+    }
 }
 
 /// Whether a scripted input applied. A command that has finished, moved its
@@ -91,6 +122,15 @@ fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real
     assert_eq!((report.timed_out, report.quarantines), (1, 1));
     assert_eq!(volume.table_report().abandoned, 1);
     assert_eq!(arena.report(PoolKind::ReadResponse).quarantined, 1);
+    let held = Custody {
+        quarantines: 1,
+        timed_out: 1,
+        abandoned: 1,
+        quarantined: 1,
+        free: 3,
+        record_held: true,
+    };
+    assert_eq!(custody(&volume, &arena), held, "at the deadline");
     assert_eq!(
         volume.read_raw(&record.read, u64::MAX),
         Err(ReadRefusal::OpsExhausted),
@@ -100,6 +140,11 @@ fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real
         step(&mut volume, &control, now, &mut out);
     }
     assert!(out.is_empty(), "one Done per operation");
+    assert_eq!(
+        custody(&volume, &arena),
+        held,
+        "later ticks leave the command quarantined and its record and buffer held"
+    );
     control.release(token);
     for _ in 0..4 {
         step(&mut volume, &control, 1 << 40, &mut out);
@@ -107,6 +152,17 @@ fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real
     assert!(out.is_empty(), "the late terminal frees silently");
     assert_eq!(arena.report(PoolKind::ReadResponse).free, 4);
     assert_eq!(volume.table_report().abandoned, 0);
+    assert_eq!(
+        custody(&volume, &arena),
+        Custody {
+            abandoned: 0,
+            quarantined: 0,
+            free: 4,
+            record_held: false,
+            ..held
+        },
+        "the terminal returns the buffer and the record, and the counts of the timeout stay"
+    );
     let cancelled = volume
         .read_raw(&record.read, 1 << 41)
         .expect("the record is free again");
@@ -122,6 +178,62 @@ fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real
     assert!(out.is_empty());
     let report = volume.report();
     assert_eq!((report.timed_out, report.cancelled), (1, 1));
+}
+
+/// The counterpart order of the deadline: the device completes the command in the round of the deadline
+/// tick, before the tick. The read still ends `TimedOut`, with no command outstanding, so nothing is
+/// quarantined and the record frees at once.
+#[test]
+fn a_terminal_before_the_deadline_tick_ends_timed_out_with_nothing_quarantined() {
+    let storage = storage(1);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let record = record(0, 0, CHUNK, SESSION, 30);
+    place(&storage, &control, &record);
+    let op = volume
+        .read_raw(&record.read, 10)
+        .expect("premise: the read is admitted");
+    let token = last_submitted(&control);
+    // The hold covers the tick before the deadline, so the read reaches its deadline unended.
+    control.hold(token);
+    let mut out = Vec::with_capacity(4);
+    step(&mut volume, &control, 9, &mut out);
+    assert_eq!(dones(&mut out), [], "before its deadline the read waits");
+    control.release(token);
+    step(&mut volume, &control, 10, &mut out);
+    assert_eq!(dones(&mut out), [(op, ReadStatus::TimedOut)]);
+    let free = Custody {
+        quarantines: 0,
+        timed_out: 1,
+        abandoned: 0,
+        quarantined: 0,
+        free: 4,
+        record_held: false,
+    };
+    assert_eq!(
+        custody(&volume, &arena),
+        free,
+        "a read whose command ended before the deadline tick has nothing to quarantine"
+    );
+    let mut later = 0;
+    for now in [11, 1 << 40] {
+        step(&mut volume, &control, now, &mut out);
+        later += out.drain(..).count();
+    }
+    assert_eq!(later, 0, "one Done per operation");
+    assert_eq!(custody(&volume, &arena), free, "after the later ticks");
+    for _ in 0..4 {
+        step(&mut volume, &control, 1 << 40, &mut out);
+        later += out.drain(..).count();
+    }
+    assert_eq!(later, 0, "no further event");
+    assert_eq!(custody(&volume, &arena), free, "after four more rounds");
+    // The record's slot is the volume's only one, so a second read is admitted exactly when it is free.
+    let readmitted = volume.read_raw(&record.read, u64::MAX);
+    assert!(
+        readmitted.is_ok(),
+        "the record's slot admits a read again: {readmitted:?}"
+    );
 }
 
 /// The custody check at the volume's held points: a read whose deadline
