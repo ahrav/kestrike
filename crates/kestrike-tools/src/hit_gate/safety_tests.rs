@@ -463,6 +463,30 @@ fn the_tag_key_is_read_from_the_manifest() {
 }
 
 #[test]
+fn the_tag_gap_marks_every_resource_untagged() {
+    let seven = edited(
+        r#"{"tag": {"key": "kestrike-campaign", "value": 7},
+            "resources": [{"id": "i-1", "tags": {"kestrike-campaign": 7, "owner": "qualification"}}]}"#,
+    );
+    checked(
+        "the_tag_gap_marks_every_resource_untagged",
+        vec![
+            row(
+                "a tag value of another campaign",
+                edited(r#"{"tag": {"key": "kestrike-campaign", "value": "c2"}}"#),
+                &[NO_TAG, UNTAGGED],
+            ),
+            row(
+                "a campaign of 7 matched by its resource",
+                seven,
+                &[NO_TAG, UNTAGGED],
+            )
+            .on(value("7")),
+        ],
+    );
+}
+
+#[test]
 fn the_ownership_gap_stands_alone_on_a_manifest_with_no_resource() {
     checked(
         "the_ownership_gap_stands_alone_on_a_manifest_with_no_resource",
@@ -681,6 +705,15 @@ fn the_id_lists_are_compared_as_sets() {
                 "a bound create that lacks the tag",
                 unguarded,
                 &["i-owner lacks the campaign tag or the ownership guard"],
+            )
+            .binding(BOUND),
+            row(
+                "a bound id that is only torn down",
+                edited(r#"{"teardown": ["i-1", "i-owner"], "standing": ["i-client", "vol-1"]}"#),
+                &[
+                    &format!("the admitted runs bind ['i-owner'], {NEITHER}"),
+                    "teardown ['i-1', 'i-owner'] is not every create ['i-1']",
+                ],
             )
             .binding(BOUND),
         ],
@@ -992,6 +1025,7 @@ fn every_recorded_case_is_a_case_here() {
         "a_safety_value_that_is_no_object_is_the_one_gap",
         "the_tag_gap_stands_alone_on_a_manifest_with_no_resource",
         "the_tag_key_is_read_from_the_manifest",
+        "the_tag_gap_marks_every_resource_untagged",
         "the_ownership_gap_stands_alone_on_a_manifest_with_no_resource",
         "the_id_record_gap_ends_the_list_and_drops_the_residue",
         "a_resource_whose_tags_are_no_object_lacks_the_tag",
