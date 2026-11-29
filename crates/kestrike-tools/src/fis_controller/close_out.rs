@@ -1,0 +1,405 @@
+use std::any::Any;
+use std::fs;
+use std::io::{self, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use super::episode::{Episode, Invocation, Stopped};
+use super::failure::{Failure, SystemError};
+use super::marker::{Moment, Unremoved};
+use super::operator::Operator;
+use super::profiles::Manifest;
+use super::seam::{Case, Seam};
+use super::section::{Section, Status, Verdict};
+use super::whole::{parent, sync, write_file};
+use crate::hardware_lane::{HELD, INTERRUPTED};
+use crate::host_stop::{Delivered, Files, Interrupted, Record, Signal};
+use crate::json::{self, Integer, Value};
+use crate::python::{equal, str_of, truthy};
+use crate::text::{Text, text};
+
+/// One write, then one for each of two signals of different numbers.
+const WRITES: usize = 3;
+
+#[derive(Clone, Debug)]
+enum Fault {
+    Failed(Failure),
+    Panicked(Text),
+}
+
+impl Fault {
+    fn classed(&self) -> Text {
+        match self {
+            Self::Failed(failure) => failure.classed(),
+            Self::Panicked(message) => text!("panic: ", message),
+        }
+    }
+}
+
+/// If dropping `payload` panics, `panicked` forgets the second panic's payload so it can return the
+/// first panic's message.
+fn panicked(payload: Box<dyn Any + Send>) -> Text {
+    let message = payload
+        .downcast_ref::<&str>()
+        .map(|message| Text::from(*message))
+        .or_else(|| {
+            payload
+                .downcast_ref::<String>()
+                .map(|message| Text::from(message.as_str()))
+        })
+        .unwrap_or_else(|| Text::from("a panic with no message"));
+    if let Err(second) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+        std::mem::forget(second);
+    }
+    message
+}
+
+/// A panic inside a held write leaves `record` held; the hold ends here so a stored signal stays
+/// readable.
+fn caught<T>(record: &mut Record<'_>, step: impl FnOnce(&mut Record<'_>) -> T) -> Result<T, Text> {
+    match catch_unwind(AssertUnwindSafe(|| step(record))) {
+        Ok(result) => Ok(result),
+        Err(payload) => {
+            record.end_hold();
+            Err(panicked(payload))
+        }
+    }
+}
+
+fn take(record: &mut Record<'_>) -> Option<Signal> {
+    record.arm();
+    match record.read() {
+        Err(Interrupted(signal)) => Some(signal),
+        Ok(()) => {
+            record.disarm();
+            None
+        }
+    }
+}
+
+struct Closing<'e, 'a, C> {
+    episode: &'e mut Episode<'a, C>,
+    interrupted: bool,
+}
+
+impl<C: Case> Closing<'_, '_, C> {
+    fn interruption(&mut self, signal: Signal, during: &str) {
+        self.interrupted = true;
+        let reason = text!(
+            "the controller was interrupted by signal ",
+            Text::from(signal.number().to_string()),
+            during
+        );
+        self.episode
+            .section
+            .fail(Verdict::Inconclusive, reason, None);
+        self.episode.section.set_status(Status::ControllerLost);
+    }
+
+    fn late(&mut self, record: &mut Record<'_>) -> Option<Signal> {
+        let signal = take(record)?;
+        self.interruption(signal, " during cleanup");
+        Some(signal)
+    }
+
+    fn ended(
+        &mut self,
+        record: &mut Record<'_>,
+        result: Result<(), Halt>,
+    ) -> Result<bool, Stopped> {
+        let stored = record.read().err();
+        if let Some(Interrupted(signal)) = stored {
+            self.interruption(signal, "");
+        }
+        let section = &mut self.episode.section;
+        match result {
+            Ok(()) => return Ok(stored.is_none()),
+            Err(Halt::Bound(stopped)) => return Err(stopped),
+            Err(Halt::Fault(Fault::Failed(Failure::Interrupted(Interrupted(signal))))) => {
+                self.interruption(signal, "");
+            }
+            Err(Halt::Rejected(sentence)) => section.fail(Verdict::Invalid, sentence, None),
+            Err(Halt::Fault(fault)) => section.fail(
+                Verdict::Inconclusive,
+                text!("the controller failed: ", fault.classed()),
+                Some(Status::ControllerLost),
+            ),
+        }
+        Ok(false)
+    }
+
+    fn run<S: Seam<Case = C>>(
+        &mut self,
+        seam: &mut S,
+        files: &impl Files,
+        record: &mut Record<'_>,
+    ) -> Result<(), Stopped> {
+        record.arm();
+        let episode = &mut *self.episode;
+        let ran = match caught(record, |record| episode.run(seam, files, record)) {
+            Ok(result) => result.map_err(Halt::from),
+            Err(message) => Err(Halt::Fault(Fault::Panicked(message))),
+        };
+        if !self.ended(record, ran)? {
+            return Ok(());
+        }
+        let episode = &mut *self.episode;
+        let completed = match caught(record, |record| episode.complete(seam, files, record)) {
+            Ok(result) => result.map_err(|failure| Halt::Fault(Fault::Failed(failure))),
+            Err(message) => Err(Halt::Fault(Fault::Panicked(message))),
+        };
+        self.ended(record, completed)?;
+        Ok(())
+    }
+
+    fn clean<S: Seam<Case = C>>(
+        &mut self,
+        seam: &mut S,
+        files: &impl Files,
+        record: &mut Record<'_>,
+    ) {
+        record.disarm();
+        self.late(record);
+        let interrupted = self.interrupted;
+        let episode = &mut *self.episode;
+        let cleaned = match caught(record, |record| {
+            episode.cleanup(seam, files, record, interrupted)
+        }) {
+            Ok(result) => result.map_err(Fault::Failed),
+            Err(message) => Err(Fault::Panicked(message)),
+        };
+        self.late(record);
+        if let Err(fault) = cleaned {
+            self.escaped(&fault);
+        }
+    }
+
+    fn escaped(&mut self, fault: &Fault) {
+        let classed = fault.classed();
+        let episode = &mut *self.episode;
+        let reason = text!("cleanup failed: ", classed);
+        episode.section.fail(Verdict::Inconclusive, reason, None);
+        episode.section.set_status(Status::ControllerLost);
+        episode.insert("cleanup_failure", Value::String(classed));
+        let experiment = episode
+            .experiment_id
+            .as_ref()
+            .is_some_and(|id| !id.is_empty());
+        if (experiment || episode.requested_ns.is_some()) && episode.restoration != Some(true) {
+            episode.insert("fault_end_unconfirmed", Value::Bool(true));
+        }
+        if let Some(tag) = episode.lost_creation.clone().filter(|tag| !tag.is_empty())
+            && !episode.template_gone
+        {
+            episode.insert("fault_end_unconfirmed", Value::Bool(true));
+            if !episode.section.contains("template_unconfirmed") {
+                episode.insert("template_unconfirmed", Value::String(tag));
+            }
+        }
+        let running = episode
+            .case
+            .as_mut()
+            .is_some_and(|case| !matches!(case.ended(), Ok(Some(_))));
+        if running {
+            let reason = "cleanup failed before the case ended; it may still hold the devices";
+            episode.insert("custody_unknown", Value::String(Text::from(reason)));
+        }
+    }
+
+    fn settle(&mut self, files: &impl Files, record: &mut Record<'_>) -> Result<bool, Stopped> {
+        let episode = &mut *self.episode;
+        let section = &episode.section;
+        let doubt = section.get("fault_end_unconfirmed").is_some_and(truthy)
+            || section.contains("custody_unknown");
+        let mut quarantined = true;
+        if doubt {
+            let progress = episode.progress();
+            let note = "after the episode";
+            let section = &mut episode.section;
+            match episode
+                .marker
+                .write(files, record, section, &progress, note, None, Moment::Final)
+            {
+                Ok(()) => {}
+                Err(Failure::System(error)) => {
+                    let unwritten = text!("unwritten: ", error.to_string());
+                    episode.insert("quarantine", Value::String(unwritten));
+                    quarantined = false;
+                }
+                Err(other) => return Err(Stopped::Failed(other)),
+            }
+        } else {
+            match episode.marker.remove(files, &mut episode.section) {
+                Ok(()) => {}
+                Err(Unremoved::Removal(error)) => {
+                    let stays = text!(episode.marker.shown(), " stays: ", error.to_string());
+                    episode.insert("quarantine", Value::String(stays));
+                    quarantined = false;
+                }
+                Err(Unremoved::Check(error)) => {
+                    return Err(Stopped::Failed(Failure::System(error)));
+                }
+            }
+        }
+        self.late(record);
+        Ok(quarantined)
+    }
+
+    fn receipt(
+        &mut self,
+        files: &impl Files,
+        record: &mut Record<'_>,
+        err: &mut dyn Write,
+    ) -> io::Result<bool> {
+        let path = self.episode.receipt.clone();
+        let mut taken: Vec<Signal> = Vec::new();
+        for write in 1..=WRITES {
+            let written = match json::indented(&self.episode.section.receipt()) {
+                Ok(mut text) => {
+                    text.push('\n');
+                    write_file(files, record, &path, &text)
+                }
+                Err(refused) => Err(Failure::Unreadable(Text::from(refused.to_string()))),
+            };
+            if let Err(error) = written {
+                self.unwritten(files, err, &error)?;
+                return Ok(false);
+            }
+            if write == WRITES {
+                break;
+            }
+            match take(record) {
+                Some(signal) if !taken.contains(&signal) => {
+                    taken.push(signal);
+                    self.interruption(signal, " during cleanup");
+                }
+                _ => break,
+            }
+        }
+        Ok(true)
+    }
+
+    fn unwritten(
+        &mut self,
+        files: &impl Files,
+        err: &mut dyn Write,
+        error: &Failure,
+    ) -> io::Result<()> {
+        let path = &self.episode.receipt;
+        if fs::remove_file(path).is_ok() {
+            let _ = sync(files, &parent(path));
+        }
+        let shown = Text::from_os(path.as_os_str());
+        writeln!(err, "receipt unwritten: {shown}: {error}")?;
+        let reason = text!(
+            "the receipt ",
+            shown,
+            " could not be written: ",
+            error.to_string()
+        );
+        self.episode
+            .section
+            .fail(Verdict::Inconclusive, reason, None);
+        Ok(())
+    }
+
+    fn lines(
+        &self,
+        name: &Text,
+        written: bool,
+        out: &mut dyn Write,
+        err: &mut dyn Write,
+    ) -> io::Result<()> {
+        let section = &self.episode.section;
+        let verdict = section.get("verdict").map(str_of).unwrap_or_default();
+        let mut line = text!(name, ": ", verdict);
+        if verdict != "HELD" {
+            line.push_str(": ");
+            line.push_text(
+                &section
+                    .get("first_failure")
+                    .map_or_else(|| Text::from("None"), str_of),
+            );
+        }
+        writeln!(out, "{line}")?;
+        if written {
+            writeln!(
+                err,
+                "receipt: {}",
+                Text::from_os(self.episode.receipt.as_os_str())
+            )?;
+        }
+        Ok(())
+    }
+
+    fn code(&self, quarantined: bool) -> u8 {
+        let section = &self.episode.section;
+        let held = Value::Integer(Integer::from(u64::from(HELD)));
+        let case_held = section
+            .get("case_exit")
+            .is_some_and(|code| equal(code, &held));
+        if case_held || section.contains("custody_unknown") || !quarantined {
+            return HELD;
+        }
+        if self.interrupted {
+            return INTERRUPTED;
+        }
+        match section.get("verdict") {
+            Some(Value::String(verdict)) if *verdict == "HELD" => 0,
+            Some(Value::String(verdict))
+                if *verdict == "DISPROVEN" || *verdict == "INCONCLUSIVE" =>
+            {
+                1
+            }
+            _ => 2,
+        }
+    }
+}
+
+enum Halt {
+    Rejected(Text),
+    Bound(Stopped),
+    Fault(Fault),
+}
+
+impl From<Stopped> for Halt {
+    fn from(stopped: Stopped) -> Self {
+        match stopped {
+            Stopped::Rejected(rejected) => Self::Rejected(rejected.sentence().clone()),
+            bound @ Stopped::Bound(_) => Self::Bound(bound),
+            Stopped::Failed(failure) => Self::Fault(Fault::Failed(failure)),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn episode<S: Seam>(
+    seam: &mut S,
+    files: &impl Files,
+    delivered: &Delivered,
+    invocation: Invocation<'_>,
+    manifest: Manifest<'_>,
+    name: &Text,
+    operator: &Operator,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(u8, Section), Stopped> {
+    let mut state: Episode<'_, S::Case> =
+        Episode::new(files, invocation, manifest, name, operator)?;
+    let mut record = Record::new(delivered);
+    let mut closing = Closing {
+        episode: &mut state,
+        interrupted: false,
+    };
+    let ran = closing.run(seam, files, &mut record);
+    closing.clean(seam, files, &mut record);
+    ran?;
+    let quarantined = closing.settle(files, &mut record)?;
+    let written = closing.receipt(files, &mut record, err).map_err(lined)?;
+    closing.lines(name, written, out, err).map_err(lined)?;
+    let code = closing.code(quarantined);
+    Ok((code, state.section.clone()))
+}
+
+fn lined(error: io::Error) -> Stopped {
+    Stopped::Failed(Failure::System(SystemError::of(&error, &[])))
+}
