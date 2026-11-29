@@ -21,6 +21,27 @@ fn a_failed_close_of_the_case_log_takes_the_place_of_the_started_case() {
     assert_eq!(behind_close::<&str>(Err(refused()), Ok(())), Err(refused()));
 }
 
+/// A close of the case's log that fails takes the place of a start a signal interrupted too, so the
+/// interruption the start's record read took is not returned: the script's own order.
+#[test]
+fn a_failed_close_takes_the_place_of_an_interrupted_start() {
+    use crate::host_stop::{Interrupted, Signal};
+    let eio = Err(io::Error::from_raw_os_error(libc::EIO));
+    let failed = Failure::System(SystemError::of(
+        &io::Error::from_raw_os_error(libc::EIO),
+        &[],
+    ));
+    let interrupted = Failure::Interrupted(Interrupted(Signal::Terminate));
+    assert_eq!(
+        behind_close::<&str>(Err(interrupted.clone()), eio),
+        Err(failed)
+    );
+    assert_eq!(
+        behind_close::<&str>(Err(interrupted.clone()), Ok(())),
+        Err(interrupted)
+    );
+}
+
 /// A mark that stands as a file is removed and one that stands nowhere passes; a directory at the
 /// mark's name is the removal's error, which names the mark, and stays where it is.
 #[test]

@@ -44,8 +44,8 @@
 //! failure stands, the case has exited or the window has passed.
 //!
 //! Each failure the run records goes through [`Episode::fail`], which reads the signal record first:
-//! where a signal stands, the run returns the interruption and records nothing, neither the failure
-//! nor the signal.
+//! where a signal stands under a record that is armed and not held, the run returns the interruption
+//! and records nothing, neither the failure nor the signal.
 //!
 //! The run stops nothing: each end leaves the case, the tag, the template and the reading in the
 //! episode's state for the phases after it, with one exception: where the close of the case's log
@@ -81,6 +81,7 @@ use crate::hardware_host::{
 use crate::host_stop::{Files, Record};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths;
+use crate::process::refuse_ignored_sigchld;
 use crate::python::{hex, str_of, truthy};
 use crate::shell;
 use crate::text::{Text, text};
@@ -89,11 +90,14 @@ const RANDOM: &str = "/dev/urandom";
 
 impl<C: Case> Episode<'_, C> {
     /// Runs the episode from its first target check to the start's acknowledgement, as the module
-    /// states. A caller runs an episode once: a second run starts a second case and draws a second
-    /// tag and token.
+    /// states. An episode runs once: a second call is refused and changes nothing. The run starts
+    /// children whose exits it reads, the calls', the revision's `git` and the case, so it is refused
+    /// at its entry where SIGCHLD is ignored or set with `SA_NOCLDWAIT`.
     ///
     /// # Errors
     ///
+    /// [`Failure::Refused`] for a second call, and for SIGCHLD ignored or set with `SA_NOCLDWAIT` or
+    /// a disposition that cannot be read, each before any call or start and with nothing recorded;
     /// [`Stopped::Rejected`] for a link at a mark's name, before the case starts; [`Stopped::Bound`]
     /// for a bound past the largest float; [`Stopped::Failed`] for a step's failure, among them: a
     /// call's or a sleep's signal, a read of the clock, of the observer log or of `/dev/urandom`
@@ -107,6 +111,11 @@ impl<C: Case> Episode<'_, C> {
         files: &impl Files,
         record: &mut Record<'_>,
     ) -> Result<(), Stopped> {
+        if self.ran {
+            return Err(Failure::Refused(Text::from("the episode has run once")).into());
+        }
+        self.ran = true;
+        refuse_ignored_sigchld().map_err(|reason| Failure::Refused(Text::from(reason)))?;
         if !self.checked(seam, record)? {
             return Ok(());
         }
@@ -413,7 +422,8 @@ impl<C: Case> Episode<'_, C> {
     }
 
     /// Reads the signal record, then records a failure in the section as [`Section::fail`] does. A
-    /// signal that stands returns with nothing recorded, so a failure the interrupted step was about
+    /// signal that stands under a record that is armed and not held returns with nothing recorded, as
+    /// [`Record::read`] raises it, so a failure the interrupted step was about
     /// to record never stands beside the interruption, which the caller records once.
     ///
     /// [`Section::fail`]: super::section::Section::fail
@@ -508,7 +518,7 @@ impl<C: Case> Episode<'_, C> {
     /// --experiment-template-id <template> --client-token <token> --tags request=<token>`, sent in
     /// one effect window until a reply acknowledges an experiment, whose ID it returns. It returns
     /// none where the case has exited before a request, clearing the start's reading before the
-    /// first; and, before a resend, where the window has passed, or where the target check with the
+    /// first, which a look that fails there clears too; and, before a resend, where the window has passed, or where the target check with the
     /// window's deadline leaves a failure standing, the case exited or the window passed. Each
     /// request goes through [`ask`], so words that no OS argument can carry read the record and are
     /// no reply. FIS answers a repeated token with the experiment it started.
@@ -549,10 +559,11 @@ impl<C: Case> Episode<'_, C> {
         let deadline = self.effect_window(seam)?;
         let mut first = true;
         loop {
-            if self.case_exited()? {
-                if first {
-                    self.requested_ns = None;
-                }
+            let exited = self.case_exited();
+            if first && !matches!(exited, Ok(false)) {
+                self.requested_ns = None;
+            }
+            if exited? {
                 return Ok(None);
             }
             if !first {
