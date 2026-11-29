@@ -580,6 +580,5 @@ A change to the contract keeps production builds as they were (#297, R23). It sh
 this by R23's first arm: the diff holds no file of a shipped crate's non-test build
 and no manifest, lockfile, build script or Cargo configuration. A diff where
 `git diff --name-only BASE...HEAD` lists only files under `chaos/` and `docs/`,
-`AGENTS.md`, and files under `scripts/` that no crate's build reads, such as
-`scripts/chaos-receipt-replay.py` and `scripts/test-chaos-receipt-replay.py`, meets that arm by
+`AGENTS.md`, and files under `scripts/` that no crate's build reads meets that arm by
 its paths alone, with no build.

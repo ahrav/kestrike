@@ -19,7 +19,7 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use kestrike_tools::fis_controller::{Episode, Failure, Launch, Seam};
+use kestrike_tools::fis_controller::{Episode, Failure, Judged, Judgment, Launch, Seam};
 use kestrike_tools::hardware_host::Observer;
 use kestrike_tools::host_stop::{Delivered, Disk, Interrupted, Record, Signal};
 use kestrike_tools::json::{self, Object, Text, Value};
@@ -38,6 +38,7 @@ pub(crate) enum Lost {
     Watch,
     /// Every reading this many seconds past the start.
     After(f64),
+    AfterStop,
     BehindTimeout {
         late: bool,
     },
@@ -86,6 +87,8 @@ pub(crate) struct Plan {
     pub(crate) volume_status: &'static str,
     /// Every status reply is this, none for a call that gives no reply.
     pub(crate) status_raw: Option<Option<Value>>,
+    pub(crate) stopping_seconds: f64,
+    pub(crate) terminal_on_timeout: bool,
 }
 
 impl Default for Plan {
@@ -113,6 +116,8 @@ impl Default for Plan {
             impaired_samples: 0,
             volume_status: "ok",
             status_raw: None,
+            stopping_seconds: 0.0,
+            terminal_on_timeout: false,
         }
     }
 }
@@ -137,6 +142,8 @@ pub(crate) struct LanePlan {
     pub(crate) linger_seconds: f64,
     /// Each observation's `monotonic_ns`, in place of the clock's reading, by name.
     pub(crate) readings: Vec<(&'static str, u64)>,
+    /// When `restored_under_fault` is true, the lane may append `restored` before the fault-end mark.
+    pub(crate) restored_under_fault: bool,
     /// `raw_readings` maps observation names to JSON values for `monotonic_ns`.
     pub(crate) raw_readings: Vec<(&'static str, Value)>,
 }
@@ -153,6 +160,7 @@ impl Default for LanePlan {
             observe_on_started: false,
             linger_seconds: 0.0,
             readings: Vec::new(),
+            restored_under_fault: false,
             raw_readings: Vec::new(),
         }
     }
@@ -214,6 +222,12 @@ impl Lane {
         }
     }
 
+    fn observed(&self, name: &str) -> bool {
+        let log = self.own.path().expect("the lane logs");
+        let named = format!(r#""name": "{name}""#);
+        std::fs::read_to_string(log).is_ok_and(|log| log.contains(&named))
+    }
+
     /// Whether the case finished its observations.
     fn done(&self, now: u64) -> bool {
         self.done.is_some_and(|done| done <= now)
@@ -248,7 +262,8 @@ impl Lane {
             self.due = begun + nanoseconds(self.plan.linger_seconds);
         }
         while let Some(&name) = self.plan.observe.get(self.next) {
-            if name == "restored" && !self.ended.exists() {
+            let held = name == "restored" && !self.plan.restored_under_fault;
+            if held && !self.ended.exists() {
                 return;
             }
             let waits = self
@@ -284,7 +299,7 @@ impl Lane {
 /// Appends the observation `name` under `observer`'s role, with `reading` as its `monotonic_ns` where
 /// given. Its `after` names each other role's latest ordinal under the lane's profile, as the lane's
 /// observations do.
-fn append(
+pub(crate) fn append(
     observer: &Observer,
     (profile, role): (&str, &str),
     clock: &mut Clock,
@@ -331,6 +346,7 @@ pub(crate) struct Fis {
     stopped: Option<u64>,
     alarmed: bool,
     gets: usize,
+    gets_after_stop: usize,
     stops: usize,
     samples: usize,
     /// Every call's words, in order.
@@ -361,6 +377,7 @@ impl Fis {
             stopped: None,
             alarmed: false,
             gets: 0,
+            gets_after_stop: 0,
             stops: 0,
             samples: 0,
             log: Vec::new(),
@@ -455,10 +472,19 @@ impl Fis {
         match plan.lost {
             Some(Lost::Watch) => return None,
             Some(Lost::After(seconds)) if ran > seconds => return None,
+            Some(Lost::AfterStop) if self.stopped.is_some() => {
+                self.gets_after_stop += 1;
+                if self.gets_after_stop > 1 {
+                    return None;
+                }
+            }
             Some(Lost::BehindTimeout { .. }) if posted => return None,
             _ => {}
         }
         let mut duration = plan.run_seconds.unwrap_or_else(|| declared(&template));
+        if plan.terminal_on_timeout && self.lane.observed("timeout") {
+            duration = 0.0;
+        }
         if let Some(alarm) = plan.alarm_at_seconds
             && ran > alarm
             && self.stopped.is_none()
@@ -469,6 +495,11 @@ impl Fis {
         let lag = plan.terminal_lag_seconds;
         let done = self.lane.done(now) && !plan.stop_refused && !plan.stop_lost;
         let alarmed = self.alarmed && ran > plan.alarm_at_seconds.unwrap_or(0.0) + lag;
+        let stopping = nanoseconds(plan.stopping_seconds);
+        let stopped = stopped
+            && self
+                .stopped
+                .is_some_and(|at| now.saturating_sub(at) >= stopping);
         let status = if stopped || alarmed {
             "stopped"
         } else if ran > duration + lag || done {
@@ -735,6 +766,14 @@ impl Seam for Stage<'_> {
 
     fn start(&mut self, launch: &Launch<'_>) -> io::Result<Case> {
         Seam::start(&mut *self.plane, launch)
+    }
+
+    fn judge(
+        &mut self,
+        record: &mut Record<'_>,
+        judgment: &Judgment<'_>,
+    ) -> Result<Judged, Interrupted> {
+        self.plane.judges.judge(record, judgment)
     }
 }
 

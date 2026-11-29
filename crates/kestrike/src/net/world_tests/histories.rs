@@ -25,7 +25,7 @@ use crate::storage::{CacheVersion, CommandToken, ExtentLease, Operation, Writabl
 use super::super::datagram::PeerId;
 use super::super::fetch::Outcome;
 use super::super::frame::Status;
-use super::super::geometry::FRAGMENT_LEN;
+use super::super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::super::observe::Failure;
 use super::super::owner_tests::{collect, key, payload};
 use super::super::requests::{PeerCensus, RequestId};
@@ -74,6 +74,7 @@ mod share_charges;
 mod silent_owners;
 mod stalled_uploads;
 mod warm_loads;
+mod window_grants;
 
 /// The outcome a step returns when it must run again: the history stays at
 /// that step.
@@ -718,7 +719,7 @@ const I10_HELD_COUNT_READ: &str =
     "every ready upload's held count equalled its lane ring's entries at both reads";
 
 /// The obligation each check's mark judges.
-const CHECKS: [(&str, Obligation); 56] = [
+const CHECKS: [(&str, Obligation); 59] = [
     ("old right returned its version", Obligation::Bytes),
     (INCOMPLETE_OVER_PREFIX, Obligation::Contain),
     ("fresh GET missed", Obligation::History),
@@ -853,9 +854,15 @@ const CHECKS: [(&str, Obligation); 56] = [
         Obligation::History,
     ),
     (
+        "the owner validated no fragment after the known result",
+        Obligation::History,
+    ),
+    (
         "the cancelled upload refused fragment 1",
         Obligation::Custody,
     ),
+    (BELOW_BASE_REFUSED, Obligation::Custody),
+    (PAST_MANIFEST_REFUSED, Obligation::History),
 ];
 
 /// The obligations a history's marks activated.
@@ -1076,6 +1083,231 @@ fn judge_cancel(world: &mut Mixed<'_, '_, '_>, live: u64, now: u64) -> u64 {
     mark(world, "cancel kept custody")
 }
 
+/// Free source slots the history requires before the second supply. The
+/// client refuses a fragment below the receipt base by its index before it
+/// reads the free list. With one free slot left, a client that lacked that
+/// check would refuse the fragment by the last-slot rule instead of taking
+/// it, so the history requires two.
+const BELOW_BASE_FREE_SLOTS: usize = 2;
+
+const BELOW_BASE_FIRST: &str = "fragment 0 supplied alone";
+const BELOW_BASE_PASSED: &str = "the receipt base passed fragment 0 and every source slot is free";
+const BELOW_BASE_REFUSED: &str = "the second supply of fragment 0 was refused by its index";
+const BELOW_BASE_ONCE: &str = "fragment 0 was supplied once";
+
+/// The bytes of fragment `index` of the long object.
+fn below_base_fragment(index: u32) -> Vec<u8> {
+    let object = long_b();
+    let at = (index * FRAGMENT_LEN) as usize;
+    let end = (at + FRAGMENT_LEN as usize).min(object.len());
+    object[at..end].to_vec()
+}
+
+/// Begins the upload of the long object. The history's deadline is the
+/// client's own for the request.
+fn below_base_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.fragment = 0;
+    world.history.deadline = now + super::WAIT_US;
+    world.history.wake = Some(world.history.deadline + 1);
+    put_begin_with(world, CacheVersion(0), long_b(), LABEL_B, now)
+}
+
+/// Supplies fragment 0 and keeps the others back.
+fn below_base_supply_first(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    if world.scene.clients[0]
+        .supply(id, 0, &below_base_fragment(0))
+        .is_err()
+    {
+        return STAY;
+    }
+    world.history.fragment = 1;
+    let three = long_b().len().div_ceil(FRAGMENT_LEN as usize) == 3;
+    premised(world, three, BELOW_BASE_FIRST)
+}
+
+/// Source slots of the client that hold no fragment and no device
+/// reference.
+fn below_base_free_slots(world: &Mixed<'_, '_, '_>) -> usize {
+    world.scene.clients[0]
+        .sources()
+        .iter()
+        .filter(|slot| slot.piece().is_none() && !slot.device_held())
+        .count()
+}
+
+/// Whether the upload's receipt base passed fragment 0 and every source
+/// slot of the client is free.
+fn below_base_passed(world: &Mixed<'_, '_, '_>) -> bool {
+    let slots = world.scene.clients[0].sources().len();
+    receipt_acked(world, 0)
+        && slots >= BELOW_BASE_FREE_SLOTS
+        && below_base_free_slots(world) == slots
+}
+
+fn below_base_passed_or_late(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    below_base_passed(world) || now > world.history.deadline
+}
+
+/// The premise both histories share: the receipt base passed fragment 0, no
+/// slot holds it, and the upload is undecided.
+fn below_base_note(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let undecided = world.scene.clients[0].put_outcome(id).is_none();
+    let formed = below_base_passed(world) && undecided;
+    premised(world, formed, BELOW_BASE_PASSED)
+}
+
+/// The client supplies fragment 0 again and must refuse it by its index:
+/// the owner acknowledged that fragment, so a slot that took it again would
+/// hold bytes nothing sends and no receipt releases.
+fn below_base_supply_again(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    below_base_judge(world, 0)
+}
+
+/// A control: the judgment is handed fragment 1, the fragment the receipt
+/// base waits for, which the client takes.
+fn below_base_supply_at_base(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    below_base_judge(world, 1)
+}
+
+/// The judgment: the client refuses a supply of fragment `index` by its
+/// index, and a supply it takes is the rule. A refusal other than `Index`
+/// ends the run unsuccessful, since the upload no longer took DATA or the
+/// bytes were wrong.
+fn below_base_judge(world: &mut Mixed<'_, '_, '_>, index: u32) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    match world.scene.clients[0].supply(id, index, &below_base_fragment(index)) {
+        Ok(_) => fail(
+            world,
+            Obligation::Custody,
+            "a source slot took a fragment the receipt base had passed",
+        ),
+        Err(super::super::upload::SupplyRefused::Index) => mark(world, BELOW_BASE_REFUSED),
+        Err(_) => premised(world, false, BELOW_BASE_REFUSED),
+    }
+}
+
+/// The history without the second supply: fragment 0 is supplied once.
+fn below_base_supply_once(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    mark(world, BELOW_BASE_ONCE)
+}
+
+fn below_base_read_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    fresh_exact_of(world, &long_b())
+}
+
+/// Fragments in the manifest of the past-manifest histories' object, and so
+/// the first index past it.
+const PAST_MANIFEST_COUNT: u32 = 2;
+
+const PAST_MANIFEST_PREPARED: &str = "upload of two whole fragments prepared";
+const PAST_MANIFEST_OPEN: &str = "upload takes DATA at receipt base 0 with no slot held";
+const PAST_MANIFEST_REFUSED: &str = "the fragment at the fragment count was refused by its index";
+const PAST_MANIFEST_FIRST: &str = "fragment 0 supplied";
+const PAST_MANIFEST_SECOND: &str = "fragment 1 supplied";
+
+/// The uploaded object: `PAST_MANIFEST_COUNT` whole fragments.
+fn past_manifest_object() -> Vec<u8> {
+    payload((PAST_MANIFEST_COUNT * FRAGMENT_LEN) as usize, 7)
+}
+
+fn past_manifest_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    put_begin_with(world, CacheVersion(0), past_manifest_object(), LABEL_B, now)
+}
+
+/// Prepares the upload with no metadata. The premise reads the count the
+/// client's manifest derives for the body, `FragmentGeometry::fragments`
+/// of its length, so an object the manifest counts otherwise ends the run
+/// unsuccessful here and not at the offer.
+fn past_manifest_prepare(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let body = past_manifest_object().len() as u32;
+    match world.scene.clients[0].prepare(id, 0, body, super::TTL_MS) {
+        Ok(()) => {
+            let counted =
+                FragmentGeometry::fragments(u64::from(body)) == u64::from(PAST_MANIFEST_COUNT);
+            premised(world, counted, PAST_MANIFEST_PREPARED)
+        }
+        Err(_) => STAY,
+    }
+}
+
+/// Offers the client an empty fragment at index `PAST_MANIFEST_COUNT`
+/// before any other supply. The client answers `NotReady` until the owner's
+/// READY, and the step stays through those answers. The premise is read
+/// from the client around the offer: the upload undecided, at receipt base
+/// 0, with no slot held. The client must then refuse the fragment by its
+/// index and take no slot for it; an accepted fragment, or one more slot
+/// holding a fragment after the offer, is the rule. A control passes
+/// `planted`, the answer its judgment reads in place of the client's; the
+/// offer and the premise are the client's own.
+fn past_manifest_offered(
+    world: &mut Mixed<'_, '_, '_>,
+    planted: Option<Result<(), SupplyRefused>>,
+) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let before = sources_held(world);
+    let answer = world.scene.clients[0]
+        .supply(id, PAST_MANIFEST_COUNT, &[])
+        .map(|_| ());
+    if answer == Err(SupplyRefused::NotReady) {
+        return STAY;
+    }
+    let after = sources_held(world);
+    let open = put_undecided(world, id)
+        && world.scene.clients[0]
+            .put_receipt(id)
+            .is_some_and(|(_, base, _)| base == 0)
+        && before == 0;
+    if premised(world, open, PAST_MANIFEST_OPEN) == 0 {
+        return 0;
+    }
+    match planted.unwrap_or(answer) {
+        Ok(()) => fail(
+            world,
+            Obligation::History,
+            "a source slot named a fragment beyond the attempt's manifest",
+        ),
+        Err(_) if after > before => fail(
+            world,
+            Obligation::History,
+            "a source slot named a fragment beyond the attempt's manifest",
+        ),
+        Err(SupplyRefused::Index) => mark(world, PAST_MANIFEST_REFUSED),
+        Err(_) => premised(world, false, PAST_MANIFEST_REFUSED),
+    }
+}
+
+fn past_manifest_offer(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    past_manifest_offered(world, None)
+}
+
+/// A control: the client's answer to the fragment at the fragment count is
+/// read as an acceptance, as a client that takes a fragment past its
+/// manifest would answer.
+fn past_manifest_offer_accepted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    past_manifest_offered(world, Some(Ok(())))
+}
+
+/// Supplies fragment `index`, and stays while the client refuses it.
+fn past_manifest_supply(world: &mut Mixed<'_, '_, '_>, index: u32, witness: &'static str) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let object = past_manifest_object();
+    match world.scene.clients[0].supply(id, index, fragment_of(&object, index as usize)) {
+        Ok(_) => mark(world, witness),
+        Err(_) => STAY,
+    }
+}
+
+fn past_manifest_supply_first(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    past_manifest_supply(world, 0, PAST_MANIFEST_FIRST)
+}
+
+fn past_manifest_supply_second(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    past_manifest_supply(world, 1, PAST_MANIFEST_SECOND)
+}
+
 /// Cancels the upload after its DATA was accepted.
 fn cancel_put(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let id = world.history.put.expect("a PUT");
@@ -1097,8 +1329,12 @@ fn cancelled_no_effect(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     judge_cancelled(world, Some(UploadOutcome::NotStarted))
 }
 
+/// Judges the cancelled upload's `outcome` and retires the upload. The
+/// wire ID its frames carry is kept first, while the client still holds
+/// the upload, for the step that judges its successor's.
 fn judge_cancelled(world: &mut Mixed<'_, '_, '_>, outcome: Option<UploadOutcome>) -> u64 {
     let id = world.history.put.expect("a PUT");
+    attempt(world, 0, id);
     if outcome == Some(UploadOutcome::NotStarted) {
         return fail(
             world,
@@ -1243,21 +1479,22 @@ fn retire_cancelled(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     }
 }
 
-/// The successor upload takes a wire identity the cancelled one never had:
-/// on the same slot a higher generation, so no late frame of the cancelled
-/// upload names it.
-fn successor_put(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+/// Starts the successor upload and judges the wire identity `named` gives
+/// it against the cancelled upload's, both as their frames carry them: on
+/// the cancelled upload's wire slot it carries a higher generation, so no
+/// late frame of the cancelled upload names it.
+fn successor_put_named(world: &mut Mixed<'_, '_, '_>, now: u64, named: fn(u64, u64) -> u64) -> u64 {
     let old = world.history.put.expect("a PUT");
+    let old_wire = kept_wire(world, 0, old).expect("the wire ID kept at the cancelled outcome");
     if put_begin_with(world, CacheVersion(0), version_c(), LABEL_C, now) == STAY {
         return STAY;
     }
     let id = world.history.put.expect("the successor");
-    let fresh = if id.slot() == old.slot() {
-        id.generation() > old.generation()
-    } else {
-        id.wire() != old.wire()
-    };
-    if !fresh {
+    let wire = attempt(world, 0, id);
+    if took_identity(
+        RequestId::from_wire(old_wire),
+        RequestId::from_wire(named(wire, old_wire)),
+    ) {
         return fail(
             world,
             Obligation::History,
@@ -1265,6 +1502,17 @@ fn successor_put(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         );
     }
     mark(world, "the successor upload took a fresh wire identity")
+}
+
+fn successor_put(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    successor_put_named(world, now, |id, _| id)
+}
+
+/// A control: the successor upload is judged under the cancelled upload's
+/// wire identity, as a stale successor that late frames of the cancelled
+/// upload reach.
+fn successor_put_stale(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    successor_put_named(world, now, |_, old| old)
 }
 
 /// The uploading peer's requests drained: the cancelled upload's request
@@ -1299,8 +1547,10 @@ fn attempt(world: &mut Mixed<'_, '_, '_>, actor: usize, id: RequestId) -> u64 {
     if let Some(wire) = kept_wire(world, actor, id) {
         return wire;
     }
-    let wire = world.scene.clients[actor]
+    let client = &world.scene.clients[actor];
+    let wire = client
         .get_wire(id)
+        .or_else(|| client.put_wire(id))
         .expect("a request's first use names it while it is live");
     world.history.attempts.push((actor, id, wire));
     wire
@@ -1337,7 +1587,7 @@ fn successor_get_named(
     let wire = attempt(world, 1, started);
     let id = RequestId::from_wire(named(wire, old_wire));
     let old = RequestId::from_wire(old_wire);
-    if id.slot() == old.slot() && id.generation() <= old.generation() {
+    if took_identity(old, id) {
         return fail(
             world,
             Obligation::History,
@@ -1348,6 +1598,35 @@ fn successor_get_named(
         mark(world, "successor reused the slot at a higher generation");
     }
     1
+}
+
+/// Whether `new` names the slot of `old` at a generation not above it.
+fn took_identity(old: RequestId, new: RequestId) -> bool {
+    new.slot() == old.slot() && new.generation() <= old.generation()
+}
+
+/// The premise of `h2-get-beside`, read from the wire IDs the two GETs'
+/// frames carry.
+const OTHER_SLOT: &str = "the second GET took another wire slot beside its live predecessor";
+
+/// Issues client 1's second GET of key 1 while its predecessor is live.
+/// The second GET on another wire slot is the history's premise. A refused
+/// GET leaves the step to run again.
+fn second_beside_predecessor(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let predecessor = world.gets[1].as_ref().expect("the predecessor").id;
+    let old = RequestId::from_wire(attempt(world, 1, predecessor));
+    let Ok(started) = world.scene.clients[1].get(key(1), 0, 1 << 20, now, super::WAIT_US) else {
+        return STAY;
+    };
+    world.history.ids.push(started);
+    let new = RequestId::from_wire(attempt(world, 1, started));
+    premised(world, new.slot() != old.slot(), OTHER_SLOT)
+}
+
+/// Ready once the owner holds both of client 1's GETs active, so the count
+/// the cancel is judged against includes the second GET.
+fn both_admitted(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    world.scene.owner.peer_census(PeerId(1)).active == 2
 }
 
 fn successor_decided(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
@@ -2357,9 +2636,94 @@ const H1_PUT_JUDGED_UNSUPPLIED: [Step; 14] = replaced(
     step("put-result-unsupplied", put_decided, put_published),
 );
 
+/// A supply below the receipt base: one upload of the three-fragment
+/// object. The client supplies fragment 0 alone, and the history waits
+/// until the upload's receipt base passed it and no source slot holds a
+/// fragment or a device reference, so the receipt base is the only reason
+/// left to refuse it. The client then supplies fragment 0 again and must
+/// refuse it with `SupplyRefused::Index`; an accepted supply is the rule
+/// "a source slot took a fragment the receipt base had passed". The history
+/// then supplies fragments 1 and 2, requires the upload published and
+/// reads the key back as the uploaded object.
+/// `h1-put-below-base-unrepeated` takes the same steps without the second
+/// supply.
+const H1_PUT_BELOW_BASE: [Step; 10] = [
+    step("put-begin", active_put, below_base_begin),
+    step("put-prepare", always, incidents::long_prepare),
+    step("put-supply-first", always, below_base_supply_first),
+    step("base-passed", below_base_passed_or_late, below_base_note),
+    step("supply-again", always, below_base_supply_again),
+    step("put-supply-rest", always, incidents::long_supply),
+    step("put-result", put_decided, put_published),
+    step("qualified-get", active_put, fresh_get),
+    step("qualified-read", fresh_decided, below_base_read_exact),
+    JUDGE,
+];
+
+const H1_PUT_BELOW_BASE_UNREPEATED: [Step; 10] = replaced(
+    H1_PUT_BELOW_BASE,
+    "supply-again",
+    step("supply-once", always, below_base_supply_once),
+);
+
+/// A control: once the receipt base passed fragment 0, the judgment is
+/// handed fragment 1 in place of fragment 0, a supply the client takes.
+const H1_PUT_BELOW_BASE_JUDGED_AT_BASE: [Step; 10] = replaced(
+    H1_PUT_BELOW_BASE,
+    "supply-again",
+    step("supply-at-base", always, below_base_supply_at_base),
+);
+
+/// A supply past the manifest: one upload of an object of two whole
+/// fragments, so its manifest counts fragments 0 and 1 and a fragment at
+/// index 2 would hold no byte. Once the upload is prepared, and before any
+/// other supply, the history offers the client an empty fragment at index
+/// 2. The client must refuse it with `SupplyRefused::Index` and take no
+/// slot for it; anything else is the rule "a source slot named a fragment
+/// beyond the attempt's manifest". The history then supplies fragments 0
+/// and 1 and requires the upload published. `h1-put-past-manifest-unoffered`
+/// takes the same steps without the offered fragment.
+const H1_PUT_PAST_MANIFEST: [Step; 7] = [
+    step("put-begin", active_put, past_manifest_begin),
+    step("put-prepare", always, past_manifest_prepare),
+    step("offer-past-manifest", always, past_manifest_offer),
+    step("supply-first", always, past_manifest_supply_first),
+    step("supply-second", always, past_manifest_supply_second),
+    step("published", put_decided, put_published),
+    JUDGE,
+];
+
+/// The control of the supply past the manifest: the same steps, with the
+/// client's answer to the offered fragment judged as an acceptance.
+const H1_PUT_PAST_MANIFEST_ACCEPTED: [Step; 7] = replaced(
+    H1_PUT_PAST_MANIFEST,
+    "offer-past-manifest",
+    step(
+        "offer-past-manifest-accepted",
+        always,
+        past_manifest_offer_accepted,
+    ),
+);
+
+const H1_PUT_PAST_MANIFEST_UNOFFERED: [Step; 6] = [
+    step("put-begin", active_put, past_manifest_begin),
+    step("put-prepare", always, past_manifest_prepare),
+    step("supply-first", always, past_manifest_supply_first),
+    step("supply-second", always, past_manifest_supply_second),
+    step("published", put_decided, put_published),
+    JUDGE,
+];
+
 /// H2 for GET: a held read's GET cancelled, its request kept until the
 /// read's late terminal, then a successor on the same wire slot at a higher
 /// generation reading the resident version exactly.
+///
+/// Property of the successor's wire identity: the `client_namespace` module
+/// documentation, "a slot reused by any operation carries a higher
+/// generation", whose tests the obligation record
+/// `wire-identity-bounds-every-effect` of `verification/obligations.json`
+/// lists. The successor's step judges it through the rule text "a successor
+/// took its predecessor's wire identity" of `narrate/rules.rs`.
 const H2_GET: [Step; 10] = [
     step("arm", always, arm),
     step("old-get", active_get, old_get),
@@ -2401,9 +2765,43 @@ const H2_GET_EARLY: [Step; 10] = replaced(
     step("cancel-released", cancel_received, cancel_released),
 );
 
+/// The steps of H2 for GET with the second GET issued before the cancel,
+/// while its predecessor still holds its wire slot. That the second GET
+/// takes another wire slot is a premise, which ends the run unsuccessful
+/// when it does not form. The cancel waits until the owner admitted the
+/// second GET, and the transmit references are released before the drain,
+/// as H1 releases them, because the second GET's DATA is sent while the
+/// history withholds them.
+///
+/// Property: a cancelled GET keeps its request until the device ends the
+/// read it holds, here with a second request of the client live, and the
+/// second GET reads the resident version exactly through the cancel and
+/// the drain. The history judges the first through the rule text "a cancel
+/// released custody before the read's terminal" and the second through "a
+/// successor's result came from its predecessor", whose second GET stands
+/// beside its predecessor here. Both texts are in `narrate/rules.rs`,
+/// `h2-get` judges both, and the obligation record
+/// `composed-custody-histories-hold-their-witnesses-and-replay` of
+/// `verification/obligations.json` lists their controls.
+const H2_GET_BESIDE: [Step; 11] = [
+    step("arm", always, arm),
+    step("old-get", active_get, old_get),
+    step("old-read-held", read_held, mark_read_held),
+    step("second-get", active_get, second_beside_predecessor),
+    step("cancel", both_admitted, cancel_old),
+    step("cancel-kept", cancel_received, cancel_kept),
+    step("release-old-read", always, release_reads),
+    step("second-read", successor_decided, successor_get_exact),
+    step("release-nic", always, release_nic),
+    step("drained", drained, mark_drained),
+    JUDGE,
+];
+
 /// H2 for PUT: an upload abandoned with its DATA accepted while the GET's
-/// read is held; the upload's successor uploads again on a higher
-/// generation and publishes.
+/// read is held; the upload's successor uploads again under a wire identity
+/// the abandoned upload never had and publishes. The successor's wire
+/// identity is judged under the property the documentation of `H2_GET`
+/// cites.
 const H2_PUT: [Step; 20] = [
     step("arm", always, arm_writes),
     step("old-get", active_get, old_get),
@@ -2431,6 +2829,12 @@ const H2_PUT_NO_EFFECT: [Step; 20] = replaced(
     H2_PUT,
     "cancelled-outcome",
     step("cancelled-no-effect", put_decided, cancelled_no_effect),
+);
+
+const H2_PUT_STALE: [Step; 20] = replaced(
+    H2_PUT,
+    "successor-put",
+    step("successor-put-stale", active_put, successor_put_stale),
 );
 
 /// H2 for PUT, a supply after the cancel: a three-fragment upload is
@@ -3097,6 +3501,42 @@ const H1_PUT_WITNESSES: &[&str] = &[
     "DATA references held past the old GET",
     "qualified exact read",
 ];
+const H1_BELOW_BASE_WITNESSES: &[&str] = &[
+    "upload prepared",
+    BELOW_BASE_FIRST,
+    BELOW_BASE_PASSED,
+    BELOW_BASE_REFUSED,
+    "upload DATA supplied",
+    "upload published",
+    "qualified exact read",
+];
+const H1_BELOW_BASE_UNREPEATED_WITNESSES: &[&str] = &[
+    "upload prepared",
+    BELOW_BASE_FIRST,
+    BELOW_BASE_PASSED,
+    BELOW_BASE_ONCE,
+    "upload DATA supplied",
+    "upload published",
+    "qualified exact read",
+];
+const H1_PAST_MANIFEST_WITNESSES: &[&str] = &[
+    "upload begun",
+    PAST_MANIFEST_PREPARED,
+    PAST_MANIFEST_OPEN,
+    PAST_MANIFEST_REFUSED,
+    PAST_MANIFEST_FIRST,
+    PAST_MANIFEST_SECOND,
+    "upload published",
+];
+/// The marks the offer step holds before it judges the client's answer.
+const H1_PAST_MANIFEST_PREMISE: &[&str] = &[PAST_MANIFEST_PREPARED, PAST_MANIFEST_OPEN];
+const H1_PAST_MANIFEST_UNOFFERED_WITNESSES: &[&str] = &[
+    "upload begun",
+    PAST_MANIFEST_PREPARED,
+    PAST_MANIFEST_FIRST,
+    PAST_MANIFEST_SECOND,
+    "upload published",
+];
 const H2_WITNESSES: &[&str] = &[
     "old read held",
     "held read cancelled",
@@ -3105,6 +3545,15 @@ const H2_WITNESSES: &[&str] = &[
     "the cancelled request drained after its terminal",
     "successor reused the slot at a higher generation",
     "qualified exact read",
+];
+const H2_BESIDE_WITNESSES: &[&str] = &[
+    "old read held",
+    OTHER_SLOT,
+    "held read cancelled",
+    "the owner ended the cancelled request",
+    "cancel kept custody",
+    "qualified exact read",
+    "the cancelled request drained after its terminal",
 ];
 const H2_PUT_WITNESSES: &[&str] = &[
     "old read held",
@@ -3242,6 +3691,12 @@ const H1: &[Obligation] = &[Obligation::Bytes, Obligation::History];
 /// `H1` with `Progress`: the declaration of `h1-get-publish-revoked`, whose
 /// violation fails the replacement's publication.
 const H1_PROGRESS: &[Obligation] = &[Obligation::Bytes, Obligation::History, Obligation::Progress];
+const HISTORY: &[Obligation] = &[Obligation::History];
+const PROGRESS: &[Obligation] = &[Obligation::Progress];
+/// The declaration of `h1-put-below-base` and its control: the refusal of
+/// the second supply is a custody check, and the publication and the exact
+/// read are history checks.
+const H1_BELOW_BASE: &[Obligation] = &[Obligation::Custody, Obligation::History];
 const CUSTODY: &[Obligation] = &[Obligation::Custody];
 const CUSTODY_RESOURCES: &[Obligation] = &[Obligation::Custody, Obligation::Resources];
 const CUSTODY_HISTORY: &[Obligation] = &[
@@ -3395,7 +3850,7 @@ impl History {
     }
 }
 
-pub(crate) const HISTORIES: [History; 60] = [
+pub(crate) const HISTORIES: [History; 68] = [
     history("h1-get", &H1_GET, H1_WITNESSES, H1, Expect::Pass),
     control(
         history(
@@ -3496,6 +3951,62 @@ pub(crate) const HISTORIES: [History; 60] = [
             "upload published",
         ],
     ),
+    uploading(
+        history(
+            "h1-put-below-base",
+            &H1_PUT_BELOW_BASE,
+            H1_BELOW_BASE_WITNESSES,
+            H1_BELOW_BASE,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "h1-put-below-base-unrepeated",
+            &H1_PUT_BELOW_BASE_UNREPEATED,
+            H1_BELOW_BASE_UNREPEATED_WITNESSES,
+            HISTORY,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "h1-put-past-manifest",
+            &H1_PUT_PAST_MANIFEST,
+            H1_PAST_MANIFEST_WITNESSES,
+            HISTORY,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "h1-put-past-manifest-unoffered",
+            &H1_PUT_PAST_MANIFEST_UNOFFERED,
+            H1_PAST_MANIFEST_UNOFFERED_WITNESSES,
+            PROGRESS,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    control(
+        uploading(
+            history(
+                "h1-put-past-manifest-judged-accepted",
+                &H1_PUT_PAST_MANIFEST_ACCEPTED,
+                H1_PAST_MANIFEST_WITNESSES,
+                HISTORY,
+                Expect::Violation(
+                    Obligation::History,
+                    "a source slot named a fragment beyond the attempt's manifest",
+                ),
+            ),
+            1,
+        ),
+        H1_PAST_MANIFEST_PREMISE,
+    ),
     history(
         "h2-get",
         &H2_GET,
@@ -3539,6 +4050,13 @@ pub(crate) const HISTORIES: [History; 60] = [
         ],
     ),
     history(
+        "h2-get-beside",
+        &H2_GET_BESIDE,
+        H2_BESIDE_WITNESSES,
+        CUSTODY_HISTORY,
+        Expect::Pass,
+    ),
+    history(
         "h2-get-uncancelled",
         &H2_GET_UNCANCELLED,
         H2_WITNESSES,
@@ -3573,6 +4091,28 @@ pub(crate) const HISTORIES: [History; 60] = [
             "owner write held",
             "upload cancelled with its DATA accepted",
             "cancel kept custody",
+        ],
+    ),
+    control(
+        uploading(
+            history(
+                "h2-put-stale",
+                &H2_PUT_STALE,
+                H2_PUT_WITNESSES,
+                CUSTODY_HISTORY,
+                Expect::Violation(
+                    Obligation::History,
+                    "a successor took its predecessor's wire identity",
+                ),
+            ),
+            2,
+        ),
+        &[
+            "owner write held",
+            "upload cancelled with its DATA accepted",
+            "cancel kept custody",
+            "the cancelled upload's outcome matched its phase",
+            "the cancelled request drained after its terminal",
         ],
     ),
     control(
@@ -4008,6 +4548,22 @@ pub(crate) const HISTORIES: [History; 60] = [
         &["invalidation acknowledged", "upload prepared"],
     ),
     control(
+        uploading(
+            history(
+                "h1-put-below-base-judged-at-base",
+                &H1_PUT_BELOW_BASE_JUDGED_AT_BASE,
+                H1_BELOW_BASE_WITNESSES,
+                H1_BELOW_BASE,
+                Expect::Violation(
+                    Obligation::Custody,
+                    "a source slot took a fragment the receipt base had passed",
+                ),
+            ),
+            1,
+        ),
+        &[BELOW_BASE_PASSED],
+    ),
+    control(
         history(
             "h1-get-invalidated-twice",
             &H1_GET_INVALIDATED_TWICE,
@@ -4136,6 +4692,8 @@ pub(crate) fn every() -> impl Iterator<Item = &'static History> {
         .chain(incidents::descending::DESCENDING.iter())
         .chain(incidents::unknowns::UNKNOWNS.iter())
         .chain(incidents::INCIDENTS.iter())
+        .chain(incidents::RESENT_FRAGMENTS.iter())
+        .chain(incidents::PROVEN_STOP_CLOSES.iter())
         .chain(cohorts::COHORTS.iter())
         .chain(handshakes::HANDSHAKES.iter())
         .chain(copies::COPIES.iter())
@@ -4148,6 +4706,7 @@ pub(crate) fn every() -> impl Iterator<Item = &'static History> {
         .chain(resolved_uploads::RESOLVED_UPLOADS.iter())
         .chain(delayed_results::DELAYED_RESULTS.iter())
         .chain(lost_results::LOST_RESULTS.iter())
+        .chain(window_grants::WINDOW_GRANTS.iter())
         .chain(lost_completes::LOST_COMPLETES.iter())
         .chain(closed_references::CLOSED_REFERENCES.iter())
         .chain(old_rights::OLD_RIGHTS.iter())
@@ -4369,11 +4928,12 @@ mod tests {
 
     /// The families that each hold one property's history, its sibling and
     /// the controls of their checks.
-    const SIBLING_FAMILIES: [&[super::History]; 10] = [
+    const SIBLING_FAMILIES: [&[super::History]; 11] = [
         &super::healed_uploads::HEALED_UPLOADS,
         &super::stalled_uploads::STALLED_UPLOADS,
         &super::resolved_uploads::RESOLVED_UPLOADS,
         &super::lost_results::LOST_RESULTS,
+        &super::window_grants::WINDOW_GRANTS,
         &super::lost_completes::LOST_COMPLETES,
         &super::closed_references::CLOSED_REFERENCES,
         &super::old_rights::OLD_RIGHTS,
@@ -4388,8 +4948,13 @@ mod tests {
     /// test below runs each control under the pinned roots.
     #[test]
     fn every_sibling_family_control_fails_through_its_named_check() {
-        use crate::oracle::Obligation::{Bytes, Contain, History};
+        use crate::oracle::Obligation::{Bytes, Contain, History, Resources};
         let killed = [
+            (
+                "wg1-put-grant-counted",
+                Resources,
+                "a duplicate fragment created credit",
+            ),
             (
                 "ru1-put-result-left-unknown",
                 History,
@@ -4519,6 +5084,61 @@ mod tests {
         }
     }
 
+    /// A supply of a fragment the receipt base passed is refused by its index
+    /// under three pinned roots, and the upload publishes with and without
+    /// that supply. Each run ends as its history declares and replays
+    /// equal, so a run a limit stopped fails here, and the control of the
+    /// judgment ends in its violation under the same roots.
+    #[test]
+    fn a_supply_below_the_receipt_base_is_refused_at_pinned_roots() {
+        for name in [
+            "h1-put-below-base",
+            "h1-put-below-base-unrepeated",
+            "h1-put-below-base-judged-at-base",
+        ] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            for root in [1, 250, 500] {
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// A fragment offered at the fragment count is refused by its index under
+    /// three pinned roots, and the upload publishes with and without the
+    /// offer. Passing requires completion: a run that a refused supply
+    /// holds at its step until a limit records no failure, so each run must
+    /// also end as declared and replay equal.
+    #[test]
+    fn a_supply_past_the_manifest_is_refused_at_pinned_roots() {
+        for name in ["h1-put-past-manifest", "h1-put-past-manifest-unoffered"] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(history.expect, Expect::Pass, "{name}");
+            for root in [1, 250, 500] {
+                assert_eq!(first_failure(name, root), None, "{name} under {root}");
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// The control of the supply past the manifest ends in its violation
+    /// and replays equal under the same three roots.
+    #[test]
+    fn a_supply_past_the_manifest_judged_accepted_fails_history_under_pinned_roots() {
+        let name = "h1-put-past-manifest-judged-accepted";
+        let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+        assert_eq!(
+            history.expect,
+            Expect::Violation(
+                crate::oracle::Obligation::History,
+                "a source slot named a fragment beyond the attempt's manifest",
+            ),
+            "{name}"
+        );
+        for root in [1, 250, 500] {
+            ends_as_declared_at(history, root);
+        }
+    }
+
     /// The supply after a cancel and its uncancelled sibling end as declared
     /// and replay equal under three pinned roots. Passing requires
     /// completion: a run that a refused supply or retire holds at its step
@@ -4554,6 +5174,66 @@ mod tests {
         for root in [1, 250, 500] {
             ends_as_declared_at(history, root);
         }
+    }
+
+    /// The successor history and its counterpart beside a live predecessor
+    /// end as declared and replay equal at the pinned roots. Passing
+    /// requires completion: a run that a refused GET holds at its step until
+    /// a limit records no failure.
+    #[test]
+    fn the_successor_histories_pass_at_pinned_roots() {
+        for name in ["h2-get", "h2-get-beside"] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(history.expect, Expect::Pass, "{name}");
+            for root in [1, 250, 500] {
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// The controls of the GET's and the upload's successor identity check
+    /// end in the violation and replay equal under the same three roots.
+    #[test]
+    fn a_successor_judged_under_its_predecessors_identity_fails_under_pinned_roots() {
+        for name in ["h2-get-stale", "h2-put-stale"] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(
+                history.expect,
+                Expect::Violation(
+                    crate::oracle::Obligation::History,
+                    "a successor took its predecessor's wire identity",
+                ),
+                "{name}"
+            );
+            for root in [1, 250, 500] {
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// The upload's successor passes under the same three roots with its
+    /// wire identity read from its frames' ID.
+    #[test]
+    fn an_upload_successor_passes_under_pinned_roots() {
+        let name = "h2-put";
+        let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+        assert_eq!(history.expect, Expect::Pass, "{name}");
+        for root in [1, 250, 500] {
+            ends_as_declared_at(history, root);
+        }
+    }
+
+    /// The reading refuses an equal or lower generation on the
+    /// predecessor's slot and accepts a higher generation there and any
+    /// generation on another slot.
+    #[test]
+    fn the_reading_refuses_a_reused_identity_on_one_slot_only() {
+        let wire =
+            |slot: u64, generation: u64| super::RequestId::from_wire(slot << 48 | generation);
+        let old = wire(3, 7);
+        let verdicts = [wire(3, 7), wire(3, 6), wire(3, 8), wire(4, 7), wire(4, 0)]
+            .map(|new| super::took_identity(old, new));
+        assert_eq!(verdicts, [true, true, false, false, false]);
     }
 
     /// The duplicated-charge control fails through its rule under roots
@@ -4700,9 +5380,19 @@ mod tests {
                 "a cancelled upload whose DATA was accepted claimed no effect",
             ),
             (
+                "h2-put-stale",
+                History,
+                "a successor took its predecessor's wire identity",
+            ),
+            (
                 "h2-put-cancelled-judged-accepted",
                 Custody,
                 "a source slot was taken after the attempt's result or cancel",
+            ),
+            (
+                "h1-put-past-manifest-judged-accepted",
+                History,
+                "a source slot named a fragment beyond the attempt's manifest",
             ),
             (
                 "h3-get-releasing",
@@ -4788,6 +5478,11 @@ mod tests {
                 "h1-put-judged-unsupplied",
                 History,
                 "the upload's result was other than published",
+            ),
+            (
+                "h1-put-below-base-judged-at-base",
+                Custody,
+                "a source slot took a fragment the receipt base had passed",
             ),
             (
                 "h1-get-invalidated-twice",

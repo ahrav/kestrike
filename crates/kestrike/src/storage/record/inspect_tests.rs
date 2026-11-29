@@ -1,12 +1,13 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io;
 
 use super::super::owner_fixture::{Device, narrow};
 use super::super::publish_tests::{TRIES, budget, key};
 use super::super::volume_fixture::SESSION;
 use super::super::writable_tests::reserve;
+use super::header::claimed_extent;
 use super::inspect::AUTHORITY;
-use super::vector_tests::{IDENTITY, VECTORS, vector};
+use super::vector_tests::{IDENTITY, VECTORS, Vector, vector};
 use super::{
     Crc32c, Finding, HeaderMismatch, Image, RecordConfig, RecordIdentity, Report, Verdict, Window,
     WindowError, inspect,
@@ -22,6 +23,8 @@ struct Tracked<'a> {
     highest: Cell<u64>,
     /// The longest read, in bytes.
     largest: Cell<usize>,
+    /// Every read as `(offset, len)`, in order.
+    reads: RefCell<Vec<(u64, u64)>>,
 }
 
 impl<'a> Tracked<'a> {
@@ -31,6 +34,7 @@ impl<'a> Tracked<'a> {
             lowest: Cell::new(u64::MAX),
             highest: Cell::new(0),
             largest: Cell::new(0),
+            reads: RefCell::new(Vec::new()),
         }
     }
 }
@@ -41,6 +45,7 @@ impl Image for Tracked<'_> {
         self.highest
             .set(self.highest.get().max(offset + buf.len() as u64));
         self.largest.set(self.largest.get().max(buf.len()));
+        self.reads.borrow_mut().push((offset, buf.len() as u64));
         self.bytes.read_into(buf, offset)
     }
 }
@@ -59,13 +64,15 @@ fn image() -> (Vec<u8>, Vec<u64>) {
     (image, offsets)
 }
 
-/// A finished scan: its report, the findings its sink received in order and
-/// the lowest and highest image bytes it read.
+/// A finished scan: its report, the findings its sink received in order,
+/// the lowest and highest image bytes it read and every read it made.
 struct Scan {
     report: Report,
     findings: Vec<Finding>,
     lowest: u64,
     highest: u64,
+    /// Every read as `(offset, len)`, in order.
+    reads: Vec<(u64, u64)>,
 }
 
 impl Scan {
@@ -78,6 +85,20 @@ impl Scan {
             .map(|finding| format!("{finding}\n"))
             .collect();
         format!("{lines}{}", self.report)
+    }
+
+    /// The report's units, candidates and valid count.
+    fn counts(&self) -> (u64, u64, u64) {
+        (self.report.units, self.report.candidates, self.report.valid)
+    }
+
+    /// The reads that do not lie inside `[start, end)`.
+    fn outside(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
+        self.reads
+            .iter()
+            .copied()
+            .filter(|&(offset, len)| offset < start || offset + len > end)
+            .collect()
     }
 }
 
@@ -114,6 +135,7 @@ fn scan(bytes: &[u8], start: u64, end: u64) -> Scan {
         findings,
         lowest: tracked.lowest.get(),
         highest: tracked.highest.get(),
+        reads: tracked.reads.take(),
     }
 }
 
@@ -385,6 +407,295 @@ fn the_largest_claimed_lengths_read_at_most_the_window_and_outside_windows_refus
         "the scan starts at the next unit"
     );
     assert_eq!(unaligned.lowest, UNIT as u64);
+}
+
+/// The fixed fields of a header: the bytes before its chunk table.
+const FIXED: u64 = 108;
+
+/// Where the fixed fields hold the body length, a little-endian `u32`.
+const BODY_LEN_AT: usize = 76;
+
+/// The body length the rewritten candidate claims.
+const CLAIMED_BODY: u32 = 64 << 20;
+
+/// Where every window over a [`bounded_image`] starts: its unit of zeros.
+const START: u64 = UNIT as u64;
+
+/// The offset of the first copy of the record in a [`bounded_image`].
+const AT: u64 = 2 * UNIT as u64;
+
+/// The golden records whose header holds a chunk table.
+const TABLED: [&str; 3] = ["metadata", "mixed", "boundary"];
+
+/// The golden records of two units, whose payload passes the first unit's end.
+const LONG: [&str; 2] = ["mixed", "boundary"];
+
+/// One unit of filler, one unit of zeros, `record` at `AT`, `record` again, one unit of filler. A window
+/// that starts at the unit of zeros and ends inside the first copy or at its end has bytes of the image on
+/// both sides, so a read outside it succeeds and the scan's reads show it.
+fn bounded_image(record: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0xA5; UNIT];
+    bytes.resize(AT as usize, 0);
+    for _ in 0..2 {
+        bytes.extend_from_slice(record);
+        bytes.resize(bytes.len().next_multiple_of(UNIT), 0);
+    }
+    bytes.resize(bytes.len() + UNIT, 0xA5);
+    bytes
+}
+
+/// Scans `[START, AT + cut)` of the [`bounded_image`] that holds `record`.
+fn scan_to(record: &[u8], cut: u64) -> Scan {
+    let bytes = bounded_image(record);
+    assert!(
+        AT + cut + UNIT as u64 <= bytes.len() as u64,
+        "premise: the image's bytes continue past the window"
+    );
+    scan(&bytes, START, AT + cut)
+}
+
+/// The header bytes the fixed fields of `record` claim under the scan's configuration.
+fn claimed_header(record: &[u8]) -> u64 {
+    let config = RecordConfig { chunk_len: CHUNK }.validate().unwrap();
+    claimed_extent(&config, record)
+        .expect("premise: the record holds its fixed fields")
+        .header_bytes() as u64
+}
+
+/// The bytes of `record` with the body length of its fixed fields rewritten to `CLAIMED_BODY`.
+fn rewritten(record: &Vector) -> Vec<u8> {
+    let mut bytes = record.bytes.to_vec();
+    bytes[BODY_LEN_AT..BODY_LEN_AT + 4].copy_from_slice(&CLAIMED_BODY.to_le_bytes());
+    bytes
+}
+
+/// The finding of `record` at `AT` once its header verified, with `verdict` and the chunks checked.
+fn verified(record: &Vector, verdict: Verdict, chunk_crcs: &[u32]) -> Finding {
+    Finding {
+        offset: AT,
+        verdict,
+        identity: Some(IDENTITY),
+        lengths: Some((record.metadata_len, record.body_len)),
+        record_len: Some(record.bytes.len() as u64),
+        header_crc: Some(record.header_crc),
+        chunk_crcs: chunk_crcs.to_vec(),
+    }
+}
+
+/// The window ends inside the candidate's 108 fixed bytes: every read lies in the window. A window that
+/// holds the magic reports the header truncated at the window's length; one that cuts the magic reports
+/// no candidate.
+#[test]
+fn a_window_ending_inside_the_fixed_fields_is_read_no_further() {
+    let mut seen = Vec::new();
+    for name in TABLED {
+        let record = vector(name);
+        // The window ends inside the magic, at its end, inside the fixed fields and one byte before
+        // their end.
+        for cut in [1, 7, 8, 40, FIXED - 1] {
+            seen.push((name, cut, scan_to(record.bytes, cut)));
+        }
+    }
+    for (name, cut, scan) in seen {
+        let case = format!("{name} cut at {cut} of {FIXED} fixed bytes");
+        assert_eq!(
+            scan.outside(START, AT + cut),
+            [],
+            "every read lies inside the window [{START}, {}) ({case})",
+            AT + cut
+        );
+        if cut < 8 {
+            assert_eq!(
+                (scan.counts(), &scan.findings[..]),
+                ((2, 0, 0), &[][..]),
+                "a window that cuts the magic holds no candidate ({case})"
+            );
+            continue;
+        }
+        let [finding] = &scan.findings[..] else {
+            panic!("one candidate at {AT}, found {:?} ({case})", scan.findings);
+        };
+        assert_eq!(
+            (finding.offset, finding.verdict, finding.lengths),
+            (
+                AT,
+                Verdict::Header(HeaderMismatch::Truncated {
+                    len: cut as usize,
+                    needed: FIXED as usize
+                }),
+                None
+            ),
+            "the header check saw the window's bytes and no more, and no length is claimed ({case})"
+        );
+        assert_eq!(
+            scan.counts(),
+            (2, 1, 0),
+            "two units, one candidate ({case})"
+        );
+    }
+}
+
+/// The window holds the 108 fixed bytes and ends inside the chunk table they claim, for each golden
+/// record with a chunk and for a candidate whose fixed fields were rewritten to claim a body of 64 MiB,
+/// so that they claim a longer chunk table than the record was sealed with. The reads are the unit of
+/// zeros' fixed read, the candidate's fixed read and one header read that ends at the window's end, and
+/// the finding is a header verdict that verified nothing.
+#[test]
+fn a_claimed_chunk_table_past_the_window_is_a_header_verdict_and_is_not_read() {
+    let mut seen = Vec::new();
+    for name in TABLED {
+        let record = vector(name);
+        let header = record.header_bytes as u64;
+        assert_eq!(
+            claimed_header(record.bytes),
+            header,
+            "premise: the fixed fields of {name} claim its header"
+        );
+        assert!(header > FIXED + 1, "premise: {name} has a chunk table");
+        // The window ends at the fixed fields' end, one byte into the chunk table and one byte before
+        // the header's end.
+        for cut in [FIXED, FIXED + 1, header - 1] {
+            let golden = Some((record.metadata_len, record.body_len));
+            seen.push((
+                name.to_string(),
+                cut,
+                header,
+                golden,
+                scan_to(record.bytes, cut),
+            ));
+        }
+    }
+    // The candidate whose rewritten fixed fields claim a longer chunk table than its bytes hold.
+    let record = vector("mixed");
+    let forged = rewritten(record);
+    let (header, held) = (claimed_header(&forged), record.header_bytes as u64);
+    assert!(
+        header > held + 1 && header < UNIT as u64,
+        "premise: the rewritten fixed fields claim a header of {header} bytes, past the {held} \
+         bytes of the record's own header and inside its unit"
+    );
+    // The window ends at the fixed fields' end, at the end of the header the record was sealed with
+    // and one byte before the claimed header's end.
+    for cut in [FIXED, held, header - 1] {
+        let lengths = Some((record.metadata_len, CLAIMED_BODY));
+        let name = format!("mixed claiming a body of {CLAIMED_BODY}");
+        seen.push((name, cut, header, lengths, scan_to(&forged, cut)));
+    }
+    for (name, cut, header, lengths, scan) in seen {
+        let case = format!("{name} cut at {cut} of a claimed {header}-byte header");
+        assert_eq!(
+            scan.outside(START, AT + cut),
+            [],
+            "every read lies inside the window [{START}, {}): a claimed header that reaches \
+             past the window is not read past its end ({case})",
+            AT + cut
+        );
+        // The candidate's header read is the header its fixed fields claim, clipped to the window.
+        let reads = [(START, FIXED), (AT, FIXED), (AT, cut)];
+        assert_eq!(
+            scan.reads, reads,
+            "each unit's fixed read, then the claimed header clipped to the window ({case})"
+        );
+        let [finding] = &scan.findings[..] else {
+            panic!("one candidate at {AT}, found {:?} ({case})", scan.findings);
+        };
+        assert!(
+            matches!(finding.verdict, Verdict::Header(_)),
+            "a candidate whose claimed header reaches past the window has a header verdict, \
+             found {:?} ({case})",
+            finding.verdict
+        );
+        assert_eq!(
+            (
+                finding.offset,
+                finding.lengths,
+                finding.identity,
+                finding.record_len,
+                finding.header_crc,
+                &finding.chunk_crcs[..]
+            ),
+            (AT, lengths, None, None, None, &[][..]),
+            "the fixed fields' lengths are reported and nothing is verified ({case})"
+        );
+        assert_eq!(
+            scan.counts(),
+            (2, 1, 0),
+            "the unit of zeros and the candidate's unit, one candidate, none valid ({case})"
+        );
+    }
+}
+
+/// The window holds the whole header and ends inside the payload: the finding is `Truncated { end }`
+/// with `end` the record's true end, no chunk is checked, and every read lies in the window.
+#[test]
+fn a_window_ending_inside_a_verified_payload_is_truncated_at_the_records_end() {
+    let mut seen = Vec::new();
+    for name in LONG {
+        let record = vector(name);
+        let (len, header) = (record.bytes.len() as u64, record.header_bytes as u64);
+        assert!(
+            len > UNIT as u64 && len <= 2 * UNIT as u64 && header < UNIT as u64,
+            "premise: {name} is a record of two units whose header ends inside the first"
+        );
+        // The window ends at the header's end, one byte into the payload, at the unit boundary inside
+        // the payload and one byte before the record's end.
+        for cut in [header, header + 1, UNIT as u64, len - 1] {
+            seen.push((record, cut, scan_to(record.bytes, cut)));
+        }
+    }
+    for (record, cut, scan) in seen {
+        let len = record.bytes.len() as u64;
+        let case = format!("{} cut at {cut} of {len} bytes", record.name);
+        assert_eq!(
+            scan.outside(START, AT + cut),
+            [],
+            "every read lies inside the window [{START}, {}) ({case})",
+            AT + cut
+        );
+        assert_eq!(
+            scan.findings,
+            [verified(record, Verdict::Truncated { end: AT + len }, &[])],
+            "the verified header's record ends at its true end, past the window ({case})"
+        );
+        assert_eq!(
+            scan.counts(),
+            (1 + cut.div_ceil(UNIT as u64), 1, 0),
+            "the window's units, one candidate, none valid ({case})"
+        );
+    }
+}
+
+/// The control: the window ends at the record's last byte or at the end of its last unit. The finding is
+/// `Valid` with every chunk checked, and every read lies in the window.
+#[test]
+fn the_same_record_in_a_window_that_holds_it_whole_is_valid() {
+    let mut seen = Vec::new();
+    for name in TABLED {
+        let record = vector(name);
+        let len = record.bytes.len() as u64;
+        // The window ends at the record's last byte, and at the end of its last unit.
+        for cut in [len, len.next_multiple_of(UNIT as u64)] {
+            seen.push((record, cut, scan_to(record.bytes, cut)));
+        }
+    }
+    for (record, cut, scan) in seen {
+        let case = format!("{} in [{START}, {})", record.name, AT + cut);
+        assert_eq!(
+            scan.findings,
+            [verified(record, Verdict::Valid, record.chunk_crcs)],
+            "the record the window holds whole verifies ({case})"
+        );
+        assert_eq!(
+            scan.outside(START, AT + cut),
+            [],
+            "every read lies inside the window ({case})"
+        );
+        assert_eq!(
+            scan.counts(),
+            (2, 1, 1),
+            "the unit of zeros and the record, one valid candidate ({case})"
+        );
+    }
 }
 
 struct Zeros {

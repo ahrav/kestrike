@@ -293,7 +293,7 @@ fn object(n: u8, metadata: u32, len: usize) -> Object {
 }
 
 /// Encodes a frame from the owner or the client with fixed transport fields; tags stay zero; this test drives the transfer cores directly, below session authentication.
-fn datagram(
+pub(super) fn datagram(
     crc: Crc32c,
     mut header: Header,
     epoch: u64,

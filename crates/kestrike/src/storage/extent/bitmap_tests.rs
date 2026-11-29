@@ -70,7 +70,7 @@ fn release(allocator: &mut ExtentAllocator<'_>, units: &mut Units, extent: Exten
     units.mark(extent, true);
 }
 
-/// Fills a volume of `volume` units, frees two interior runs of seven units in its first chunk, takes three units of the lower run, the whole of the upper run and the rest of the lower, then returns the upper run, reading every summary against the units after each step.
+/// Fills a volume of `volume` units, frees two interior runs of seven units in its first chunk one after the other, takes three units of the lower run, the whole of the upper run and the rest of the lower, then returns the upper run, reading every summary against the units after each step.
 ///
 /// Each take removes units from the chunk's longest run, which leaves the chunk's summary to its bitmap words; the last leaves every unit taken.
 fn tied_runs_taken_one_after_the_other(volume: u64) {
@@ -89,6 +89,7 @@ fn tied_runs_taken_one_after_the_other(volume: u64) {
     summaries_equal_the_unit_reading(&allocator, &units, "the fill");
 
     release(&mut allocator, &mut units, held[1]);
+    summaries_equal_the_unit_reading(&allocator, &units, "the lower run of seven units went free");
     release(&mut allocator, &mut units, held[3]);
     summaries_equal_the_unit_reading(&allocator, &units, "two runs of seven units went free");
 
@@ -110,15 +111,23 @@ fn tied_runs_taken_one_after_the_other(volume: u64) {
 }
 
 /// A 400-unit volume's only chunk has seven bitmap words, so its summary comes from those seven words alone: every summary equals the unit reading through the history.
+///
+/// The volume's space holds eight words or more, so a read of eight words from the chunk's first word stays inside the space and shows as a wrong summary.
 #[test]
 fn a_short_first_chunk_is_summarized_from_its_own_words() {
+    assert_eq!(400u64.div_ceil(64), 7);
+    assert!(space_words(400) >= 8);
     tied_runs_taken_one_after_the_other(400);
 }
 
 /// The same holds on volumes whose first chunk holds six words, seven with the last one full, eight with a one-unit last word, and eight full words.
+///
+/// The word after the seven full words of the 448-unit volume is a summary word inside the space.
 #[test]
 fn a_first_chunk_at_each_word_boundary_is_summarized_from_its_own_words() {
-    for volume in [384, 448, 449, 512] {
+    assert!(space_words(448) >= 8);
+    for (volume, words) in [(384u64, 6), (448, 7), (449, 8), (512, 8)] {
+        assert_eq!(volume.div_ceil(64), words);
         tied_runs_taken_one_after_the_other(volume);
     }
 }
@@ -186,10 +195,15 @@ fn lowest_fit(free: &[(u64, u64)], n: u64) -> Option<u64> {
         .map(|&(start, _)| start)
 }
 
-/// Restores a volume whose free runs are `free`, checks the bitmap and every summary against the list, validates
-/// the root's longest run against the model, and returns what `first_fit(N)` names.
+/// Restores a fresh volume whose free runs are `free` and returns what `first_fit(N)` names on it.
 fn first_fit_over(free: &[(u64, u64)]) -> Option<u64> {
-    let mut tables = WideTables::new(1024);
+    first_fit_in(&mut WideTables::new(1024), free)
+}
+
+/// Restores `tables`, whatever an earlier restore left in them, as a volume whose free runs are `free`, checks the
+/// bitmap and every summary against the list, validates the root's longest run against the model, and returns what
+/// `first_fit(N)` names.
+fn first_fit_in(tables: &mut WideTables, free: &[(u64, u64)]) -> Option<u64> {
     let mut allocator = tables.restored(free);
     assert_eq!(
         allocator.free_set(),
@@ -207,6 +221,7 @@ fn first_fit_over(free: &[(u64, u64)]) -> Option<u64> {
 #[test]
 fn the_volume_has_seven_summary_levels() {
     assert_eq!(levels(UNITS), 7);
+    assert_eq!(span(levels(UNITS) - 2), WIDE);
 }
 
 /// The sole free run lies across the boundary of the root's two wide children: two units end the first child and two
@@ -224,22 +239,48 @@ fn a_run_across_a_wide_child_boundary_fits_at_its_first_unit() {
     assert_eq!(found, Some(WIDE - 2));
 }
 
-/// Siblings of the boundary run: a sole fitting run inside the first wide child, a sole fitting run inside the second,
-/// a boundary run too short to fit before a fitting run inside the later child, a fitting run inside the first child
-/// before the boundary run, a boundary run that begins deeper in the first child, and a boundary run of five units
-/// between a run too short to fit and a longer run. Each agrees with the model.
+/// Siblings of the sole four-unit boundary run. A run across the boundary at every split of four units and at longer
+/// lengths, the longest beginning 70 units before the boundary: alone, behind a run too short to fit, before a fitting
+/// run of the second child, between the two, and behind a fitting run of the first child. A sole fitting run inside the
+/// first child: at the volume's first unit, across a word boundary, across a chunk boundary, and across and beside the
+/// middle of the child. A fitting run in each child, a sole fitting run inside the second child and at the volume's
+/// end, and boundary runs too short to fit before a fitting run of the later child. Each agrees with the model.
 #[test]
 fn inside_child_and_later_child_fits_agree_with_the_free_unit_model() {
-    let cases: [&[(u64, u64)]; 6] = [
-        &[(WIDE / 2 + 7, N)],
-        &[(WIDE + 100, N)],
-        &[(WIDE - 1, 2), (WIDE + 200, N)],
-        &[(4096 + 61, N + 2), (WIDE - 2, N)],
-        &[(WIDE - 3, N)],
-        &[(5, 3), (WIDE - 1, N + 1), (WIDE + 300, 9)],
-    ];
-    for free in cases {
-        let found = first_fit_over(free);
+    let mut cases: Vec<Vec<(u64, u64)>> = Vec::new();
+    for (before, len) in [
+        (1, N),
+        (2, N),
+        (3, N),
+        (1, N + 1),
+        (5, N + 3),
+        (3, 64),
+        (70, 140),
+    ] {
+        let boundary = (WIDE - before, len);
+        cases.push(vec![boundary]);
+        cases.push(vec![(5, N - 1), boundary]);
+        cases.push(vec![boundary, (WIDE + 300, 9)]);
+        cases.push(vec![(5, N - 1), boundary, (WIDE + 300, 9)]);
+        cases.push(vec![(4096 + 61, N + 2), boundary]);
+    }
+    cases.extend([
+        vec![(0, N)],
+        vec![(61, N)],
+        vec![(510, N)],
+        vec![(WIDE / 2 - 2, N)],
+        vec![(WIDE / 2 + 7, N)],
+        vec![(WIDE - 300, N), (WIDE + 100, N)],
+        vec![(WIDE + 100, N)],
+        vec![(UNITS - N, N)],
+        vec![(WIDE - 1, 2), (WIDE + 200, N)],
+        vec![(WIDE - 2, N - 1), (WIDE + 62, N)],
+        vec![(7, N - 1), (WIDE - 2, N - 1), (UNITS - N, N)],
+    ]);
+    // One volume's tables take every layout in turn, each restore over the tables the one before it left.
+    let mut tables = WideTables::new(1024);
+    for free in &cases {
+        let found = first_fit_in(&mut tables, free);
         assert!(found.is_some(), "a root run of n units has a fit: {free:?}");
         assert_eq!(
             found,

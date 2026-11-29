@@ -3256,22 +3256,21 @@ fn a_short_write_cancel_and_invalidation_leave_their_keys_absent() {
             scene.clients[0]
                 .supply(id, 1, fragment(&object, 1))
                 .unwrap();
-            // The short-write case faults each write right after the owner's
-            // poll submits it, before a device tick can run it. A write the
-            // device's profile qualifies lands whole or not at all, so the
-            // device fails it with an error status in place of a short count.
+            // The short-write case gives a short count to each write the
+            // device's profile lets land in part, right after the owner's poll
+            // submits it and before a device tick can run it. A write the
+            // profile qualifies lands whole or not at all, and the case leaves
+            // it alone, so a short count is the only failure the owner sees.
             let mut seen = scene.control.events().len();
             let (mut held, mut held_seen) = (Vec::new(), seen);
+            let mut shortened = 0u32;
             let mut short = |control: &SimControl| {
                 let events = control.events();
                 for event in &events[seen..] {
                     if let Event::Submitted(token, Operation::Write) = *event
-                        && control.try_fault(token, Fault::Short { units: 1 }).is_err()
+                        && control.try_fault(token, Fault::Short { units: 1 }).is_ok()
                     {
-                        control.fault(
-                            token,
-                            Fault::Status(crate::storage::DeviceStatus::Kernel(-5)),
-                        );
+                        shortened += 1;
                     }
                 }
                 seen = events.len();
@@ -3308,6 +3307,7 @@ fn a_short_write_cancel_and_invalidation_leave_their_keys_absent() {
                         drive_then(&mut scene, 1, &mut |control, _| short(control));
                     }
                     drive(&mut scene, 1);
+                    assert!(shortened > 0, "the case gives a write a short count");
                 }
                 1 => {
                     scene.clients[0].cancel(id);
