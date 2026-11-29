@@ -798,3 +798,142 @@ fn a_run_whose_standard_output_refuses_its_line_exits_120_with_its_report() {
     assert_eq!(ran.code(), Some(120), "{}", ran.stderr);
     assert_eq!(results(ran.report(), RUN_FENCE), ["survived"; 2]);
 }
+
+/// The size of a page, which is the size of one slot of a pipe.
+fn page() -> usize {
+    // SAFETY: `sysconf` takes one integer and reads no memory of the caller.
+    usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("a page size")
+}
+
+/// A pipe for the run's standard output with every slot used and `free` bytes of room in its last
+/// slot, at whatever capacity the kernel gives a request for two pages, with the writer's file status
+/// flags set nonblocking where `nonblocking`. A write of `free` bytes or fewer lands in the last slot,
+/// and a longer write of at most a page finds no room: the fill ends by asking a nonblocking write of
+/// `free` bytes and one more, which the pipe refuses whole. Returns the read end, the write end and
+/// the bytes the pipe holds.
+fn used_pipe(
+    free: usize,
+    nonblocking: bool,
+) -> (std::io::PipeReader, std::io::PipeWriter, Vec<u8>) {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let (reader, mut writer) = std::io::pipe().expect("a pipe");
+    let fd = writer.as_raw_fd();
+    let page = page();
+    assert!(free < page, "the last slot holds some filler");
+    let wanted = libc::c_int::try_from(2 * page).expect("two pages fit an int");
+    // SAFETY: `fd` is the open write end the test holds; `F_SETPIPE_SZ` takes an integer size,
+    // `F_GETPIPE_SZ` and `F_GETFL` no argument and `F_SETFL` an integer flag mask.
+    let capacity = unsafe {
+        libc::fcntl(fd, libc::F_SETPIPE_SZ, wanted);
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        assert_eq!(libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK), 0);
+        libc::fcntl(fd, libc::F_GETPIPE_SZ)
+    };
+    let capacity = usize::try_from(capacity).expect("the pipe's capacity reads");
+    let slots = capacity / page;
+    assert!(slots >= 1 && slots * page == capacity, "{capacity}");
+    let mut held = Vec::new();
+    for slot in 0..slots {
+        let chunk = vec![b'.'; if slot + 1 == slots { page - free } else { page }];
+        assert_eq!(
+            writer.write(&chunk).expect("a slot takes its filler"),
+            chunk.len()
+        );
+        held.extend_from_slice(&chunk);
+    }
+    let refused = writer
+        .write(&vec![b'.'; free + 1])
+        .expect_err("no room for one byte more");
+    assert_eq!(refused.kind(), std::io::ErrorKind::WouldBlock);
+    if !nonblocking {
+        // SAFETY: as above.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            assert_eq!(libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK), 0);
+        }
+    }
+    (reader, writer, held)
+}
+
+/// The result line reaches standard output through one write of the standard library's locked
+/// stream, which writes a line shorter than its buffer of 1,024 bytes, as each line here is, in one
+/// call. A pipe whose slots are all used and whose last slot has room takes the line behind the
+/// bytes it held, and the run exits with its code. A descriptor 1 open for reading alone discards the
+/// line, and the run exits with its code. A full pipe set nonblocking refuses the line, and the run
+/// exits 120. A nonblocking pipe with room for every byte of the line but its last refuses the line
+/// whole: the run exits 120 and the pipe holds its filler alone, where a line written in two parts
+/// would leave its text there; with room for the whole line the same pipe takes it, and the run exits
+/// with its code. In the control standard output is `/dev/null`. Each run's report is written.
+#[test]
+fn the_result_line_is_one_write_of_the_locked_standard_output() {
+    use std::io::Read;
+    let fixture = Fixture::new("result-line");
+    fixture.commit();
+    let run = |name: &str, stdout: std::process::Stdio| {
+        let mut running = fixture.start_into(&[RUN_FENCE], &fixture.work(name), plan(&[]), stdout);
+        let status = running.wait(std::time::Duration::from_secs(120));
+        let report = fixture.resolved(name).join("report.json");
+        assert_eq!(
+            results(&read_json(&report), RUN_FENCE),
+            ["survived"; 2],
+            "{name}"
+        );
+        status.code()
+    };
+    // The line's opening as the tool writes it: the report's path as a JSON string.
+    let opening = |name: &str| {
+        let report = fixture.resolved(name).join("report.json");
+        let report = json::Text::from(report.to_str().expect("UTF-8"));
+        format!("{{\"report\": {}, ", json::line(&Value::String(report)))
+    };
+    let taken = |mut reader: std::io::PipeReader, held: &[u8]| {
+        let mut taken = Vec::new();
+        reader.read_to_end(&mut taken).expect("reads");
+        let (filler, line) = taken.split_at(held.len());
+        assert_eq!(filler, held);
+        String::from_utf8(line.to_vec()).expect("UTF-8")
+    };
+    let code = run("control", std::process::Stdio::null());
+    assert!(matches!(code, Some(0 | 1)), "{code:?}");
+    let (reader, writer, held) = used_pipe(page() - 100, false);
+    assert_eq!(
+        run("last-slot", writer.into()),
+        code,
+        "{}",
+        fixture.halt_line()
+    );
+    let line = taken(reader, &held);
+    let members = line
+        .strip_prefix(&opening("last-slot"))
+        .unwrap_or_else(|| panic!("{line:?}"));
+    assert!(members.ends_with("}\n"), "{line:?}");
+    assert_eq!(line.matches('\n').count(), 1, "{line:?}");
+    let readable = fs::File::open("/dev/null").expect("opens");
+    assert_eq!(
+        run("read-only", readable.into()),
+        code,
+        "{}",
+        fixture.halt_line()
+    );
+    let (reader, writer, held) = used_pipe(0, true);
+    assert_eq!(
+        run("nonblocking", writer.into()),
+        Some(120),
+        "{}",
+        fixture.halt_line()
+    );
+    assert_eq!(taken(reader, &held), "");
+    for (name, short, wanted) in [("one-short", 1, Some(120)), ("fits", 0, code)] {
+        let line = format!("{}{members}", opening(name));
+        let (reader, writer, held) = used_pipe(line.len() - short, true);
+        assert_eq!(
+            run(name, writer.into()),
+            wanted,
+            "{name}: {}",
+            fixture.halt_line()
+        );
+        let wanted = if short == 0 { line.as_str() } else { "" };
+        assert_eq!(taken(reader, &held), wanted, "{name}");
+    }
+}
