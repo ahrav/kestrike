@@ -4,7 +4,7 @@
 //! own `step` under the seed its name carries, in the order of [`SEEDS`]. Every trace records under
 //! `#meta.settle`, after Quint's `format`, its recipe, which is empty for a seeded trace, its seed, its
 //! number of steps and the model's digest. The replay refuses a trace whose digest differs from the model's
-//! or whose states differ in number from its recorded steps.
+//! or whose states number other than its recorded steps plus one.
 
 use std::ffi::OsString;
 use std::path::Path;

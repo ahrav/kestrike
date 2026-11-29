@@ -3778,8 +3778,8 @@ sha256, its recipe, its seed and its step count, and
 traces to carry the names and the metadata the tool's tables give and one
 state for `init` and one for each step. `net::settle_replay_tests` replays them
 against `Namespace` with one peer, a width of one and a table of two. The
-replay refuses a trace whose states differ in number from its recorded steps
-and a directed trace whose state records another action or argument than
+replay refuses a trace whose states number other than its recorded steps
+plus one and a directed trace whose state records another action or argument than
 its recipe entry. Each action is the namespace call it names; `settle`
 returns nothing, so its outcome is judged by the state after it. At an `end`
 the replay reads the slot before the call and retains a row exactly when the

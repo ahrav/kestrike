@@ -876,42 +876,54 @@ fn an_existing_trace_directory_exits_1_at_that_trace_and_keeps_the_earlier_ones(
     );
 }
 
-/// The stand-in exits 1 where the file `fail` stands beside it and answers as [`stand_in`] does where it
-/// does not: the control arm without `fail` writes the first trace and starts the second.
+/// The wrapper around [`stand_in`] exits 1 where the file `fail` stands beside it, before any trace is
+/// written; where `fail-after` stands, it first lets the stand-in write a valid trace and then exits 1; with
+/// neither it answers as the stand-in does. The control arm without a marker writes the first trace and starts
+/// the second, whose call the stand-in refuses.
+const FAILING: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+[ -e "$dir/fail" ] || [ -e "$dir/fail-after" ] || exec "$dir/quint" "$@"
+if [ -e "$dir/fail-after" ]; then "$dir/quint" "$@" || exit 3; fi
+echo 'quint: on standard output'
+echo 'quint: on standard error' >&2
+exit 1
+"#;
+
 #[test]
 fn a_quint_that_exits_1_ends_the_run_with_exit_1() {
     for writer in &WRITERS {
+        let first = writer.recipes[0];
+        let second = writer.recipes[1];
         let scratch = Scratch::new();
         let output = scratch.0.join("out");
-        let answering = stand_in(&scratch.0, writer, &output, reply);
+        stand_in(&scratch.0, writer, &output, reply);
+        fs::remove_file(scratch.0.join(format!("replies/{second}.call")))
+            .expect("the second call is removed");
         let quint = scratch.0.join("failing");
-        write_script(
-            &quint,
-            &format!(
-                "#!/bin/sh\n[ -e \"$(dirname \"$0\")/fail\" ] || exec {} \"$@\"\necho 'quint: on standard \
-                 output'\necho 'quint: on standard error' >&2\nexit 1\n",
-                answering.display()
-            ),
-        );
+        write_script(&quint, FAILING);
         let control = write_traces(writer, &quint, &output);
-        assert_eq!(
-            control.status.code(),
-            Some(0),
+        assert_eq!(control.status.code(), Some(1), "{}", writer.tool);
+        assert!(
+            stderr(&control).ends_with(&format!(
+                "stand-in: no trace {second}\n{}: {second}: Quint ended with exit status: 3\n",
+                writer.tool
+            )),
             "{}: {}",
             writer.tool,
             stderr(&control)
         );
-        assert!(
-            output
-                .join(format!("{}.itf.json", writer.recipes[0]))
-                .exists()
+        assert_eq!(
+            fs::read(output.join(format!("{first}.itf.json"))).expect("the first trace is written"),
+            committed_trace(writer, first).bytes,
+            "{}",
+            writer.tool
         );
-        assert!(output.join(writer.recipes[1]).exists(), "{}", writer.tool);
+        assert!(output.join(second).exists(), "{}", writer.tool);
+
         let output = scratch.0.join("failed");
         fs::write(scratch.0.join("fail"), "").expect("the marker is written");
         let result = write_traces(writer, &quint, &output);
         assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
-        let first = writer.recipes[0];
         assert_eq!(
             stderr(&result),
             format!(
@@ -925,7 +937,35 @@ fn a_quint_that_exits_1_ends_the_run_with_exit_1() {
         };
         assert_eq!(result.stdout, printed.as_bytes(), "{}", writer.tool);
         assert!(!output.join(format!("{first}.itf.json")).exists());
-        assert!(!output.join(writer.recipes[1]).exists(), "{}", writer.tool);
+        assert!(!output.join(second).exists(), "{}", writer.tool);
+
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        stand_in(&scratch.0, writer, &output, reply);
+        let quint = scratch.0.join("failing");
+        write_script(&quint, FAILING);
+        fs::write(scratch.0.join("fail-after"), "").expect("the marker is written");
+        let result = write_traces(writer, &quint, &output);
+        assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+        assert_eq!(
+            stderr(&result),
+            format!(
+                "quint: on standard error\n{}: {first}: Quint ended with exit status: 1\n",
+                writer.tool
+            )
+        );
+        let printed = match writer.style {
+            Style::Format | Style::FormatRecord => String::new(),
+            Style::Record => format!("stand-in: writing {first}\nquint: on standard output\n"),
+        };
+        assert_eq!(result.stdout, printed.as_bytes(), "{}", writer.tool);
+        assert_eq!(
+            fs::read(output.join(format!("{first}.itf.json"))).expect("Quint's trace stays"),
+            fs::read(scratch.0.join(format!("replies/{first}.reply"))).expect("the reply reads"),
+            "{}",
+            writer.tool
+        );
+        assert!(!output.join(second).exists(), "{}", writer.tool);
     }
 }
 
@@ -1222,8 +1262,10 @@ fn a_rewrite_that_passes_the_file_size_limit_exits_1_and_leaves_quints_trace() {
     for (writer, disposition) in [
         (&WRITERS[1], libc::SIG_IGN),
         (&WRITERS[3], libc::SIG_IGN),
+        (&WRITERS[8], libc::SIG_IGN),
         (&WRITERS[1], libc::SIG_DFL),
         (&WRITERS[3], libc::SIG_DFL),
+        (&WRITERS[8], libc::SIG_DFL),
     ] {
         let scratch = Scratch::new();
         let output = scratch.0.join("out");
@@ -1315,7 +1357,7 @@ fn an_output_value_of_two_dashes_names_a_directory_of_the_working_directory() {
 /// stand-in accepts only the call with `--out-itf ../<name>.itf.json` run in `<output>/<name>/`.
 #[test]
 fn an_output_path_with_a_sequence_template_holds_each_trace_byte_for_byte() {
-    for writer in [&WRITERS[1], &WRITERS[3]] {
+    for writer in [&WRITERS[1], &WRITERS[3], &WRITERS[8]] {
         let scratch = Scratch::new();
         let output = scratch.0.join("out{seq}");
         let quint = stand_in(&scratch.0, writer, &output, reply);
@@ -1335,45 +1377,51 @@ fn an_output_path_with_a_sequence_template_holds_each_trace_byte_for_byte() {
     }
 }
 
+/// Each writer that keeps Quint's `format` copies the value of the first trace's `#meta`, and refuses the
+/// second trace, whose `#meta` stands without `format`, before the third starts.
 #[test]
 fn the_format_is_copied_from_quints_meta_and_a_missing_one_exits_1() {
-    let writer = &WRITERS[1];
-    let scratch = Scratch::new();
-    let output = scratch.0.join("out");
-    let quint = stand_in(&scratch.0, writer, &output, |trace| {
-        let mut data = parsed(&reply(trace));
-        let Some(Value::Object(meta)) = data.get_mut("#meta") else {
-            panic!("a reply has #meta");
-        };
-        match trace.name.as_str() {
-            "passes" => meta.insert("format", Value::String("ITF-x".into())),
-            _ => {
+    for writer in [&WRITERS[1], &WRITERS[8]] {
+        let [first, second, third] = [writer.recipes[0], writer.recipes[1], writer.recipes[2]];
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, writer, &output, |trace| {
+            let mut data = parsed(&reply(trace));
+            let Some(Value::Object(meta)) = data.get_mut("#meta") else {
+                panic!("a reply has #meta");
+            };
+            if trace.name == first {
+                meta.insert("format", Value::String("ITF-x".into()));
+            } else {
                 meta.remove("format");
             }
-        }
-        json::text(&Value::Object(data))
-    });
-    let result = write_traces(writer, &quint, &output);
-    assert_eq!(result.status.code(), Some(1));
-    let first = fs::read_to_string(output.join("passes.itf.json")).expect("the first trace reads");
-    let expected = String::from_utf8(committed_trace(writer, "passes").bytes)
-        .expect("a committed trace is UTF-8")
-        .replacen(r#""format":"ITF""#, r#""format":"ITF-x""#, 1);
-    assert_eq!(first, expected);
-    let file = output.join("busy_then_foreign_registrant.itf.json");
-    assert_eq!(
-        stderr(&result),
-        format!(
-            "gate_fixtures: {}: the trace has no '#meta' record with a 'format'\n",
-            file.display()
-        )
-    );
-    assert_eq!(
-        fs::read(&file).expect("Quint's trace stays"),
-        fs::read(scratch.0.join("replies/busy_then_foreign_registrant.reply"))
-            .expect("the reply reads")
-    );
-    assert!(!output.join("acquire_conflict").exists());
+            json::text(&Value::Object(data))
+        });
+        let result = write_traces(writer, &quint, &output);
+        assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+        let written = fs::read_to_string(output.join(format!("{first}.itf.json")))
+            .expect("the first trace reads");
+        let expected = String::from_utf8(committed_trace(writer, first).bytes)
+            .expect("a committed trace is UTF-8")
+            .replacen(r#""format":"ITF""#, r#""format":"ITF-x""#, 1);
+        assert_eq!(written, expected, "{}", writer.tool);
+        let file = output.join(format!("{second}.itf.json"));
+        assert_eq!(
+            stderr(&result),
+            format!(
+                "{}: {}: the trace has no '#meta' record with a 'format'\n",
+                writer.tool,
+                file.display()
+            )
+        );
+        assert_eq!(
+            fs::read(&file).expect("Quint's trace stays"),
+            fs::read(scratch.0.join(format!("replies/{second}.reply"))).expect("the reply reads"),
+            "{}",
+            writer.tool
+        );
+        assert!(!output.join(third).exists(), "{}", writer.tool);
+    }
 }
 
 #[test]

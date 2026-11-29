@@ -493,7 +493,7 @@ fn a_perturbed_settle_trace_fails_at_the_changed_state() {
         .pop();
     assert_eq!(failure(&trace), "fixture recipe length");
 
-    // A seeded and a directed trace that each lost their last state hold fewer states than the steps they record.
+    // A seeded and a directed trace that each lost their last state hold as many states as their steps, one too few.
     for name in ["step_5e771e", "pressure"] {
         let mut trace = fixture(name);
         trace["states"].as_array_mut().unwrap().pop();

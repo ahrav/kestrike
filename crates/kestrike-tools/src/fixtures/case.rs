@@ -20,26 +20,23 @@ pub fn gate(bound: usize, recipe: Option<&[&str]>) -> String {
 /// `bounded` writes the module `<model>Case`, which imports `<model>` with `BOUND` alone, and adds the recipe
 /// as [`escrow`] does.
 pub fn bounded(model: &str, bound: usize, recipe: Option<&[&str]>) -> String {
-    format!(
-        "module {model}Case {{\n  import {model}(BOUND = {bound}).* from \"./{model}\"\n{}}}\n",
-        grouped(recipe)
-    )
+    module(model, bound, &grouped(recipe))
 }
 
+/// `marklog` and [`settle`] write the module as [`bounded`] does, with one recipe branch for each turn in
+/// recipe order, `all { turn == <turn>, <action> }`.
 pub fn marklog(bound: usize, recipe: Option<&[&str]>) -> String {
-    by_turn("marklog", bound, recipe)
+    module("marklog", bound, &turned(recipe))
 }
 
 pub fn settle(bound: usize, recipe: Option<&[&str]>) -> String {
-    by_turn("settle", bound, recipe)
+    module("settle", bound, &turned(recipe))
 }
 
-/// `by_turn` writes the module `<model>Case` as [`bounded`] does, with one recipe branch for each turn in
-/// recipe order, `all { turn == <turn>, <action> }`.
-fn by_turn(model: &str, bound: usize, recipe: Option<&[&str]>) -> String {
+/// `module` writes the module `<model>Case`, which imports `<model>` with `BOUND` alone, followed by `extra`.
+fn module(model: &str, bound: usize, extra: &str) -> String {
     format!(
-        "module {model}Case {{\n  import {model}(BOUND = {bound}).* from \"./{model}\"\n{}}}\n",
-        turned(recipe)
+        "module {model}Case {{\n  import {model}(BOUND = {bound}).* from \"./{model}\"\n{extra}}}\n"
     )
 }
 
