@@ -671,6 +671,39 @@ fn a_linked_scratch_parent_is_judged_by_its_target_and_named_by_the_link() {
     assert_eq!(fx.worktrees(), 1);
 }
 
+#[test]
+fn a_scratch_path_through_a_link_on_procfs_is_refused_and_the_directory_s_own_path_runs() {
+    use std::os::fd::AsRawFd;
+
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let mut fx = Fixture::new();
+    let head = reporting(&fx);
+    let open = File::open(&fx.tmp).expect("the directory opens");
+    let link = format!("/proc/{}/fd/{}", std::process::id(), open.as_raw_fd());
+    assert_eq!(fs::read_link(&link).expect("the link reads"), fx.tmp);
+    fx.set("TMPDIR", link.clone());
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    assert_eq!(
+        run.stderr,
+        format!(
+            "pre-push: the scratch directory {link} is reached through the link {link}, which \
+             stands on procfs, where the kernel follows a link to a place its text does not name; \
+             set TMPDIR to the directory's own path\n"
+        )
+    );
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert!(fx.left().is_empty(), "{:?}", fx.left());
+    fx.set("TMPDIR", fx.tmp.clone());
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let where_ = fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
+    in_worktree(&where_, &fx.tmp);
+    assert_eq!(fx.worktrees(), 1);
+}
+
 /// A `TMPDIR` that is the user's alone is refused where a directory its path is reached through gives
 /// other users write access without the sticky bit: such a user could put another directory in its
 /// place. The sentence names both directories, and the tool starts no Git command. The control is the

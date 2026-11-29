@@ -22,6 +22,7 @@
 //! such a directory and replace it later, so [`scratch`] also refuses a parent whose path passes through
 //! a link that a user other than the real user and root owns in a directory its group or every user can
 //! write. In a directory writable only by its owner, the directory owner's trust extends to links in that directory.
+//! The tool checks each entry's ownership using the UID that `stat` reports for the entry.
 //! [`foreign_entry`] tests the owner of each entry along the path, the filesystem root included.
 //! A link passes the owner test when the tool's real user or root owns it, and when the directory that holds it gives its group and other users no write access.
 //! A path directory passes the owner test if its owner UID matches the tool's real UID or if both the directory and [`OVERFLOW`] report owner UID 0. Root in the initial namespace owns [`OVERFLOW`].
@@ -62,7 +63,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
@@ -111,6 +111,12 @@ const OVERFLOW: &str = "sys/kernel/overflowuid";
 /// [`MAP`], under [`PROC`], holds the id ranges the process's user namespace maps.
 const MAP: &str = "self/uid_map";
 
+/// [`MOUNTS`], under [`PROC`], holds one line for each mount of the process's mount namespace: the
+/// mount's id first, its options sixth.
+const MOUNTS: &str = "self/mountinfo";
+
+const MOUNTS_LIMIT: u64 = 1 << 22;
+
 /// The kernel reserves `u32::MAX` as the invalid user id.
 const LARGEST: u32 = u32::MAX - 1;
 
@@ -126,7 +132,7 @@ const MAP_LIMIT: u64 = 340 * 33;
 
 #[cfg(test)]
 #[path = "worktree_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 /// How the checks of a tip ended before their last one returned.
 enum Ended {
@@ -564,12 +570,21 @@ pub(super) enum Exposure {
     Linked,
     /// A directory on the way that [`barred`] holds for.
     Planted,
+    /// The kernel may resolve a procfs link along the path to a target that differs from the path in
+    /// the link text.
+    Procfs,
+    /// When [`MOUNTS`] lists `idmapped` for the entry's mount, the owner reported through that mount
+    /// can differ from the owner the filesystem stores.
+    Mapped,
+    /// [`remapped`] requires a newline-terminated [`MOUNTS`] listing with exactly one line for the
+    /// entry's mount id and a sixth field on that line. It returns `Unlisted` otherwise.
+    Unlisted,
 }
 
 /// [`OVERFLOW`] and [`MAP`] identify how unmapped owners appear in the process's user namespace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mapping {
-    /// [`OVERFLOW`] or [`MAP`] is unreadable or malformed.
+    /// [`mapping`] returns `Unread` when reading or parsing [`MAP`] fails.
     Unread,
     /// The map covers every id from 0 to [`LARGEST`], as the initial namespace's does.
     Whole,
@@ -652,7 +667,7 @@ pub(super) fn mapping(overflow: &str, map: Option<&str>, owner: u32, user: u32) 
     if overflow.is_some_and(|id| id == 0 || id == user) {
         return Mapping::Indistinct { overflow };
     }
-    let Some(ranges) = map.and_then(ranges) else {
+    let Some((ranges, rooted)) = map.and_then(ranges) else {
         return Mapping::Unread;
     };
     let mapped: u64 = ranges.iter().map(|(_, length)| u64::from(*length)).sum();
@@ -663,7 +678,7 @@ pub(super) fn mapping(overflow: &str, map: Option<&str>, owner: u32, user: u32) 
             .any(|(first, length)| id >= *first && id - first < *length)
     };
     match overflow {
-        None if whole => Mapping::Whole,
+        None if whole && rooted => Mapping::Whole,
         Some(_) if whole && owner == 0 => Mapping::Whole,
         Some(id) if whole || covers(user) => Mapping::Partial {
             overflow: id,
@@ -684,12 +699,14 @@ fn number(text: &str) -> Option<u32> {
 }
 
 /// Each line of `map` holds a range's first id inside the namespace, its first id outside and its
-/// length. The kernel requires nonoverlapping ranges in both id spaces.
-fn ranges(map: &str) -> Option<Vec<(u32, u32)>> {
+/// length. The kernel requires nonoverlapping ranges in both id spaces. The returned flag is true
+/// when a line maps the inside id 0 to the outside id 0.
+fn ranges(map: &str) -> Option<(Vec<(u32, u32)>, bool)> {
     if map.is_empty() {
-        return Some(Vec::new());
+        return Some((Vec::new(), false));
     }
     let (mut inside, mut outside) = (Vec::new(), Vec::new());
+    let mut rooted = false;
     for (count, line) in map.strip_suffix('\n')?.split('\n').enumerate() {
         if count >= MAP_LINES {
             return None;
@@ -700,10 +717,11 @@ fn ranges(map: &str) -> Option<Vec<(u32, u32)>> {
         if fields.next().is_some() {
             return None;
         }
+        rooted |= (first, lower) == (0, 0);
         inside.push((first, length));
         outside.push((lower, length));
     }
-    (disjoint(&mut inside) && disjoint(&mut outside)).then_some(inside)
+    (disjoint(&mut inside) && disjoint(&mut outside)).then_some((inside, rooted))
 }
 
 fn disjoint(ranges: &mut [(u32, u32)]) -> bool {
@@ -723,17 +741,20 @@ fn read(file: impl Fn(&str, u64) -> Option<(String, u32)>, user: u32) -> Mapping
     mapping(&overflow, map.as_deref(), owner, user)
 }
 
-fn kernel(name: &str, limit: u64) -> Option<(String, u32)> {
-    text(&Path::new(PROC).join(name), limit, true)
+/// [`on_procfs`] checks the same descriptor that [`content`] reads, so replacing the path cannot
+/// redirect the read.
+fn kernel(open: impl Fn(&Path) -> Option<File>) -> impl Fn(&str, u64) -> Option<(String, u32)> {
+    move |name, limit| {
+        let file = open(&Path::new(PROC).join(name)).filter(on_procfs)?;
+        content(file, limit)
+    }
 }
 
-fn text(path: &Path, limit: u64, procfs: bool) -> Option<(String, u32)> {
-    let Ok(Opened::File(file)) = ownership::open_regular(path) else {
-        return None;
-    };
-    (!procfs || on_procfs(&file))
-        .then(|| content(file, limit))
-        .flatten()
+fn regular(path: &Path) -> Option<File> {
+    match ownership::open_regular(path) {
+        Ok(Opened::File(file)) => Some(file),
+        _ => None,
+    }
 }
 
 fn content(file: File, limit: u64) -> Option<(String, u32)> {
@@ -746,16 +767,95 @@ fn content(file: File, limit: u64) -> Option<(String, u32)> {
 
 #[cfg(target_os = "linux")]
 fn on_procfs(file: &File) -> bool {
+    use std::os::fd::AsRawFd;
+
     let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: `found` is writable for one `statfs`, and the descriptor is open for the borrow of `file`.
     let read = unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) };
     // SAFETY: a `fstatfs` that returned 0 wrote the whole `statfs`.
-    read == 0 && unsafe { found.assume_init() }.f_type == libc::PROC_SUPER_MAGIC
+    read == 0
+        && i128::from(unsafe { found.assume_init() }.f_type) == i128::from(libc::PROC_SUPER_MAGIC)
 }
 
 #[cfg(not(target_os = "linux"))]
 fn on_procfs(_: &File) -> bool {
     false
+}
+
+/// `O_PATH` lets [`on_procfs`] check the filesystem even when the caller lacks read permission on
+/// `holder`.
+#[cfg(target_os = "linux")]
+fn procfs_holds(holder: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut options = OpenOptions::new();
+    let holder = options.read(true).custom_flags(libc::O_PATH).open(holder)?;
+    Ok(on_procfs(&holder))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn procfs_holds(_: &Path) -> io::Result<bool> {
+    Ok(false)
+}
+
+/// `mount_id` returns `None` where the kernel reports no mount id, as Linux before 5.8 does.
+///
+/// # Errors
+///
+/// `mount_id` returns an error if `entry` contains a NUL byte, `statx` fails with an error other
+/// than `ENOSYS`, or `statx` reports a mount id with an inode number different from `inode`.
+#[cfg(target_os = "linux")]
+fn mount_id(entry: &Path, inode: u64) -> io::Result<Option<u64>> {
+    let path = std::ffi::CString::new(entry.as_os_str().as_bytes())?;
+    let flags = libc::AT_SYMLINK_NOFOLLOW | libc::AT_NO_AUTOMOUNT;
+    let mask = libc::STATX_INO | libc::STATX_MNT_ID;
+    let mut found = std::mem::MaybeUninit::<libc::statx>::uninit();
+    // SAFETY: `path` is NUL-terminated and outlives the call, and `found` is writable for one `statx`.
+    let read = unsafe {
+        libc::statx(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            flags,
+            mask,
+            found.as_mut_ptr(),
+        )
+    };
+    if read != 0 {
+        let error = io::Error::last_os_error();
+        let absent = error.raw_os_error() == Some(libc::ENOSYS);
+        return if absent { Ok(None) } else { Err(error) };
+    }
+    // SAFETY: a `statx` that returned 0 wrote the whole `statx`.
+    let found = unsafe { found.assume_init() };
+    if found.stx_mask & libc::STATX_MNT_ID == 0 {
+        Ok(None)
+    } else if found.stx_ino == inode {
+        Ok(Some(found.stx_mnt_id))
+    } else {
+        Err(io::Error::other("the entry changed while it was read"))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mount_id(_: &Path, _: u64) -> io::Result<Option<u64>> {
+    Ok(None)
+}
+
+/// `remapped` expects `mounts` in [`MOUNTS`] format, including the final newline.
+pub(super) fn remapped(mounts: Option<&str>, id: u64) -> Option<Exposure> {
+    let mut listed = mounts
+        .and_then(|text| text.strip_suffix('\n'))
+        .into_iter()
+        .flat_map(|text| text.split('\n'))
+        .filter_map(|line| {
+            let mut fields = line.split(' ');
+            (fields.next().and_then(number).map(u64::from) == Some(id)).then(|| fields.nth(4))
+        });
+    match listed.next().flatten().filter(|_| listed.next().is_none()) {
+        Some(options) if options.split(',').all(|option| option != "idmapped") => None,
+        Some(_) => Some(Exposure::Mapped),
+        None => Some(Exposure::Unlisted),
+    }
 }
 
 /// The result of [`foreign_entry`]'s walk of a path.
@@ -786,6 +886,8 @@ pub(super) enum Gap {
 /// included, with [`barred`]. Before it looks a name up in a directory, it judges that directory's
 /// mode with [`writable`].
 /// A `..` component participates only in path resolution.
+/// `foreign_entry` checks each entry's mount with [`remapped`] and each link's directory with
+/// [`procfs_holds`].
 /// `foreign_entry` passes an entry that is `trusted` or one of its ancestors.
 ///
 /// # Errors
@@ -797,6 +899,7 @@ pub(super) fn foreign_entry(
     path: &Path,
     user: u32,
     mapping: Mapping,
+    mounts: Option<&str>,
 ) -> Result<Walk, Unusable> {
     let fault = |at: &Path, error: io::Error| Unusable::Fault(format!("{}: {error}", shown(at)));
     let mut path = path.to_path_buf();
@@ -818,7 +921,14 @@ pub(super) fn foreign_entry(
                 Err(error) if ignored(&error) => return Ok(Walk::Missing(entry, Gap::Absent)),
                 Err(error) => return Err(fault(&entry, error)),
             };
-            let exposure = if found.is_symlink() {
+            let mount = mount_id(&entry, found.ino()).map_err(|error| fault(&entry, error))?;
+            let exposure = if let Some(exposure) = mount.and_then(|id| remapped(mounts, id)) {
+                Some(exposure)
+            } else if found.is_symlink()
+                && procfs_holds(&holder).map_err(|error| fault(&holder, error))?
+            {
+                Some(Exposure::Procfs)
+            } else if found.is_symlink() {
                 planted(found.uid(), mode, user, mapping).then_some(Exposure::Linked)
             } else {
                 (found.is_dir()
@@ -965,15 +1075,30 @@ impl Unusable {
                         "the scratch directory {parent} is reached through the link {entry}, which \
                          another user owns"
                     ),
+                    Exposure::Procfs => format!(
+                        "the scratch directory {parent} is reached through the link {entry}, which \
+                         stands on procfs, where the kernel follows a link to a place its text \
+                         does not name"
+                    ),
                     Exposure::Planted => format!(
                         "the scratch directory {parent} is reached through the directory {entry}, \
                          which another user owns"
                     ),
-                    Exposure::Owned | Exposure::Writable => {
-                        let cause = if *exposure == Exposure::Owned {
-                            "is owned by another user"
-                        } else {
-                            "is writable by its group or by other users and has no sticky bit"
+                    Exposure::Owned
+                    | Exposure::Writable
+                    | Exposure::Mapped
+                    | Exposure::Unlisted => {
+                        let cause = match exposure {
+                            Exposure::Owned => "is owned by another user",
+                            Exposure::Mapped => {
+                                "stands on an ID-mapped mount, where a directory of another \
+                                 account can read as yours or root's"
+                            }
+                            Exposure::Unlisted => {
+                                "stands on a mount that /proc/self/mountinfo does not list once, \
+                                 so the tool cannot tell whether the mount maps user ids"
+                            }
+                            _ => "is writable by its group or by other users and has no sticky bit",
                         };
                         if parent == entry {
                             format!("the scratch directory {parent} {cause}")
@@ -1001,6 +1126,14 @@ impl Unusable {
                         "set TMPDIR to a directory outside {entry} that you own and only you can \
                          write"
                     ),
+                    Exposure::Procfs => "set TMPDIR to the directory's own path".to_owned(),
+                    Exposure::Mapped => "set TMPDIR to a private directory reached only through \
+                                         mounts that are not ID-mapped, or push outside this \
+                                         container if / is one"
+                        .to_owned(),
+                    Exposure::Unlisted => {
+                        "push with a view of /proc whose mountinfo lists that mount".to_owned()
+                    }
                     _ => "set TMPDIR to a directory that you own and only you can write".to_owned(),
                 };
                 Ok((format!("pre-push: {named}; {advice}"), 2))
@@ -1014,10 +1147,10 @@ impl Unusable {
                          kernel.overflowuid to another value, or push from a host or a user \
                          namespace that maps your user id and where the two differ"
                     ),
-                    None => "this user namespace leaves user ids unmapped and \
-                             /proc/sys/kernel/overflowuid cannot be read, so the tool cannot \
-                             tell which owner an unmapped account reads as; push with a view of \
-                             /proc that shows that file, or outside this sandbox"
+                    None => "this user namespace leaves user ids unmapped or maps id 0 to \
+                             another id, and /proc/sys/kernel/overflowuid cannot be read, so the \
+                             tool cannot tell which owner root or an unmapped account reads as; \
+                             push with a view of /proc that shows that file, or outside this sandbox"
                         .to_owned(),
                 };
                 Ok((
@@ -1076,7 +1209,7 @@ fn parent() -> Result<PathBuf, Unusable> {
 
 /// `checked` reads the mapping from procfs and judges every directory on the path, `/` included.
 pub(super) fn checked(chosen: &OsStr) -> Result<PathBuf, Unusable> {
-    checked_with(kernel, None, chosen)
+    checked_with(kernel(regular), None, chosen)
 }
 
 pub(super) fn checked_with(
@@ -1085,7 +1218,8 @@ pub(super) fn checked_with(
     chosen: &OsStr,
 ) -> Result<PathBuf, Unusable> {
     let user = real_uid();
-    judged(trusted, chosen, user, read(file, user))
+    let mounts = file(MOUNTS, MOUNTS_LIMIT).map(|(mounts, _)| mounts);
+    judged(trusted, chosen, user, read(file, user), mounts.as_deref())
 }
 
 /// `judged` makes `chosen` absolute against the working directory and reads, for the real user `user`
@@ -1105,6 +1239,7 @@ pub(super) fn judged(
     chosen: &OsStr,
     user: u32,
     mapping: Mapping,
+    mounts: Option<&str>,
 ) -> Result<PathBuf, Unusable> {
     let fault = |error: crate::ownership::PathError| Unusable::Fault(error.to_string());
     let read = || {
@@ -1113,7 +1248,7 @@ pub(super) fn judged(
         if let Mapping::Indistinct { overflow } = mapping {
             return Err(Unusable::Indistinct { parent, overflow });
         }
-        let (at, exposure) = match foreign_entry(trusted, &parent, user, mapping)? {
+        let (at, exposure) = match foreign_entry(trusted, &parent, user, mapping, mounts)? {
             Walk::Missing(at, gap) => return Err(Unusable::Missing { parent, at, gap }),
             Walk::Foreign(at, Exposure::Planted) if at == parent && at != Path::new("/") => {
                 (at, Exposure::Owned)

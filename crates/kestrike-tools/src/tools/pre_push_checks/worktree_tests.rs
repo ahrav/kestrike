@@ -2,7 +2,7 @@ use std::io::Cursor;
 
 use super::{
     Exposure, Gap, Mapping, Root, Taken, Unusable, Walk, barred, exposed, foreign_entry, letters,
-    mapping, placed, planted, taken, unrunnable, writable,
+    mapping, placed, planted, remapped, taken, unrunnable, writable,
 };
 use crate::hook::{Check, ORDER};
 
@@ -181,6 +181,8 @@ fn the_walk_returns_the_first_entry_another_user_owns_in_a_shared_directory() {
     symlink(shared.join("own"), closed.join("through")).expect("the link is made");
     symlink("loop", closed.join("loop")).expect("the link is made");
     let me = crate::ownership::real_uid();
+    let mounts = listing(&scratch.0);
+    let mounts = Some(mounts.as_str());
     let other = me + 1;
     let root = Mapping::Partial {
         overflow: me,
@@ -237,14 +239,14 @@ fn the_walk_returns_the_first_entry_another_user_owns_in_a_shared_directory() {
             reached(&shared.join(named))
         };
         assert_eq!(
-            foreign_entry(Some(&scratch.0), &path, me, Mapping::Whole),
+            foreign_entry(Some(&scratch.0), &path, me, Mapping::Whole, mounts),
             Ok(own),
             "{}",
             path.display()
         );
         if me != 0 {
             assert_eq!(
-                foreign_entry(Some(&scratch.0), &path, other, root),
+                foreign_entry(Some(&scratch.0), &path, other, root, mounts),
                 Ok(expected),
                 "{}",
                 path.display()
@@ -255,7 +257,7 @@ fn the_walk_returns_the_first_entry_another_user_owns_in_a_shared_directory() {
                 &closed
             };
             assert_eq!(
-                foreign_entry(Some(&scratch.0), &path, other, Mapping::Whole),
+                foreign_entry(Some(&scratch.0), &path, other, Mapping::Whole, mounts),
                 Ok(Walk::Foreign(first.clone(), Exposure::Planted)),
                 "{}",
                 path.display()
@@ -266,7 +268,13 @@ fn the_walk_returns_the_first_entry_another_user_owns_in_a_shared_directory() {
         .expect("the mode is set");
     if me != 0 {
         assert_eq!(
-            foreign_entry(Some(&scratch.0), &shared.join("own/inner"), other, root),
+            foreign_entry(
+                Some(&scratch.0),
+                &shared.join("own/inner"),
+                other,
+                root,
+                mounts
+            ),
             Ok(reached(&shared.join("private/inner")))
         );
     }
@@ -281,6 +289,56 @@ fn reached(directory: &std::path::Path) -> Walk {
         device: found.dev(),
         inode: found.ino(),
     }
+}
+
+fn mount_line(id: u64, options: &str) -> String {
+    format!("{id} 1 0:1 / / {options} shared:1 - none none rw,idmapped\n")
+}
+
+pub(crate) fn listing(path: &std::path::Path) -> String {
+    listings(&[path])
+}
+
+fn listings(paths: &[&std::path::Path]) -> String {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut ids = Vec::new();
+    for entry in paths.iter().flat_map(|path| path.ancestors()) {
+        let found = std::fs::symlink_metadata(entry).expect("the entry's status reads");
+        let id = super::mount_id(entry, found.ino()).expect("the entry's mount reads");
+        if let Some(id) = id.filter(|id| !ids.contains(id)) {
+            ids.push(id);
+        }
+    }
+    ids.iter()
+        .map(|id| mount_line(*id, "rw,relatime"))
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn on_procfs(path: &str) -> Option<(String, u32)> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+
+    let file = std::fs::File::open(path).ok()?;
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `found` is writable for one `statfs`, and `file` is open across the call.
+    let read = unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) };
+    // SAFETY: a `fstatfs` that returned 0 wrote the whole `statfs`.
+    if read != 0 || i128::from(unsafe { found.assume_init() }.f_type) != 0x9fa0 {
+        return None;
+    }
+    let owner = file.metadata().ok()?.uid();
+    std::io::read_to_string(file).ok().map(|text| (text, owner))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn on_procfs(_: &str) -> Option<(String, u32)> {
+    None
+}
+
+fn plain(path: &std::path::Path, limit: u64) -> Option<(String, u32)> {
+    super::regular(path).and_then(|file| super::content(file, limit))
 }
 
 #[test]
@@ -547,6 +605,18 @@ fn the_reading_names_the_overflow_id_and_whether_root_reads_as_it() {
         ("an overflow id of another form", "x\n", "0 0 1\n", unread),
         ("no overflow id and a map with the user", "", ALONE, unread),
         ("no overflow id and the full map", "", FULL, Mapping::Whole),
+        (
+            "no overflow id and a full map that gives id 0 another id",
+            "",
+            "0 4242 1\n1 1 4241\n4242 0 1\n4243 4243 4294963052\n",
+            unread,
+        ),
+        (
+            "no overflow id and a full map in four lines that gives id 0 itself",
+            "",
+            "0 0 1\n1 2 1\n2 1 1\n3 3 4294967292\n",
+            Mapping::Whole,
+        ),
         (
             "an overflow id and no map of the form",
             OVERFLOW,
@@ -872,6 +942,8 @@ fn a_directory_on_the_way_is_refused_for_an_owner_that_is_neither_the_user_nor_r
     }
     std::fs::write(layout.join("home/file"), "").expect("the file is made");
     let me = crate::ownership::real_uid();
+    let mounts = listing(layout);
+    let mounts = Some(mounts.as_str());
     let other = me + 1;
     let partial = |root: Root| Mapping::Partial { overflow: me, root };
     let refused = |directory: &str| Walk::Foreign(layout.join(directory), Exposure::Planted);
@@ -950,7 +1022,7 @@ fn a_directory_on_the_way_is_refused_for_an_owner_that_is_neither_the_user_nor_r
     ] {
         if reader == me || me != 0 {
             assert_eq!(
-                foreign_entry(Some(layout), &layout.join(parent), reader, mapping),
+                foreign_entry(Some(layout), &layout.join(parent), reader, mapping, mounts),
                 Ok(expected),
                 "{shape}: {parent}"
             );
@@ -967,25 +1039,27 @@ fn the_filesystem_root_is_judged_unless_a_trusted_prefix_holds_it() {
     let top = std::path::Path::new("/");
     let found = std::fs::symlink_metadata(top).expect("the root's status reads");
     let me = crate::ownership::real_uid();
+    let mounts = listing(top);
+    let mounts = Some(mounts.as_str());
     let partial = |root: Root| Mapping::Partial {
         overflow: found.uid(),
         root,
     };
     assert_eq!(
-        foreign_entry(None, top, me, partial(Root::Other)),
+        foreign_entry(None, top, me, partial(Root::Other), mounts),
         Ok(Walk::Foreign(top.to_path_buf(), Exposure::Planted))
     );
     let below = top.join("kestrike-absent-below-the-root/scratch");
     assert_eq!(
-        foreign_entry(None, &below, me, partial(Root::Other)),
+        foreign_entry(None, &below, me, partial(Root::Other), mounts),
         Ok(Walk::Foreign(top.to_path_buf(), Exposure::Planted))
     );
     assert_eq!(
-        foreign_entry(None, top, me, partial(Root::Overflow)),
+        foreign_entry(None, top, me, partial(Root::Overflow), mounts),
         Ok(reached(top))
     );
     assert_eq!(
-        foreign_entry(Some(top), top, me, partial(Root::Other)),
+        foreign_entry(Some(top), top, me, partial(Root::Other), mounts),
         Ok(reached(top))
     );
     if found.uid() == 0 && me != 0 {
@@ -994,18 +1068,21 @@ fn the_filesystem_root_is_judged_unless_a_trusted_prefix_holds_it() {
             root: Root::Overflow,
         };
         assert_eq!(
-            foreign_entry(None, &below, me, remapped),
+            foreign_entry(None, &below, me, remapped, mounts),
             Ok(Walk::Foreign(top.to_path_buf(), Exposure::Planted))
         );
         let initial = Mapping::Partial {
             overflow: 65_534,
             root: Root::Zero,
         };
-        assert_eq!(foreign_entry(None, top, me, initial), Ok(reached(top)));
+        assert_eq!(
+            foreign_entry(None, top, me, initial, mounts),
+            Ok(reached(top))
+        );
     }
     if ![me, 0].contains(&found.uid()) {
         assert_eq!(
-            foreign_entry(None, top, me, Mapping::Whole),
+            foreign_entry(None, top, me, Mapping::Whole, mounts),
             Ok(Walk::Foreign(top.to_path_buf(), Exposure::Planted))
         );
     }
@@ -1044,10 +1121,7 @@ fn the_reader_gives_the_mapping_of_the_two_files_it_is_handed() {
     let (own, other) = (format!("{me}\n"), format!("{free}\n"));
     let read = |name: &str, overflow: Option<&str>, map: Option<&str>| {
         let proc = files(&scratch.0, name, overflow, map);
-        super::read(
-            |file, limit| super::text(&proc.join(file), limit, false),
-            user,
-        )
+        super::read(|file, limit| plain(&proc.join(file), limit), user)
     };
     let partial = |overflow: u32, root: Root| Mapping::Partial { overflow, root };
     let colliding = format!("{user}\n");
@@ -1156,7 +1230,7 @@ fn a_map_of_340_lines_and_11220_bytes_is_read_and_one_line_or_one_byte_more_is_n
         let path = scratch.0.join(name);
         std::fs::write(&path, map).expect("the map is written");
         let file = |file: &str, limit: u64| match file {
-            "self/uid_map" => super::text(&path, limit, false),
+            "self/uid_map" => plain(&path, limit),
             _ => Some((OVERFLOW.to_owned(), 65_534)),
         };
         super::read(file, 5)
@@ -1175,41 +1249,61 @@ fn a_map_of_340_lines_and_11220_bytes_is_read_and_one_line_or_one_byte_more_is_n
     assert_eq!(read("line", &compact), Mapping::Unread);
 }
 
-/// The test derives the expected reading directly from `/proc/sys/kernel/overflowuid` and
-/// `/proc/self/uid_map`.
+/// The test derives the expected mapping from independent reads of the two host files.
 #[test]
 fn the_host_s_two_files_read_as_the_mapping_of_their_text_and_owner() {
-    use std::os::unix::fs::MetadataExt;
-
     let me = crate::ownership::real_uid();
-    let (overflow, map) = ("/proc/sys/kernel/overflowuid", "/proc/self/uid_map");
-    let read = std::fs::read_to_string;
-    let expected = match (read(overflow), read(map), std::fs::metadata(overflow)) {
-        (Ok(overflow), Ok(map), Ok(found)) => {
-            let expected = mapping(&overflow, Some(&map), found.uid(), me);
-            assert_ne!(expected, Mapping::Unread, "{overflow:?} {map:?}");
-            let collides = [format!("{me}\n"), "0\n".to_owned()].contains(&overflow);
-            if map == FULL && !collides {
-                assert_eq!(expected, Mapping::Whole);
-            }
-            assert_eq!(
-                super::kernel("sys/kernel/overflowuid", 16),
-                Some((overflow, found.uid()))
-            );
-            expected
-        }
-        _ => Mapping::Unread,
-    };
-    assert_eq!(
-        cfg!(target_os = "linux"),
-        expected != Mapping::Unread,
+    let overflow = on_procfs("/proc/sys/kernel/overflowuid");
+    let map = on_procfs("/proc/self/uid_map");
+    let kernel = super::kernel(super::regular);
+    assert_eq!(kernel("sys/kernel/overflowuid", 16), overflow);
+    assert_eq!(kernel("self/uid_map", 11_220), map);
+    let (text, owner) = overflow.unwrap_or_default();
+    let map = map.map(|(map, _)| map);
+    let expected = mapping(&text, map.as_deref(), owner, me);
+    let collides = [format!("{me}\n"), "0\n".to_owned()].contains(&text);
+    if map.as_deref() == Some(FULL) && owner == 0 && !collides {
+        assert_eq!(expected, Mapping::Whole);
+    }
+    assert!(
+        cfg!(target_os = "linux") || expected == Mapping::Unread,
         "{expected:?}"
     );
-    assert_eq!(super::read(super::kernel, me), expected);
+    assert_eq!(super::read(kernel, me), expected);
 }
 
 #[test]
-fn a_file_is_read_only_as_a_regular_file_within_its_limit_and_from_procfs_where_asked() {
+fn the_two_files_come_from_procfs_through_the_descriptor_the_opener_returns() {
+    let scratch = crate::paths::tests::Scratch::new("user-id-opener");
+    let me = crate::ownership::real_uid();
+    let forged = scratch.0.join("forged");
+    std::fs::write(&forged, "65534\n").expect("the file is written");
+    let asked = std::cell::RefCell::new(Vec::new());
+    let handing = |file: &std::path::Path| {
+        let file = file.to_path_buf();
+        let asked = &asked;
+        super::kernel(move |path: &std::path::Path| {
+            asked.borrow_mut().push(path.to_path_buf());
+            std::fs::File::open(&file).ok()
+        })
+    };
+    let names = ["sys/kernel/overflowuid", "self/uid_map", "self/mountinfo"];
+    let paths = names.map(|name| std::path::Path::new("/proc").join(name));
+    for name in names {
+        assert_eq!(handing(&forged)(name, 11_220), None, "{name}");
+    }
+    assert_eq!(asked.take(), paths);
+    assert_eq!(plain(&forged, 16), Some(("65534\n".to_owned(), me)));
+    let version = on_procfs("/proc/version");
+    for name in names {
+        let read = handing(std::path::Path::new("/proc/version"))(name, 11_220);
+        assert_eq!(read, version, "{name}");
+    }
+    assert_eq!(asked.take(), paths);
+}
+
+#[test]
+fn a_file_is_read_only_as_a_regular_file_within_its_limit() {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
 
@@ -1228,24 +1322,20 @@ fn a_file_is_read_only_as_a_regular_file_within_its_limit_and_from_procfs_where_
         std::fs::write(at(name), &bytes).expect("the file is written");
         let text = String::from_utf8(bytes).ok();
         assert_eq!(
-            super::text(&at(name), limit, false),
+            plain(&at(name), limit),
             text.filter(|_| expected).map(|text| (text, me)),
             "{name}"
         );
     }
     symlink("short", at("link")).expect("the link is made");
-    assert_eq!(
-        super::text(&at("link"), 16, false),
-        Some(("65534\n".to_owned(), me))
-    );
-    assert_eq!(super::text(&at("short"), 16, true), None);
+    assert_eq!(plain(&at("link"), 16), Some(("65534\n".to_owned(), me)));
     std::fs::create_dir(at("directory")).expect("the directory is made");
     let fifo =
         std::ffi::CString::new(at("fifo").as_os_str().as_bytes()).expect("the path holds no NUL");
     // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
     for name in ["directory", "fifo", "absent"] {
-        assert_eq!(super::text(&at(name), 16, false), None, "{name}");
+        assert_eq!(plain(&at(name), 16), None, "{name}");
     }
 }
 
@@ -1267,6 +1357,8 @@ fn files_outside_procfs_grant_no_exception_to_the_account_that_wrote_them() {
 
     let scratch = crate::paths::tests::Scratch::new("user-id-forged");
     let me = crate::ownership::real_uid();
+    let mounts = listing(&scratch.0);
+    let mounts = Some(mounts.as_str());
     let user = if me == 1000 { 1001 } else { 1000 };
     let home = scratch.0.join("home");
     std::fs::create_dir(&home).expect("the directory is made");
@@ -1279,12 +1371,16 @@ fn files_outside_procfs_grant_no_exception_to_the_account_that_wrote_them() {
         Some(&format!("{user} {user} 1\n")),
     );
     let read = |procfs: bool| {
-        super::read(
-            |file, limit| super::text(&proc.join(file), limit, procfs),
-            user,
-        )
+        let under = |path: &std::path::Path| {
+            proc.join(path.strip_prefix("/proc").expect("the path is of /proc"))
+        };
+        if procfs {
+            super::read(super::kernel(|path| super::regular(&under(path))), user)
+        } else {
+            super::read(|file, limit| plain(&proc.join(file), limit), user)
+        }
     };
-    let walk = |mapping: Mapping| foreign_entry(Some(&scratch.0), &home, user, mapping);
+    let walk = |mapping: Mapping| foreign_entry(Some(&scratch.0), &home, user, mapping, mounts);
     assert_eq!(read(true), Mapping::Unread);
     if me == 0 {
         return;
@@ -1303,6 +1399,156 @@ fn files_outside_procfs_grant_no_exception_to_the_account_that_wrote_them() {
     assert_eq!(walk(read(false)), Ok(reached(&home)));
 }
 
+#[test]
+fn a_link_on_procfs_is_refused_and_a_link_elsewhere_to_the_same_directory_passes() {
+    use std::os::fd::AsRawFd;
+
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let scratch = crate::paths::tests::Scratch::new("procfs-link");
+    let (private, plain) = (scratch.0.join("private"), scratch.0.join("plain"));
+    std::fs::create_dir(&private).expect("the directory is made");
+    std::os::unix::fs::symlink(&private, &plain).expect("the link is made");
+    let open = std::fs::File::open(&private).expect("the directory opens");
+    let held = std::path::PathBuf::from(format!("/proc/{}/fd", std::process::id()));
+    let through = held.join(open.as_raw_fd().to_string());
+    let own = std::path::Path::new("/proc/self/fd").join(open.as_raw_fd().to_string());
+    for link in [&through, &own] {
+        let named = std::fs::read_link(link).expect("the link reads");
+        assert_eq!(named, private, "{}", link.display());
+    }
+    let me = crate::ownership::real_uid();
+    let mounts = listings(&[&scratch.0, &through]);
+    let walk = |trusted: &std::path::Path, path: &std::path::Path| {
+        foreign_entry(Some(trusted), path, me, Mapping::Whole, Some(&mounts))
+    };
+    for path in [&private, &plain] {
+        assert_eq!(walk(&scratch.0, path), Ok(reached(&private)));
+    }
+    for (path, link) in [(&through, through.as_path()), (&own, "/proc/self".as_ref())] {
+        assert_eq!(
+            walk(&held, path),
+            Ok(Walk::Foreign(link.to_path_buf(), Exposure::Procfs)),
+            "{}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn the_mount_id_is_of_the_entry_itself_and_of_the_inode_the_caller_read() {
+    use std::os::unix::fs::MetadataExt;
+
+    let scratch = crate::paths::tests::Scratch::new("mount-id");
+    let link = scratch.0.join("link");
+    std::os::unix::fs::symlink("/proc", &link).expect("the link is made");
+    let inode = |path: &std::path::Path| {
+        let found = std::fs::symlink_metadata(path).expect("the status reads");
+        found.ino()
+    };
+    let id = |path: &std::path::Path| super::mount_id(path, inode(path)).expect("the mount reads");
+    let Some(own) = id(&scratch.0) else {
+        assert_eq!(id(&link), None);
+        return;
+    };
+    assert_eq!(id(&link), Some(own));
+    let proc = std::path::Path::new("/proc");
+    if on_procfs("/proc/self/mountinfo").is_some() {
+        assert_ne!(id(proc), Some(own));
+    }
+    let other = super::mount_id(&scratch.0, inode(&scratch.0) + 1);
+    assert_eq!(
+        other.expect_err("another inode is refused").to_string(),
+        "the entry changed while it was read"
+    );
+    if let Some((mounts, _)) = on_procfs("/proc/self/mountinfo") {
+        assert_ne!(remapped(Some(&mounts), own), Some(Exposure::Unlisted));
+    }
+}
+
+#[test]
+fn a_mount_is_ordinary_only_where_the_listing_holds_its_one_line_without_the_option() {
+    let lines = [
+        mount_line(21, "rw,relatime"),
+        mount_line(22, "rw,idmapped"),
+        mount_line(230, "idmapped"),
+        mount_line(24, "rw,idmappedx,xidmapped"),
+        "25 1 0:1 / /\n".to_owned(),
+        "026 1 0:1 / / rw\n".to_owned(),
+        mount_line(27, "rw"),
+        mount_line(27, "rw"),
+    ];
+    let text = lines.concat();
+    for (id, expected) in [
+        (21, None),
+        (24, None),
+        (22, Some(Exposure::Mapped)),
+        (230, Some(Exposure::Mapped)),
+        (23, Some(Exposure::Unlisted)),
+        (2, Some(Exposure::Unlisted)),
+        (25, Some(Exposure::Unlisted)),
+        (26, Some(Exposure::Unlisted)),
+        (27, Some(Exposure::Unlisted)),
+    ] {
+        assert_eq!(remapped(Some(&text), id), expected, "{id}");
+    }
+    assert_eq!(remapped(None, 21), Some(Exposure::Unlisted));
+    let cut = text
+        .strip_suffix('\n')
+        .expect("the text ends with a line feed");
+    assert_eq!(remapped(Some(cut), 21), Some(Exposure::Unlisted));
+    assert_eq!(remapped(Some(&lines[0]), 21), None);
+}
+
+#[test]
+fn the_walk_refuses_the_first_entry_whose_mount_the_listing_marks_or_lacks() {
+    use std::os::unix::fs::MetadataExt;
+
+    let scratch = crate::paths::tests::Scratch::new("mapped-mount");
+    let (private, link) = (scratch.0.join("private"), scratch.0.join("link"));
+    std::fs::create_dir(&private).expect("the directory is made");
+    std::os::unix::fs::symlink("private", &link).expect("the link is made");
+    let me = crate::ownership::real_uid();
+    let top = std::path::Path::new("/");
+    let walk = |trusted: &std::path::Path, path: &std::path::Path, mounts: Option<&str>| {
+        foreign_entry(Some(trusted), path, me, Mapping::Whole, mounts)
+    };
+    let inode = std::fs::metadata(&private).expect("the status reads").ino();
+    let Some(id) = super::mount_id(&private, inode).expect("the mount reads") else {
+        assert_eq!(walk(&scratch.0, &private, None), Ok(reached(&private)));
+        return;
+    };
+    let ordinary = listing(&scratch.0);
+    let mapped = ordinary.replace(
+        &mount_line(id, "rw,relatime"),
+        &mount_line(id, "rw,relatime,idmapped"),
+    );
+    let lacking = ordinary.replace(&mount_line(id, "rw,relatime"), "");
+    let refused =
+        |path: &std::path::Path, exposure| Ok(Walk::Foreign(path.to_path_buf(), exposure));
+    for path in [&private, &link] {
+        assert_eq!(
+            walk(&scratch.0, path, Some(&ordinary)),
+            Ok(reached(&private))
+        );
+        assert_eq!(
+            walk(&scratch.0, path, Some(&mapped)),
+            refused(path, Exposure::Mapped)
+        );
+        for mounts in [Some(lacking.as_str()), None] {
+            assert_eq!(
+                walk(&scratch.0, path, mounts),
+                refused(path, Exposure::Unlisted)
+            );
+        }
+    }
+    assert_eq!(
+        foreign_entry(None, &private, me, Mapping::Whole, None),
+        refused(top, Exposure::Unlisted)
+    );
+}
+
 /// The start 40 links from the directory reaches it, and the start 41 links away stops at the
 /// 41st link it reads.
 #[test]
@@ -1318,7 +1564,9 @@ fn a_path_follows_40_links_and_stops_at_the_41st() {
             .expect("the link is made");
     }
     let me = crate::ownership::real_uid();
-    let walk = |name: &str| foreign_entry(Some(&scratch.0), &at(name), me, Mapping::Whole);
+    let mounts = listing(&scratch.0);
+    let mounts = Some(mounts.as_str());
+    let walk = |name: &str| foreign_entry(Some(&scratch.0), &at(name), me, Mapping::Whole, mounts);
     assert_eq!(walk("link-40"), Ok(reached(&at("directory"))));
     assert_eq!(
         walk("link-40/absent"),
@@ -1345,7 +1593,9 @@ fn a_directory_others_can_write_is_refused_only_where_the_walk_looks_a_name_up_i
     }
     std::fs::create_dir(at("sticky/leaf")).expect("the directory is made");
     let me = crate::ownership::real_uid();
-    let walk = |path: &str| foreign_entry(Some(&scratch.0), &at(path), me, Mapping::Whole);
+    let mounts = listing(&scratch.0);
+    let mounts = Some(mounts.as_str());
+    let walk = |path: &str| foreign_entry(Some(&scratch.0), &at(path), me, Mapping::Whole, mounts);
     let open = |path: &str| Ok(Walk::Foreign(at(path), Exposure::Writable));
     assert_eq!(walk("open"), Ok(reached(&at("open"))));
     assert_eq!(walk("open/leaf"), open("open"));
@@ -1408,6 +1658,41 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
             2
         )
     );
+    assert_eq!(
+        line(exposed("/tmp/build", Exposure::Procfs)),
+        (
+            "pre-push: the scratch directory /tmp/build/tmp is reached through the link \
+             /tmp/build, which stands on procfs, where the kernel follows a link to a place its \
+             text does not name; set TMPDIR to the directory's own path"
+                .to_owned(),
+            2
+        )
+    );
+    let mapped = "stands on an ID-mapped mount, where a directory of another account can read as \
+                  yours or root's; set TMPDIR to a private directory reached only through mounts \
+                  that are not ID-mapped, or push outside this container if / is one";
+    let unlisted = "stands on a mount that /proc/self/mountinfo does not list once, so the tool \
+                    cannot tell whether the mount maps user ids; push with a view of /proc whose \
+                    mountinfo lists that mount";
+    for (exposure, cause) in [(Exposure::Mapped, mapped), (Exposure::Unlisted, unlisted)] {
+        assert_eq!(
+            line(exposed("/tmp", exposure)),
+            (
+                format!(
+                    "pre-push: the scratch directory /tmp/build/tmp is reached through /tmp, \
+                     which {cause}"
+                ),
+                2
+            )
+        );
+        assert_eq!(
+            line(exposed("/tmp/build/tmp", exposure)),
+            (
+                format!("pre-push: the scratch directory /tmp/build/tmp {cause}"),
+                2
+            )
+        );
+    }
     let top = "every path passes through /, so push outside this container, or from a host or a \
                user namespace whose root directory you or the initial namespace's root owns";
     assert_eq!(
@@ -1466,9 +1751,10 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
         (Some(1000), named(1000)),
         (
             None,
-            "this user namespace leaves user ids unmapped and /proc/sys/kernel/overflowuid cannot \
-             be read, so the tool cannot tell which owner an unmapped account reads as; push with \
-             a view of /proc that shows that file, or outside this sandbox"
+            "this user namespace leaves user ids unmapped or maps id 0 to another id, and \
+             /proc/sys/kernel/overflowuid cannot be read, so the tool cannot tell which owner \
+             root or an unmapped account reads as; push with a view of /proc that shows that \
+             file, or outside this sandbox"
                 .to_owned(),
         ),
     ] {

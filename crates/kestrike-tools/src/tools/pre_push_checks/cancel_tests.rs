@@ -470,6 +470,8 @@ fn a_record_outranks_every_result_of_the_scratch_parent_s_read() {
     let _serial = serial();
     let scratch = crate::paths::tests::Scratch::new("scratch-parent");
     let me = crate::ownership::real_uid();
+    let mounts = super::super::worktree::tests::listing(&scratch.0);
+    let mounts = Some(mounts.as_str());
     let (private, shared, closed) = (
         scratch.0.join("private"),
         scratch.0.join("shared"),
@@ -485,8 +487,15 @@ fn a_record_outranks_every_result_of_the_scratch_parent_s_read() {
     let root = unsafe { libc::geteuid() } == 0;
     let results = |recorded: bool| {
         RECORD.store(if recorded { libc::SIGTERM } else { 0 }, Ordering::SeqCst);
-        let results = [&private, &shared, &unread]
-            .map(|path| judged(Some(&scratch.0), path.as_os_str(), me, Mapping::Whole));
+        let results = [&private, &shared, &unread].map(|path| {
+            judged(
+                Some(&scratch.0),
+                path.as_os_str(),
+                me,
+                Mapping::Whole,
+                mounts,
+            )
+        });
         RECORD.store(0, Ordering::SeqCst);
         results
     };
@@ -532,6 +541,8 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
         .expect("the mode is set");
     std::os::unix::fs::symlink("private", &link).expect("the link is made");
     let me = crate::ownership::real_uid();
+    let mounts = super::super::worktree::tests::listing(&scratch.0);
+    let mounts = Some(mounts.as_str());
     let below = private.join("below");
     std::fs::create_dir(&below).expect("the directory is made");
     std::fs::set_permissions(&below, std::fs::Permissions::from_mode(0o700))
@@ -543,7 +554,7 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
     };
     for path in [&private, &link, &below] {
         assert_eq!(
-            judged(trusted, path.as_os_str(), me, Mapping::Whole),
+            judged(trusted, path.as_os_str(), me, Mapping::Whole, mounts),
             Ok(path.clone())
         );
     }
@@ -552,7 +563,7 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
     }
     for (path, exposure) in [(&private, Exposure::Owned), (&link, Exposure::Linked)] {
         assert_eq!(
-            judged(trusted, path.as_os_str(), me + 1, root),
+            judged(trusted, path.as_os_str(), me + 1, root, mounts),
             Err(Unusable::Exposed {
                 parent: path.clone(),
                 at: path.clone(),
@@ -561,7 +572,7 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
         );
     }
     assert_eq!(
-        judged(trusted, below.as_os_str(), me + 1, root),
+        judged(trusted, below.as_os_str(), me + 1, root, mounts),
         Err(Unusable::Exposed {
             parent: below.clone(),
             at: private.clone(),
@@ -569,7 +580,7 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
         })
     );
     assert_eq!(
-        judged(trusted, below.as_os_str(), me + 1, Mapping::Whole),
+        judged(trusted, below.as_os_str(), me + 1, Mapping::Whole, mounts),
         Err(Unusable::Exposed {
             parent: below.clone(),
             at: shared.clone(),
@@ -590,6 +601,8 @@ fn an_overflow_id_that_root_or_the_user_reads_as_refuses_the_scratch_directory()
     std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))
         .expect("the mode is set");
     let me = crate::ownership::real_uid();
+    let mounts = super::super::worktree::tests::listing(&scratch.0);
+    let mounts = Some(mounts.as_str());
     let free = [65_534, 65_533, 65_532]
         .into_iter()
         .find(|id| ![0, me].contains(id))
@@ -601,7 +614,7 @@ fn an_overflow_id_that_root_or_the_user_reads_as_refuses_the_scratch_directory()
         let mapping = mapping(&format!("{overflow}\n"), Some(map), 0, me);
         (
             mapping,
-            judged(Some(&scratch.0), private.as_os_str(), me, mapping),
+            judged(Some(&scratch.0), private.as_os_str(), me, mapping, mounts),
         )
     };
     let maps = if me == 0 {
@@ -685,20 +698,28 @@ fn the_scratch_directory_s_own_owner_is_judged_once_every_directory_above_it_pas
             .expect("the mode is set");
     }
     let me = crate::ownership::real_uid();
+    let mounts = super::super::worktree::tests::listing(&scratch.0);
+    let mounts = Some(mounts.as_str());
     let trusted = Some(scratch.0.as_path());
     let root = Mapping::Partial {
         overflow: me,
         root: Root::Overflow,
     };
     assert_eq!(
-        judged(trusted, parent.as_os_str(), me, Mapping::Whole),
+        judged(trusted, parent.as_os_str(), me, Mapping::Whole, mounts),
         Ok(parent.clone())
     );
     if me == 0 {
         return;
     }
     assert_eq!(
-        judged(trusted, closed.join("tmp/below").as_os_str(), me + 1, root),
+        judged(
+            trusted,
+            closed.join("tmp/below").as_os_str(),
+            me + 1,
+            root,
+            mounts
+        ),
         Err(Unusable::Missing {
             parent: closed.join("tmp/below"),
             at: closed.join("tmp/below"),
@@ -707,7 +728,7 @@ fn the_scratch_directory_s_own_owner_is_judged_once_every_directory_above_it_pas
         "the walk passes both directories for this reader"
     );
     assert_eq!(
-        judged(trusted, parent.as_os_str(), me + 1, root),
+        judged(trusted, parent.as_os_str(), me + 1, root, mounts),
         Err(Unusable::Exposed {
             parent: parent.clone(),
             at: parent.clone(),
@@ -729,17 +750,20 @@ fn the_check_judges_the_path_by_the_mapping_of_the_two_files_its_reader_hands_it
         .expect("the mode is set");
     let me = crate::ownership::real_uid();
     let alone = format!("{me} {me} 1\n");
-    let check = |overflow: Option<&str>, map: Option<&str>| {
-        let file = |name: &str, _: u64| {
-            let text = match name {
-                "sys/kernel/overflowuid" => overflow,
-                "self/uid_map" => map,
+    let listed = super::super::worktree::tests::listing(&scratch.0);
+    let reading = |overflow: Option<&str>, map: Option<&str>, mounts: Option<&str>| {
+        let file = |name: &str, limit: u64| {
+            let text = match (name, limit) {
+                ("sys/kernel/overflowuid", 16) => overflow,
+                ("self/uid_map", 11_220) => map,
+                ("self/mountinfo", 4_194_304) => mounts,
                 _ => None,
             };
             text.map(|text| (text.to_owned(), me))
         };
         checked_with(file, Some(&scratch.0), private.as_os_str())
     };
+    let check = |overflow, map| reading(overflow, map, Some(&listed));
     let refused = |overflow: Option<u32>| {
         Err(Unusable::Indistinct {
             parent: private.clone(),
@@ -761,16 +785,29 @@ fn the_check_judges_the_path_by_the_mapping_of_the_two_files_its_reader_hands_it
     assert_eq!(check(Some(&other), None), Ok(private.clone()));
     assert_eq!(check(None, Some("")), refused(None));
     assert_eq!(check(None, Some(full)), Ok(private.clone()));
+    let permuted = "0 4242 1\n1 1 4241\n4242 0 1\n4243 4243 4294963052\n";
+    assert_eq!(check(None, Some(permuted)), refused(None));
     assert_eq!(check(None, Some(&alone)), refused(None));
     assert_eq!(check(None, None), Ok(private.clone()));
+    if !listed.is_empty() {
+        let unlisted = Err(Unusable::Exposed {
+            parent: private.clone(),
+            at: private.clone(),
+            exposure: super::super::worktree::Exposure::Unlisted,
+        });
+        assert_eq!(reading(Some(&other), Some(full), None), unlisted);
+        assert_eq!(reading(None, None, None), unlisted);
+    }
 }
 
+/// The procfs link `magic` names `named`, while the kernel follows `magic` to the removed directory
+/// `held`; the test trusts `magic` so the walk reaches the comparison.
 #[test]
 fn a_path_the_kernel_resolves_to_another_directory_than_its_links_name_is_refused() {
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{MetadataExt, symlink};
 
-    use super::super::worktree::{Mapping, Unusable, judged};
+    use super::super::worktree::{Mapping, Root, Unusable, judged, tests::listing};
     let _serial = serial();
     if !cfg!(target_os = "linux") {
         return;
@@ -781,27 +818,41 @@ fn a_path_the_kernel_resolves_to_another_directory_than_its_links_name_is_refuse
     let open = std::fs::File::open(&held).expect("the directory opens");
     std::fs::remove_dir(&held).expect("the directory is removed");
     std::fs::create_dir(&named).expect("the directory is made");
-    let magic = std::path::PathBuf::from(format!("/proc/self/fd/{}", open.as_raw_fd()));
+    let magic = std::path::PathBuf::from(format!(
+        "/proc/{}/fd/{}",
+        std::process::id(),
+        open.as_raw_fd()
+    ));
     assert_eq!(
         std::fs::read_link(&magic).expect("the link reads"),
         named,
         "the link's text names the second directory"
     );
-    let (plain, through) = (scratch.0.join("plain"), scratch.0.join("through"));
+    let plain = scratch.0.join("plain");
     symlink(&named, &plain).expect("the link is made");
-    symlink(&magic, &through).expect("the link is made");
     let me = crate::ownership::real_uid();
-    let check =
-        |path: &std::path::Path| judged(Some(&scratch.0), path.as_os_str(), me, Mapping::Whole);
-    assert_eq!(check(&plain), Ok(plain.clone()));
-    for path in [&magic, &through] {
-        let refused = check(path);
-        let Err(Unusable::Fault(text)) = &refused else {
-            panic!("{}: {refused:?}", path.display());
-        };
-        assert!(
-            text.ends_with("resolves to another entry than the directory its names and links give"),
-            "{text}"
-        );
-    }
+    let mounts = listing(&scratch.0);
+    let top = std::fs::metadata("/")
+        .expect("the root's status reads")
+        .uid();
+    let host = if [0, me].contains(&top) {
+        Mapping::Whole
+    } else {
+        Mapping::Partial {
+            overflow: top,
+            root: Root::Overflow,
+        }
+    };
+    let check = |trusted: &std::path::Path, path: &std::path::Path| {
+        judged(Some(trusted), path.as_os_str(), me, host, Some(&mounts))
+    };
+    assert_eq!(check(&scratch.0, &plain), Ok(plain.clone()));
+    let refused = check(&magic, &magic);
+    let Err(Unusable::Fault(text)) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert!(
+        text.ends_with("resolves to another entry than the directory its names and links give"),
+        "{text}"
+    );
 }
