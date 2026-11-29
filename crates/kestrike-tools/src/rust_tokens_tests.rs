@@ -255,20 +255,31 @@ fn compare(text: &str) -> Result<Outcome, String> {
 }
 
 fn tracked_rust_files(top: &Path) -> Vec<String> {
-    let mut command = Command::new("git");
-    command.args(["ls-files", "-z", "*.rs"]).current_dir(top);
-    for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("GIT_") {
-            command.env_remove(name);
+    let git = |args: &[&str]| {
+        let mut command = Command::new("git");
+        command.args(args).current_dir(top);
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(name);
+            }
         }
-    }
-    let listed = command.output().expect("git starts");
+        let output = command.output().expect("git starts");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let prefix = git(&["rev-parse", "--show-prefix"]);
     assert!(
-        listed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&listed.stderr)
+        prefix == b"\n",
+        "{}: no top of a work tree, prefix {:?}",
+        top.display(),
+        String::from_utf8_lossy(&prefix)
     );
-    let listed = String::from_utf8(listed.stdout).expect("the tracked paths are UTF-8");
+    let listed = git(&["ls-files", "-z", "*.rs"]);
+    let listed = String::from_utf8(listed).expect("the tracked paths are UTF-8");
     let Some(paths) = listed.strip_suffix('\0') else {
         panic!("the listing {listed:?} holds no path, or ends inside one");
     };
@@ -276,9 +287,17 @@ fn tracked_rust_files(top: &Path) -> Vec<String> {
 }
 
 fn tracked_text(top: &Path, name: &str) -> String {
+    let mut parent = top.to_path_buf();
+    let components: Vec<&str> = name.split('/').collect();
+    for component in &components[..components.len() - 1] {
+        parent.push(component);
+        let metadata =
+            std::fs::symlink_metadata(&parent).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(metadata.is_dir(), "{name}: {component} is no directory");
+    }
     let mut file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC)
         .open(top.join(name))
         .unwrap_or_else(|error| panic!("{name}: {error}"));
     let metadata = file
@@ -431,6 +450,10 @@ const ROWS: &[(&str, Expect)] = &[
     ("a\rb", Same),
     ("// a\rb\nx", Same),
     ("a\r\nb", Same),
+    ("\"a\\\n\r b\"", Same),
+    ("b\"a\\\r\n\r\n\r b\"", Same),
+    ("c\"a\\\n \r\tb\"", Same),
+    ("\"a\\\\\n\rb\"", Class(Member::LoneReturn, 1, Lex)),
     ("x.\u{c}\nexpect(\"m\")", Same),
     ("1.0e", Refused(1, EmptyExponent)),
     ("1e+", Refused(1, EmptyExponent)),
@@ -867,8 +890,18 @@ fn compiler_rejects_or_ruled(text: &str) -> bool {
             Leaf::Literal(LiteralKind::Float, None) => ["0b", "0o", "0x"]
                 .iter()
                 .any(|base| token.starts_with(base)),
-            Leaf::Literal(_, Some(content)) => {
-                text[content.clone()].replace("\r\n", "").contains('\r')
+            Leaf::Literal(kind, Some(content)) => {
+                let content = &text[content.clone()];
+                let cooked = matches!(
+                    kind,
+                    LiteralKind::Str | LiteralKind::ByteStr | LiteralKind::CStr
+                );
+                let content = if cooked {
+                    without_continuations(content)
+                } else {
+                    content.to_owned()
+                };
+                content.replace("\r\n", "").contains('\r')
             }
             Leaf::Ident { raw: true } => {
                 ["r#_", "r#crate", "r#self", "r#super", "r#Self"].contains(&token)
@@ -887,4 +920,35 @@ fn compiler_rejects_or_ruled(text: &str) -> bool {
             _ => false,
         }
     })
+}
+
+fn without_continuations(content: &str) -> String {
+    let mut kept = String::new();
+    let mut chars = content.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            kept.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('\n') => {}
+            Some('\r') if chars.peek() == Some(&'\n') => {
+                chars.next();
+            }
+            Some(escaped) => {
+                kept.push(c);
+                kept.push(escaped);
+                continue;
+            }
+            None => {
+                kept.push(c);
+                continue;
+            }
+        }
+        while chars
+            .next_if(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
+            .is_some()
+        {}
+    }
+    kept
 }
