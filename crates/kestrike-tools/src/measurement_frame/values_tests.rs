@@ -100,8 +100,13 @@ fn malformed_records_are_refused_with_the_prefix_and_the_message() {
         &Text::from("malformed measurement records: the frame names no classes")
     );
     let surrogate = Text::from_code_points([0x61, 0xd800]).expect("code points");
-    let mut sentence = Text::from("malformed measurement records: ");
-    sentence.push_text(&surrogate);
+    let sentence = Text::from_code_points(
+        "malformed measurement records: "
+            .chars()
+            .map(u32::from)
+            .chain([0x61, 0xd800]),
+    )
+    .expect("code points");
     assert_eq!(malformed(&surrogate).sentence(), &sentence);
 }
 

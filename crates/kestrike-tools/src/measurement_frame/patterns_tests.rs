@@ -82,7 +82,9 @@ fn a_letter_or_a_number_assigned_after_unicode_13_passes_declaration_and_variant
         text.code_points()
             .any(|code| later.iter().any(|&one| u32::from(one) == code))
     };
-    assert!(holds(&Text::from("pub \u{1d2c0}")));
+    for code in later {
+        assert!(holds(&Text::from(format!("pub {code}").as_str())));
+    }
     for (_, rows) in members(recorded("patterns")).iter() {
         for row in items(rows) {
             let Value::String(text) = &items(row)[0] else {

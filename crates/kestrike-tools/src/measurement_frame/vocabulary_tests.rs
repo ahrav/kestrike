@@ -1,7 +1,4 @@
-//! Each constant against `recorded.json`, which a command over the records' rules at the base wrote with
-//! Python 3.9.25 and Unicode 13.0.0: a tuple or a list of texts as an array, a set as its sorted array
-//! and a table of texts as an object. Equality is the decoded value's own, under which an integer and a
-//! float differ and an object's members compare in order.
+//! The tests compare constants with values in `recorded.json`.
 
 use sha2::{Digest, Sha256};
 
@@ -18,7 +15,6 @@ fn table(rows: &[(&str, &str)]) -> Value {
     Value::Object(object)
 }
 
-/// Every constant under its name, each in the form of the recorded value.
 fn constants() -> Vec<(&'static str, Value)> {
     let labels = {
         let mut object = Object::new();
@@ -91,7 +87,6 @@ fn constants() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// Each constant equals its recorded value, in member order wherever the value has one.
 #[test]
 fn each_constant_is_the_recorded_value() {
     let recorded = members(recorded("constants"));
@@ -103,8 +98,6 @@ fn each_constant_is_the_recorded_value() {
     }
 }
 
-/// The case above holds every recorded constant but the six patterns and the header's tests, whose
-/// cases hold them by their recorded results.
 #[test]
 fn the_constants_case_holds_every_other_recorded_constant() {
     let held = [
@@ -155,13 +148,12 @@ fn the_statistics_keys_are_the_sorted_prose_rules_and_eight_more() {
         "budget_bound",
         "comparison_strata",
     ]);
+    assert_eq!(keys.len(), STATISTICS_KEYS.len());
     keys.sort_unstable();
     keys.dedup();
     assert_eq!(keys, STATISTICS_KEYS);
 }
 
-/// The document's first member names the commit it was recorded at and the interpreter's release, whose
-/// Unicode tables decide the word class of the recorded patterns.
 #[test]
 fn the_document_names_its_commit_and_interpreter() {
     let (name, recorded) = document().iter().next().expect("the document has members");

@@ -1,8 +1,4 @@
-//! The tests of a decoded value that the records' rules apply before they read the value, and the
-//! refusal of malformed records.
-//!
-//! Each test returns true or false for every kind of value. A boolean is no number, and a float is no
-//! integer.
+//! The predicates distinguish booleans from numbers and floats from integers.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -13,8 +9,8 @@ use crate::text::Text;
 
 static ONE: LazyLock<Integer> = LazyLock::new(|| Integer::from(1_u64));
 
-/// The refusal of kind [`Kind::Refused`](crate::hit_gate::Kind::Refused) whose sentence is
-/// `malformed measurement records: ` and then `message`.
+/// Returns a [`Kind::Refused`](crate::hit_gate::Kind::Refused) refusal with the sentence
+/// `malformed measurement records: {message}`.
 #[must_use = "the records are refused only where the caller returns the refusal"]
 pub fn malformed(message: &Text) -> Refusal {
     let mut sentence = Text::from("malformed measurement records: ");
@@ -54,13 +50,12 @@ fn pair(value: &Value, key: &str, test: ValueTest) -> bool {
     }
 }
 
-/// Whether `value` passes [`positive`] and is below 1. A positive integer is at least 1, so only a
-/// finite float above 0 and below 1 passes.
+/// `fraction` accepts exactly the finite floats strictly between 0 and 1.
 pub fn fraction(value: &Value) -> bool {
     positive(value) && matches!(value, Value::Float(float) if *float < 1.0)
 }
 
-/// Whether `value` is a list of at least one member, each a [`text`], no two of them equal.
+/// `texts` accepts nonempty lists of distinct values that each pass [`text`].
 pub fn texts(value: &Value) -> bool {
     let Value::Array(members) = value else {
         return false;
@@ -110,7 +105,7 @@ const TABLE: [(&str, ValueTest); 18] = [
     ("c_page", from_one),
 ];
 
-/// The lookup of a header value's test by its key, [`VALUES`].
+/// [`VALUES`] maps header keys to value tests.
 #[derive(Clone, Copy, Debug)]
 pub struct Values;
 
