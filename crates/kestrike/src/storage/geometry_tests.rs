@@ -1,9 +1,12 @@
 //! Checked extent geometry against an independent oracle: a byte walk that
 //! cuts the payload into extents of at most 253,952 bytes, the record
 //! format's local header formula written out from its fields, and charges
-//! summed extent by extent. Every listed edge length is checked under three
+//! summed extent by extent. Every listed length is checked under four
 //! window lengths, and a planted payload-only charge or shifted coverage
-//! fails the same check. The payload translation is checked against a
+//! fails the same check. The same check holds every local header inside one
+//! unit and inside its record's first window, and at most the oracle's
+//! header of a full extent under one-unit windows, which fits
+//! `LOCAL_HEADER_LIMIT`. The payload translation is checked against a
 //! 128-bit oracle at the payload's edges, at offsets near the top of `u64`
 //! and at lengths up to `u32::MAX`.
 //!
@@ -15,11 +18,11 @@
 use std::ops::Range;
 
 use super::geometry::{
-    EXTENT_CHARGE_LIMIT, EXTENT_LIMIT, EXTENT_PAYLOAD, OBJECT_LIMIT, extent_count, extent_span,
-    payload_device_start,
+    EXTENT_CHARGE_LIMIT, EXTENT_LIMIT, EXTENT_PAYLOAD, LOCAL_HEADER_LIMIT, OBJECT_LIMIT,
+    extent_count, extent_span, payload_device_start,
 };
-use super::layout::{IO_UNIT, ObjectGeometry};
-use super::record::{RecordConfig, ValidRecordConfig};
+use super::layout::{IO_UNIT, ObjectGeometry, object_geometry};
+use super::record::{RecordConfig, ValidRecordConfig, header_bytes};
 use crate::net::{FRAGMENT_LEN, FragmentGeometry};
 
 const P: u64 = 253_952;
@@ -67,12 +70,21 @@ fn oracle(len: u64, chunk_len: u64) -> Vec<Extent> {
     }
 }
 
+/// The oracle's largest local header: a full extent's under one-unit windows.
+fn largest_header() -> u64 {
+    oracle(P, IO_UNIT as u64)[0].header
+}
+
 /// Checks a candidate geometry of `len` bytes, given as its extent count and
 /// per-extent coverage, header and charge, and its total charge, against
 /// the oracle, then checks that the coverages partition `[0, len)` in order
-/// and that every extent charges at most 256 KiB.
+/// and that every extent charges at most 256 KiB. Every header is shorter
+/// than one unit and than a window, so it ends inside its record's first
+/// window, and is at most the largest; the dividing `record::header_bytes`
+/// of the oracle's payload equals the oracle's header.
 fn check(len: u64, chunk_len: u64, extents: u32, extent: impl Fn(u32) -> Extent, total_units: u64) {
     let expected = oracle(len, chunk_len);
+    let largest = largest_header();
     assert_eq!(extents as usize, expected.len(), "extent count at {len}");
     let mut next = 0;
     let mut sum = 0;
@@ -83,6 +95,15 @@ fn check(len: u64, chunk_len: u64, extents: u32, extent: impl Fn(u32) -> Extent,
             "coverage of extent {index} at {len}"
         );
         assert_eq!(got.header, want.header, "header of extent {index} at {len}");
+        assert_eq!(
+            header_bytes(want.coverage.end - want.coverage.start, chunk_len),
+            want.header,
+            "dividing header of extent {index} at {len}"
+        );
+        assert!(
+            got.header < IO_UNIT as u64 && got.header < chunk_len && got.header <= largest,
+            "header of extent {index} at {len} ends past its first window or is larger than {largest}"
+        );
         assert_eq!(got.units, want.units, "charge of extent {index} at {len}");
         assert_eq!(
             got.coverage.start, next,
@@ -112,29 +133,49 @@ fn check_geometry(len: u64, chunk_len: u32) {
     );
 }
 
-/// The edges the geometry must match the oracle at.
+/// The edges the geometry must match the oracle at, and lengths around one
+/// unit and inside one, a few and many extents.
 fn edges() -> Vec<u64> {
     let cap = OBJECT_LIMIT;
+    let unit = IO_UNIT as u64;
     vec![
         0,
         1,
+        unit - 1,
+        unit,
+        unit + 1,
+        P / 3,
+        P / 2,
+        P - unit,
         P - 1,
         P,
         P + 1,
+        P + 3,
         2 * P - 1,
         2 * P,
         2 * P + 1,
+        2 * P + 5,
+        3 * P - 1,
+        100 * P + 7,
+        1000 * P,
         cap - 1,
         cap,
     ]
 }
 
-/// At every edge, under one-unit, two-unit and one-extent windows, the geometry's
-/// extent count, coverages, local headers and charges equal the oracle's,
-/// the coverages partition the payload and the charges sum to the total.
+/// At every edge, under one-unit, two-unit, sixteen-unit and one-extent
+/// windows, the geometry's extent count, coverages, local headers and charges
+/// equal the oracle's, the coverages partition the payload and the charges
+/// sum to the total. The largest local header, a full extent's under
+/// one-unit windows, fits `LOCAL_HEADER_LIMIT` and is shorter than one unit.
 #[test]
 fn the_geometry_matches_the_oracle_at_every_edge() {
-    for chunk_len in [4096, 8192, 262_144] {
+    let largest = largest_header();
+    assert!(
+        largest <= LOCAL_HEADER_LIMIT && largest < IO_UNIT as u64,
+        "the largest local header, {largest} bytes, fits its limit and one unit"
+    );
+    for chunk_len in [4096, 8192, 65_536, 262_144] {
         for len in edges() {
             check_geometry(len, chunk_len);
         }
@@ -143,7 +184,8 @@ fn the_geometry_matches_the_oracle_at_every_edge() {
 
 /// `P + 1` payload bytes take two extents, the second holding the last
 /// byte; a payload of `P + 10` bytes, metadata and body together, matches
-/// the oracle.
+/// the oracle, and an object admitted by its metadata and body lengths has
+/// the geometry of their sum.
 #[test]
 fn one_byte_past_one_extent_takes_two() {
     let config = record(8192);
@@ -151,6 +193,15 @@ fn one_byte_past_one_extent_takes_two() {
     assert_eq!(two.extents(), 2);
     assert_eq!(two.coverage(1), P..P + 1);
     check_geometry(P + 10, 8192);
+    let (metadata, body) = (7, 2 * P as usize);
+    let cap = OBJECT_LIMIT as usize;
+    let summed = (metadata + body) as u64;
+    let config = record(4096);
+    assert_eq!(
+        object_geometry(Some(metadata), Some(body), cap, cap, &config).ok(),
+        ObjectGeometry::new(summed, &config)
+    );
+    check_geometry(summed, 4096);
 }
 
 /// The 512 MiB ceiling: 2,115 extents charging 545,533,952 bytes, their
