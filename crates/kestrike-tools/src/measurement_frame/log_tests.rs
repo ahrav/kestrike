@@ -83,18 +83,26 @@ fn an_earlier_log_of_another_shape_is_a_fault_once_its_kind_is_reached() {
         .into_iter()
         .filter(|row| members(row).get("raises").is_some())
         .collect();
-    assert!(faults.len() >= 8);
+    assert!(faults.len() >= 10);
     for row in faults {
         let (records, log) = built(row);
         let found = check_log(&records, &log, prior(row).as_ref());
         let refusal = found.expect_err("an earlier log of another shape faults");
         assert_eq!(refusal.kind(), Kind::Fault, "{refusal}");
-        assert!(
-            refusal
-                .sentence()
-                .starts_with(&Text::from("the earlier revision log")),
-            "{refusal}"
-        );
+        let missing = Text::from("the earlier revision log lists no ");
+        let raised = string(members(row).get("raises").expect("an exception class"));
+        if *raised == "KeyError" {
+            assert!(refusal.sentence().starts_with(&missing), "{refusal}");
+        } else {
+            assert_eq!(raised, &Text::from("TypeError"));
+            assert!(
+                refusal
+                    .sentence()
+                    .starts_with(&Text::from("the earlier revision log"))
+                    && !refusal.sentence().starts_with(&missing),
+                "{refusal}"
+            );
+        }
     }
 }
 

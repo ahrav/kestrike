@@ -34,21 +34,11 @@ pub fn check_comparison(comparison: &Value, terms: &Object) -> Result<(), Refusa
             )));
         }
     }
-    let cells = member(comparison, "cells")?;
-    let Value::Object(rows) = cells else {
+    let Some(rows) = rows(member(comparison, "cells")?, terms) else {
         return Err(refused(
             "the comparison's report rows name a term the frame lacks or no distinct strata",
         ));
     };
-    if rows.is_empty()
-        || !rows
-            .iter()
-            .all(|(name, strata)| terms.get_text(name).is_some() && texts(strata))
-    {
-        return Err(refused(
-            "the comparison's report rows name a term the frame lacks or no distinct strata",
-        ));
-    }
     if !classed(member(comparison, "row_classes")?, rows) {
         return Err(refused(
             "the comparison's row classes name a row outside the report rows or a class outside \
@@ -101,6 +91,16 @@ fn member<'a>(comparison: &'a Object, key: &str) -> Result<&'a Value, Refusal> {
     comparison
         .get(key)
         .ok_or_else(|| Refusal::fault(text!("the comparison lacks ", key)))
+}
+
+fn rows<'a>(cells: &'a Value, terms: &Object) -> Option<&'a Object> {
+    let Value::Object(rows) = cells else {
+        return None;
+    };
+    let named = rows
+        .iter()
+        .all(|(name, strata)| terms.get_text(name).is_some() && texts(strata));
+    (!rows.is_empty() && named).then_some(rows)
 }
 
 fn named(table: &Value, names: &[&str]) -> bool {

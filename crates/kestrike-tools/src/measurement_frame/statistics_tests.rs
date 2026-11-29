@@ -131,7 +131,7 @@ fn statistics_that_set_every_status_and_input_give_the_recorded_items() {
 }
 
 #[test]
-fn the_keys_the_record_name_or_a_version_from_one_refuses_alone() {
+fn the_keys_the_record_name_or_a_version_from_one_refuse_alone() {
     run(1061);
 }
 
@@ -171,7 +171,7 @@ fn a_sample_size_that_is_no_positive_count_refuses_alone() {
 }
 
 #[test]
-fn plateau_bands_that_are_no_resource_to_band_table_refuses_alone() {
+fn plateau_bands_that_are_no_resource_to_band_table_refuse_alone() {
     run(1088);
 }
 
@@ -186,7 +186,7 @@ fn a_budget_bound_refuses_alone() {
 }
 
 #[test]
-fn comparison_strata_that_are_no_class_and_posture_names_refuses_alone() {
+fn comparison_strata_that_are_no_class_and_posture_names_refuse_alone() {
     run(1093);
 }
 
@@ -200,5 +200,10 @@ fn every_recorded_row_names_a_line_of_the_check() {
     for row in all_rows("statistics") {
         let line = line_of(row);
         assert!(line.is_none_or(|line| LINES.contains(&line)), "{line:?}");
+        let row = members(row);
+        assert!(
+            line.is_some() || row.get("removes").is_some() || row.get("items").is_some(),
+            "a passing row holds its removed items or its items"
+        );
     }
 }

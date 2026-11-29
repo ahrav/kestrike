@@ -24,8 +24,6 @@ const INPUTS: [&str; 5] = [
     "comparison strata",
 ];
 
-/// `check_statistics` returns one open item for each provisional value, one for each null input in
-/// the order of [`INPUTS`], and the budget bound's item last.
 pub fn check_statistics(statistics: &Value) -> Result<Vec<Text>, Refusal> {
     let Some(record) = named(statistics) else {
         return Err(refused("statistics keys, record name or version"));
@@ -57,15 +55,15 @@ pub fn check_statistics(statistics: &Value) -> Result<Vec<Text>, Refusal> {
                 " is no fraction in (0, 1) with a provisional or accepted status"
             )));
         };
-        if !accepted && !equal(value, provisional) {
-            return Err(malformed(&text!(
-                "provisional ",
-                name,
-                " is not ",
-                str_of(provisional)
-            )));
-        }
         if !accepted {
+            if !equal(value, provisional) {
+                return Err(malformed(&text!(
+                    "provisional ",
+                    name,
+                    " is not ",
+                    str_of(provisional)
+                )));
+            }
             items.push(text!(
                 name,
                 " ",
@@ -189,15 +187,15 @@ fn choice(value: &Value) -> Option<(&Value, bool)> {
 }
 
 fn alpha(record: &Object) -> Result<f64, Refusal> {
-    match member(record, "familywise_alpha")? {
-        Value::Object(alpha) => match alpha.get("value") {
-            Some(Value::Float(value)) => Ok(*value),
-            _ => Err(Refusal::fault(Text::from(
-                "the familywise alpha holds no float",
-            ))),
-        },
-        _ => Err(Refusal::fault(Text::from(
+    let Value::Object(alpha) = member(record, "familywise_alpha")? else {
+        return Err(Refusal::fault(Text::from(
             "the familywise alpha is no object",
+        )));
+    };
+    match alpha.get("value") {
+        Some(Value::Float(value)) => Ok(*value),
+        _ => Err(Refusal::fault(Text::from(
+            "the familywise alpha holds no float",
         ))),
     }
 }
@@ -240,20 +238,14 @@ fn stratified(strata: &Value) -> bool {
 }
 
 fn stratum(value: &Value) -> bool {
-    let Value::String(name) = value else {
+    let Some(name) = (match value {
+        Value::String(name) => name.to_str(),
+        _ => None,
+    }) else {
         return false;
     };
-    let codes: Vec<u32> = name.code_points().collect();
-    let (class, phase) = match codes.iter().position(|&code| code == u32::from(b'/')) {
-        Some(at) => (&codes[..at], &codes[at + 1..]),
-        None => (&codes[..], &[][..]),
-    };
-    CLASSES.iter().any(|(name, _)| spelled(class, name))
-        && PHASES.iter().any(|name| spelled(phase, name))
-}
-
-fn spelled(codes: &[u32], name: &str) -> bool {
-    codes.iter().copied().eq(name.chars().map(u32::from))
+    let (class, phase) = name.split_once('/').unwrap_or((name, ""));
+    CLASSES.iter().any(|&(known, _)| class == known) && PHASES.contains(&phase)
 }
 
 fn pinned() -> Result<&'static str, Refusal> {
