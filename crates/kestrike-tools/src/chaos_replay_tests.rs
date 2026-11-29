@@ -1493,7 +1493,7 @@ fn a_scratch_top_name_that_holds_another_directory_stops_the_replay_and_stays() 
         1,
         "no judge starts in the planted directory: {tops}"
     );
-    assert_eq!(tree.scratch_trees(), [planted.clone()]);
+    assert_eq!(tree.scratch_trees(), std::slice::from_ref(&planted));
     let status = fs::symlink_metadata(&planted).expect("the planted directory stands");
     assert!(status.is_dir());
     assert_eq!(status.permissions().mode() & 0o7777, 0o755);
