@@ -302,19 +302,23 @@ fn a_file_its_caller_opened_reads_by_the_same_rules() {
 }
 
 /// A path object stands in its pure POSIX form, which the open and the sentence both use: a `//` inside the
-/// path and a `.` component drop, a trailing `/` drops so a regular file named with one opens, a root of
-/// two slashes stays and one of three becomes `/`, the empty path is `.`, and a name that holds `'` is
-/// written between double quotes. A string stands as given. Each row is the script's read at a limit of
-/// 63, as a string and as a path object, recorded under Python 3.9.25; the script writes
-/// `[Errno N] <reason>: <path>` after `is unreadable: ` where the read writes the system's reason.
+/// path and a `.` component drop, a trailing `/` drops so a regular file named with one opens, a root of two
+/// slashes stays and one of three becomes `/`, a `..` component stays, the empty path is `.`, and a name that
+/// holds `'` is written between double quotes. A string stands as given. Each row is the script's read at a
+/// limit of 63, as a string and as a path object, recorded under Python 3.9.25; the script writes `[Errno N]
+/// <reason>: <path>` after `is unreadable: ` where the read writes the system's reason.
 #[test]
 fn a_path_object_is_read_and_named_in_its_pure_form() {
     let (scratch, _) = sixty_four();
     let top = scratch.0.display().to_string();
     fs::create_dir(scratch.0.join("sub")).expect("the directory is made");
     fs::write(scratch.0.join("a'b"), [b'x'; 64]).expect("the file is written");
+    assert!(
+        !Path::new("/x-absent").exists(),
+        "the rows at the root read a name the host lacks"
+    );
     #[rustfmt::skip]
-    let rows: [(String, &str, &str); 7] = [
+    let rows: [(String, &str, &str); 8] = [
         (format!("{top}//sub/./f"), "file '{top}//sub/./f' is unreadable: No such file or directory",
             "file PosixPath('{top}/sub/f') is unreadable: No such file or directory"),
         (format!("{top}/f/"), "file '{top}/f/' is unreadable: Not a directory",
@@ -326,6 +330,8 @@ fn a_path_object_is_read_and_named_in_its_pure_form() {
             "file PosixPath('//x-absent') is unreadable: No such file or directory"),
         ("///x-absent".to_owned(), "file '///x-absent' is unreadable: No such file or directory",
             "file PosixPath('/x-absent') is unreadable: No such file or directory"),
+        (format!("{top}/sub/../f"), "file '{top}/sub/../f' exceeds 63 bytes",
+            "file PosixPath('{top}/sub/../f') exceeds 63 bytes"),
         (format!("{top}/a'b"), "file \"{top}/a'b\" exceeds 63 bytes", "file PosixPath(\"{top}/a'b\") exceeds 63 bytes"),
     ];
     for (path, text, object) in rows {
@@ -375,13 +381,21 @@ fn a_file_that_reads_longer_than_its_size_is_refused() {
     }
 }
 
-/// A path, the limit, whether the read gives one byte past the size, and the outcome of a close that
-/// succeeds.
-type CloseRow<'a> = (&'a Path, Option<u64>, bool, Result<Vec<u8>, String>);
+/// The read a row of a failed close takes: the file's own, one that gives a byte past the size, or one
+/// that fails.
+#[derive(Clone, Copy)]
+enum Reading {
+    Own,
+    Longer,
+    Failing,
+}
+
+/// A path, the limit, the read, and the outcome of a close that succeeds.
+type CloseRow<'a> = (&'a Path, Option<u64>, Reading, Result<Vec<u8>, String>);
 
 /// A failed close stands in place of each outcome after the open: a read's bytes, a refusal by kind, a
-/// refusal by size and a file that grew. The control arm closes with `close(2)` itself and gets each
-/// outcome as it stands.
+/// refusal by size, a file that grew and a failed read. The control arm closes with `close(2)` itself and
+/// gets each outcome as it stands.
 #[test]
 fn a_failed_close_replaces_every_outcome_after_the_open() {
     let (scratch, path) = sixty_four();
@@ -390,31 +404,41 @@ fn a_failed_close_replaces_every_outcome_after_the_open() {
         Err(std::io::Error::from_raw_os_error(libc::EIO))
     };
     let longer = |_: &File, most: u64| Ok(vec![b'x'; usize::try_from(most).expect("a size fits")]);
+    let broken = |_: &File, _: u64| Err(std::io::Error::from_raw_os_error(libc::EIO));
     let top = scratch.0.display().to_string();
-    let rows: [CloseRow<'_>; 4] = [
-        (&path, None, false, Ok(vec![b'x'; 64])),
+    let rows: [CloseRow<'_>; 5] = [
+        (&path, None, Reading::Own, Ok(vec![b'x'; 64])),
         (
             &scratch.0,
             None,
-            false,
+            Reading::Own,
             Err(format!("file '{top}' is not a regular file")),
         ),
         (
             &path,
             Some(63),
-            false,
+            Reading::Own,
             Err(format!("file '{top}/f' exceeds 63 bytes")),
         ),
         (
             &path,
             None,
-            true,
+            Reading::Longer,
             Err(format!("file '{top}/f' grew while it was read")),
         ),
+        (
+            &path,
+            None,
+            Reading::Failing,
+            Err(format!("file '{top}/f' cannot be read: Input/output error")),
+        ),
     ];
-    for (at, limit, grows, outcome) in rows {
-        let read: &dyn Fn(&File, u64) -> std::io::Result<Vec<u8>> =
-            if grows { &longer } else { &read_at_most };
+    for (at, limit, reading, outcome) in rows {
+        let read: &dyn Fn(&File, u64) -> std::io::Result<Vec<u8>> = match reading {
+            Reading::Own => &read_at_most,
+            Reading::Longer => &longer,
+            Reading::Failing => &broken,
+        };
         let opened = File::open(at).expect("the path opens");
         let found = read_open_with(opened, at, Form::Text, &file(), limit, read, &close);
         assert_eq!(
@@ -437,4 +461,26 @@ fn a_failed_close_replaces_every_outcome_after_the_open() {
             format!("file {shown} cannot be closed: Input/output error")
         );
     }
+}
+
+/// A reservation of room for more bytes than the address space holds fails as an error of its own kind,
+/// which the read gives as a fault that names the file.
+#[test]
+fn a_read_whose_bytes_do_not_fit_in_memory_is_a_fault() {
+    let (scratch, path) = sixty_four();
+    let opened = File::open(&path).expect("the file opens");
+    let error = read_at_most(&opened, u64::MAX).expect_err("no room is reserved");
+    assert_eq!(error.kind(), std::io::ErrorKind::OutOfMemory);
+    let whole = |opened: &File, _: u64| read_at_most(opened, u64::MAX);
+    let opened = File::open(&path).expect("the file opens");
+    let refusal = read_open_with(opened, &path, Form::Text, &file(), None, &whole, &close)
+        .expect_err("the read is a fault");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(
+        refusal.to_string(),
+        format!(
+            "file '{}/f' cannot be read: the bytes do not fit in memory",
+            scratch.0.display()
+        )
+    );
 }

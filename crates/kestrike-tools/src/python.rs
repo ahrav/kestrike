@@ -370,13 +370,13 @@ pub fn equal(left: &Value, right: &Value) -> bool {
 }
 
 /// `equal_by_value` is Python's `==` between two decoded values at any depth, where [`equal`] compares
-/// scalars of one kind alone: `1`, `1.0` and `true` are equal here and unequal to [`equal`]. A number and a boolean
-/// compare by value, a boolean as 0 or 1, and an integer meets a float exactly, so `1`, `1.0` and `true`
-/// are equal and `2**53 + 1` differs from `2.0**53`. A string equals a string of the same code points and
-/// `null` equals `null`; a value of another kind equals none of these. Arrays are equal when their items
-/// are equal in order, and objects when they hold the same keys with equal values. Two NaN compared as
-/// operands are unequal. Inside two arrays or two objects a NaN equals a NaN at the same place, since the
-/// decoder gives one object for every NaN and a container compares an object with itself as equal.
+/// scalars of one kind alone. A number and a boolean compare by value, a boolean as 0 or 1, and an integer
+/// meets a float exactly, so `1`, `1.0` and `true` are equal and `2**53 + 1` differs from `2.0**53`. A string
+/// equals a string of the same code points and `null` equals `null`; a value of another kind equals none of
+/// these. Arrays are equal when their items are equal in order, and objects when they hold the same keys with
+/// equal values. Two NaN compared as operands are unequal. Inside two arrays or two objects a NaN equals a
+/// NaN at the same place, since the decoder gives one object for every NaN and a container compares an object
+/// with itself as equal.
 pub fn equal_by_value(left: &Value, right: &Value) -> bool {
     equal_at(left, right, false)
 }

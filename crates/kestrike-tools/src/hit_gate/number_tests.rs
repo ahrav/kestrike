@@ -35,9 +35,9 @@ const VALUES: [&str; 16] = [
     "10000000000000000000000000000000000000000",
 ];
 
-/// A boolean and a float are no integer at any bounds, the default bounds are 0 and 2⁶⁴ − 1, a bound
-/// passes at its own value, an absent lower bound is 0 beside a given upper one, bounds past 2⁶⁴ and below zero hold, and an upper bound below the lower one
-/// admits nothing.
+/// A boolean and a float are no integer at any bounds, the default bounds are 0 and 2⁶⁴ − 1, a bound passes
+/// at its own value, an absent lower bound is 0 beside a given upper one, bounds past 2⁶⁴ and below zero
+/// hold, and an upper bound below the lower one admits nothing.
 #[test]
 fn integer_admits_a_json_integer_within_its_bounds() {
     #[rustfmt::skip]

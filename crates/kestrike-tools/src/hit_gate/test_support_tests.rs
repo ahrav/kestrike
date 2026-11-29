@@ -2,11 +2,14 @@
 //! (`python3 -I`): the members the filled manifest sets, every other member the committed manifest's read
 //! in place, and each constant; and the committed catalog's ids against a plain walk of the file.
 
+use std::collections::BTreeSet;
+
 use super::{
     BUILD, CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, RATE, REQUESTS, SEED, document, filled, ids,
 };
 use crate::hit_gate::OBLIGATIONS;
 use crate::json::{self, Value};
+use crate::text::Text;
 
 /// The `/`-joined path of each member `filled` sets, with its value as `json.dumps` writes it.
 #[rustfmt::skip]
@@ -73,13 +76,18 @@ fn the_support_holds_the_self_tests_values() {
     }) else {
         panic!("the catalog holds an array of records");
     };
-    let ids = ids();
-    for record in records {
-        let Value::Object(record) = record else {
-            panic!("a record is an object");
-        };
-        let id = record.get("id").expect("a record holds an id");
-        assert_eq!(ids.contains(id), Ok(true), "{id:?} is an id");
-    }
-    assert!(ids.len() <= records.len());
+    let text = |id: &Value| match id {
+        Value::String(text) => text.clone(),
+        other => panic!("a committed id is a string, not {other:?}"),
+    };
+    let walked: BTreeSet<Text> = records
+        .iter()
+        .map(|record| match record {
+            Value::Object(record) => text(record.get("id").expect("a record holds an id")),
+            other => panic!("a record is an object, not {other:?}"),
+        })
+        .collect();
+    let found: BTreeSet<Text> = ids().iter().map(text).collect();
+    assert_eq!(found, walked);
+    assert_eq!(ids().len(), walked.len(), "each id is one member");
 }

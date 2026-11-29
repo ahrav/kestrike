@@ -41,8 +41,9 @@ fn the_committed_manifest_is_named_by_the_digest_of_its_bytes() {
 }
 
 /// Each refusal of the read, of the parse and of the check fires alone, and the check's sentence passes
-/// through unchanged. A manifest behind a byte order mark is named by the digest of all its bytes. The second row is a manifest on which the hardware lane raises a `TypeError`, where
-/// the check refuses with its own sentence.
+/// through unchanged. A manifest behind a byte order mark is named by the digest of all its bytes. The second
+/// row is a manifest on which the hardware lane raises a `TypeError`, where the check refuses with its own
+/// sentence.
 #[test]
 fn a_manifest_is_refused_by_its_read_its_parse_or_its_check() {
     let scratch = Scratch::new("hit-gate-documents");
