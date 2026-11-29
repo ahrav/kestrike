@@ -1,16 +1,27 @@
 //! What the FIS controller's cases share: the checkout's top, the checked-in FIS profiles file, an
 //! operator contract every check admits, the inputs of one run changed at a path, a scratch directory
 //! per case, and the rejections of a run's inputs as one table in [`rejections`].
+//!
+//! What the FIS controller's cases share: a scratch directory per case, a listing of a directory, the
+//! file steps of [`steps`], the clock of [`clock`], and the plane of [`plane`] with its calls of
+//! [`calls`], its starts of [`starts`] and its case of [`case`].
 
 #![cfg(target_os = "linux")]
 
+pub(crate) mod calls;
+pub(crate) mod case;
+pub(crate) mod clock;
+pub(crate) mod plane;
 pub(crate) mod rejections;
+pub(crate) mod starts;
+pub(crate) mod steps;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use kestrike_tools::hardware_lane::manifest_path;
+use kestrike_tools::host_stop::Delivered;
 use kestrike_tools::json::{self, Text, Value};
 use kestrike_tools::temp_dir::make_temp_dir;
 
@@ -200,10 +211,46 @@ impl Scratch {
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         path
     }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// `text` with the scratch directory's path written as `<d>`.
+    pub(crate) fn norm(&self, text: &str) -> String {
+        text.replace(&self.0.display().to_string(), "<d>")
+    }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// The entries of `directory`, sorted, each with `/` after a directory and `@` after a link.
+pub(crate) fn listing(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(directory)
+        .expect("the directory lists")
+        .map(|entry| {
+            let entry = entry.expect("the entry reads");
+            let kind = entry.file_type().expect("the entry's type reads");
+            let mut name = entry.file_name().to_string_lossy().into_owned();
+            if kind.is_dir() {
+                name.push('/');
+            }
+            if kind.is_symlink() {
+                name.push('@');
+            }
+            name
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// A signal record's store of its own, which a case's clock can deliver to; it lives as long as the
+/// case process.
+pub(crate) fn delivered() -> &'static Delivered {
+    Box::leak(Box::new(Delivered::new()))
 }

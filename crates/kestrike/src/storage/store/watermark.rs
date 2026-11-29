@@ -51,7 +51,7 @@ pub enum Regression {
 }
 
 /// The watermark file's format version.
-const FORMAT: u16 = 2;
+pub(crate) const FORMAT: u16 = 2;
 /// The bytes in the header and in each slot. 64 divides 512, so a slot at a multiple of 64 lies inside one
 /// 512-byte sector.
 const SLOT: usize = 64;

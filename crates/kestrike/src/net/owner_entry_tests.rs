@@ -8,7 +8,7 @@ use crate::failover::attachments::Mismatch;
 use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::report::{
     Backlog, Captures, Coverage, Enumeration, Gauge, Hold, Observed, Recovery, RecoveryKind,
-    RecoveryStatus, Registrants, StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
+    RecoveryStatus, StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
 };
 use crate::failover::serving::{Cause, Event};
 use crate::storage::checkpoint::SuffixDue;
@@ -258,14 +258,10 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
         for (part, reduced, expected) in rows {
             assert_eq!(entry(&scene, now, &reduced), expected, "{part} missing");
         }
-        let authority = scene.owner.authority_report();
         assert_eq!(
             (full.registrants, full.hold),
-            (
-                authority.registrants.map(Registrants::from),
-                Some(Hold::from(authority.hold))
-            ),
-            "the authority's judgment and hold"
+            (None, Some(Hold::Clear)),
+            "a tenure served with no reserving gate Report has evaluated no registrant and holds nothing"
         );
     });
 }
@@ -409,6 +405,11 @@ fn the_attach_reads_give_served_and_read_defects() {
         let fresh = entry(&scene, now, &Observed::UNAVAILABLE);
         assert_eq!((fresh.served, fresh.read_defects), (Some(0), Some(0)));
         assert_eq!(fresh.times.first_hit_us, None, "no read completed yet");
+        assert_eq!(
+            (fresh.retention, fresh.load_refusal),
+            (None, None),
+            "a cold attach decides no warm load"
+        );
         let name = 1;
         assert_eq!(
             scene.read(0, name, 0).0,
@@ -574,6 +575,92 @@ fn held_invalidations_and_saturated_pages_fill_their_gauges() {
                 entry.suffix,
                 Backlog::UNAVAILABLE,
                 "a cold tenure opens no suffix"
+            );
+        });
+    }
+}
+
+/// An open suffix log gives the entry its backlog through the storage: an idle log reads no block of its queue bound
+/// and a lag of 0, and a pending block reads one block and its age at the next clock sample in whole microseconds.
+#[test]
+fn an_open_suffix_log_gives_the_entry_its_backlog() {
+    use crate::failover::records::Suffix;
+    use crate::storage::checkpoint::SuffixLimits;
+    scene(&[], |mut scene| {
+        let now = viewed(&mut scene, active());
+        let limits = SuffixLimits {
+            flush_ns: 0,
+            queue_blocks: 8,
+            oldest_ns: 1 << 40,
+            uncertified: 16,
+        };
+        let own = Suffix {
+            session: 7,
+            start: 0,
+            certified: 0,
+            end: 16,
+        };
+        let identity = (
+            crate::storage::record::Crc32c::detect(),
+            store_tests::shard(),
+        );
+        let layout = crate::failover::sim::layout();
+        let opened = scene
+            .storage
+            .with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
+        assert_eq!(opened, Ok(true));
+        assert_eq!(
+            entry(&scene, now, &Observed::UNAVAILABLE).suffix,
+            Backlog {
+                blocks: Gauge::known(0, 8),
+                flush_lag_us: Some(0),
+            },
+            "an idle log"
+        );
+        assert!(matches!(scene.storage.probe_append(1_000), Some(Ok(_))));
+        crate::storage::owner_fixture::set_clock(scene.storage, &[Some(3_500)]);
+        assert_eq!(
+            entry(&scene, now, &Observed::UNAVAILABLE).suffix,
+            Backlog {
+                blocks: Gauge::known(1, 8),
+                flush_lag_us: Some(2),
+            },
+            "a pending block aged 2500 ns"
+        );
+    });
+}
+
+/// The entry's recovery times take their origin from the attach's first tick. An owner closed before its first poll
+/// reads every time unavailable after a later poll, though its recovery report stamps the load at the recorder's
+/// time 0, and an owner polled before its close reads that time.
+#[test]
+fn an_owner_closed_before_its_first_poll_reads_no_recovery_time() {
+    use crate::failover::report::RecoveryTimes;
+    for polled in [false, true] {
+        super::put_tests::scene_unformatted(|mut scene| {
+            if polled {
+                scene.owner.poll(0);
+            }
+            let _ = scene.owner.close(0);
+            let exhid = crate::failover::identity::Exhid::new([0x44; 16]).unwrap();
+            observe(
+                &mut scene,
+                Some(store_tests::record()),
+                Some(active()),
+                exhid,
+            );
+            scene.owner.poll(500);
+            let stamped = RecoveryTimes::of(&scene.owner.recovery_report());
+            assert_eq!(stamped.loaded_us, Some(0), "polled {polled}");
+            let expected = if polled {
+                stamped
+            } else {
+                RecoveryTimes::UNAVAILABLE
+            };
+            assert_eq!(
+                entry(&scene, 600, &Observed::UNAVAILABLE).times,
+                expected,
+                "polled {polled}"
             );
         });
     }

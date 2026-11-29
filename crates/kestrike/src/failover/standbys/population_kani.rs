@@ -1083,6 +1083,7 @@ mod verification {
             });
             assert_eq!(released.is_some(), drops);
             if let Some(next) = &released {
+                assert!(next.sound);
                 assert_eq!(next.zone(), census.zone());
                 framed(next, N - 1);
                 assert_eq!(next.len() + 1, N);

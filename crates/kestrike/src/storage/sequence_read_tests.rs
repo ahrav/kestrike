@@ -9,6 +9,13 @@
 //! that drains device and response-buffer custody separately. A planted
 //! extent of other bytes, sealed with valid crcs, shows the exact-bytes
 //! oracle rejects substituted payload.
+//!
+//! Reads by key: an object of three extents published through a fill in an
+//! indexed storage and read through `Volume::read_key`. The read's `Done`
+//! carries information exactly when the first extent's header verified: a
+//! later extent's header mismatch carries the first extent's, which names
+//! the object, and a first extent's header mismatch carries none and
+//! exposes no byte.
 
 use std::sync::atomic::Ordering;
 
@@ -19,6 +26,7 @@ use super::geometry::EXTENT_PAYLOAD;
 use super::layout::IO_UNIT;
 use super::lease::ExtentLease;
 use super::owner::Storage;
+use super::owner_fixture::{publish_sequence, sequence_storage};
 use super::placement::PlacementConfig;
 use super::record::{
     Crc32c, ExtentPosition, HeaderMismatch, RecordConfig, RecordIdentity, encode_header,
@@ -27,10 +35,10 @@ use super::sequence_tests::{Object, built_for};
 use super::test_platform::TestPlatform;
 use super::volume::{Grant, ReadEvent, ReadOp, ReadStatus, VerifiedReadInfo};
 use super::volume_fixture::{
-    BUFFER, Device, SESSION, arena, arena_sized, attach_with, place, settle, step,
+    BUFFER, Device, SESSION, arena, arena_sized, arena_with, attach_with, place, settle, step,
 };
 use super::word;
-use super::{AllocationId, ExtentReservation, Resident, WorkBudget};
+use super::{AllocationId, ExtentReservation, Resident, WorkBudget, restart_sessions};
 
 const KEY: [u8; 32] = [0x3c; 32];
 /// The payload of an object's last extent, metadata included.
@@ -87,6 +95,38 @@ fn payload(count: u32) -> Vec<u8> {
 
 /// A change to an extent's identity and the mismatch it must produce.
 type Change = (fn(&mut RecordIdentity), fn(HeaderMismatch) -> bool);
+
+/// One change to each field of an extent's identity, by the field's name.
+const CHANGES: [(&str, Change); 4] = [
+    (
+        "key",
+        (
+            |identity| identity.key[0] ^= 1,
+            |m| m == HeaderMismatch::Key,
+        ),
+    ),
+    (
+        "allocation",
+        (
+            |identity| identity.allocation ^= 1,
+            |m| matches!(m, HeaderMismatch::Allocation { .. }),
+        ),
+    ),
+    (
+        "session",
+        (
+            |identity| identity.session ^= 1,
+            |m| matches!(m, HeaderMismatch::Session { .. }),
+        ),
+    ),
+    (
+        "cache version",
+        (
+            |identity| identity.version ^= 1,
+            |m| matches!(m, HeaderMismatch::CacheVersion { .. }),
+        ),
+    ),
+];
 
 /// What the fixture writes differently at one extent.
 #[derive(Clone, Copy)]
@@ -251,7 +291,8 @@ struct Seen {
 /// reports the read exhausted, and none after, as a network read does: its
 /// bytes in order with one whole-object information. A grant reports the
 /// read exhausted only once it submitted every command, `total` of them.
-/// `commands` is the first extent's command count.
+/// `commands` is the first extent's command count. Every chunk's range
+/// spans its own bytes, and the `Done` is the last event of its tick.
 fn read_through(
     device: &mut Device<'_, '_>,
     op: ReadOp,
@@ -272,7 +313,8 @@ fn read_through(
         seen.peak = seen.peak.max(device.control.outstanding());
         seen.crossed |= seen.bytes.len() < EXTENT_PAYLOAD as usize
             && device.volume.report().reads_submitted > commands;
-        for event in out.drain(..) {
+        let mut events = out.drain(..);
+        while let Some(event) = events.next() {
             match event {
                 ReadEvent::Chunk {
                     info, range, chunk, ..
@@ -281,6 +323,7 @@ fn read_through(
                     seen.info = Some(info);
                     assert_eq!(range.start, start + seen.bytes.len() as u64, "in order");
                     seen.bytes.extend_from_slice(chunk.bytes());
+                    assert_eq!(range.end, start + seen.bytes.len() as u64, "in order");
                     if !exhausted {
                         exhausted = device.volume.grant_read(op) == Ok(Grant::Exhausted);
                         let submitted = device.volume.report().reads_submitted;
@@ -292,6 +335,7 @@ fn read_through(
                 }
                 ReadEvent::Done { status, info, .. } => {
                     assert!(seen.info.is_none() || info == seen.info);
+                    assert!(events.next().is_none(), "no event follows the Done");
                     seen.info = info;
                     seen.status = status;
                     return seen;
@@ -502,6 +546,117 @@ fn a_busy_gate_at_a_boundary_holds_only_its_own_read() {
     drop(objects);
 }
 
+/// A read that waits at a busy gate for its next extent's locator waits for
+/// no command of the read share, so while it waits a read admitted later
+/// of a direct extent submits its first command in its own call and a grant of another read
+/// submits that read's next command in the grant's call; once both are
+/// cancelled and the gate frees, the held read completes with its exact
+/// bytes.
+#[test]
+fn a_read_waiting_for_its_locator_defers_no_newcomer() {
+    let storage = storage_of(0, 3);
+    let buffers = arena();
+    let mut device = Device::new(&storage, &buffers);
+    let objects: Vec<_> = (0..2)
+        .map(|_| published(&storage, &device.control, 2, 0, None))
+        .collect();
+    let mut owner: ExtentReservation<'_, TestPlatform> =
+        storage.reserve(Some(0), Some(LAST), &mut budget()).unwrap();
+    owner.mark_written();
+    let completed = owner
+        .complete([0x5a; 32], u64::MAX, &mut budget())
+        .ok()
+        .unwrap();
+    let (direct, direct_lease) = completed.handoff(&mut budget()).ok().unwrap();
+    let boundary = device
+        .volume
+        .read(objects[0].lease.duplicate(), u64::MAX)
+        .unwrap();
+    let inside = device
+        .volume
+        .read(objects[1].lease.duplicate(), u64::MAX)
+        .unwrap();
+    let mut out = Vec::with_capacity(16);
+    let (mut bytes, mut delivered) = (Vec::new(), false);
+    for round in 0.. {
+        if bytes.len() >= EXTENT_PAYLOAD as usize && delivered {
+            break;
+        }
+        assert!(round < 256, "the first extent stalled at {}", bytes.len());
+        step(&mut device.volume, &device.control, &mut out);
+        for event in out.drain(..) {
+            match event {
+                ReadEvent::Chunk { op, chunk, .. } if op == boundary => {
+                    bytes.extend_from_slice(chunk.bytes());
+                    if bytes.len() < EXTENT_PAYLOAD as usize {
+                        let _ = device.volume.grant_read(boundary);
+                    }
+                }
+                ReadEvent::Chunk { .. } => delivered = true,
+                ReadEvent::Done { status, .. } => panic!("no read ends: {status:?}"),
+            }
+        }
+    }
+    let held = storage.live_pool().unwrap().lock().unwrap();
+    let before = device.volume.report();
+    assert_eq!(device.volume.grant_read(boundary), Ok(Grant::Added));
+    step(&mut device.volume, &device.control, &mut out);
+    assert!(out.is_empty(), "the held read waits for the gate");
+    assert_eq!(
+        device.volume.report().reads_submitted,
+        before.reads_submitted,
+        "the held read submits nothing while the gate is busy"
+    );
+    let newcomer = device
+        .volume
+        .read(direct_lease.duplicate(), u64::MAX)
+        .unwrap();
+    let report = device.volume.report();
+    assert_eq!(
+        (report.reads_submitted, report.reads_waited),
+        (before.reads_submitted + 1, before.reads_waited),
+        "the newcomer's first command submits in its own call"
+    );
+    assert_eq!(device.volume.grant_read(inside), Ok(Grant::Added));
+    assert_eq!(
+        device.volume.report().reads_submitted,
+        before.reads_submitted + 2,
+        "the grant submits the inside read's next command in its call"
+    );
+    let mut ended = Vec::new();
+    for op in [inside, newcomer] {
+        device.volume.cancel_read(op).unwrap();
+    }
+    for _ in 0..64 {
+        if ended.len() == 2 {
+            break;
+        }
+        step(&mut device.volume, &device.control, &mut out);
+        for event in out.drain(..) {
+            match event {
+                ReadEvent::Done { op, status, .. } if op != boundary => ended.push((op, status)),
+                _ => panic!("the held read delivers nothing"),
+            }
+        }
+    }
+    ended.sort_by_key(|(op, _)| op.slot);
+    assert_eq!(
+        ended,
+        [
+            (inside, ReadStatus::Cancelled),
+            (newcomer, ReadStatus::Cancelled)
+        ],
+        "both other reads end cancelled"
+    );
+    drop(held);
+    let rest = read_through(&mut device, boundary, EXTENT_PAYLOAD, (u64::MAX, 0));
+    assert_eq!(rest.status, ReadStatus::Complete);
+    bytes.extend_from_slice(&rest.bytes);
+    assert!(bytes == objects[0].payload, "exact bytes");
+    settle(&mut device.volume, &device.control);
+    drop((objects, direct, direct_lease));
+}
+
 /// A command ahead into the second extent that the device queue refuses
 /// keeps the locator it read, so its retry submits while the pool gate is
 /// held and the first extent's current command is still on the device.
@@ -587,27 +742,9 @@ fn a_refused_crossing_retries_with_the_locator_it_read() {
 /// its last terminal, and the lookup counts no false positive.
 #[test]
 fn a_wrong_later_context_ends_the_read_with_none_of_its_bytes() {
-    let changes: [Change; 4] = [
-        (
-            |identity| identity.key[0] ^= 1,
-            |m| m == HeaderMismatch::Key,
-        ),
-        (
-            |identity| identity.allocation ^= 1,
-            |m| matches!(m, HeaderMismatch::Allocation { .. }),
-        ),
-        (
-            |identity| identity.session ^= 1,
-            |m| matches!(m, HeaderMismatch::Session { .. }),
-        ),
-        (
-            |identity| identity.version ^= 1,
-            |m| matches!(m, HeaderMismatch::CacheVersion { .. }),
-        ),
-    ];
     for read_ahead in [0, 3] {
         for index in [1, 2] {
-            for (change, expected) in changes {
+            for (_, (change, expected)) in CHANGES {
                 let storage = storage(read_ahead);
                 let buffers = arena();
                 let mut device = Device::new(&storage, &buffers);
@@ -633,6 +770,115 @@ fn a_wrong_later_context_ends_the_read_with_none_of_its_bytes() {
             }
         }
     }
+}
+
+/// Publishes a three-extent object under [`KEY`] through a fill, `plant`
+/// writing one extent differently, and reads it by key through
+/// `Volume::read_key` to its `Done`, then until the device holds no
+/// command. Returns the object's payload and what the read saw.
+///
+/// The fixture seals every extent under [`SESSION`], the session of the
+/// first fixture authority a thread draws, so the thread's session sequence
+/// restarts before the volume attaches.
+///
+/// # Panics
+///
+/// If the read produces an event after its `Done`.
+fn read_by_key(plant: Option<Plant>) -> (Vec<u8>, Seen) {
+    let _sessions = restart_sessions();
+    let storage = sequence_storage();
+    let buffers = arena_with(8, 4);
+    let mut device = Device::new(&storage, &buffers);
+    let payload = publish_sequence(&storage, &mut device, &KEY, 3, 0, plant);
+    let mut reader = storage.register().expect("a registration");
+    let op = device
+        .volume
+        .read_key(&mut reader, &KEY, 3, &mut budget(), u64::MAX)
+        .expect("the read is admitted");
+    let seen = read_through(&mut device, op, 0, (u64::MAX, 0));
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..512 {
+        if device.control.outstanding() == 0 {
+            break;
+        }
+        step(&mut device.volume, &device.control, &mut out);
+        assert!(out.is_empty(), "the read ends exactly once");
+    }
+    (payload, seen)
+}
+
+/// `info` names the object [`read_by_key`] published: its key, the tenure's
+/// session, cache version 0, no metadata and the whole payload's length.
+fn names_the_object(info: &VerifiedReadInfo, payload: &[u8], case: &str) {
+    let identity = info.identity();
+    assert_eq!(identity.key, KEY, "{case}: the object's key");
+    assert_eq!(identity.session, SESSION, "{case}: the tenure's session");
+    assert_eq!(identity.version, 0, "{case}: the object's cache version");
+    assert_eq!(info.metadata_len(), 0, "{case}: no metadata");
+    assert_eq!(
+        info.payload_len(),
+        payload.len() as u64,
+        "{case}: the whole object's length"
+    );
+}
+
+/// A key read of an object whose extent 1 or 2 is sealed with valid crcs
+/// under one changed identity field ends at that header after exactly the
+/// bytes of the extents before it, and its `Done` carries the information
+/// of its chunks, the first extent's, which names the object.
+#[test]
+fn a_key_read_s_later_header_mismatch_ends_with_the_first_extent_s_information() {
+    for index in [1, 2] {
+        for (name, (change, expected)) in CHANGES {
+            let case = format!("{name} changed at extent {index}");
+            let (payload, seen) = read_by_key(Some(Plant::Identity(index, change)));
+            let ReadStatus::HeaderMismatch(mismatch) = seen.status else {
+                panic!("{case}: the read ended {:?}", seen.status);
+            };
+            assert!(expected(mismatch), "{case}: the mismatch is {mismatch:?}");
+            let before = index as usize * EXTENT_PAYLOAD as usize;
+            assert!(
+                seen.bytes == payload[..before],
+                "{case}: the chunks hand off exactly the bytes of the extents before, {} of {before}",
+                seen.bytes.len()
+            );
+            let Some(info) = seen.info else {
+                panic!(
+                    "{case}: the Done carries no information, though the first extent's header verified"
+                );
+            };
+            names_the_object(&info, &payload, &case);
+        }
+    }
+}
+
+/// A key read of an object whose first extent is sealed with valid crcs
+/// under one changed identity field ends at that header: no chunk arrives
+/// and the `Done` carries no information, since no header verified.
+#[test]
+fn a_key_read_s_first_header_mismatch_ends_with_no_byte_and_no_information() {
+    for (name, (change, expected)) in CHANGES {
+        let case = format!("{name} changed at extent 0");
+        let (_, seen) = read_by_key(Some(Plant::Identity(0, change)));
+        let ReadStatus::HeaderMismatch(mismatch) = seen.status else {
+            panic!("{case}: the read ended {:?}", seen.status);
+        };
+        assert!(expected(mismatch), "{case}: the mismatch is {mismatch:?}");
+        assert!(seen.bytes.is_empty(), "{case}: no byte is exposed");
+        assert_eq!(seen.info, None, "{case}: no header verified");
+    }
+}
+
+/// The same key read with every extent sealed under the object's identity
+/// completes with the exact payload and the object's information.
+#[test]
+fn an_unchanged_object_read_by_key_completes_with_its_information() {
+    let case = "unchanged";
+    let (payload, seen) = read_by_key(None);
+    assert_eq!(seen.status, ReadStatus::Complete, "{case}");
+    assert!(seen.bytes == payload, "{case}: the exact payload");
+    let info = seen.info.expect("a complete read carries its information");
+    names_the_object(&info, &payload, case);
 }
 
 /// A first header whose checksum-valid lengths name fewer extents than

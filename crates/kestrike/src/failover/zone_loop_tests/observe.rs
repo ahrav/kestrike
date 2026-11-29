@@ -1,14 +1,19 @@
 use core::num::NonZeroU64;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
+use crate::failover::assignment::hmac;
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::loss::Health;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::reconcile_tests::Provisioner;
 use crate::failover::records::{ERA, Host, ShardRecord, VolumeId};
+use crate::failover::report::status::Events;
 use crate::failover::report::tests::{bare, unavailable_headroom, unobserved};
 use crate::failover::report::{
-    BuildIdentity, Headroom, HostState, RecordedRole, ReportKey, VolumeEntry, Writer,
+    BuildIdentity, Headroom, HostState, RecordedRole, ReportError, ReportKey, TAG_LEN, VolumeEntry,
+    Writer,
 };
 use crate::failover::retire::Target;
 use crate::failover::sim::{host, layout};
@@ -105,12 +110,19 @@ fn rotated(version: u64) -> Directory<ReconcilerProjection> {
 pub(crate) struct Fixture {
     pub(crate) store: Shared,
     pub(crate) world: World,
+    /// Each attach entry a write of a loop's store probe committed while the census held no slot for its host at its
+    /// shard record's target. Every loop opened over this fixture reports here.
+    pub(crate) early: Rc<RefCell<Vec<String>>>,
     pub(crate) zone: Loop,
     log: MemLog,
     pub(crate) hosts: u64,
     pub(crate) shards: u32,
     pub(crate) listing: Option<Listing>,
     pub(crate) headroom: Headroom,
+    /// The build digest each host's report names, per host; a host absent from the map names none.
+    pub(crate) digests: BTreeMap<u64, [u8; 32]>,
+    /// The self-suspicion dwell each host's report names, per host; a host absent from the map names none.
+    pub(crate) suspects: BTreeMap<u64, u64>,
     writers: BTreeMap<u64, Writer>,
     elapsed: u64,
 }
@@ -164,12 +176,15 @@ impl Fixture {
         Self {
             store,
             world,
+            early: Rc::default(),
             zone,
             log,
             hosts,
             shards,
             listing: None,
             headroom: unavailable_headroom(),
+            digests: BTreeMap::new(),
+            suspects: BTreeMap::new(),
             writers,
             elapsed: 0,
         }
@@ -182,10 +197,12 @@ impl Fixture {
     }
 
     pub(crate) fn sealed(&mut self, number: u64, entries: &[VolumeEntry]) -> Vec<u8> {
-        let state = HostState {
+        let mut state = HostState {
             headroom: self.headroom,
             ..host_state()
         };
+        state.build.digest = self.digests.get(&number).copied();
+        state.detector.self_suspect_us = self.suspects.get(&number).copied();
         self.elapsed += REPORT_PERIOD_US;
         let writer = self.writers.get_mut(&number).unwrap();
         writer
@@ -801,6 +818,33 @@ fn the_zone_double_serves_one_listing_to_both_volume_sources() {
 }
 
 #[test]
+fn the_zone_double_logs_an_enrollment_check_s_listings_by_host_and_position() {
+    let mut world = World::new(ZONE);
+    world.volume(volume(1), in_use());
+    world.attach(volume(1), instance(1));
+    let listed = world.attachments(&volume(1));
+    assert_eq!(
+        world.enrollment_check(host(1)).attachments(&volume(1)),
+        listed
+    );
+    let from = world.events().len();
+    world.faults.attachments = true;
+    let refused = world.enrollment_check(host(2)).attachments(&volume(2));
+    assert_eq!(refused, Err(Unlisted));
+    assert_eq!(world.attachments(&volume(2)), Err(Unlisted));
+
+    // A listing through the double's own source trait is no enrollment check, a refused listing of a check is
+    // one, and a span of the log holds the checks logged at its positions alone.
+    let (first, second) = ((host(1), volume(1)), (host(2), volume(2)));
+    assert_eq!(world.enrollment_checks(0, Some(from)), [first]);
+    assert_eq!(world.enrollment_checks(from, None), [second]);
+    assert_eq!(world.enrollment_checks(0, None), [first, second]);
+    assert_eq!(world.enrollment_checks(from + 1, None), []);
+    let (one, two) = (Event::Attachments(volume(1)), Event::Attachments(volume(2)));
+    assert_eq!(world.events(), [one, one, two, two]);
+}
+
+#[test]
 fn a_refused_report_keeps_the_report_held_before_it() {
     let mut fixture = Fixture::new(1, 1);
     fixture.publish(1, &[]);
@@ -1105,6 +1149,130 @@ fn a_rotated_report_key_drops_the_reports_of_the_earlier_key() {
             .silence(host(1), START + 30 * S)
             .advanced
     );
+}
+
+/// The refusal counts `errors` give, each counted once.
+fn refusals(errors: &[ReportError]) -> Events {
+    let mut events = Events::default();
+    for &error in errors {
+        events.refused(error);
+    }
+    events
+}
+
+/// One set of bytes, a report whose second entry repeats its first, tagged under one key: a key the bytes are not
+/// tagged under refuses them by their tag and their own key by their body. They count once under each key, in either
+/// order of the rotation and under two keys that both refuse their tag, because an admitted rekey of the host starts
+/// its refusals afresh.
+#[test]
+fn a_rekey_counts_the_same_refused_bytes_again_under_the_new_key() {
+    let entries = [entry("vol-a1", 1, 1, 1), entry("vol-a2", 2, 1, 1)];
+    for (key, before, after) in [
+        (ROTATED, ReportError::Tag, ReportError::Field),
+        (host_key(1), ReportError::Field, ReportError::Tag),
+        ([0x5a; 32], ReportError::Tag, ReportError::Tag),
+    ] {
+        let mut fixture = Fixture::new(2, 1);
+        fixture.publish(1, &[]);
+        fixture.observe(START);
+        let seal = |entries: &[VolumeEntry]| {
+            let mut writer = Writer::new(host(1), &key, period()).unwrap();
+            writer.seal(&host_state(), entries, 1, 0).unwrap()
+        };
+        let mut doubled = seal(&entries);
+        let (size, body) = (
+            doubled.len() - seal(&entries[..1]).len(),
+            doubled.len() - TAG_LEN,
+        );
+        doubled.copy_within(body - 2 * size..body - size, body - size);
+        let tag = hmac(
+            &ReportKey::derive(&key).0,
+            &[b"ebs-host-report1", &doubled[..body]],
+        );
+        doubled[body..].copy_from_slice(&tag);
+        fixture.world.reports.insert(host(1), doubled);
+        fixture.observe(START + 10 * S);
+        fixture.observe(START + 20 * S);
+        assert_eq!(
+            fixture.zone.telemetry.events,
+            refusals(&[before]),
+            "{before:?}"
+        );
+        fixture.tick(Ok(rotated(2)), START + 30 * S);
+        fixture.tick(Ok(rotated(2)), START + 40 * S);
+        let both = refusals(&[before, after]);
+        assert_eq!(fixture.zone.telemetry.events, both, "{before:?}");
+    }
+}
+
+/// A refusal after a repeat of the host's last accepted report counts again, as it does after a new accepted report;
+/// a replay of an earlier accepted report between two equal refusals leaves the second uncounted.
+#[test]
+fn a_held_repeat_between_two_equal_refusals_counts_the_second() {
+    let mut fixture = Fixture::new(1, 1);
+    let earlier = fixture.sealed(1, &[]);
+    let held = fixture.sealed(1, &[]);
+    for (at, bytes) in [&earlier, &held].into_iter().enumerate() {
+        fixture.world.reports.insert(host(1), bytes.clone());
+        fixture.observe(START + at as u64 * 10 * S);
+    }
+    let mut counts = Vec::new();
+    for (at, bytes) in [vec![], held.clone(), vec![], earlier, vec![]]
+        .into_iter()
+        .enumerate()
+    {
+        fixture.world.reports.insert(host(1), bytes);
+        fixture.observe(START + (20 + 10 * at as u64) * S);
+        counts.push(fixture.zone.telemetry.events);
+    }
+    let once = refusals(&[ReportError::Length]);
+    let twice = refusals(&[ReportError::Length, ReportError::Length]);
+    assert_eq!(counts, [once, once, twice, twice, twice]);
+}
+
+/// The report whose repeat ends a run of equal refusals is the last one the reader accepted, also while the report
+/// memory holds another boot's report. Boot B's report is the latest when the reader accepts a higher sequence of the
+/// recorded boot A, which marks A returning and leaves B's report the latest. A repeat of A's report then ends the
+/// run, and a replay of B's report, which the loop drops as a duplicate, leaves it standing.
+#[test]
+fn a_repeat_of_a_returning_boot_s_report_ends_a_run_of_equal_refusals() {
+    let mut fixture = Fixture::new(1, 1);
+    let boot = |_| Writer::new(host(1), &host_key(1), period()).unwrap();
+    let mut writers: Vec<Writer> = (0..2).map(boot).collect();
+    let mut seal = |boot: usize, period: u64| {
+        let elapsed = period * REPORT_PERIOD_US;
+        let writer = &mut writers[boot];
+        writer.seal(&host_state(), &[], elapsed, elapsed).unwrap()
+    };
+    let (first, latest, returning) = (seal(0, 1), seal(1, 2), seal(0, 3));
+    let refused = vec![];
+    let reads = [
+        (&first, 0, true, 0),
+        (&latest, 0, true, 0),
+        (&returning, 0, true, 0),
+        (&refused, 1, true, 1),
+        (&returning, 0, true, 1),
+        (&refused, 1, true, 2),
+        (&latest, 1, false, 2),
+        (&refused, 1, true, 2),
+        (&returning, 0, true, 2),
+        (&refused, 1, true, 3),
+    ];
+    let mut boots = Vec::new();
+    for (at, (bytes, dropped, answered, lengths)) in reads.into_iter().enumerate() {
+        fixture.world.reports.insert(host(1), bytes.clone());
+        let observation = fixture.observe(START + at as u64 * 10 * S);
+        assert_eq!(observation.dropped, dropped, "read {at}");
+        assert_eq!(zone(&observation).hosts[0].answered, answered, "read {at}");
+        assert_eq!(
+            fixture.zone.telemetry.events,
+            refusals(&vec![ReportError::Length; lengths]),
+            "read {at}"
+        );
+        boots.push(fixture.zone.reports.latest(host(1)).unwrap().writer.boot);
+    }
+    assert_ne!(boots[0], boots[1]);
+    assert!(boots[1..].iter().all(|boot| *boot == boots[1]));
 }
 
 #[test]

@@ -588,6 +588,7 @@ fn withdraw_on_each_trigger() {
     let causes = [
         Cause::RecordedHolder,
         Cause::Unheld,
+        Cause::Unverified,
         Cause::Report(ReportTrigger::new(NotSole::ReservationType).unwrap()),
         Cause::Report(ReportTrigger::new(NotSole::ForeignHolder).unwrap()),
         Cause::Report(ReportTrigger::new(NotSole::ForeignRegistrant).unwrap()),
@@ -712,7 +713,7 @@ fn withdraw_on_each_trigger() {
     }
     assert_eq!(
         escalations,
-        6 * 4,
+        7 * 4,
         "premise: the trigger after each quiet withdrawal but a planned one escalated in every row"
     );
 

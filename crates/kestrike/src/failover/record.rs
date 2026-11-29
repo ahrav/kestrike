@@ -8,7 +8,7 @@ use super::identity::{Exhid, Key, is_volume};
 
 /// The record's length: one sector.
 pub const RECORD_BYTES: usize = 512;
-const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 2;
 const CRC_AT: usize = RECORD_BYTES - 4;
 
 /// What the record binds the attachment to, all three from the authenticated assignment.

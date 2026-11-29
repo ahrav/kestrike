@@ -563,6 +563,38 @@ fn empty_windows_keep_the_declared_count_and_a_healthy_heartbeat_in_a_gap_ends_i
     );
 }
 
+/// An unobserved close reads a declared suspicion gray even when the gap admitted only heartbeats that report the peer
+/// unhealthy. It keeps the suspicion, the declared count and the fresh-declaration mark, and the next observed window
+/// whose every heartbeat reports the peer unhealthy reads declared again.
+#[test]
+fn an_unobserved_close_reads_a_declaration_gray_and_keeps_it() {
+    let b = bounds();
+    let reads =
+        |p: &mut Peer, t: u64, observed: bool| match p.window(&b, t, observed, false).unwrap() {
+            Liveness::Dead(s) => Some(s.failure),
+            _ => None,
+        };
+    let mut p = Peer::new(ObservationGeneration(1), 0);
+    for t in 1..=3 {
+        p.heartbeat(t, 1, false);
+        reads(&mut p, t, true);
+    }
+    assert_eq!(p.suspicion().map(|s| s.failure), Some(Failure::Declared));
+    p.heartbeat(4, 1, false);
+    assert_eq!(reads(&mut p, 10, false), Some(Failure::Gray), "the gap");
+    assert_eq!(
+        (
+            p.suspicion().map(|s| s.failure),
+            p.declared_state(),
+            p.declares()
+        ),
+        (Some(Failure::Declared), (false, 3), true),
+        "the gap kept the suspicion, the count and the mark"
+    );
+    p.heartbeat(5, 1, false);
+    assert_eq!(reads(&mut p, 11, true), Some(Failure::Declared));
+}
+
 /// A peer recovers from a declared hold from the healthy heartbeat with progress that ends its declaration until
 /// its gray exit, while every observed window progresses. A healthy heartbeat with flat counters, a window without
 /// progress and an unobserved close end the recovery until the next observed window that progresses, a suspicion

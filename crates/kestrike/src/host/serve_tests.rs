@@ -2,8 +2,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::{
-    Attachment, Custody, Endpoint, Rising, Unbrought, bring_up, start_up, start_up_with_nonce,
-    turn_up,
+    Attachment, Custody, Endpoint, Rising, Unbrought, bring_up, short_of_live, start_up,
+    start_up_with_nonce, turn_up,
 };
 use crate::failover::evidence::Pair;
 use crate::failover::fresh::tests as fresh_tests;
@@ -673,9 +673,9 @@ fn bring_up_case(case: Case, drive: Drive) -> (Ended, Target) {
 #[test]
 fn a_bring_up_driven_turn_by_turn_ends_where_bring_up_ends() {
     for (case, pinned) in [
-        (Case::Warm, (13, 0, 1)),
+        (Case::Warm, (15, 0, 1)),
         (Case::Fresh, (8, 3, 1)),
-        (Case::Damaged, (7, 0, 1)),
+        (Case::Damaged, (9, 0, 1)),
         (Case::Unrecorded, (3, 0, 1)),
     ] {
         let (whole, target) = bring_up_case(case, Drive::Whole);
@@ -718,6 +718,191 @@ fn control_a_turn_that_formats_early_or_polls_past_the_end_differs_from_bring_up
     let (past, _) = bring_up_case(Case::Warm, Drive::Turns(polls_past_the_end));
     assert_eq!(past.3, whole.3 + 1, "one clock read past bring_up's");
     assert_ne!(past, whole);
+}
+
+/// Root slot A's root of encoding version `0x8003`, which a volume an earlier build formatted carries.
+const EARLIER_ROOT: &[u8] = include_bytes!("../sim/fixtures/root-empty-range.block");
+
+/// Rewrites `media`, written under the warm fixtures' records layout, as a volume an earlier build formatted holds
+/// the same units: every unit from the activation unit to the prefix's end moves down to unit 0, so slot `k` starts at
+/// unit `1 + k·S`, the prefix's last units read zero, and root A's `0x8003` root takes unit 0.
+fn earlier_format(media: &Media) {
+    let from = crate::failover::records::ACTIVATION_UNIT as usize * IO_UNIT;
+    let end = crate::storage::warm_sim::layout().units as usize * IO_UNIT;
+    let mut bytes = media.borrow_mut();
+    bytes.copy_within(from..end, 0);
+    bytes[end - from..end].fill(0);
+    bytes[..EARLIER_ROOT.len()].copy_from_slice(EARLIER_ROOT);
+}
+
+/// A same-host restart's bring-up over `store`'s record and `media`: its exit, the tenure's `(g, owner, E)`, the
+/// volume's metadata outcome and the device writes the attach made.
+fn restart_over(store: &Shared, media: &Media) -> (Exit, Target, Option<MetadataOutcome>, usize) {
+    let registry = own_holds();
+    let (arena, clock) = (arena_with(16, 9), Ticking::default());
+    let (acquired, control) = restarted((store, &registry, media), &arena, &clock);
+    let target = acquired.authority.session().target();
+    let volume_storage = storage(1);
+    let (exit, _, outcome) = unbrought_reading(
+        acquired,
+        &volume_storage,
+        (OWNER, DEPTH),
+        (&control, turns(&control)),
+    );
+    (exit, target, outcome, control.accepted(Operation::Write))
+}
+
+/// A warm restart over a volume an earlier build formatted, whose record names a checkpoint with a data unit, reads
+/// root A's whole `0x8003` root before any slot read, refuses `ForeignFormat` and parks as `Retire` at the tenure's
+/// `(g, owner, E)`, the request `RB-retirement` serves; the attach writes nothing and the media stays as it was.
+#[test]
+fn a_warm_restart_over_a_volume_an_earlier_build_formatted_requests_its_retirement() {
+    let (store, media) = warm_volume();
+    earlier_format(&media);
+    let before = media.borrow().clone();
+    let (exit, target, outcome, writes) = restart_over(&store, &media);
+    assert_eq!(
+        format!("{outcome:?}"),
+        "Some(ForeignFormat { slot: A, version: 32771 })",
+        "the warm attach refuses the earlier format at its root gate"
+    );
+    assert_eq!(
+        exit,
+        Exit::Retire(target),
+        "a stored-format refusal requests the retirement"
+    );
+    assert_eq!(writes, 0);
+    assert!(*media.borrow() == before, "the media is unchanged");
+}
+
+/// A cold restart over a volume an earlier build formatted, whose record names no checkpoint, probes root A's whole
+/// `0x8003` root, refuses `ForeignFormat` and parks as `Retire` at the tenure's `(g, owner, E)`, with no write.
+#[test]
+fn a_cold_restart_over_a_volume_an_earlier_build_formatted_requests_its_retirement() {
+    use crate::failover::records::VolumeRecord;
+    use crate::failover::takeover::tests::{c_host, with_c};
+    let record = crate::failover::records::ShardRecord {
+        standby: Some(c_host()),
+        ..crate::failover::restart::tests::shard_record(4)
+    };
+    assert_eq!(record.checkpoint, None, "the attach starts cold");
+    let volume = VolumeRecord {
+        layout: crate::storage::warm_sim::layout(),
+        ..with_c()
+    };
+    let store = crate::failover::restart::tests::store(record, volume);
+    let (_, media) = warm_volume();
+    earlier_format(&media);
+    let before = media.borrow().clone();
+    let (exit, target, outcome, writes) = restart_over(&store, &media);
+    assert_eq!(
+        format!("{outcome:?}"),
+        "Some(ForeignFormat { slot: A, version: 32771 })",
+        "the cold probe refuses the earlier format"
+    );
+    assert_eq!(
+        exit,
+        Exit::Retire(target),
+        "a stored-format refusal requests the retirement"
+    );
+    assert_eq!(writes, 0);
+    assert!(*media.borrow() == before, "the media is unchanged");
+}
+
+/// The control of STORED-FORMAT-RETIRES: a cold restart over a volume this build formatted whose two roots' version
+/// fields are damaged reads `Unsupported`, which shows no other format, and holds at the tenure's `(g, owner, E)`
+/// with no retirement request and no write.
+#[test]
+fn a_cold_restart_over_a_damaged_root_version_holds_with_no_retirement_request() {
+    use crate::failover::records::VolumeRecord;
+    use crate::failover::takeover::tests::{c_host, with_c};
+    let record = crate::failover::records::ShardRecord {
+        standby: Some(c_host()),
+        ..crate::failover::restart::tests::shard_record(4)
+    };
+    let volume = VolumeRecord {
+        layout: crate::storage::warm_sim::layout(),
+        ..with_c()
+    };
+    let store = crate::failover::restart::tests::store(record, volume);
+    let (_, media) = warm_volume();
+    for slot in [0, IO_UNIT] {
+        media.borrow_mut()[slot + 8] ^= 0x07;
+    }
+    let before = media.borrow().clone();
+    let (exit, target, outcome, writes) = restart_over(&store, &media);
+    assert_eq!(
+        format!("{outcome:?}"),
+        "Some(Unsupported { slot: A, version: 32771 })"
+    );
+    assert_eq!(exit, Exit::Held { recovery: target });
+    assert_eq!(writes, 0);
+    assert!(*media.borrow() == before, "the media is unchanged");
+}
+
+/// STORED-FORMAT-RETIRES asks for the retirement only under an authority that stands. Over a volume another build
+/// formatted, a bring-up whose authority withdrew with no flip request holds at the tenure's `(g, owner, E)`, as it
+/// does over any other volume: a later tenure, a deposing status, a recorded or absent holder, a lapsed deferral and
+/// a planned exit each leave the request to the tenure that next attaches the volume (ROLE-BOUND,
+/// `SupersededRequestsNoFlip`, `TransferRetainsVolume`). A withdrawal that requested the flip parks at its own
+/// request, and an authority that stands parks `Retire` at the tenure.
+#[test]
+fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
+    use crate::failover::report::tests::authority;
+    use crate::failover::serving::{Cause, Deposing, State};
+    let (store, _) = warm_volume();
+    let target = Target::of(&shard_now(&store));
+    let foreign = MetadataOutcome::ForeignFormat {
+        slot: crate::storage::Slot::A,
+        version: 0x8003,
+    };
+    let held = Exit::Held { recovery: target };
+    let causes = [
+        Cause::Flipped,
+        Cause::LaterTenure,
+        Cause::NewerFence { page: 0, fence: 9 },
+        Cause::Status(Deposing::Conflict),
+        Cause::Status(Deposing::PreemptAborted),
+        Cause::RecordedHolder,
+        Cause::Unheld,
+        Cause::Unverified,
+        Cause::Planned,
+    ];
+    for cause in causes {
+        for state in [State::Withdrawn, State::Closed] {
+            let withdrawn = authority(state, 10, Some(cause));
+            assert_eq!(
+                short_of_live(&withdrawn, foreign, target),
+                held,
+                "{cause:?} {state:?}"
+            );
+        }
+    }
+    for state in [State::PreBoundary, State::Recovering, State::Serving] {
+        let standing = authority(state, 10, None);
+        assert_eq!(
+            short_of_live(&standing, foreign, target),
+            Exit::Retire(target),
+            "{state:?}"
+        );
+    }
+    let unread = MetadataOutcome::SlotUnreadable {
+        slot: crate::storage::Slot::B,
+    };
+    let standing = authority(State::Recovering, 10, None);
+    assert_eq!(short_of_live(&standing, unread, target), held);
+    let other = Target {
+        attempts: target.attempts + 1,
+        ..target
+    };
+    let requested = crate::storage::AuthorityReport {
+        flip: Some(other),
+        ..authority(State::Withdrawn, 10, Some(Cause::ForceDetach))
+    };
+    assert_eq!(
+        short_of_live(&requested, foreign, target),
+        Exit::Retire(other)
+    );
 }
 
 /// HOST-LOSS-KEEPS-VOLUME, CUSTODY-RETURNS: a certified suffix block that does not decode refuses the warm load; the
@@ -795,6 +980,94 @@ fn the_holder_at_the_first_bring_up_report_decides_retire_or_hold() {
         assert_eq!((exit, custody), (expected, "owner"), "{row}");
         assert_eq!(registry.borrow().medium, medium, "{row}: no medium command");
     }
+}
+
+/// LAPSE-UNVERIFIED before `Live`: the warm load's reads stay withheld while a non-holding unrecorded pair, deferred
+/// beside the own holder, stays listed past its deferral window. The lapsing Report withdraws the authority with
+/// `Cause::Unverified` and no flip request, and the bring-up ends `Held` at the tenure's `(g, owner, E)` with no
+/// medium command after the withdrawal. No owner poll of this incarnation judges the pair; the next incarnation's
+/// sequence does.
+#[test]
+fn a_lapse_during_a_slow_bring_up_holds_at_the_tenure_with_no_flip() {
+    use crate::failover::serving::{Cause, State};
+    const WINDOW: u64 = 10_000;
+    struct Clock(Rc<Cell<u64>>);
+    impl crate::storage::ServingClock for Clock {
+        fn now_us(&self) -> Option<u64> {
+            Some(self.0.get())
+        }
+    }
+    let (store, media) = warm_volume();
+    let registry = own_holds();
+    let (arena, clock) = (arena_with(16, 9), Ticking::default());
+    let (acquired, control) = restarted((&store, &registry, &media), &arena, &clock);
+    let target = acquired.authority.session().target();
+    let gate = HostGate::qualified();
+    let volume_storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let endpoint = Endpoint {
+        config: OWNER,
+        ..endpoint(&wire, &receive)
+    };
+    let attachment = Attachment {
+        depth: DEPTH,
+        ..attachment(&volume_storage)
+    };
+    let (end, owner, medium) = inline(|| {
+        let mut owner = start_up(&gate, acquired, attachment, endpoint, &mut budget)
+            .unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
+        owner.set_deferral_window(WINDOW);
+        let time = Rc::new(Cell::new(0));
+        owner.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        registry
+            .borrow_mut()
+            .entries
+            .push(registrant(foreign(), 2, false));
+        let mut medium = registry.borrow().medium;
+        let mut now = || {
+            for held in control.held() {
+                if held.operation == Operation::Read && !held.posted {
+                    control.hold(held.token);
+                }
+            }
+            control.tick(64);
+            time.set(time.get() + 100);
+            assert!(time.get() < 40 * WINDOW, "the bring-up never ended");
+            time.get()
+        };
+        let end = loop {
+            if owner.authority_state() != State::Withdrawn {
+                medium = registry.borrow().medium;
+            }
+            match stepped(&gate, &mut owner, &mut now) {
+                Rising::Initializing => {}
+                end => break end,
+            }
+        };
+        (end, owner, medium)
+    });
+    assert_eq!(end, Rising::Short(Exit::Held { recovery: target }));
+    let report = owner.authority_report();
+    assert_eq!(
+        (report.state, report.withdrawal, report.flip),
+        (State::Withdrawn, Some(Cause::Unverified), None)
+    );
+    assert_eq!(
+        owner.volume_metadata_outcome(),
+        MetadataOutcome::Bootstrapping,
+        "the warm load was still running"
+    );
+    assert_eq!(
+        registry.borrow().medium,
+        medium,
+        "no medium command after the withdrawal"
+    );
+    for held in control.held() {
+        control.release(held.token);
+    }
+    drop(release(Custody::Owner(Box::new(owner)), &control));
 }
 
 /// CUSTODY-RETURNS: each refused step before the first poll returns the value that holds the driver, and each ends
