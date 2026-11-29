@@ -406,8 +406,8 @@ fn a_size_is_keyed_by_its_text_whatever_its_kind() {
 }
 
 /// The samples name the records 3, 2, 1 and 0 in that order. A record that is an empty list, null or a
-/// text is a fault that names the record and the type of what stands there, and the lowest index
-/// where two records are unreadable. On the text record the gate takes the text's first character
+/// text is a fault that names the record and the type of what stands there, and the first sample's
+/// record where two records are unreadable. On the text record the gate takes the text's first character
 /// as the size, where the library returns its fault.
 #[test]
 fn a_record_that_is_no_list_holding_its_size_is_a_fault() {
@@ -420,7 +420,8 @@ fn a_record_that_is_no_list_holding_its_size_is_a_fault() {
         format!("the workload's record {at} is no list that starts with its size: {kind}")
     };
     for (row, records, expected) in [
-        ("empty", "[[1, 0], [], [1, 0], null]", sentence("list", 1)),
+        ("empty", "[[1, 0], [], [1, 0], [1, 0]]", sentence("list", 1)),
+        ("two", "[[1, 0], [], [1, 0], null]", sentence("None", 3)),
         (
             "null",
             "[[1, 0], [1, 0], [1, 0], null]",
@@ -436,10 +437,14 @@ fn a_record_that_is_no_list_holding_its_size_is_a_fault() {
         assert_eq!(refusal.kind(), Kind::Fault, "{row}");
         assert_eq!(refusal.sentence().to_str(), Some(&*expected), "{row}");
     }
-    for row in ["empty", "null"] {
+    for (row, error) in [
+        ("empty", "IndexError"),
+        ("two", "TypeError"),
+        ("null", "TypeError"),
+    ] {
         assert_eq!(
             *raises(&format!("{name}/{row}")),
-            Value::String(Text::from("TypeError")),
+            Value::String(Text::from(error)),
             "{row}"
         );
     }

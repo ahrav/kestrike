@@ -316,12 +316,12 @@ pub(crate) fn pool(runs: &[&Run], records: &[Value]) -> Result<Pooled, Refusal> 
     let mut hits = Vec::new();
     let hit_count = serving.iter().filter(is_hit).count();
     room(&mut hits, hit_count, "an arm's hit latencies")?;
-    let mut by_record: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut sizes: BTreeMap<Text, Vec<u64>> = BTreeMap::new();
     for sample in serving.iter().filter(is_hit) {
         let latency = latency_us(sample);
         hits.push(latency);
-        let bucket = by_record.entry(sample.record).or_default();
-        grow(bucket, 1, "a record's hit latencies")?;
+        let bucket = sizes.entry(size(records, sample.record)?).or_default();
+        grow(bucket, 1, "a size's hit latencies")?;
         bucket.push(latency);
     }
     hits.sort_unstable();
@@ -357,12 +357,6 @@ pub(crate) fn pool(runs: &[&Run], records: &[Value]) -> Result<Pooled, Refusal> 
     for (name, q) in QUANTILES {
         stats.insert(name, written(quantile(&hits, q)));
     }
-    let mut sizes: BTreeMap<Text, Vec<u64>> = BTreeMap::new();
-    for (record, values) in by_record {
-        let bucket = sizes.entry(size(records, record)?).or_default();
-        grow(bucket, values.len(), "a size's hit latencies")?;
-        bucket.extend(values);
-    }
     let mut by_size = Object::new();
     for (size, mut values) in sizes {
         values.sort_unstable();
@@ -391,9 +385,9 @@ pub(crate) fn pool(runs: &[&Run], records: &[Value]) -> Result<Pooled, Refusal> 
 /// # Errors
 ///
 /// A fault where a routed hit names a record that lies past `records`, or one that is no list holding
-/// at least its size. Where several routed hits name such records, the fault names the lowest index.
+/// at least its size. Where several routed hits name such records, the fault names the first hit's.
 /// A fault where the allocator grants no space for one of the arm's sample-sized lists: the routed and
-/// the residual samples, the hit latencies, the lags, the waits and the hits of a record or a size.
+/// the residual samples, the hit latencies, the lags, the waits and the hits of a size.
 /// The maps, the figures and the sentences allocate as any value does.
 pub fn arm_stats(runs: &[&Run], records: &[Value]) -> Result<(Object, Vec<u64>), Refusal> {
     pool(runs, records).map(|pooled| (pooled.stats, pooled.hits))
