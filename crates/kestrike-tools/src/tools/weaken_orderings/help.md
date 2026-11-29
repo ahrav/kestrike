@@ -180,10 +180,12 @@ keyword loads nothing. A module name may be a raw identifier.
   token reader refuses, whose `check!` sites read by tokens differ from
   the pattern scan's in message, line or count, or where one of the two
   readings credits a message the other does not; a path attribute that
-  the tokens and the shared include scanner read on other lines or with
-  other text; and a GenMC case whose `expect` is other than `positive`
-  whose `file` is no source the token comparison reads, or names a file
-  whose name another source of the package shares; the
+  one of the tokens and the shared include scanner reads and the other
+  does not, or that the two read a different number of times with one
+  text on one line; and, where the token comparison reads at least one
+  source of the package, a GenMC case whose `expect` is other than
+  `positive` whose `file` is no source the token comparison reads, or
+  names a file whose name another compared source shares; the
   report lists the files declared only in test-only items under
   `excluded`;
 - `reference`: a `binding` absent from `verification/genmc/expected.json`,
@@ -232,26 +234,36 @@ The token comparison reads each Rust source of the kernel package as its
 bytes decode, line ends and a byte order mark as they stand, once more with
 the token reader of the tools library. A macro invocation is a path, `!`
 and a group, where the path's last name is raw or no strict or reserved
-keyword, or `macro_rules`, `!`, a name and a group; its line is that of
-the path's first entry. A site is an invocation named `check` among no
-other invocation's tokens, inside no attribute's brackets and no `macro`
-item's groups, whose last argument is one C string literal,
-cooked or raw, with one trailing comma allowed. A message is credited
-where one site carries it, no other invocation stands on its line and
-none among its tokens. The pattern scan's rules for the first line and
+keyword of every edition nor `_`, and each earlier name is raw, `crate`,
+`self`, `super`, `Self` or no such keyword; or `macro_rules`, `!`, a name
+and a group; its line is that of the path's first entry. A site is an
+invocation named `check` among no other invocation's tokens, inside no
+attribute's brackets and no `macro` item's groups, whose last argument
+stands behind a comma with an argument before it and is one C string
+literal, cooked or raw, with one trailing comma allowed. A message is
+credited where one site carries it, no other invocation stands on its
+line or spans it from an earlier line to its closing bracket, and none
+stands among its tokens. The pattern scan's rules for the first line and
 for another name of `check` count on its side, so a kernel that opens
 with `#!` and not `#![`, or gives `check` another name, is refused where
 the tokens credit its messages. A path attribute is `#`, an optional `!`
 and a bracket group opening with `path`, or with `cfg_attr` and an entry
 opening with `path` behind its first comma, at any depth, either name raw
-or not; it is compared
-by the line of its `#` and the text of its string literal. Each such
-sentence opens with the package's name, the source's path in it and the
-line. A check inactive under `cfg` counts on both sides, and neither
-reading sees a direct call of the function the macro expands to. The
-report lists the `check!` and case sentences of the token comparison
-ahead of every other refusal, and its path attribute sentences right
-behind those of the shared include scanner.
+or not; it is compared by the line of its `#` and the text of its string
+literal, `no text` where it holds none, with the include scan's matches
+in the text with each `\r\n` and lone `\r` read as a line feed, while the
+tokens count line feeds alone. Each sentence of a source opens with the
+package's name, the source's path in it and the line. A check inactive
+under `cfg` counts on both sides, neither reading sees a direct call of
+the function the macro expands to, and neither reads a path attribute
+that a macro assembles from its metavariables. The file name rule
+compares the keys of the token comparison alone: a source the build
+compiles and the comparison does not key, such as a file under a
+`target` component, one behind a link to a directory or one a path
+attribute loads, can share a case's file name and pass. The report lists the
+token reader's refusal or the `check!` sentences of each source, then
+the case sentences, ahead of every other refusal, and its path attribute
+sentences right behind those of the shared include scanner.
 
 The rows of a listed file that is not read are not matched; the file's
 own refusal names it. `check` prints one JSON report with the refusals,

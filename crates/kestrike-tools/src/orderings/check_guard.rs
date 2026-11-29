@@ -7,22 +7,24 @@ use std::path::{Component, Path};
 use super::sources::{Unsited, check_site, check_sites};
 use crate::genmc::INCLUDED;
 use crate::json::{Text, Value};
-use crate::orderings::sites::line_of;
+use crate::paths::name;
 use crate::python::repr;
 use crate::rust_tokens::{self, Bracket, Entry, Kind, LiteralKind, Tokens};
 
-/// The strict and reserved keywords of the Rust Reference for edition 2024.
 const KEYWORDS: &[&str] = &[
-    "Self", "abstract", "as", "async", "await", "become", "box", "break", "const", "continue",
-    "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if",
-    "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub",
-    "ref", "return", "self", "static", "struct", "super", "trait", "true", "try", "type", "typeof",
-    "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
+    "Self", "_", "abstract", "as", "become", "box", "break", "const", "continue", "crate", "do",
+    "else", "enum", "extern", "false", "final", "fn", "for", "if", "impl", "in", "let", "loop",
+    "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref", "return", "self",
+    "static", "struct", "super", "trait", "true", "type", "typeof", "unsafe", "unsized", "use",
+    "virtual", "where", "while", "yield",
 ];
+
+/// The names of [`KEYWORDS`] that a macro path holds as a segment before `::`.
+const PATH_KEYWORDS: &[&str] = &["Self", "crate", "self", "super"];
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Guard {
-    /// The `check!` comparison of each source in key order, then the coverage of each case.
+    /// The reader's refusal or the `check!` comparison of each source, then the coverage of each case.
     pub(super) checks: Vec<String>,
     /// The path attribute comparison of each source the token reader accepts, in key order.
     pub(super) paths: Vec<String>,
@@ -85,6 +87,7 @@ struct Invocation {
     name: String,
     first: usize,
     line: usize,
+    end: usize,
     group: usize,
     nested: bool,
     holds: bool,
@@ -124,9 +127,13 @@ impl<'t> Reading<'t> {
             .iter()
             .flat_map(|found| holders(tokens, found.first))
             .collect();
+        let ends = Lines::of(text);
         for found in &mut invocations {
             found.nested = holders(tokens, found.first).any(|group| held.contains(&group));
             found.holds = inner.contains(&found.group);
+            if let Kind::Group { close, .. } = tokens.entries()[found.group].kind() {
+                found.end = ends.at(*close);
+            }
         }
         Self {
             text,
@@ -150,11 +157,14 @@ impl<'t> Reading<'t> {
             {
                 entries.pop();
             }
-            let last = entries
-                .rsplit(|(_, entry)| is_sign(self.text, entry, ","))
-                .next()
-                .unwrap_or(&[]);
-            if let [(_, entry)] = last
+            let Some(comma) = entries
+                .iter()
+                .rposition(|(_, entry)| is_sign(self.text, entry, ","))
+                .filter(|&comma| comma > 0)
+            else {
+                continue;
+            };
+            if let [(_, entry)] = &entries[comma + 1..]
                 && let Kind::Literal {
                     kind: LiteralKind::CStr | LiteralKind::RawCStr,
                     content: Some(content),
@@ -177,14 +187,21 @@ impl<'t> Reading<'t> {
             return Err(format!("{} sites carry it", carriers.len()));
         };
         let site = &self.invocations[index];
-        if self
-            .invocations
-            .iter()
-            .filter(|found| found.line == site.line)
-            .count()
-            > 1
-        {
+        let others = || {
+            self.invocations
+                .iter()
+                .enumerate()
+                .filter(move |&(other, _)| other != index)
+                .map(|(_, found)| found)
+        };
+        if others().any(|found| found.line == site.line) {
             return Err(format!("another invocation stands on line {}", site.line));
+        }
+        if let Some(found) = others().find(|found| (found.line..=found.end).contains(&site.line)) {
+            return Err(format!(
+                "the invocation on lines {} to {} spans line {}",
+                found.line, found.end, site.line
+            ));
         }
         if site.holds {
             return Err("an invocation stands inside its group".to_owned());
@@ -222,6 +239,33 @@ fn is_group(entry: &Entry, bracket: Option<Bracket>) -> bool {
     matches!(entry.kind(), Kind::Group { bracket: found, .. } if bracket.is_none_or(|bracket| *found == bracket))
 }
 
+fn is_segment(text: &str, entry: &Entry) -> bool {
+    match word(text, entry) {
+        Some((_, true)) => true,
+        Some((name, false)) => PATH_KEYWORDS.contains(&name) || !KEYWORDS.contains(&name),
+        None => false,
+    }
+}
+
+/// `Lines::at` numbers lines from 1 as `Entry::line` does: each line feed belongs to the line it ends.
+struct Lines(Vec<usize>);
+
+impl Lines {
+    fn of(text: &str) -> Self {
+        Self(
+            text.bytes()
+                .enumerate()
+                .filter(|&(_, byte)| byte == b'\n')
+                .map(|(offset, _)| offset)
+                .collect(),
+        )
+    }
+
+    fn at(&self, offset: usize) -> usize {
+        self.0.partition_point(|&feed| feed < offset) + 1
+    }
+}
+
 fn invocation(text: &str, list: &[(usize, &Entry)], at: usize) -> Option<Invocation> {
     let sign = |at: usize, sign: &str| {
         list.get(at)
@@ -239,6 +283,7 @@ fn invocation(text: &str, list: &[(usize, &Entry)], at: usize) -> Option<Invocat
             name: name.to_owned(),
             first: index,
             line: before.line(),
+            end: before.line(),
             group,
             nested: false,
             holds: false,
@@ -248,7 +293,7 @@ fn invocation(text: &str, list: &[(usize, &Entry)], at: usize) -> Option<Invocat
         return None;
     }
     let mut start = at - 1;
-    while start >= 2 && sign(start - 1, "::") && word(text, list[start - 2].1).is_some() {
+    while start >= 2 && sign(start - 1, "::") && is_segment(text, list[start - 2].1) {
         start -= 2;
     }
     if start >= 1 && sign(start - 1, "::") {
@@ -258,6 +303,7 @@ fn invocation(text: &str, list: &[(usize, &Entry)], at: usize) -> Option<Invocat
         name: name.to_owned(),
         first: list[start].0,
         line: list[start].1.line(),
+        end: list[start].1.line(),
         group: list[at + 1].0,
         nested: false,
         holds: false,
@@ -309,41 +355,46 @@ fn attribute(
     if !is_group(entry, Some(Bracket::Square)) {
         return None;
     }
-    let mut paths = Vec::new();
-    meta(text, tokens, &direct(tokens, Some(group)), &mut paths);
+    let paths = meta(text, tokens, direct(tokens, Some(group)));
     Some((hash.line(), group, paths))
 }
 
-fn meta(text: &str, tokens: &Tokens, segment: &[(usize, &Entry)], paths: &mut Vec<Option<String>>) {
-    match segment {
-        [(_, name), rest @ ..] if matches!(word(text, name), Some(("path", _))) => {
-            paths.push(match rest {
-                [(_, equals), (_, literal), ..] if is_sign(text, equals, "=") => {
-                    match literal.kind() {
-                        Kind::Literal {
-                            kind: LiteralKind::Str | LiteralKind::RawStr,
-                            content: Some(content),
-                        } => Some(text[content.clone()].to_owned()),
-                        _ => None,
+fn meta<'t>(text: &str, tokens: &'t Tokens, outer: Vec<(usize, &'t Entry)>) -> Vec<Option<String>> {
+    let mut paths = Vec::new();
+    let mut pending = vec![outer];
+    while let Some(segment) = pending.pop() {
+        match segment.as_slice() {
+            [(_, name), rest @ ..] if matches!(word(text, name), Some(("path", _))) => {
+                paths.push(match rest {
+                    [(_, equals), (_, literal), ..] if is_sign(text, equals, "=") => {
+                        match literal.kind() {
+                            Kind::Literal {
+                                kind: LiteralKind::Str | LiteralKind::RawStr,
+                                content: Some(content),
+                            } => Some(text[content.clone()].to_owned()),
+                            _ => None,
+                        }
                     }
-                }
-                _ => None,
-            });
-        }
-        [(_, name), (group, inner), ..]
-            if matches!(word(text, name), Some(("cfg_attr", _)))
-                && is_group(inner, Some(Bracket::Parenthesis)) =>
-        {
-            let entries = direct(tokens, Some(*group));
-            for segment in entries
-                .split(|(_, entry)| is_sign(text, entry, ","))
-                .skip(1)
-            {
-                meta(text, tokens, segment, paths);
+                    _ => None,
+                });
             }
+            [(_, name), (group, inner), ..]
+                if matches!(word(text, name), Some(("cfg_attr", _)))
+                    && is_group(inner, Some(Bracket::Parenthesis)) =>
+            {
+                let entries = direct(tokens, Some(*group));
+                let mut parts: Vec<_> = entries
+                    .split(|(_, entry)| is_sign(text, entry, ","))
+                    .skip(1)
+                    .map(<[_]>::to_vec)
+                    .collect();
+                parts.reverse();
+                pending.extend(parts);
+            }
+            _ => {}
         }
-        _ => {}
     }
+    paths
 }
 
 fn unsited(reason: Unsited) -> String {
@@ -409,14 +460,12 @@ fn compare_paths(normalized: &str, reading: &Reading<'_>) -> Vec<(usize, String)
     for (line, path) in &reading.attributes {
         counts.entry((*line, path.as_deref())).or_default().1 += 1;
     }
+    let lines = Lines::of(normalized);
     for found in INCLUDED.captures_iter(normalized) {
         let whole = found.get_match();
         let hash = whole.start() + whole.as_str().find('#').expect("INCLUDED holds `#`");
         let path = found.get(1).expect("INCLUDED has group 1").as_str();
-        counts
-            .entry((line_of(normalized, hash), Some(path)))
-            .or_default()
-            .0 += 1;
+        counts.entry((lines.at(hash), Some(path))).or_default().0 += 1;
     }
     counts
         .into_iter()
@@ -434,8 +483,12 @@ fn compare_paths(normalized: &str, reading: &Reading<'_>) -> Vec<(usize, String)
 }
 
 fn coverage(sources: &BTreeMap<String, String>, cases: &[(Text, Option<Value>)]) -> Vec<String> {
+    let mut named: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for key in sources.keys() {
+        named.entry(name(key)).or_default().push(key);
+    }
     let mut refused = Vec::new();
-    for (name, file) in cases {
+    for (case, file) in cases {
         let key = match file {
             Some(Value::String(file)) => file.to_str().filter(|key| sources.contains_key(*key)),
             _ => None,
@@ -444,33 +497,27 @@ fn coverage(sources: &BTreeMap<String, String>, cases: &[(Text, Option<Value>)])
             refused.push(match file {
                 Some(file) => format!(
                     "the GenMC case {} names the kernel file {}, which is no source the token comparison reads",
-                    name.repr(),
+                    case.repr(),
                     repr(file)
                 ),
                 None => format!(
                     "the GenMC case {} holds no kernel file, so the token comparison reads none of its sources",
-                    name.repr()
+                    case.repr()
                 ),
             });
             continue;
         };
-        for other in sources
-            .keys()
-            .filter(|other| *other != key && file_name(other) == file_name(key))
-        {
+        let other = named[name(key)].iter().find(|other| **other != key);
+        if let Some(other) = other {
             refused.push(format!(
                 "the GenMC case {} names the kernel file {}, and the compared source {} has the same file name, by which the judge credits a failure",
-                name.repr(),
+                case.repr(),
                 Text::from(key).repr(),
-                Text::from(other.as_str()).repr()
+                Text::from(*other).repr()
             ));
         }
     }
     refused
-}
-
-fn file_name(path: &str) -> &str {
-    path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
 #[cfg(test)]

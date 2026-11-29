@@ -5,7 +5,7 @@ use std::path::Path;
 use super::{Guard, Reading, guard};
 use crate::genmc::package_sources;
 use crate::json::{self, Text, Value};
-use crate::orderings::check::{GENMC, OBLIGATIONS, RC11, check};
+use crate::orderings::check::{CATALOG, GENMC, OBLIGATIONS, RC11, check};
 use crate::orderings::sites::EXTERNAL;
 use crate::orderings::sources::tests::{
     Plant, committed, package_of, planted_package, reader, root_of, top,
@@ -255,6 +255,21 @@ fn each_agreement_shape_reads_the_same_sites_and_passes() {
             1,
         ),
         ("a negated condition", "if !(a) { check!(b, c\"m\"); }\n", 1),
+        (
+            "a loop on a negated condition",
+            "while !(a) { check!(b, c\"m\"); }\n",
+            1,
+        ),
+        (
+            "a site in a group ahead of one at the top",
+            "fn f() { check!(a, c\"m\"); }\ncheck!(b, c\"n\");\n",
+            2,
+        ),
+        (
+            "an underscore before a bang inside an attribute",
+            "#[allow(\n_ !(x))] fn f() { check!(a, c\"m\"); }\n",
+            1,
+        ),
     ];
     for (label, text, count) in shapes {
         let sites = token_sites(text);
@@ -292,7 +307,7 @@ fn a_suffixed_string_or_a_raw_identifier_before_a_raw_string_reads_apart() {
 fn each_disagreement_is_refused_beside_a_control_that_passes() {
     let inner = "an invocation stands inside its group";
     let first_line = "the text starts with `#!` and not with `#![`";
-    let rows: [(&str, &str, Vec<String>, &str); 13] = [
+    let rows: [(&str, &str, Vec<String>, &str); 25] = [
         (
             "two pattern sites against one token site",
             "check!(a, c\"m\"); stringify!(check!(b, c\"m\"));\n",
@@ -370,6 +385,94 @@ fn each_disagreement_is_refused_beside_a_control_that_passes() {
             "fn f() { macro m { () => {} } { check!(a, c\"m\"); } }\n",
             vec![],
             "",
+        ),
+        (
+            "a name before a bang inside an attribute",
+            "#[allow(\nn !(x))] fn f() { check!(a, c\"m\"); }\n",
+            vec![pattern_credits(
+                2,
+                "m",
+                "another invocation stands on line 2",
+            )],
+            "#[allow(\n_ !(x))] fn f() { check!(a, c\"m\"); }\n",
+        ),
+        (
+            "a check among the tokens of gen!",
+            "gen!(check!(a, c\"x\"));\n",
+            vec![counted(1, 1, 0, "x")],
+            "check!(a, c\"x\");\n",
+        ),
+        (
+            "gen! on the line of a check",
+            "check!(a(), c\"declared\"); gen!(b(), c\"other\");\n",
+            vec![pattern_credits(
+                1,
+                "declared",
+                "another invocation stands on line 1",
+            )],
+            "check!(a(), c\"declared\");\ngen!(b(), c\"other\");\n",
+        ),
+        (
+            "a lone C string",
+            "check!(c\"m\");\n",
+            vec![counted(1, 1, 0, "m")],
+            "check!(true, c\"m\");\n",
+        ),
+        (
+            "a lone C string with a trailing comma",
+            "check!(c\"m\",);\n",
+            vec![counted(1, 1, 0, "m")],
+            "check!(true, c\"m\",);\n",
+        ),
+        (
+            "an invocation that spans the line of a site",
+            "glue!(\ncheck, !, (false, c\"other\")); check!(true, c\"m\");\n",
+            vec![pattern_credits(
+                2,
+                "m",
+                "the invocation on lines 1 to 2 spans line 2",
+            )],
+            "glue!(\ncheck, !, (false, c\"other\"));\ncheck!(true, c\"m\");\n",
+        ),
+        (
+            "a keyword before a rooted path",
+            "fn f(flag: bool) { if flag { return\n::core::line!(); } check!(true, c\"m\"); }\n",
+            vec![pattern_credits(
+                2,
+                "m",
+                "another invocation stands on line 2",
+            )],
+            "fn f(flag: bool) { if flag { return\n::core::line!(); }\ncheck!(true, c\"m\"); }\n",
+        ),
+        (
+            "a leading :: on the line above",
+            "::\ncheck!(a, c\"m\");\n",
+            vec![counted(1, 0, 1, "m")],
+            "::check!(a, c\"m\");\n",
+        ),
+        (
+            "a raw keyword as a macro name",
+            "r#match!(check!(a, c\"m\"));\n",
+            vec![counted(1, 1, 0, "m")],
+            "check!(a, c\"m\");\n",
+        ),
+        (
+            "a second check head on the line",
+            "fn f(x: bool) { 'check: loop { check!(b, c\"m\"); break 'check !(x); } }\n",
+            vec![tokens_credit(1, "m", "line 1 holds another `check` head")],
+            "fn f(x: bool) { 'check: loop { check!(b, c\"m\");\nbreak 'check !(x); } }\n",
+        ),
+        (
+            "the first differing pair by line ahead of message",
+            "check!(state == c\"b\");\ncheck!(state == c\"a\");\n",
+            vec![counted(1, 1, 0, "b")],
+            "check!(state, c\"b\");\ncheck!(state, c\"a\");\n",
+        ),
+        (
+            "a condition alone behind a line comment",
+            "// note\ncheck!(state == c\"wanted\");\n",
+            vec![counted(2, 1, 0, "wanted")],
+            "// note\rcheck!(state == c\"wanted\");\n",
         ),
     ];
     for (label, row, expected, control) in rows {
@@ -485,7 +588,13 @@ fn a_path_attribute_the_two_readings_read_apart_is_refused_beside_a_control_that
     };
     let key = "src/planted.rs";
     let missed = "kernels/src/planted.rs:1: a path attribute the include scanner misses".to_owned();
-    let rows: [(&str, &str, Vec<String>, &str); 6] = [
+    let depth = 20_000;
+    let deep = format!(
+        "#[{}path = \"spare.rs\"{}]\nmod m0;\n",
+        "cfg_attr(a, ".repeat(depth),
+        ")".repeat(depth)
+    );
+    let rows: [(&str, &str, Vec<String>, &str); 8] = [
         (
             "a lone carriage return ahead of it",
             "mod a {}\r#[path = \"spare.rs\"]\nmod m0;\n",
@@ -504,13 +613,13 @@ fn a_path_attribute_the_two_readings_read_apart_is_refused_beside_a_control_that
         (
             "a conditional attribute inside another",
             "#[cfg_attr(a, cfg_attr(b, path = \"spare.rs\"))]\nmod m0;\n",
-            vec![missed, attributes(key, 1, 0, 1, "spare.rs")],
+            vec![missed.clone(), attributes(key, 1, 0, 1, "spare.rs")],
             "#[path = \"spare.rs\"]\nmod m0;\n",
         ),
         (
             "two on one line",
             "#[path = \"spare.rs\"] mod m0; #[path = \"spare.rs\"] mod m1;\n",
-            vec![attributes(key, 1, 1, 2, "spare.rs")],
+            vec![missed.clone(), attributes(key, 1, 1, 2, "spare.rs")],
             "#[path = \"spare.rs\"] mod m0;\n#[path = \"spare.rs\"] mod m1;\n",
         ),
         (
@@ -525,28 +634,45 @@ fn a_path_attribute_the_two_readings_read_apart_is_refused_beside_a_control_that
             vec![attributes(key, 1, 0, 1, "spare.rs")],
             "#[path = \"spare.rs\"]\nmod m0;\n",
         ),
+        (
+            "a value that is no string literal",
+            "#[path = concat!(\"spare\", \".rs\")]\nmod m0;\n",
+            vec![
+                missed.clone(),
+                "kernels/src/planted.rs:1: the tokens read 1 and the include scan reads 0 path attributes with the text no text on this line".to_owned(),
+            ],
+            "#[path = \"spare.rs\"]\nmod m0;\n",
+        ),
+        (
+            "conditional attributes nested deeply",
+            deep.as_str(),
+            vec![missed, attributes(key, 1, 0, 1, "spare.rs")],
+            "#[path = \"spare.rs\"]\nmod m0;\n",
+        ),
     ];
     for (label, row, expected, control) in rows {
         let (report, code) = planted(row);
         assert_eq!(code, 1, "{label}: {report:?}");
-        assert_eq!(
-            guarded(&scope(&report)),
-            expected
-                .iter()
-                .filter(|sentence| !sentence.contains("scanner misses"))
-                .collect::<Vec<_>>(),
-            "{label}"
-        );
-        assert!(
-            expected
-                .iter()
-                .all(|sentence| scope(&report).contains(sentence)),
-            "{label}: {report:?}"
-        );
+        assert_eq!(scope(&report), expected, "{label}");
         let (report, code) = planted(control);
         assert_eq!(code, 0, "{label}'s control: {report:?}");
         assert!(scope(&report).is_empty(), "{label}'s control: {report:?}");
     }
+    let refused = "---\n---\n#[path = \"spare.rs\"]\nmod m0;\n";
+    let refusal = rust_tokens::read(refused).expect_err("the reader refuses a frontmatter block");
+    let (report, code) = planted(refused);
+    assert_eq!(code, 1, "{report:?}");
+    assert_eq!(
+        scope(&report),
+        [format!(
+            "kernels/src/planted.rs:{}: the token reader refuses the kernel source: {}",
+            refusal.line(),
+            refusal.reason()
+        )]
+    );
+    let (report, code) = planted("\n\n#[path = \"spare.rs\"]\nmod m0;\n");
+    assert_eq!(code, 0, "{report:?}");
+    assert!(scope(&report).is_empty(), "{report:?}");
     let (report, code) = planted("/*\n#[path = \"spare.rs\"]\n*/\n");
     assert_eq!(code, 1, "{report:?}");
     assert_eq!(
@@ -727,5 +853,167 @@ fn the_refusals_list_the_check_and_case_sentences_first_and_the_path_sentences_b
             "kernels/src/planted.rs:2: a path attribute the include scanner misses".to_owned(),
             attributes("src/planted.rs", 2, 0, 1, "spare.rs"),
         ]
+    );
+}
+
+fn refusals(report: &Value) -> Vec<(String, String)> {
+    let Value::Object(report) = report else {
+        panic!("the report is an object: {report:?}");
+    };
+    let Some(Value::Array(refusals)) = report.get("refusals") else {
+        panic!("the report lists refusals: {report:?}");
+    };
+    refusals
+        .iter()
+        .map(|refusal| match refusal {
+            Value::Object(refusal) => match (refusal.get("refusal"), refusal.get("message")) {
+                (Some(Value::String(kind)), Some(Value::String(message))) => {
+                    (kind.to_string(), message.to_string())
+                }
+                _ => panic!("a refusal holds a name and a message: {refusal:?}"),
+            },
+            _ => panic!("a refusal is an object: {refusal:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_crlf_inside_a_path_literal_is_refused_by_its_text_where_a_line_feed_passes() {
+    let key = "src/planted.rs";
+    let planted = |text: &str| {
+        let scratch = planted_package(&[], Some(text));
+        write(&package_of(&scratch).join("src/spare\n.rs"), "");
+        checked(&scratch, vec![])
+    };
+    let (report, code) = planted("#[path = \"spare\r\n.rs\"]\nmod m0;\n");
+    assert_eq!(code, 1, "{report:?}");
+    assert_eq!(
+        scope(&report),
+        [
+            attributes(key, 1, 1, 0, "spare\n.rs"),
+            attributes(key, 1, 0, 1, "spare\r\n.rs"),
+        ]
+    );
+    let (report, code) = planted("#[path = \"spare\n.rs\"]\nmod m0;\n");
+    assert_eq!(code, 0, "{report:?}");
+    assert!(scope(&report).is_empty(), "{report:?}");
+}
+
+#[test]
+fn a_second_source_with_the_name_of_a_kernel_outside_any_family_draws_the_guard_alone() {
+    let planted = |names: &[&str]| {
+        let scratch = planted_package(&[], Some(""));
+        for name in names {
+            write(&package_of(&scratch).join(name), "");
+        }
+        checked(&scratch, vec![])
+    };
+    let Value::Object(declared) = parsed(GENMC) else {
+        panic!("the declaration is an object");
+    };
+    let Some(Value::Object(cases)) = declared.get("cases") else {
+        panic!("the declaration holds cases");
+    };
+    let named_by = |file: &str| -> Vec<String> {
+        let file = Value::String(Text::from(file));
+        cases
+            .iter()
+            .filter(
+                |(_, case)| matches!(case, Value::Object(case) if case.get("file") == Some(&file)),
+            )
+            .map(|(name, _)| name.to_string())
+            .collect()
+    };
+    let sentences = |file: &str, other: &str| -> Vec<(String, String)> {
+        named_by(file)
+            .iter()
+            .map(|name| {
+                (
+                    "scope file".to_owned(),
+                    format!(
+                        "the GenMC case '{name}' names the kernel file '{file}', and the compared source '{other}' has the same file name, by which the judge credits a failure"
+                    ),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(named_by("src/qualification.rs").len(), 2);
+    let (report, code) = planted(&["extra/qualification.rs"]);
+    assert_eq!(code, 1, "{report:?}");
+    assert_eq!(
+        refusals(&report),
+        sentences("src/qualification.rs", "extra/qualification.rs")
+    );
+    let (report, code) = planted(&["extra/qualifications.rs"]);
+    assert_eq!(code, 0, "{report:?}");
+    assert!(refusals(&report).is_empty(), "{report:?}");
+    let (report, code) = planted(&[
+        "extra/qualification.rs",
+        "more/qualification.rs",
+        "zz/qualification.rs",
+    ]);
+    assert_eq!(code, 1, "{report:?}");
+    assert_eq!(
+        refusals(&report),
+        sentences("src/qualification.rs", "extra/qualification.rs")
+    );
+}
+
+#[test]
+fn the_guard_sentences_stand_ahead_of_a_row_refusal() {
+    let scratch = planted_package(&[], Some("check!(state == c\"w\");\n"));
+    let mut catalog = parsed(CATALOG);
+    let Value::Object(object) = &mut catalog else {
+        panic!("the catalog is an object");
+    };
+    let Some(Value::Array(rows)) = object.get_mut("rows") else {
+        panic!("the catalog holds rows");
+    };
+    rows.push(Value::Null);
+    let (report, code) = checked(&scratch, vec![(CATALOG, Plant::Text(json::dump(&catalog)))]);
+    assert_eq!(code, 1, "{report:?}");
+    let found = refusals(&report);
+    assert_eq!(
+        found.first(),
+        Some(&("scope file".to_owned(), counted(1, 1, 0, "w"))),
+        "{found:?}"
+    );
+    assert!(found.len() > 1, "{found:?}");
+    assert!(
+        found[1..].iter().all(|(kind, _)| kind != "scope file"),
+        "{found:?}"
+    );
+    assert_eq!(
+        found.last().map(|(kind, _)| kind.as_str()),
+        Some("row"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_deep_conditional_path_attribute_reads_on_a_small_stack() {
+    let depth = 4_000;
+    let text = format!(
+        "#[{}path = \"spare.rs\"{}]\nmod m0;\n",
+        "cfg_attr(a, ".repeat(depth),
+        ")".repeat(depth)
+    );
+    let sources = BTreeMap::from([("src/planted.rs".to_owned(), text)]);
+    let found = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn_scoped(scope, || {
+                guard(Path::new("kernels"), &sources, &sources, &[])
+            })
+            .expect("the thread starts")
+            .join()
+            .expect("the guard returns")
+    });
+    assert_eq!(
+        found,
+        Guard {
+            checks: vec![],
+            paths: vec![attributes("src/planted.rs", 1, 0, 1, "spare.rs")],
+        }
     );
 }

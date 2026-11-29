@@ -165,6 +165,23 @@ fn a_frontmatter_block_exits_1_with_the_readers_refusal() {
     let (code, messages) = planted(&fixture, &format!("\u{feff}{checks}"));
     assert_eq!(code, Some(1), "{messages:?}");
     assert_eq!(messages, [read(0, 1, "one", 1)]);
+    let repeated = "check!(a, c\"one\");\ncheck!(b, c\"one\");\n";
+    let shebang = "#!/usr/bin/env kernel\n";
+    let text = format!("{shebang}{block}{repeated}");
+    let refusal = rust_tokens::read(&text).expect_err("the reader refuses the block");
+    assert_eq!(refusal.line(), 2);
+    let (code, messages) = planted(&fixture, &text);
+    assert_eq!(code, Some(1), "{messages:?}");
+    assert_eq!(
+        messages,
+        [format!(
+            "{AT}:2: the token reader refuses the kernel source: {}",
+            refusal.reason()
+        )]
+    );
+    let (code, messages) = planted(&fixture, &format!("{shebang}{blank}{repeated}"));
+    assert_eq!(code, Some(0), "{messages:?}");
+    assert!(messages.is_empty(), "{messages:?}");
 }
 
 #[test]

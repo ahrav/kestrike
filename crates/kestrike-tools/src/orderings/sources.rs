@@ -1680,12 +1680,13 @@ pub fn references(
         .collect();
     let unproven = cases
         .iter()
-        .filter_map(|&(name, case)| match case {
-            Value::Object(case) => match case.get("expect") {
-                Some(Value::String(expect)) if *expect == "positive" => None,
-                _ => Some((name.clone(), case.get("file").cloned())),
-            },
-            _ => None,
+        .filter(|(name, _)| !positive[1].contains(*name))
+        .map(|&(name, case)| {
+            let file = match case {
+                Value::Object(case) => case.get("file").cloned(),
+                _ => None,
+            };
+            (name.clone(), file)
         })
         .collect();
     Ok(References {
