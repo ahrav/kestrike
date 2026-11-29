@@ -170,6 +170,116 @@ fn a_genmc_lane_past_its_deadline_gives_no_verdict_for_every_case() {
     );
 }
 
+thread_local! {
+    static LINKED: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// The lane call's stand-in that leaves a positive run's evidence for each case its command names,
+/// with the graph option of the case `LINKED` holds naming the evidence directory through the link
+/// `here`, and reports the lane's exit 0.
+fn spelled(
+    _: &Launch<'_>,
+    argv: &[OsString],
+    _: &Path,
+    env: Option<&[(OsString, OsString)]>,
+    _: Duration,
+    output: &Path,
+) -> Result<(Option<i32>, f64), Halt> {
+    std::fs::write(output, "").expect("the lane's output writes");
+    let evidence = env
+        .and_then(|env| env.iter().find(|(name, _)| name == "EVIDENCE"))
+        .map(|(_, value)| PathBuf::from(value))
+        .expect("the lane is given its evidence directory");
+    std::os::unix::fs::symlink(".", evidence.join("here")).expect("the link is made");
+    let linked = LINKED.with(std::cell::Cell::get);
+    for case in &argv[4..] {
+        let case = case.to_str().expect("a case name is UTF-8");
+        let graph = if linked == Some(case) {
+            evidence.join("here")
+        } else {
+            evidence.clone()
+        };
+        Lane::new(POSITIVE, POSITIVE_GRAPH, "0")
+            .of(case)
+            .write_under(&evidence, &declaration(), &graph);
+    }
+    Ok((Some(0), 1.0))
+}
+
+/// The cases one call of `genmc` judges under one lane call's evidence directory are held to the roots
+/// of the first: a case whose graph option names the directory through a link gets no verdict and no
+/// executions, and the cases before and behind it keep their verdicts, as every case does where no case
+/// is linked. A later call of `genmc` holds no roots of an earlier one, so the linked case judged first
+/// gives the roots there; and a case of an earlier lane call is held to its own call's roots alone.
+#[test]
+fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
+    let judged = |results: &[Value]| -> Vec<(String, Value)> {
+        results
+            .iter()
+            .map(|result| match result {
+                Value::Object(result) => (
+                    match result.get("result") {
+                        Some(Value::String(verdict)) => verdict.to_string(),
+                        other => panic!("a verdict, not {other:?}"),
+                    },
+                    result.get("executions").cloned().expect("a count"),
+                ),
+                _ => panic!("a result is an object"),
+            })
+            .collect()
+    };
+    let reason = |result: &Value| match result {
+        Value::Object(result) => result.get("reason").cloned().expect("a reason"),
+        _ => panic!("a result is an object"),
+    };
+    let survived = || ("survived".to_owned(), json::parse("3").expect("parses"));
+    let moved = || ("no verdict".to_owned(), Value::Null);
+    let away = |case: &str| {
+        Value::String(Text::from(
+            format!(
+                "the lane's build or command is not the declared one: {case} ran under another \
+                 evidence directory or checkout than the cases before it"
+            )
+            .as_str(),
+        ))
+    };
+    let cases = ["join-production", "credit-seq-empty", "terminal-own"].map(Text::from);
+    let row = Text::from("row00");
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    LINKED.with(|linked| linked.set(None));
+    let control = Scratch::new("weaken-roots-plain");
+    let mut runner = standing(&control, &launch, spelled, |_| {});
+    let mut runs: Runs = BTreeMap::new();
+    let plain = runner
+        .genmc(&cases, &Value::Null, Some(&row), &mut runs)
+        .expect("the lane is judged");
+    assert_eq!(judged(&plain), vec![survived(), survived(), survived()]);
+    LINKED.with(|linked| linked.set(Some("credit-seq-empty")));
+    let scratch = Scratch::new("weaken-roots-linked");
+    let mut runner = standing(&scratch, &launch, spelled, |_| {});
+    let mut runs: Runs = BTreeMap::new();
+    let first = runner
+        .genmc(&cases, &Value::Null, Some(&row), &mut runs)
+        .expect("the lane is judged");
+    assert_eq!(judged(&first), vec![survived(), moved(), survived()]);
+    assert_eq!(reason(&first[1]), away("credit-seq-empty"));
+    let again = runner
+        .genmc(&cases[1..], &Value::Null, Some(&row), &mut runs)
+        .expect("the lane's cases are judged again");
+    assert_eq!(judged(&again), vec![survived(), moved()]);
+    assert_eq!(reason(&again[1]), away("terminal-own"));
+    LINKED.with(|linked| linked.set(None));
+    let later = [
+        Text::from("credit-seq-empty"),
+        Text::from("credit-seq-pool1"),
+    ];
+    let other = runner
+        .genmc(&later, &Value::Null, Some(&row), &mut runs)
+        .expect("the second lane call is judged");
+    assert_eq!(judged(&other), vec![survived(), survived()]);
+}
+
 static PROFILE: std::sync::Mutex<Vec<OsString>> = std::sync::Mutex::new(Vec::new());
 
 /// The lane call's stand-in that records its command line and reports the deadline.

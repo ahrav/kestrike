@@ -22,7 +22,7 @@ use super::halt::Halt;
 use super::pins::{Pins, lane_env, overlay, pin, workflow_pins};
 use crate::environ::set;
 use crate::genmc::correspondence::check_correspondence;
-use crate::genmc::evidence::check_config;
+use crate::genmc::evidence::{Roots, check_config};
 use crate::genmc::input::listed;
 use crate::genmc::refusal::Error;
 use crate::genmc::transcription::check_transcription;
@@ -718,6 +718,12 @@ impl Runner<'_> {
     /// case once per plant into `runs`: the cases not yet run go to one lane call, with the profile
     /// [`profile`] chooses.
     ///
+    /// Of the cases this call judges under one lane call's evidence directory, the first whose outcome
+    /// carries [`Roots`] gives that lane call's roots. A later case of the same directory whose roots
+    /// differ gets no verdict and no executions, and a case with the first roots keeps its verdict. Cases
+    /// of two lane calls are compared with no roots but their own call's, and a later call of `genmc`
+    /// starts with no roots held.
+    ///
     /// Each of `cases` is one plain file-name component, as [`is_case_name`] holds it, before the lane
     /// starts and before any path is built from it: the lane names a directory of the kernel package and
     /// its evidence files after each case.
@@ -802,6 +808,7 @@ impl Runner<'_> {
             }
         }
         let mut results = Vec::new();
+        let mut first: BTreeMap<PathBuf, Roots> = BTreeMap::new();
         for case in cases {
             let ran = &runs[&("genmc", case.clone())];
             let (verdict, reason, executions) = if ran.code.is_none() {
@@ -824,15 +831,32 @@ impl Runner<'_> {
                     ran.exit.as_ref(),
                 )
                 .map_err(Halt::failed)?;
-                let executions = outcome
-                    .executions()
-                    .cloned()
-                    .map_or(Value::Null, Value::Integer);
-                (
-                    outcome.verdict().name(),
-                    outcome.reason().to_owned(),
-                    executions,
-                )
+                let moved = outcome.roots().is_some_and(|roots| {
+                    first
+                        .entry(ran.evidence.clone())
+                        .or_insert_with(|| roots.clone())
+                        != roots
+                });
+                if moved {
+                    (
+                        "no verdict",
+                        format!(
+                            "the lane's build or command is not the declared one: {named} ran under \
+                             another evidence directory or checkout than the cases before it"
+                        ),
+                        Value::Null,
+                    )
+                } else {
+                    let executions = outcome
+                        .executions()
+                        .cloned()
+                        .map_or(Value::Null, Value::Integer);
+                    (
+                        outcome.verdict().name(),
+                        outcome.reason().to_owned(),
+                        executions,
+                    )
+                }
             };
             let mut result = result_record("genmc", case, &ran.members, verdict, &reason);
             result.insert("executions", executions);

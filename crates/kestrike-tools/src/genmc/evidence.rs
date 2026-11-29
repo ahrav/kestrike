@@ -12,10 +12,40 @@ use super::refusal::{
 };
 use crate::genmc::is_file;
 use crate::json::{Object, Text, Value};
-use crate::paths::{joined, parent, resolve, walks_whole};
+use crate::paths::{joined, parent, parts, resolve, walks_whole};
 use crate::python::{equal, repr, str_of};
 
 const OPTION: &str = "--dump-error-graph=";
+
+/// The directory a case's command dumped its graph into and the checkout its manifest lies in, as the
+/// command wrote them. `graph` is the parent of the graph option's path, and `checkout` the parts of the
+/// manifest argument with as many last parts removed as the declared manifest has under the checkout
+/// root; an absolute path's root, `/` or `//`, is its first part. Both are read from the text alone as
+/// pure POSIX paths, so a link, a `..` step, a `//` root or a relative spelling gives other roots than
+/// the plain path, while redundant slashes, `.` steps and a trailing slash give the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Roots {
+    graph: String,
+    checkout: Vec<String>,
+}
+
+impl Roots {
+    pub fn graph(&self) -> &str {
+        &self.graph
+    }
+
+    pub fn checkout(&self) -> &[String] {
+        &self.checkout
+    }
+}
+
+/// The components of `path` behind those of `root`, where both texts have the same root and `root`'s
+/// components are the first of `path`'s, each component as [`parts`] reads it.
+fn relative_to<'p>(path: &'p str, root: &str) -> Option<Vec<&'p str>> {
+    let (path_root, names) = parts(path);
+    let (root_root, prefix) = parts(root);
+    (path_root == root_root && names.starts_with(&prefix)).then(|| names[prefix.len()..].to_vec())
+}
 
 const SHAPING_TABLES: [&str; 5] = ["profile", "target", "unstable", "patch", "source"];
 
@@ -150,26 +180,46 @@ fn resolved(path: &Path) -> Result<PathBuf, Error> {
     Ok(resolved)
 }
 
+/// The roots of the command `argv` where it is the declared one, and `None` where it is another. `depth`
+/// is the count of the manifest's parts under the checkout root.
 fn ran_declared(
     argv: &[String],
     record: &Value,
     options: &Value,
     graph: &Path,
     manifest: &Path,
-) -> Result<bool, Error> {
+    depth: usize,
+) -> Result<Option<Roots>, Error> {
     let [head @ .., graph_option, manifest_argument] = argv else {
-        return Ok(false);
+        return Ok(None);
     };
     let mut wanted = vec![member(member(record, "binary")?, "path")?.clone()];
     wanted.extend(listed(options, "the declared options")?.iter().cloned());
     if !equal(&strings(head), &Value::Array(wanted)) {
-        return Ok(false);
+        return Ok(None);
     }
     let Some(path) = graph_option.strip_prefix(OPTION) else {
-        return Ok(false);
+        return Ok(None);
     };
-    Ok(resolved(Path::new(path))?.as_os_str() == graph.as_os_str()
-        && resolved(Path::new(manifest_argument))?.as_os_str() == manifest.as_os_str())
+    if resolved(Path::new(path))?.as_os_str() != graph.as_os_str()
+        || resolved(Path::new(manifest_argument))?.as_os_str() != manifest.as_os_str()
+    {
+        return Ok(None);
+    }
+    let (root, names) = parts(manifest_argument);
+    let written: Vec<&str> = [root]
+        .into_iter()
+        .filter(|root| !root.is_empty())
+        .chain(names)
+        .collect();
+    let kept = written.len().saturating_sub(depth);
+    Ok(Some(Roots {
+        graph: parent(path),
+        checkout: written[..kept]
+            .iter()
+            .map(|&part| part.to_owned())
+            .collect(),
+    }))
 }
 
 /// `check_command` checks the recorded command and environment of case `name`. The command is the
@@ -179,15 +229,19 @@ fn ran_declared(
 ///
 /// The checkout root is resolved before the manifest's path is built from it, and the graph and manifest
 /// arguments are resolved before they are compared. Each comparison is of the resolved spellings, byte
-/// for byte, so a path with the root `//` differs from the same components under `/`.
+/// for byte, so a path with the root `//` differs from the same components under `/`. A declared command
+/// returns its [`Roots`], which every case of one lane run shares.
 ///
 /// # Errors
 ///
 /// `check_command` returns a tool failure for a command or environment mismatch, [`Error::Key`] for a
 /// member the declaration or the identity record lacks, [`Error::Type`] for a member of another JSON
-/// type, [`Error::Value`] for a recorded path whose resolution looks up a name that holds a NUL byte,
-/// [`Error::Runtime`] for a path whose lookup meets a link loop or links nested past
-/// [`crate::paths::DEPTH`], and [`Error::Os`] for another failed lookup.
+/// type, [`Error::Value`] for a recorded path whose resolution looks up a name that holds a NUL byte and
+/// for a declared package whose manifest lies outside the resolved checkout root, [`Error::Runtime`] for
+/// a path whose lookup meets a link loop or links nested past [`crate::paths::DEPTH`], and [`Error::Os`]
+/// for another failed lookup. The graph path, the declared package and then the checkout root are read
+/// first, for an absolute package as for a relative one, and a manifest outside the checkout root is
+/// refused ahead of every other member and argument.
 pub fn check_command(
     root: &Path,
     name: &str,
@@ -196,25 +250,38 @@ pub fn check_command(
     argv: &[String],
     env: &Object,
     evidence: &Path,
-) -> Result<(), Error> {
+) -> Result<Roots, Error> {
     let graph = resolved(&evidence.join(format!("genmc-{name}.dot")))?;
     let package = string(member(expected, "package")?, "the declared package")?;
     let tail = joined(
         &joined(&parent(package), &format!("run-{name}")),
         "Cargo.toml",
     );
-    let manifest = if tail.starts_with('/') {
-        PathBuf::from(tail)
+    let checkout = resolved(root)?;
+    let (manifest, depth) = if tail.starts_with('/') {
+        let Some(under) = checkout
+            .to_str()
+            .and_then(|checkout| relative_to(&tail, checkout))
+        else {
+            return Err(Error::Value(format!(
+                "{} is not in the subpath of {} OR one path is relative and the other is absolute.",
+                Text::from(tail.as_str()).repr(),
+                Text::from_os(checkout.as_os_str()).repr()
+            )));
+        };
+        let depth = under.len();
+        (PathBuf::from(tail), depth)
     } else {
-        let mut manifest = resolved(root)?.into_os_string();
+        let depth = parts(&tail).1.len();
+        let mut manifest = checkout.into_os_string();
         if !manifest.as_bytes().ends_with(b"/") {
             manifest.push("/");
         }
         manifest.push(tail);
-        PathBuf::from(manifest)
+        (PathBuf::from(manifest), depth)
     };
     let options = member(expected, "options")?;
-    if !ran_declared(argv, record, options, &graph, &manifest)? {
+    let Some(roots) = ran_declared(argv, record, options, &graph, &manifest, depth)? else {
         let mut joined = Vec::new();
         let declared = listed(options, "the declared options")?;
         for item in declared.iter() {
@@ -230,7 +297,7 @@ pub fn check_command(
             graph.display(),
             manifest.display()
         )));
-    }
+    };
     let rustc = member(record, "rustc")?;
     let mut pinned = Object::new();
     pinned.insert("CASE", Value::String(name.into()));
@@ -249,7 +316,7 @@ pub fn check_command(
             repr(&pinned)
         )));
     }
-    Ok(())
+    Ok(roots)
 }
 
 #[cfg(test)]

@@ -12,7 +12,7 @@ use regex::Regex;
 
 use crate::classes::{SPACE, compiled};
 use crate::genmc::case::judge_case;
-use crate::genmc::evidence::{check_command, check_config};
+use crate::genmc::evidence::{Roots, check_command, check_config};
 use crate::genmc::is_file;
 use crate::genmc::read_text;
 use crate::genmc::refusal::{
@@ -176,11 +176,14 @@ pub fn identity_record(evidence: &Path) -> Result<Value, Error> {
     Ok(record)
 }
 
+/// The judgment of one GenMC case. A case whose command check passed carries the [`Roots`] its command
+/// names, whatever its verdict.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
     verdict: Verdict,
     reason: String,
     executions: Option<Integer>,
+    roots: Option<Roots>,
 }
 
 impl Outcome {
@@ -189,7 +192,19 @@ impl Outcome {
             verdict: Verdict::NoVerdict,
             reason,
             executions: None,
+            roots: None,
         }
+    }
+
+    fn under(self, roots: Roots) -> Self {
+        Self {
+            roots: Some(roots),
+            ..self
+        }
+    }
+
+    pub fn roots(&self) -> Option<&Roots> {
+        self.roots.as_ref()
     }
 
     pub fn verdict(&self) -> Verdict {
@@ -210,7 +225,7 @@ fn checked_command(
     declared: &Value,
     case: &str,
     evidence: &Path,
-) -> Result<(), Error> {
+) -> Result<Roots, Error> {
     check_config(evidence)?;
     let mut env = Object::new();
     let env_text = read_strict(&evidence.join(format!("genmc-{case}.env")))?;
@@ -237,9 +252,9 @@ fn checked_command(
 ///
 /// A refusal, an OS error, a value error or a missing member of the configuration and command check,
 /// and a refusal or an OS error of each attempt, become a no-verdict reason. `genmc_result` returns
-/// every other error: a link loop at the graph path, nesting past [`crate::json::MAX_DEPTH`] in the
-/// identity record, a type error of the declaration, and a failed read or bytes that are no UTF-8 in
-/// the intrinsics file.
+/// every other error: a link loop at the graph path or the checkout root, nesting past
+/// [`crate::json::MAX_DEPTH`] in the identity record, a type error of the declaration, and a failed read
+/// or bytes that are no UTF-8 in the intrinsics file.
 pub fn genmc_result(
     root: &Path,
     declared: &Value,
@@ -257,15 +272,15 @@ pub fn genmc_result(
     if !is_file(&evidence.join("identity.json")).map_err(Error::Os)? {
         return Ok(Outcome::none("the lane left no output".to_owned()));
     }
-    match checked_command(root, declared, case, evidence) {
-        Ok(()) => {}
+    let roots = match checked_command(root, declared, case, evidence) {
+        Ok(roots) => roots,
         Err(error @ (Error::Refusal(_) | Error::Os(_) | Error::Value(_) | Error::Key(_))) => {
             return Ok(Outcome::none(format!(
                 "the lane's build or command is not the declared one: {error}"
             )));
         }
         Err(error) => return Err(error),
-    }
+    };
     let check_log = evidence.join(format!("check-{case}.txt"));
     let rebuilt = |check_log: &Path| -> Result<bool, Error> {
         Ok(match open_file(check_log).map_err(Error::Os)? {
@@ -274,12 +289,10 @@ pub fn genmc_result(
         })
     };
     if planted && !rebuilt(&check_log)? {
-        return Ok(Outcome::none(
-            "no evidence that the kernel rebuilt".to_owned(),
-        ));
+        return Ok(Outcome::none("no evidence that the kernel rebuilt".to_owned()).under(roots));
     }
     let Some(code) = code else {
-        return Ok(Outcome::none("no exit code".to_owned()));
+        return Ok(Outcome::none("no exit code".to_owned()).under(roots));
     };
     let text = read_replaced(&evidence.join(format!("genmc-{case}.txt"))).map_err(Error::Os)?;
     let called = evidence.join(format!("genmc-{case}.intrinsics"));
@@ -321,13 +334,14 @@ pub fn genmc_result(
                         str_of(member(declaration, "expect")?)
                     ),
                     executions: Some(judged.executions().clone()),
+                    roots: Some(roots),
                 });
             }
             Err(error @ (Error::Refusal(_) | Error::Os(_))) => reasons.push(error.to_string()),
             Err(error) => return Err(error),
         }
     }
-    Ok(Outcome::none(reasons.join("; ")))
+    Ok(Outcome::none(reasons.join("; ")).under(roots))
 }
 
 #[cfg(test)]

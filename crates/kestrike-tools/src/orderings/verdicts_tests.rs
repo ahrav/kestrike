@@ -18,8 +18,9 @@ const RUN_TEST: &str =
     "storage::fill_model::two_owners_on_one_key_and_a_servicer_observing_the_run";
 const FILL_MODEL: &str = "crates/kestrike/src/storage/fill_model.rs";
 
-/// The files the GenMC lane writes for one case.
+/// The files the GenMC lane writes for one case, `join-production` unless `case` names another.
 pub(crate) struct Lane<'a> {
+    case: &'a str,
     text: &'a str,
     graph: &'a str,
     code: &'a str,
@@ -33,6 +34,7 @@ pub(crate) struct Lane<'a> {
 impl<'a> Lane<'a> {
     pub(crate) fn new(text: &'a str, graph: &'a str, code: &'a str) -> Self {
         Self {
+            case: CASE,
             text,
             graph,
             code,
@@ -44,22 +46,34 @@ impl<'a> Lane<'a> {
         }
     }
 
+    /// The same files for the case `case`.
+    pub(crate) fn of(self, case: &'a str) -> Self {
+        Self { case, ..self }
+    }
+
     pub(crate) fn write(&self, evidence: &Path, declared: &Value) {
+        self.write_under(evidence, declared, evidence);
+    }
+
+    /// `write_under` writes the files into `evidence` with a recorded command whose graph option names
+    /// the directory `graph`.
+    pub(crate) fn write_under(&self, evidence: &Path, declared: &Value, graph: &Path) {
+        let case = self.case;
         let file = |name: &str, text: &str| {
             fs::write(evidence.join(name), text).expect("the lane's file writes");
         };
-        file(&format!("genmc-{CASE}.txt"), self.text);
-        file(&format!("genmc-{CASE}.exit"), &format!("{}\n", self.code));
-        file(&format!("genmc-{CASE}.dot"), self.graph);
+        file(&format!("genmc-{case}.txt"), self.text);
+        file(&format!("genmc-{case}.exit"), &format!("{}\n", self.code));
+        file(&format!("genmc-{case}.dot"), self.graph);
         let check = if self.check {
             "    Checking genmc-kernels v0.0.0\n"
         } else {
             ""
         };
-        file(&format!("check-{CASE}.txt"), check);
+        file(&format!("check-{case}.txt"), check);
         if let Some(intrinsics) = self.intrinsics {
             file(
-                &format!("genmc-{CASE}.intrinsics"),
+                &format!("genmc-{case}.intrinsics"),
                 &format!("{}\n", intrinsics.join("\n")),
             );
         }
@@ -69,15 +83,15 @@ impl<'a> Lane<'a> {
         let argv = self
             .argv
             .clone()
-            .unwrap_or_else(|| default_argv(evidence, declared));
+            .unwrap_or_else(|| argv_under(graph, declared, case));
         file(
-            &format!("genmc-{CASE}.argv"),
+            &format!("genmc-{case}.argv"),
             &format!("{}\n", argv.join("\n")),
         );
         file(
-            &format!("genmc-{CASE}.env"),
+            &format!("genmc-{case}.env"),
             &format!(
-                "CASE={CASE}\nRUSTUP_TOOLCHAIN=nightly-2026-07-27\nRUSTC=/toolchain/bin/rustc\n\
+                "CASE={case}\nRUSTUP_TOOLCHAIN=nightly-2026-07-27\nRUSTC=/toolchain/bin/rustc\n\
                  RUSTC_WRAPPER=\nRUSTC_WORKSPACE_WRAPPER=\n"
             ),
         );
@@ -85,13 +99,18 @@ impl<'a> Lane<'a> {
 }
 
 fn default_argv(evidence: &Path, declared: &Value) -> Vec<String> {
+    argv_under(evidence, declared, CASE)
+}
+
+/// The lane's command for `case`, its graph option in the directory `evidence`.
+fn argv_under(evidence: &Path, declared: &Value, case: &str) -> Vec<String> {
     let Value::Object(declared) = declared else {
         panic!("the declaration is an object");
     };
     let Some(Value::Array(options)) = declared.get("options") else {
         panic!("the declaration holds options");
     };
-    let manifest = root().join(format!("verification/genmc/packages/run-{CASE}/Cargo.toml"));
+    let manifest = root().join(format!("verification/genmc/packages/run-{case}/Cargo.toml"));
     let mut argv = vec!["/genmc/build/bin/genmc".to_owned()];
     argv.extend(options.iter().map(|option| match option {
         Value::String(option) => option.to_string(),
@@ -99,7 +118,7 @@ fn default_argv(evidence: &Path, declared: &Value) -> Vec<String> {
     }));
     argv.push(format!(
         "--dump-error-graph={}",
-        evidence.join(format!("genmc-{CASE}.dot")).display()
+        evidence.join(format!("genmc-{case}.dot")).display()
     ));
     argv.push(manifest.display().to_string());
     argv
@@ -736,8 +755,9 @@ type CommandRow<'l, 'd> = (
 /// A declaration without `options` gives no verdict with the missing key, a recorded path whose
 /// resolution looks up a name with a NUL byte gives no verdict as a value error, a NUL in a component
 /// the resolution leaves unread behind a self-link and a later `..` cancels leaves the command the
-/// declared one, and the kill attempt reads the package of the declaration file under the root, apart
-/// from the package the command check reads from `declared`.
+/// declared one, a declared package outside the checkout gives no verdict as a value error with the
+/// manifest and the checkout root, and the kill attempt reads the package of the declaration file under
+/// the root, apart from the package the command check reads from `declared`.
 #[test]
 fn a_genmc_command_check_quotes_its_key_and_value_errors() {
     let declared = declaration();
@@ -796,6 +816,16 @@ fn a_genmc_command_check_quotes_its_key_and_value_errors() {
             evidence.display()
         )
     };
+    let Value::Object(mut away) = declared.clone() else {
+        panic!("the declaration is an object");
+    };
+    away.insert("package", Value::String("/kernels/pkg".into()));
+    let away = Value::Object(away);
+    let outside = format!(
+        "the lane's build or command is not the declared one: '/kernels/run-{CASE}/Cargo.toml' is not \
+         in the subpath of '{}' OR one path is relative and the other is absolute.",
+        root().display()
+    );
     #[rustfmt::skip]
     let rows: Vec<CommandRow<'_, '_>> = vec![
         (Lane::new(POSITIVE, POSITIVE_GRAPH, "0"), &declared, 3, Box::new(nul_graph), (Verdict::NoVerdict, nul.to_owned(), None)),
@@ -805,6 +835,8 @@ fn a_genmc_command_check_quotes_its_key_and_value_errors() {
          (Verdict::Survived, "judge_case accepts the positive declaration".to_owned(), Some(3))),
         (Lane::new(&killing, &killing_graph, "42"), &moved, 4, Box::new(move |_| other.display().to_string()),
          (Verdict::Killed, "judge_case accepts the violation declaration".to_owned(), Some(0))),
+        (Lane::new(POSITIVE, POSITIVE_GRAPH, "0"), &away, 4, Box::new(|_| format!("/kernels/run-{CASE}/Cargo.toml")),
+         (Verdict::NoVerdict, outside, None)),
     ];
     for (lane, declared, at, argument, wanted) in rows {
         let scratch = Scratch::new("genmc-command");
