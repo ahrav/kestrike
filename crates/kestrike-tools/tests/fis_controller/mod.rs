@@ -10,6 +10,10 @@
 //!
 //! The cases of the call and what it reads: the real call in [`aws`], the reply readers in
 //! [`replies`], the target check in [`targets`], and the template and the binding in [`template`].
+//!
+//! The cases of the template's end behind a run: the discovery and the deletion in [`deletion`],
+//! the listing of the deleted template's experiments in [`listing`], and the binding of a start the
+//! listing names in [`late_start`].
 
 #![cfg(target_os = "linux")]
 
@@ -18,8 +22,11 @@ mod bounds;
 mod budget;
 mod close;
 mod deadlines;
+mod deletion;
 mod fakes;
 mod lane_case;
+mod late_start;
+mod listing;
 mod marker;
 mod marks;
 mod reads;

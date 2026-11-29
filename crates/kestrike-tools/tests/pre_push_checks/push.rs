@@ -27,10 +27,12 @@
 //! `STUB_LOG.args`, and its physical working directory to `STUB_LOG.cwd`, and exits with the value of
 //! `STUB_CARGO`, or 0.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -158,6 +160,8 @@ pub fn executable(path: &Path, text: &str) {
         .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
         .arg(path)
         .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("the program's writer starts");
     writer
@@ -166,8 +170,15 @@ pub fn executable(path: &Path, text: &str) {
         .expect("the writer's standard input is a pipe")
         .write_all(text.as_bytes())
         .expect("the program's text reaches the writer");
-    let status = writer.wait().expect("the program's writer is reaped");
-    assert!(status.success(), "the program is written: {status}");
+    let written = writer
+        .wait_with_output()
+        .expect("the program's writer is reaped");
+    assert!(
+        written.status.success(),
+        "the program is written: {}: {}",
+        written.status,
+        String::from_utf8_lossy(&written.stderr)
+    );
 }
 
 /// One run of the tool: its exit code and both streams.
@@ -307,13 +318,8 @@ impl Fixture {
 
     /// `git` runs `git args`, fails the case unless it passes, and returns its trimmed standard output.
     pub fn git(&self, args: &[&str]) -> String {
-        let output = self.command("git").args(args).output().expect("git starts");
-        assert!(
-            output.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout)
+        let stdout = git_passes(&|| self.command("git"), args);
+        String::from_utf8(stdout)
             .expect("git writes UTF-8")
             .trim()
             .to_owned()
@@ -482,7 +488,8 @@ impl Fixture {
     /// `worktrees` counts the worktrees `git worktree list` names, the repository's own included.
     pub fn worktrees(&self) -> usize {
         self.git(&["worktree", "list", "--porcelain"])
-            .matches("worktree ")
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
             .count()
     }
 
@@ -723,4 +730,142 @@ pub fn signal(pid: u32, signal: i32) {
     let pid = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
     // SAFETY: `kill` takes two integers and touches no memory of the caller.
     assert_eq!(unsafe { libc::kill(pid, signal) }, 0, "the signal is sent");
+}
+
+/// The records between the opening bracket and `last` keep an edit at each end of the file in a diff hunk
+/// of its own.
+pub fn records() -> String {
+    let rows: String = (0..12)
+        .map(|at| format!("  {{\"id\": \"r{at}\"}},\n"))
+        .collect();
+    format!("[\n{rows}  {{\"id\": \"last\"}}\n]\n")
+}
+
+/// Eight functions keep the line [`hunks`] stages above them and the test it adds below them in separate
+/// hunks.
+pub fn cases() -> String {
+    (0..8)
+        .map(|at| format!("def test_{at}():\n    pass\n\n\n"))
+        .collect()
+}
+
+/// Each entry holds a repository-relative path, its worktree text and its staged text, in that order.
+pub struct Hunks([(&'static str, String, String); 2]);
+
+/// `staged_line` opens the staged hunk of the test file. Each worktree text differs from its staged text
+/// at the file's end alone, so the staged and the unstaged diff are both non-empty and touch different
+/// lines.
+pub fn hunks(staged_line: &str) -> Hunks {
+    let records = records().replacen("[\n", "[\n  {\"id\": \"staged\"},\n", 1);
+    let cases = format!("{staged_line}\n{}", cases());
+    Hunks([
+        (
+            "obligations.json",
+            records.replace("{\"id\": \"last\"}", "{\"id\": \"unstaged\"}"),
+            records,
+        ),
+        (
+            "test_cases.py",
+            format!("{cases}def test_unstaged():\n    pass\n"),
+            cases,
+        ),
+    ])
+}
+
+fn git_passes(git: &dyn Fn() -> Command, args: &[&str]) -> Vec<u8> {
+    let output = git().args(args).output().expect("git starts");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+/// `git` prepares a Git command in the repository at `top`. Besides the two hunks, the untracked file and
+/// both index flags of `flagged.txt` are parts of the state a refused hook leaves as it found them.
+pub fn split_hunks(top: &Path, git: &dyn Fn() -> Command, hunks: &Hunks) {
+    for (name, _, staged) in &hunks.0 {
+        fs::write(top.join(name), staged).expect("the staged text is written");
+    }
+    let mut add = vec!["add", "--"];
+    add.extend(hunks.0.iter().map(|(name, _, _)| *name));
+    git_passes(git, &add);
+    for (name, worktree, _) in &hunks.0 {
+        fs::write(top.join(name), worktree).expect("the worktree text is written");
+    }
+    fs::write(top.join("untracked.txt"), "untracked\n").expect("the untracked file is written");
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        git_passes(git, &["update-index", flag, "--", "flagged.txt"]);
+    }
+}
+
+/// Each part's name maps to its bytes in one reading.
+pub type State = BTreeMap<String, Vec<u8>>;
+
+pub fn index_and_worktree(top: &Path, git: &dyn Fn() -> Command) -> State {
+    let mut state = State::new();
+    for (part, args) in [
+        ("HEAD", &["rev-parse", "HEAD"][..]),
+        ("index", &["ls-files", "--stage", "-z"]),
+        ("flags", &["ls-files", "-v", "-z"]),
+        ("staged", &["diff", "--cached", "--binary"]),
+        ("unstaged", &["diff", "--binary"]),
+        (
+            "status",
+            &[
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "-z",
+                "--untracked-files=all",
+            ],
+        ),
+        ("stashes", &["stash", "list"]),
+        ("refs", &["for-each-ref"]),
+    ] {
+        state.insert(part.to_owned(), git_passes(git, args));
+    }
+    entries(top, ".", &mut state);
+    state
+}
+
+pub fn entries(top: &Path, label: &str, state: &mut State) {
+    let mut dirs = vec![top.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let listed =
+            fs::read_dir(&dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
+        for entry in listed {
+            let path = entry.expect("the directory lists").path();
+            if dir == top && path.file_name() == Some(".git".as_ref()) {
+                continue;
+            }
+            let status = fs::symlink_metadata(&path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            let mut value = format!("{:o} ", status.mode()).into_bytes();
+            let kind = status.file_type();
+            if kind.is_symlink() {
+                let target = fs::read_link(&path).expect("the link reads");
+                value.extend_from_slice(target.as_os_str().as_bytes());
+            } else if kind.is_file() {
+                value.extend(fs::read(&path).expect("the file reads"));
+            } else if kind.is_dir() {
+                dirs.push(path.clone());
+            }
+            let name = path
+                .strip_prefix(top)
+                .expect("the walk stays below the top");
+            let name = name.to_str().expect("each path is UTF-8");
+            state.insert(format!("{label}/{name}"), value);
+        }
+    }
+}
+
+pub fn changed(before: &State, after: &State) -> Vec<String> {
+    let parts: std::collections::BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    parts
+        .into_iter()
+        .filter(|part| before.get(*part) != after.get(*part))
+        .cloned()
+        .collect()
 }

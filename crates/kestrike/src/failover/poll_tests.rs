@@ -13,7 +13,8 @@ use crate::failover::retire::{Admitted, Retirement, Role, Stale, Target, Trigger
 use crate::storage::store::{Key, Refusal, StoreError};
 use crate::storage::store_tests::{client, record, seeded, shard};
 
-const FOREIGN: &str = "i-0fffffffffffffff0";
+/// An instance no check admits.
+pub(crate) const FOREIGN: &str = "i-0fffffffffffffff0";
 
 pub(crate) fn listed(ids: &[&str]) -> Vec<String> {
     ids.iter().map(|id| (*id).to_owned()).collect()
@@ -27,7 +28,8 @@ pub(crate) fn owner() -> Holder {
     }
 }
 
-fn standby() -> Holder {
+/// The holder of the baseline record's spare volume.
+pub(crate) fn standby() -> Holder {
     let (volume, host) = record().spare.unwrap();
     Holder {
         volume,
@@ -63,7 +65,8 @@ pub(crate) fn volume(state: VolumeState, host: Host) -> VolumeRecord {
     }
 }
 
-fn idle() -> VolumeRecord {
+/// The spare's fresh volume record, with the standby's one attach.
+pub(crate) fn idle() -> VolumeRecord {
     VolumeRecord {
         volume: standby().volume,
         ..volume(VolumeState::Fresh, standby().host)
@@ -77,12 +80,14 @@ pub(crate) fn serving() -> ShardRecord {
     }
 }
 
-fn retired(holder: &Holder, role: Role, target: Target, trigger: Trigger) -> Verdict {
+/// The retirement `trigger` requests for `holder`'s volume in `role` under `target`.
+pub(crate) fn retired(holder: &Holder, role: Role, target: Target, trigger: Trigger) -> Verdict {
     Verdict::Retire(Retirement::new(holder.volume, role, target, trigger).unwrap())
 }
 
-/// The owner's poll over `reads` with the own pair holding alone, admitted at entry 0.
-fn polled(
+/// The owner's poll over `reads` with the own pair holding alone, or with the refusal `report` names, admitted at
+/// entry 0.
+pub(crate) fn polled(
     holder: &Holder,
     target: Target,
     report: Result<(), NotSole>,
@@ -1208,7 +1213,8 @@ fn the_client_refuses_an_admitted_active_retirement_and_writes_nothing() {
 }
 
 const OWN: &str = "i-0123456789abcdef0";
-const STANDBY: &str = "i-0bbbbbbbbbbbbbbb0";
+/// The instance of the owner's bound standby at `standby_host`.
+pub(crate) const STANDBY: &str = "i-0bbbbbbbbbbbbbbb0";
 const SECOND: &str = "i-0ccccccccccccccc0";
 
 pub(crate) fn wide() -> Bounds {
@@ -1239,7 +1245,8 @@ fn unknown_pair() -> Pair {
     pair(9, 1, 9)
 }
 
-fn standby_host() -> Host {
+/// The host of the owner's first bound standby.
+pub(crate) fn standby_host() -> Host {
     Host::new(record().owner.get() + 100).unwrap()
 }
 

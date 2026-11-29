@@ -220,7 +220,9 @@ fn a_disarm_that_wins_the_locked_race_prevents_containment_past_the_deadline() {
 }
 
 /// The expiry reaches the worker first and its containment is gated: the
-/// drop blocks until the gate opens, then returns with the worker joined.
+/// drop blocks until the gate opens, then returns with the worker joined,
+/// and the dropping thread reads containment as returned once its drop
+/// returns.
 #[test]
 fn an_expiry_that_wins_the_locked_race_contains_and_blocks_the_drop_until_the_gate_opens() {
     let (open, gate) = mpsc::channel();
@@ -235,9 +237,12 @@ fn an_expiry_that_wins_the_locked_race_contains_and_blocks_the_drop_until_the_ga
     );
     assert_eq!(*observer.expired_at_entry.lock().unwrap(), [true]);
     let (dropped, dropping) = mpsc::channel();
+    let contained = observer.clone();
     thread::spawn(move || {
         drop(watchdog);
-        dropped.send(()).unwrap();
+        dropped
+            .send(contained.returned.load(Ordering::Acquire))
+            .unwrap();
     });
     assert_eq!(
         dropping.recv_timeout(SETTLE),
@@ -246,8 +251,11 @@ fn an_expiry_that_wins_the_locked_race_contains_and_blocks_the_drop_until_the_ga
     );
     assert!(!observer.returned.load(Ordering::Acquire));
     open.send(()).unwrap();
-    assert_eq!(dropping.recv_timeout(BOUND), Ok(()));
-    assert!(observer.returned.load(Ordering::Acquire));
+    assert_eq!(
+        dropping.recv_timeout(BOUND),
+        Ok(true),
+        "containment has returned when the drop returns"
+    );
     assert_eq!(observer.entries(), 1);
 }
 
