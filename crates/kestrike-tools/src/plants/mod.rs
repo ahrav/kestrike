@@ -76,9 +76,10 @@ pub use publish::{
 pub use record::{FIELDS, Plant, RECORD_BOUND};
 pub(crate) use removal::remove;
 pub use rerun::{HelperVerdict, Rerun, judge_rerun};
+pub(crate) use run::progress;
 pub(crate) use run::said;
 pub(crate) use run::stands;
-pub use run::{Remained, Run};
+pub use run::{Progress, Remained, Run};
 pub use seed::Manifest;
 pub use status::{Runs, profile_runs};
 pub use store::{SCORE, STORE};

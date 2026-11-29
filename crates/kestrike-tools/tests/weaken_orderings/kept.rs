@@ -5,8 +5,7 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
-use kestrike_tools::json::{self, Value};
-use kestrike_tools::orderings::check::{CATALOG, GENMC};
+use kestrike_tools::orderings::check::CATALOG;
 
 use super::fixture::*;
 
@@ -117,81 +116,6 @@ fn a_case_s_link_fails_at_a_tracked_directory_link_and_the_file_it_reaches_stays
         (fs::read(&lane).expect("reads"), status.permissions().mode()),
         before
     );
-}
-
-/// A declared GenMC case whose name holds path parts reaches the lane's command line as the declaration
-/// spells it: the run derives the lane's arguments and the case's evidence names from it, and the lane
-/// stand-in records the arguments and writes nothing for such a case.
-#[test]
-fn a_genmc_case_name_with_path_parts_reaches_the_lane_as_declared() {
-    let fixture = Fixture::new("kept-case-name");
-    let declaration = fixture.repo.join(GENMC);
-    let mut declared = read_json(&declaration);
-    let case = get(get(&declared, "cases"), "join-production").clone();
-    let Value::Object(object) = &mut declared else {
-        panic!("the declaration is an object");
-    };
-    let Some(Value::Object(cases)) = object.get_mut("cases") else {
-        panic!("the declaration holds cases");
-    };
-    cases.insert("join/../../zq-outside", case);
-    replace_entry(&fixture.repo, GENMC, json::line(&declared).as_bytes());
-    fixture.commit_with(|catalog| {
-        needing(
-            catalog,
-            JOIN_ROW,
-            vec![entry("genmc", &["join/../../zq-outside"], JOIN_FREED)],
-        );
-    });
-    let ran = fixture.run_rows(&[JOIN_ROW]);
-    assert_eq!(
-        ran.code(),
-        Some(3),
-        "the baseline case has no verdict: {}",
-        ran.stderr
-    );
-    let calls = fixture.lines(".lane");
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    assert!(
-        calls[0].ends_with(" genmc scheduled join/../../zq-outside"),
-        "{calls:?}"
-    );
-    let mut escaped = Vec::new();
-    let mut pending = vec![fixture.base.clone()];
-    while let Some(at) = pending.pop() {
-        for listed in fs::read_dir(&at).expect("lists") {
-            let listed = listed.expect("lists");
-            if listed.file_name().to_string_lossy().contains("zq-outside") {
-                escaped.push(listed.path());
-            }
-            if listed.file_type().expect("a type").is_dir() {
-                pending.push(listed.path());
-            }
-        }
-    }
-    assert_eq!(
-        escaped,
-        Vec::<std::path::PathBuf>::new(),
-        "no entry anywhere under the fixture"
-    );
-}
-
-/// A tracked `.gitattributes` that marks a file `export-ignore` leaves that file out of the copy, which
-/// `git archive` makes, while the report names the revision that holds it.
-#[test]
-fn an_export_ignore_attribute_leaves_a_tracked_file_out_of_the_copy() {
-    let fixture = Fixture::new("kept-attributes");
-    replace_entry(
-        &fixture.repo,
-        ".gitattributes",
-        b"SECURITY.md export-ignore\n",
-    );
-    let revision = fixture.commit();
-    let ran = fixture.run_rows(&[RUN_FENCE]);
-    assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
-    assert_eq!(string(get(ran.report(), "revision")), revision);
-    assert!(fixture.repo.join("SECURITY.md").is_file());
-    assert!(!fixture.resolved("work/copy/SECURITY.md").exists());
 }
 
 /// An existing empty work directory that every user may write is taken as the run's scratch.

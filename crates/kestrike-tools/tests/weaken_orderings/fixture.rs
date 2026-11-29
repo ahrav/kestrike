@@ -59,7 +59,9 @@ pub fn depart_tests() -> Vec<String> {
 pub fn run_site() -> (String, usize) {
     let top = top();
     let read = |path: &str| read_source(&top, path);
-    loom_site(&run_tests()[0], RUN_FAILURE, &read).expect("the failure has one site")
+    loom_site(&run_tests()[0], RUN_FAILURE, &top, &read)
+        .expect("the model source stands in the checkout")
+        .expect("the failure has one site")
 }
 
 pub fn run_at() -> String {

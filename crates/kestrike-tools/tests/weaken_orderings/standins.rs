@@ -6,8 +6,12 @@
 //! while the scoped files hold the digest that the run's first call wrote to `STUB_PLAN.seen`, the
 //! `planted` mode once they differ. `cargo` appends each call's arguments, directory and shaping
 //! environment as a JSON line to `STUB_PLAN.env` and each test it runs to `STUB_PLAN.log`; the lane
-//! appends each call to `STUB_PLAN.lane`. A stand-in that panics writes its role, its arguments and the
-//! panic to `STUB_PLAN.failed`, which fails the case.
+//! appends each call to `STUB_PLAN.lane` and, as the lane script does for each case, removes and makes
+//! the directory `run-<case>` beside the kernel package, by the path the case's name gives, and leaves
+//! in it a file named after the count of lane calls so far. The path is resolved once, each link
+//! followed before the `..` after it, and the stand-in removes, makes and writes to that one directory
+//! only where it stands under the fixture's base. A stand-in that panics writes its role, its arguments
+//! and the panic to `STUB_PLAN.failed`, which fails the case.
 
 use std::collections::BTreeMap;
 use std::ffi::CString;
@@ -25,6 +29,7 @@ use kestrike_tools::genmc::case::check_line;
 use kestrike_tools::json::{self, Object, Text, Value};
 use kestrike_tools::orderings::check::{CATALOG, GENMC, family_kernel};
 use kestrike_tools::orderings::sources::kernel_texts;
+use kestrike_tools::paths::resolve;
 use kestrike_tools::plants::{Creation, Staging, publish_staged};
 use kestrike_tools::python::hexdigest;
 use regex::Regex;
@@ -526,7 +531,7 @@ pub fn violation_of(copy: &Path, case: &str, failure: &str) -> String {
     let declared = declared(copy);
     let package = PathBuf::from(text_of(member(&declared, "package")));
     let kernels: BTreeMap<String, String> =
-        kernel_texts(&copy.join(&package)).expect("kernels read");
+        kernel_texts(&copy.join(&package), copy).expect("kernels read");
     let (file, _) = family_kernel(&Text::from(case), &kernels).expect("the case has a kernel");
     let mut kernel = Object::new();
     kernel.insert("file", Value::String(Text::from(file)));
@@ -554,6 +559,26 @@ fn rewrite(plan: &Path, rewritten: &str) {
         &evidence.join(format!("genmc-{case}.dot")),
         &graph_of(&text),
     );
+}
+
+/// `fresh_run` removes and makes the directory of `case` beside the kernel package of `copy`, whose
+/// parent is `parent`, as the lane script does, leaves in it a file named after `calls` and a manifest,
+/// and returns it. The directory is `run-<case>` under the package's parent with each link followed
+/// before the `..` after it. That one path is held under the fixture's `base`, removed, made and
+/// written to.
+fn fresh_run(copy: &Path, parent: &Path, case: &str, base: &Path, calls: usize) -> PathBuf {
+    let run = resolve(&copy.join(parent).join(format!("run-{case}")))
+        .expect("the run directory resolves");
+    assert!(
+        run.starts_with(base),
+        "the run directory {} stands under the fixture",
+        run.display()
+    );
+    let _ = fs::remove_dir_all(&run);
+    fs::create_dir_all(&run).expect("the case's run directory is made");
+    write(&run.join(format!("call-{calls}")), "");
+    write(&run.join("Cargo.toml"), "[package]\n");
+    run
 }
 
 fn lane(args: &[String], plan: &Path) -> i32 {
@@ -592,10 +617,14 @@ fn lane(args: &[String], plan: &Path) -> i32 {
         Value::Array(options) => options.iter().map(text_of).collect(),
         _ => panic!("the options are a list"),
     };
+    let base = plan
+        .parent()
+        .expect("the plan stands in the fixture's base");
     for case in cases {
-        if case.contains('/') {
-            continue;
-        }
+        let parent = package.parent().expect("the package has a parent");
+        let calls =
+            fs::read_to_string(suffixed(plan, ".lane")).map_or(0, |log| log.lines().count());
+        let run = fresh_run(&copy, parent, case, base, calls);
         let mode = plan_mode(plan, case, phase).unwrap_or_else(|| "positive".to_owned());
         if mode == "abort" {
             write(
@@ -604,11 +633,7 @@ fn lane(args: &[String], plan: &Path) -> i32 {
             );
             return 1;
         }
-        let parent = package.parent().expect("the package has a parent");
-        let manifest = copy
-            .join(parent)
-            .join(format!("run-{case}"))
-            .join("Cargo.toml");
+        let manifest = run.join("Cargo.toml");
         let graph = evidence.join(format!("genmc-{case}.dot"));
         let mut argv = vec![GENMC_BINARY.to_owned()];
         argv.extend(options.iter().cloned());
@@ -645,4 +670,62 @@ fn lane(args: &[String], plan: &Path) -> i32 {
         write(&graph, &graph_of(&text));
     }
     0
+}
+
+/// The lane stand-in acts on one directory of a case, the one it holds under the fixture's base:
+/// `run-<case>` beside the kernel package with each link followed before the `..` after it. With
+/// `run-x` a link to a directory of the fixture, the case `x/../kept` names the directory beside the
+/// link's target: its old file goes and the markers stand in it, and the directory that the same text
+/// names beside the package keeps its file. With the link's target outside the base the stand-in
+/// fails, and the directories on both sides keep their files.
+#[test]
+fn the_lane_stand_in_acts_on_the_one_directory_it_holds_under_the_base() {
+    let scratch = super::Scratch::new("standin-run");
+    let top = scratch.0.canonicalize().expect("the scratch resolves");
+    let (base, outside) = (top.join("base"), top.join("outside"));
+    let copy = base.join("copy");
+    let beside = copy.join("packages/kept");
+    for directory in [
+        &beside,
+        &base.join("elsewhere/deep"),
+        &base.join("elsewhere/kept"),
+        &outside.join("deep"),
+        &outside.join("kept"),
+    ] {
+        fs::create_dir_all(directory).expect("made");
+    }
+    for held in [
+        beside.join("held"),
+        base.join("elsewhere/kept/old"),
+        outside.join("kept/held"),
+    ] {
+        fs::write(held, "").expect("written");
+    }
+    let names = |directory: &Path| {
+        let mut names: Vec<String> = fs::read_dir(directory)
+            .expect("lists")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into()
+            })
+            .collect();
+        names.sort();
+        names
+    };
+    let link = copy.join("packages/run-x");
+    symlink(base.join("elsewhere/deep"), &link).expect("linked");
+    let run = fresh_run(&copy, Path::new("packages"), "x/../kept", &base, 4);
+    assert_eq!(run, base.join("elsewhere/kept"));
+    assert_eq!(names(&run), ["Cargo.toml", "call-4"]);
+    assert_eq!(names(&beside), ["held"]);
+    fs::remove_file(&link).expect("removed");
+    symlink(outside.join("deep"), &link).expect("linked");
+    let left =
+        std::panic::catch_unwind(|| fresh_run(&copy, Path::new("packages"), "x/../kept", &base, 5));
+    assert!(left.is_err(), "a directory outside the base is refused");
+    assert_eq!(names(&outside.join("kept")), ["held"]);
+    assert_eq!(names(&beside), ["held"]);
 }
