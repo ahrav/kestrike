@@ -8,7 +8,7 @@ use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
 use crate::measurement_frame::replay::{recorded, replay};
-use crate::measurement_frame::tracked_tree::{environ, git};
+use crate::measurement_frame::tracked_tree::{environ, git, starts};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::text::Text;
@@ -225,11 +225,7 @@ fn walked(
         )
         .expect("the mode is restored");
     }
-    let listed = match fs::read_to_string(built.scratch.0.join("rust/listed.log")) {
-        Ok(log) => log.lines().map(str::to_owned).collect(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => panic!("the lister's log: {error}"),
-    };
+    let listed = starts(&built.scratch.0.join("rust/listed.log"));
     drop(built.scratch);
     (found, listed)
 }
@@ -662,7 +658,8 @@ fn a_fault_of_the_lister_passes_through_unwrapped() {
         panic!("a row of two fields faults, not {found:?}");
     };
     assert!(
-        sentence.contains(&Text::from("listed a row of 2 fields")),
+        sentence.starts_with(&Text::from("`"))
+            && sentence.contains(&Text::from("` listed a row of 2 fields")),
         "{sentence:?}"
     );
     assert_eq!(agreed("plain_line"), Outcome::Value(false));
@@ -673,7 +670,8 @@ fn a_fault_of_the_lister_passes_through_unwrapped() {
         panic!("a row of two fields faults, not {found:?}");
     };
     assert!(
-        sentence.contains(&Text::from("listed a row of 2 fields")),
+        sentence.starts_with(&Text::from("`"))
+            && sentence.contains(&Text::from("` listed a row of 2 fields")),
         "{sentence:?}"
     );
     assert_eq!(agreed("beside_refused_then_placed"), Outcome::Value(false));

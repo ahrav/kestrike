@@ -8,7 +8,7 @@ use crate::json::{self, Object, Value};
 
 /// The stand-in looks up replies by the hexadecimal SHA-256 digest of its standard input, in the
 /// directory of the copy that `$0` names.
-const REPLAY: &str = r#"#!/bin/sh
+pub(crate) const REPLAY: &str = r#"#!/bin/sh
 rows=${0%/*}
 sum=$(sha256sum) || exit 2
 sum=${sum%% *}
