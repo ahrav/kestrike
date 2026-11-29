@@ -19,6 +19,8 @@ pub mod git;
 #[cfg(target_os = "linux")]
 pub mod hardware_host;
 pub mod hardware_lane;
+#[cfg(test)]
+mod heap;
 #[cfg(target_os = "linux")]
 pub mod hit_gate;
 pub mod hook;
@@ -42,6 +44,7 @@ pub mod production_text;
 pub mod python;
 pub mod red_green;
 pub mod rust_text;
+pub mod rust_tokens;
 pub mod shell;
 pub mod stream;
 #[cfg(target_os = "linux")]

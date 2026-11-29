@@ -14,9 +14,12 @@ use crate::text::{Text, text};
 
 /// `read_document` reads the manifest at `path` once, parses those bytes, checks the document with
 /// [`check_manifest`] and returns it with the hexadecimal SHA-256 of the same bytes. The path stands in
-/// a read's refusal in `form`. The caller names a manifest it trusts: the check builds a value for each
-/// key or code point of a field before it refuses the field, so the memory it uses grows with the
-/// field, within the bytes [`READ_LIMIT`](super::READ_LIMIT) admits. The stack the parse uses is stated
+/// a read's refusal in `form`.
+///
+/// The caller must supply a trusted manifest. The reader holds the file's bytes, which
+/// [`READ_LIMIT`](super::READ_LIMIT) bounds in size, and the document decoded from them. A refusal that
+/// quotes a field uses memory proportional to the field's length. The check's set tests and iterations
+/// read fields in place. The stack the parse uses is stated
 /// on [`parse`].
 ///
 /// # Errors
