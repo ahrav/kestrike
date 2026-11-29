@@ -4,6 +4,7 @@
 use std::sync::LazyLock;
 
 use super::records::{Record, RecordKind, Records, load, pin};
+use super::test_support::members;
 use super::vocabulary::RECORDS_PATH;
 use crate::hit_gate::test_support::top;
 use crate::json::{self, Object, Value};
@@ -35,7 +36,7 @@ pub(crate) fn recorded_result(name: &str) -> &'static Value {
 
 pub(crate) type Edit<'a> = Option<&'a dyn Fn(&mut Value)>;
 
-fn object(value: &mut Value) -> &mut Object {
+pub(crate) fn object(value: &mut Value) -> &mut Object {
     match value {
         Value::Object(object) => object,
         other => panic!("an object, not {other:?}"),
@@ -43,10 +44,9 @@ fn object(value: &mut Value) -> &mut Object {
 }
 
 fn version(document: &Value) -> &Value {
-    match document {
-        Value::Object(object) => object.get("version").expect("the record holds a version"),
-        other => panic!("a record is an object, not {other:?}"),
-    }
+    members(document)
+        .get("version")
+        .expect("the record holds a version")
 }
 
 /// With `relog`, the policy pins the frame and statistics as built, and each kind's log keeps the
@@ -82,9 +82,9 @@ pub(crate) fn build(
                 .insert(kind.name(), Value::Object(pinned));
         }
     }
-    let built = Records::new(
+    let built = Records::of(
         RecordKind::ALL
-            .map(|kind| Record::new(documents[kind as usize].clone(), digest(&documents, kind))),
+            .map(|kind| Record::of(documents[kind as usize].clone(), digest(&documents, kind))),
     );
     if !relog {
         return (built, log.clone());

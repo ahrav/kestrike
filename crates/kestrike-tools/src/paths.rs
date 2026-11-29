@@ -194,10 +194,10 @@ pub fn within(root: &Path, path: &Path) -> Result<(), Outside> {
             .to_string(),
         leaves,
     };
-    let Ok((resolved_root, true)) = followed(root) else {
+    let Ok((resolved_root, true)) = followed(root, Mode::Strict) else {
         return Err(refused(Leaves::Unknown));
     };
-    match followed(path) {
+    match followed(path, Mode::Strict) {
         Ok((resolved, true)) if resolved.starts_with(&resolved_root) => Ok(()),
         Ok((_, true)) => Err(refused(Leaves::Link)),
         _ => match std::fs::metadata(path) {
@@ -207,9 +207,9 @@ pub fn within(root: &Path, path: &Path) -> Result<(), Outside> {
     }
 }
 
-/// `path` made absolute against the working directory and walked as [`walk`] walks it in its strict
-/// form, with whether the walk ran to its end.
-fn followed(path: &Path) -> io::Result<(PathBuf, bool)> {
+/// `followed` resolves a relative `path` against the working directory and applies [`walk`]'s `mode`
+/// to the absolute path, returning whether the walk ran to its end.
+fn followed(path: &Path, mode: Mode) -> io::Result<(PathBuf, bool)> {
     let absolute = if path.is_absolute() {
         path.to_owned()
     } else {
@@ -220,7 +220,7 @@ fn followed(path: &Path) -> io::Result<(PathBuf, bool)> {
         absolute.as_os_str().as_bytes(),
         &mut HashMap::new(),
         0,
-        Mode::Strict,
+        mode,
     )?;
     Ok((
         PathBuf::from(OsStr::from_bytes(&normalize(&walked))),
@@ -237,7 +237,7 @@ fn followed(path: &Path) -> io::Result<(PathBuf, bool)> {
 /// The refusal of [`within`].
 pub fn reached(root: &Path, path: &Path) -> Result<PathBuf, Outside> {
     within(root, path)?;
-    match (followed(root), followed(path)) {
+    match (followed(root, Mode::Strict), followed(path, Mode::Strict)) {
         (Ok((resolved_root, true)), Ok((resolved, true))) => Ok(resolved
             .strip_prefix(&resolved_root)
             .map_or_else(|_| resolved.clone(), Path::to_owned)),
@@ -294,19 +294,7 @@ pub(crate) fn join(path: &[u8], name: &[u8]) -> Vec<u8> {
 
 /// `resolve_strict` returns an absolute, lexically normalized path whose every component exists.
 pub fn resolve_strict(path: &Path) -> io::Result<PathBuf> {
-    let absolute = if path.is_absolute() {
-        path.to_owned()
-    } else {
-        std::env::current_dir()?.join(path)
-    };
-    let (walked, _) = walk(
-        Vec::new(),
-        absolute.as_os_str().as_bytes(),
-        &mut HashMap::new(),
-        0,
-        Mode::Whole,
-    )?;
-    Ok(PathBuf::from(OsStr::from_bytes(&normalize(&walked))))
+    Ok(followed(path, Mode::Whole)?.0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

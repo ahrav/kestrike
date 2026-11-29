@@ -36,8 +36,13 @@ pub struct Record {
 }
 
 impl Record {
-    pub(super) fn new(document: Value, sha256: String) -> Self {
+    fn new(document: Value, sha256: String) -> Self {
         Self { document, sha256 }
+    }
+
+    #[cfg(test)]
+    pub(super) fn of(document: Value, sha256: String) -> Self {
+        Self::new(document, sha256)
     }
 
     pub fn document(&self) -> &Value {
@@ -54,7 +59,8 @@ impl Record {
 pub struct Records([Record; 3]);
 
 impl Records {
-    pub(super) fn new(records: [Record; 3]) -> Self {
+    #[cfg(test)]
+    pub(super) fn of(records: [Record; 3]) -> Self {
         Self(records)
     }
 
@@ -83,7 +89,7 @@ pub fn load(directory: &Path) -> Result<(Records, Value), Refusal> {
         let data = read(&format!("{kind}.json"), &what)?;
         Ok::<_, Refusal>(Record::new(parse(&data, &what)?, hexdigest(&data)))
     };
-    let records = Records::new([record(KINDS[0])?, record(KINDS[1])?, record(KINDS[2])?]);
+    let records = Records([record(KINDS[0])?, record(KINDS[1])?, record(KINDS[2])?]);
     let what = Text::from("revision log");
     let log = parse(&read("revisions.json", &what)?, &what)?;
     Ok((records, log))
@@ -104,16 +110,6 @@ pub fn pin(records: &Records, kind: RecordKind) -> Result<Value, Refusal> {
     Ok(Value::Object(pinned))
 }
 
-fn not_object(kind: RecordKind, path: &Text) -> Refusal {
-    Refusal::fault(text!(
-        "the ",
-        kind.name(),
-        " record's ",
-        path,
-        " is not an object"
-    ))
-}
-
 fn as_object<'a>(
     kind: RecordKind,
     value: &'a mut Value,
@@ -121,7 +117,13 @@ fn as_object<'a>(
 ) -> Result<&'a mut Object, Refusal> {
     match value {
         Value::Object(object) => Ok(object),
-        _ => Err(not_object(kind, path)),
+        _ => Err(Refusal::fault(text!(
+            "the ",
+            kind.name(),
+            " record's ",
+            path,
+            " is not an object"
+        ))),
     }
 }
 
@@ -152,12 +154,12 @@ fn each(
     Ok(rebuilt)
 }
 
-fn nulled(object: &Object) -> Value {
+fn nulled(object: &Object) -> Object {
     let mut keys = Object::new();
     for (key, _) in object.iter() {
         keys.insert(key.clone(), Value::Null);
     }
-    Value::Object(keys)
+    keys
 }
 
 fn null(object: &mut Object, keys: &[&str]) {
@@ -282,17 +284,10 @@ fn policy(d: &mut Object) -> Result<(), Refusal> {
     );
     for key in ["readiness", "request_tail_edge_ms"] {
         let keys = nulled(member(kind, d, key, &Text::from(key))?);
-        d.insert(key, keys);
+        d.insert(key, Value::Object(keys));
     }
     let budgets = member(kind, d, "budgets", &Text::from("budgets"))?;
-    let mut rebuilt = Object::new();
-    for (class, rows) in budgets.iter() {
-        let Value::Object(rows) = rows else {
-            return Err(not_object(kind, &text!("budgets.", class)));
-        };
-        rebuilt.insert(class.clone(), nulled(rows));
-    }
-    *budgets = rebuilt;
+    *budgets = each(kind, budgets, "budgets", |_, rows| *rows = nulled(rows))?;
     Ok(())
 }
 
@@ -376,14 +371,13 @@ pub fn retired(name: &str) -> bool {
             })
             .collect()
     };
+    let prefixes = listed("prefixes");
     listed("names").into_iter().any(|retired| {
         let run: Vec<&str> = retired.split(SEPARATORS).collect();
         tokens.windows(run.len()).any(|window| window == run)
-    }) || tokens.iter().any(|token| {
-        listed("prefixes")
-            .iter()
-            .any(|prefix| token.starts_with(prefix))
-    })
+    }) || tokens
+        .iter()
+        .any(|token| prefixes.iter().any(|prefix| token.starts_with(prefix)))
 }
 
 #[cfg(test)]

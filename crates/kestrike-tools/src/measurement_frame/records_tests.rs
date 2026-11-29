@@ -155,10 +155,7 @@ fn canonical_gives_the_recorded_digest_of_each_value() {
         assert_eq!(canonical(value), string(digest).to_string(), "{value:?}");
     }
     let digests: Vec<String> = rows.iter().map(|row| canonical(&items(row)[0])).collect();
-    assert_eq!(
-        digests[0], digests[1],
-        "a key order and whitespace keep the digest"
-    );
+    assert_eq!(digests[0], digests[1], "a key order keeps the digest");
     assert_ne!(digests[2], digests[3], "1 and 1.0 are written apart");
 }
 
@@ -218,41 +215,54 @@ fn each_committed_record_gives_its_fixed_digest() {
     }
 }
 
-fn first_key(document: &Value, path: &[&str]) -> String {
+fn keys(document: &Value, path: &[&str]) -> Vec<String> {
     let mut value = document;
     for key in path {
         value = members(value).get(key).expect("the member stands");
     }
-    let (key, _) = members(value)
+    let keys: Vec<String> = members(value)
         .iter()
-        .next()
-        .expect("the object holds a member");
-    key.to_string()
+        .map(|(key, _)| key.to_string())
+        .collect();
+    assert!(!keys.is_empty(), "{path:?} holds a member");
+    keys
 }
 
-/// The owner inputs of each kind and, after them, the members that `fixed` keeps.
 type Paths = Vec<Vec<String>>;
+
+fn path(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|part| (*part).to_owned()).collect()
+}
+
+fn every(document: &Value, parent: &[&str], below: &[&str]) -> Paths {
+    keys(document, parent)
+        .iter()
+        .map(|key| {
+            let mut whole = path(parent);
+            whole.push(key.clone());
+            whole.extend(path(below));
+            whole
+        })
+        .collect()
+}
 
 fn edited_members(kind: RecordKind) -> (Paths, Paths) {
     let document = document(kind);
-    let path = |parts: &[&str]| {
-        parts
-            .iter()
-            .map(|part| (*part).to_owned())
-            .collect::<Vec<_>>()
-    };
-    let term = |section: &str| path(&[section, &first_key(document, &[section]), "sources"]);
     match kind {
         RecordKind::Frame => {
             let mut owners = vec![
                 path(&["version"]),
-                path(&["envelope", "n_max"]),
                 path(&["population", "manifest"]),
-                term("fields"),
-                term("stages"),
-                term("calibration"),
                 path(&["hit_gate", "qualification_sha256"]),
             ];
+            owners.extend(
+                every(document, &["envelope"], &[])
+                    .into_iter()
+                    .filter(|owner| owner[1] != "e_max"),
+            );
+            for section in ["fields", "stages", "calibration"] {
+                owners.extend(every(document, &[section], &["sources"]));
+            }
             for (part, _) in PARENTS {
                 owners.push(path(&["parent", part, "body_sha256"]));
             }
@@ -280,9 +290,7 @@ fn edited_members(kind: RecordKind) -> (Paths, Paths) {
             vec![path(&["record"]), path(&["units"])],
         ),
         RecordKind::Policy => {
-            let class = first_key(document, &["budgets"]);
-            let row = first_key(document, &["budgets", &class]);
-            let mut owners: Vec<Vec<String>> = [
+            let mut owners: Paths = [
                 "version",
                 "frame",
                 "statistics",
@@ -293,19 +301,26 @@ fn edited_members(kind: RecordKind) -> (Paths, Paths) {
             .iter()
             .map(|key| path(&[key]))
             .collect();
-            for key in ["unit", "normalization", "smallest_effect"] {
-                owners.push(path(&["outcomes", H, key]));
+            let outcomes = keys(document, &["outcomes"]);
+            for member in &outcomes {
+                for key in ["unit", "normalization", "smallest_effect"] {
+                    owners.push(path(&["outcomes", member, key]));
+                }
+                if member != H && member != F {
+                    owners.push(path(&["outcomes", member, "boundary"]));
+                }
             }
             owners.extend([
-                path(&["outcomes", "rto", "boundary"]),
                 path(&["f", "percentile"]),
                 path(&["f", "budget_ms"]),
                 path(&["h", "edge", "p50"]),
                 path(&["h", "edge", "p999"]),
-                path(&["readiness", &first_key(document, &["readiness"])]),
-                path(&["request_tail_edge_ms", "p50"]),
-                path(&["budgets", &class, &row]),
             ]);
+            owners.extend(every(document, &["readiness"], &[]));
+            owners.extend(every(document, &["request_tail_edge_ms"], &[]));
+            for class in keys(document, &["budgets"]) {
+                owners.extend(every(document, &["budgets", &class], &[]));
+            }
             let kept = vec![
                 path(&["outcomes", H, "boundary"]),
                 path(&["outcomes", F, "boundary"]),
@@ -353,13 +368,14 @@ fn an_owner_input_keeps_the_fixed_digest_and_a_kept_member_moves_it() {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
 enum Change {
     Remove,
     List,
     Text,
 }
 
-fn changed(kind: RecordKind, path: &[&str], change: &Change) -> Value {
+fn changed(kind: RecordKind, path: &[&str], change: Change) -> Value {
     let mut document = document(kind).clone();
     let (last, parents) = path.split_last().expect("a member");
     let parent = object_mut(at(&mut document, parents));
@@ -373,52 +389,63 @@ fn changed(kind: RecordKind, path: &[&str], change: &Change) -> Value {
     document
 }
 
+/// Each member `fixed` reads as an object, with the changes that make it absent or of another type.
+/// The term, outcome row and budget class cases take their names from the record's own keys.
+fn read_as_objects() -> Vec<(RecordKind, Vec<String>, Vec<Change>)> {
+    let both = || vec![Change::Remove, Change::List];
+    let all = || vec![Change::Remove, Change::List, Change::Text];
+    let mut cases = Vec::new();
+    let frame = document(RecordKind::Frame);
+    for key in ["envelope", "population", "parent", "hit_gate"] {
+        cases.push((RecordKind::Frame, path(&[key]), both()));
+    }
+    for (part, _) in PARENTS {
+        cases.push((RecordKind::Frame, path(&["parent", part]), both()));
+    }
+    for section in ["fields", "stages", "calibration"] {
+        cases.push((RecordKind::Frame, path(&[section]), both()));
+        for term in every(frame, &[section], &[]) {
+            cases.push((RecordKind::Frame, term, vec![Change::List]));
+        }
+    }
+    for key in ["horizon", "sample_size"] {
+        cases.push((RecordKind::Statistics, path(&[key]), both()));
+    }
+    let policy = document(RecordKind::Policy);
+    for key in ["outcomes", "f", "h", "budgets"] {
+        cases.push((RecordKind::Policy, path(&[key]), both()));
+    }
+    cases.push((RecordKind::Policy, path(&["h", "edge"]), both()));
+    for key in ["readiness", "request_tail_edge_ms"] {
+        cases.push((RecordKind::Policy, path(&[key]), all()));
+    }
+    for row in every(policy, &["outcomes"], &[]) {
+        cases.push((RecordKind::Policy, row, vec![Change::List]));
+    }
+    for class in every(policy, &["budgets"], &[]) {
+        cases.push((RecordKind::Policy, class, vec![Change::List, Change::Text]));
+    }
+    cases
+}
+
 #[test]
 fn each_member_fixed_reads_as_an_object_faults_alone_when_absent_or_of_another_type() {
-    let frame = first_key(document(RecordKind::Frame), &["fields"]);
-    let class = first_key(document(RecordKind::Policy), &["budgets"]);
-    let cases: Vec<(RecordKind, Vec<&str>, Change)> = vec![
-        (RecordKind::Frame, vec!["envelope"], Change::Remove),
-        (RecordKind::Frame, vec!["envelope"], Change::List),
-        (RecordKind::Frame, vec!["population"], Change::Remove),
-        (RecordKind::Frame, vec!["population"], Change::List),
-        (RecordKind::Frame, vec!["parent"], Change::Remove),
-        (
-            RecordKind::Frame,
-            vec!["parent", "specification"],
-            Change::Remove,
-        ),
-        (RecordKind::Frame, vec!["parent", "ticket"], Change::List),
-        (RecordKind::Frame, vec!["fields"], Change::Remove),
-        (RecordKind::Frame, vec!["stages"], Change::List),
-        (RecordKind::Frame, vec!["calibration"], Change::Remove),
-        (RecordKind::Frame, vec!["fields", &frame], Change::List),
-        (RecordKind::Frame, vec!["hit_gate"], Change::Remove),
-        (RecordKind::Statistics, vec!["horizon"], Change::Remove),
-        (RecordKind::Statistics, vec!["sample_size"], Change::List),
-        (RecordKind::Policy, vec!["outcomes"], Change::Remove),
-        (RecordKind::Policy, vec!["outcomes", "rto"], Change::List),
-        (RecordKind::Policy, vec!["f"], Change::Remove),
-        (RecordKind::Policy, vec!["h"], Change::List),
-        (RecordKind::Policy, vec!["h", "edge"], Change::Remove),
-        (RecordKind::Policy, vec!["readiness"], Change::List),
-        (RecordKind::Policy, vec!["readiness"], Change::Text),
-        (
-            RecordKind::Policy,
-            vec!["request_tail_edge_ms"],
-            Change::Remove,
-        ),
-        (RecordKind::Policy, vec!["budgets"], Change::List),
-        (RecordKind::Policy, vec!["budgets", &class], Change::List),
-        (RecordKind::Policy, vec!["budgets", &class], Change::Text),
-    ];
+    let objects = read_as_objects();
+    let cases: Vec<(RecordKind, Vec<&str>, Change)> = objects
+        .iter()
+        .flat_map(|(kind, path, changes)| {
+            changes
+                .iter()
+                .map(move |change| (*kind, path.iter().map(String::as_str).collect(), *change))
+        })
+        .collect();
     for (kind, path, change) in &cases {
         assert!(
             fixed(*kind, document(*kind)).is_ok(),
             "the committed {} is taken",
             kind.name()
         );
-        let refusal = fixed(*kind, &changed(*kind, path, change)).expect_err("a fault");
+        let refusal = fixed(*kind, &changed(*kind, path, *change)).expect_err("a fault");
         let named = path.join(".");
         let sentence = match change {
             Change::Remove => format!("the {} record lacks {named}", kind.name()),
@@ -426,6 +453,14 @@ fn each_member_fixed_reads_as_an_object_faults_alone_when_absent_or_of_another_t
         };
         assert_eq!(refusal, Refusal::fault(Text::from(sentence)));
     }
+    let mut both = changed(RecordKind::Frame, &["calibration"], Change::Remove);
+    let term = keys(document(RecordKind::Frame), &["fields"]).remove(0);
+    *at(&mut both, &["fields", &term]) = Value::Array(Vec::new());
+    assert_eq!(
+        fixed(RecordKind::Frame, &both),
+        Err(Refusal::fault("the frame record lacks calibration".into())),
+        "every section is read before a term"
+    );
     for kind in RecordKind::ALL {
         let refusal = fixed(kind, &Value::Array(Vec::new())).expect_err("a fault");
         let sentence = format!("the {} record is not an object", kind.name());
@@ -454,11 +489,11 @@ fn pin_gives_the_version_and_the_digest_and_faults_without_a_version() {
             .collect();
         assert_eq!(keys, ["version", "sha256"]);
     }
-    let record = |document: Value| Record::new(document, "0".repeat(64));
+    let record = |document: Value| Record::of(document, "0".repeat(64));
     let mut unversioned = document(RecordKind::Policy).clone();
     object_mut(&mut unversioned).remove("version");
     for document in [Value::Array(Vec::new()), unversioned] {
-        let fake = Records::new([
+        let fake = Records::of([
             committed().0.get(RecordKind::Frame).clone(),
             committed().0.get(RecordKind::Statistics).clone(),
             record(document),
@@ -472,6 +507,15 @@ fn pin_gives_the_version_and_the_digest_and_faults_without_a_version() {
             "the frame keeps its version"
         );
     }
+    let mut unset = document(RecordKind::Policy).clone();
+    *at(&mut unset, &["version"]) = Value::Null;
+    let fake = Records::of([
+        committed().0.get(RecordKind::Frame).clone(),
+        committed().0.get(RecordKind::Statistics).clone(),
+        record(unset),
+    ]);
+    let pinned = pin(&fake, RecordKind::Policy).expect("a null version is pinned");
+    assert_eq!(members(&pinned).get("version"), Some(&Value::Null));
 }
 
 #[test]
@@ -530,6 +574,50 @@ fn build_keeps_an_unedited_record_and_relogs_an_edited_one() {
         records.get(RecordKind::Policy)
     );
     assert_eq!(&unrelogged_log, log);
+    let (both, both_log) = build(None, Some(&bump), Some(&bump), true);
+    let statistics = pin(&both, RecordKind::Statistics).expect("a version");
+    let policy = members(both.get(RecordKind::Policy).document());
+    assert!(equal(
+        policy
+            .get("statistics")
+            .expect("the policy pins the statistics"),
+        &statistics
+    ));
+    for (kind, pinned) in [
+        (RecordKind::Statistics, statistics),
+        (
+            RecordKind::Policy,
+            pin(&both, RecordKind::Policy).expect("a version"),
+        ),
+    ] {
+        let entries = items(members(&both_log).get(kind.name()).expect("the log"));
+        let committed_entries = items(members(log).get(kind.name()).expect("the log"));
+        assert_eq!(
+            entries.len(),
+            committed_entries.len() + 1,
+            "{}",
+            kind.name()
+        );
+        assert!(
+            equal(entries.last().expect("an entry"), &pinned),
+            "{}",
+            kind.name()
+        );
+    }
+    let (kept, kept_version_log) = build(Some(&bump), None, None, true);
+    let policies = items(members(&kept_version_log).get("policy").expect("the log"));
+    let committed_policies = items(members(log).get("policy").expect("the log"));
+    assert_eq!(
+        policies.len(),
+        committed_policies.len(),
+        "the policy keeps its version"
+    );
+    let policy_pin = pin(&kept, RecordKind::Policy).expect("a version");
+    assert!(equal(policies.last().expect("an entry"), &policy_pin));
+    assert!(!equal(
+        &policy_pin,
+        committed_policies.last().expect("an entry")
+    ));
 }
 
 #[test]
@@ -615,6 +703,25 @@ fn load_passes_on_the_fault_of_a_read() {
     symlink("/proc/self/mem", scratch.0.join("statistics.json")).expect("the link is made");
     let refusal = load(&scratch.0).expect_err("the read faults");
     assert_eq!(refusal.kind(), Kind::Fault, "{refusal}");
+    assert!(
+        refusal.sentence().to_string().contains("statistics.json"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn load_refuses_a_record_in_utf16_as_no_json() {
+    let scratch = Scratch::new("records-utf16");
+    copy_records(&scratch.0);
+    let frame = scratch.0.join("frame.json");
+    let text = fs::read_to_string(&frame).expect("the frame reads");
+    let mut data = vec![0xff, 0xfe];
+    data.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    fs::write(&frame, data).expect("the frame is written");
+    let refusal = load(&scratch.0).expect_err("the frame is refused");
+    assert_eq!(cut(refusal.sentence(), &scratch.0), "frame is not JSON: ");
+    fs::write(&frame, text).expect("the frame is written");
+    assert!(load(&scratch.0).is_ok(), "the same record in UTF-8 loads");
 }
 
 fn placed(value: &Value, place: &Path) -> Value {
@@ -632,6 +739,14 @@ fn placed(value: &Value, place: &Path) -> Value {
     }
 }
 
+struct Unlocked(PathBuf);
+
+impl Drop for Unlocked {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+    }
+}
+
 fn tree(scratch: &Path) -> (PathBuf, bool) {
     let root = scratch.join("tree");
     fs::create_dir(&root).expect("the root is made");
@@ -641,6 +756,9 @@ fn tree(scratch: &Path) -> (PathBuf, bool) {
     }
     fs::create_dir(root.join("dir")).expect("the directory is made");
     fs::write(root.join("dir/c.rs"), "c").expect("the file is written");
+    fs::create_dir(scratch.join("treex")).expect("the directory is made");
+    fs::write(scratch.join("treex/a.rs"), "t").expect("the file is written");
+    fs::write(root.join(std::ffi::OsStr::from_bytes(b"\x80")), "e").expect("the file is written");
     fs::create_dir(root.join("locked")).expect("the directory is made");
     fs::write(root.join("locked/x.rs"), "x").expect("the file is written");
     fifo(&root.join("pipe"));
@@ -663,11 +781,27 @@ fn tree(scratch: &Path) -> (PathBuf, bool) {
     (root, refused)
 }
 
+fn reason_of(path: &Text) -> Option<&'static str> {
+    let shown = path.to_string();
+    Some(match shown.as_str() {
+        "missing.rs" | "dangling" | "\\udc81" => "No such file or directory",
+        "a.rs/x" => "Not a directory",
+        "locked/x.rs" => "Permission denied",
+        "a\0.rs" => "file name contained an unexpected NUL byte",
+        "\\ud800" => SURROGATE,
+        "self" | "ping" | "self/x" => "symlink loop from ",
+        _ if shown.len() > 255 => "File name too long",
+        _ => return None,
+    })
+}
+
 #[test]
 fn repository_path_gives_the_recorded_target_or_problem_of_each_path() {
     let scratch = Scratch::new("records-paths");
     let (root, refused) = tree(&scratch.0);
+    let _unlocked = Unlocked(root.join("locked"));
     let mut outcomes = [false; 2];
+    let mut reasons = 0;
     for row in rows("repository_path") {
         let [path, result] = items(row) else {
             panic!("a row of a path and its result, not {row:?}");
@@ -695,14 +829,21 @@ fn repository_path_gives_the_recorded_target_or_problem_of_each_path() {
                     string(sentence).to_string(),
                     "{path:?}"
                 );
+                if let Some(reason) = reason_of(&path) {
+                    assert!(problem.to_string().contains(reason), "{path:?}: {problem}");
+                    reasons += 1;
+                }
                 outcomes[1] = true;
             }
             other => panic!("a target or a problem, not {other:?}"),
         }
     }
     assert_eq!(outcomes, [true; 2], "the rows hold a target and a problem");
-    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o700))
-        .expect("the mode is set");
+    assert_eq!(
+        reasons,
+        10 + usize::from(refused),
+        "each row of a known reason is read"
+    );
 }
 
 #[test]
