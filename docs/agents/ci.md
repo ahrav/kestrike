@@ -1597,13 +1597,20 @@ holds on every kernel that has such mounts; where `statx` reports no mount
 id, no such mount exists and the walk goes on by the reported owner. Two
 mounts stay outside the test: an overlay whose lower layers are ID-mapped
 shows translated owners and its own line carries no such option, and a
-filesystem whose server chooses the owners it reports, as a FUSE mount with
-`allow_other` can, is read as it reports: an account that mounts such a
-filesystem on a directory of its own in a sticky directory can report the
-mount's root as root's and a directory below it as the pusher's, and a
-`TMPDIR` there passes. For an account other than root, `allow_other` takes
-`user_allow_other` in `/etc/fuse.conf`, which the host's administrator
-sets (Refs #557). The tool reads no mount's id map. The tool calls `statx`
+filesystem whose server chooses the owners it reports is read as it
+reports, a FUSE mount excepted. The server of a FUSE mount answers each
+status as it chooses: an account that mounts one with `allow_other` on a
+directory of its own in a sticky directory can report the mount's root as
+root's and a directory below it as the pusher's. So the walk refuses, with
+exit 2, an entry on a mount whose filesystem type, the field behind the
+separator, begins with `fuse`, unless the `user_id=` among that mount's
+super options, the id of the account that made the mount, is the pushing
+user's id or 0. A mount of that type whose line gives no `user_id=`, or
+more than one, is refused too. The sentence names the entry, the mount by
+its id in `/proc/self/mountinfo` and the id that made it, and the remedy is
+a `TMPDIR` on another file system. A container whose root is such a mount,
+as fuse-overlayfs gives it, passes where the pusher or root made the mount.
+The tool reads no mount's id map. The tool calls `statx`
 by its system call number with the call's five arguments, the form the Rust
 standard library uses: glibc before 2.28 and musl before 1.2.5 have no
 wrapper for the call, and the call by number builds against both. musl's

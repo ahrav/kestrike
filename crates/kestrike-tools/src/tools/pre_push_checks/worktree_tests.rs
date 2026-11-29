@@ -1773,7 +1773,7 @@ fn the_mount_id_is_of_the_entry_itself_and_of_the_inode_the_caller_read() {
     );
     if let Some((mounts, _)) = on_procfs("/proc/self/mountinfo") {
         assert_ne!(
-            remapped(Some(mounts.as_bytes()), own),
+            remapped(Some(mounts.as_bytes()), own, 1000),
             Some(Exposure::Unlisted)
         );
     }
@@ -1822,25 +1822,115 @@ fn a_mount_is_ordinary_only_where_the_listing_holds_its_one_line_without_the_opt
         (26, Some(Exposure::Unlisted)),
         (27, Some(Exposure::Unlisted)),
     ] {
-        assert_eq!(remapped(Some(text.as_bytes()), id), expected, "{id}");
+        assert_eq!(remapped(Some(text.as_bytes()), id, 1000), expected, "{id}");
     }
-    assert_eq!(remapped(None, 21), Some(Exposure::Unlisted));
+    assert_eq!(remapped(None, 21, 1000), Some(Exposure::Unlisted));
     let cut = text
         .strip_suffix('\n')
         .expect("the text ends with a line feed");
-    assert_eq!(remapped(Some(cut.as_bytes()), 24), Some(Exposure::Unlisted));
-    assert_eq!(remapped(Some(lines[0].as_bytes()), 21), None);
+    assert_eq!(
+        remapped(Some(cut.as_bytes()), 24, 1000),
+        Some(Exposure::Unlisted)
+    );
+    assert_eq!(remapped(Some(lines[0].as_bytes()), 21, 1000), None);
     let named = |options: &str| {
         let mut bytes = b"40 1 0:1 / /mnt/\xff rw - tmpfs none rw\n".to_vec();
         bytes.extend(mount_line(21, options).bytes());
         bytes
     };
-    assert_eq!(remapped(Some(&named("rw,relatime")), 21), None);
+    assert_eq!(remapped(Some(&named("rw,relatime")), 21, 1000), None);
     assert_eq!(
-        remapped(Some(&named("rw,idmapped")), 21),
+        remapped(Some(&named("rw,idmapped")), 21, 1000),
         Some(Exposure::Mapped)
     );
-    assert_eq!(remapped(Some(&named("rw")), 40), None);
+    assert_eq!(remapped(Some(&named("rw")), 40, 1000), None);
+}
+
+#[test]
+fn a_fuse_mount_is_taken_only_where_the_pusher_or_root_made_it() {
+    let line = |id: u64, kind: &str, rest: &str| {
+        format!("{id} 44 0:58 / /tmp/mnt rw,nosuid,nodev,relatime - {kind} liar {rest}\n")
+    };
+    let text = [
+        line(31, "fuse.liar", "rw,user_id=1000,group_id=1002,allow_other"),
+        line(32, "fuse.liar", "rw,user_id=0,group_id=0,allow_other"),
+        line(33, "fuse.liar", "rw,user_id=1002,group_id=1000,allow_other"),
+        line(34, "fuse", "rw,group_id=1000,allow_other"),
+        line(35, "fuseblk", "rw,user_id=1002,group_id=1000"),
+        line(36, "fuse.liar", "rw,user_id=1000,user_id=1002"),
+        line(37, "fuse.liar", "rw,user_id=01000,xuser_id=1000"),
+        line(38, "fuse.liar", "rw,user_id=1000,idmapped"),
+        "39 44 0:58 / /tmp/mnt rw,relatime - fuse.liar liar\n".to_owned(),
+        "40 44 0:58 / /tmp/mnt rw,idmapped - fuse.liar liar rw,user_id=1002\n".to_owned(),
+        line(41, "tmpfs", "rw,user_id=1002"),
+        line(42, "xfuse", "rw,user_id=1002"),
+    ]
+    .concat();
+    let served = |mount: u64, maker: Option<u32>| Some(Exposure::Served { mount, maker });
+    for (id, expected) in [
+        (31, None),
+        (32, None),
+        (33, served(33, Some(1002))),
+        (34, served(34, None)),
+        (35, served(35, Some(1002))),
+        (36, served(36, None)),
+        (37, served(37, None)),
+        (38, None),
+        (39, served(39, None)),
+        (40, Some(Exposure::Mapped)),
+        (41, None),
+        (42, None),
+    ] {
+        assert_eq!(remapped(Some(text.as_bytes()), id, 1000), expected, "{id}");
+    }
+    assert_eq!(remapped(Some(text.as_bytes()), 33, 1002), None);
+    assert_eq!(
+        remapped(Some(text.as_bytes()), 31, 0),
+        served(31, Some(1000))
+    );
+    assert_eq!(remapped(Some(text.as_bytes()), 32, 0), None);
+    let line = |exposure| {
+        let refused = Unusable::Exposed {
+            parent: "/tmp/mnt/work".into(),
+            at: "/tmp/mnt".into(),
+            exposure,
+        };
+        refused.line().expect("the refusal has a line")
+    };
+    let reason = "the server of a FUSE mount chooses the owners it reports, so the tool takes one \
+                  only where you or root made it; set TMPDIR to a directory on another file system";
+    assert_eq!(
+        line(Exposure::Served {
+            mount: 231,
+            maker: Some(1002)
+        }),
+        (
+            format!(
+                "pre-push: the scratch directory /tmp/mnt/work is reached through /tmp/mnt, \
+                 which stands on the FUSE mount 231 of /proc/self/mountinfo, which the user id \
+                 1002 made; {reason}"
+            ),
+            2
+        )
+    );
+    let own = Unusable::Exposed {
+        parent: "/tmp/mnt".into(),
+        at: "/tmp/mnt".into(),
+        exposure: Exposure::Served {
+            mount: 231,
+            maker: None,
+        },
+    };
+    assert_eq!(
+        own.line().expect("the refusal has a line"),
+        (
+            format!(
+                "pre-push: the scratch directory /tmp/mnt stands on the FUSE mount 231 of \
+                 /proc/self/mountinfo, whose line there names no user id that made it; {reason}"
+            ),
+            2
+        )
+    );
 }
 
 #[test]

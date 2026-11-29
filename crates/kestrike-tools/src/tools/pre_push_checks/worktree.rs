@@ -756,6 +756,10 @@ pub(super) enum Exposure {
     /// The kernel answered the entry's `statx` call with the error number in the field, `EPERM` or
     /// `EACCES`, so the entry's mount is unread.
     Denied(i32),
+    Served {
+        mount: u64,
+        maker: Option<u32>,
+    },
 }
 
 /// [`OVERFLOW`] and [`MAP`] identify how unmapped owners appear in the process's user namespace.
@@ -1223,7 +1227,7 @@ fn mount_id(_: &Path, _: u64) -> io::Result<Option<u64>> {
 }
 
 /// `remapped` expects `mounts` in [`MOUNTS`] format, including the final newline.
-pub(super) fn remapped(mounts: Option<&[u8]>, id: u64) -> Option<Exposure> {
+pub(super) fn remapped(mounts: Option<&[u8]>, id: u64, user: u32) -> Option<Exposure> {
     let mut listed = mounts
         .and_then(|text| text.strip_suffix(b"\n"))
         .into_iter()
@@ -1233,22 +1237,32 @@ pub(super) fn remapped(mounts: Option<&[u8]>, id: u64) -> Option<Exposure> {
             let first = std::str::from_utf8(fields.next()?).ok().and_then(number);
             (first.map(u64::from) == Some(id)).then(|| {
                 let options = fields.nth(4)?;
-                fields
-                    .skip_while(|field| *field != b"-")
-                    .nth(1)
-                    .filter(|kind| !kind.is_empty())?;
-                Some(options)
+                let mut behind = fields.skip_while(|field| *field != b"-").skip(1);
+                let kind = behind.next().filter(|kind| !kind.is_empty())?;
+                Some((options, kind, behind.nth(1)))
             })
         });
-    let marked = |options: &[u8]| {
+    let named = |options: &[u8], name: &[u8]| {
         options
             .split(|byte| *byte == b',')
-            .any(|option| option == b"idmapped")
+            .any(|option| option == name)
+    };
+    let maker = |options: Option<&[u8]>| {
+        let mut ids = options?
+            .split(|byte| *byte == b',')
+            .filter_map(|option| option.strip_prefix(b"user_id="));
+        let id = ids.next().filter(|_| ids.next().is_none())?;
+        std::str::from_utf8(id).ok().and_then(number)
     };
     match listed.next().flatten().filter(|_| listed.next().is_none()) {
-        Some(options) if !marked(options) => None,
-        Some(_) => Some(Exposure::Mapped),
         None => Some(Exposure::Unlisted),
+        Some((options, ..)) if named(options, b"idmapped") => Some(Exposure::Mapped),
+        Some((_, kind, own)) if kind.starts_with(b"fuse") => {
+            let maker = maker(own);
+            (!maker.is_some_and(|maker| maker == user || maker == 0))
+                .then_some(Exposure::Served { mount: id, maker })
+        }
+        Some(_) => None,
     }
 }
 
@@ -1357,7 +1371,7 @@ pub(super) fn walked(
                     _ => return Err(fault(&at, error)),
                 },
             };
-            let exposure = if let Some(exposure) = id.and_then(|id| remapped(mounts, id)) {
+            let exposure = if let Some(exposure) = id.and_then(|id| remapped(mounts, id, user)) {
                 Some(exposure)
             } else if found.is_symlink() {
                 linked(&links(at.parent().unwrap_or(top), &at)).or_else(|| {
@@ -1546,6 +1560,23 @@ impl Unusable {
                          so the tool cannot tell whether that mount maps user ids",
                         io::Error::from_raw_os_error(*code)
                     ),
+                    Exposure::Served { mount, maker } => {
+                        let made = maker.map_or_else(
+                            || "whose line there names no user id that made it".to_owned(),
+                            |maker| format!("which the user id {maker} made"),
+                        );
+                        let place = if parent == entry {
+                            "stands".to_owned()
+                        } else {
+                            format!("is reached through {entry}, which stands")
+                        };
+                        format!(
+                            "the scratch directory {parent} {place} on the FUSE mount {mount} of \
+                             /proc/self/mountinfo, {made}; the server of a FUSE mount chooses \
+                             the owners it reports, so the tool takes one only where you or \
+                             root made it"
+                        )
+                    }
                     Exposure::Owned(_)
                     | Exposure::Writable
                     | Exposure::Mapped
@@ -1611,6 +1642,9 @@ impl Unusable {
                         "push with a view of /proc whose mountinfo lists that mount".to_owned()
                     }
                     Exposure::Denied(_) => "push from a sandbox that allows statx".to_owned(),
+                    Exposure::Served { .. } => {
+                        "set TMPDIR to a directory on another file system".to_owned()
+                    }
                     Exposure::Owned(_) => "set TMPDIR to a private directory, one that you own \
                                            and only you can write"
                         .to_owned(),
