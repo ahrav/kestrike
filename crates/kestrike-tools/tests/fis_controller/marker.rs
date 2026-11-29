@@ -11,7 +11,7 @@ use kestrike_tools::fis_controller::{
     Binding, Failure, Marker, Moment, Opening, Progress, Section, Template, Unremoved,
     check_operator, least_latency,
 };
-use kestrike_tools::host_stop::Disk;
+use kestrike_tools::host_stop::{Delivered, Disk, Record};
 use kestrike_tools::json::{self, Integer, Text, Value};
 
 use crate::fis_support::steps::Steps;
@@ -449,6 +449,7 @@ fn each_marker_names_its_doubts_in_its_line() {
         marker
             .write(
                 &Disk,
+                &mut Record::new(&Delivered::new()),
                 &mut section,
                 &episode,
                 note,
@@ -510,6 +511,7 @@ fn a_marker_that_cannot_be_written_returns_its_error_and_records_nothing() {
         } = row("armed");
         let result = marker(custody, boot(&scratch, true)).write(
             &Disk,
+            &mut Record::new(&Delivered::new()),
             &mut section,
             &episode,
             note,
@@ -560,6 +562,7 @@ fn an_experiment_that_is_no_text_is_refused_before_the_write() {
             .expect("the key is the caller's");
         let result = marker(&custody, boot(&scratch, true)).write(
             &Disk,
+            &mut Record::new(&Delivered::new()),
             &mut section,
             &episode,
             note,
@@ -854,7 +857,15 @@ fn a_final_marker_whose_sync_fails_stands_unrecorded() {
             at_sync: Some(marker.path().to_path_buf()),
             ..Steps::default()
         };
-        let written = marker.write(&files, &mut section, &progress, note, None, moment);
+        let written = marker.write(
+            &files,
+            &mut Record::new(&Delivered::new()),
+            &mut section,
+            &progress,
+            note,
+            None,
+            moment,
+        );
         assert_eq!(
             fs::read_to_string(marker.path()).expect("reads"),
             format!("{}\n", line("final-fault")),

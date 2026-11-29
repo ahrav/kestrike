@@ -131,7 +131,7 @@ fn marked(scratch: &Scratch, name: &str, arranged: &Arranged) -> (Marked, usize)
                 &experiment,
             )
             .map(Some),
-        Which::Abandoned => marks.abandon(&Disk).map(|()| None).map_err(Failure::System),
+        Which::Abandoned => marks.abandon(&Disk, &mut record).map(|()| None),
     };
     let ordinal = result
         .as_ref()
