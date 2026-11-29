@@ -2052,27 +2052,68 @@ fn a_response_below_the_high_water_is_discarded_at_its_last_byte() {
     }
 }
 
-/// A higher tenure that another session raised refuses the frames of a GET already answered, and a READY below the
-/// high-water binds a session the route refuses.
+/// Client 0, bound at the owner's tenure, asks for the absent key 9, and the owner's answer, which alone decides the
+/// GET, waits at the client's end of the link. With `raise`, another session's admission then binds the shard's route
+/// two activated epochs above the session's tenure. Returns the GET and the report of the deciding poll, which
+/// receives the answer.
+fn answer_in_flight(
+    scene: &mut Scene<'_, '_>,
+    raise: bool,
+) -> (RequestId, super::super::client::PollReport) {
+    serve_at(scene, 3, 2);
+    let shard = token(scene).shard;
+    let above = two_above(tenure_of(token(scene)));
+    let now = scene.turn * 100;
+    let id = scene.clients[0]
+        .get(crate::net::owner_tests::key(9), 0, 1 << 20, now, 30_000_000)
+        .unwrap();
+    scene.clients[0].poll(now);
+    scene.turns(20);
+    assert_eq!(
+        scene.clients[0].outcome(id),
+        None,
+        "premise: the GET is undecided while its answer is in flight"
+    );
+    if raise {
+        assert!(scene.clients[0].routes().admit(shard, above, || None));
+    }
+    let report = scene.clients[0].poll(scene.turn * 100);
+    assert!(
+        report.received >= 1,
+        "premise: the answer arrives in the deciding poll: {report:?}"
+    );
+    (id, report)
+}
+
+/// The refusals of a later `get`, `put` and `invalidate` on client 0's session, `None` for an admitted request. An
+/// admitted GET and PUT stay live together, inside the session's request slots.
+fn later_requests(
+    scene: &mut Scene<'_, '_>,
+) -> (
+    Option<super::super::client::GetRefused>,
+    Option<super::super::client::PutRefused>,
+    Option<super::super::client::PutRefused>,
+) {
+    use crate::net::owner_tests::key;
+    let now = scene.turn * 100;
+    let client = &mut scene.clients[0];
+    let get = client.get(key(10), 0, 1 << 20, now, 30_000_000).err();
+    let put = client.put(key(11), CacheVersion(4), now, 30_000_000).err();
+    (get, put, client.invalidate(key(12), 3, 5).err())
+}
+
+/// A higher tenure that another session raised refuses the frames of a GET already answered and the session's later
+/// requests, and a READY below the high-water binds a session the route refuses.
 #[test]
 fn routes_refuse_response_frames_and_ready_below_the_high_water() {
-    use super::super::client::GetRefused;
+    use super::super::client::{GetRefused, PutRefused};
     use super::super::fetch::Outcome;
     use crate::failover::route::HighWater;
     scene(&PRINCIPALS, |mut scene| {
-        serve_at(&mut scene, 3, 2);
-        let own = tenure_of(token(&scene));
+        let (id, report) = answer_in_flight(&mut scene, true);
         let shard = token(&scene).shard;
-        let above = two_above(own);
-        let now = scene.turn * 100;
+        let above = two_above(tenure_of(token(&scene)));
         let key = crate::net::owner_tests::key(9);
-        let id = scene.clients[0]
-            .get(key, 0, 1 << 20, now, 30_000_000)
-            .unwrap();
-        scene.clients[0].poll(now);
-        scene.turns(20);
-        assert!(scene.clients[0].routes().admit(shard, above, || None));
-        let report = scene.clients[0].poll(scene.turn * 100);
         assert!(
             report.unrouted >= 1,
             "the route refuses the answer: {report:?}"
@@ -2088,6 +2129,15 @@ fn routes_refuse_response_frames_and_ready_below_the_high_water() {
             "a refused frame leaves the route"
         );
         assert!(scene.clients[0].retire(id));
+        assert_eq!(
+            later_requests(&mut scene),
+            (
+                Some(GetRefused::Unrouted),
+                Some(PutRefused::Unrouted),
+                Some(PutRefused::Unrouted)
+            ),
+            "the session is admitted only while the route is Bound to exactly its tenure"
+        );
         scene.open(0);
         assert_eq!(
             scene.clients[0].state(),
@@ -2103,6 +2153,26 @@ fn routes_refuse_response_frames_and_ready_below_the_high_water() {
             scene.clients[0].routes().route(shard),
             Some(HighWater::Bound(above))
         );
+    });
+}
+
+/// The control without the raise: the answer is read and ends the GET `Missing` with nothing unrouted, the route stays
+/// Bound to the session's tenure, and the session admits a later `get`, `put` and `invalidate`.
+#[test]
+fn with_no_raise_the_answer_is_read_and_the_get_ends_missing() {
+    use super::super::fetch::Outcome;
+    use crate::failover::route::HighWater;
+    scene(&PRINCIPALS, |mut scene| {
+        let (id, report) = answer_in_flight(&mut scene, false);
+        let own = tenure_of(token(&scene));
+        assert_eq!(report.unrouted, 0, "{report:?}");
+        assert_eq!(scene.clients[0].outcome(id), Some(Outcome::Missing));
+        assert_eq!(
+            scene.clients[0].routes().route(token(&scene).shard),
+            Some(HighWater::Bound(own))
+        );
+        assert!(scene.clients[0].retire(id));
+        assert_eq!(later_requests(&mut scene), (None, None, None));
     });
 }
 
@@ -2190,37 +2260,48 @@ fn heartbeat_and_probe_reply_raise_the_high_water() {
     }
 }
 
+/// The owner acknowledges client 0's INVALIDATE of versions 3 to 5 of the stored key 5, and the INVALIDATED waits,
+/// undelivered, at the client's end of the link.
+fn invalidated_in_flight(scene: &mut Scene<'_, '_>) {
+    let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+    let (fencing, mut client) =
+        crate::net::put_tests::fenced_coverage(&store, scene.owner.tenure());
+    scene.owner.install_coverage(fencing).unwrap();
+    let object = crate::net::owner_tests::payload(100, 2);
+    let serial = crate::net::put_tests::ready_named(scene, request(1, 1), 5, &object);
+    assert_eq!(
+        crate::net::put_tests::finish_named(scene, request(1, 1), serial, 5, &object),
+        None
+    );
+    scene.clients[0]
+        .invalidate(crate::net::owner_tests::key(5), 3, 5)
+        .unwrap();
+    scene.turns(4);
+    let mut acknowledged = Vec::new();
+    scene
+        .owner
+        .cover_pending(&mut client, &mut acknowledged, 0)
+        .unwrap();
+    assert_eq!(
+        acknowledged,
+        [(
+            crate::net::owner_tests::key(5),
+            crate::net::put_tests::versions(3, 5)
+        )]
+    );
+    scene.turns(4);
+    assert_eq!(
+        scene.clients[0].take_invalidated(),
+        None,
+        "the INVALIDATED waits for the deciding poll"
+    );
+}
+
 /// A higher tenure that another session raised refuses the INVALIDATED of an acknowledged INVALIDATE.
 #[test]
 fn an_invalidated_below_the_shard_high_water_is_dropped() {
     scene(&PRINCIPALS, |mut scene| {
-        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
-        let (fencing, mut client) =
-            crate::net::put_tests::fenced_coverage(&store, scene.owner.tenure());
-        scene.owner.install_coverage(fencing).unwrap();
-        let object = crate::net::owner_tests::payload(100, 2);
-        let serial = crate::net::put_tests::ready_named(&mut scene, request(1, 1), 5, &object);
-        assert_eq!(
-            crate::net::put_tests::finish_named(&mut scene, request(1, 1), serial, 5, &object),
-            None
-        );
-        scene.clients[0]
-            .invalidate(crate::net::owner_tests::key(5), 3, 5)
-            .unwrap();
-        scene.turns(4);
-        let mut acknowledged = Vec::new();
-        scene
-            .owner
-            .cover_pending(&mut client, &mut acknowledged, 0)
-            .unwrap();
-        assert_eq!(
-            acknowledged,
-            [(
-                crate::net::owner_tests::key(5),
-                crate::net::put_tests::versions(3, 5)
-            )]
-        );
-        scene.turns(4);
+        invalidated_in_flight(&mut scene);
         let own = tenure_of(token(&scene));
         let shard = token(&scene).shard;
         let above = two_above(own);
@@ -2231,6 +2312,32 @@ fn an_invalidated_below_the_shard_high_water_is_dropped() {
             "the route refuses the INVALIDATED: {report:?}"
         );
         assert_eq!(scene.clients[0].take_invalidated(), None);
+        assert_eq!(
+            scene.clients[0].routes().route(shard),
+            Some(crate::failover::route::HighWater::Bound(above)),
+            "the refused frame leaves the route at the higher tenure"
+        );
+    });
+}
+
+/// The control without the raise: the poll delivers that one INVALIDATED with nothing unrouted, and the route stays
+/// Bound to the session's tenure.
+#[test]
+fn with_no_raise_the_invalidated_is_delivered_once() {
+    scene(&PRINCIPALS, |mut scene| {
+        invalidated_in_flight(&mut scene);
+        let report = scene.clients[0].poll(scene.turn * 100);
+        assert_eq!(report.unrouted, 0, "{report:?}");
+        let delivered: Vec<_> = std::iter::from_fn(|| scene.clients[0].take_invalidated())
+            .map(|invalidated| (invalidated.key, invalidated.low, invalidated.high))
+            .collect();
+        assert_eq!(delivered, [(crate::net::owner_tests::key(5), 3, 5)]);
+        assert_eq!(
+            scene.clients[0].routes().route(token(&scene).shard),
+            Some(crate::failover::route::HighWater::Bound(tenure_of(token(
+                &scene
+            ))))
+        );
     });
 }
 

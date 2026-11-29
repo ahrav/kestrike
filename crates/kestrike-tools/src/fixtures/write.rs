@@ -46,12 +46,17 @@ pub enum Style {
     /// fields and `model_sha256`. Quint's own `#meta` is never read; a trace without one gains `#meta` as its
     /// last key.
     Record,
+    /// As under [`Style::Format`], the writer discards Quint's standard output and passes no `--step` for a
+    /// seeded trace. `#meta` becomes Quint's `format` followed by the record of [`Style::Record`]: `recipe`
+    /// (empty for a seeded trace), `seed`, `steps`, the trace's own fields and `model_sha256`. The writer
+    /// refuses a trace whose `#meta` holds no `format`.
+    FormatRecord,
 }
 
 impl Style {
     fn stdout(self) -> Stdio {
         match self {
-            Self::Format => Stdio::null(),
+            Self::Format | Self::FormatRecord => Stdio::null(),
             Self::Record => Stdio::inherit(),
         }
     }
@@ -237,7 +242,7 @@ pub(crate) fn generate(
         // the writer's record, which depends on the model and the trace alone.
         let mut meta = Object::new();
         match model.style {
-            Style::Format => {
+            Style::Format | Style::FormatRecord => {
                 let format = match data.get("#meta") {
                     Some(Value::Object(meta)) => meta.get("format").cloned(),
                     _ => None,
@@ -273,7 +278,7 @@ fn record(style: Style, digest: &str, trace: &Trace) -> Object {
                 record.insert("recipe", actions(recipe));
             }
         }
-        Style::Record => {
+        Style::Record | Style::FormatRecord => {
             record.insert("recipe", actions(trace.recipe.unwrap_or_default()));
             fields(&mut record, trace);
             record.insert("model_sha256", Value::String(digest.into()));
@@ -308,7 +313,7 @@ fn arguments(model: &Model, trace: &Trace, out: &Path) -> Vec<OsString> {
     let step: &[&str] = match (trace.recipe, model.style) {
         (Some(_), _) => &["--step", "recipe"],
         (None, Style::Record) => &["--step", "step"],
-        (None, Style::Format) => &[],
+        (None, Style::Format | Style::FormatRecord) => &[],
     };
     let head = ["run", "case.qnt", "--main", &main];
     let tail = [

@@ -7222,6 +7222,42 @@ fn a_silent_cancel_keeps_its_wire_binding_until_the_read_drains() {
     assert_eq!(bytes, object);
 }
 
+/// The tenure client observes the newer coverage page version while the owner's fencing retains the earlier
+/// version. This mismatch makes the next conditional page write fail and triggers a reread.
+fn held_entry_under_a_later_page_version(
+    scene: &mut super::put_tests::Scene<'_, '_>,
+) -> (
+    crate::storage::store::sim::Shared,
+    crate::storage::store::Client<
+        crate::storage::store::sim::Shared,
+        crate::storage::store::sim::MemLog,
+    >,
+    crate::storage::store::Key,
+) {
+    use super::put_tests::fenced_coverage;
+    use crate::failover::records::CoveragePage;
+    use crate::storage::page_coverage::{Interval, page_of};
+    use crate::storage::store::Key;
+    use crate::storage::store_tests::{client, record_under, seeded_under};
+    use crate::storage::{CacheVersion, WorkBudget};
+    let store = seeded_under(scene.owner.tenure());
+    let (fencing, mut tenure) = fenced_coverage(&store, scene.owner.tenure());
+    scene.owner.install_coverage(fencing).unwrap();
+    let mut budget = WorkBudget::new(1 << 12);
+    let versions = Interval::new(CacheVersion(1), CacheVersion(1)).unwrap();
+    (scene.owner)
+        .invalidate_interval(&key(1), versions, 4, &mut budget)
+        .unwrap();
+    let record = record_under(scene.owner.tenure());
+    let page = Key::Page(record.shard, page_of(&key(1), record.pages));
+    let mut other = client(&store);
+    let read = other.read::<CoveragePage>(page).unwrap();
+    let rewritten = read.value().clone();
+    other.replace(&read, rewritten).unwrap();
+    tenure.read::<CoveragePage>(page).unwrap();
+    (store, tenure, page)
+}
+
 /// Another client has committed a later version of the held entry's page, and the tenure's client has recorded it,
 /// while the fencing still knows the earlier one. The page write fails its condition and the fencing reads the page
 /// again. The store answers that read with the page's previous version, below the client's watermark. The call
@@ -7230,37 +7266,20 @@ fn a_silent_cancel_keeps_its_wire_binding_until_the_read_drains() {
 /// next, and keeps the owner's sent count where it was.
 #[test]
 fn a_store_regression_observed_while_covering_withdraws_the_authority_in_that_call() {
-    use super::put_tests::{fenced_coverage, scene};
-    use crate::failover::records::CoveragePage;
+    use super::put_tests::scene;
     use crate::failover::serving::{Cause, State};
-    use crate::storage::page_coverage::{Interval, Withdraw, page_of};
+    use crate::storage::page_coverage::Withdraw;
     use crate::storage::store::sim::Arm;
-    use crate::storage::store::{Key, Regression, StoreError};
-    use crate::storage::store_tests::{client, record_under, seeded_under};
-    use crate::storage::{CacheVersion, WorkBudget};
+    use crate::storage::store::{Regression, StoreError};
     scene(&PRINCIPALS, |mut scene| {
-        let store = seeded_under(scene.owner.tenure());
-        let (fencing, mut tenure) = fenced_coverage(&store, scene.owner.tenure());
-        scene.owner.install_coverage(fencing).unwrap();
-        let mut budget = WorkBudget::new(1 << 12);
-        let versions = Interval::new(CacheVersion(1), CacheVersion(1)).unwrap();
-        (scene.owner)
-            .invalidate_interval(&key(1), versions, 4, &mut budget)
-            .unwrap();
+        let (store, mut tenure, page) = held_entry_under_a_later_page_version(&mut scene);
+        let report = scene.owner.authority_report();
         assert_eq!(
-            scene.owner.authority_report().state,
-            State::Serving,
+            (report.state, report.withdrawal),
+            (State::Serving, None),
             "the owner serves while it holds the entry"
         );
         assert!(scene.owner.session_epoch(PeerId(0)).is_some());
-
-        let record = record_under(scene.owner.tenure());
-        let page = Key::Page(record.shard, page_of(&key(1), record.pages));
-        let mut other = client(&store);
-        let read = other.read::<CoveragePage>(page).unwrap();
-        let rewritten = read.value().clone();
-        other.replace(&read, rewritten).unwrap();
-        tenure.read::<CoveragePage>(page).unwrap();
 
         store.schedule(Arm::Pass);
         store.schedule(Arm::StaleCurrentRead);
@@ -7303,12 +7322,54 @@ fn a_store_regression_observed_while_covering_withdraws_the_authority_in_that_ca
             acknowledged.is_empty(),
             "no later call acknowledges the dropped entry"
         );
+        let report = scene.owner.authority_report();
+        assert_eq!(
+            (
+                report.state,
+                report.withdrawal,
+                scene.owner.session_epoch(PeerId(0)),
+                scene.owner.held_invalidations(),
+            ),
+            (State::Withdrawn, Some(Cause::Regression), None, 0),
+            "the later call leaves the withdrawal as the first call left it"
+        );
         scene.polls(4);
         assert_eq!(
             scene.owner.report().sent,
             sent,
             "nothing is sent after the withdrawal"
         );
+    });
+}
+
+#[test]
+fn a_current_read_while_covering_keeps_the_serving_authority_and_the_entry() {
+    use super::put_tests::scene;
+    use crate::failover::serving::State;
+    scene(&PRINCIPALS, |mut scene| {
+        let (_store, mut tenure, _page) = held_entry_under_a_later_page_version(&mut scene);
+        assert_eq!(scene.owner.held_invalidations(), 1);
+        let mut acknowledged = Vec::new();
+        let now = scene.turn * 100;
+        for call in ["first", "second"] {
+            let covered = (scene.owner).cover_pending(&mut tenure, &mut acknowledged, now);
+            assert_eq!(covered, Ok(()), "the {call} call withdraws nothing");
+            let report = scene.owner.authority_report();
+            assert_eq!(
+                (report.state, report.withdrawal),
+                (State::Serving, None),
+                "the authority serves after the {call} call"
+            );
+            assert!(
+                scene.owner.session_epoch(PeerId(0)).is_some(),
+                "peer 0's session stays after the {call} call"
+            );
+            assert_eq!(
+                scene.owner.held_invalidations() + acknowledged.len(),
+                1,
+                "the entry is acknowledged or still held after the {call} call"
+            );
+        }
     });
 }
 
