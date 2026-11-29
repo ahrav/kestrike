@@ -39,6 +39,8 @@ impl Aws {
     }
 
     /// If a command word contains an unrepresentable surrogate, [`Aws::call`] returns `Ok(None)` before launching the child.
+    /// A zero `limit` still permits [`Aws::call`] to launch a child.
+    /// Phases invoke [`Aws::call`] through [`call`](super::call) only while time remains.
     ///
     /// # Errors
     ///
