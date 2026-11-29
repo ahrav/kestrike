@@ -14,6 +14,7 @@
 #![cfg(target_os = "linux")]
 
 mod aws;
+mod binding;
 mod bounds;
 mod budget;
 mod close;
@@ -26,6 +27,7 @@ mod reads;
 mod rejections;
 mod replies;
 mod requests;
+mod restoration;
 mod run;
 mod run_multi;
 mod section;
@@ -33,6 +35,7 @@ mod self_test;
 mod source;
 mod targets;
 mod template;
+mod watch;
 mod whole;
 
 use std::path::Path;

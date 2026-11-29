@@ -287,9 +287,7 @@ impl Binding {
                     .and_then(|targets| fields(targets.get("Volumes")?))
                     .and_then(|volumes| sorted(volumes.get("resourceArns")?))
                     .unwrap_or_default();
-                section
-                    .insert("unbound_targets", Value::Array(arns))
-                    .expect("the section's rules own other keys than unbound_targets");
+                section.unbind(arns);
             }
             self.checked = true;
         }

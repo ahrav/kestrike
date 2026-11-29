@@ -232,13 +232,19 @@ fn opening_receipt(timeout: &str) -> String {
     )
 }
 
-/// The rules own `verdict`, `first_failure`, `diagnostic` and `status`: a caller's insert or removal
-/// of one is refused and leaves the section as it was, while a key of the caller's is set.
+/// The rules own `verdict`, `first_failure`, `diagnostic` and `status`, and the binding owns
+/// `unbound_targets`: a caller's insert or removal of one is refused and leaves the section as it was, while a key of the caller's is set.
 #[test]
 fn a_caller_cannot_set_what_the_rules_own() {
     let mut section = Section::new(opening(None));
     let before = section.clone();
-    for key in ["verdict", "first_failure", "diagnostic", "status"] {
+    for key in [
+        "verdict",
+        "first_failure",
+        "diagnostic",
+        "status",
+        "unbound_targets",
+    ] {
         assert_eq!(
             section
                 .insert(key, Value::Null)

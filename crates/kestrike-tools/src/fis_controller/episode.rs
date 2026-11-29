@@ -23,6 +23,7 @@ use super::marks::{Marks, observer};
 use super::operator::Operator;
 use super::section::{NVME_IO_TIMEOUT, Opening, Section, kernel_timeout};
 use super::targets::least_latency;
+use super::template::Binding;
 use super::whole::is_symlink;
 use crate::environ::Environ;
 use crate::hardware_host::{BOOT_ID, Observer, Reservation};
@@ -138,6 +139,7 @@ pub struct Episode<'a, C> {
     pub(super) experiment_id: Option<Text>,
     pub(super) terminal: bool,
     pub(super) restoration: Option<bool>,
+    pub(super) binding: Binding,
 }
 
 impl<'a, C> Episode<'a, C> {
@@ -249,6 +251,7 @@ impl<'a, C> Episode<'a, C> {
             experiment_id: None,
             terminal: false,
             restoration: None,
+            binding: Binding::new(),
         })
     }
 
@@ -314,6 +317,22 @@ impl<'a, C> Episode<'a, C> {
 
     pub fn experiment_id(&self) -> Option<&Text> {
         self.experiment_id.as_ref()
+    }
+
+    /// Whether the episode observed its experiment's end.
+    pub fn terminal(&self) -> bool {
+        self.terminal
+    }
+
+    /// The restoration poll's result, once one ran.
+    pub fn restoration(&self) -> Option<bool> {
+        self.restoration
+    }
+
+    /// The binding of the episode's experiment to its template, which every phase that reads the
+    /// experiment shares.
+    pub fn binding(&self) -> &Binding {
+        &self.binding
     }
 
     /// What the custody marker reads of the episode's progress as it stands.
