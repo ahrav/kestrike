@@ -3,8 +3,16 @@
 //! stated in the section "The evidence layout, the rules and the record" of `docs/agents/ci.md`. A caller checks the package, reads the roles mark against the names the
 //! package gives, and then reads the reach's conditions from the two.
 //!
-//! Each rule returns a value or a [`Refusal`] that holds the judge's sentence; where several refusals
-//! apply, the rule returns the one the judge raises first.
+//! Each of those rules returns a value or a [`Refusal`] that holds the judge's sentence; where several
+//! refusals apply, the rule returns the one the judge raises first.
+//!
+//! The six GD-2 rules that read a window ([`no_volume_created`], [`standby_again`], [`origin_load`],
+//! [`witness_first_hit`], [`no_origin_before_hit`] and [`no_replacement_receipt`]) each take the cut
+//! evidence and the facts of one reading, both drawn from the rows of one evidence by [`reading`], and
+//! give what [`found_or_held`] gives: the result, its detail and whether the condition meets the rule's
+//! guardrail. Each panics on the inputs its doc comment
+//! names. The caller reads the reach, the observations the package names outside its world and the
+//! coverage of each collection, and calls a rule only where the rule is graded.
 
 mod catalog;
 mod constants;
@@ -23,6 +31,12 @@ mod schema;
 mod seal;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod version_controls;
+mod version_rules;
+mod window;
+#[cfg(test)]
+mod window_controls;
 
 pub use crate::decimal::Decimal;
 pub use catalog::gd2_entry;
@@ -41,7 +55,14 @@ pub use order::{ends_observation, later, ordered};
 pub use package::{FleetBounds, check_package};
 pub use parse::{decode, parsed};
 pub use reach::roles_reach;
-pub(crate) use read::read_file_with;
 pub use read::{ReadError, read_file};
+pub(crate) use read::{SyncSteps, read_file_with};
 pub use refusal::{Refusal, need};
 pub use schema::{Each, Names, Scalar, Schema, conform, encodable, finite};
+pub use version_rules::{
+    changes_hands_once, no_generation_change, one_owner_per_tenure, others_keep_owner, takeover,
+};
+pub use window::{
+    no_origin_before_hit, no_replacement_receipt, no_volume_created, origin_load, standby_again,
+    witness_first_hit,
+};

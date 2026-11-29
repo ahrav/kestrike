@@ -103,6 +103,8 @@ fn refused(reason: Text) -> Target {
 /// A describe with no reply, a spent limit or words no argument can carry included, is
 /// [`Target::Cut`] where `deadline` is given and the clock reads at or past it behind the call, and
 /// otherwise a [`Verdict::Inconclusive`] refusal; a reply of an unreadable shape is that refusal too.
+/// Behind that clock reading [`check_targets`] reads `record`, so a signal stored up to the reading
+/// ends the check under an armed record, ahead of the reading's error, the refusal and the cut.
 /// [`least_latency`] supplies the initial value of `least` for the episode.
 /// Under a profile with `latency_ms`, each volume that reaches the latency step writes its type's floor to `least` before the bounds are compared.
 /// After the check, `least` holds the floor the last volume to reach that step wrote, whatever a later
@@ -149,10 +151,11 @@ pub fn check_targets(
     let described = ask(seam, deadlines, record, request.as_deref(), deadline)?;
     let Some(described) = described else {
         let standing = match deadline {
-            None => true,
-            Some(deadline) => now(seam.clocks())? < deadline,
+            None => Ok(true),
+            Some(deadline) => now(seam.clocks()).map(|now| now < deadline),
         };
-        return Ok(if standing {
+        record.read()?;
+        return Ok(if standing? {
             Target::Refused(
                 Verdict::Inconclusive,
                 Text::from("the volumes could not be described"),

@@ -1,5 +1,5 @@
-//! Python-style `len`, `int`, `round`, `repr`, `str`, the type's name and truth for JSON values, `repr`
-//! and the format `g` for floats, [`hexdigest`] for the SHA-256 hex of bytes, [`say`], which writes one
+//! Python-style `len`, `int`, `round`, `repr`, `str`, the type's name and truth for JSON values, their
+//! equality and order ([`equal`], [`same`] and [`less`]), `repr` and the format `g` for floats, [`hexdigest`] for the SHA-256 hex of bytes, [`say`], which writes one
 //! line with its control characters and surrogates escaped, and the digit rules of a string:
 //! [`isdigit`], [`digit_value`], [`ascii_digits`], [`int_digits`] and [`decimal`], which reads a run
 //! through [`int_digits`].
@@ -7,9 +7,11 @@
 //! A JSON value stands for the Python value `json.loads` gives for it: an object is a `dict`, an array
 //! a `list`, `null` is `None`, and an integer, a float, a boolean and a string are Python's own.
 
+use std::cmp::Ordering;
 use std::io::{self, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
+use std::sync::LazyLock;
 
 use sha2::{Digest, Sha256};
 
@@ -344,26 +346,113 @@ pub fn returncode(status: ExitStatus) -> i32 {
         .expect("a waited child exited, or a signal ended or stopped it")
 }
 
-/// `equal` compares objects by their members in any order and arrays by their items in order, and uses
-/// `Value`'s `PartialEq` implementation for scalar comparisons.
+/// A JSON number as Python compares it: an integer, with `false` as 0 and `true` as 1, or a float.
+enum Number {
+    Whole(Integer),
+    Real(f64),
+}
+
+fn number(value: &Value) -> Option<Number> {
+    match value {
+        Value::Bool(flag) => Some(Number::Whole(Integer::from(u64::from(*flag)))),
+        Value::Integer(integer) => Some(Number::Whole(integer.clone())),
+        Value::Float(float) => Some(Number::Real(*float)),
+        _ => None,
+    }
+}
+
+/// The order of the integer `whole` against the float `real` by their exact values: the float's whole
+/// part is compared as an integer of every digit, then its fraction. `None` where `real` is `NaN`.
+fn whole_against(whole: &Integer, real: f64) -> Option<Ordering> {
+    if real.is_nan() {
+        return None;
+    }
+    if real.is_infinite() {
+        return Some(if real > 0.0 {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        });
+    }
+    let truncated = int(&Value::Float(real)).expect("a finite float truncates to an integer");
+    Some(whole.cmp(&truncated).then(if real.fract() > 0.0 {
+        Ordering::Less
+    } else if real.fract() < 0.0 {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    }))
+}
+
+/// The order of two numbers by their exact values, `None` where either is `NaN`.
+fn compare(left: &Number, right: &Number) -> Option<Ordering> {
+    match (left, right) {
+        (Number::Whole(left), Number::Whole(right)) => Some(left.cmp(right)),
+        (Number::Real(left), Number::Real(right)) => left.partial_cmp(right),
+        (Number::Whole(left), Number::Real(right)) => whole_against(left, *right),
+        (Number::Real(left), Number::Whole(right)) => {
+            whole_against(right, *left).map(Ordering::reverse)
+        }
+    }
+}
+
+/// `equal` is Python's `left == right` for JSON values. Integers, floats and booleans are numbers and
+/// compare by exact value, so `1`, `1.0` and `true` are equal, and `NaN` is unequal to every value.
+/// Texts compare by code point, arrays member by member in order, objects by their members in any key
+/// order, and `null` equals itself. Members of arrays and objects compare by [`same`]. Two values of
+/// different groups among number, text, array, object and `null` are unequal.
 pub fn equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Object(left), Value::Object(right)) => {
             left.len() == right.len()
-                && left.iter().all(|(key, value)| {
-                    right
-                        .iter()
-                        .any(|(other, found)| other == key && equal(value, found))
-                })
+                && left
+                    .iter()
+                    .all(|(key, value)| right.get_text(key).is_some_and(|found| same(value, found)))
         }
         (Value::Array(left), Value::Array(right)) => {
             left.len() == right.len()
                 && left
                     .iter()
                     .zip(right)
-                    .all(|(left, right)| equal(left, right))
+                    .all(|(left, right)| same(left, right))
         }
-        _ => left == right,
+        (Value::String(left), Value::String(right)) => left == right,
+        (Value::Null, Value::Null) => true,
+        _ => match (number(left), number(right)) {
+            (Some(left), Some(right)) => compare(&left, &right) == Some(Ordering::Equal),
+            _ => false,
+        },
+    }
+}
+
+/// `same` is the equality Python applies to the members of two containers and to a member tested with
+/// `in`: one object equals itself before any comparison, and [`equal`] decides the rest. `json.loads`
+/// gives every `NaN` of its documents as one float object, so two `NaN` members are the same.
+pub fn same(left: &Value, right: &Value) -> bool {
+    let nan = |value: &Value| matches!(value, Value::Float(float) if float.is_nan());
+    (nan(left) && nan(right)) || equal(left, right)
+}
+
+/// `less` is Python's `left < right` for JSON values, `None` where Python raises its type error. Texts
+/// order by code point. Integers, floats and booleans are numbers and order by exact value, and a
+/// comparison with `NaN` is false. Arrays order by their first pair of members that differ under
+/// [`same`], which is then the pair ordered, and where every pair is the same the shorter array is the
+/// lesser. A pair with an object or `null` on either side, and a pair of two different groups among
+/// number, text and array, raise the type error.
+pub fn less(left: &Value, right: &Value) -> Option<bool> {
+    match (left, right) {
+        (Value::String(left), Value::String(right)) => Some(left < right),
+        (Value::Array(left), Value::Array(right)) => {
+            match left
+                .iter()
+                .zip(right)
+                .find(|(left, right)| !same(left, right))
+            {
+                Some((left, right)) => less(left, right),
+                None => Some(left.len() < right.len()),
+            }
+        }
+        _ => Some(compare(&number(left)?, &number(right)?) == Some(Ordering::Less)),
     }
 }
 
@@ -430,12 +519,57 @@ pub(crate) fn digit_value(c: char) -> Option<u32> {
     Some(before % 10)
 }
 
-/// `text` with each non-ASCII decimal digit (category `Nd`) written as the ASCII digit of its value, the
-/// form in which Python's `int` reads a string's digits.
+/// The decimal digits (category `Nd`) that Unicode assigned after 13.0, the version of Python 3.9's
+/// tables, which the crate's Unicode 16.0 tables hold among their digits.
+const LATER_DIGITS: [(u32, u32); 10] = [
+    (0x10d40, 0x10d49),
+    (0x116d0, 0x116e3),
+    (0x11bf0, 0x11bf9),
+    (0x11f50, 0x11f59),
+    (0x16130, 0x16139),
+    (0x16ac0, 0x16ac9),
+    (0x16d70, 0x16d79),
+    (0x1ccf0, 0x1ccf9),
+    (0x1e4f0, 0x1e4f9),
+    (0x1e5f1, 0x1e5fa),
+];
+
+/// [`LATER_DIGITS`] as the ranges of a regular-expression class.
+fn later_ranges() -> String {
+    LATER_DIGITS
+        .iter()
+        .map(|(low, high)| format!(r"\x{{{low:x}}}-\x{{{high:x}}}"))
+        .collect()
+}
+
+/// The regular-expression class of the decimal digits of Unicode 13.0, which `\d` matches in a `str`
+/// pattern of Python 3.9: the crate's `\d` without the digits assigned later.
+pub(crate) static DIGIT: LazyLock<String> =
+    LazyLock::new(|| format!(r"[\d--[{}]]", later_ranges()));
+
+/// The crate's word class without the decimal digits that Unicode assigned after 13.0, which `\w`
+/// of a `str` pattern of Python 3.9 leaves out. A letter or another number assigned after 13.0 stays
+/// in the class.
+pub(crate) static WORD: LazyLock<String> =
+    LazyLock::new(|| format!(r"[{}--[{}]]", crate::classes::WORD, later_ranges()));
+
+/// Whether `code` is a decimal digit that Unicode assigned after 13.0, which Python 3.9 reads as no
+/// digit.
+pub(crate) fn is_later_digit(code: u32) -> bool {
+    LATER_DIGITS
+        .iter()
+        .any(|&(low, high)| (low..=high).contains(&code))
+}
+
+/// `text` with each non-ASCII decimal digit of Unicode 13.0 written as the ASCII digit of its value, the
+/// form in which Python 3.9's `int` reads a string's digits. A digit that Unicode assigned later stays
+/// as it is, so [`int`] refuses the text that holds it.
 pub fn ascii_digits(text: &str) -> String {
     text.chars()
         .map(|c| match digit_value(c) {
-            Some(value) if !c.is_ascii() => char::from_digit(value, 10).unwrap_or(c),
+            Some(value) if !c.is_ascii() && !is_later_digit(u32::from(c)) => {
+                char::from_digit(value, 10).unwrap_or(c)
+            }
             _ => c,
         })
         .collect()

@@ -49,7 +49,7 @@ use std::path::Path;
 
 use crate::git::GitError;
 use crate::hook::{Failure, Plan, argument, short};
-use crate::stream::emit;
+use crate::stream::{SLICE, emit, writable};
 use crate::text::Text;
 use crate::tools::scan_weakened_tests::scan_range;
 
@@ -85,10 +85,6 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     push(&top, destination).unwrap_or_else(|code| code)
 }
 
-/// The longest slice of a line that `say` writes after one poll: POSIX's least `PIPE_BUF`, so a pipe that
-/// reports room for a write takes the slice whole unless another writer fills it first.
-const SLICE: usize = 512;
-
 /// `say` writes `line` and a line feed to standard error; a failed write is exit 120. It writes the line
 /// in slices of at most [`SLICE`] bytes, each cut at a character's edge, and before each slice it waits
 /// until standard error can take a write, reading the signal record while it waits, so a recorded signal
@@ -107,7 +103,7 @@ fn said(stream: BorrowedFd<'_>, text: &str) -> Result<(), Exit> {
             end -= 1;
         }
         let (slice, after) = rest.split_at(end);
-        cancel::writable(stream)?;
+        writable(stream, cancel::check)?;
         emit(stream, slice).map_err(|_| STREAM_FAILED)?;
         rest = after;
     }

@@ -157,8 +157,10 @@ fn unbound_targets_that_are_arrays_are_recorded_as_an_empty_list() {
     assert_eq!(section.get("unbound_targets"), Some(&value("[]")));
 }
 
+/// A profile whose action is the number 1 binds an observed `actionId` that Python counts equal to
+/// 1, the boolean `true` and the float 1.0 included, and no other value.
 #[test]
-fn an_action_id_binds_by_its_kind_and_its_value() {
+fn an_action_id_binds_by_its_value_across_numbers_and_booleans() {
     let contract = operator("2");
     let operator = check_operator(&contract).expect("the contract is admitted");
     let file = profiles();
@@ -174,17 +176,29 @@ fn an_action_id_binds_by_its_kind_and_its_value() {
         .document(&Text::new(), &least)
         .expect("the template is built");
     assert!(template.bound(&least, &own));
-    let Value::Object(mut other) = own.clone() else {
-        panic!("a template is an object");
-    };
-    let Some(Value::Object(actions)) = other.get_mut("actions") else {
-        panic!("a template holds its actions");
-    };
-    let Some(Value::Object(fault)) = actions.get_mut("fault") else {
-        panic!("a template holds its fault");
-    };
-    fault.insert("actionId", Value::Bool(true));
-    assert!(!template.bound(&least, &Value::Object(other)));
+    for (observed, bound) in [
+        (Value::Bool(true), true),
+        (value("1.0"), true),
+        (value("2"), false),
+        (Value::Bool(false), false),
+        (value("\"1\""), false),
+    ] {
+        let Value::Object(mut other) = own.clone() else {
+            panic!("a template is an object");
+        };
+        let Some(Value::Object(actions)) = other.get_mut("actions") else {
+            panic!("a template holds its actions");
+        };
+        let Some(Value::Object(fault)) = actions.get_mut("fault") else {
+            panic!("a template holds its fault");
+        };
+        fault.insert("actionId", observed.clone());
+        assert_eq!(
+            template.bound(&least, &Value::Object(other)),
+            bound,
+            "{observed:?}"
+        );
+    }
 }
 
 #[test]

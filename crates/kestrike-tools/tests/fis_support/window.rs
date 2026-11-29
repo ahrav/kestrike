@@ -62,3 +62,26 @@ pub(crate) fn ignores(signal: i32) -> bool {
     let mask = u64::from_str_radix(mask.trim(), 16).expect("the mask is hexadecimal");
     mask & (1 << (signal - 1)) != 0
 }
+
+/// `nocldwait` gives SIGCHLD of this process its default action with `SA_NOCLDWAIT`, under which the
+/// kernel reaps each child as it ends and a wait for one fails with `ECHILD`. The action is the whole
+/// process's, so a case calls `nocldwait` inside a window, behind every child the window itself waits
+/// for.
+pub(crate) fn nocldwait() {
+    // SAFETY: all-zero bytes are a valid `sigaction`, and `sigemptyset` initializes its mask. The new
+    // action outlives the call, and the null old action makes `sigaction` write nothing back.
+    let status = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = libc::SIG_DFL;
+        action.sa_flags = libc::SA_NOCLDWAIT;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut())
+    };
+    assert_eq!(
+        status,
+        0,
+        "SIGCHLD's action is set: {}",
+        std::io::Error::last_os_error()
+    );
+    assert!(!ignores(libc::SIGCHLD), "SIGCHLD keeps its default action");
+}

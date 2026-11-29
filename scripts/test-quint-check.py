@@ -37,8 +37,9 @@ binder's release-scope mutant keeps the devices a release's raw record decodes
 to and hands the release both devices, so its violation is a restore write
 outside the record. Each binder invariant that a passing case defines in its
 instance module has a mutant case that must violate it. The replayed-run test checks that each
-run of the escrow, gate, marklog, grace, lookup, reclaim and register checkers is the recipe its committed
-replay trace records, and for escrow the trace's volume.
+run of the checkers its table lists (escrow, gate, marklog, grace, lookup, reclaim, register, burst, settle
+and watchdog) is the recipe its committed replay trace records, and for escrow the trace's volume. It passes
+over settle-run-rowless-settle by name, which no trace records, and fails where a trace of that name stands.
 
 The standbys slicer tests check that a definition keeps its dependencies, that
 a name defined twice, a mutation that changes no item of its case's instance, a
@@ -915,13 +916,20 @@ class ReplayedRuns(unittest.TestCase):
                                         ("grace", check.grace_checks, "grace_replay_fixtures"),
                                         ("lookup", check.lookup_checks, "lookup_replay_fixtures"),
                                         ("reclaim", check.reclaim_checks, "reclaim_replay_fixtures"),
-                                        ("register", check.register_checks, "register_replay_fixtures")):
+                                        ("register", check.register_checks, "register_replay_fixtures"),
+                                        ("burst", check.burst_checks, "../native/burst_tests/replay_fixtures"),
+                                        ("settle", check.settle_checks, "../net/settle_replay_fixtures"),
+                                        ("watchdog", check.watchdog_checks, "../native/watchdog_tests/replay_fixtures")):
             self.assertTrue(checks.RUNS, model)
             for name, row in checks.RUNS.items():
                 with self.subTest(run=name):
                     prefix = f"{model}-run-"
                     self.assertTrue(name.startswith(prefix))
                     trace = storage / fixtures / (name[len(prefix):].replace("-", "_") + ".itf.json")
+                    # The one checked run that no replay trace records.
+                    if name == "settle-run-rowless-settle":
+                        self.assertFalse(trace.exists())
+                        continue
                     meta = json.loads(trace.read_text())["#meta"][model]
                     self.assertEqual(meta["recipe"], row[0])
                     if model == "escrow":
