@@ -142,6 +142,20 @@ if [ -n "${STUB_RELOCK-}" ]; then printf '# relocked\n' >> Cargo.lock && cat Car
 for leave in ${STUB_LEAVE-}; do
   case "$leave" in
     group) ( released ) > /dev/null 2>&1 < /dev/null & ;;
+    thread)
+      /usr/bin/python3 -c 'import ctypes, os, sys, threading, time
+def held():
+    n = 0
+    while not os.path.exists(sys.argv[1] + ".release") and n < 6000:
+        time.sleep(0.01)
+        n += 1
+threading.Thread(target=held).start()
+ctypes.CDLL(None).pthread_exit(None)' "$STUB_LOG" > /dev/null 2>&1 < /dev/null &
+      n=0
+      while [ "$n" -lt 1000 ]; do
+        case "$(cut -d' ' -f3 "/proc/$!/stat" 2>/dev/null)" in Z) break ;; esac
+        sleep 0.01; n=$((n + 1))
+      done ;;
     ended)
       ( sh -c 'printf "%s\n" "$$" > "$1.left.tmp" && mv "$1.left.tmp" "$1.left"' sh "$STUB_LOG" > /dev/null 2>&1 < /dev/null & )
       n=0

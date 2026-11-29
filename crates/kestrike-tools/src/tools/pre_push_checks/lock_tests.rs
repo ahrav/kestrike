@@ -474,6 +474,28 @@ fn a_child_started_through_the_lock_holds_it_beside_the_tool_and_any_other_child
 }
 
 #[test]
+fn a_child_that_has_ended_and_waits_for_its_reap_holds_the_lock_no_longer() {
+    let scratch = Scratch::new("lock-unreaped");
+    let path = scratch.0.join("lock");
+    let probe = open(&path).expect("the lock file opens");
+    let held = Held {
+        file: holder(&path),
+    };
+    let mut child = held.spawn(sleeper()).expect("the child starts");
+    drop(held);
+    let taken = attempt(&probe).ok();
+    child.kill().expect("the child is killed");
+    let free = freed(&probe);
+    child.wait().expect("the child is reaped");
+    assert_eq!(taken, Some(false), "the running child holds the lock");
+    assert!(
+        free,
+        "the lock is free once the child has ended, ahead of its reap and with no unlock"
+    );
+    unlock(&probe);
+}
+
+#[test]
 fn a_release_frees_the_lock_that_a_running_child_still_holds() {
     let scratch = Scratch::new("lock-release-held");
     let path = scratch.0.join("lock");

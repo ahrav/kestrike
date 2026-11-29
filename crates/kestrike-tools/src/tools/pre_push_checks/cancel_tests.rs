@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{RECORD, Unwaited, gone, member, terminal, wait, waited};
+use super::{RECORD, Unwaited, gone, terminal, wait, waited};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -933,27 +933,6 @@ fn a_root_that_stands_and_is_no_procfs_root_refuses_the_scratch_directory() {
 }
 
 #[test]
-fn a_process_counts_for_its_group_until_it_has_ended() {
-    for (stat, expected) in [
-        ("41 (cargo) S 7 40 40 0 -1 4194304", Some(true)),
-        ("41 (cargo) R 7 40 40 0", Some(true)),
-        ("41 (cargo) D 7 40 40 0", Some(true)),
-        ("41 (cargo) T 7 40 40 0", Some(true)),
-        ("41 (cargo) Z 7 40 40 0", Some(false)),
-        ("41 (cargo) X 7 40 40 0", Some(false)),
-        ("41 (cargo) S 7 39 40 0", Some(false)),
-        ("41 (a) S 7 40) R 7 40 40 0", Some(true)),
-        ("41 (a) Z 7 40) S 7 39 39 0", Some(false)),
-        ("41 (cargo) S 7", None),
-        ("41 (cargo) S 7 x 40", None),
-        ("41 cargo S 7 40", None),
-        ("", None),
-    ] {
-        assert_eq!(member(stat, 40), expected, "{stat}");
-    }
-}
-
-#[test]
 fn the_first_group_that_still_holds_a_process_is_found_among_several() {
     let start = || {
         Command::new("sleep")
@@ -977,8 +956,9 @@ fn the_first_group_that_still_holds_a_process_is_found_among_several() {
     assert_eq!(left, Some(running.id()));
     if cfg!(target_os = "linux") {
         assert!(
-            unreaped,
-            "a group whose one member has ended and waits for its reap is gone"
+            !unreaped,
+            "a group whose one member has ended and waits for its reap still answers the probe"
         );
     }
+    assert!(gone(running.id()), "the reaped leader's group is gone");
 }

@@ -129,6 +129,37 @@ fn wider(path: &Path, top: &Path) -> String {
     )
 }
 
+fn built(fx: &Fixture, build: &Path) {
+    let build = build.display().to_string();
+    assert_eq!(fx.targets(), [build.as_str()]);
+    assert_eq!(fx.builds(), [format!("{build} 0 checkout")]);
+}
+
+fn unreported(path: &Path) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let at = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: both names are NUL-terminated and outlive the call, and a null buffer of size 0 asks for
+    // the value's size alone.
+    let size = unsafe {
+        libc::lgetxattr(
+            at.as_ptr(),
+            c"system.posix_acl_access".as_ptr(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let error = std::io::Error::last_os_error();
+    match (size, error.raw_os_error()) {
+        (-1, Some(libc::ENODATA)) => None,
+        (-1, _) => Some(format!(
+            "the file system of {} cannot report that an entry carries no access list: {error}",
+            path.display()
+        )),
+        _ => Some(format!("{} carries an access list", path.display())),
+    }
+}
+
 fn above(directory: &Path, entry: &Path) -> bool {
     let planted = fs::read(entry).expect("the planted entry reads");
     directory.ancestors().any(|ancestor| {
@@ -462,6 +493,7 @@ fn a_build_directory_linked_below_a_shared_directory_fails_the_row_by_its_physic
     runs(&fx, &head, &held);
     let dirs = fx.cargo_dirs();
     let physical = fs::canonicalize(&private).expect("the private directory resolves");
+    built(&fx, &physical.join("volume/target/tools"));
     assert!(
         Path::new(&dirs[0]).starts_with(physical.join("volume/target/pre-push.d")),
         "{dirs:?}"
@@ -520,6 +552,7 @@ fn a_configuration_file_above_a_linked_target_is_named_and_the_top_s_is_not() {
     directory(above.parent().expect("the file has a parent"), 0o755);
     put(&above, "[alias]\nown = \"version\"\n");
     let stderr = runs(&fx, &head, &held);
+    built(&fx, &physical.join("volume/target/tools"));
     assert_eq!(
         stands(&stderr),
         ["private/volume/.cargo/config.toml"],
@@ -534,19 +567,24 @@ fn a_checkout_whose_top_and_target_its_group_can_write_runs_the_row() {
     let (held, head) = row(&fx);
     set_mode(&fx.top, 0o775);
     fx.umask = 0o002;
-    let config = fx.top.join(".cargo/config.toml");
-    directory(config.parent().expect("the file has a parent"), 0o775);
-    put(&config, "[alias]\nown = \"version\"\n");
-    set_mode(&config, 0o664);
-    runs(&fx, &head, &held);
-    for (name, expected) in [
+    let mut expected = vec![
         ("", 0o775),
         ("target", 0o775),
         ("target/tools", 0o775),
         ("target/pre-push.d", 0o700),
-        (".cargo", 0o775),
-        (".cargo/config.toml", 0o664),
-    ] {
+    ];
+    match unreported(&fx.top) {
+        None => {
+            let config = fx.top.join(".cargo/config.toml");
+            directory(config.parent().expect("the file has a parent"), 0o775);
+            put(&config, "[alias]\nown = \"version\"\n");
+            set_mode(&config, 0o664);
+            expected.extend([(".cargo", 0o775), (".cargo/config.toml", 0o664)]);
+        }
+        Some(reason) => eprintln!("skipped: the layout's group-writable Cargo entry: {reason}"),
+    }
+    runs(&fx, &head, &held);
+    for (name, expected) in expected {
         assert_eq!(mode(&fx.top.join(name)), expected, "{name}");
     }
 }
@@ -677,6 +715,7 @@ fn a_linked_target_is_judged_by_the_route_to_it_as_by_its_physical_lineage() {
     let target = fx.top.join("target");
     symlink(private.join("volume/target"), &target).expect("the link is made");
     runs(&fx, &head, &held);
+    built(&fx, &physical.join("volume/target/tools"));
     set_mode(&fx.top, 0o777);
     let reason = format!(
         "every user can write the checkout's top {}; clear its write bit for other users",
@@ -690,6 +729,7 @@ fn a_linked_target_is_judged_by_the_route_to_it_as_by_its_physical_lineage() {
     directory(&build, 0o755);
     symlink(&build, target.join("tools")).expect("the link is made");
     runs(&fx, &head, &held);
+    built(&fx, &build);
     assert_eq!(entries(&build), ["pre-push.lock"]);
     set_mode(&physical.join("volume"), 0o775);
     refused(&fx, &head, &held, &foreign(&[&physical.join("volume")]));
@@ -806,14 +846,41 @@ fn a_directory_that_only_the_route_to_the_build_directory_passes_is_judged() {
     directory(&target, 0o755);
     symlink(hop.join("to-build"), target.join("tools")).expect("the link is made");
     runs(&fx, &head, &held);
-    assert_eq!(fx.targets(), [build.display().to_string()]);
+    built(&fx, &build);
     assert_eq!(entries(&build), ["pre-push.lock"]);
     set_mode(&hop, 0o775);
     refused(&fx, &head, &held, &foreign(&[&hop]));
     set_mode(&hop, 0o755);
     runs(&fx, &head, &held);
-    symlink("/tmp/kestrike-absent", build.join("entry")).expect("the link is made");
+    let open = physical.join("open");
+    directory(&open, 0o777);
+    symlink(open.join("absent"), build.join("entry")).expect("the link is made");
     runs(&fx, &head, &held);
+    built(&fx, &build);
+}
+
+#[test]
+fn a_build_directory_linked_to_a_name_that_holds_a_brace_fails_the_row() {
+    let fx = Fixture::new();
+    let (held, head) = row(&fx);
+    let (_, private) = volumes(&fx);
+    let physical = fs::canonicalize(&private).expect("the private directory resolves");
+    let (plain, braced) = (physical.join("build"), physical.join("build{0}"));
+    directory(&plain, 0o755);
+    directory(&braced, 0o755);
+    let target = fx.top.join("target");
+    directory(&target, 0o755);
+    let tools = target.join("tools");
+    symlink(&plain, &tools).expect("the link is made");
+    runs(&fx, &head, &held);
+    built(&fx, &plain);
+    fs::remove_file(&tools).expect("the link is removed");
+    symlink(&braced, &tools).expect("the link is made");
+    let reason = format!(
+        "{} holds a brace, which Cargo reads in a build directory as a template",
+        braced.display()
+    );
+    refused(&fx, &head, &held, &reason);
 }
 
 fn unallowed(paths: &[&Path], top: &Path) -> String {
@@ -856,6 +923,10 @@ fn entries_layout(fx: &Fixture) -> (PathBuf, PathBuf) {
 fn a_group_writable_cargo_entry_passes_only_under_a_top_that_gives_its_group_write_and_search() {
     let fx = Fixture::new();
     let (held, head) = row(&fx);
+    if let Some(reason) = unreported(&fx.top) {
+        eprintln!("skipped: the row gives no entry its group's write bit here: {reason}");
+        return;
+    }
     let (cargo, config) = entries_layout(&fx);
     set_mode(&fx.top, 0o755);
     refused(&fx, &head, &held, &unallowed(&[&cargo, &config], &fx.top));
@@ -900,6 +971,10 @@ fn a_group_writable_cargo_entry_passes_only_under_a_top_that_gives_its_group_wri
 fn a_group_writable_cargo_entry_gets_no_allowance_where_one_of_its_conditions_fails() {
     let fx = Fixture::new();
     let (held, head) = row(&fx);
+    if let Some(reason) = unreported(&fx.top) {
+        eprintln!("skipped: the row gives no entry its group's write bit here: {reason}");
+        return;
+    }
     let (_, config) = entries_layout(&fx);
     set_mode(&fx.top, 0o775);
     runs(&fx, &head, &held);

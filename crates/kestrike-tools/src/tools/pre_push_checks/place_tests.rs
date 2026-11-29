@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::super::worktree::{Mapping, Root, host_mapping, mapping};
+use super::super::worktree::{Mapping, Reading, Root, host_reading, mapping};
 use super::{
     Facts, Fault, Kind, Place, Seen, Stand, allowed, directory, entry, sentence, unlisted,
 };
@@ -11,6 +11,13 @@ use crate::paths::tests::Scratch;
 
 const USER: u32 = 1000;
 const GROUP: u32 = 100;
+
+fn read_as(mapping: Mapping) -> Reading {
+    Reading {
+        mapping,
+        root: Some(0),
+    }
+}
 
 fn facts(owner: u32, group: u32, mode: u32) -> Facts {
     Facts { owner, group, mode }
@@ -168,7 +175,7 @@ fn a_directory_is_judged_by_the_rule_of_where_it_stands() {
         ),
     ] {
         assert_eq!(
-            directory(stand, found, top, USER, Mapping::Whole),
+            directory(stand, found, top, USER, read_as(Mapping::Whole)),
             expected,
             "{stand:?} {found:?} under {top:?}"
         );
@@ -179,7 +186,7 @@ fn a_directory_is_judged_by_the_rule_of_where_it_stands() {
             facts(0, 0, 0o040_755),
             top,
             0,
-            Mapping::Whole
+            read_as(Mapping::Whole)
         ),
         None
     );
@@ -345,7 +352,7 @@ impl Layout {
 
     fn faults(&self) -> Vec<(String, Fault)> {
         self.place()
-            .faults(real_uid(), Mapping::Whole)
+            .faults(real_uid(), read_as(Mapping::Whole))
             .expect("the layout reads")
             .into_iter()
             .filter_map(|(path, fault)| {
@@ -477,7 +484,7 @@ fn an_entry_at_or_below_the_top_that_another_user_owns_is_foreign() {
     let me = real_uid();
     let entries = |user: u32| -> Vec<(PathBuf, Fault)> {
         place
-            .faults(user, Mapping::Whole)
+            .faults(user, read_as(Mapping::Whole))
             .expect("the layout reads")
             .into_iter()
             .filter(|(path, _)| {
@@ -655,22 +662,25 @@ fn a_directory_that_reads_as_owned_by_0_is_root_s_only_where_the_initial_root_re
     }
     let layout = Layout::new("place-remapped");
     let place = layout.place();
-    let names_root = |mapping: Mapping| {
+    let named = |reading: Reading| {
         place
-            .faults(me, mapping)
+            .faults(me, reading)
             .expect("the layout reads")
             .contains(&(PathBuf::from("/"), Fault::Foreign))
     };
+    let names_root = |mapping: Mapping| named(read_as(mapping));
+    let apart = |ids: [u32; 2]| if ids[0] == me { ids[1] } else { ids[0] };
+    let (account, overflow) = (apart([4242, 4243]), apart([65_534, 65_533]));
     let remapped = mapping(
-        "65534\n",
-        Some(&format!("0 4242 1\n{me} {me} 1\n")),
-        65_534,
+        &format!("{overflow}\n"),
+        Some(&format!("0 {account} 1\n{me} {me} 1\n")),
+        overflow,
         me,
     );
     assert_eq!(
         remapped,
         Mapping::Partial {
-            overflow: 65_534,
+            overflow,
             root: Root::Overflow
         }
     );
@@ -679,14 +689,14 @@ fn a_directory_that_reads_as_owned_by_0_is_root_s_only_where_the_initial_root_re
         "a 0 that the map gives to another account of the host is no root"
     );
     let verified = Mapping::Partial {
-        overflow: 65_534,
+        overflow,
         root: Root::Zero,
     };
     assert!(!names_root(verified));
     assert!(!names_root(Mapping::Whole));
-    let here = host_mapping();
+    let here = host_reading();
     assert!(
-        !names_root(here),
+        !named(here),
         "this host's own reading, {here:?}, passes its root directory"
     );
     let unmapped = Mapping::Partial {
@@ -697,4 +707,20 @@ fn a_directory_that_reads_as_owned_by_0_is_root_s_only_where_the_initial_root_re
         names_root(unmapped),
         "the row passes no owner that reads as the overflow id"
     );
+    let unread = |root: Option<u32>| Reading {
+        mapping: Mapping::Unread,
+        root,
+    };
+    assert!(
+        !named(unread(Some(0))),
+        "under a map that cannot be read, the overflow file's owner that reads as 0 verifies root"
+    );
+    for root in [Some(overflow), None] {
+        assert_eq!(
+            named(unread(root)),
+            cfg!(target_os = "linux"),
+            "under a map that cannot be read, an owner of 0 is root's only beside an overflow \
+             file whose owner reads as 0: {root:?}"
+        );
+    }
 }

@@ -198,8 +198,8 @@ pub(super) fn run_checks(
             drop(held);
             match cancel::check() {
                 Ok(()) => say(&format!(
-                    "pre-push: {}: a process of the row's process group {group} still runs, and \
-                     the lock {} stays held while it or a process it started holds the lock's \
+                    "pre-push: {}: a process of the row's process group {group} may still run, \
+                     and the lock {} stays held while it or a process it started holds the lock's \
                      descriptor; a later push that builds into that directory waits for it",
                     short(tip),
                     shown(&path)
@@ -313,7 +313,7 @@ fn checks_in(
                 let place = Place::read(top, tree, &unit.target).map_err(|error| {
                     Ended::Fault(format!("{}: {}", shown(error.path()), error.error()))
                 })?;
-                if let Some(reason) = refusal(&place, tree, &unit.target, host_mapping())? {
+                if let Some(reason) = refusal(&place, tree, &unit.target, host_reading())? {
                     failures.push(format!("{command}: {reason}"));
                     continue;
                 }
@@ -430,9 +430,9 @@ fn refusal(
     place: &Place,
     tree: &Path,
     target: &Path,
-    mapping: Mapping,
+    reading: Reading,
 ) -> Result<Option<String>, Ended> {
-    if let Mapping::Indistinct { overflow } = mapping {
+    if let Mapping::Indistinct { overflow } = reading.mapping {
         let named = overflow.map_or_else(
             || "/proc/sys/kernel/overflowuid cannot be read".to_owned(),
             |id| format!("kernel.overflowuid is {id}, the id root or you read as"),
@@ -443,8 +443,16 @@ fn refusal(
              push from a host or a user namespace that maps your user id and where the ids differ"
         )));
     }
+    if reading.blind() {
+        return Ok(Some(
+            "the row can read neither /proc/self/uid_map nor /proc/sys/kernel/overflowuid, so it \
+             cannot tell whether a directory above the tip's worktree that reads as owned by 0 is \
+             root's; mount procfs at /proc and push again"
+                .to_owned(),
+        ));
+    }
     let faults = place
-        .faults(real_uid(), mapping)
+        .faults(real_uid(), reading)
         .map_err(|error| Ended::Fault(format!("{}: {}", shown(error.path()), error.error())))?;
     if let Some(sentence) = place::sentence(place.top(), &faults) {
         return Ok(Some(sentence));
@@ -739,6 +747,32 @@ impl Mapping {
     }
 }
 
+/// What the host stop row reads of the process's user namespace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Reading {
+    pub(super) mapping: Mapping,
+    /// The reported owner of the opened [`OVERFLOW`] file, which the initial namespace's root owns, or
+    /// `None` if the read fails or the bytes contain invalid UTF-8.
+    pub(super) root: Option<u32>,
+}
+
+impl Reading {
+    /// On Linux, when both [`MAP`] and [`OVERFLOW`] are unread, a reported owner of 0 is ambiguous: it
+    /// may represent the initial namespace's root or another owner.
+    pub(super) fn blind(self) -> bool {
+        cfg!(target_os = "linux") && self.mapping == Mapping::Unread && self.root.is_none()
+    }
+
+    /// `foreign` is the row's owner test of a directory outside the checkout. Under
+    /// [`Mapping::Unread`] on Linux an owner that reads as 0 is root's only where the owner of
+    /// [`OVERFLOW`] also reads as 0.
+    pub(super) fn foreign(self, owner: u32, user: u32) -> bool {
+        let unverified =
+            cfg!(target_os = "linux") && self.mapping == Mapping::Unread && self.root != Some(0);
+        self.mapping.foreign(owner, user) || unverified && owner == 0 && user != 0
+    }
+}
+
 /// A foreign owner can grant itself write and search permission on the scratch parent, so any mode
 /// leaves the parent exposed.
 pub(super) fn exposed(owner: u32, mode: u32, user: u32, mapping: Mapping) -> Option<Exposure> {
@@ -846,18 +880,27 @@ fn disjoint(ranges: &mut [(u32, u32)]) -> bool {
     })
 }
 
-pub(super) fn host_mapping() -> Mapping {
-    read(kernel(under(Path::new(PROC))), real_uid())
+pub(super) fn host_reading() -> Reading {
+    reading(kernel(under(Path::new(PROC))), real_uid())
 }
 
 fn read(file: impl Fn(&str, u64) -> Option<(Vec<u8>, u32)>, user: u32) -> Mapping {
+    reading(file, user).mapping
+}
+
+fn reading(file: impl Fn(&str, u64) -> Option<(Vec<u8>, u32)>, user: u32) -> Reading {
     let text = |name, limit| {
         let (bytes, owner) = file(name, limit)?;
         Some((String::from_utf8(bytes).ok()?, owner))
     };
-    let (overflow, owner) = text(OVERFLOW, OVERFLOW_LIMIT).unwrap_or_default();
+    let overflow = text(OVERFLOW, OVERFLOW_LIMIT);
+    let root = overflow.as_ref().map(|(_, owner)| *owner);
+    let (overflow, owner) = overflow.unwrap_or_default();
     let map = text(MAP, MAP_LIMIT).map(|(map, _)| map);
-    mapping(&overflow, map.as_deref(), owner, user)
+    Reading {
+        mapping: mapping(&overflow, map.as_deref(), owner, user),
+        root,
+    }
 }
 
 /// [`on_procfs`] checks the same descriptor that [`content`] reads, so replacing the path cannot

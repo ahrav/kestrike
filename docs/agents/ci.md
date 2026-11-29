@@ -1802,17 +1802,24 @@ require:
   `the lock this push holds is no longer the file PATH of the build directory, which changed while the push waited or ran; push again`
   where a link on the way was changed meanwhile; it then gives `cargo` the
   resolved directory as `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR`.
-  That is a snapshot: a link changed while `cargo` runs is not seen.
+  That is a snapshot: a link changed while `cargo` runs is not seen. Cargo
+  reads a brace in a build directory as a template, so the row fails with
+  `PATH holds a brace, which Cargo reads in a build directory as a template`
+  where the resolved directory's path holds `{` or `}`, a `target/tools`
+  linked to a directory of such a name included; link it to a directory
+  whose path holds neither.
   When the worktree is removed the tool unlocks, which frees the lock for
   every such descriptor, where the row started no `cargo` or the process
-  group of each `cargo` it started holds no process that still runs; the
-  tool probes the group for at most one second, and reads a member that has
-  ended and waits for its reap, from `/proc`, as ended. Where a process of
-  that group still runs then, or `/proc` cannot be read, the tool closes its
-  own descriptor without an unlock and then prints, unless a signal is
-  recorded,
-  `pre-push: TIP: a process of the row's process group PGID still runs, and the lock PATH stays held while it or a process it started holds the lock's descriptor; a later push that builds into that directory waits for it`
-  and exits as the checks' results ask; the lock is free once the last
+  group of each `cargo` it started is gone: the tool asks `killpg` with
+  signal 0 for at most one second and takes the group as gone where the
+  answer is `ESRCH`. It reads no listing of `/proc` for this. Where a group
+  still answers then, the tool closes its own descriptor without an unlock
+  and then prints, unless a signal is recorded,
+  `pre-push: TIP: a process of the row's process group PGID may still run, and the lock PATH stays held while it or a process it started holds the lock's descriptor; a later push that builds into that directory waits for it`
+  and exits as the checks' results ask. A member that has ended and waits
+  for its reap still answers for its group, so the line can name a group
+  whose last member has ended; an ended process holds no descriptor, so the
+  lock is then free for the next push once the tool has exited. The lock is free once the last
   process that holds the descriptor has ended, a process outside the group
   included, and a later push waits for such a process up to the lock's 600
   seconds and then fails the row with the line below. A tool that SIGKILL ends does the same by its
@@ -1899,7 +1906,14 @@ require:
   row, and the remedy is to push from a host or a namespace in which the
   directories above the checkout read as the pushing user's or as the
   initial root's. A reading that cannot tell which owner root or an
-  unmapped account reads as fails the row with a sentence of its own. The
+  unmapped account reads as fails the row with a sentence of its own. Where
+  `/proc/self/uid_map` cannot be read or parsed, on Linux, an owner of 0
+  that is not the pushing user is root's only where the owner of
+  `/proc/sys/kernel/overflowuid`, read through the procfs the tool opened at
+  `/proc`, reads as 0; where that file cannot be read either, as in a tree
+  with no procfs, the row fails with
+  `the row can read neither /proc/self/uid_map nor /proc/sys/kernel/overflowuid, so it cannot tell whether a directory above the tip's worktree that reads as owned by 0 is root's; mount procfs at /proc and push again`.
+  On a system that is not Linux the row compares the reported ids. The
   row reads no mount's options, so an ID-mapped mount is the scratch
   check's test alone (Refs #557). A Cargo or rustup entry (`.cargo`, `.cargo/config.toml`,
   `.cargo/config`, `rust-toolchain`, `rust-toolchain.toml`) in a directory
@@ -1992,7 +2006,8 @@ require:
   worktree. `git worktree list` shows it, and
   `git worktree remove --force --force PATH` removes it; with no push that
   builds into the same directory running
-  and no `cargo` of a killed push left, deleting `target/pre-push.d` or the
+  and no process of an earlier push's row left that still runs or holds
+  the lock, a process outside the row's group included, deleting `target/pre-push.d` or the
   whole `target` and then running `git worktree prune` clears every such
   worktree. `cargo clean`, or removing `target`, while a push runs this row
   deletes that push's worktree, its build and the lock file, so that push

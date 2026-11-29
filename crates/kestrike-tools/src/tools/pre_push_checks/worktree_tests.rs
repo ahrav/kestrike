@@ -1,8 +1,8 @@
 use std::io::Cursor;
 
 use super::{
-    Exposure, Gap, Mapping, Root, Taken, Unusable, Walk, barred, exposed, foreign_entry, letters,
-    mapping, placed, planted, remapped, taken, unrunnable, writable,
+    Exposure, Gap, Mapping, Reading, Root, Taken, Unusable, Walk, barred, exposed, foreign_entry,
+    letters, mapping, placed, planted, remapped, taken, unrunnable, writable,
 };
 use crate::hook::{Check, ORDER};
 
@@ -1250,6 +1250,34 @@ fn the_reader_takes_the_owner_of_the_overflow_file_and_each_file_s_own_limit() {
         partial(Root::Overflow)
     );
     assert_eq!(super::read(files(1000, 65_534), 1000), partial(Root::Other));
+    assert_eq!(super::reading(files(65_534, 1000), 1000).root, Some(65_534));
+    let overflow_alone = |owner: u32| {
+        move |name: &str, _: u64| {
+            (name == "sys/kernel/overflowuid").then(|| (OVERFLOW.as_bytes().to_vec(), owner))
+        }
+    };
+    for (root, shape) in [
+        (Some(0), "an overflow file whose owner reads as 0"),
+        (Some(4242), "an overflow file of another owner"),
+    ] {
+        let owner = root.expect("the row names an owner");
+        let expected = Reading {
+            mapping: Mapping::Unread,
+            root,
+        };
+        assert_eq!(
+            super::reading(overflow_alone(owner), 1000),
+            expected,
+            "{shape}"
+        );
+    }
+    let neither = Reading {
+        mapping: Mapping::Unread,
+        root: None,
+    };
+    assert_eq!(super::reading(|_, _| None, 1000), neither);
+    let invalid = |name: &str, _: u64| (name == "sys/kernel/overflowuid").then(|| (vec![0xff], 0));
+    assert_eq!(super::reading(invalid, 1000), neither);
 }
 
 #[test]
@@ -2258,9 +2286,15 @@ fn a_reading_that_cannot_tell_root_from_an_unmapped_account_refuses_the_row() {
     }
     std::fs::write(tree.join("Cargo.toml"), "[workspace]\n").expect("the manifest is written");
     let place = Place::read(&top, &tree, &target).expect("the layout resolves");
-    let read = |mapping| match refusal(&place, &tree, &target, mapping) {
+    let refused = |reading: Reading| match refusal(&place, &tree, &target, reading) {
         Ok(reason) => reason,
         Err(_) => panic!("the layout reads"),
+    };
+    let read = |mapping| {
+        refused(Reading {
+            mapping,
+            root: Some(0),
+        })
     };
     let cannot = "the row cannot tell which owner root or an unmapped account reads as";
     for (overflow, named) in [
@@ -2287,5 +2321,23 @@ fn a_reading_that_cannot_tell_root_from_an_unmapped_account_refuses_the_row() {
             !reason.is_some_and(|reason| reason.starts_with(cannot)),
             "{distinct:?}"
         );
+    }
+    let blind = "the row can read neither /proc/self/uid_map nor /proc/sys/kernel/overflowuid, so \
+                 it cannot tell whether a directory above the tip's worktree that reads as owned \
+                 by 0 is root's; mount procfs at /proc and push again";
+    let unread = |root: Option<u32>| {
+        refused(Reading {
+            mapping: Mapping::Unread,
+            root,
+        })
+    };
+    let expected = cfg!(target_os = "linux").then(|| blind.to_owned());
+    assert_eq!(unread(None).filter(|reason| reason == blind), expected);
+    for (reading, shape) in [
+        (unread(Some(0)), "an overflow file whose owner reads as 0"),
+        (unread(Some(65_534)), "an overflow file of another owner"),
+        (read(Mapping::Whole), "a map that is read"),
+    ] {
+        assert_ne!(reading.as_deref(), Some(blind), "{shape}");
     }
 }
