@@ -13,7 +13,7 @@ use crate::genmc::{package_sources, read_source};
 use crate::json::{self, Text, Value};
 use crate::paths::pure;
 use crate::paths::tests::Scratch;
-use crate::rust_tokens::Reason;
+use crate::rust_tokens;
 
 const STORAGE: &str = "crates/kestrike/src/storage/mod.rs";
 const TREE: &str = "crates/kestrike/src/mod.rs";
@@ -346,9 +346,13 @@ fn a_word_character_outside_ascii_bounds_each_name() {
         diagnostic_sites(asserts),
         [("a".to_owned(), 1), ("d".to_owned(), 6)]
     );
-    let refused = super::diagnostic_sites("\u{b2}panic!(\"g\");\n")
-        .map_err(|refusal| (refusal.line(), refusal.reason()));
-    assert_eq!(refused, Err((1, Reason::Lex)));
+    let stray = "\u{b2}panic!(\"g\");\n";
+    let refused = super::diagnostic_sites(stray).map_err(|refusal| refusal.line());
+    assert_eq!(refused, Err(1));
+    assert_eq!(
+        super::diagnostic_sites(stray).err(),
+        rust_tokens::read(stray).err()
+    );
 }
 
 /// An `include!` call, spelled whole or through a renamed import, is refused by the planted source's line.
@@ -2017,9 +2021,13 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
     );
     let padded = format!("my_assert!{}(x, \"m\");\n", " ".repeat(33));
     assert_eq!(diagnostic_sites(&padded), []);
-    let refused = super::diagnostic_sites("assert!\u{1f}(s == \"x\", \"m\");\n")
-        .map_err(|refusal| (refusal.line(), refusal.reason()));
-    assert_eq!(refused, Err((1, Reason::Lex)));
+    let stray = "assert!\u{1f}(s == \"x\", \"m\");\n";
+    let refused = super::diagnostic_sites(stray).map_err(|refusal| refusal.line());
+    assert_eq!(refused, Err(1));
+    assert_eq!(
+        super::diagnostic_sites(stray).err(),
+        rust_tokens::read(stray).err()
+    );
     for (source, sites) in [
         ("assert !(s == \"x\", \"m\");\n", vec![("m".to_owned(), 1)]),
         ("assert(s == \"x\", \"m\");\n", vec![]),

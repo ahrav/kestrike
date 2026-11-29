@@ -1,5 +1,5 @@
 use super::{EXTERNAL, Kind, Op, Site, View, fence_calls, line_of, ordered_sites, read};
-use crate::rust_tokens::Reason;
+use crate::rust_tokens;
 
 const FILL: &str = "crates/kestrike/src/storage/fill.rs";
 const GRACE: &str = "crates/kestrike/src/storage/grace.rs";
@@ -152,6 +152,11 @@ fn each_planted_source_that_is_no_rust_is_refused_whole() {
     for &(case, path, source, line) in REFUSED_ROWS {
         let reading = read(path, source, EXTERNAL);
         let refusal = reading.refusal().map(|refusal| refusal.line());
+        assert_eq!(
+            reading.refusal(),
+            rust_tokens::read(source).err().as_ref(),
+            "{case}"
+        );
         assert_eq!(
             (reading.sites(), reading.defects(), refusal),
             (&[][..], &[][..], Some(line)),
@@ -346,29 +351,29 @@ fn a_window_spans_its_count_of_code_points() {
             .collect()
     };
     let refused = |text: &str| {
-        read(FILL, text, EXTERNAL)
-            .refusal()
-            .map(|refusal| (refusal.line(), refusal.reason()))
+        let reading = read(FILL, text, EXTERNAL);
+        assert_eq!(reading.refusal(), rust_tokens::read(text).err().as_ref());
+        reading.refusal().map(|refusal| refusal.line())
     };
     assert_eq!(
         refused(&method(195)),
-        Some((2, Reason::Gap)),
+        Some(2),
         "the method's `.` 200 code points back"
     );
     assert_eq!(
         refused(&method(196)),
-        Some((2, Reason::Gap)),
+        Some(2),
         "the method's `.` 201 code points back"
     );
     let definition = |spaces: usize| format!("fn{}fence() {{}}\n", NBSP.repeat(spaces));
     assert_eq!(
         refused(&definition(198)),
-        Some((1, Reason::Gap)),
+        Some(1),
         "`fn` 200 code points back"
     );
     assert_eq!(
         refused(&definition(199)),
-        Some((1, Reason::Gap)),
+        Some(1),
         "`fn` 201 code points back"
     );
     let call = |spaces: usize| {
@@ -377,14 +382,10 @@ fn a_window_spans_its_count_of_code_points() {
             NBSP.repeat(spaces)
         )
     };
-    assert_eq!(
-        refused(&call(199)),
-        Some((2, Reason::Gap)),
-        "`(` within 200 code points"
-    );
+    assert_eq!(refused(&call(199)), Some(2), "`(` within 200 code points");
     assert_eq!(
         refused(&call(200)),
-        Some((2, Reason::Gap)),
+        Some(2),
         "`(` 201 code points after the name"
     );
     let commented = |count: usize| "\u{e9}".repeat(count);

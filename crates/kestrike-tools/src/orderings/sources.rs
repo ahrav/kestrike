@@ -27,8 +27,8 @@
 //! to its module file's directory with each `..`, each `.` and each empty component as written.
 //! Paths sort component by component, and the include defects by their file's path as text. A
 //! refusal is the catalog check's `scope file` refusal with its sentence, in the order the rules meet it; the classification gives each
-//! distinct sentence once. Offsets are byte offsets of the source, which its scanned texts share, and
-//! each window before a bracket spans 40 code points of the source. A word edge of a pattern stands
+//! distinct sentence once. Offsets are byte offsets of the source, which its scanned texts share. A
+//! word edge of a pattern stands
 //! where [`is_word`] holds on one side only, a letter, a number or `_` of any script.
 //!
 //! Each function trusts the directories its caller names, the kernel package, the checkout root and

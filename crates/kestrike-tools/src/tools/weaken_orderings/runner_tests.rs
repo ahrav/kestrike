@@ -657,13 +657,19 @@ fn a_model_source_that_is_no_rust_stops_the_run() {
     let output = failed_at("m::t", 3, "m");
     for (space, stopped) in [('\u{a0}', true), (' ', false)] {
         let scratch = Scratch::new("weaken-no-rust");
-        let model = format!("mod m {{\n    fn t() {{\n        assert!(held(),{space}\"m\");\n    }}\n}}\n");
+        let model =
+            format!("mod m {{\n    fn t() {{\n        assert!(held(),{space}\"m\");\n    }}\n}}\n");
         let mut runner = modeled(&scratch, &launch, &model);
         let judged = entry_judged(&mut runner, &Text::from("m::t"), r#""m""#, &output);
         match judged {
             Err(Halt::Stop { code: 2, reason }) if stopped => assert_eq!(
                 reason.to_string(),
-                format!("{MODEL}:3: {}", crate::rust_tokens::Reason::Gap)
+                format!(
+                    "{MODEL}:3: {}",
+                    crate::rust_tokens::read(&model)
+                        .expect_err("U+00A0 is no white space")
+                        .reason()
+                )
             ),
             Ok((result, _)) if !stopped => assert_eq!(result, "\"killed\""),
             other => panic!("{space:?}: {other:?}"),

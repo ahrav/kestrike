@@ -738,7 +738,10 @@ fn a_scoped_file_that_is_no_rust_is_refused_once() {
         .matches('\n')
         .count()
         + 1;
-    let sentence = format!("{FILL}:{line}: {}", crate::rust_tokens::Reason::Gap);
+    let planted = source(FILL, ANCHOR, &format!("fn stray() {{}}\u{a0}{ANCHOR}"));
+    let refusal = crate::rust_tokens::read(&planted).expect_err("U+00A0 is no white space");
+    assert_eq!(refusal.line(), line);
+    let sentence = format!("{FILL}:{line}: {}", refusal.reason());
     let report = refused(
         with_source(FILL, ANCHOR, &format!("fn stray() {{}}\u{a0}{ANCHOR}")),
         "scope file",
@@ -5351,9 +5354,11 @@ fn an_assertion_operand_is_no_message_literal() {
         "assert!\u{1f}(state == \"planted message\", \"planted operand\");",
     ] {
         let (plants, line) = planted(assertion, failure);
-        let reason = crate::rust_tokens::read(&format!("x!{{}}{assertion}"))
-            .expect_err("U+001F is no token")
-            .reason();
+        let probe = format!("\nfn planted_probe(state: &str) {{\n    {assertion}\n}}\n");
+        let refusal = crate::rust_tokens::read(&format!("{}{probe}", committed(model)))
+            .expect_err("U+001F is no token");
+        assert_eq!(refusal.line(), line, "{assertion}");
+        let reason = refusal.reason();
         let sentence = format!("{model}:{line}: {reason}");
         let report = refused(plants, "scope file", &sentence);
         assert_eq!(

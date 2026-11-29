@@ -36,8 +36,8 @@
 //! rules must identify a unique end for each test-only element. Each departure from these rules is a
 //! defect.
 //!
-//! Offsets are byte offsets of the source, which the production and scanned texts share. Each window
-//! spans a count of code points of the source: 200 before and after a fence name, 200 before a method.
+//! Offsets are byte offsets of the source, which the production and scanned texts share. Each fence
+//! window spans 200 code points of the source before and after a fence name.
 //! Each pattern compiles with Python's classes; [`captures_bounded`] checks Python's `\b` at a match's word
 //! edges, and `fence_path` also matches the fence path before a final newline, as Python's `$` does.
 //! The word class uses the `regex` crate's Unicode tables, which can assign letters and numbers that the
@@ -374,20 +374,7 @@ pub(super) fn in_production(production: &str, offset: usize) -> bool {
 }
 
 pub(super) fn direct_entries(tokens: &Tokens, group: Option<usize>) -> Vec<(usize, &Entry)> {
-    let entries = tokens.entries().iter().enumerate();
-    match group {
-        None => entries
-            .filter(|(_, entry)| entry.group().is_none())
-            .collect(),
-        Some(index) => match tokens.entries().get(index) {
-            Some(holder) if matches!(holder.kind(), Token::Group { .. }) => entries
-                .skip(index + 1)
-                .take_while(|(_, entry)| entry.range().start < holder.range().end)
-                .filter(|(_, entry)| entry.group() == group)
-                .collect(),
-            _ => Vec::new(),
-        },
-    }
+    tokens.direct_entries(group).into_iter().flatten().collect()
 }
 
 pub(super) fn ident<'t>(source: &'t str, entry: &Entry) -> Option<&'t str> {
