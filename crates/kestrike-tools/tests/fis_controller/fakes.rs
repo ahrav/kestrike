@@ -120,12 +120,14 @@ fn a_start_hands_out_the_cases_held_in_order() {
         .expect("the host is free");
     let reserved = Launch {
         words: &words,
+        base: &[],
         environment: &environment,
         log: &log,
         reservation: Some(&reservation),
     };
     let plain_launch = Launch {
         words: &plain_words,
+        base: &[],
         environment: &[],
         log: &log,
         reservation: None,
@@ -170,6 +172,7 @@ fn a_start_of_another_launch_takes_no_case() {
     let control: Vec<OsString> = ["lane", "run"].iter().map(OsString::from).collect();
     let launch = |words| Launch {
         words,
+        base: &[],
         environment: &[],
         log: &log,
         reservation: None,
@@ -201,6 +204,7 @@ fn an_unlaunchable_start_takes_no_case() {
         plane.hold(Case::new(clock).0, expected);
         let started = plane.start(&Launch {
             words: &words,
+            base: &[],
             environment: &environment,
             log: &log,
             reservation: None,
@@ -239,6 +243,7 @@ fn a_nul_byte_in_a_start_or_a_call_starts_nothing() {
         let words = [OsString::from(word)];
         let launch = Launch {
             words: &words,
+            base: &[],
             environment: &[],
             log: &log,
             reservation: None,
@@ -757,6 +762,7 @@ fn a_nul_byte_in_an_environment_value_starts_nothing() {
         );
         let started = plane.start(&Launch {
             words: &lane,
+            base: &[],
             environment: &environment,
             log: &log,
             reservation: None,
@@ -941,6 +947,7 @@ fn a_start_of_another_launch_leaves_the_held_cases_as_they_were() {
     let log = File::open("/dev/null").expect("the log opens");
     let launch = |words| Launch {
         words,
+        base: &[],
         environment: &[],
         log: &log,
         reservation: None,

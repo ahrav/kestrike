@@ -4,6 +4,7 @@
 //! beside the others.
 
 use std::ffi::OsString;
+use std::fmt;
 use std::fs::File;
 use std::io;
 use std::time::Duration;
@@ -62,12 +63,27 @@ pub trait Seam {
 /// What the case's start takes: its words, the variables added to the environment, the open log
 /// that takes its standard output and standard error, and the host reservation it inherits, where
 /// the controller holds one.
-#[derive(Debug)]
+#[derive(Clone, Copy)]
 pub struct Launch<'a> {
     pub words: &'a [OsString],
+    pub base: &'a [(OsString, OsString)],
     pub environment: &'a [(OsString, OsString)],
     pub log: &'a File,
     pub reservation: Option<&'a Reservation>,
+}
+
+/// `Launch` debug output represents `base` and `environment` by their lengths because environment
+/// values can contain credentials.
+impl fmt::Debug for Launch<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Launch")
+            .field("words", &self.words)
+            .field("base_variables", &self.base.len())
+            .field("variables", &self.environment.len())
+            .field("log", &self.log)
+            .field("reservation", &self.reservation)
+            .finish()
+    }
 }
 
 /// The lane's started case. An exit code is Python's: the status a case exited with, or the negated

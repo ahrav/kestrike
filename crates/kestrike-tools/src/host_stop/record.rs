@@ -219,6 +219,13 @@ pub fn install(delivered: &'static Delivered) -> io::Result<()> {
     Ok(())
 }
 
+pub fn install_each(delivered: &'static Delivered, signals: &[Signal]) -> io::Result<()> {
+    for signal in signals {
+        register(*signal, delivered)?;
+    }
+    Ok(())
+}
+
 /// Whether the disposition of the signal `number` is to ignore it.
 pub(super) fn ignored(number: i32) -> io::Result<bool> {
     // SAFETY: all-zero bytes are a valid `sigaction`. A null new action makes `sigaction` only write

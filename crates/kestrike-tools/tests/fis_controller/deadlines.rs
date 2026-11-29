@@ -542,6 +542,7 @@ fn a_stored_signal_ends_a_call_before_the_seam_is_asked() {
     let lane = [OsString::from("lane")];
     let launch = Launch {
         words: &lane,
+        base: &[],
         environment: &[],
         log: &log,
         reservation: None,
