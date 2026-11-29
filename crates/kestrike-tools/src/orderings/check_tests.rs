@@ -8,9 +8,10 @@ use crate::genmc::package_sources;
 use crate::json::{self, Object, Text, Value};
 use crate::orderings::sites::{EXTERNAL, Pin};
 use crate::orderings::sources::tests::{
-    Plant, committed, package_of, planted as source, planted_package, reader, root_of, text, top,
+    Plant, committed, module_source, package_of, planted as source, planted_package, reader,
+    root_of, text, top,
 };
-use crate::orderings::sources::{c_literals, diagnostics, kernel_texts, module_source};
+use crate::orderings::sources::{c_literals, diagnostics, kernel_texts};
 use crate::python::repr;
 
 const FILL: &str = "crates/kestrike/src/storage/fill.rs";
@@ -2875,6 +2876,13 @@ fn a_genmc_failure_that_is_no_one_check_message_is_refused() {
 
 /// A failure the kernel file spells as a `c"..."` literal only in a comment, outside a `check!` call or
 /// in its condition is refused; a plain string beside the one message draws no `reference` refusal.
+/// The kernel is read as its bytes decode, where a lone carriage return ends no line: the one check
+/// behind a line comment and a carriage return stands in that comment and is refused, and with a line
+/// feed in the carriage return's place it is the one message. A message whose line holds another
+/// `check!` is refused, and with that check on the next line it is the one message. A check in square
+/// brackets carries its message. A kernel whose first line starts with `#!` and not with `#![` is
+/// refused, and one that opens with `#![` is read. A kernel that imports `check` under another name
+/// is refused, and one that spells that import in a comment is read.
 #[test]
 fn a_genmc_failure_spelled_c_only_in_a_comment_is_refused() {
     let literal = "c\"a follower's record was freed or reissued under it\"";
@@ -2884,32 +2892,91 @@ fn a_genmc_failure_spelled_c_only_in_a_comment_is_refused() {
         (
             "a comment",
             format!("check!(false, {plain} /* {literal} */)"),
+            "",
             true,
         ),
         (
             "the literal outside check!",
             format!("check!(false, {plain}); let _stale = ({literal})"),
+            "",
             true,
         ),
         (
             "the literal in the condition",
             format!("check!({literal}.is_empty(), c\"another message\")"),
+            "",
             true,
         ),
         (
             "a plain duplicate beside it",
             format!("check!(false, {literal}); let _plain = ({plain})"),
+            "",
+            false,
+        ),
+        (
+            "a lone carriage return between a line comment and the check",
+            format!("// note\r{call}"),
+            "",
+            true,
+        ),
+        (
+            "a line feed between a line comment and the check",
+            format!("// note\n{call}"),
+            "",
+            false,
+        ),
+        (
+            "another check on the message's line",
+            format!("{call}; check!(true, c\"another message\")"),
+            "",
+            true,
+        ),
+        (
+            "another check on the line below",
+            format!("{call};\n    check!(true, c\"another message\")"),
+            "",
+            false,
+        ),
+        (
+            "square brackets",
+            format!("check![false, {literal}]"),
+            "",
+            false,
+        ),
+        (
+            "a first line that starts with #! and not with #![",
+            call.clone(),
+            "#!/usr/bin/env run\n",
+            true,
+        ),
+        (
+            "a first line that starts with #![",
+            call.clone(),
+            "#![allow(unused)]\n",
+            false,
+        ),
+        (
+            "check imported under another name",
+            call.clone(),
+            "use crate::check::check as verify;\n",
+            true,
+        ),
+        (
+            "an import under another name in a comment",
+            call.clone(),
+            "// use crate::check::check as verify;\n",
             false,
         ),
     ];
     let planted =
         || with_catalog(|catalog| needing(catalog, "row-observers", list(&[value(FREED)])));
-    for (label, new, refuses) in rows {
+    for (label, new, first, refuses) in rows {
         let scratch = planted_package(&[], Some(""));
         let path = package_of(&scratch).join("src/join_kernel.rs");
         let kernel = fs::read_to_string(&path).expect("the kernel file reads");
         assert_eq!(kernel.matches(&call).count(), 1, "{label}");
-        fs::write(&path, kernel.replacen(&call, &new, 1)).expect("the kernel file is written");
+        let planted_kernel = format!("{first}{}", kernel.replacen(&call, &new, 1));
+        fs::write(&path, planted_kernel).expect("the kernel file is written");
         if refuses {
             refused_at(
                 &root_of(&scratch),
@@ -3511,8 +3578,8 @@ fn error_of(report: &Value) -> String {
 }
 
 /// A walk of the kernel package that fails with the reason `planted` and the error kind `kind`.
-fn failing(kind: io::ErrorKind) -> impl Fn(&Path) -> io::Result<Vec<PathBuf>> {
-    move |_: &Path| Err(io::Error::new(kind, "planted"))
+fn failing(kind: io::ErrorKind) -> impl Fn(&Path, &Path) -> io::Result<Vec<PathBuf>> {
+    move |_: &Path, _: &Path| Err(io::Error::new(kind, "planted"))
 }
 
 /// A catalog that is truncated, holds files or rows of another shape, repeats a file or a key, or
@@ -3624,6 +3691,197 @@ fn an_unreadable_catalog_exits_2() {
     }
 }
 
+/// The one member of the report of a check that ends with exit 2.
+fn error_alone(root: &Path, plants: Plants<'_>) -> String {
+    let (report, code) = checked_at(root, plants, EXTERNAL);
+    assert_eq!(code, 2, "{report:?}");
+    let Value::Object(members) = &report else {
+        panic!("the report is an object: {report:?}");
+    };
+    assert_eq!(members.len(), 1, "{report:?}");
+    error_of(&report)
+}
+
+/// The committed GenMC declaration with `change` made to it.
+fn declaration_with(change: impl FnOnce(&mut Object)) -> Plants<'static> {
+    let mut declared = value(&committed(super::GENMC));
+    change(object(&mut declared));
+    vec![(super::GENMC, text(json::line(&declared)))]
+}
+
+/// A path that names no file under the checkout ends the check with exit 2 and a report of one member,
+/// `error`, which names the path as the tracked file wrote it, before the file is read: a `#[path]`
+/// attribute on a loom test's module path whose target is absolute or climbs out of the checkout, a
+/// file of the kernel package that is a link out of the checkout, and a declared kernel package that
+/// holds `..` or is absolute. The file outside the checkout holds bytes that are no UTF-8, whose read
+/// each control reports: the same link inside the checkout makes the package unreadable.
+#[test]
+fn a_path_out_of_the_checkout_ends_the_check_with_exit_2_unread() {
+    const PREFIX: &str = "a path outside the checkout: ";
+    let moved = |target: &str| {
+        vec![(
+            STORAGE,
+            text(source(
+                STORAGE,
+                "\nmod grace_model;\n",
+                &format!("\n#[path = \"{target}\"]\nmod grace_model;\n"),
+            )),
+        )]
+    };
+    let line = committed(STORAGE)
+        .split("\nmod grace_model;\n")
+        .next()
+        .expect("the declaration stands")
+        .matches('\n')
+        .count()
+        + 2;
+    for (target, named, reason) in [
+        ("/outside/model.rs", "/outside/model.rs", "is absolute"),
+        (
+            "../../../../../outside/model.rs",
+            "../outside/model.rs",
+            "holds a .. component",
+        ),
+    ] {
+        assert_eq!(
+            error_alone(&top(), moved(target)),
+            format!(
+                "{PREFIX}{STORAGE}:{line}: the target {named} of the path attribute '{target}' \
+                 {reason}"
+            )
+        );
+    }
+    let scratch = planted_package(&[], Some(""));
+    let root = root_of(&scratch);
+    let outside = scratch.0.join("outside.rs");
+    fs::write(&outside, b"\xff\n").expect("the file is written");
+    fs::write(root.join("inside.rs"), b"\xff\n").expect("the file is written");
+    let link = package_of(&scratch).join("src/out.rs");
+    std::os::unix::fs::symlink(&outside, &link).expect("the link is made");
+    assert_eq!(
+        error_alone(&root, vec![]),
+        format!("{PREFIX}{PACKAGE}/src/out.rs leaves the checkout through a link")
+    );
+    fs::remove_file(&link).expect("the link is removed");
+    std::os::unix::fs::symlink(root.join("inside.rs"), &link).expect("the link is made");
+    let read = error_alone(&root, vec![]);
+    assert!(
+        read.starts_with("unreadable catalog or declaration: ") && read.contains("UTF-8"),
+        "{read}"
+    );
+    fs::remove_file(&link).expect("the link is removed");
+    for (package, reason) in [
+        ("../outside", "holds a .. component"),
+        ("verification/../verification", "holds a .. component"),
+        ("/outside", "is absolute"),
+    ] {
+        let plants = declaration_with(|declared| {
+            declared.insert("package", string(package));
+        });
+        assert_eq!(
+            error_alone(&root, plants),
+            format!("{PREFIX}the GenMC declaration's package '{package}' {reason}")
+        );
+    }
+    // A package whose text holds a lone surrogate names no directory, and is refused by its spelling
+    // even beside a catalog that lists nothing.
+    let empty = r#"{"files": [], "rows": []}"#;
+    for (package, shown, reason) in [
+        ("../\\ud800", "'../\\ud800'", "holds a .. component"),
+        ("/\\ud800", "'/\\ud800'", "is absolute"),
+    ] {
+        let declared = committed(super::GENMC).replacen(
+            "\"package\": \"verification/genmc/packages/kernels\"",
+            &format!("\"package\": \"{package}\""),
+            1,
+        );
+        assert!(declared.contains(package), "the package is planted");
+        let plants = vec![
+            (CATALOG, text(empty.to_owned())),
+            (super::GENMC, text(declared)),
+        ];
+        assert_eq!(
+            error_alone(&root, plants),
+            format!("{PREFIX}the GenMC declaration's package {shown} {reason}")
+        );
+    }
+}
+
+/// A listed file that the reader refuses as outside the checkout ends the check with exit 2 and the
+/// refusal's sentence alone, where a listed file that cannot be read for another cause is a `scope file`
+/// refusal with exit 1.
+#[test]
+fn a_listed_file_refused_as_outside_the_checkout_ends_the_check_with_exit_2() {
+    let committed_read = reader(vec![]);
+    let refusing = |path: &str| {
+        if path == FILL {
+            Err(crate::paths::confined(&top(), Path::new("/planted"))
+                .expect_err("an absolute path")
+                .named(format!("the listed file {FILL}"))
+                .into_error())
+        } else {
+            committed_read(path)
+        }
+    };
+    let (report, code) = check(&refusing, &top(), &top(), EXTERNAL, &package_sources);
+    assert_eq!(code, 2, "{report:?}");
+    let Value::Object(members) = &report else {
+        panic!("the report is an object");
+    };
+    assert_eq!(members.len(), 1, "{report:?}");
+    assert_eq!(
+        error_of(&report),
+        format!("a path outside the checkout: the listed file {FILL} is absolute")
+    );
+    refused(
+        vec![(FILL, Plant::Refused)],
+        "scope file",
+        &format!("{FILL} cannot be read"),
+    );
+}
+
+/// A GenMC declaration that names a case which is no one plain file-name component, under `cases` or in
+/// a profile, ends the check with exit 2 and a report of one member, `error`, which names the case as
+/// the declaration wrote it. The committed declaration, whose every name has the shape, is accepted.
+#[test]
+fn a_declared_case_name_with_path_parts_ends_the_check_with_exit_2() {
+    const SHAPE: &str = "and a case name is a lowercase ASCII letter followed by lowercase ASCII \
+                         letters, digits, _ or -";
+    let case = get(get(&value(&committed(super::GENMC)), "cases"), "sb_sc").clone();
+    for name in ["join/../../zq-outside", "..", "", "-x", "a/b"] {
+        let plants = declaration_with(|declared| {
+            let Some(Value::Object(cases)) = declared.get_mut("cases") else {
+                panic!("the declaration holds cases");
+            };
+            cases.insert(name, case.clone());
+        });
+        assert_eq!(
+            error_alone(&top(), plants),
+            format!(
+                "unreadable catalog or declaration: the GenMC declaration names the case {}, {SHAPE}",
+                Text::from(name).repr()
+            )
+        );
+    }
+    let plants = declaration_with(|declared| {
+        let Some(Value::Object(profiles)) = declared.get_mut("profiles") else {
+            panic!("the declaration holds profiles");
+        };
+        let Some(Value::Array(scheduled)) = profiles.get_mut("scheduled") else {
+            panic!("the declaration holds the scheduled profile");
+        };
+        scheduled.push(string("../../outside"));
+    });
+    assert_eq!(
+        error_alone(&top(), plants),
+        format!(
+            "unreadable catalog or declaration: the GenMC declaration's profile 'scheduled' names \
+             the case '../../outside', {SHAPE}"
+        )
+    );
+    accepted(declaration_with(|_| {}));
+}
+
 /// A source of the kernel package that links to itself makes the package unreadable: exit 2, never an
 /// accepted include.
 #[test]
@@ -3645,7 +3903,7 @@ fn a_symlink_loop_in_the_kernel_package_is_never_accepted() {
 #[test]
 fn each_cataloged_genmc_failure_lies_in_its_case_family_kernel() {
     let package = top().join(PACKAGE);
-    let kernels = kernel_texts(&package).expect("the kernel package reads");
+    let kernels = kernel_texts(&package, &top()).expect("the kernel package reads");
     let catalog = catalog();
     let mut checked_cases = 0;
     for entry in items(get(&catalog, "rows")) {

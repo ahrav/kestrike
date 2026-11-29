@@ -2,6 +2,10 @@
 //! sources: each side's operation stands once in its scope with the bound operands and orderings and on
 //! the declared side of its anchors, and each constant of a declared strength is bound. The sources are
 //! read as text with comments removed and literals emptied; a call is found by its callee's spelling.
+//!
+//! Each source stands under the checkout root: a declared path that is absolute, holds a `..` component
+//! or leaves the root through a link is refused before the file is read, as
+//! [`confined`](crate::paths::confined) decides it.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -12,11 +16,12 @@ use regex::Regex;
 
 use super::refusal::{
     Error, Refusal, listed, lookup, member, openable, read_error, string, strings, texts,
+    tool_failure,
 };
 use crate::classes::{WORD, compiled, is_word};
 use crate::genmc::{bodies, normalized, read_source};
 use crate::json::{Integer, Text, Value};
-use crate::paths::joined;
+use crate::paths::{confined, joined};
 use crate::python::{equal, repr, str_of, truthy};
 
 static ORDERING: LazyLock<Regex> =
@@ -116,11 +121,22 @@ struct Sources<'r> {
 }
 
 impl Sources<'_> {
+    /// The [`normalized`] text of the declared file `path`, read once.
+    ///
+    /// # Errors
+    ///
+    /// A tool failure for a path that names no file under the root, which is not read;
+    /// [`Error::Value`] for a path that holds a NUL byte or bytes that are no UTF-8; [`Error::Os`] for a
+    /// failed read.
     fn normalized(&mut self, path: &str) -> Result<String, Error> {
         if let Some(text) = self.read.get(path) {
             return Ok(text.clone());
         }
         openable(Path::new(path))?;
+        confined(self.root, Path::new(path)).map_err(|outside| {
+            let named = format!("the declared file {}", Text::from(path).repr());
+            tool_failure(outside.named(named).to_string())
+        })?;
         let text = normalized(&read_source(self.root, path).map_err(read_error)?);
         self.read.insert(path.to_owned(), text.clone());
         Ok(text)
@@ -392,7 +408,10 @@ fn anchor_drift(
 ///
 /// `transcription_drift` returns [`Error::Os`] or [`Error::Value`] for a source that does not read,
 /// [`Error::Key`] or [`Error::Type`] for a declaration without a member it reads, and [`Error::Index`]
-/// for a `matching` count that leaves no occurrence.
+/// for a `matching` count that leaves no occurrence. Where it comes to read the file of a strength or of
+/// a binding's side, a path that is absolute, holds a `..` component or leaves `root` through a link is
+/// a tool failure whose completion is `tool failure`, which [`Refusal::is_drift`] tells from a drift;
+/// the file is not read.
 pub fn transcription_drift(declared: &Value, root: &Path) -> Result<Vec<String>, Error> {
     let package = string(member(declared, "package")?, "the declared package")?;
     let bindings = match lookup(declared, "bindings")? {
