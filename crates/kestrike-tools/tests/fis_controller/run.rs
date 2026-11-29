@@ -940,8 +940,11 @@ fn a_link_at_the_observer_log_s_or_the_receipt_s_name_is_rejected_at_constructio
 fn a_signal_that_stands_at_a_refusal_returns_the_interruption_and_records_no_failure() {
     for signalled in [true, false] {
         let mut scene = Scene::new("signal-at-refusal", "fis-read-latency");
-        fs::write(scene.path("mappings"), "format=3\nnvme.volume=vol-0fedcba9876543210\n")
-            .expect("the mappings name another volume");
+        fs::write(
+            scene.path("mappings"),
+            "format=3\nnvme.volume=vol-0fedcba9876543210\n",
+        )
+        .expect("the mappings name another volume");
         if signalled {
             let delivered = crate::fis_support::delivered();
             scene.signals = Some(delivered);
