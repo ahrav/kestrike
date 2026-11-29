@@ -4455,6 +4455,7 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
         "Ordering::Release, #[cfg(test)] \"probe\"",
         "if Ordering::Release == <Result<u8, u16> as Pick>::ORDER { a } else { b }",
         "Ordering::Release | <() as Mode<u8, u16>>::TAG",
+        "Ordering::Release as <() as Pick<u8, u16>>::Value",
     ] {
         let text = format!("fn f(x: &A, v: u64) {{\n    x.store(v, {last});\n}}\n");
         assert_eq!(
@@ -4481,6 +4482,7 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
             "Ordering::Release",
             "Ordering::Release.keep::<u8, u16>()",
             "Ordering::Release | <() as Mode<u8, u16>>::TAG",
+            "Ordering::Release as <() as Pick<u8, u16>>::Value",
         ] {
             let text = format!("fn f(x: &A, v: u64) {{\n    x.store({first}, {later});\n}}\n");
             assert_eq!(
