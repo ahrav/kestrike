@@ -28,7 +28,7 @@ struct Scenario {
 }
 
 /// The start request's reading the run takes on the scene's clock.
-const REQUESTED: u64 = 1_000_061_000_000;
+const REQUESTED: u64 = 1_000_051_000_000;
 
 fn scenarios() -> Vec<Scenario> {
     let running = ("running", "running");
@@ -93,9 +93,16 @@ fn hosted(event: &mut Object) {
     }
 }
 
-/// What the watch of `scenario` leaves, as one fixture line, beside the readings the run left.
-fn watched(scenario: &Scenario) -> (Value, (u64, u64, f64)) {
+/// The poll of every scenario, shorter than the observer log's lock retry, so a sleep of that retry's
+/// length shows that the run met the lock held.
+const POLL: f64 = 0.04;
+
+/// What the watch of `scenario` leaves, as one fixture line, beside the readings the run left; none
+/// where a lock wait of the observer log slept, which moves the clock off the fixed readings. Another
+/// case's child holds a copy of the log's locked descriptor between its fork and its exec.
+fn watched(scenario: &Scenario) -> Option<(Value, (u64, u64, f64))> {
     let mut scene = Scene::new("fixed", scenario.profile);
+    scene.poll = POLL;
     scene.profile_set("duration_seconds", scenario.duration);
     let plan = Plan {
         gets: scenario.gets.clone(),
@@ -171,6 +178,14 @@ fn watched(scenario: &Scenario) -> (Value, (u64, u64, f64)) {
             Value::String(shown.join(" ").into())
         })
         .collect();
+    if scene
+        .plane
+        .clock
+        .sleeps()
+        .contains(&kestrike_tools::hardware_host::POLL)
+    {
+        return None;
+    }
     let mut line = Object::new();
     line.insert("scenario", Value::String(scenario.name.into()));
     line.insert("calls", Value::Array(calls));
@@ -178,11 +193,12 @@ fn watched(scenario: &Scenario) -> (Value, (u64, u64, f64)) {
     line.insert("started", mark("started"));
     line.insert("ended", mark("ended"));
     line.insert("events", Value::Array(events));
-    (Value::Object(line), readings)
+    Some((Value::Object(line), readings))
 }
 
 /// For each scenario, the run leaves the readings the fixture's harness set, and the watch leaves the
-/// script's receipt, marks and events, byte for byte.
+/// script's receipt, marks, events and calls, byte for byte. A scenario whose run met the observer
+/// log's lock held is run again.
 #[test]
 fn the_watch_records_the_script_s_marks_and_section_for_fixed_readings() {
     let fixture = include_str!("fixed.jsonl");
@@ -197,7 +213,9 @@ fn the_watch_records_the_script_s_marks_and_section_for_fixed_readings() {
         let readings = expected
             .remove("readings")
             .expect("the line holds the harness's readings");
-        let (got, (entry, requested, run)) = watched(scenario);
+        let (got, (entry, requested, run)) = (0..20)
+            .find_map(|_| watched(scenario))
+            .expect("one of twenty runs meets no held lock");
         let harness = value(&format!(
             r#"{{"monotonic_ns": {entry}, "requested_ns": {requested}, "run_deadline": {}}}"#,
             kestrike_tools::python::repr_float(run)
