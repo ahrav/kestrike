@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use super::{
     changes_hands_once, no_generation_change, one_owner_per_tenure, others_keep_owner, takeover,
 };
-use crate::gameday::facts::{Facts, Observed, Verdict, Word};
+use crate::gameday::facts::{Facts, Observed, RuleResult, Word};
 use crate::gameday::reading;
 use crate::gameday::test_support::{Edit, Fixture, budgets};
 use crate::gameday::version_controls::controls;
@@ -14,7 +14,7 @@ use crate::json::Value;
 use crate::python::repr;
 use crate::text::Text;
 
-type Rule = fn(&Observed<'_>, &Facts) -> Verdict;
+type Rule = fn(&Observed<'_>, &Facts) -> RuleResult;
 
 const RULES: [(&str, Rule); 5] = [
     ("takeover", takeover),
@@ -30,7 +30,7 @@ struct State {
     said: &'static [(&'static str, &'static str)],
 }
 
-fn shown((word, detail, met): &Verdict) -> String {
+fn shown((word, detail, met): &RuleResult) -> String {
     let detail = repr(&Value::Array(
         detail.iter().cloned().map(Value::String).collect(),
     ));
@@ -38,7 +38,7 @@ fn shown((word, detail, met): &Verdict) -> String {
     format!("({}, {detail}, {met})", Text::from(word.as_str()).repr())
 }
 
-fn verdicts(label: &str, edits: &[Edit]) -> Vec<Verdict> {
+fn verdicts(label: &str, edits: &[Edit]) -> Vec<RuleResult> {
     let evidence = Fixture::with(edits)
         .load()
         .unwrap_or_else(|refusal| panic!("{label}: the fixture loads: {refusal}"));
@@ -67,7 +67,7 @@ fn expected(said: &[(&str, &'static str)]) -> Vec<&'static str> {
         .collect()
 }
 
-fn mismatches(label: &str, got: &[Verdict], want: &[&str]) -> Vec<String> {
+fn mismatches(label: &str, got: &[RuleResult], want: &[&str]) -> Vec<String> {
     RULES
         .iter()
         .zip(got.iter().zip(want))

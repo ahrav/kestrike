@@ -1,9 +1,9 @@
 //! GD-2 rules evaluate shard versions and host activations. Each takes the evidence cut at the end
 //! of observation and the facts from [`reading`]. Each rule evaluates only rows retained by the cut.
-//! A finding outranks an unknown, as [`found_or_held`] decides. Each rule returns a [`Verdict`] and refuses
-//! nothing; its word covers only the rows it is handed. The reach and the coverage of the files a rule
-//! reads are the caller's to grade, so a rule's `Held` alone does not show that the evidence it needs was
-//! collected.
+//! A finding outranks an unknown, as [`found_or_held`] decides. Each rule returns a [`RuleResult`] and
+//! refuses nothing; its word covers only the rows it is handed. The reach and the coverage of the files a
+//! rule reads are the caller's to grade, so a rule's `Held` alone does not show that the evidence it needs
+//! was collected.
 //!
 //! Details use Python's `str` for numbers and Python's `repr` for versions, in their lines' member
 //! order, and for lists of names.
@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::facts::{Facts, Observed, Verdict, found_or_held, placed, records};
+use super::facts::{Facts, Observed, RuleResult, found_or_held, placed, records, role, roles};
 use super::package::number;
 use super::refusal::said;
 use super::schema::{
@@ -25,17 +25,6 @@ use crate::text::Text;
 type Tenure = (Text, Integer, Integer);
 
 type Activation = (Text, Integer, Integer);
-
-fn roles<'v>(observed: &'v Observed<'_>) -> &'v Value {
-    observed
-        .file("injection/roles.json")
-        .expect("the layout requires the roles")
-}
-
-fn role<'v>(roles: &'v Value, shard: &Text) -> &'v Value {
-    let shard = shard.to_str().expect("a shard's name is ASCII");
-    checked_field(checked_field(roles, "shards"), shard)
-}
 
 fn records_rel(shard: &Text) -> Text {
     said!("records/", shard, ".jsonl")
@@ -59,11 +48,10 @@ fn count(value: &Value) -> &Integer {
 /// or when the evidence is off the layout.
 ///
 /// [`reading`]: super::reading
-pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> Verdict {
-    let roles = roles(observed);
+pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let mut wrong = Vec::new();
     for s in facts.owned() {
-        let before = role(roles, s);
+        let before = role(observed.evidence(), s);
         let pinned = (
             checked_field(before, "generation"),
             checked_field(before, "volume"),
@@ -121,7 +109,7 @@ pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> Verdict {
 /// under a roles read at or after the stop; an owner change among them reads neither a finding nor an
 /// unknown, since the later versions compare with the last reference alone. The guardrail is met where a
 /// changed shard names the target as standby in none of its reference versions.
-pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> Verdict {
+pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let target = Value::String(facts.target().clone());
     let mut changed = Vec::new();
     for (s, history) in facts.history() {
@@ -155,7 +143,7 @@ pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> Verdict {
 /// `no_generation_change` checks that each version [`placed`] gives after a shard's reference version
 /// names the reference's generation; its unknowns are those [`placed`] gives. Any finding meets the
 /// guardrail.
-pub fn no_generation_change(_observed: &Observed<'_>, facts: &Facts) -> Verdict {
+pub fn no_generation_change(_observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let (found, unsure) = placed(facts, |s, base, later| {
         let generation = checked_field(base, "generation");
         later
@@ -180,7 +168,7 @@ pub fn no_generation_change(_observed: &Observed<'_>, facts: &Facts) -> Verdict 
 
 /// `changes_hands_once` counts a shard's changes of owner over its reference version and the versions
 /// [`placed`] gives after it; more than one change is a finding, and any finding meets the guardrail.
-pub fn changes_hands_once(_observed: &Observed<'_>, facts: &Facts) -> Verdict {
+pub fn changes_hands_once(_observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let (found, unsure) = placed(facts, |s, base, later| {
         let owners: Vec<&Value> = std::iter::once(base)
             .chain(later)
@@ -215,9 +203,9 @@ pub fn changes_hands_once(_observed: &Observed<'_>, facts: &Facts) -> Verdict {
 /// when the evidence is off the layout.
 ///
 /// [`reading`]: super::reading
-pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> Verdict {
+pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let p = observed.package();
-    let roles = roles(observed);
+    let roles = roles(observed.evidence());
     let run_end = checked_field(checked_member(p, "run"), "end");
     // The mark's entry counts where the roles read precedes the run window's end, even where
     // observation ends earlier.
