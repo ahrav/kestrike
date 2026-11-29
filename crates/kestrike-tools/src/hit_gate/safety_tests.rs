@@ -435,6 +435,11 @@ fn the_tag_key_is_read_from_the_manifest() {
             r#"{{"resources": [{{"id": "i-1", "tags": {{"kestrike-campaign": {id}, "owner": "qualification"}}}}]}}"#
         ))
     };
+    let owned_by = |owner: &str| {
+        edited(&format!(
+            r#"{{"resources": [{{"id": "i-1", "tags": {{"kestrike-campaign": "{CAMPAIGN}"{owner}}}}}]}}"#
+        ))
+    };
     checked(
         "the_tag_key_is_read_from_the_manifest",
         vec![
@@ -456,6 +461,17 @@ fn the_tag_key_is_read_from_the_manifest() {
             row(
                 "a resource tagged with the number 7",
                 tagged_as("7"),
+                &[UNTAGGED],
+            ),
+            row("a resource with no owner tag", owned_by(""), &[UNTAGGED]),
+            row(
+                "a resource with an owner tag of another owner",
+                owned_by(r#", "owner": "q2""#),
+                &[UNTAGGED],
+            ),
+            row(
+                "a resource with an owner tag of null",
+                owned_by(r#", "owner": null"#),
                 &[UNTAGGED],
             ),
         ],
@@ -549,6 +565,29 @@ fn the_id_record_gap_ends_the_list_and_drops_the_residue() {
                 "no preexisting member",
                 without(SAFETY.clone(), "preexisting"),
                 &[NO_IDS],
+            ),
+            row(
+                "a preexisting id of 7",
+                edited(r#"{"preexisting": ["vol-other", 7]}"#),
+                &[NO_IDS],
+            ),
+            row(
+                "a teardown id of 7",
+                edited(r#"{"teardown": ["i-1", 7]}"#),
+                &[NO_IDS],
+            ),
+            row(
+                "behind the budget and teardown gaps",
+                without(
+                    edited(r#"{"budget_usd": 0, "teardown_on_failure": false}"#),
+                    "standing",
+                ),
+                &[NO_BUDGET, NO_TEARDOWN, NO_IDS],
+            ),
+            row(
+                "an empty preexisting list",
+                edited(r#"{"preexisting": []}"#),
+                &[],
             ),
         ],
     );
@@ -716,6 +755,11 @@ fn the_id_lists_are_compared_as_sets() {
                 ],
             )
             .binding(BOUND),
+            row(
+                "a repeated teardown of every create",
+                edited(r#"{"teardown": ["i-1", "i-1"]}"#),
+                &[],
+            ),
         ],
     );
 }
@@ -970,11 +1014,10 @@ fn nested(leaf: Value, depth: usize) -> Value {
 
 #[test]
 fn values_nested_past_a_hundred_levels_compare_and_write() {
-    let deep = object(
-        object(&RECORDED)
-            .get("deep")
-            .expect("the recorded file holds its deep case"),
-    );
+    let recorded = object(&RECORDED)
+        .get("deep")
+        .expect("the recorded file holds its deep case");
+    let deep = object(recorded);
     let Some(Value::Integer(depth)) = deep.get("depth") else {
         panic!("the deep case records its depth");
     };
@@ -987,7 +1030,7 @@ fn values_nested_past_a_hundred_levels_compare_and_write() {
         .to_str()
         .expect("the recorded manifest is UTF-8")
         .to_owned();
-    let script: Vec<Text> = recorded_texts(&Value::Object(deep.clone()), "gaps");
+    let script: Vec<Text> = recorded_texts(recorded, "gaps");
     let found = thread::Builder::new()
         .stack_size(64 << 20)
         .spawn(move || {
@@ -1013,6 +1056,54 @@ fn values_nested_past_a_hundred_levels_compare_and_write() {
     let written = format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
     let residue = format!("residue verification found {written}");
     assert_eq!(found, texts::<Vec<Text>>(&[NO_OWNER, &residue]));
+}
+
+#[test]
+fn values_at_the_readers_depth_bound_compare_and_write_on_an_eight_mebibyte_stack() {
+    let owner = 996;
+    let outer = 999;
+    let open =
+        |depth: usize, leaf: &str| format!("{}{leaf}{}", "[".repeat(depth), "]".repeat(depth));
+    let text = format!(
+        r#"{{"tag": {{"key": "kestrike-campaign", "value": "{CAMPAIGN}"}}, "owner": {},
+            "budget_usd": 40, "deadline": {}, "teardown_on_failure": true, "preexisting": [],
+            "resources": [{{"id": "i-1", "tags": {{"kestrike-campaign": "{CAMPAIGN}", "owner": {}}}}}],
+            "teardown": ["i-1"], "standing": [], "residue": {}}}"#,
+        open(owner, r#""q""#),
+        open(outer, r#""2031-01-01T00:00:00Z""#),
+        open(owner, r#""q""#),
+        open(outer, "1"),
+    );
+    let mut unequal = text.clone();
+    let last = unequal
+        .rfind(r#""q""#)
+        .expect("the tag's owner holds its leaf");
+    unequal.replace_range(last..last + 3, r#""r""#);
+    let residue = format!("residue verification found {}", open(outer, "1"));
+    thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            for (text, gaps) in [
+                (text, vec![NO_OWNER, NO_BUDGET, &residue]),
+                (unequal, vec![NO_OWNER, NO_BUDGET, UNTAGGED, &residue]),
+            ] {
+                let safety = value(&text);
+                let found = thread::scope(|scope| {
+                    thread::Builder::new()
+                        .stack_size(8 << 20)
+                        .spawn_scoped(scope, || {
+                            safety_gaps(&safety, &campaign(), &BTreeSet::new())
+                        })
+                        .expect("the thread starts")
+                        .join()
+                        .expect("the thread ends")
+                });
+                assert_eq!(found, texts::<Vec<Text>>(&gaps));
+            }
+        })
+        .expect("the thread starts")
+        .join()
+        .expect("the thread ends");
 }
 
 #[test]
