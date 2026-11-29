@@ -47,7 +47,7 @@ fn read_document_with(path: &Path, form: Form, load: Load<'_>) -> Result<(Value,
 }
 
 /// `ObligationIds` is the set of a catalog's record ids. Two ids are one member where
-/// [`python::same_set_member`] holds: `1`, `1.0` and `true` are one member, and so are two NaN.
+/// [`python::same`] holds: `1`, `1.0` and `true` are one member, and so are two NaN.
 /// Set equality ignores catalog order and compares by membership, so a caller compares two sets
 /// through [`ObligationIds::contains`] in both directions. Building the set compares each id with every
 /// member kept before it, and [`ObligationIds::contains`] compares the value with each member until one
@@ -74,9 +74,7 @@ impl ObligationIds {
     }
 
     fn holds(&self, value: &Value) -> bool {
-        self.0
-            .iter()
-            .any(|member| python::same_set_member(member, value))
+        self.0.iter().any(|member| python::same(member, value))
     }
 
     pub fn len(&self) -> usize {

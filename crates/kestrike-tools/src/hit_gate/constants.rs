@@ -1,8 +1,9 @@
 //! The gate's constants: the paths it reads, the names and key sets of its qualification, the quantiles,
 //! the bounds of a cell and of a read, and the two patterns of a samples line and a digest.
 //!
-//! Each pattern matches a whole text. In [`SAMPLES`], `\d` matches Unicode decimal digits (category
-//! `Nd`), so `٣` is a digit and `²` is not.
+//! Each pattern matches a whole text. In [`SAMPLES`], `\d` matches the decimal digits of Unicode 13.0
+//! (category `Nd`), the class [`python::DIGIT`](crate::python::DIGIT) holds, so `٣` is a digit, and `²`
+//! and U+16AC0, which Unicode assigned after 13.0, are not.
 
 use std::sync::LazyLock;
 
@@ -148,8 +149,12 @@ pub const OPT_LEVEL: &str = "CARGO_PROFILE_DEV_OPT_LEVEL";
 
 static DIGEST_TEXT: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A[0-9a-f]{64}\z"));
 
-static SAMPLES_LINE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"\Asamples (\d+) hits (\d+) sha256 ([0-9a-f]{64})\z"));
+static SAMPLES_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"\Asamples ({digit}+) hits ({digit}+) sha256 ([0-9a-f]{{64}})\z",
+        digit = *crate::python::DIGIT
+    ))
+});
 
 /// The whole-text pattern `[0-9a-f]{64}`: a SHA-256 digest in lowercase hexadecimal.
 #[derive(Clone, Copy, Debug)]

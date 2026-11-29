@@ -75,8 +75,8 @@ fn each_constant_holds_the_scripts_value() {
 
 const HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-/// A digit of the samples line is a code point of category `Nd` of any script: `٣` (U+0663) and `𝟎`
-/// (U+1D7CE) match and `²` (U+00B2) does not. The whole text must match, so a newline, a leading space or
+/// A digit of the samples line is a code point of category `Nd` of Unicode 13.0 in any script: `٣`
+/// (U+0663) and `𝟎` (U+1D7CE) match, and `²` (U+00B2) and U+16AC0, a digit from Unicode 14.0 on, do not. The whole text must match, so a newline, a leading space or
 /// a digest of 63 or 65 digits gives none, and a lone surrogate stops a run of digits.
 #[test]
 fn the_samples_pattern_matches_the_whole_line_and_gives_its_groups() {
@@ -99,15 +99,10 @@ fn the_samples_pattern_matches_the_whole_line_and_gives_its_groups() {
         SAMPLES.fullmatch(&line("1\u{661}", "5", HEX)),
         groups("1\u{661}", "5")
     );
-    // U+16AC0 is a digit of category Nd from Unicode 14.0 on. Python 3.9.25, under Unicode 13.0, finds
-    // no match for this line; the library's digits follow its Unicode 16.0 tables.
-    assert_eq!(
-        SAMPLES.fullmatch(&line("\u{16ac0}", "5", HEX)),
-        groups("\u{16ac0}", "5")
-    );
     let upper = HEX.to_uppercase();
     let none = [
         line("\u{b2}", "5", HEX),
+        line("\u{16ac0}", "5", HEX),
         line("10", "5", &upper),
         line("10", "5", &HEX[1..]),
         line("10", "5", &format!("{HEX}\n")),

@@ -806,7 +806,8 @@ pub(crate) fn joined(reader: JoinHandle<io::Result<Vec<u8>>>) -> io::Result<Vec<
 /// child that still runs with SIGKILL, waits up to [`GRACE`] for it and returns the interruption, leaving
 /// a pipe that a descendant holds to its reader.
 /// The kill by process id is sound only while the caller holds the child unreaped and is its one
-/// waiter: no other code of the process waits for any child, and SIGCHLD is not ignored.
+/// waiter: no other code of the process waits for any child, and SIGCHLD is neither ignored nor set
+/// with `SA_NOCLDWAIT`.
 ///
 /// # Errors
 ///
@@ -830,7 +831,8 @@ pub(crate) fn capture(
 
 /// `captured` reads a started child's piped output streams and waits for it as [`capture`] does.
 /// The kill by process id is sound only while the caller holds the child unreaped and is its one
-/// waiter: no other code of the process waits for any child, and SIGCHLD is not ignored.
+/// waiter: no other code of the process waits for any child, and SIGCHLD is neither ignored nor set
+/// with `SA_NOCLDWAIT`.
 ///
 /// # Errors
 ///
