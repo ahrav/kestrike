@@ -4,16 +4,16 @@ use super::judge::RULES;
 use super::order::time;
 use super::package::number;
 use super::test_support::{
-    Edit, Fixture, Judging, Stale, aborted, at, clock_error, control, controls, edits, field,
-    field_mut, flood, guardrail, held, int, list_mut, names, planted, receipt, replaced, restored,
-    results, simulation, text, unenrolled, update, witness_rows,
+    Edit, Fixture, Judging, Plant, Stale, aborted, at, clock_error, control, controls, edits,
+    field, field_mut, flood, guardrail, held, int, list_mut, names, object, planted, receipt,
+    replaced, restored, results, simulation, text, unenrolled, update, witness_rows,
 };
 use crate::json::{Object, Value};
 use crate::python::str_of;
 
 type Boxed = Box<dyn Fn(&mut Fixture)>;
 
-type Plants<'p> = Vec<&'p dyn Fn(&mut Fixture)>;
+type Plants<'p> = Vec<Plant<'p>>;
 
 type Gets = Vec<(&'static str, Value, &'static str)>;
 
@@ -46,7 +46,13 @@ fn error() -> impl Fn(&mut Fixture) {
 
 fn drain(judging: &Judging) -> i64 {
     let bound = judging.bound("re-enrollment-drain");
-    str_of(&bound).to_string().parse().expect("a whole drain")
+    match bound {
+        Value::Integer(_) => str_of(&bound)
+            .to_string()
+            .parse()
+            .expect("an integer reads as i64"),
+        other => panic!("expected a whole drain bound, got {other:?}"),
+    }
 }
 
 fn rule_names() -> Vec<&'static str> {
@@ -80,7 +86,7 @@ fn result(record: &Value, rule: &str) -> Value {
 fn strings(list: &Value) -> Vec<String> {
     match list {
         Value::Array(items) => items.iter().map(|item| str_of(item).to_string()).collect(),
-        other => panic!("{other:?} is a list"),
+        other => panic!("expected a list, got {other:?}"),
     }
 }
 
@@ -90,6 +96,20 @@ fn detail(record: &Value, rule: &str) -> Vec<String> {
 
 fn reach_detail(record: &Value) -> Vec<String> {
     strings(field(field(record, "reach"), "detail"))
+}
+
+fn span_names(coverage: &Value) -> Vec<String> {
+    object(coverage)
+        .iter()
+        .map(|(rel, _)| rel.to_string())
+        .collect()
+}
+
+fn first_words(lines: &[String]) -> Vec<&str> {
+    lines
+        .iter()
+        .map(|line| line.split(' ').next().unwrap_or(""))
+        .collect()
 }
 
 fn within(record: &Value) -> usize {
@@ -167,26 +187,13 @@ fn s4_blocked_at(stamp: Value) -> impl Fn(&mut Fixture) {
     }
 }
 
-fn collected(rel: &'static str, from: Option<Value>, to: Option<Value>) -> impl Fn(&mut Fixture) {
+fn collected(rel: &'static str, key: &'static str, new: Value) -> impl Fn(&mut Fixture) {
     move |fixture: &mut Fixture| {
         let span = field_mut(fixture.file("coverage.json"), rel);
-        if let Some(from) = &from {
-            update(span, &[("from", from.clone())]);
-        }
-        if let Some(to) = &to {
-            update(span, &[("to", to.clone())]);
-        }
+        update(span, &[(key, new.clone())]);
         let end = number(field(span, "to"));
         fixture.rows(rel).retain(|r| time(r) <= end);
     }
-}
-
-fn collected_to(rel: &'static str, to: Value) -> impl Fn(&mut Fixture) {
-    collected(rel, None, Some(to))
-}
-
-fn collected_from(rel: &'static str, from: Value) -> impl Fn(&mut Fixture) {
-    collected(rel, Some(from), None)
 }
 
 fn stale_spans(edit: impl Fn(&mut Object)) -> impl Fn(&mut Fixture) {
@@ -195,7 +202,7 @@ fn stale_spans(edit: impl Fn(&mut Object)) -> impl Fn(&mut Fixture) {
         fixture.apply(Edit::Keep(Stale::Coverage));
         match fixture.file("coverage.json") {
             Value::Object(spans) => edit(spans),
-            other => panic!("{other:?} is an object"),
+            other => panic!("expected an object, got {other:?}"),
         }
     }
 }
@@ -348,17 +355,27 @@ fn stamps_of_two_writers_within_the_clock_error_are_undecided() {
         "a simulation package names a clock error",
         None,
     );
-    let held_rows: [Boxed; 3] = [
-        Box::new(burst_before_a_stop_at_the_run_windows_start(99.25)),
-        Box::new(requests_around_the_stops_interval(0)),
-        Box::new(s5_activation("h4", 3, 103.5)),
+    let held_rows: [(&str, Boxed); 3] = [
+        (
+            "requests before a stop at the run window's start",
+            Box::new(burst_before_a_stop_at_the_run_windows_start(99.25)),
+        ),
+        (
+            "no request in the interval before the stop's",
+            Box::new(requests_around_the_stops_interval(0)),
+        ),
+        (
+            "an activation beyond the clock error before the roles read",
+            Box::new(s5_activation("h4", 3, 103.5)),
+        ),
     ];
-    for plant in &held_rows {
+    for (name, plant) in &held_rows {
+        eprintln!("row: {name:?}");
         judging.assert_pair(&planted(&[&error, plant.as_ref()]), "COMPLETED", "HELD");
     }
     let late = s5_activation("h4", 3, 106.5);
     judging.assert_disproven(&planted(&[&error, &late]), &TENURE, "COMPLETED");
-    let undecided: Vec<(&str, Boxed, &[&str])> = vec![
+    let undecided: [(&str, Boxed, &[&str]); 12] = [
         (
             "a first hit beside the takeover write",
             Box::new(witness_rows("img/k1", &[("h2", int(124), "hit")])),
@@ -420,8 +437,8 @@ fn stamps_of_two_writers_within_the_clock_error_are_undecided() {
             &TENURE,
         ),
     ];
-    assert_eq!(undecided.len(), 12);
     for (name, plant, rules) in &undecided {
+        eprintln!("row: {name:?}");
         let fixture = planted(&[&error, plant.as_ref()]);
         let record = judging.assert_pair(&fixture, "COMPLETED", "INCONCLUSIVE");
         assert_eq!(results(&record, "unobserved"), names(rules), "{name}");
@@ -441,6 +458,7 @@ fn stamps_of_two_writers_within_the_clock_error_are_undecided() {
         None,
     );
     for stamp in [105.5, 110.5] {
+        eprintln!("row: {:?}", stamp);
         let moved = s4_standby_moved_at(float(stamp));
         let fixture = planted(&[&error, &moved]);
         let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
@@ -476,6 +494,7 @@ fn a_role_change_stamped_the_clock_error_from_the_roles_read_or_the_stop_fails_t
         ("the roles read", Box::new(standby_moved_and_back(int(104)))),
     ];
     for (name, plant) in &within_rows {
+        eprintln!("row: {name:?}");
         let fixture = planted(&[&error, plant.as_ref()]);
         let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
         assert_eq!(
@@ -491,7 +510,8 @@ fn a_role_change_stamped_the_clock_error_from_the_roles_read_or_the_stop_fails_t
             Box::new(standby_moved_and_back(float(103.75))),
         ),
     ];
-    for (_, plant) in &beyond_rows {
+    for (name, plant) in &beyond_rows {
+        eprintln!("row: {name:?}");
         judging.assert_pair(&planted(&[&error, plant.as_ref()]), "COMPLETED", "HELD");
     }
     let at_the_request = taken_over_at(int(110));
@@ -540,6 +560,7 @@ fn a_stamp_within_the_clock_error_before_a_controllers_mark_is_read_and_not_refu
     let judging = blocked();
     let error = error();
     for stamp in [int(109), float(109.5)] {
+        eprintln!("row: {:?}", stamp);
         let get = first_get_at(stamp);
         judging.assert_pair(&planted(&[&error, &get]), "COMPLETED", "HELD");
     }
@@ -549,6 +570,7 @@ fn a_stamp_within_the_clock_error_before_a_controllers_mark_is_read_and_not_refu
     let unerred = first_get_at(float(109.5));
     judging.assert_refused(&planted(&[&unerred]), precedes, None);
     for stamp in [int(104), float(104.5)] {
+        eprintln!("row: {:?}", stamp);
         let moved = s4_standby_moved_at(stamp);
         let fixture = planted(&[&error, &moved]);
         let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
@@ -562,13 +584,16 @@ fn a_stamp_within_the_clock_error_before_a_controllers_mark_is_read_and_not_refu
     let h4_then_h3 = owned_by(("h4", "h3"), ("h3", "h4"));
     let fixture = planted(&[&error, &h4_then_h3]);
     let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
+    assert_eq!(*field(field(&record, "reach"), "met"), Value::Bool(false));
     assert_eq!(results(&record, "held"), names(&SAFETY));
     assert_eq!(
         *field(entry(&record, "others-keep-owner"), "guardrail"),
         Value::Null
     );
     let h3_then_h4 = owned_by(("h3", "h4"), ("h4", "h3"));
-    let record = judging.assert_pair(&planted(&[&error, &h3_then_h4]), "HALTED", "DISPROVEN");
+    let swapped = planted(&[&error, &h3_then_h4]);
+    let record = judging.assert_disproven(&swapped, &TENURE, "HALTED");
+    assert_eq!(*field(field(&record, "reach"), "met"), Value::Bool(false));
     let named = entry(&record, "others-keep-owner");
     assert_eq!(*field(named, "result"), text("unobserved"));
     assert_eq!(
@@ -583,16 +608,19 @@ fn a_blocker_stamped_the_clock_error_inside_a_drains_end_is_undecided() {
     let error = error();
     let end = 112 + drain(&judging);
     for stamp in [int(113), int(end - 1)] {
+        eprintln!("row: {:?}", stamp);
         let blocked_at = s4_blocked_at(stamp);
         let fixture = planted(&[&error, &blocked_at]);
         let record = judging.assert_pair(&fixture, "COMPLETED", "INCONCLUSIVE");
         assert_eq!(results(&record, "unobserved"), names(&["standby-again"]));
     }
     for stamp in [float(113.25), float(end as f64 - 1.25)] {
+        eprintln!("row: {:?}", stamp);
         let blocked_at = s4_blocked_at(stamp);
         judging.assert_pair(&planted(&[&error, &blocked_at]), "COMPLETED", "HELD");
     }
     for stamp in [int(112), int(end)] {
+        eprintln!("row: {:?}", stamp);
         let blocked_at = s4_blocked_at(stamp);
         judging.assert_pair(&planted(&[&blocked_at]), "COMPLETED", "HELD");
     }
@@ -659,6 +687,7 @@ fn a_takeover_write_within_the_clock_error_of_the_stop_leaves_the_drains_start_u
     let record = judging.assert_pair(&planted(&[&error, &near]), "COMPLETED", "INCONCLUSIVE");
     assert_eq!(results(&record, "unobserved"), drain_only);
     for (write, past) in [(112.5, 1.5), (113.25, 0.5)] {
+        eprintln!("row: {:?}", (write, past));
         let late = s1_taken_over_and_enrolled(write, drain, past);
         judging.assert_disproven(&planted(&[&error, &late]), &["standby-again"], "COMPLETED");
     }
@@ -666,6 +695,7 @@ fn a_takeover_write_within_the_clock_error_of_the_stop_leaves_the_drains_start_u
     judging.assert_pair(&planted(&[&error, &sure]), "COMPLETED", "HELD");
     judging.assert_disproven(&planted(&[&near]), &["standby-again"], "COMPLETED");
     for (shard, version) in [("s4", 180), ("s1", 125)] {
+        eprintln!("row: {:?}", shard);
         let enrolled = stopped_and_enrolled_at(112.2, shard, version);
         judging.assert_pair(&planted(&[&enrolled]), "COMPLETED", "HELD");
     }
@@ -723,6 +753,7 @@ fn a_get_within_the_clock_error_of_the_stop_leaves_the_keys_later_gets_graded() 
         ("no GET but one beside the stop", vec![near.clone()]),
     ];
     for (name, rows) in &undecided {
+        eprintln!("row: {name:?}");
         let rows = witness_rows("img/k3", rows);
         let fixture = planted(&[&error, &rows]);
         let record = judging.assert_pair(&fixture, "COMPLETED", "INCONCLUSIVE");
@@ -751,6 +782,7 @@ fn the_control_planes_record_of_the_request_matches_the_stop_request_within_the_
         vec![("instance", text("i-h2"))],
     ];
     for changes in rows {
+        eprintln!("row: {:?}", changes);
         let plant = recorded(changes);
         judging.assert_pair(&planted(&[&plant]), "FAILED_TO_INJECT", "INCONCLUSIVE");
     }
@@ -816,6 +848,7 @@ fn coverage_counts_every_file_and_a_short_span_leaves_its_rules_unobserved() {
         ),
     ];
     for (name, plant, rules) in &rows {
+        eprintln!("row: {name:?}");
         let record = judging.assert_pair(&planted(&[plant.as_ref()]), "COMPLETED", "INCONCLUSIVE");
         assert_eq!(results(&record, "unobserved"), *rules, "{name}");
     }
@@ -876,13 +909,14 @@ fn the_tenure_rule_needs_its_collections_from_the_baseline_windows_start() {
         ),
     ];
     for (name, plants) in &rows {
+        eprintln!("row: {name:?}");
         let record = judging.assert_pair(&planted(plants), "COMPLETED", "INCONCLUSIVE");
         assert_eq!(results(&record, "unobserved"), names(&TENURE), "{name}");
     }
-    let read_at_95 = |fixture: &mut Fixture| update(fixture.roles(), &[("time", int(95))]);
+    let roles_read_at_95 = |fixture: &mut Fixture| update(fixture.roles(), &[("time", int(95))]);
     let provider_from_the_run = stale_span("provider.jsonl", "from", int(100));
     judging.assert_pair(
-        &planted(&[&read_at_95, &provider_from_the_run]),
+        &planted(&[&roles_read_at_95, &provider_from_the_run]),
         "COMPLETED",
         "HELD",
     );
@@ -895,20 +929,14 @@ fn the_tenure_rule_needs_its_collections_from_the_baseline_windows_start() {
             &[("start", int(50))],
         );
     };
-    let spans: Vec<Boxed> = match held("coverage.json") {
-        Value::Object(spans) => spans
-            .iter()
-            .map(|(rel, _)| Box::new(stale_span(&rel.to_string(), "from", int(50))) as Boxed)
-            .collect(),
-        other => panic!("{other:?} is an object"),
-    };
-    assert_eq!(spans.len(), 11);
+    let rels = span_names(&held("coverage.json"));
+    assert_eq!(rels.len(), 11);
+    let spans: Vec<Boxed> = rels
+        .iter()
+        .map(|rel| Box::new(stale_span(rel, "from", int(50))) as Boxed)
+        .collect();
     let mut plants: Plants<'_> = vec![&baseline_at_50];
-    plants.extend(
-        spans
-            .iter()
-            .map(|plant| plant.as_ref() as &dyn Fn(&mut Fixture)),
-    );
+    plants.extend(spans.iter().map(|plant| plant.as_ref() as Plant<'_>));
     judging.assert_pair(&planted(&plants), "COMPLETED", "HELD");
 }
 
@@ -920,13 +948,13 @@ fn read_at_95(fixture: &mut Fixture) {
 #[test]
 fn a_record_history_collected_from_after_the_roles_read_or_to_before_the_stop_shows_no_stop() {
     let judging = blocked();
-    let from_the_read = collected_from("records/s5.jsonl", int(95));
+    let from_the_read = collected("records/s5.jsonl", "from", int(95));
     let fixture = planted(&[&read_at_95, &from_the_read]);
     let record = judging.assert_pair(&fixture, "COMPLETED", "INCONCLUSIVE");
     assert_eq!(*field(field(&record, "reach"), "met"), Value::Bool(true));
     assert_eq!(results(&record, "unobserved"), names(&TENURE));
     judging.assert_pair(&planted(&[&read_at_95]), "COMPLETED", "HELD");
-    let from_the_run = collected_from("records/s5.jsonl", int(100));
+    let from_the_run = collected("records/s5.jsonl", "from", int(100));
     let fixture = planted(&[&read_at_95, &from_the_run]);
     let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
     let s5: Vec<String> = reach_detail(&record)
@@ -943,7 +971,7 @@ fn a_record_history_collected_from_after_the_roles_read_or_to_before_the_stop_sh
     assert_eq!(results(&record, "held"), saved);
     let stop = field(&held("injection/stop.json"), "time").clone();
     assert_eq!(stop, int(110));
-    let before_the_stop = collected_to("records/s5.jsonl", int(109));
+    let before_the_stop = collected("records/s5.jsonl", "to", int(109));
     let record = judging.assert_pair(
         &planted(&[&before_the_stop]),
         "FAILED_TO_INJECT",
@@ -952,7 +980,7 @@ fn a_record_history_collected_from_after_the_roles_read_or_to_before_the_stop_sh
     let short = "short of the span from the roles read to the stop";
     let lines = reach_detail(&record);
     assert!(lines.iter().any(|line| line.contains(short)), "{lines:?}");
-    let to_the_stop = collected_to("records/s5.jsonl", stop);
+    let to_the_stop = collected("records/s5.jsonl", "to", stop);
     let (_, record) = judging.record(&planted(&[&to_the_stop]));
     assert_eq!(*field(field(&record, "reach"), "met"), Value::Bool(true));
 }
@@ -961,10 +989,10 @@ fn a_record_history_collected_from_after_the_roles_read_or_to_before_the_stop_sh
 fn a_row_a_short_collection_lacks_contradicts_no_rule() {
     let judging = blocked();
     let drain_end = 125 + drain(&judging);
-    let witness_short = collected_to("witness.jsonl", int(140));
-    let s4_short = collected_to("records/s4.jsonl", int(170));
-    let s1_short = collected_to("records/s1.jsonl", int(120));
-    let s1_before_the_drains_end = collected_to("records/s1.jsonl", int(drain_end - 1));
+    let witness_short = collected("witness.jsonl", "to", int(140));
+    let s4_short = collected("records/s4.jsonl", "to", int(170));
+    let s1_short = collected("records/s1.jsonl", "to", int(120));
+    let s1_before_the_drains_end = collected("records/s1.jsonl", "to", int(drain_end - 1));
     let uncollected: [(&str, Plants<'_>, BTreeSet<String>); 4] = [
         (
             "img/k2's first hit at 141, after the witness log's end",
@@ -988,13 +1016,14 @@ fn a_row_a_short_collection_lacks_contradicts_no_rule() {
         ),
     ];
     for (name, plants, rules) in &uncollected {
+        eprintln!("row: {name:?}");
         let record = judging.assert_pair(&planted(plants), "COMPLETED", "INCONCLUSIVE");
         assert_eq!(results(&record, "unobserved"), *rules, "{name}");
     }
-    let s1_past_the_drains_end = collected_to("records/s1.jsonl", int(drain_end + 1));
-    let witness_to_145 = collected_to("witness.jsonl", int(145));
+    let s1_past_the_drains_end = collected("records/s1.jsonl", "to", int(drain_end + 1));
+    let witness_to_145 = collected("witness.jsonl", "to", int(145));
     let replaced_volume = volume_at(&[150]);
-    let s2_short = collected_to("records/s2.jsonl", int(140));
+    let s2_short = collected("records/s2.jsonl", "to", int(140));
     let contradicted: [(&str, Plants<'_>, &str); 3] = [
         (
             "a drain that ends inside the collection with no enrollment",
@@ -1012,7 +1041,8 @@ fn a_row_a_short_collection_lacks_contradicts_no_rule() {
             "takeover",
         ),
     ];
-    for (_, plants, rule) in &contradicted {
+    for (name, plants, rule) in &contradicted {
+        eprintln!("row: {name:?}");
         judging.assert_disproven(&planted(plants), &[rule], "COMPLETED");
     }
 }
@@ -1025,7 +1055,7 @@ fn what_leaves_the_first_hit_rule_undecided_leaves_the_origin_rule_judged() {
         result(&record, rule)
     };
     let never_hit = witness_rows("img/k3", &[("h2", int(142), "miss")]);
-    let short = collected_to("records/s5.jsonl", int(399));
+    let short = collected("records/s5.jsonl", "to", int(399));
     assert_eq!(
         result_of("witness-first-hit", &[&never_hit, &short]),
         text("unobserved")
@@ -1083,6 +1113,7 @@ fn each_activation_is_made_once_by_the_owner_at_twice_its_attempt_counter() {
         ),
     ];
     for (name, plant, guard) in &rows {
+        eprintln!("row: {name:?}");
         let record = judging.assert_disproven(&planted(&[plant.as_ref()]), &TENURE, "COMPLETED");
         let named = field(entry(&record, "one-owner-per-tenure"), "guardrail");
         assert_eq!(*named, guard.map_or(Value::Null, text), "{name}");
@@ -1094,14 +1125,14 @@ fn each_activation_is_made_once_by_the_owner_at_twice_its_attempt_counter() {
     );
 }
 
-fn assert_cut(record: &Value, at: &str, held: &[&str]) {
-    assert_eq!(results(record, "held"), names(held));
+fn assert_cut(record: &Value, end: &str, kept: &[&str]) {
+    assert_eq!(results(record, "held"), names(kept));
     let rest: Vec<&str> = rule_names()
         .into_iter()
-        .filter(|rule| !held.contains(rule))
+        .filter(|rule| !kept.contains(rule))
         .collect();
     assert_eq!(results(record, "unobserved"), names(&rest));
-    let ends = format!("observation ends on the restoration at {at}");
+    let ends = format!("observation ends on the restoration at {end}");
     for rule in rule_names()
         .into_iter()
         .filter(|rule| !CLOSING.contains(rule))
@@ -1110,7 +1141,7 @@ fn assert_cut(record: &Value, at: &str, held: &[&str]) {
     }
     let summary = format!(
         "held on {} rules; unobserved: {}",
-        held.len(),
+        kept.len(),
         rest.join(", ")
     );
     assert_eq!(*field(record, "result"), text(&summary));
@@ -1126,30 +1157,25 @@ fn a_restoration_before_the_drains_end_leaves_the_drain_unobserved() {
     );
     assert_cut(&record, "145", &WITNESS);
     let drain = detail(&record, "standby-again");
-    let shards: Vec<&str> = drain
-        .iter()
-        .map(|d| d.split(' ').next().unwrap_or(""))
-        .collect();
-    assert_eq!(shards, ["s1", "s2", "s3", "s4"]);
+    assert_eq!(first_words(&drain), ["s1", "s2", "s3", "s4"]);
     assert!(
         drain
             .iter()
             .all(|d| d.ends_with("observation ending at 145")),
         "{drain:?}"
     );
-    for (at, held) in [(180, &[][..]), (181, &["standby-again"][..])] {
-        let record =
-            judging.assert_pair(&planted(&[&restored(int(at))]), "COMPLETED", "INCONCLUSIVE");
-        let held: Vec<&str> = WITNESS.iter().chain(held).copied().collect();
-        assert_cut(&record, &at.to_string(), &held);
+    for (end, closed) in [(180, &[][..]), (181, &["standby-again"][..])] {
+        let record = judging.assert_pair(
+            &planted(&[&restored(int(end))]),
+            "COMPLETED",
+            "INCONCLUSIVE",
+        );
+        let kept: Vec<&str> = WITNESS.iter().chain(closed).copied().collect();
+        assert_cut(&record, &end.to_string(), &kept);
     }
     let (_, record) = judging.record(&planted(&[&restored(int(180))]));
     let drain = detail(&record, "standby-again");
-    let shards: Vec<&str> = drain
-        .iter()
-        .map(|d| d.split(' ').next().unwrap_or(""))
-        .collect();
-    assert_eq!(shards, ["s4"]);
+    assert_eq!(first_words(&drain), ["s4"]);
 }
 
 #[test]
@@ -1172,13 +1198,14 @@ fn a_contradiction_before_the_restoration_is_kept_and_one_at_it_is_not_read() {
     let order: Vec<&str> = cases.iter().map(|(rule, _, _)| *rule).collect();
     assert_eq!(order, rule_names());
     let all = controls();
-    for (rule, after, at) in cases {
+    for (rule, after, end) in cases {
+        eprintln!("row: {:?}", rule);
         let first = all
             .iter()
             .find(|c| c.rule == rule)
             .unwrap_or_else(|| panic!("{rule} has a control"));
         let plant = edits(first.edits.clone());
-        let (later, beside) = (restored(int(after)), restored(int(at)));
+        let (later, beside) = (restored(int(after)), restored(int(end)));
         let kept = planted(&[&plant, &later]);
         let record = judging.assert_disproven(&kept, &[rule], "COMPLETED");
         let guard = field(entry(&record, rule), "guardrail");
@@ -1191,18 +1218,18 @@ fn a_contradiction_before_the_restoration_is_kept_and_one_at_it_is_not_read() {
     let after = restored(int(151));
     let fixture = planted(&[&two_record_owners, &after]);
     judging.assert_disproven(&fixture, &TENURE, "COMPLETED");
-    let at = restored(int(150));
-    let fixture = planted(&[&two_record_owners, &at]);
+    let cut = restored(int(150));
+    let fixture = planted(&[&two_record_owners, &cut]);
     let record = judging.assert_pair(&fixture, "COMPLETED", "INCONCLUSIVE");
     assert_eq!(result(&record, "one-owner-per-tenure"), text("unobserved"));
-    let error = clock_error(int(1));
+    let error = error();
     let rows = [
         (int(drain_end + 2), "unobserved"),
         (float(drain_end as f64 + 2.5), "disproven"),
     ];
-    for (at, word) in rows {
-        let at = restored(at);
-        let (_, record) = judging.record(&planted(&[&error, &unenrolled, &at]));
+    for (end, word) in rows {
+        let end = restored(end);
+        let (_, record) = judging.record(&planted(&[&error, &unenrolled, &end]));
         assert_eq!(result(&record, "standby-again"), text(word));
     }
 }
@@ -1244,14 +1271,14 @@ fn a_contradiction_only_after_the_restoration_is_not_read() {
         (1, int(122), "unobserved"),
         (1, float(122.5), "disproven"),
     ];
-    for (seconds, at, word) in rows {
-        let label = format!("{seconds} {at:?}");
-        let (error, request, at) = (
+    for (seconds, end, word) in rows {
+        let label = format!("{seconds} {end:?}");
+        let (error, request, end) = (
             clock_error(int(seconds)),
             origin_request(int(120), "img/k2"),
-            restored(at),
+            restored(end),
         );
-        let (_, record) = judging.record(&planted(&[&error, &request, &at]));
+        let (_, record) = judging.record(&planted(&[&error, &request, &end]));
         assert_eq!(
             result(&record, "no-origin-before-hit"),
             text(word),
@@ -1266,12 +1293,12 @@ fn rows_after_the_end_of_observation_keep_the_planned_intervals_and_the_clock_er
     let (requests, cut) = (flood(113.0, 30, "flood"), restored(int(125)));
     let (_, record) = judging.record(&planted(&[&requests, &cut]));
     assert_eq!(result(&record, "origin-load"), text("unobserved"));
-    let error = clock_error(int(1));
+    let error = error();
     let hit = witness_rows("img/k1", &[("h2", float(123.5), "hit")]);
-    for (at, word) in [(float(125.5), "unobserved"), (int(126), "disproven")] {
-        let label = format!("{at:?}");
-        let at = restored(at);
-        let (_, record) = judging.record(&planted(&[&error, &hit, &at]));
+    for (end, word) in [(float(125.5), "unobserved"), (int(126), "disproven")] {
+        let label = format!("{end:?}");
+        let end = restored(end);
+        let (_, record) = judging.record(&planted(&[&error, &hit, &end]));
         assert_eq!(result(&record, "witness-first-hit"), text(word), "{label}");
     }
     let mut fixture = planted(&[&restored(int(145))]);
@@ -1301,6 +1328,7 @@ fn a_row_stamped_at_the_end_of_observation_is_not_read_whatever_its_digits() {
     let ends: [Plants<'_>; 2] = [vec![&at_the_end], vec![&error, &after_the_error]];
     let receipt_rule = "no-replacement-receipt";
     for plants in &ends {
+        eprintln!("row: {:?}", plants.len());
         let stamped = receipt(float(200.2), "reconciler", "s2");
         let mut with_receipt: Plants<'_> = vec![&stamped];
         with_receipt.extend(plants.iter().copied());
@@ -1317,14 +1345,7 @@ fn a_row_stamped_at_the_end_of_observation_is_not_read_whatever_its_digits() {
         judging.assert_disproven(&planted(&with_receipt), &[receipt_rule], "COMPLETED");
         let mut fixture = planted(plants);
         let coverage = fixture.file("coverage.json");
-        let rels = match &*coverage {
-            Value::Object(spans) => spans
-                .iter()
-                .map(|(rel, _)| rel.to_string())
-                .collect::<Vec<_>>(),
-            other => panic!("{other:?} is an object"),
-        };
-        for rel in &rels {
+        for rel in &span_names(coverage) {
             update(field_mut(coverage, rel), &[("to", float(200.2))]);
         }
         let (_, record) = judging.record(&fixture);
@@ -1371,12 +1392,12 @@ fn an_early_halt_and_restoration_read_no_missed_recovery() {
         missed.is_subset(&results(&record, "disproven")),
         "{record:?}"
     );
-    let at = restored(int(121));
-    let fixture = planted(&[&no_recovery, &halt, &at]);
+    let end = restored(int(121));
+    let fixture = planted(&[&no_recovery, &halt, &end]);
     let record = judging.assert_pair(&fixture, "HALTED", "INCONCLUSIVE");
     assert_cut(&record, "121", &[]);
     let early = receipt(int(115), "reconciler", "s2");
-    let fixture = planted(&[&no_recovery, &halt, &early, &at]);
+    let fixture = planted(&[&no_recovery, &halt, &early, &end]);
     judging.assert_disproven(&fixture, &["no-replacement-receipt"], "HALTED");
 }
 
@@ -1389,12 +1410,13 @@ fn an_activation_whose_owning_version_may_follow_the_versions_read_is_undecided(
     };
     let s1 =
         |host: &'static str, epoch: i64, stamp: i64| activation(host, "s1", 7, epoch, int(stamp));
-    let error = clock_error(int(1));
+    let error = error();
     let late_version =
         |fixture: &mut Fixture| fixture.version("s1", 125, &[("time", float(125.6))]);
-    for at in [126.4, 126.6] {
-        let at = restored(float(at));
-        let fixture = planted(&[&error, &late_version, &at]);
+    for end in [126.4, 126.6] {
+        eprintln!("row: {:?}", end);
+        let end = restored(float(end));
+        let fixture = planted(&[&error, &late_version, &end]);
         let record = judging.assert_pair(&fixture, "COMPLETED", "INCONCLUSIVE");
         assert_eq!(result(&record, "one-owner-per-tenure"), text("unobserved"));
     }
@@ -1404,7 +1426,7 @@ fn an_activation_whose_owning_version_may_follow_the_versions_read_is_undecided(
         result_of(&[&twice, &restored(int(150))]),
         text("unobserved")
     );
-    let s1_short = collected_to("records/s1.jsonl", int(140));
+    let s1_short = collected("records/s1.jsonl", "to", int(140));
     assert_eq!(result_of(&[&twice, &s1_short]), text("unobserved"));
     let stray = s1("h4", 6, 200);
     let rows: [(&str, Boxed, &str); 5] = [
@@ -1425,7 +1447,7 @@ fn an_activation_whose_owning_version_may_follow_the_versions_read_is_undecided(
         ),
         (
             "s1's versions end early",
-            Box::new(collected_to("records/s1.jsonl", int(300))),
+            Box::new(collected("records/s1.jsonl", "to", int(300))),
             "unobserved",
         ),
         ("a restoration", Box::new(restored(int(300))), "unobserved"),
