@@ -7,7 +7,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use super::push::{Fixture, STUB, ZERO};
+use super::push::{Fixture, STUB, ZERO, directory};
 
 pub const CONTRACT_CHECK: &str = "validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
 const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
@@ -250,7 +250,11 @@ fn an_unrelated_push_asks_git_nothing_about_the_host_stop_self_test() {
 fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
     let fx = Fixture::new();
     let fixture = "scripts/host-stop-fixtures/operator.json";
-    let target = fx.top.join("target/tools").to_string_lossy().into_owned();
+    let target = fs::canonicalize(&fx.top)
+        .expect("the checkout's top resolves")
+        .join("target/tools")
+        .to_string_lossy()
+        .into_owned();
     let head = fx.commit(&[(fixture, "{}\n")]);
     assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
     assert!(!fx.ran().iter().any(|line| line.starts_with("cargo")));
@@ -377,7 +381,7 @@ fn the_host_stop_row_runs_with_a_shared_tmpdir_and_fails_in_a_checkout_below_a_s
     assert_eq!(fx.ran(), [HOST_STOP_RUN]);
     fx.clear();
     let shared = fx.temp.join("shared");
-    fs::create_dir(&shared).expect("the shared directory is made");
+    directory(&shared, 0o700);
     fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777))
         .expect("the shared directory's mode is set");
     fx.set("TMPDIR", shared.clone());
@@ -385,16 +389,18 @@ fn the_host_stop_row_runs_with_a_shared_tmpdir_and_fails_in_a_checkout_below_a_s
     assert_eq!(fx.ran(), [HOST_STOP_RUN]);
     fx.clear();
     fx.top = shared.join("top");
-    fs::create_dir(&fx.top).expect("the checkout's top is made");
+    directory(&fx.top, 0o700);
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(
         run.stderr.contains(&format!(
             "failed: {HOST_STOP_RUN}: another user owns or can write {}, and so can configure Cargo \
-             or rustup in the tip's worktree, which stands under the checkout; clear the group and \
-             other write bits of each named path that you own, or push from a checkout below \
-             directories that only you can write\n",
-            shared.display()
+             or rustup in the tip's worktree or replace its build; clear the group and other write \
+             bits of each named path that you own, or push from a checkout below directories that \
+             only you can write\n",
+            fs::canonicalize(&shared)
+                .expect("the shared directory resolves")
+                .display()
         )),
         "{}",
         run.stderr
@@ -443,12 +449,14 @@ fn the_checkout_top_is_made_absolute_and_an_empty_one_is_refused() {
     let fx = Fixture::new();
     let held = fx.commit(&[(HOST_STOP_CASES, "")]);
     let head = fx.commit(&[("scripts/host-stop-fixtures/operator.json", "{}\n")]);
-    let ups = fx.repo.components().count() - 1;
+    let repo = fs::canonicalize(&fx.repo).expect("the repository resolves");
+    let top = fs::canonicalize(&fx.top).expect("the checkout's top resolves");
+    let ups = repo.components().count() - 1;
     let mut relative = PathBuf::new();
     for _ in 0..ups {
         relative.push("..");
     }
-    relative.push(fx.top.strip_prefix("/").expect("the top is absolute"));
+    relative.push(top.strip_prefix("/").expect("the top is absolute"));
     let input = format!("refs/heads/x {head} refs/heads/x {held}\n");
     let mut command = fx.command(super::push::BINARY);
     command
@@ -456,8 +464,33 @@ fn the_checkout_top_is_made_absolute_and_an_empty_one_is_refused() {
         .args(["pre-push-checks", "origin", "url"]);
     let run = super::push::finished(super::push::spawn_with_input(&mut command, &input));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    let target = fx.repo.join(&relative).join("target/tools");
-    assert_eq!(fx.targets(), [target.to_string_lossy().into_owned()]);
+    let target =
+        fs::canonicalize(fx.top.join("target/tools")).expect("the build directory resolves");
+    let target = target.to_string_lossy().into_owned();
+    assert_eq!(fx.targets(), [target.as_str()]);
+    assert_eq!(fx.builds(), [format!("{target} 0 checkout")]);
+    fx.clear();
+    let lock = fx.top.join("target/tools/pre-push.lock");
+    fs::remove_file(&lock).expect("the lock file is removed");
+    directory(&lock, 0o700);
+    let mut command = fx.command(super::push::BINARY);
+    command
+        .arg(&relative)
+        .args(["pre-push-checks", "origin", "url"]);
+    let run = super::push::finished(super::push::spawn_with_input(&mut command, &input));
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(
+        run.stderr.ends_with(&format!(
+            "pre-push: failed: {HOST_STOP_RUN}: the lock {} is no regular file\n",
+            repo.join(&relative)
+                .join("target/tools/pre-push.lock")
+                .display()
+        )),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(fx.ran(), Vec::<String>::new());
+    fs::remove_dir(&lock).expect("the directory is removed");
     fx.clear();
     let mut command = fx.command(super::push::BINARY);
     command.arg("").args(["pre-push-checks", "origin", "url"]);

@@ -12,6 +12,8 @@ use kestrike_tools::tools::scan_weakened_tests::scan_range;
 use super::lines::fixture;
 use super::repository::{child, id};
 
+const INVENTORY: &str = "scripts/test-inventory.json";
+
 /// The read of a whole outcome returns a failed lookup's status and its error text, and a shown file's
 /// bytes; the presence test of the guard's reads reads the status alone.
 #[test]
@@ -138,11 +140,20 @@ fn an_existing_test_that_gains_an_ignore_writes_the_scan_s_lines_to_the_given_st
         return;
     }
     let (repository, _) = fixture("entry");
-    let base = repository.commit(&[("crates/plain.rs", "#[test]\nfn churn() {}\n")]);
-    let head = repository.commit(&[(
-        "crates/plain.rs",
-        "#[test]\n#[ignore = \"slow\"]\nfn churn() {}\n",
-    )]);
+    let case = "crates/kestrike-tools/tests/gone.rs";
+    let base = repository.commit(&[
+        ("crates/plain.rs", "#[test]\nfn churn() {}\n"),
+        (INVENTORY, r#"{"rows": [{"id": "a", "seeds": 48}]}"#),
+        (case, "#[test]\nfn t() {}\n"),
+    ]);
+    repository.git(&["rm", "-q", "--", case]);
+    let head = repository.commit(&[
+        (
+            "crates/plain.rs",
+            "#[test]\n#[ignore = \"slow\"]\nfn churn() {}\n",
+        ),
+        (INVENTORY, r#"{"rows": [{"id": "a", "seeds": 12}]}"#),
+    ]);
     repository.git(&["checkout", "-q", "--orphan", "root"]);
     let root = repository.commit(&[("other.rs", "fn o() {}\n")]);
     let summary = repository.top.join("../summary");
@@ -187,11 +198,15 @@ fn an_existing_test_that_gains_an_ignore_writes_the_scan_s_lines_to_the_given_st
         ],
         [Some(1), Some(0), Some(2)]
     );
-    assert!(
-        String::from_utf8_lossy(&blocked.stdout)
-            .starts_with("blocks ignore-existing:crates/plain.rs churn"),
-        "{blocked:?}"
-    );
+    let lines = String::from_utf8_lossy(&blocked.stdout);
+    for line in [
+        "blocks ignore-existing:crates/plain.rs churn: not ignored -> #[ignore = \"slow\"]\n"
+            .to_owned(),
+        format!("blocks budget-lowered:{INVENTORY} rows[a].seeds: 48 -> 12\n"),
+        format!("blocks case-removed:{case} case gone: present -> absent\n"),
+    ] {
+        assert!(lines.contains(&line), "{line}: {lines}");
+    }
     assert!(!blocked.stderr.is_empty(), "{blocked:?}");
     assert!(empty.stdout.is_empty() && empty.stderr.is_empty() && unrelated.stdout.is_empty());
     let mut expected = blocked.stdout.clone();
@@ -222,12 +237,13 @@ fn an_existing_test_that_gains_an_ignore_writes_the_scan_s_lines_to_the_given_st
 
 /// The tool started alone looks Git up as the process's own children are: a `git` with no `#!` line first
 /// on `PATH` does not start, and the scan exits 2 with the system's error.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_git_without_an_interpreter_line_does_not_start_the_scan() {
     let (repository, _) = fixture("shebangless");
     let head = repository.git(&["rev-parse", "HEAD"]);
     let bin = repository.top.join("../bin");
-    std::fs::create_dir(&bin).expect("the stand-in directory is made");
+    super::push::directory(&bin, 0o755);
     super::push::executable(&bin.join("git"), "exec /usr/bin/env -u PATH git \"$@\"\n");
     let mut path = bin.into_os_string();
     path.push(":");

@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{RECORD, Unwaited, terminal, wait, waited};
+use super::{RECORD, Unwaited, gone, terminal, wait, waited};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -590,6 +590,23 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
 }
 
 #[test]
+fn a_group_is_gone_once_its_last_process_is_reaped() {
+    let mut leader = Command::new("sleep")
+        .arg("600")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("the leader starts");
+    let running = gone(leader.id());
+    leader.kill().expect("the leader is killed");
+    leader.wait().expect("the leader is reaped");
+    assert!(!running, "a group with a running process is not gone");
+    assert!(gone(leader.id()), "the reaped leader's group is gone");
+}
+
+#[test]
 fn an_overflow_id_that_root_or_the_user_reads_as_refuses_the_scratch_directory() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -826,6 +843,11 @@ fn a_path_the_kernel_resolves_to_another_directory_than_its_links_name_is_refuse
     let open = std::fs::File::open(&held).expect("the directory opens");
     std::fs::remove_dir(&held).expect("the directory is removed");
     std::fs::create_dir(&named).expect("the directory is made");
+    std::fs::set_permissions(
+        &named,
+        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
+    )
+    .expect("the mode is set");
     let task = std::fs::read_link("/proc/self").expect("the link reads");
     let magic = std::path::Path::new("/proc")
         .join(task)
@@ -908,4 +930,35 @@ fn a_root_that_stands_and_is_no_procfs_root_refuses_the_scratch_directory() {
     let recorded = check(&link);
     RECORD.store(0, Ordering::SeqCst);
     assert_eq!(recorded, Err(Unusable::Cancelled(143)));
+}
+
+#[test]
+fn the_first_group_that_still_holds_a_process_is_found_among_several() {
+    let start = || {
+        Command::new("sleep")
+            .arg("600")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("the leader starts")
+    };
+    let (mut ended, mut running) = (start(), start());
+    ended.kill().expect("the leader is killed");
+    ended.wait().expect("the leader is reaped");
+    let left = [ended.id(), running.id()]
+        .into_iter()
+        .find(|group| !gone(*group));
+    running.kill().expect("the leader is killed");
+    let unreaped = gone(running.id());
+    running.wait().expect("the leader is reaped");
+    assert_eq!(left, Some(running.id()));
+    if cfg!(target_os = "linux") {
+        assert!(
+            !unreaped,
+            "a group whose one member has ended and waits for its reap still answers the probe"
+        );
+    }
+    assert!(gone(running.id()), "the reaped leader's group is gone");
 }
