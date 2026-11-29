@@ -520,7 +520,7 @@ fn a_record_outranks_every_result_of_the_scratch_parent_s_read() {
 fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() {
     use std::os::unix::fs::PermissionsExt;
 
-    use super::super::worktree::{Exposure, Mapping, Unusable, judged};
+    use super::super::worktree::{Exposure, Mapping, Root, Unusable, judged};
     let _serial = serial();
     let scratch = crate::paths::tests::Scratch::new("scratch-user");
     let shared = scratch.0.join("shared");
@@ -539,7 +539,7 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
     let trusted = Some(scratch.0.as_path());
     let root = Mapping::Partial {
         overflow: me,
-        root: true,
+        root: Root::Overflow,
     };
     for path in [&private, &link, &below] {
         assert_eq!(
@@ -582,7 +582,7 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
 fn an_overflow_id_that_root_or_the_user_reads_as_refuses_the_scratch_directory() {
     use std::os::unix::fs::PermissionsExt;
 
-    use super::super::worktree::{Mapping, Unusable, judged, mapping};
+    use super::super::worktree::{Mapping, Root, Unusable, judged, mapping};
     let _serial = serial();
     let scratch = crate::paths::tests::Scratch::new("scratch-indistinct");
     let private = scratch.0.join("private");
@@ -645,7 +645,7 @@ fn an_overflow_id_that_root_or_the_user_reads_as_refuses_the_scratch_directory()
         let (mapping, judged) = read(free, map);
         let partial = Mapping::Partial {
             overflow: free,
-            root: false,
+            root: Root::Zero,
         };
         assert_eq!(mapping, partial, "{map:?}");
         assert_eq!(judged, Ok(private.clone()), "{map:?}");
@@ -674,7 +674,7 @@ fn an_overflow_id_that_root_or_the_user_reads_as_refuses_the_scratch_directory()
 fn the_scratch_directory_s_own_owner_is_judged_once_every_directory_above_it_passes() {
     use std::os::unix::fs::PermissionsExt;
 
-    use super::super::worktree::{Exposure, Mapping, Unusable, judged};
+    use super::super::worktree::{Exposure, Mapping, Root, Unusable, judged};
     let _serial = serial();
     let scratch = crate::paths::tests::Scratch::new("scratch-owner");
     let closed = scratch.0.join("closed");
@@ -688,7 +688,7 @@ fn the_scratch_directory_s_own_owner_is_judged_once_every_directory_above_it_pas
     let trusted = Some(scratch.0.as_path());
     let root = Mapping::Partial {
         overflow: me,
-        root: true,
+        root: Root::Overflow,
     };
     assert_eq!(
         judged(trusted, parent.as_os_str(), me, Mapping::Whole),
@@ -761,7 +761,7 @@ fn the_check_judges_the_path_by_the_mapping_of_the_two_files_its_reader_hands_it
     assert_eq!(check(Some(&other), None), Ok(private.clone()));
     assert_eq!(check(None, Some("")), refused(None));
     assert_eq!(check(None, Some(full)), Ok(private.clone()));
-    assert_eq!(check(None, Some(&alone)), Ok(private.clone()));
+    assert_eq!(check(None, Some(&alone)), refused(None));
     assert_eq!(check(None, None), Ok(private.clone()));
 }
 

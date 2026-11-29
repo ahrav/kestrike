@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use super::{
-    Exposure, Gap, Mapping, Taken, Unusable, Walk, barred, exposed, foreign_entry, letters,
+    Exposure, Gap, Mapping, Root, Taken, Unusable, Walk, barred, exposed, foreign_entry, letters,
     mapping, placed, planted, taken, unrunnable, writable,
 };
 use crate::hook::{Check, ORDER};
@@ -57,7 +57,7 @@ fn a_scratch_parent_is_judged_by_its_owner_and_then_its_write_and_sticky_bits() 
             65_534,
             Mapping::Partial {
                 overflow: 65_534,
-                root: true,
+                root: Root::Overflow,
             },
         ),
     ] {
@@ -184,7 +184,7 @@ fn the_walk_returns_the_first_entry_another_user_owns_in_a_shared_directory() {
     let other = me + 1;
     let root = Mapping::Partial {
         overflow: me,
-        root: true,
+        root: Root::Overflow,
     };
     let linked = |path: std::path::PathBuf| Walk::Foreign(path, Exposure::Linked);
     let private = || Walk::Foreign(shared.join("private"), Exposure::Planted);
@@ -326,7 +326,7 @@ const ROOTED: &str = "0 0 1\n1000 1000 1\n";
 #[test]
 fn the_reading_names_the_overflow_id_and_whether_root_reads_as_it() {
     let user = 1000;
-    let partial = |overflow: u32, root: bool| Mapping::Partial { overflow, root };
+    let partial = |overflow: u32, root: Root| Mapping::Partial { overflow, root };
     let indistinct = |overflow: u32| Mapping::Indistinct {
         overflow: Some(overflow),
     };
@@ -337,63 +337,63 @@ fn the_reading_names_the_overflow_id_and_whether_root_reads_as_it() {
             OVERFLOW,
             ALONE,
             65_534,
-            partial(65_534, true),
+            partial(65_534, Root::Overflow),
         ),
         (
             "the pushing user alone, the file's owner reading 0",
             OVERFLOW,
             ALONE,
             0,
-            partial(65_534, false),
+            partial(65_534, Root::Zero),
         ),
         (
             "root and the user, the file's owner reading 0",
             OVERFLOW,
             ROOTED,
             0,
-            partial(65_534, false),
+            partial(65_534, Root::Zero),
         ),
         (
             "a range that ends below the id, the file's owner reading 0",
             OVERFLOW,
             "0 0 65534\n",
             0,
-            partial(65_534, false),
+            partial(65_534, Root::Zero),
         ),
         (
             "a second range that covers the id",
             OVERFLOW,
             RANGES,
             65_534,
-            partial(65_534, false),
+            partial(65_534, Root::Other),
         ),
         (
             "a range that ends at the id",
             OVERFLOW,
             "0 0 65535\n",
             65_534,
-            partial(65_534, false),
+            partial(65_534, Root::Other),
         ),
         (
             "a range that starts at the id",
             OVERFLOW,
             "65534 100 1\n1000 1000 1\n",
             65_534,
-            partial(65_534, false),
+            partial(65_534, Root::Other),
         ),
         (
             "a range that starts above the id",
             OVERFLOW,
             "65535 100 1\n1000 1000 1\n",
             65_534,
-            partial(65_534, true),
+            partial(65_534, Root::Overflow),
         ),
         (
             "another overflow id",
             "4242\n",
             ALONE,
             4242,
-            partial(4242, true),
+            partial(4242, Root::Overflow),
         ),
         (
             "an overflow id of 0, the user alone",
@@ -442,14 +442,14 @@ fn the_reading_names_the_overflow_id_and_whether_root_reads_as_it() {
             OVERFLOW,
             "1000 1000 64534\n",
             65_534,
-            partial(65_534, true),
+            partial(65_534, Root::Overflow),
         ),
         (
             "that range one id longer",
             OVERFLOW,
             "1000 1000 64535\n",
             65_534,
-            partial(65_534, false),
+            partial(65_534, Root::Other),
         ),
         (
             "the user's id one past a range's end",
@@ -463,21 +463,35 @@ fn the_reading_names_the_overflow_id_and_whether_root_reads_as_it() {
             OVERFLOW,
             "0 0 1001\n",
             0,
-            partial(65_534, false),
+            partial(65_534, Root::Zero),
         ),
         (
             "root and the user, the file's owner reading as the overflow id",
             OVERFLOW,
             ROOTED,
             65_534,
-            partial(65_534, true),
+            partial(65_534, Root::Overflow),
+        ),
+        (
+            "the full map, the file's owner reading another id than 0",
+            OVERFLOW,
+            FULL,
+            65_534,
+            partial(65_534, Root::Other),
+        ),
+        (
+            "a map that gives id 0 to another account, the file's owner reading as the overflow id",
+            OVERFLOW,
+            "0 4242 1\n1000 1000 1\n",
+            65_534,
+            partial(65_534, Root::Overflow),
         ),
         (
             "a map one id short of every id",
             OVERFLOW,
             "0 0 4294967294\n",
             0,
-            partial(65_534, false),
+            partial(65_534, Root::Zero),
         ),
         (
             "an overflow id of 0 with the full map",
@@ -531,12 +545,7 @@ fn the_reading_names_the_overflow_id_and_whether_root_reads_as_it() {
             unread,
         ),
         ("an overflow id of another form", "x\n", "0 0 1\n", unread),
-        (
-            "no overflow id and a map with the user",
-            "",
-            ALONE,
-            Mapping::Unread,
-        ),
+        ("no overflow id and a map with the user", "", ALONE, unread),
         ("no overflow id and the full map", "", FULL, Mapping::Whole),
         (
             "an overflow id and no map of the form",
@@ -552,6 +561,16 @@ fn the_reading_names_the_overflow_id_and_whether_root_reads_as_it() {
 #[test]
 fn a_text_of_another_form_reads_as_no_mapping() {
     for (shape, overflow, map) in [
+        ("an overflow id with no line feed", "65534", FULL),
+        ("an overflow id of two lines", "65534\n65534\n", FULL),
+    ] {
+        assert_eq!(
+            mapping(overflow, Some(map), 65_534, 1000),
+            Mapping::Whole,
+            "{shape}"
+        );
+    }
+    for (shape, overflow, map) in [
         ("an overflow id with no line feed", "65534", ALONE),
         ("an empty overflow id", "", ALONE),
         ("an overflow id with a sign", "+65534\n", ALONE),
@@ -561,6 +580,14 @@ fn a_text_of_another_form_reads_as_no_mapping() {
         ("an overflow id behind a space", " 65534\n", ALONE),
         ("an overflow id with a leading zero", "065534\n", ALONE),
         ("an overflow id of two zeros", "00\n", ALONE),
+    ] {
+        assert_eq!(
+            mapping(overflow, Some(map), 65_534, 1000),
+            Mapping::Indistinct { overflow: None },
+            "{shape}"
+        );
+    }
+    for (shape, overflow, map) in [
         ("a line of two numbers", OVERFLOW, "1000 1000\n"),
         ("a line of four numbers", OVERFLOW, "1000 1000 1 1\n"),
         ("a line with a letter", OVERFLOW, "1000 1000 x\n"),
@@ -726,6 +753,38 @@ fn a_directory_on_the_way_is_refused_for_an_owner_that_is_neither_the_user_nor_r
             true,
         ),
         (
+            "an owner of 0 in a sticky directory where the map gives id 0 to another account",
+            0,
+            0o041_777,
+            "0 4242 1\n1000 1000 1\n",
+            65_534,
+            true,
+        ),
+        (
+            "that owner in a directory no other account can write",
+            0,
+            0o040_755,
+            "0 4242 1\n1000 1000 1\n",
+            65_534,
+            true,
+        ),
+        (
+            "the overflow id above it, by the exception",
+            65_534,
+            0o040_755,
+            "0 4242 1\n1000 1000 1\n",
+            65_534,
+            false,
+        ),
+        (
+            "an owner of 0 under the full map where the file's owner reads another id",
+            0,
+            0o040_755,
+            FULL,
+            65_534,
+            true,
+        ),
+        (
             "a root directory of another account",
             1001,
             0,
@@ -761,6 +820,17 @@ fn a_directory_on_the_way_is_refused_for_an_owner_that_is_neither_the_user_nor_r
             "{shape}"
         );
     }
+    let remapped = mapping(OVERFLOW, Some("0 4242 1\n1000 1000 1\n"), 65_534, user);
+    let initial = mapping(OVERFLOW, Some(FULL), 0, user);
+    assert!(planted(0, 0o041_777, user, remapped), "a link of id 0");
+    assert!(!planted(0, 0o041_777, user, initial), "root's link");
+    assert_eq!(exposed(0, 0o040_700, user, remapped), Some(Exposure::Owned));
+    assert_eq!(exposed(0, 0o040_700, user, initial), None);
+    assert_eq!(exposed(1000, 0o040_700, user, remapped), None);
+    assert!(
+        !barred(0, 0o040_755, 0, remapped),
+        "the pusher's own id 0 passes"
+    );
     let other = mapping("4242\n", Some(ALONE), 4242, user);
     assert!(
         barred(65_534, 0o040_755, user, other),
@@ -803,7 +873,7 @@ fn a_directory_on_the_way_is_refused_for_an_owner_that_is_neither_the_user_nor_r
     std::fs::write(layout.join("home/file"), "").expect("the file is made");
     let me = crate::ownership::real_uid();
     let other = me + 1;
-    let partial = |root: bool| Mapping::Partial { overflow: me, root };
+    let partial = |root: Root| Mapping::Partial { overflow: me, root };
     let refused = |directory: &str| Walk::Foreign(layout.join(directory), Exposure::Planted);
     let missing = |entry: &str, gap: Gap| Walk::Missing(layout.join(entry), gap);
     for (shape, parent, reader, mapping, expected) in [
@@ -811,28 +881,28 @@ fn a_directory_on_the_way_is_refused_for_an_owner_that_is_neither_the_user_nor_r
             "another user's directory in a sticky directory",
             "shared/made/parent",
             other,
-            partial(true),
+            partial(Root::Overflow),
             refused("shared/made"),
         ),
         (
             "the unmapped id's directories to an absent name",
             "closed/tmp/absent",
             other,
-            partial(true),
+            partial(Root::Overflow),
             missing("closed/tmp/absent", Gap::Absent),
         ),
         (
             "the unmapped id's directories in directories no one else can write",
             "home/account/scratch/parent",
             other,
-            partial(true),
+            partial(Root::Overflow),
             reached(&layout.join("home/account/scratch/parent")),
         ),
         (
             "those directories where root is no unmapped account",
             "home/account/scratch/parent",
             other,
-            partial(false),
+            partial(Root::Other),
             refused("home"),
         ),
         (
@@ -897,27 +967,42 @@ fn the_filesystem_root_is_judged_unless_a_trusted_prefix_holds_it() {
     let top = std::path::Path::new("/");
     let found = std::fs::symlink_metadata(top).expect("the root's status reads");
     let me = crate::ownership::real_uid();
-    let partial = |root: bool| Mapping::Partial {
+    let partial = |root: Root| Mapping::Partial {
         overflow: found.uid(),
         root,
     };
     assert_eq!(
-        foreign_entry(None, top, me, partial(false)),
+        foreign_entry(None, top, me, partial(Root::Other)),
         Ok(Walk::Foreign(top.to_path_buf(), Exposure::Planted))
     );
     let below = top.join("kestrike-absent-below-the-root/scratch");
     assert_eq!(
-        foreign_entry(None, &below, me, partial(false)),
+        foreign_entry(None, &below, me, partial(Root::Other)),
         Ok(Walk::Foreign(top.to_path_buf(), Exposure::Planted))
     );
     assert_eq!(
-        foreign_entry(None, top, me, partial(true)),
+        foreign_entry(None, top, me, partial(Root::Overflow)),
         Ok(reached(top))
     );
     assert_eq!(
-        foreign_entry(Some(top), top, me, partial(false)),
+        foreign_entry(Some(top), top, me, partial(Root::Other)),
         Ok(reached(top))
     );
+    if found.uid() == 0 && me != 0 {
+        let remapped = Mapping::Partial {
+            overflow: 65_534,
+            root: Root::Overflow,
+        };
+        assert_eq!(
+            foreign_entry(None, &below, me, remapped),
+            Ok(Walk::Foreign(top.to_path_buf(), Exposure::Planted))
+        );
+        let initial = Mapping::Partial {
+            overflow: 65_534,
+            root: Root::Zero,
+        };
+        assert_eq!(foreign_entry(None, top, me, initial), Ok(reached(top)));
+    }
     if ![me, 0].contains(&found.uid()) {
         assert_eq!(
             foreign_entry(None, top, me, Mapping::Whole),
@@ -964,20 +1049,35 @@ fn the_reader_gives_the_mapping_of_the_two_files_it_is_handed() {
             user,
         )
     };
-    let partial = |overflow: u32, root: bool| Mapping::Partial { overflow, root };
+    let partial = |overflow: u32, root: Root| Mapping::Partial { overflow, root };
     let colliding = format!("{user}\n");
     let collided = Mapping::Indistinct {
         overflow: Some(user),
     };
+    let other_root = if me == 0 { Root::Zero } else { Root::Other };
     let rooted = if me == 0 {
         Mapping::Indistinct { overflow: Some(0) }
     } else {
-        partial(me, true)
+        partial(me, Root::Overflow)
     };
     for (name, overflow, map, expected) in [
         ("root", Some(&own), Some(alone.as_str()), rooted),
-        ("mapped", Some(&other), Some(&alone), partial(free, false)),
-        ("whole", Some(&other), Some(FULL), Mapping::Whole),
+        (
+            "mapped",
+            Some(&other),
+            Some(&alone),
+            partial(free, other_root),
+        ),
+        (
+            "whole",
+            Some(&other),
+            Some(FULL),
+            if me == 0 {
+                Mapping::Whole
+            } else {
+                partial(free, Root::Other)
+            },
+        ),
         (
             "empty",
             Some(&other),
@@ -998,7 +1098,12 @@ fn the_reader_gives_the_mapping_of_the_two_files_it_is_handed() {
             Some("0 0 1\n"),
             Mapping::Indistinct { overflow: None },
         ),
-        ("no-overflow", None, Some(&alone), Mapping::Unread),
+        (
+            "no-overflow",
+            None,
+            Some(&alone),
+            Mapping::Indistinct { overflow: None },
+        ),
         ("no-overflow-whole", None, Some(FULL), Mapping::Whole),
         ("no-map", Some(&other), None, Mapping::Unread),
         ("no-map-colliding", Some(&colliding), None, collided),
@@ -1028,12 +1133,15 @@ fn the_reader_takes_the_owner_of_the_overflow_file_and_each_file_s_own_limit() {
             _ => None,
         }
     };
-    let partial = |root: bool| Mapping::Partial {
+    let partial = |root: Root| Mapping::Partial {
         overflow: 65_534,
         root,
     };
-    assert_eq!(super::read(files(65_534, 1000), 1000), partial(true));
-    assert_eq!(super::read(files(1000, 65_534), 1000), partial(false));
+    assert_eq!(
+        super::read(files(65_534, 1000), 1000),
+        partial(Root::Overflow)
+    );
+    assert_eq!(super::read(files(1000, 65_534), 1000), partial(Root::Other));
 }
 
 #[test]
@@ -1055,7 +1163,7 @@ fn a_map_of_340_lines_and_11220_bytes_is_read_and_one_line_or_one_byte_more_is_n
     };
     let partial = Mapping::Partial {
         overflow: 65_534,
-        root: true,
+        root: Root::Overflow,
     };
     let padded = lines(340, 10);
     assert_eq!(padded.len(), 11_220);
@@ -1189,7 +1297,7 @@ fn files_outside_procfs_grant_no_exception_to_the_account_that_wrote_them() {
         read(false),
         Mapping::Partial {
             overflow: me,
-            root: true
+            root: Root::Overflow,
         }
     );
     assert_eq!(walk(read(false)), Ok(reached(&home)));
@@ -1300,8 +1408,8 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
             2
         )
     );
-    let top = "every path passes through /, so push from a host or a user namespace where root or \
-               you own /";
+    let top = "every path passes through /, so push outside this container, or from a host or a \
+               user namespace whose root directory you or the initial namespace's root owns";
     assert_eq!(
         line(exposed("/", Exposure::Planted)),
         (
@@ -1358,9 +1466,9 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
         (Some(1000), named(1000)),
         (
             None,
-            "this user namespace leaves your user id unmapped and kernel.overflowuid cannot be \
-             read, so a directory of an unmapped account reads as yours; push from a host or a \
-             user namespace that maps your user id"
+            "this user namespace leaves user ids unmapped and /proc/sys/kernel/overflowuid cannot \
+             be read, so the tool cannot tell which owner an unmapped account reads as; push with \
+             a view of /proc that shows that file, or outside this sandbox"
                 .to_owned(),
         ),
     ] {

@@ -24,7 +24,7 @@
 //! write. In a directory writable only by its owner, the directory owner's trust extends to links in that directory.
 //! [`foreign_entry`] tests the owner of each entry along the path, the filesystem root included.
 //! A link passes the owner test when the tool's real user or root owns it, and when the directory that holds it gives its group and other users no write access.
-//! A directory on the way passes the owner test when the tool's real user or root owns it.
+//! A path directory passes the owner test if its owner UID matches the tool's real UID or if both the directory and [`OVERFLOW`] report owner UID 0. Root in the initial namespace owns [`OVERFLOW`].
 //! The owner of a directory can rename what stands below it between any two steps, so [`scratch`] refuses a parent below a directory that another account owns, and the remedy is a `TMPDIR` outside that directory.
 //! Every `TMPDIR` path includes `/`. If another account owns `/`, use a host or user namespace where root or the real user owns `/`.
 //! The kernel reports every unmapped owner as the overflow id. [`mapping`] reads [`OVERFLOW`] and [`MAP`] to interpret that id.
@@ -573,26 +573,42 @@ pub(super) enum Mapping {
     Unread,
     /// The map covers every id from 0 to [`LARGEST`], as the initial namespace's does.
     Whole,
-    /// An entry with an unmapped owner id reports `overflow` as its owner id. `root` is true when the
-    /// initial namespace's root is one such owner.
-    Partial { overflow: u32, root: bool },
+    /// An entry with an unmapped owner id reports `overflow` as its owner id.
+    Partial { overflow: u32, root: Root },
     /// An entry with an unmapped owner id reports `overflow` as its owner id. Root's entries or the
     /// real user's report the same id.
     /// `overflow` is `None` when [`OVERFLOW`] supplies no id.
     Indistinct { overflow: Option<u32> },
 }
 
+/// The owner of the opened [`OVERFLOW`] file shows how the initial namespace's root appears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Root {
+    Zero,
+    /// The file's owner reads as the overflow id, which the map excludes.
+    Overflow,
+    /// The file's owner reads as another id, or as an overflow id that the map covers.
+    Other,
+}
+
 impl Mapping {
     fn unmapped(self, owner: u32) -> Option<bool> {
         match self {
             Self::Unread | Self::Whole => None,
-            Self::Partial { overflow, root } => (owner == overflow).then_some(root),
+            Self::Partial { overflow, root } => {
+                (owner == overflow).then_some(root == Root::Overflow)
+            }
             Self::Indistinct { overflow } => overflow.is_none_or(|id| id == owner).then_some(false),
         }
     }
 
     fn foreign(self, owner: u32, user: u32) -> bool {
-        self.unmapped(owner).is_some() || ![user, 0].contains(&owner)
+        let zero = match self {
+            Self::Unread | Self::Whole => true,
+            Self::Partial { root, .. } => root == Root::Zero,
+            Self::Indistinct { .. } => false,
+        };
+        self.unmapped(owner).is_some() || !(owner == user || owner == 0 && zero)
     }
 }
 
@@ -622,7 +638,7 @@ pub(super) fn planted(owner: u32, holder: u32, user: u32, mapping: Mapping) -> b
 pub(super) fn barred(owner: u32, holder: u32, user: u32, mapping: Mapping) -> bool {
     match mapping.unmapped(owner) {
         Some(root) => holder & SHARED != 0 || !root,
-        None => ![user, 0].contains(&owner),
+        None => mapping.foreign(owner, user),
     }
 }
 
@@ -640,21 +656,24 @@ pub(super) fn mapping(overflow: &str, map: Option<&str>, owner: u32, user: u32) 
         return Mapping::Unread;
     };
     let mapped: u64 = ranges.iter().map(|(_, length)| u64::from(*length)).sum();
-    if mapped > u64::from(LARGEST) {
-        return Mapping::Whole;
-    }
+    let whole = mapped > u64::from(LARGEST);
     let covers = |id: u32| {
         ranges
             .iter()
             .any(|(first, length)| id >= *first && id - first < *length)
     };
     match overflow {
-        _ if !covers(user) => Mapping::Indistinct { overflow },
-        None => Mapping::Unread,
-        Some(id) => Mapping::Partial {
+        None if whole => Mapping::Whole,
+        Some(_) if whole && owner == 0 => Mapping::Whole,
+        Some(id) if whole || covers(user) => Mapping::Partial {
             overflow: id,
-            root: owner == id && !covers(id),
+            root: match owner {
+                0 => Root::Zero,
+                _ if owner == id && !covers(id) => Root::Overflow,
+                _ => Root::Other,
+            },
         },
+        _ => Mapping::Indistinct { overflow },
     }
 }
 
@@ -968,8 +987,9 @@ impl Unusable {
                 };
                 let advice = match exposure {
                     Exposure::Planted if at == Path::new("/") => {
-                        "every path passes through /, so push from a host or a user namespace \
-                         where root or you own /"
+                        "every path passes through /, so push outside this container, or from a \
+                         host or a user namespace whose root directory you or the initial \
+                         namespace's root owns"
                             .to_owned()
                     }
                     Exposure::Writable if at == Path::new("/") => {
@@ -994,10 +1014,10 @@ impl Unusable {
                          kernel.overflowuid to another value, or push from a host or a user \
                          namespace that maps your user id and where the two differ"
                     ),
-                    None => "this user namespace leaves your user id unmapped and \
-                             kernel.overflowuid cannot be read, so a directory of an unmapped \
-                             account reads as yours; push from a host or a user namespace that \
-                             maps your user id"
+                    None => "this user namespace leaves user ids unmapped and \
+                             /proc/sys/kernel/overflowuid cannot be read, so the tool cannot \
+                             tell which owner an unmapped account reads as; push with a view of \
+                             /proc that shows that file, or outside this sandbox"
                         .to_owned(),
                 };
                 Ok((

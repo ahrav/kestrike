@@ -1563,8 +1563,7 @@ is a push as an account whose id differs from the value, another value of
 the sysctl set by the host's administrator, or a push from a host or a user
 namespace where the two differ. The tool refuses the same way where the map
 leaves the pushing user's own id unmapped, as with a map that holds no line;
-where the overflow file cannot be read there, the sentence names no value,
-and the remedy is a user namespace that maps the pushing user's id. One
+the remedy is a user namespace that maps the pushing user's id. One
 exception passes a directory on the way whose owner reads as the overflow
 id. It rests on the owner of the opened `/proc/sys/kernel/overflowuid`, which
 the initial namespace's root owns: where that owner reads as the overflow id
@@ -1580,13 +1579,20 @@ mapped to and a directory
 that reads as the overflow id is another account's: it is refused, and the
 remedy is a `TMPDIR` outside it. A namespace that maps an id 0 of its own,
 such as a container's root, while the initial namespace's root is unmapped,
-has the exception as the pusher-alone namespace has it. The tool trusts an
-owner that reads as 0 as root in every namespace: the id 0 of a namespace
-holds that namespace's capabilities over every id its map covers, the
-pusher's files included. Where a map gives id 0 to another account of the
-host, as `0 4242 1` beside `1001 1001 1` does, that account's directories
-pass as root's; the host's root, or its delegation in `/etc/subuid`, writes
-such a map. Where a range of the map covers the overflow
+has the exception as the pusher-alone namespace has it. An owner that reads
+as 0 and is not the pusher is root's only where the initial namespace's
+root is shown to read as 0: where the owner of the opened
+`/proc/sys/kernel/overflowuid` itself reads as 0. Where that owner reads
+otherwise, as under a map that gives id 0 to another account of the host
+(`0 4242 1` beside `1001 1001 1`), a directory or a link that reads as
+owned by 0 is another account's and is refused as one, in a sticky
+directory too; no other id gains trust by this. A filesystem root that
+reads as owned by such an id 0 is refused, and no `TMPDIR` remedies it: the
+remedy is a push outside that container, or from a host or a user
+namespace whose root directory the pusher or the initial namespace's root
+owns. A pusher that is not id 0 inside a rootless container whose root
+directory belongs to the container's root is refused so. Where the map
+cannot be read, owners are compared by their reported ids, 0 included. Where a range of the map covers the overflow
 id there is no exception either: a directory that reads as that id is
 refused. The tool takes the two files from procfs alone: a regular file
 that stands at either name on another filesystem is not read. Where the map
@@ -1599,11 +1605,13 @@ or pass the largest id 4294967294), there is no exception, and the tool
 compares each owner with root's id and the pushing user's alone, once the
 overflow id has passed the test above. A map that covers every id, as the
 initial namespace's does, reads the same way. Where the overflow file
-cannot be read (its bound is 16 bytes) while the map leaves ids unmapped
-and covers the pushing user, the tool also compares by number: the hidden
-value could be 0 or the pusher's id, and the tool does not refuse there,
-since a sandbox that maps the pusher alone and hides `/proc/sys` would have
-no remedy.
+cannot be read (its bound is 16 bytes) or has another form while the map can
+be read and leaves ids unmapped, the tool refuses the scratch directory
+before it reads any owner, also where the map covers the pushing user: it
+cannot tell which owner an unmapped account reads as. The sentence names
+`/proc/sys/kernel/overflowuid` and no value, and the remedy is a view of
+`/proc` that shows the file, or a push outside the sandbox. With a map that
+covers every id and no overflow file, the tool compares owners by number.
 A build the launcher starts, and the programs that build starts, make their
 own entries under `TMPDIR` ahead of the tool's check, each created by the
 process that uses it: on the pinned toolchain the linker driver creates three
