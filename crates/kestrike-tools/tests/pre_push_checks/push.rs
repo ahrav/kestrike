@@ -27,10 +27,12 @@
 //! `STUB_LOG.args`, and its physical working directory to `STUB_LOG.cwd`, and exits with the value of
 //! `STUB_CARGO`, or 0.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -158,6 +160,8 @@ pub fn executable(path: &Path, text: &str) {
         .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
         .arg(path)
         .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .expect("the program's writer starts");
     writer
@@ -723,4 +727,134 @@ pub fn signal(pid: u32, signal: i32) {
     let pid = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
     // SAFETY: `kill` takes two integers and touches no memory of the caller.
     assert_eq!(unsafe { libc::kill(pid, signal) }, 0, "the signal is sent");
+}
+
+/// The records between the opening bracket and `last` keep an edit at each end of the file in a diff hunk
+/// of its own.
+pub fn records() -> String {
+    let rows: String = (0..12)
+        .map(|at| format!("  {{\"id\": \"r{at}\"}},\n"))
+        .collect();
+    format!("[\n{rows}  {{\"id\": \"last\"}}\n]\n")
+}
+
+/// Eight functions keep the line [`hunks`] stages above them and the test it adds below them in separate
+/// hunks.
+pub fn cases() -> String {
+    (0..8)
+        .map(|at| format!("def test_{at}():\n    pass\n\n\n"))
+        .collect()
+}
+
+/// Each pair is a repository-relative path and its file contents.
+pub struct Hunks {
+    pub staged: [(&'static str, String); 2],
+    pub worktree: [(&'static str, String); 2],
+}
+
+/// `staged_line` opens the staged hunk of the test file. Each worktree text differs from its staged text
+/// at the file's end alone, so the staged and the unstaged diff are both non-empty and touch different
+/// lines.
+pub fn hunks(staged_line: &str) -> Hunks {
+    let records = records().replacen("[\n", "[\n  {\"id\": \"staged\"},\n", 1);
+    let cases = format!("{staged_line}\n{}", cases());
+    Hunks {
+        worktree: [
+            (
+                "obligations.json",
+                records.replace("{\"id\": \"last\"}", "{\"id\": \"unstaged\"}"),
+            ),
+            (
+                "test_cases.py",
+                format!("{cases}def test_unstaged():\n    pass\n"),
+            ),
+        ],
+        staged: [("obligations.json", records), ("test_cases.py", cases)],
+    }
+}
+
+fn git_passes(git: &dyn Fn() -> Command, args: &[&str]) -> Vec<u8> {
+    let output = git().args(args).output().expect("git starts");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+/// `git` prepares a Git command in the repository at `top`. Besides the two hunks, the untracked file and
+/// both index flags of `flagged.txt` are parts of the state a refused hook leaves as it found them.
+pub fn split_hunks(top: &Path, git: &dyn Fn() -> Command, hunks: &Hunks) {
+    for (name, text) in &hunks.staged {
+        fs::write(top.join(name), text).expect("the staged text is written");
+        git_passes(git, &["add", "--", name]);
+    }
+    for (name, text) in &hunks.worktree {
+        fs::write(top.join(name), text).expect("the worktree text is written");
+    }
+    fs::write(top.join("untracked.txt"), "untracked\n").expect("the untracked file is written");
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        git_passes(git, &["update-index", flag, "--", "flagged.txt"]);
+    }
+}
+
+pub type State = BTreeMap<String, Vec<u8>>;
+
+pub fn index_and_worktree(top: &Path, git: &dyn Fn() -> Command) -> State {
+    let mut state = State::new();
+    for (part, args) in [
+        ("HEAD", &["rev-parse", "HEAD"][..]),
+        ("index", &["ls-files", "--stage", "-z"]),
+        ("flags", &["ls-files", "-v", "-z"]),
+        ("staged", &["diff", "--cached", "--binary"]),
+        ("unstaged", &["diff", "--binary"]),
+        (
+            "status",
+            &["status", "--porcelain=v2", "-z", "--untracked-files=all"],
+        ),
+        ("stashes", &["stash", "list"]),
+    ] {
+        state.insert(part.to_owned(), git_passes(git, args));
+    }
+    let mut dirs = vec![top.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let listed =
+            fs::read_dir(&dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
+        for entry in listed {
+            let path = entry.expect("the directory lists").path();
+            if dir == top && path.file_name() == Some(".git".as_ref()) {
+                continue;
+            }
+            let status = fs::symlink_metadata(&path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            let mut value = format!("{:o} ", status.mode()).into_bytes();
+            let kind = status.file_type();
+            if kind.is_symlink() {
+                let target = fs::read_link(&path).expect("the link reads");
+                value.extend_from_slice(target.as_os_str().as_bytes());
+            } else if kind.is_file() {
+                value.extend(fs::read(&path).expect("the file reads"));
+            } else if kind.is_dir() {
+                dirs.push(path.clone());
+            }
+            let name = path
+                .strip_prefix(top)
+                .expect("the walk stays below the top");
+            let name = name.to_str().expect("each path is UTF-8");
+            state.insert(format!("./{name}"), value);
+        }
+    }
+    state
+}
+
+pub fn changed(before: &State, after: &State) -> Vec<String> {
+    let mut parts: Vec<&String> = before.keys().chain(after.keys()).collect();
+    parts.sort_unstable();
+    parts.dedup();
+    parts
+        .into_iter()
+        .filter(|part| before.get(*part) != after.get(*part))
+        .cloned()
+        .collect()
 }
