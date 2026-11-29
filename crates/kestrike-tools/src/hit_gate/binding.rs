@@ -1,0 +1,466 @@
+use std::borrow::Cow;
+use std::path::Path;
+
+use super::statistics::{fault, room, shown};
+use super::{
+    ADMITTED, ATTEMPTED, DIGEST, END, Form, HEADER_KEYS, INTENDED, RECORD, Refusal, SAMPLES,
+    SOURCE, STRATUM, Sample, Stratum, draw, integer, parse, read_file,
+};
+use crate::json::{Integer, Object, Value};
+use crate::python;
+use crate::text::{Text, text};
+
+const COUNTED: [&str; 6] = [
+    "rate",
+    "requests",
+    "seed",
+    "slots",
+    "source",
+    "started_unix_ms",
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bound {
+    header: Object,
+    samples: Vec<Sample>,
+    digest: Text,
+    lines: String,
+}
+
+impl Bound {
+    pub fn header(&self) -> &Object {
+        &self.header
+    }
+
+    pub fn samples(&self) -> &[Sample] {
+        &self.samples
+    }
+
+    pub fn digest(&self) -> &Text {
+        &self.digest
+    }
+
+    pub fn lines(&self) -> &str {
+        &self.lines
+    }
+
+    pub(super) fn into_parts(self) -> (Object, Vec<Sample>, Text, String) {
+        (self.header, self.samples, self.digest, self.lines)
+    }
+}
+
+pub(super) fn got<'a>(object: &'a Object, key: &str) -> &'a Value {
+    object.get(key).unwrap_or(&Value::Null)
+}
+
+pub(super) fn member<'a>(object: &'a Object, key: &str, path: &str) -> Result<&'a Value, Refusal> {
+    object
+        .get(key)
+        .ok_or_else(|| fault(format!("{path}.{key} is missing")))
+}
+
+pub(super) fn object<'a>(value: &'a Value, path: &str) -> Result<&'a Object, Refusal> {
+    match value {
+        Value::Object(object) => Ok(object),
+        other => Err(fault(format!("{path} is no object: {}", shown(other)))),
+    }
+}
+
+pub(super) fn members<'a>(value: &'a Value, path: &str) -> Result<Cow<'a, [Value]>, Refusal> {
+    python::iterated(value)
+        .ok_or_else(|| fault(format!("{path} cannot be iterated: {}", shown(value))))
+}
+
+pub(super) fn whole(value: &Value) -> Option<u64> {
+    match value {
+        Value::Integer(number) => number.to_string().parse().ok(),
+        _ => None,
+    }
+}
+
+pub(super) fn read_named(path: &Value, what: &str) -> Result<Vec<u8>, Refusal> {
+    let unreadable = |reason: &str| {
+        Refusal::refused(text!(
+            what,
+            " ",
+            python::repr(path),
+            " is unreadable: ",
+            reason
+        ))
+    };
+    let Value::String(name) = path else {
+        return Err(unreadable("the path is no text"));
+    };
+    let Some(name) = name.to_os() else {
+        return Err(unreadable("the path holds a surrogate that names no file"));
+    };
+    read_file(Path::new(&name), Form::Text, &Text::from(what), None)
+}
+
+pub fn bound_samples(
+    section: &Object,
+    run: &Object,
+    q: &Object,
+    seed: u64,
+) -> Result<Bound, Refusal> {
+    let entry = cell_case(section, q)?
+        .ok_or_else(|| Refusal::refused(Text::from("the client receipt ran no hit-gate cell")))?;
+    let line = printed_line(entry)?;
+    let [count, _, digest] = match &line {
+        Value::String(line) => SAMPLES.fullmatch(line),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        Refusal::refused(text!(
+            "the cell's hit-gate line ",
+            python::repr(&line),
+            " is not `samples N hits N sha256 DIGEST`"
+        ))
+    })?;
+    let path = samples_path(run, entry)?;
+    let data = read_named(&path, "samples file")?;
+    if Text::from(python::hexdigest(&data)) != digest {
+        return Err(Refusal::refused(text!(
+            "samples file ",
+            python::repr(&path),
+            " is not the one the cell printed"
+        )));
+    }
+    let protocol = object(
+        member(q, "protocol", "qualification")?,
+        "qualification.protocol",
+    )?;
+    let requests = counted(protocol, "requests", "qualification.protocol")?;
+    let printed = count
+        .to_str()
+        .map(python::decimal)
+        .and_then(Result::ok)
+        .ok_or_else(|| {
+            fault(format!(
+                "the printed count of {} digits is no integer",
+                count.len()
+            ))
+        })?;
+    let feeds = data.iter().filter(|&&byte| byte == b'\n').count();
+    let lines = feeds.checked_sub(1).map(Integer::from);
+    if printed != requests || lines.as_ref() != Some(&requests) || !data.ends_with(b"\n") {
+        return Err(Refusal::refused(text!(
+            "the samples file holds another count than the protocol's ",
+            requests,
+            " requests"
+        )));
+    }
+    let (head, body) = match data.iter().position(|&byte| byte == b'\n') {
+        Some(at) => (&data[..at], &data[at + 1..]),
+        None => (&data[..], &data[data.len()..]),
+    };
+    let header = parse(head, &Text::from("the samples header"))?;
+    let spec = workload(q, run)?;
+    let (header, plan) = checked_header(header, run, spec, q, &requests, seed)?;
+    let samples = checked_samples(body, feeds - 1, &plan, seed)?;
+    Ok(Bound {
+        header,
+        samples,
+        digest,
+        lines: python::hexdigest(body),
+    })
+}
+
+pub(super) fn listed<'a>(value: Option<&'a Value>, path: &str) -> Result<&'a [Value], Refusal> {
+    match value {
+        None => Ok(&[]),
+        Some(Value::Array(items)) => Ok(items),
+        Some(other) => match members(other, path)?.first() {
+            Some(first) => Err(fault(format!("{path}[0] is no object: {}", shown(first)))),
+            None => Ok(&[]),
+        },
+    }
+}
+
+pub(super) fn item<'a>(value: &'a Value, path: &str, at: usize) -> Result<&'a Object, Refusal> {
+    object(value, &format!("{path}[{at}]"))
+}
+
+fn cell_case<'a>(section: &'a Object, q: &Object) -> Result<Option<&'a Object>, Refusal> {
+    const CASES: &str = "the client section's cases";
+    for (at, case) in listed(section.get("cases"), CASES)?.iter().enumerate() {
+        let case = item(case, CASES, at)?;
+        if python::equal(got(case, "id"), member(q, "cell", "qualification")?) {
+            return Ok(Some(case));
+        }
+    }
+    Ok(None)
+}
+
+fn printed_line(entry: &Object) -> Result<Value, Refusal> {
+    const OBSERVED: &str = "the cell case's observed";
+    let name = Value::String(Text::from("hit-gate"));
+    let mut first = None;
+    let mut count = 0_usize;
+    for (at, observed) in listed(entry.get("observed"), OBSERVED)?.iter().enumerate() {
+        let observed = item(observed, OBSERVED, at)?;
+        if python::equal(got(observed, "name"), &name) {
+            first = first.or(Some(observed));
+            count += 1;
+        }
+    }
+    match first {
+        Some(observed) if count == 1 => Ok(observed
+            .get("detail")
+            .cloned()
+            .unwrap_or_else(|| Value::String(Text::new()))),
+        _ => Err(Refusal::refused(text!(
+            "the cell printed ",
+            count,
+            " hit-gate sample lines"
+        ))),
+    }
+}
+
+fn samples_path(run: &Object, entry: &Object) -> Result<Value, Refusal> {
+    let given = got(run, "samples");
+    if python::truthy(given) {
+        return Ok(given.clone());
+    }
+    let inputs = got(entry, "inputs");
+    if !python::truthy(inputs) {
+        return Ok(Value::Null);
+    }
+    let inputs = object(inputs, "the cell case's inputs")?;
+    Ok(got(inputs, "KESTRIKE_HIT_SAMPLES").clone())
+}
+
+fn counted(object: &Object, key: &str, path: &str) -> Result<Integer, Refusal> {
+    match member(object, key, path)? {
+        Value::Integer(number) => Ok(number.clone()),
+        other => Err(fault(format!(
+            "{path}.{key} is no integer: {}",
+            shown(other)
+        ))),
+    }
+}
+
+fn workload<'a>(q: &'a Object, run: &Object) -> Result<&'a Value, Refusal> {
+    let workloads = member(q, "workloads", "qualification")?;
+    let name = member(run, "workload", "run")?;
+    let workloads = object(workloads, "qualification.workloads")?;
+    match name {
+        Value::String(name) => workloads.get_text(name).ok_or_else(|| {
+            fault("qualification.workloads holds no workload of the run's name".to_owned())
+        }),
+        other => Err(fault(format!("run.workload is no text: {}", shown(other)))),
+    }
+}
+
+struct Plan<'a> {
+    rate: u64,
+    records: &'a Value,
+    weights: &'a Value,
+}
+
+fn sorted_keys() -> String {
+    let mut keys = HEADER_KEYS;
+    keys.sort_unstable();
+    python::repr(&Value::Array(
+        keys.iter()
+            .map(|key| Value::String(Text::from(*key)))
+            .collect(),
+    ))
+}
+
+fn checked_header<'a>(
+    header: Value,
+    run: &Object,
+    spec: &'a Value,
+    q: &Object,
+    requests: &Integer,
+    seed: u64,
+) -> Result<(Object, Plan<'a>), Refusal> {
+    let header = match header {
+        Value::Object(header)
+            if header.len() == HEADER_KEYS.len()
+                && header
+                    .iter()
+                    .all(|(key, _)| HEADER_KEYS.iter().any(|name| *key == *name)) =>
+        {
+            header
+        }
+        _ => {
+            return Err(Refusal::refused(text!(
+                "the samples header keys are not ",
+                sorted_keys()
+            )));
+        }
+    };
+    let previous = got(&header, "previous");
+    if !COUNTED
+        .iter()
+        .all(|key| integer(got(&header, key), None, None))
+        || !(python::equal(previous, &Value::String(Text::from("none")))
+            || DIGEST.fullmatch(&python::str_of(previous)))
+    {
+        return Err(Refusal::refused(Text::from(
+            "a samples header field is malformed",
+        )));
+    }
+    let name = member(run, "workload", "run")?;
+    let spec = object(spec, "the run's workload")?;
+    let records = member(spec, "records", "the run's workload")?;
+    let weights = member(spec, "weights", "the run's workload")?;
+    if !(python::same(got(&header, "workload"), name)
+        && python::same(got(&header, "records"), records)
+        && python::same(got(&header, "weights"), weights))
+    {
+        return Err(Refusal::refused(text!(
+            "the samples ran another workload than ",
+            python::str_of(name)
+        )));
+    }
+    let offered = counted(q, "offered_rate", "qualification")?;
+    let declared = [offered, requests.clone(), Integer::from(seed)];
+    if !["rate", "requests", "seed"]
+        .iter()
+        .zip(declared)
+        .all(|(key, value)| *got(&header, key) == Value::Integer(value))
+    {
+        return Err(Refusal::refused(Text::from(
+            "the samples ran another rate, request count or seed than the protocol declares",
+        )));
+    }
+    let rate = whole(got(&header, "rate")).unwrap_or(0);
+    Ok((
+        header,
+        Plan {
+            rate,
+            records,
+            weights,
+        },
+    ))
+}
+
+fn typed(value: &Value, records: &Value) -> Result<Option<Sample>, Refusal> {
+    let Value::Array(fields) = value else {
+        return Ok(None);
+    };
+    if fields.len() != 7 {
+        return Ok(None);
+    }
+    let [
+        Some(intended),
+        Some(attempted),
+        Some(admitted),
+        Some(end),
+        Some(source),
+    ] = [INTENDED, ATTEMPTED, ADMITTED, END, SOURCE].map(|at| whole(&fields[at]))
+    else {
+        return Ok(None);
+    };
+    let length = python::len(records).ok_or_else(|| {
+        fault(format!(
+            "the run's workload's records have no length: {}",
+            shown(records)
+        ))
+    })?;
+    let record = match whole(&fields[RECORD]) {
+        Some(record) if u128::from(record) < length as u128 => record,
+        _ => return Ok(None),
+    };
+    let stratum = match &fields[STRATUM] {
+        Value::String(name) => name.to_str().and_then(Stratum::named),
+        _ => None,
+    };
+    Ok(stratum.and_then(|stratum| {
+        Sample::new(intended, attempted, admitted, end, record, stratum, source)
+    }))
+}
+
+fn weight_list(weights: &Value) -> Result<Vec<u64>, Refusal> {
+    let Value::Array(items) = weights else {
+        return Err(fault(format!(
+            "the run's workload's weights are no list: {}",
+            shown(weights)
+        )));
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(at, weight)| {
+            whole(weight).ok_or_else(|| {
+                fault(format!(
+                    "the run's workload's weight {at} is no integer from 0 to {}: {}",
+                    u64::MAX,
+                    shown(weight)
+                ))
+            })
+        })
+        .collect()
+}
+
+fn checked_samples(
+    body: &[u8],
+    count: usize,
+    plan: &Plan<'_>,
+    seed: u64,
+) -> Result<Vec<Sample>, Refusal> {
+    let what = Text::from("a sample");
+    let lines = || {
+        let mut lines = body.split(|&byte| byte == b'\n');
+        let last = lines.next_back();
+        debug_assert_eq!(
+            last,
+            Some(&[][..]),
+            "the body ends in a line feed or is empty"
+        );
+        lines
+    };
+    for line in lines() {
+        parse(line, &what)?;
+    }
+    let mut samples = Vec::new();
+    room(&mut samples, count, "the samples of a run")?;
+    let mut weights = None;
+    for (i, line) in lines().enumerate() {
+        let shape = || {
+            Refusal::refused(text!(
+                "sample ",
+                i,
+                " is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]"
+            ))
+        };
+        let sample = typed(&parse(line, &what)?, plan.records)?.ok_or_else(shape)?;
+        let first = samples.first().map_or(sample.intended(), Sample::intended);
+        if plan.rate == 0 {
+            return Err(fault(
+                "the samples header's rate is 0, by which the schedule divides".to_owned(),
+            ));
+        }
+        let interval = (i as u128) * 1_000_000 / u128::from(plan.rate);
+        if sample.intended().checked_sub(first).map(u128::from) != Some(interval) {
+            return Err(Refusal::refused(text!(
+                "sample ",
+                i,
+                "'s intended send is off the fixed-interval schedule"
+            )));
+        }
+        if weights.is_none() {
+            weights = Some(weight_list(plan.weights)?);
+        }
+        let drawn = weights
+            .as_deref()
+            .and_then(|weights| draw(seed, i as u64, weights))
+            .ok_or_else(|| fault("the run's workload's weights sum to 0".to_owned()))?;
+        if u64::try_from(drawn).ok() != Some(sample.record()) {
+            return Err(Refusal::refused(text!(
+                "sample ",
+                i,
+                "'s record is not the seeded draw"
+            )));
+        }
+        samples.push(sample);
+    }
+    Ok(samples)
+}
+
+#[cfg(test)]
+#[path = "binding_tests.rs"]
+mod tests;
