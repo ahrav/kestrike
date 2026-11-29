@@ -261,11 +261,17 @@ fn a_cleanup_that_fails_partway_still_leaves_the_quarantine_marker_and_the_recei
         "{closed:?}"
     );
     assert!(
-        closed.get("fault_end_unconfirmed").is_none(),
-        "the template was confirmed gone before the failure: {closed:?}"
+        closed.flag("fault_end_unconfirmed"),
+        "a caught panic of cleanup leaves the end unconfirmed behind a confirmed deletion too"
     );
-    assert!(closed.get("quarantine").is_none(), "{closed:?}");
-    assert!(closed.marker.is_none(), "{closed:?}");
+    assert!(
+        closed.marker_text().contains("after the episode"),
+        "the final marker holds the host"
+    );
+    assert_eq!(
+        closed.text("quarantine"),
+        closed.marker_path.display().to_string()
+    );
 
     let mut scene = Scene::new("close-partway-gone-error", LATENCY);
     let aws = Aws {

@@ -166,6 +166,9 @@ impl<C: Case> Closing<'_, '_, C> {
         let episode = &mut *self.episode;
         let progress = episode.progress();
         unconfirmed(&mut episode.section, &progress, fault.classed());
+        if matches!(fault, Fault::Panicked(_)) {
+            episode.insert("fault_end_unconfirmed", Value::Bool(true));
+        }
         let running = episode.case.as_mut().is_some_and(running);
         if running {
             let reason = "cleanup failed before the case ended; it may still hold the devices";
