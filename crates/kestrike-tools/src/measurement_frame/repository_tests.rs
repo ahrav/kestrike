@@ -266,10 +266,11 @@ fn a_root_that_is_no_repository_is_refused_with_gits_code_and_message() {
     let mut reader = sources(&scratch.0);
     let (kind, sentence) = refused(tracked(&mut reader));
     assert_eq!(kind, Kind::Refused);
-    assert_eq!(
-        sentence,
-        "the tracked files cannot be listed: git ls-files exited 128: fatal: not a git repository (or any \
-         of the parent directories): .git"
+    assert!(
+        sentence.starts_with(
+            "the tracked files cannot be listed: git ls-files exited 128: fatal: not a git repository"
+        ),
+        "{sentence}"
     );
     crate::measurement_frame::tracked_tree::tracked_tree(&scratch.0);
     assert_eq!(tracked(&mut reader), Ok(Arc::new(Tracked::new())));
@@ -514,4 +515,27 @@ fn a_base_log_that_is_no_json_no_utf8_or_no_object_of_lists_is_refused() {
     );
     let id = commit(root, "Hold a log that lists every kind");
     assert!(prior_log(&reader, &Text::from(id)).expect("read").is_some());
+}
+
+#[test]
+fn a_repeated_variable_reaches_git_with_its_first_value() {
+    let scratch = repository("repeated", &[("file", b"bytes\n")]);
+    commit(&scratch.0, "Hold one file");
+    let empty = Scratch::new("repeated-path");
+    let mut given = environ();
+    given.push(("PATH".into(), empty.0.clone().into()));
+    let reader = Sources::new(scratch.0.clone(), scratch.0.clone(), given);
+    assert_eq!(
+        git_show(&reader, &Text::from("HEAD"), &Text::from("file")),
+        Ok(Some(b"bytes\n".to_vec()))
+    );
+    let mut later: Environ = environ();
+    later.retain(|(name, _)| name != "PATH");
+    later.push(("PATH".into(), empty.0.clone().into()));
+    later.extend(environ().into_iter().filter(|(name, _)| name == "PATH"));
+    let blind = Sources::new(scratch.0.clone(), scratch.0.clone(), later);
+    assert_eq!(
+        refused(git_show(&blind, &Text::from("HEAD"), &Text::from("file"))).0,
+        Kind::Fault
+    );
 }

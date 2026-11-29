@@ -552,3 +552,34 @@ fn the_build_and_the_lister_run_in_the_build_directory_and_git_reads_the_root() 
         Ok(Some(b"root\n".to_vec()))
     );
 }
+
+#[test]
+fn the_build_output_is_cut_at_every_line_break_a_text_holds() {
+    let scratch = Scratch::new("lister-build-breaks");
+    let StandIns { lister, .. } = stand_ins(&scratch.0);
+    let split = "{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"source-anchors\"},\"executable\":\"/x\u{2028}y\"}";
+    let cargo = cargo_printing(&scratch.0, &format!("echo '{split}'"));
+    assert_eq!(
+        refused(rust_declarations(
+            &mut with(&scratch, &cargo),
+            "pub fn one() {}\n"
+        )),
+        (
+            Kind::Refused,
+            format!(
+                "`{}` named 0 source-anchors executables, not one",
+                command(&cargo)
+            )
+        )
+    );
+    let cargo = cargo_printing(
+        &scratch.0,
+        &format!(
+            "echo '{split}'\necho '{}'",
+            artifact(&lister.display().to_string())
+        ),
+    );
+    let listed =
+        rows(&rust_declarations(&mut with(&scratch, &cargo), "pub fn one() {}\n").expect("listed"));
+    assert_eq!(listed, item("pub fn one"));
+}

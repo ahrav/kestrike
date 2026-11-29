@@ -135,7 +135,7 @@ fn within<S: AsRef<OsStr>>(
 fn stopped(child: &mut Child, program: &OsStr) -> Result<ExitStatus, Refusal> {
     child
         .kill()
-        .map_err(|error| fault(program, "it cannot be killed at its limit", &error))?;
+        .map_err(|error| fault(program, "it cannot be killed", &error))?;
     child.wait().map_err(|error| unwaited(program, &error))
 }
 

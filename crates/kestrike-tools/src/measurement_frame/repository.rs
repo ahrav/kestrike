@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use super::lister::Listed;
 use super::vocabulary::{KINDS, RECORDS_PATH};
-use crate::environ::Environ;
+use crate::environ::{Environ, first_of_each};
 use crate::git::{self, GitError};
 use crate::hit_gate::{self, READ_LIMIT, Refusal};
 use crate::json::Value;
@@ -39,7 +39,7 @@ impl Sources {
         Self {
             root,
             build,
-            environ,
+            environ: first_of_each(environ),
             cargo: OsString::from("cargo"),
             limit: LIMIT,
             blob_limit: READ_LIMIT,

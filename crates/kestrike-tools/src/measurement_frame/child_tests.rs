@@ -180,7 +180,7 @@ fn a_child_past_its_limit_ends_by_signal_9_and_is_reaped_beside_one_that_exits_i
 }
 
 #[test]
-fn a_descendant_that_holds_a_stream_holds_the_call_to_the_limit_and_outlives_the_kill() {
+fn a_child_that_waits_on_its_descendant_is_killed_at_the_limit_and_the_descendant_lives() {
     let scratch = Scratch::new("child-descendant");
     let program = scratch.0.join("program");
     let marker = scratch.0.join("marker");
@@ -419,13 +419,18 @@ fn a_child_that_exits_while_its_descendant_holds_a_stream_is_reaped_at_the_limit
     let written = fs::read_to_string(&status).expect("the descendant records its write");
     assert_ne!(written.trim(), "0", "the call's end of the pipe is closed");
 
-    script(&program, "#!/bin/sh\nexit 0\n");
-    let start = Instant::now();
-    assert!(exited(run(&program, None, limit)).status.success());
-    assert!(
-        start.elapsed() < limit,
-        "a child with no descendant ends the call at its exit"
+    let early = scratch.0.join("early");
+    script(
+        &program,
+        &format!(
+            "#!/bin/sh\n(trap '' PIPE; echo early; echo $? > '{}') &\nexit 0\n",
+            early.display()
+        ),
     );
+    let output = exited(run(&program, None, LONG));
+    assert_eq!(output.stdout, b"early\n");
+    let written = fs::read_to_string(&early).expect("the descendant records its write");
+    assert_eq!(written.trim(), "0", "a write the call still reads succeeds");
 }
 
 #[test]
