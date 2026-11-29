@@ -361,6 +361,8 @@ pub(crate) mod takeover_history_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod takeover_serve_tests;
 #[cfg(test)]
+mod terminal_censor_tests;
+#[cfg(test)]
 pub(crate) mod terminal_tests;
 #[cfg(test)]
 mod timer_last_timestamp_tests;

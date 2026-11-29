@@ -17,7 +17,7 @@ use super::adapters::fills_written;
 use super::auth::{KeyEntry, KeyError};
 use super::client::{Client, ClientConfig, ClientMemory, SessionState};
 use super::datagram::{DatagramError, Datagrams, Outgoing, PeerId, Received};
-use super::fetch::{FetchConfig, Outcome, Releases};
+use super::fetch::{Decider, FetchConfig, Outcome, Releases};
 use super::frame::{MAX_WINDOW, Status};
 use super::link::{Faults, LinkEnd, Net, network};
 use super::owner::{
@@ -5600,76 +5600,90 @@ fn a_read_past_a_released_request_slot_keeps_its_grants() {
 }
 
 /// A re-handshake under the client's same boot nonce replaces its session, and the client ends the replaced session's requests without a CANCEL, so the owner ends them too: the request whose read the device holds turns draining, the drain then frees its slot, and a GET under the new session on the same wire slot completes.
+/// The replaced request's end is the client's own: its terminal names the session as its decider and is censored. The history runs for a 30,000-byte and for a 900-byte object.
 #[test]
 fn a_same_boot_session_replacement_ends_the_replaced_requests() {
-    let object = payload(30_000, 31);
-    let storage = storage(8);
-    let buffers = arena(8);
-    let receive = pool();
-    let client_pool = pool();
-    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
-    let (mut owner, control) = start(
-        &storage,
-        &buffers,
-        &receive,
-        &[(key(1), 0, &object)],
-        vec![owner_end],
-    );
-    let mut client = client(0, &client_pool, &releases, client_end);
-    let nets = [net];
-    let turn = open(&mut client, &mut owner, &control, &nets, 0);
-    let replaced = client
-        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
-        .unwrap();
-    let (token, turn) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
-    let turn = open(&mut client, &mut owner, &control, &nets, turn);
-    assert_eq!(
-        client.outcome(replaced),
-        Some(Outcome::Failed(Status::SessionMismatch))
-    );
-    assert_eq!(
-        owner.census().active,
-        0,
-        "the replaced session's request ended"
-    );
-    assert_eq!(
-        owner.census().draining,
-        1,
-        "the held read keeps its custody"
-    );
-    control.release(token);
-    let turn = drive(
-        &mut [&mut client],
-        &mut owner,
-        &control,
-        &nets,
-        turn,
-        50,
-        |_| false,
-    );
-    assert_eq!(owner.census().active + owner.census().draining, 0);
-    assert!(client.retire(replaced));
-    let successor = client
-        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
-        .unwrap();
-    assert_eq!(successor.slot(), replaced.slot());
-    let mut bytes = Vec::new();
-    drive(
-        &mut [&mut client],
-        &mut owner,
-        &control,
-        &nets,
-        turn,
-        5_000,
-        |clients| {
-            collect(clients[0], successor, &mut bytes);
-            clients[0].outcome(successor).is_some()
-        },
-    );
-    collect(&mut client, successor, &mut bytes);
-    assert_eq!(client.outcome(successor), Some(Outcome::Complete));
-    assert_eq!(bytes, object);
+    for size in [30_000, 900] {
+        let object = payload(size, 31);
+        let storage = storage(8);
+        let buffers = arena(8);
+        let receive = pool();
+        let client_pool = pool();
+        let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+        let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+        let (mut owner, control) = start(
+            &storage,
+            &buffers,
+            &receive,
+            &[(key(1), 0, &object)],
+            vec![owner_end],
+        );
+        let mut client = client(0, &client_pool, &releases, client_end);
+        let nets = [net];
+        let turn = open(&mut client, &mut owner, &control, &nets, 0);
+        let replaced = client
+            .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+            .unwrap();
+        let (token, turn) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
+        assert_eq!(
+            client.terminal(replaced),
+            None,
+            "the request is undecided while the device holds its read"
+        );
+        let turn = open(&mut client, &mut owner, &control, &nets, turn);
+        assert_eq!(
+            client.outcome(replaced),
+            Some(Outcome::Failed(Status::SessionMismatch))
+        );
+        let terminal = client.terminal(replaced).unwrap();
+        assert_eq!(
+            (terminal.attempt, terminal.decided_by, terminal.censored()),
+            (replaced, Decider::Session, true),
+            "the client's session ended the request while the owner's work for it went on"
+        );
+        assert_eq!(
+            owner.census().active,
+            0,
+            "the replaced session's request ended"
+        );
+        assert_eq!(
+            owner.census().draining,
+            1,
+            "the held read keeps its custody"
+        );
+        control.release(token);
+        let turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            50,
+            |_| false,
+        );
+        assert_eq!(owner.census().active + owner.census().draining, 0);
+        assert!(client.retire(replaced));
+        let successor = client
+            .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+            .unwrap();
+        assert_eq!(successor.slot(), replaced.slot());
+        let mut bytes = Vec::new();
+        drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            5_000,
+            |clients| {
+                collect(clients[0], successor, &mut bytes);
+                clients[0].outcome(successor).is_some()
+            },
+        );
+        collect(&mut client, successor, &mut bytes);
+        assert_eq!(client.outcome(successor), Some(Outcome::Complete));
+        assert_eq!(bytes, object);
+    }
 }
 
 #[test]
@@ -7107,6 +7121,12 @@ fn timed_out_reads_fill_the_peer_share_after_their_wire_bindings_free() {
             owner.serve_report().errors_by_status[Status::TimedOut as usize - 1],
             u64::from(count)
         );
+        let terminal = client.terminal(id).unwrap();
+        assert_eq!(
+            (terminal.attempt, terminal.decided_by, terminal.censored()),
+            (id, Decider::Owner, false),
+            "the owner's own timeout is its terminal observation, not a censored end"
+        );
         assert!(client.retire(id));
         assert_eq!(owner.census().draining, count);
     }
@@ -7129,6 +7149,12 @@ fn timed_out_reads_fill_the_peer_share_after_their_wire_bindings_free() {
     assert_eq!(
         client.outcome(replacing),
         Some(Outcome::Pressure(Status::RequestPressure))
+    );
+    let terminal = client.terminal(replacing).unwrap();
+    assert_eq!(
+        (terminal.attempt, terminal.decided_by, terminal.censored()),
+        (replacing, Decider::Owner, false),
+        "the owner's refusal is its terminal observation, not a censored end"
     );
     assert_eq!(owner.serve_report().refused_pressure.peer, 1);
     assert_eq!(owner.serve_report().refused_pressure.busy, 0);
