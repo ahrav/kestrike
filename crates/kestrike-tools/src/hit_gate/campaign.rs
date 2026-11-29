@@ -29,8 +29,8 @@ pub fn draw(seed: u64, i: u64, weights: &[u64]) -> Option<usize> {
     unreachable!("a remainder below the weight sum lies in one weight's range")
 }
 
-/// `campaign_seed` returns the first 16 hex digits, as an integer, of the SHA-256 of `digest`, `main` and
-/// `candidate` joined by `/`, or `None` if any of the three holds a lone surrogate.
+/// `campaign_seed` returns the first 16 hex digits, as an integer, of the SHA-256 of the UTF-8 bytes of
+/// `digest`, `main` and `candidate` joined by `/`, or `None` if any of the three holds a lone surrogate.
 pub fn campaign_seed(digest: &Text, main: &Text, candidate: &Text) -> Option<u64> {
     let mut hash = Sha256::new();
     hash.update(digest.to_str()?);
@@ -52,6 +52,7 @@ pub fn campaign_id(seed: u64) -> String {
 pub struct Counts {
     /// The A/A blocks of the main revision, which come first.
     pub null_blocks: u32,
+    /// The A/B blocks of the main revision and the candidate, after the null blocks.
     pub blocks: u32,
     /// The runs at each slot of a block.
     pub repeats: u32,
@@ -64,6 +65,7 @@ pub struct Position {
     pub block: u64,
     /// The slot within the block's pattern, 0 to 3.
     pub slot: u8,
+    /// The run within the slot, counted from 0.
     pub repeat: u32,
     /// The arm of the slot, `A` or `B`.
     pub arm: char,
@@ -81,10 +83,10 @@ pub fn schedule(seed: &Text, cell: [&Text; 3], counts: Counts) -> Option<Vec<Pos
         key.push_text(part);
     }
     let mut generator = Generator::keyed(key.to_str()?);
-    let mut patterns: Vec<&[u8; 4]> = Vec::new();
+    let mut patterns: Vec<[u8; 4]> = Vec::new();
     for count in [counts.null_blocks, counts.blocks] {
-        let mut group: Vec<&[u8; 4]> = (0..count)
-            .map(|n| if n % 2 == 0 { b"ABBA" } else { b"BAAB" })
+        let mut group: Vec<[u8; 4]> = (0..count)
+            .map(|n| if n % 2 == 0 { *b"ABBA" } else { *b"BAAB" })
             .collect();
         generator.shuffle(&mut group);
         patterns.extend(group);
@@ -92,9 +94,8 @@ pub fn schedule(seed: &Text, cell: [&Text; 3], counts: Counts) -> Option<Vec<Pos
     let mut order = Vec::new();
     for (block, pattern) in (0_u64..).zip(patterns) {
         let null = block < u64::from(counts.null_blocks);
-        for (slot, &arm) in (0_u8..).zip(pattern) {
+        for (slot, arm) in (0_u8..).zip(pattern.map(char::from)) {
             for repeat in 0..counts.repeats {
-                let arm = char::from(arm);
                 order.push(Position {
                     block,
                     slot,
@@ -110,4 +111,4 @@ pub fn schedule(seed: &Text, cell: [&Text; 3], counts: Counts) -> Option<Vec<Pos
 
 #[cfg(test)]
 #[path = "campaign_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -20,7 +20,7 @@ pub(super) struct Generator {
 
 /// `words` returns the shortest list of 32-bit words, least significant first, whose value is the
 /// big-endian integer `bytes`; the value 0 gives the one word 0.
-pub(super) fn words(bytes: &[u8]) -> Vec<u32> {
+fn words(bytes: &[u8]) -> Vec<u32> {
     let start = bytes
         .iter()
         .position(|&byte| byte != 0)
@@ -53,7 +53,7 @@ impl Generator {
     /// # Panics
     ///
     /// `seeded` panics if `key` is empty; [`words`] gives at least one word.
-    pub(super) fn seeded(key: &[u32]) -> Self {
+    fn seeded(key: &[u32]) -> Self {
         assert!(!key.is_empty(), "the key holds at least one word");
         let mut state = [0_u32; N];
         state[0] = 19_650_218;
@@ -106,7 +106,8 @@ impl Generator {
         y ^ y >> 18
     }
 
-    /// For `k >= N - M`, `twist` reads `state[(k + M) % N]` after regenerating that word in the same pass.
+    /// `twist` regenerates the state in index order, so the reads of `state[(k + M) % N]` for `k >= N - M`
+    /// and of `state[0]` at `k = N - 1` see words this pass already regenerated.
     fn twist(&mut self) {
         for k in 0..N {
             let y = self.state[k] & UPPER | self.state[(k + 1) % N] & LOWER;
@@ -126,10 +127,12 @@ impl Generator {
         low | u64::from(self.next() >> (64 - count)) << 32
     }
 
-    /// `below` returns a value below `bound`, which is at least 1, by rejection: values of `bound`'s bit
-    /// length until one falls below it.
+    /// For a positive `bound`, `below` draws values of `bound`'s bit length until one is less than `bound`;
+    /// a bound of 0 returns 0 and draws nothing.
     fn below(&mut self, bound: u64) -> u64 {
-        debug_assert!(bound >= 1, "a bound of at least 1");
+        if bound == 0 {
+            return 0;
+        }
         let count = u64::BITS - bound.leading_zeros();
         loop {
             let value = self.bits(count);

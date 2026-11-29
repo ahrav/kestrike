@@ -1,43 +1,9 @@
 //! These cases compare `Generator` outputs with recorded outputs of Python's `random.Random`, read from
 //! `campaign_recorded.json`, whose first member names the commit and the interpreter's release.
 
-use std::sync::LazyLock;
-
 use super::{Generator, words};
-use crate::json::{self, Value};
-
-static RECORDED: LazyLock<Value> = LazyLock::new(|| {
-    json::parse(include_str!("campaign_recorded.json")).expect("the recorded file is JSON")
-});
-
-fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
-    match value {
-        Value::Object(object) => object
-            .get(key)
-            .unwrap_or_else(|| panic!("the object holds {key}")),
-        other => panic!("{key} is read from an object, not {other:?}"),
-    }
-}
-
-fn text(value: &Value) -> &str {
-    match value {
-        Value::String(text) => text.to_str().expect("a recorded text is UTF-8"),
-        other => panic!("a text, not {other:?}"),
-    }
-}
-
-fn numbers(value: &Value) -> Vec<u64> {
-    let Value::Array(items) = value else {
-        panic!("a list, not {value:?}");
-    };
-    items
-        .iter()
-        .map(|item| match item {
-            Value::Integer(integer) => integer.to_string().parse().expect("a u64"),
-            other => panic!("an integer, not {other:?}"),
-        })
-        .collect()
-}
+use crate::hit_gate::campaign::tests::{RECORDED, member, numbers, text};
+use crate::json::Value;
 
 fn outputs(generator: &mut Generator, count: usize) -> Vec<u64> {
     (0..count).map(|_| u64::from(generator.next())).collect()
@@ -127,6 +93,9 @@ fn a_shuffle_of_no_item_or_one_draws_nothing_and_of_two_draws() {
         generator.next()
     };
     let fresh = Generator::keyed("k").next();
+    let mut zero = Generator::keyed("k");
+    assert_eq!(zero.below(0), 0);
+    assert_eq!(zero.next(), fresh, "a bound of 0 draws nothing");
     assert_eq!(next_after(&mut []), fresh);
     assert_eq!(next_after(&mut [1]), fresh);
     assert_ne!(
