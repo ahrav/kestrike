@@ -50,6 +50,8 @@
 mod admin;
 #[cfg(test)]
 mod attach_tests;
+#[cfg(test)]
+mod authority_tests;
 mod certify;
 mod checks;
 #[cfg(test)]
@@ -57,11 +59,17 @@ mod checks_tests;
 pub mod connect;
 #[cfg(test)]
 mod connect_tests;
+#[cfg(test)]
+mod ctratt_attach_tests;
+#[cfg(test)]
+mod deposition_tests;
 mod disk;
 #[cfg(test)]
 mod disk_tests;
 #[cfg(test)]
 mod hardware_tests;
+#[cfg(test)]
+mod inline_refusal_tests;
 mod limits;
 #[cfg(test)]
 mod limits_tests;
@@ -77,7 +85,11 @@ mod staging;
 mod staging_tests;
 mod statistics;
 #[cfg(test)]
+mod statistics_picks_tests;
+#[cfg(test)]
 mod statistics_tests;
+#[cfg(test)]
+mod stop_register_tests;
 #[cfg(test)]
 mod stop_tests;
 

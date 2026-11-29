@@ -39,7 +39,11 @@ fn storage(units: usize, slot_count: usize) -> Storage<TestPlatform> {
 }
 
 /// [`storage`] whose objects carry up to `body_cap` body bytes.
-fn storage_bodied(units: usize, slot_count: usize, body_cap: usize) -> Storage<TestPlatform> {
+pub(super) fn storage_bodied(
+    units: usize,
+    slot_count: usize,
+    body_cap: usize,
+) -> Storage<TestPlatform> {
     let config = StorageConfig {
         page_size: PAGE,
         engine_budget: 1 << 27,
@@ -114,7 +118,7 @@ fn slot_word(storage: &Storage<TestPlatform>, slot: usize) -> u64 {
 }
 
 /// Whether `slot`'s bit is set in the parked-slot bitmap.
-fn parked_bit(storage: &Storage<TestPlatform>, slot: usize) -> bool {
+pub(super) fn parked_bit(storage: &Storage<TestPlatform>, slot: usize) -> bool {
     let live = storage.live_pool().unwrap();
     live.parked_slots()[slot / 64].load(Ordering::Relaxed) & (1 << (slot % 64)) != 0
 }
@@ -145,7 +149,7 @@ fn cursors(storage: &Storage<TestPlatform>) -> (usize, usize) {
     (tables.state.cursor_slot, tables.state.cursor_park)
 }
 
-fn pending_marks(storage: &Storage<TestPlatform>) -> usize {
+pub(super) fn pending_marks(storage: &Storage<TestPlatform>) -> usize {
     let live = storage.live_pool().unwrap();
     live.telemetry().pending_marks.load(Ordering::Acquire)
 }

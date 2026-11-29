@@ -38,7 +38,7 @@ fn storage(units: usize) -> Storage<TestPlatform> {
 /// of `reserve` units, admitting bodies up to one unit, with headroom
 /// watermarks so the domain report is available: `T = Cmax` and
 /// `low_units` the structural floor of zero promises, `R + T`.
-fn storage_reserving(units: usize, reserve: u64) -> Storage<TestPlatform> {
+pub(super) fn storage_reserving(units: usize, reserve: u64) -> Storage<TestPlatform> {
     let mut volume = crate::storage::test_volume(units * IO_UNIT, SLOTS);
     volume.reserve_units = reserve;
     let mut config = StorageConfig {

@@ -671,6 +671,8 @@ mod expire;
 mod expire_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod extent;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod failed_tries_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod store;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -707,6 +709,8 @@ mod free;
 mod funded_interval_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod gate;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod grace_reader_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod grace_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -794,6 +798,8 @@ mod owner_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod page_node_defect_index_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod park_decision_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod parked_cancel_tests;
 #[cfg(all(test, loom))]
 mod parked_model;
@@ -861,8 +867,14 @@ mod release_unwind_tests;
 mod remove;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod remove_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod reservation_pinned_extent_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod reservation_refusal_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod reserve;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod reserve_readiness_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reserve_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -873,16 +885,28 @@ mod retry_unwind_tests;
 mod return_phase_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod run_bound_return_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod sector_damage_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod seeded;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod service_held_slot_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod service_malformed_row_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod service_sequence_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod service_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod service_visit_sequence_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod shards;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod short_budget_service_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod slot;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod slot_publication_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod slot_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

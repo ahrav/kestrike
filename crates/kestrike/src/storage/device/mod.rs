@@ -113,6 +113,8 @@ mod spdk;
 mod status;
 mod table;
 #[cfg(test)]
+mod table_admit_tests;
+#[cfg(test)]
 mod table_cancel_closed_tests;
 #[cfg(test)]
 mod table_charge_tests;
