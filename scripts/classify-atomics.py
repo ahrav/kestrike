@@ -174,9 +174,7 @@ def closing(text, start):
     return None
 
 
-def blank(text):
-    """Return `text` with every character other than a newline replaced by a space."""
-    return "\n".join(" " * len(line) for line in text.split("\n"))
+blank = rc11.blank
 
 
 def item_end(text, start, closer=None):
@@ -326,15 +324,7 @@ def blanked(text):
     return analyzed(text)[:2]
 
 
-def code(text):
-    """Return `text` with each comment, string literal and char literal blanked, newlines and offsets kept, so a
-    brace, a call or a word inside them matches nothing. A literal's `b` or `c` prefix stays, and a block comment
-    that never closes blanks the rest of `text`."""
-    pieces, index = [], 0
-    for _, start, end in rc11.rust_lexemes(text):
-        pieces += [text[index:start], blank(text[start:end])]
-        index = end
-    return "".join([*pieces, text[index:]])
+code = rc11.masked
 
 
 def enclosing_fns(text):

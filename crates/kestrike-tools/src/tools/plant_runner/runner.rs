@@ -3,29 +3,35 @@
 //! The run reads `GIT_NO_REPLACE_OBJECTS=1` into the environment of every child and changes no variable
 //! of its own process. It installs the handlers of SIGINT, SIGTERM and SIGHUP once its work directory
 //! stands; a signal recorded before the score's write ends the run, after its cleanup, with 128 plus
-//! the signal and no score, and one recorded once the write has begun changes nothing.
+//! the signal and no score, and one recorded once the write has begun changes nothing. A progress line
+//! and the line of a failure after the cleanup wait for room on standard error with the signal record
+//! read; the work line and the cleanup's lines are plain writes.
 
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::{FromRawFd, RawFd};
+use std::os::fd::{AsFd, BorrowedFd, FromRawFd, RawFd};
 use std::path::Path;
 
 use crate::plants::{
-    Halt, Inputs, Outcome, Run, THREAD_STATUS, UNANNOUNCED, conclude, prepare, publish, said,
-    score, umask,
+    Halt, Inputs, Outcome, Progress, Run, THREAD_STATUS, UNANNOUNCED, conclude, prepare, progress,
+    publish, said, score, umask,
 };
 use crate::process::{INTERRUPT, install_handlers};
 use crate::text::text;
 
 /// A standard stream written through a duplicate of its descriptor, so a write the descriptor refuses
-/// returns its error, `EBADF` of a stream opened read-only or closed included.
+/// returns its error: `EBADF` of a stream opened read-only, `EFBIG` past the file size limit. A
+/// standard descriptor that is closed when the tool starts is opened on the null device by the Rust
+/// runtime before `run`, so its stream takes each write and discards it. A duplicate that cannot be
+/// made keeps its error, which every write and flush of the stream returns.
 struct Stream(Result<File, i32>);
 
 impl Stream {
     fn of(descriptor: RawFd) -> Self {
         // SAFETY: `fcntl` with `F_DUPFD_CLOEXEC` takes a descriptor and an integer minimum and touches
-        // no memory; a closed `descriptor` gives -1.
+        // no memory; it returns -1 for an integer that names no open descriptor, which the branch
+        // below reads.
         let copy = unsafe { libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, 3) };
         if copy < 0 {
             return Self(Err(io::Error::last_os_error()
@@ -34,6 +40,12 @@ impl Stream {
         }
         // SAFETY: `copy` is a new open descriptor that this stream alone owns.
         Self(Ok(unsafe { File::from_raw_fd(copy) }))
+    }
+}
+
+impl Progress for Stream {
+    fn descriptor(&self) -> Option<BorrowedFd<'_>> {
+        self.0.as_ref().ok().map(AsFd::as_fd)
     }
 }
 
@@ -104,6 +116,18 @@ fn failed(halt: &Halt, err: &mut impl Write) -> u8 {
     halt.code()
 }
 
+/// `failed_after` writes the line of a failure that ended the run, once the cleanup has run, as a
+/// progress line is written: it waits for room in `err` and a recorded signal ends that wait. It
+/// returns 128 plus a signal recorded by then, or the halt's own exit.
+fn failed_after(halt: &Halt, err: &mut impl Progress) -> u8 {
+    if let Halt::Failed(reason) = halt {
+        let _ = progress(err, &text!("plant-runner: ", reason), &INTERRUPT);
+    }
+    INTERRUPT
+        .recorded()
+        .map_or_else(|| halt.code(), |signal| Halt::Interrupted(signal).code())
+}
+
 /// `started` reads the head's date and the umask the score's file takes, before any worktree, and
 /// installs the handlers.
 fn started(inputs: &Inputs) -> Result<(Run<'_>, u32), Halt> {
@@ -171,7 +195,7 @@ fn finished(
     mut run: Run<'_>,
     mask: u32,
     out: &mut impl Write,
-    err: &mut impl Write,
+    err: &mut impl Progress,
 ) -> u8 {
     let stored = run.run_store(err);
     let cleaned = cleanup(inputs, &run, err);
@@ -179,7 +203,7 @@ fn finished(
         return Halt::Interrupted(signal).code();
     }
     let (entries, remained) = match (stored, cleaned) {
-        (Err(halt), _) | (Ok(_), Err(halt)) => return failed(&halt, err),
+        (Err(halt), _) | (Ok(_), Err(halt)) => return failed_after(&halt, err),
         (Ok(entries), Ok(remained)) => (entries, remained),
     };
     if remained {

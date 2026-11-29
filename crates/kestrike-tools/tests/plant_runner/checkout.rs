@@ -498,6 +498,47 @@ fn a_dangling_link_at_the_proof_s_target_is_named_by_no_cleanup_line() {
     );
 }
 
+/// A proof rerun that leaves at the proof's target a link into a directory the run cannot search ends
+/// the run at the proof's release: the status read through the link fails with `EACCES`, so the run
+/// prints no line of the second phase, names the path and the error, writes no score and exits 4. Root
+/// searches a directory of mode 0, so the case returns early for root.
+#[test]
+fn a_link_at_the_proof_s_target_whose_status_cannot_be_read_ends_the_run_at_the_release() {
+    if super::repository::is_root() {
+        return;
+    }
+    let mut fx = Fixture::new();
+    let locked = fx.scratch.join("locked");
+    std::fs::create_dir(&locked).expect("made");
+    super::repository::chmod(&locked, 0);
+    let inside = locked.join("inside");
+    let done = fx.run(
+        &["p-miss"],
+        &[
+            ("STANDIN_LINK_TARGET_IN", "pass"),
+            ("STANDIN_LINK_TARGET_TO", &inside.display().to_string()),
+        ],
+    );
+    assert_eq!(done.code, 4, "{}", done.stderr);
+    let target = fx.work.join("proof/target");
+    assert_eq!(
+        done.stderr,
+        format!(
+            "work: {}\np-miss: proof {{'head': 0, 'plant': 1}}\nplant-runner: {}: Permission denied \
+             (os error 13)\n",
+            fx.work.display(),
+            target.display()
+        )
+    );
+    assert!(!fx.score.exists());
+    assert!(fx.calls(&[]).is_empty(), "no archive is built");
+    let listed = fx.git(&["worktree", "list", "--porcelain"]);
+    for tree in ["plants/p-miss/tree", "proof/tree"] {
+        assert!(!fx.work.join(tree).exists(), "{tree} is removed");
+        assert!(!listed.contains(tree), "{tree} is unlisted: {listed}");
+    }
+}
+
 /// When the HEAD commit subject contains invalid UTF-8, the runner reports `no verdict` for `p-miss`
 /// with the reason `the run failed: `.
 #[test]

@@ -8,7 +8,7 @@ use crate::genmc::case::tests::{
 };
 use crate::genmc::read_source;
 use crate::json::{Integer, Value};
-use crate::orderings::sources::loom_site;
+use crate::orderings::sources::tests::loom_site;
 use crate::paths::tests::Scratch;
 
 const CASE: &str = "join-production";
@@ -811,7 +811,9 @@ fn a_genmc_failure_that_is_no_text_is_the_kill_attempt_s_check_as_it_stands() {
     let seven = judge("7");
     assert_eq!(seven.verdict(), Verdict::NoVerdict);
     assert!(
-        seven.reason().contains("the check 7 appears 0 times in "),
+        seven
+            .reason()
+            .contains("the check 7 is the message of 0 check! invocations in "),
         "{}",
         seven.reason()
     );
