@@ -612,6 +612,9 @@ fn a_short_allowance_stops_in_front_and_the_exact_one_completes_the_visit() {
         retire_at(&storage, member);
         park_at(&storage, 1);
         census(&storage);
+        // One park is counted, so a call holds back the park pass's decision,
+        // and the retired pass starts at slot 0.
+        assert_eq!((pending_marks(&storage), cursors(&storage).0), (1, 0));
         storage
     };
     let bound = build().pool_report().unwrap().extent_bound;
@@ -622,15 +625,26 @@ fn a_short_allowance_stops_in_front_and_the_exact_one_completes_the_visit() {
     let short = exact - 1;
     let shorted = build();
     assert!(short >= shorted.service_minimum());
+    let word = slot_word(&shorted, member);
 
     let (report, _, _) = serve(&shorted, short);
     assert_eq!(state(&shorted, member), SlotState::Retired);
+    assert_eq!(
+        slot_word(&shorted, member),
+        word,
+        "the walk stops in front of the member with the slot untouched"
+    );
     assert_eq!(cursors(&shorted).0, member);
     assert_eq!(report.covered, member);
     assert!(report.budget_exhausted);
+    // The retired pass read its four probes before it stopped. The park pass
+    // read five: summary word 0 and bitmap word 0 to slot 1, then summary
+    // word 1 and the two summary words after it, which end the table.
+    assert_eq!(report.probes, probes + 5);
     // The park pass decided slot 1 from the steps held back for it.
     assert_eq!(state(&shorted, 1), SlotState::Free);
     assert_eq!(pending_marks(&shorted), 0);
+    assert_eq!((report.visited, report.serviced), (1, 1));
     // Resumed: summary word 2 and bitmap word 128 reach the member, which
     // returns; the summary word already read marks no later word, so
     // summary word 3 ends the table, and summary words 0, 1 and 2 cover the

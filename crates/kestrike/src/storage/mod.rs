@@ -1083,6 +1083,8 @@ mod writable_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod write_quota_held_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod write_quota_refused_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod write_right_interval_tests;
 
 pub use budget::{
