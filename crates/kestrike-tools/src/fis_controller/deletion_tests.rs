@@ -302,7 +302,8 @@ fn a_late_start_keeps_the_controller_s_loss_and_joins_earlier_unconfirmed_experi
 /// `experiment_id`, which a discovery of the start records, is the controller's own: the deleted
 /// template's listing that names it binds no late start, sends no stop and leaves nothing
 /// unconfirmed. Without that member the same listing binds the start by its token and stops it;
-/// with no start requested either, the listed experiment counts as another principal's.
+/// with no start requested either, the listed experiment counts as another principal's. The
+/// experiment the episode started is its own whatever the section records.
 #[test]
 fn the_section_s_experiment_is_the_controller_s_own_behind_the_deletion() {
     let verbs = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
@@ -325,16 +326,31 @@ fn the_section_s_experiment_is_the_controller_s_own_behind_the_deletion() {
         (listed(), Some(value(r#"["EXP1"]"#))),
         "with no start requested the listed experiment is another principal's and is not stopped"
     );
+    assert_eq!(
+        deleted_from(Some("EXP1"), false, Some(1)),
+        (listed(), None),
+        "the experiment the episode started is its own, with none recorded in the section"
+    );
 }
 
 /// Deletes `EXT1` from an episode whose start was requested at `requested`, with `EXP1` recorded
 /// as its experiment where `recorded`, over a listing of `EXP1` live under the start's token, and
 /// returns the verbs of the calls and the unconfirmed experiments.
 fn deleted(recorded: bool, requested: Option<u64>) -> (Vec<OsString>, Option<Value>) {
+    deleted_from(None, recorded, requested)
+}
+
+/// [`deleted`] from an episode that holds `started` as the experiment it started.
+fn deleted_from(
+    started: Option<&str>,
+    recorded: bool,
+    requested: Option<u64>,
+) -> (Vec<OsString>, Option<Value>) {
     with_episode(
         |episode| {
             episode.template_id = Some(Text::from("EXT1"));
             episode.requested_ns = requested;
+            episode.experiment_id = started.map(Text::from);
             if recorded {
                 episode.insert("experiment_id", Value::String(Text::from("EXP1")));
             }
