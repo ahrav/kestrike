@@ -47,6 +47,8 @@
 //!   and a detach SPDK refuses leaves the driver stopped with its address
 //!   reserved.
 
+#[cfg(test)]
+mod accepted_submit_tests;
 mod admin;
 #[cfg(test)]
 mod attach_tests;

@@ -938,6 +938,8 @@ mod service_sequence_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod service_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod service_underfunded_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod service_visit_sequence_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod shards;
@@ -951,6 +953,8 @@ mod slot_publication_tests;
 mod slot_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod snapshot;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod stale_return_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod strength_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

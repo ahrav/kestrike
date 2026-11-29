@@ -67,6 +67,8 @@ mod cpus;
 #[cfg(test)]
 mod cursor_tests;
 #[cfg(test)]
+mod ended_read_custody_tests;
+#[cfg(test)]
 mod expired_report_tests;
 mod fence;
 #[cfg(test)]
