@@ -266,3 +266,17 @@ pub(crate) fn listing(directory: &Path) -> Vec<String> {
 pub(crate) fn delivered() -> &'static Delivered {
     Box::leak(Box::new(Delivered::new()))
 }
+
+/// Whether no entry, a link included, stands at `path`: only `NotFound` reads as absent.
+///
+/// # Panics
+///
+/// Where the lookup fails with another error, which shows neither that the entry stands nor that it
+/// is gone.
+pub(crate) fn absent(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(_) => false,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => panic!("the entry at {} reads: {error}", path.display()),
+    }
+}
