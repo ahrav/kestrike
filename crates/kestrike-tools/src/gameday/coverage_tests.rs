@@ -6,10 +6,10 @@
 
 use std::collections::BTreeSet;
 
-use super::judge::RULES;
-use super::order::time;
-use super::package::number;
-use super::test_support::{
+use crate::gameday::judge::RULES;
+use crate::gameday::order::time;
+use crate::gameday::package::number;
+use crate::gameday::test_support::{
     Edit, Fixture, Judging, Plant, Stale, aborted, at, clock_error, control, controls, detail,
     edits, entry, field, field_mut, flood, guardrail, held, int, list_mut, names, object, planted,
     receipt, replaced, restored, result, results, simulation, strings, text, unenrolled, update,
