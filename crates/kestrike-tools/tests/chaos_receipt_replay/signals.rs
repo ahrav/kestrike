@@ -20,7 +20,20 @@ fn reaped(pid: libc::pid_t, start: u64) -> bool {
 fn a_sigterm_while_a_judge_runs_exits_143_with_the_judge_reaped_and_the_scratch_tree_removed() {
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGKILL] {
         let tree = Tree::new(WAIT);
-        let child = tree.command().spawn().expect("the tool starts");
+        let mut command = tree.command();
+        // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `signal` to give each
+        // of the three signals its default disposition in the child.
+        unsafe {
+            command.pre_exec(|| {
+                for each in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                    if libc::signal(each, libc::SIG_DFL) == libc::SIG_ERR {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+        let child = command.spawn().expect("the tool starts");
         let pid = process_id(&tree.mark);
         let start = start_time(pid).expect("the judge runs");
         assert_eq!(tree.left().len(), 1, "{:?}", tree.left());
