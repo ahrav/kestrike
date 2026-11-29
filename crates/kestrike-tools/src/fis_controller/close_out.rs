@@ -31,31 +31,22 @@ impl Fault {
     fn classed(&self) -> Text {
         match self {
             Self::Failed(failure) => failure.classed(),
-            Self::Panicked(message) => text!("panic: ", message),
+            Self::Panicked(classed) => classed.clone(),
         }
     }
 }
 
-/// If dropping `payload` panics, `panicked` forgets the second panic's payload so it can return the
-/// first panic's message.
+/// If dropping `payload` panics, `panicked` forgets the second payload and returns the text of the
+/// first.
 fn panicked(payload: Box<dyn Any + Send>) -> Text {
-    let message = payload
-        .downcast_ref::<&str>()
-        .map(|message| Text::from(*message))
-        .or_else(|| {
-            payload
-                .downcast_ref::<String>()
-                .map(|message| Text::from(message.as_str()))
-        })
-        .unwrap_or_else(|| Text::from("a panic with no message"));
+    let classed = crate::host_stop_controller::Fault::panic(payload.as_ref()).text();
     if let Err(second) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
         std::mem::forget(second);
     }
-    message
+    classed
 }
 
-/// A panic inside a held write leaves `record` held; the hold ends here so a stored signal stays
-/// readable.
+/// When `step` panics, `caught` ends the hold on `record` before it reads the panic's payload.
 fn caught<T>(record: &mut Record<'_>, step: impl FnOnce(&mut Record<'_>) -> T) -> Result<T, Text> {
     match catch_unwind(AssertUnwindSafe(|| step(record))) {
         Ok(result) => Ok(result),
@@ -63,6 +54,13 @@ fn caught<T>(record: &mut Record<'_>, step: impl FnOnce(&mut Record<'_>) -> T) -
             record.end_hold();
             Err(panicked(payload))
         }
+    }
+}
+
+fn halted<E: Into<Halt>>(caught: Result<Result<(), E>, Text>) -> Result<(), Halt> {
+    match caught {
+        Ok(result) => result.map_err(Into::into),
+        Err(classed) => Err(Halt::Fault(Fault::Panicked(classed))),
     }
 }
 
@@ -110,7 +108,8 @@ impl<C: Case> Closing<'_, '_, C> {
         let section = &mut self.episode.section;
         match result {
             Ok(()) => return Ok(stored.is_none()),
-            Err(Halt::Bound(error)) => return Err(error),
+            Err(Halt::Bound(error)) if stored.is_none() => return Err(error),
+            Err(Halt::Bound(_)) => {}
             Err(Halt::Interrupted(signal)) => self.interruption(signal, ""),
             Err(Halt::Rejected(sentence)) => section.fail(Verdict::Invalid, sentence, None),
             Err(Halt::Fault(fault)) => section.fail(
@@ -130,18 +129,14 @@ impl<C: Case> Closing<'_, '_, C> {
     ) -> Result<(), Error> {
         record.arm();
         let episode = &mut *self.episode;
-        let ran = match caught(record, |record| episode.run(seam, files, record)) {
-            Ok(result) => result.map_err(Halt::from),
-            Err(message) => Err(Halt::Fault(Fault::Panicked(message))),
-        };
+        let ran = halted(caught(record, |record| episode.run(seam, files, record)));
         if !self.ended(record, ran)? {
             return Ok(());
         }
         let episode = &mut *self.episode;
-        let completed = match caught(record, |record| episode.complete(seam, files, record)) {
-            Ok(result) => result.map_err(Halt::from),
-            Err(message) => Err(Halt::Fault(Fault::Panicked(message))),
-        };
+        let completed = halted(caught(record, |record| {
+            episode.complete(seam, files, record)
+        }));
         self.ended(record, completed)?;
         Ok(())
     }
@@ -152,7 +147,6 @@ impl<C: Case> Closing<'_, '_, C> {
         files: &impl Files,
         record: &mut Record<'_>,
     ) {
-        record.disarm();
         self.late(record);
         let interrupted = self.interrupted;
         let episode = &mut *self.episode;
@@ -172,10 +166,7 @@ impl<C: Case> Closing<'_, '_, C> {
         let episode = &mut *self.episode;
         let progress = episode.progress();
         unconfirmed(&mut episode.section, &progress, fault.classed());
-        let running = episode
-            .case
-            .as_mut()
-            .is_some_and(|case| !matches!(case.ended(), Ok(Some(_))));
+        let running = episode.case.as_mut().is_some_and(running);
         if running {
             let reason = "cleanup failed before the case ended; it may still hold the devices";
             episode.insert("custody_unknown", Value::String(Text::from(reason)));
@@ -183,6 +174,7 @@ impl<C: Case> Closing<'_, '_, C> {
     }
 
     fn settle(&mut self, files: &impl Files, record: &mut Record<'_>) -> Result<bool, Stopped> {
+        debug_assert!(!record.is_armed());
         let episode = &mut *self.episode;
         let section = &episode.section;
         let doubt = section.get("fault_end_unconfirmed").is_some_and(truthy)
@@ -230,6 +222,7 @@ impl<C: Case> Closing<'_, '_, C> {
         record: &mut Record<'_>,
         err: &mut dyn Write,
     ) -> io::Result<bool> {
+        debug_assert!(!record.is_armed());
         let path = self.episode.receipt.clone();
         let mut taken: Option<Signal> = None;
         for write in 1..=WRITES {
@@ -300,7 +293,7 @@ impl<C: Case> Closing<'_, '_, C> {
                     .map_or_else(|| Text::from("None"), str_of),
             );
         }
-        writeln!(out, "{line}")?;
+        out.write_all(&encoded(&line))?;
         if written {
             writeln!(
                 err,
@@ -333,6 +326,25 @@ impl<C: Case> Closing<'_, '_, C> {
             _ => 2,
         }
     }
+}
+
+fn running<C: Case>(case: &mut C) -> bool {
+    match catch_unwind(AssertUnwindSafe(|| case.ended())) {
+        Ok(looked) => !matches!(looked, Ok(Some(_))),
+        Err(payload) => {
+            panicked(payload);
+            true
+        }
+    }
+}
+
+fn encoded(line: &Text) -> Vec<u8> {
+    let mut bytes = match line.to_os() {
+        Some(raw) => raw.into_encoded_bytes(),
+        None => line.to_string().into_bytes(),
+    };
+    bytes.push(b'\n');
+    bytes
 }
 
 fn unconfirmed(section: &mut Section, progress: &Progress, classed: Text) {
@@ -414,7 +426,7 @@ pub fn episode<S: Seam>(
     let written = closing.receipt(files, &mut record, err).map_err(lined)?;
     closing.lines(name, written, out, err).map_err(lined)?;
     let code = closing.code(quarantined);
-    Ok((code, state.section.clone()))
+    Ok((code, state.section))
 }
 
 fn lined(error: io::Error) -> Stopped {
