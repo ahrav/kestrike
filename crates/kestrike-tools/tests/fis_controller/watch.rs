@@ -301,7 +301,7 @@ fn lost_telemetry_failed_restoration_partial_injection_and_failed_start_earn_no_
         (
             "no volume status",
             Plan {
-                no_status: true,
+                status_raw: Some(Some(value(r#"{"VolumeStatuses": []}"#))),
                 ..Plan::default()
             },
             "not restored",
@@ -799,15 +799,6 @@ fn a_second_watch_of_one_episode_is_refused() {
     assert_eq!(calls.0, calls.1, "the refused watch makes no call");
 }
 
-/// Where to store a signal during the watch.
-#[derive(Clone, Copy, Debug)]
-enum During {
-    /// The call of this verb and count.
-    Call(&'static str, usize),
-    /// The first reading that answers a terminal state.
-    End,
-}
-
 /// A signal stored during a reading or a call that answered raises at the phase's read of the
 /// record behind it, before anything is recorded from the answer: the binding's `unbound_targets`
 /// from a mutated first reading, the `abort` from a stop, the `volume_status` from an impaired listing, and
@@ -816,7 +807,8 @@ enum During {
 #[test]
 fn a_signal_stored_during_an_answered_call_records_nothing_from_its_answer() {
     let other = || value(r#"["arn:aws:ec2:us-east-1:111122223333:volume/vol-0other"]"#);
-    let arms: [(&str, Plan, LanePlan, During); 4] = [
+    let run = ("running", "running");
+    let arms: [(&str, Plan, LanePlan, (&str, usize)); 4] = [
         (
             "the binding",
             Plan {
@@ -825,7 +817,7 @@ fn a_signal_stored_during_an_answered_call_records_nothing_from_its_answer() {
                 ..Plan::default()
             },
             LanePlan::default(),
-            During::Call("get-experiment", 1),
+            ("get-experiment", 1),
         ),
         (
             "the stop",
@@ -837,7 +829,7 @@ fn a_signal_stored_during_an_answered_call_records_nothing_from_its_answer() {
                 observe: vec!["restored"],
                 ..LanePlan::default()
             },
-            During::Call("stop-experiment", 1),
+            ("stop-experiment", 1),
         ),
         (
             "the listing",
@@ -846,20 +838,25 @@ fn a_signal_stored_during_an_answered_call_records_nothing_from_its_answer() {
                 ..Plan::default()
             },
             LanePlan::default(),
-            During::Call("describe-volume-status", 1),
+            ("describe-volume-status", 1),
         ),
-        ("the end", Plan::default(), LanePlan::default(), During::End),
+        (
+            "the end",
+            Plan {
+                gets: vec![run, run, ("completed", "completed")],
+                ..Plan::default()
+            },
+            LanePlan::default(),
+            ("get-experiment", 3),
+        ),
     ];
-    for (name, plan, lane, during) in arms {
+    for (name, plan, lane, (verb, count)) in arms {
         for signalled in [true, false] {
             let mut scene = Scene::new("watch-signal-answered", "fis-read-latency");
             let mut fis = scene.fis(plan.clone(), lane.clone());
             let store = delivered();
             if signalled {
-                match during {
-                    During::Call(verb, count) => fis.signal = Some((verb, count, store)),
-                    During::End => fis.signal_at_end = Some(store),
-                }
+                fis.signal = Some((verb, count, store));
             }
             let marks = (scene.mark("started"), scene.mark("ended"));
             let watched = scene.staged(&mut fis, STARTED, |episode, stage, _| {

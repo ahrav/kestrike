@@ -52,8 +52,6 @@ pub(crate) struct Plan {
     /// The fault action reports `failed` once the experiment ends `completed` or `stopped`.
     pub(crate) partial_on_terminal: bool,
     pub(crate) lost: Option<Lost>,
-    /// The first reading is lost.
-    pub(crate) flaky: bool,
     /// The first readings, by count, answer `get_raw`.
     pub(crate) raw_first_gets: usize,
     pub(crate) get_raw: Value,
@@ -78,8 +76,6 @@ pub(crate) struct Plan {
     /// The first status samples, by count, read `impaired`.
     pub(crate) impaired_samples: usize,
     pub(crate) volume_status: &'static str,
-    /// A status reply holds no row.
-    pub(crate) no_status: bool,
     /// Every status reply is this, none for a call that gives no reply.
     pub(crate) status_raw: Option<Option<Value>>,
 }
@@ -93,7 +89,6 @@ impl Default for Plan {
             partial: false,
             partial_on_terminal: false,
             lost: None,
-            flaky: false,
             raw_first_gets: 0,
             get_raw: Value::Null,
             lost_first_gets: 0,
@@ -107,7 +102,6 @@ impl Default for Plan {
             mutated: Vec::new(),
             impaired_samples: 0,
             volume_status: "ok",
-            no_status: false,
             status_raw: None,
         }
     }
@@ -315,7 +309,6 @@ pub(crate) struct Fis {
     stopped: Option<u64>,
     alarmed: bool,
     gets: usize,
-    flaked: bool,
     samples: usize,
     /// Every call's words, in order.
     pub(crate) log: Vec<Vec<OsString>>,
@@ -327,8 +320,6 @@ pub(crate) struct Fis {
     pub(crate) ended_at_samples: Vec<bool>,
     /// A signal to store during the call of this count, by verb, into this store.
     pub(crate) signal: Option<(&'static str, usize, &'static Delivered)>,
-    /// A signal to store during the first reading that answers a terminal state.
-    pub(crate) signal_at_end: Option<&'static Delivered>,
     /// During the reading of this count, the clock moves on to this time in nanoseconds.
     pub(crate) jump: Option<(usize, u64)>,
 }
@@ -343,14 +334,12 @@ impl Fis {
             stopped: None,
             alarmed: false,
             gets: 0,
-            flaked: false,
             samples: 0,
             log: Vec::new(),
             times: Vec::new(),
             lost: 0,
             ended_at_samples: Vec::new(),
             signal: None,
-            signal_at_end: None,
             jump: None,
         }
     }
@@ -423,10 +412,6 @@ impl Fis {
             Some(Lost::After(seconds)) if ran > seconds => return None,
             _ => {}
         }
-        if plan.flaky && !self.flaked {
-            self.flaked = true;
-            return None;
-        }
         let mut duration = plan.run_seconds.unwrap_or_else(|| declared(&template));
         if let Some(alarm) = plan.alarm_at_seconds
             && ran > alarm
@@ -493,30 +478,11 @@ impl Fis {
         let requested = at.map_or(Value::Null, |at| {
             Value::String(Text::from(shown(&words[at + 1])))
         });
-        let rows = if self.plan.no_status {
-            "[]".to_owned()
-        } else {
-            format!(
-                r#"[{{"VolumeId": {}, "VolumeStatus": {{"Status": "{status}"}}}}]"#,
-                json::line(&requested)
-            )
-        };
+        let rows = format!(
+            r#"[{{"VolumeId": {}, "VolumeStatus": {{"Status": "{status}"}}}}]"#,
+            json::line(&requested)
+        );
         Some(value(&format!(r#"{{"VolumeStatuses": {rows}}}"#)))
-    }
-}
-
-/// The `experiment.state.status` of a reading, where it is a string.
-fn experiment_status(got: &Value) -> Option<String> {
-    let mut at = got;
-    for key in ["experiment", "state", "status"] {
-        let Value::Object(fields) = at else {
-            return None;
-        };
-        at = fields.get(key)?;
-    }
-    match at {
-        Value::String(status) => status.to_str().map(str::to_owned),
-        _ => None,
     }
 }
 
@@ -664,17 +630,6 @@ impl Seam for Stage<'_> {
                     "get-experiment" => {
                         let got = fis.get(now);
                         fis.lost += usize::from(got.is_none());
-                        let ended =
-                            got.as_ref()
-                                .and_then(experiment_status)
-                                .is_some_and(|status| {
-                                    ["completed", "stopped", "failed", "cancelled"]
-                                        .iter()
-                                        .any(|state| status == *state)
-                                });
-                        if ended && let Some(delivered) = fis.signal_at_end.take() {
-                            delivered.deliver(Signal::Terminate);
-                        }
                         if let Some((at, to)) = fis.jump
                             && at == count
                         {

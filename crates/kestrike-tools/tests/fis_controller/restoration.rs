@@ -568,7 +568,7 @@ fn a_transient_telemetry_error_retries_and_a_refused_stop_is_recorded() {
     let mut scene = Scene::new("restore-flaky", "fis-read-latency");
     let mut fis = scene.fis(
         Plan {
-            flaky: true,
+            lost_first_gets: 1,
             ..Plan::default()
         },
         LanePlan::default(),
