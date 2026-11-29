@@ -1836,7 +1836,9 @@ fn blocks_and_positions_are_grouped_by_both_parts_of_their_keys() {
 }
 
 /// With no candidate block declared and none run, every rule over the candidate contrasts holds of
-/// none, and the comparison passes. With two declared and none run it is inconclusive.
+/// none. The two null blocks are complete, number `null_blocks` and give a band of 0 within the
+/// tolerance, so the comparison passes. With two candidate blocks declared and none run it is
+/// inconclusive.
 #[test]
 fn no_candidate_block_declared_and_none_run_passes() {
     let runs: Vec<Run> = equal_runs().into_iter().filter(|run| run.null).collect();
