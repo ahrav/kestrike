@@ -123,7 +123,7 @@ pub fn publish(
     data: &[u8],
 ) -> Result<(), Unwritten> {
     let failed = |step| move |error| Unwritten::Failed { step, error };
-    if !one_component(name) {
+    if !crate::paths::single(name) {
         let error = io::Error::new(
             io::ErrorKind::InvalidInput,
             "a mark's name is one path component",
@@ -167,15 +167,6 @@ pub fn publish(
         });
     }
     Ok(())
-}
-
-fn one_component(name: &OsStr) -> bool {
-    let bytes = name.as_encoded_bytes();
-    !bytes.is_empty()
-        && bytes != b"."
-        && bytes != b".."
-        && !bytes.contains(&b'/')
-        && !bytes.contains(&0)
 }
 
 /// Syncs the entries of `directory`, opened following a link. On storage that honors a directory's

@@ -7,8 +7,9 @@
 //!
 //! The scanned source is each production file under `src/host_stop/`, `src/host_stop_controller/`,
 //! `src/gameday/` and the tool's root `src/tools/host_stop_controller/`: every `.rs` file there but
-//! the unit test files (`*_tests.rs`) and the test support of `src/gameday/`. A `use` item names no
-//! call, so the counts below pass over the tokens between `use` and its `;`.
+//! the unit test files (`*_tests.rs`) and the two test-only files `src/gameday/test_support.rs` and
+//! `src/gameday/window_controls.rs`, which `src/gameday/mod.rs` declares under `cfg(test)`. A `use` item
+//! names no call, so the counts below pass over the tokens between `use` and its `;`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,12 @@ const FIVE: [(&str, &str); 5] = [
     ("ec2", "describe-instances"),
     ("ec2", "stop-instances"),
     ("sts", "get-caller-identity"),
+];
+
+/// The test-only files the scan passes over, by their paths below the package.
+const TEST_ONLY: [&str; 2] = [
+    "src/gameday/test_support.rs",
+    "src/gameday/window_controls.rs",
 ];
 
 const DIRECTORIES: [&str; 4] = [
@@ -112,22 +119,24 @@ fn scanned() -> Vec<Source> {
     files.sort();
     files
         .into_iter()
-        .filter(|path| {
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("");
-            !name.ends_with("_tests.rs") && name != "test_support.rs"
-        })
-        .map(|path| Source {
-            path: path
+        .filter_map(|path| {
+            let rel = path
                 .strip_prefix(package())
                 .expect("under the package")
                 .to_string_lossy()
-                .into_owned(),
-            tokens: tokens(&fs::read_to_string(&path).expect("the source reads")),
+                .into_owned();
+            is_scanned(&rel).then(|| Source {
+                tokens: tokens(&fs::read_to_string(&path).expect("the source reads")),
+                path: rel,
+            })
         })
         .collect()
+}
+
+/// Whether the file at `rel`, a path below the package, is production source: no unit test file
+/// (`*_tests.rs`) and none of [`TEST_ONLY`].
+fn is_scanned(rel: &str) -> bool {
+    !rel.ends_with("_tests.rs") && !TEST_ONLY.contains(&rel)
 }
 
 fn ident(token: Option<&Token>, name: &str) -> bool {
@@ -665,6 +674,39 @@ fn the_call_sites_are_the_five_calls() {
             .any(|s| s.path == "src/host_stop_controller/controller.rs")
     );
     five_calls(&sources).unwrap_or_else(|failed| panic!("{failed}"));
+}
+
+/// The scan passes over the unit test files and the two test-only files by their whole paths, which
+/// `src/gameday/mod.rs` declares under `cfg(test)`; a file of either name elsewhere is scanned.
+#[test]
+fn the_scan_passes_over_the_test_only_files_alone() {
+    for rel in TEST_ONLY {
+        assert!(!is_scanned(rel), "{rel}");
+        let name = rel.rsplit('/').next().expect("a file name");
+        let module = name.strip_suffix(".rs").expect("a Rust file");
+        let root =
+            fs::read_to_string(package().join("src/gameday/mod.rs")).expect("the source reads");
+        assert!(
+            root.contains(&format!("#[cfg(test)]\nmod {module};\n")),
+            "{rel} is declared under cfg(test)"
+        );
+    }
+    for rel in [
+        "src/host_stop/test_support.rs",
+        "src/host_stop_controller/window_controls.rs",
+        "src/gameday/more/test_support.rs",
+        "src/gameday/window.rs",
+    ] {
+        assert!(is_scanned(rel), "{rel}");
+    }
+    assert!(!is_scanned("src/gameday/window_tests.rs"));
+    let paths: Vec<String> = scanned().into_iter().map(|source| source.path).collect();
+    assert!(paths.iter().any(|path| path == "src/gameday/window.rs"));
+    assert!(
+        TEST_ONLY
+            .iter()
+            .all(|rel| !paths.iter().any(|path| path == rel))
+    );
 }
 
 /// The seam `System` is named once, where the tool's root builds the seam, and the one `launch`

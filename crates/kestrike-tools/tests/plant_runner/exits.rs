@@ -856,18 +856,44 @@ fn a_work_line_that_cannot_be_written_ends_the_run_with_exit_4() {
     assert!(!fx.score.exists());
 }
 
-/// A standard error that refuses the first progress line ends the run after its cleanup: exit 4, the
-/// plant's worktree removed and unlisted, and no score.
+/// `ended` waits at most 20 s for `child` and returns its status; past that it kills the child and
+/// fails with `what`.
+fn ended(child: &mut std::process::Child, what: &str) -> std::process::ExitStatus {
+    const BOUND: std::time::Duration = std::time::Duration::from_secs(20);
+    let end = std::time::Instant::now() + BOUND;
+    loop {
+        if let Some(status) = child.try_wait().expect("the wait succeeds") {
+            return status;
+        }
+        if std::time::Instant::now() > end {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{what} within {BOUND:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// A standard error that refuses the first progress line ends the run after its cleanup: exit 4, each
+/// plant's worktree removed and unlisted, and no score. The line is that of `p-stale`, whose patch
+/// does not apply; `p-miss`, whose patch applies, waits for its proof, and the run starts no proof
+/// rerun and no `campaign` call after the refused line. The case closes its end of the pipe once the
+/// run holds its first apply check, which follows the work line, so the line it reads is in the pipe
+/// and the write that is refused is a progress line's.
 #[test]
 fn a_progress_line_that_cannot_be_written_ends_the_run_after_its_cleanup() {
     let mut fx = Fixture::new();
-    let gate = fx.scratch.join("gate");
+    let (arrived, gate) = (fx.scratch.join("arrived"), fx.scratch.join("gate"));
     let (name, path) = fx.git_shim(
         "--check",
-        &format!("while [ ! -e '{}' ]; do sleep 0.02; done", gate.display()),
+        &format!(
+            ": > '{}'; while [ ! -e '{}' ]; do sleep 0.02; done",
+            arrived.display(),
+            gate.display()
+        ),
     );
     let env = fx.environment(&[(name, path.as_str())]);
-    let args = fx.args(&["p-stale"], &[], None);
+    let args = fx.args(&["p-miss", "p-stale"], &[], None);
     let repo = fx.repo.clone();
     let mut child = fx
         .command(&args, &env, &repo)
@@ -875,18 +901,274 @@ fn a_progress_line_that_cannot_be_written_ends_the_run_after_its_cleanup() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("the tool starts");
+    marked(&mut child, &arrived, &|| true);
+    assert!(
+        fx.work.join("plants/p-miss/tree").exists(),
+        "the run holds its first apply check, with that plant's worktree added"
+    );
     let mut err = std::io::BufReader::new(child.stderr.take().expect("a pipe"));
     let mut line = String::new();
     std::io::BufRead::read_line(&mut err, &mut line).expect("the work line reads");
     assert!(line.starts_with("work: "), "{line}");
     drop(err);
     std::fs::write(&gate, "").expect("the gate opens");
-    let status = child.wait().expect("the tool ends");
+    let status = ended(&mut child, "the tool ends after the refused line");
     assert_eq!(status.code(), Some(4));
-    assert!(!fx.work.join("plants/p-stale/tree").exists());
+    let listed = fx.git(&["worktree", "list", "--porcelain"]);
+    for plant in ["p-miss", "p-stale"] {
+        assert!(!fx.work.join("plants").join(plant).join("tree").exists());
+        assert!(!listed.contains(plant), "{listed}");
+    }
+    assert!(fx.proof_log().is_empty(), "no proof reran after the line");
+    assert!(fx.calls(&[]).is_empty(), "no `campaign` call followed");
+    assert!(!fx.score.exists());
+}
+
+/// `filled` writes `x` bytes to the FIFO at `path` through a descriptor of its own that waits for no
+/// room, first in pages and then byte by byte, until the pipe takes no further byte, and returns the
+/// count. The descriptor the tool writes through keeps its blocking mode.
+fn filled(path: &std::path::Path) -> usize {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut writer = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .expect("the FIFO opens for a writer that does not wait");
+    let mut count = 0;
+    for size in [4096, 1] {
+        loop {
+            match writer.write(&[b'x'; 4096][..size]) {
+                Ok(written) => count += written,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("the pipe is filled: {error}"),
+            }
+        }
+    }
+    count
+}
+
+/// `fifo` makes a FIFO in the fixture's scratch directory for the tool's standard error and opens
+/// both of its ends at once through one descriptor that waits for nothing, which the case holds so
+/// the pipe keeps a reader that reads only when the case does.
+fn fifo(fx: &Fixture) -> (std::path::PathBuf, std::fs::File) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let pipe = fx.scratch.join("tool.err.fifo");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .expect("mkfifo starts");
+    assert!(made.success(), "the FIFO is made");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&pipe)
+        .expect("a FIFO opens for both ends at once");
+    (pipe, held)
+}
+
+/// `drained` reads what the pipe behind `held` holds.
+fn drained(held: &mut std::fs::File) -> Vec<u8> {
+    use std::io::Read;
+    let mut written = Vec::new();
+    match held.read_to_end(&mut written) {
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => written,
+        other => panic!("the pipe is read until it is empty: {other:?}"),
+    }
+}
+
+/// `childless` holds once the process `pid` has no child, read from the kernel's list of its main
+/// thread's children; a list that cannot be read fails the case.
+fn childless(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+        .expect("the kernel lists the children of the tool's main thread")
+        .trim()
+        .is_empty()
+}
+
+/// `marked` waits at most 20 s until `path` stands and `ready` holds; where the tool exits first or
+/// the time passes, it kills and reaps the tool and fails.
+fn marked(child: &mut std::process::Child, path: &std::path::Path, ready: &dyn Fn() -> bool) {
+    const BOUND: std::time::Duration = std::time::Duration::from_secs(20);
+    let end = std::time::Instant::now() + BOUND;
+    while !(path.exists() && ready()) {
+        let exited = child.try_wait().expect("the wait succeeds");
+        if exited.is_some() || std::time::Instant::now() > end {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "no {} within {BOUND:?}: the tool {exited:?}",
+                path.display()
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// A progress line that finds standard error full waits for room and reads the signal record while
+/// it waits: SIGTERM ends the wait, the run removes its worktree and exits 143 within the bound, and
+/// the line is not written. Standard error is a FIFO the case holds open at both ends and never reads
+/// until the tool has exited. A `git` shim holds the apply check until the pipe is full to its last
+/// byte, and the signal goes once that check has ended and the tool has no child, when the tool's next
+/// step is the plant's progress line.
+#[test]
+fn a_progress_line_that_waits_on_a_full_pipe_ends_on_a_signal_after_the_cleanup() {
+    let mut fx = Fixture::new();
+    let (arrived, gate, checked) = (
+        fx.scratch.join("arrived"),
+        fx.scratch.join("gate"),
+        fx.scratch.join("checked"),
+    );
+    let (name, path) = fx.git_shim(
+        "--check",
+        &format!(
+            ": > '{}'; while [ ! -e '{}' ]; do sleep 0.02; done; \"$real\" \"$@\"; code=$?; \
+             : > '{}'; exit $code",
+            arrived.display(),
+            gate.display(),
+            checked.display()
+        ),
+    );
+    let (pipe, mut held) = fifo(&fx);
+    let env = fx.environment(&[(name, path.as_str())]);
+    let args = fx.args(&["p-stale"], &[], None);
+    let repo = fx.repo.clone();
+    let mut child = fx
+        .command(&args, &env, &repo)
+        .stdout(std::process::Stdio::null())
+        .stderr(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&pipe)
+                .expect("the FIFO opens for the tool's writes"),
+        )
+        .spawn()
+        .expect("the tool starts");
+    marked(&mut child, &arrived, &|| true);
+    let fill = filled(&pipe);
+    assert!(fill > 0, "the pipe took the fill");
+    std::fs::write(&gate, "").expect("the gate opens");
+    let pid = child.id();
+    marked(&mut child, &checked, &|| childless(pid));
+    let tree = fx.work.join("plants/p-stale/tree");
+    assert!(
+        tree.exists(),
+        "the plant's worktree stands while the line waits"
+    );
+    // SAFETY: `kill` takes two integers and touches no memory of the caller; the child is held
+    // unreaped, so its process id names it alone.
+    let sent = unsafe {
+        libc::kill(
+            libc::pid_t::try_from(pid).expect("a pid fits"),
+            libc::SIGTERM,
+        )
+    };
+    assert_eq!(sent, 0, "the signal is sent");
+    let status = ended(&mut child, "the tool ends after the signal");
+    assert_eq!(status.code(), Some(143), "{status:?}");
+    assert!(!tree.exists(), "the run removed its worktree");
     let listed = fx.git(&["worktree", "list", "--porcelain"]);
     assert!(!listed.contains("p-stale"), "{listed}");
     assert!(!fx.score.exists());
+    let written = drained(&mut held);
+    let work = format!("work: {}\n", fx.work.display());
+    assert_eq!(
+        String::from_utf8_lossy(&written[..work.len()]),
+        work,
+        "the work line stands first"
+    );
+    assert_eq!(
+        written[work.len()..],
+        vec![b'x'; fill][..],
+        "the pipe holds the fill alone after the work line: no progress line was written"
+    );
+}
+
+/// The line of a failure that ends the run waits for room on standard error once the cleanup has run,
+/// and a signal ends that wait: the run exits 143 within the bound and the line is not written. A
+/// proof rerun leaves at the proof's target a link into a directory the run cannot search, which
+/// fails the run at the proof's release and again in the cleanup; a `git` shim holds the release's
+/// worktree removal, after the plant's proof line, until the pipe is full to its last byte. The signal
+/// goes once both worktrees are gone and the tool has no child, when the tool's next step is the
+/// failure's line. Root searches a directory of mode 0, so the case returns early for root.
+#[test]
+fn a_failure_line_that_waits_on_a_full_pipe_ends_on_a_signal() {
+    if super::repository::is_root() {
+        return;
+    }
+    let mut fx = Fixture::new();
+    let locked = fx.scratch.join("locked");
+    std::fs::create_dir(&locked).expect("made");
+    super::repository::chmod(&locked, 0);
+    let (arrived, gate) = (fx.scratch.join("arrived"), fx.scratch.join("gate"));
+    let (name, path) = fx.git_shim(
+        "remove",
+        &format!(
+            ": > '{}'; while [ ! -e '{}' ]; do sleep 0.02; done",
+            arrived.display(),
+            gate.display()
+        ),
+    );
+    let (pipe, mut held) = fifo(&fx);
+    let inside = locked.join("inside").display().to_string();
+    let env = fx.environment(&[
+        (name, path.as_str()),
+        ("STANDIN_LINK_TARGET_IN", "pass"),
+        ("STANDIN_LINK_TARGET_TO", &inside),
+    ]);
+    let args = fx.args(&["p-miss"], &[], None);
+    let repo = fx.repo.clone();
+    let mut child = fx
+        .command(&args, &env, &repo)
+        .stdout(std::process::Stdio::null())
+        .stderr(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&pipe)
+                .expect("the FIFO opens for the tool's writes"),
+        )
+        .spawn()
+        .expect("the tool starts");
+    marked(&mut child, &arrived, &|| true);
+    let fill = filled(&pipe);
+    assert!(fill > 0, "the pipe took the fill");
+    std::fs::write(&gate, "").expect("the gate opens");
+    let pid = child.id();
+    let trees = [
+        fx.work.join("plants/p-miss/tree"),
+        fx.work.join("proof/tree"),
+    ];
+    marked(&mut child, &gate, &|| {
+        trees.iter().all(|tree| !tree.exists()) && childless(pid)
+    });
+    // SAFETY: `kill` takes two integers and touches no memory of the caller; the child is held
+    // unreaped, so its process id names it alone.
+    let sent = unsafe {
+        libc::kill(
+            libc::pid_t::try_from(pid).expect("a pid fits"),
+            libc::SIGTERM,
+        )
+    };
+    assert_eq!(sent, 0, "the signal is sent");
+    let status = ended(&mut child, "the tool ends after the signal");
+    assert_eq!(status.code(), Some(143), "{status:?}");
+    assert!(!fx.score.exists());
+    let lines = format!(
+        "work: {}\np-miss: proof {{'head': 0, 'plant': 1}}\n",
+        fx.work.display()
+    );
+    let written = drained(&mut held);
+    assert_eq!(
+        String::from_utf8_lossy(&written[..lines.len()]),
+        lines,
+        "the work line and the proof's line stand first"
+    );
+    assert_eq!(
+        written[lines.len()..],
+        vec![b'x'; fill][..],
+        "the pipe holds the fill alone after them: the failure's line was not written"
+    );
 }
 
 /// The help goes to standard output with exit 0 and nothing on standard error, for both flags; a
@@ -946,6 +1228,43 @@ fn a_read_only_standard_output_refuses_the_score_s_lines_and_exits_120() {
     assert_eq!(std::fs::read_to_string(&sink).expect("reads"), "");
 }
 
+/// A standard error that is closed when the tool starts takes the run's lines and discards them: the
+/// run goes on, writes its score, prints the score's lines on standard output and keeps its own exit.
+/// The help with standard output closed exits 0.
+#[test]
+fn a_standard_stream_closed_at_the_start_discards_its_lines_and_the_run_keeps_its_exit() {
+    use std::os::unix::process::CommandExt;
+    let closed = |command: &mut std::process::Command, descriptor: i32| {
+        // SAFETY: the hook runs in the forked child before `exec` and calls only `close`, which is
+        // async-signal-safe, on a standard descriptor of that child.
+        unsafe {
+            command.pre_exec(move || {
+                libc::close(descriptor);
+                Ok(())
+            });
+        }
+    };
+    let mut fx = Fixture::new();
+    let args = fx.args(&["p-miss"], &[], None);
+    let env = fx.environment(&[]);
+    let repo = fx.repo.clone();
+    let mut run = fx.command(&args, &env, &repo);
+    run.stdout(std::process::Stdio::piped());
+    closed(&mut run, libc::STDERR_FILENO);
+    let output = run.output().expect("the tool starts");
+    assert_eq!(output.status.code(), Some(0), "{:?}", output.status);
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        printed.lines().next(),
+        Some(fx.sentence().as_str()),
+        "{printed}"
+    );
+    assert!(printed.contains("p-miss: missed"), "{printed}");
+    let mut help = fx.command(&["--help".into()], &env, &repo);
+    closed(&mut help, libc::STDOUT_FILENO);
+    assert_eq!(help.status().expect("the tool starts").code(), Some(0));
+}
+
 /// A standard output past the soft file size limit refuses the score's lines with `EFBIG`, which ends
 /// no process: the score stands and the tool exits 120.
 #[test]
@@ -959,24 +1278,11 @@ fn a_standard_output_past_the_file_size_limit_refuses_the_score_s_lines_and_exit
         .append(true)
         .open(&sink)
         .expect("opens");
-    let output = std::process::Command::new("sh")
-        .args([
-            "-c",
-            "ulimit -f 1000; exec \"$@\"",
-            "sh",
-            super::fixture::BINARY,
-        ])
-        .arg(&fx.repo)
-        .arg("plant-runner")
-        .args(&args)
-        .current_dir(&fx.repo)
-        .env_clear()
-        .envs(env.iter().cloned())
-        .stdin(std::process::Stdio::null())
-        .stdout(out)
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .expect("the tool starts");
+    let repo = fx.repo.clone();
+    let mut command = fx.command(&args, &env, &repo);
+    command.stdout(out).stderr(std::process::Stdio::piped());
+    super::fixture::limit_file_size(&mut command, 500 * 1024);
+    let output = command.output().expect("the tool starts");
     assert_eq!(
         output.status.code(),
         Some(120),

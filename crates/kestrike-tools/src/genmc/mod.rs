@@ -5,10 +5,12 @@ pub mod case;
 pub mod correspondence;
 pub mod evidence;
 pub mod input;
+pub mod names;
 pub mod refusal;
 pub mod sources;
 pub mod transcription;
 
+pub use names::{check_names, is_case_name, name_refusal};
 pub use sources::{
     INCLUDED, WALK_DEPTH, bodies, code, is_file, lexeme_text, no_nul, normalized, package_sources,
     read_source, read_text, under_target, walk,
