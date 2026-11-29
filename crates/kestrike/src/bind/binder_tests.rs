@@ -3279,13 +3279,13 @@ fn a_combined_bind_refused_by_the_eni_restores_the_controller() {
 }
 
 /// A guest's emulated controller: QEMU's NVMe model and PCI identity.
-const GUEST: ControllerIdentity = ControllerIdentity {
+pub(super) const GUEST: ControllerIdentity = ControllerIdentity {
     model: "QEMU NVMe Ctrl",
     pci: (0x1b36, 0x0010),
 };
 
 /// The fixture with its volume's controller retyped as [`GUEST`].
-fn guest_fixture() -> Fixture {
+pub(super) fn guest_fixture() -> Fixture {
     let fixture = Fixture::new(4096);
     fixture.file(
         "sys/class/nvme/nvme1/model",
@@ -3296,7 +3296,11 @@ fn guest_fixture() -> Fixture {
     fixture
 }
 
-fn guest_binder(fixture: &Fixture, controller: ControllerIdentity) -> Binder<FakeKernel> {
+/// A binder over `fixture` whose host expects `controller`.
+pub(super) fn guest_binder(
+    fixture: &Fixture,
+    controller: ControllerIdentity,
+) -> Binder<FakeKernel> {
     Binder {
         host: fixture.host.clone().expecting(controller),
         ..new_binder(fixture)

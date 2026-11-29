@@ -114,6 +114,8 @@ pub(crate) mod authority_tests;
 mod binder;
 #[cfg(test)]
 mod binder_tests;
+#[cfg(test)]
+mod changed_pci_identity_tests;
 mod changes;
 mod checkpoint;
 #[cfg(test)]
@@ -125,6 +127,8 @@ mod eni;
 mod eni_preflight_tests;
 #[cfg(test)]
 mod eni_tests;
+#[cfg(test)]
+mod expected_identity_tests;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
@@ -156,6 +160,8 @@ mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
 mod release_replay_tests;
+#[cfg(test)]
+mod release_retry_record_tests;
 #[cfg(test)]
 mod reloaded_module_tests;
 #[cfg(test)]
