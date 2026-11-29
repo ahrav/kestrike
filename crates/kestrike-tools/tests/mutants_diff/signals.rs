@@ -7,8 +7,9 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kestrike_tools::args::Parsed;
 use kestrike_tools::json::Value;
@@ -250,8 +251,14 @@ fn raise(signal: i32) {
     assert_eq!(unsafe { libc::raise(signal) }, 0);
 }
 
-fn window_sleeper() -> String {
-    format!("600.375{}", std::process::id())
+fn window_sleeper() -> &'static str {
+    static TAG: OnceLock<String> = OnceLock::new();
+    TAG.get_or_init(|| {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.subsec_nanos());
+        format!("600.375{}{nanos:09}", std::process::id())
+    })
 }
 
 /// `sleeper_runs` holds while a process runs the spawn window's sleeper.
@@ -284,13 +291,17 @@ fn spawn_window(window: &str) {
     let place = PathBuf::from(std::env::var_os(PLACE).expect("the place is given"));
     mutants_diff::install_handlers().expect("the handlers install");
     let mask = place.join(format!("{window}.mask"));
-    let script = format!(
-        "trap 'printf TERM > \"{0}.term\"; exit 143' TERM; grep '^SigBlk:' /proc/self/status > '{0}.tmp' && \
-         mv '{0}.tmp' '{0}'; sleep {1} & wait",
-        mask.display(),
-        window_sleeper()
-    );
-    let argv = [OsStr::new("sh"), OsStr::new("-c"), OsStr::new(&script)];
+    let script = "trap 'printf TERM > \"$1.term\"; exit 143' TERM; \
+                  grep '^SigBlk:' /proc/self/status > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; \
+                  sleep \"$2\" & wait";
+    let argv = [
+        OsStr::new("sh"),
+        OsStr::new("-c"),
+        OsStr::new(script),
+        OsStr::new("sh"),
+        mask.as_os_str(),
+        OsStr::new(window_sleeper()),
+    ];
     let (stdout, stderr) = (
         place.join(format!("{window}.out")),
         place.join(format!("{window}.err")),
@@ -299,22 +310,27 @@ fn spawn_window(window: &str) {
     let (sent, signaled) = std::sync::mpsc::channel();
     if window == "before" {
         raise(libc::SIGTERM);
-        sent.send(Instant::now()).expect("the time is sent");
+        sent.send(Some(Instant::now())).expect("the time is sent");
     } else {
         let mask = mask.clone();
         thread::spawn(move || {
             let start = Instant::now();
-            while !mask.exists() && start.elapsed() < MARKER_LIMIT {
+            let ready = || mask.exists() && sleeper_runs();
+            while !ready() && start.elapsed() < MARKER_LIMIT {
                 thread::sleep(Duration::from_millis(10));
             }
-            sent.send(Instant::now()).expect("the time is sent");
+            sent.send(ready().then(Instant::now))
+                .expect("the time is sent");
             // SAFETY: `kill` and `getpid` take and return integers.
             unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
         });
     }
     let ended = mutants_diff::supervise(&INTERRUPT, &argv, &stdout, &stderr, None, &env);
-    let elapsed = signaled.recv().expect("the signal time arrives").elapsed();
+    let signaled = signaled.recv().expect("the signal time arrives");
     let stop = ended.expect_err("the recorded signal stops the child");
+    let elapsed = signaled
+        .expect("the mask and the sleeper stood before the signal")
+        .elapsed();
     assert_eq!(
         (stop.code(), stop.reason().to_string()),
         (1, format!("interrupted by signal {}", libc::SIGTERM))
@@ -434,4 +450,49 @@ fn the_window_variables_over_an_empty_directory_still_start_each_window() {
         let stdout = ran.passed();
         assert_eq!(stdout.matches(PASSED).count(), windows, "{}", ran.shown);
     }
+}
+
+struct Sleeper(std::process::Child);
+
+impl Sleeper {
+    fn start(tag: &str) -> Self {
+        let child = Command::new("sleep")
+            .arg(tag)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("the sleeper starts");
+        Self(child)
+    }
+}
+
+impl Drop for Sleeper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn the_window_s_sleeper_is_told_from_the_sleeper_of_another_start() {
+    let within = |runs: bool| {
+        let start = Instant::now();
+        while sleeper_runs() != runs && start.elapsed() < MARKER_LIMIT {
+            thread::sleep(Duration::from_millis(10));
+        }
+        sleeper_runs() == runs
+    };
+    let decoy = Sleeper::start(&format!("600.375{}", std::process::id()));
+    let decoy_runs = Path::new("/proc").join(decoy.0.id().to_string());
+    assert!(decoy_runs.exists(), "the other start's sleeper runs");
+    assert!(
+        !sleeper_runs(),
+        "the other start's sleeper is not this one's"
+    );
+    let own = Sleeper::start(window_sleeper());
+    assert!(within(true), "this start's sleeper is seen while it runs");
+    drop(own);
+    assert!(within(false), "this start's sleeper is gone");
+    assert!(decoy_runs.exists(), "the other start's sleeper still runs");
 }

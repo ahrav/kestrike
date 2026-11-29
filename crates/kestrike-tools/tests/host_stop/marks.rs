@@ -557,6 +557,15 @@ fn a_directory_sync_opens_and_syncs_the_directory() {
     assert_eq!(missing.raw_os_error(), Some(libc::ENOENT));
 }
 
+const CUTS: [(&str, bool); 5] = [
+    ("link", false),
+    ("file sync", true),
+    ("directory sync", true),
+    ("removal", true),
+    ("removal sync", false),
+];
+pub(super) const KILLS: usize = MARKS.len() * CUTS.len();
+
 const KILL_CASE: &str =
     "host_stop::marks::a_kill_before_the_link_leaves_no_entry_and_after_it_the_mark_stands";
 
@@ -621,18 +630,12 @@ fn paused(writer: &mut Child, ready: &Path, log: &Path) {
 #[test]
 fn a_kill_before_the_link_leaves_no_entry_and_after_it_the_mark_stands() {
     if let Some((window, place)) = window() {
-        paused_write(&window, Path::new(&place));
+        paused_write(&window, &place);
         return;
     }
     let scratch = Scratch::new("marks-kill");
     for mark in MARKS {
-        for (cut, stands) in [
-            ("link", false),
-            ("file sync", true),
-            ("directory sync", true),
-            ("removal", true),
-            ("removal sync", false),
-        ] {
+        for (cut, stands) in CUTS {
             let place = scratch.dir(&format!("{mark}-{}", cut.replace(' ', "-")));
             let marks = place.join("marks");
             fs::create_dir(&marks).expect("the mark directory is made");
@@ -674,14 +677,9 @@ fn a_mark_has_mode_0644_under_an_umask_of_0() {
         };
         assert_eq!(umask(), mask);
         for mark in MARKS {
-            let path = Path::new(&place).join(file_name(mark));
-            publish(
-                &Disk,
-                Path::new(&place),
-                OsStr::new(&file_name(mark)),
-                &bytes_of(mark),
-            )
-            .expect("the mark is written");
+            let path = place.join(file_name(mark));
+            publish(&Disk, &place, OsStr::new(&file_name(mark)), &bytes_of(mark))
+                .expect("the mark is written");
             let mode = fs::metadata(&path).expect("stands").permissions().mode() & 0o777;
             assert_eq!(mode, expected, "{mark}");
         }

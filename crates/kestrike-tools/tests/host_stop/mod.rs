@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use kestrike_tools::host_stop::{Disk, Files, Links};
 use kestrike_tools::temp_dir::make_temp_dir;
 
-use crate::restart::{expect_child, started_again, without_token};
+use crate::restart::{expect_child, own_proc, started_again, without_token};
 
 /// The variable that names the window a re-started test executable runs.
 const ROLE: &str = "HOST_STOP_WINDOW";
@@ -75,12 +75,7 @@ fn listing(directory: &Path) -> Vec<String> {
 /// It panics unless `/proc/self` reads as this process's id, as a `/proc` of this process's own
 /// namespace does.
 fn gone(pid: u32) -> bool {
-    let own = fs::read_link("/proc/self").expect("/proc names this process");
-    assert_eq!(
-        own,
-        Path::new(&std::process::id().to_string()),
-        "/proc lists the processes of this process's namespace"
-    );
+    own_proc();
     match fs::symlink_metadata(Path::new("/proc").join(pid.to_string())) {
         Ok(_) => false,
         Err(error) if error.kind() == io::ErrorKind::NotFound => true,
@@ -361,7 +356,7 @@ const PARENTS: [(&str, usize); 9] = [
     ),
     (
         "host_stop::marks::a_kill_before_the_link_leaves_no_entry_and_after_it_the_mark_stands",
-        30,
+        marks::KILLS,
     ),
     (
         "host_stop::marks::a_mark_has_mode_0644_under_an_umask_of_0",

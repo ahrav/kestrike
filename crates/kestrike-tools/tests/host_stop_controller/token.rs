@@ -1,12 +1,8 @@
-//! The host stop controller's cases reach the [`crate::restart`] helpers `expect_child`,
-//! `started_again` and `unclaimed` through this module.
-
 use std::fs;
 
 use super::listing_top;
 use crate::host_stop_support::Scratch;
-use crate::restart::{TOKEN, claimed};
-pub(crate) use crate::restart::{expect_child, started_again, unclaimed};
+use crate::restart::{TOKEN, claimed, expect_child, unclaimed};
 
 /// A directory with no token names no child, and neither does a missing one; a directory with the
 /// token names a child once, and the token is gone after it. An entry at the token's name that

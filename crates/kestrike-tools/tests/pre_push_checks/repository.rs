@@ -9,7 +9,6 @@ use std::fs::{self, DirBuilder};
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::OnceLock;
 
 use crate::restart::{expect_child, started_again, unclaimed};
 
@@ -24,10 +23,7 @@ pub const STUB: &str = "import sys\nsys.exit(0)\n";
 
 /// `child` returns the row's values when this process is the child of a row.
 pub fn child() -> Option<Values> {
-    static CLAIM: OnceLock<bool> = OnceLock::new();
-    CLAIM
-        .get_or_init(|| started_again(ROLE).is_some())
-        .then_some(Values)
+    started_again(ROLE).map(|_| Values)
 }
 
 /// The values a row passed to its child.

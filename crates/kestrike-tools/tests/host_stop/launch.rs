@@ -707,7 +707,7 @@ const EMPTY_CASE: &str = "host_stop::launch::an_empty_path_entry_names_the_worki
 #[test]
 fn an_empty_path_entry_names_the_working_directory() {
     if let Some((_, place)) = window() {
-        let bin = Path::new(&place);
+        let bin = place.as_path();
         let pid = bin
             .parent()
             .expect("the stand-in's directory has a parent")

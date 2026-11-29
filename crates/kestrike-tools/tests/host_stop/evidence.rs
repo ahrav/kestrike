@@ -38,7 +38,7 @@ fn held_twice(place: &Path) {
 #[test]
 fn a_second_holder_is_refused_and_the_lock_frees_on_drop() {
     if let Some((_, place)) = window() {
-        held_twice(Path::new(&place));
+        held_twice(&place);
         return;
     }
     let scratch = Scratch::new("lock");

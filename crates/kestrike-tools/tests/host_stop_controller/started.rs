@@ -32,9 +32,9 @@ use crate::host_stop_support::{
     BLOCKS, Scratch, TARGET, gd2_mut, json, met, object, operator, package, rewrite, set, tree,
     value,
 };
-pub(crate) use crate::restart::bounded;
 use crate::restart::{
-    Start, shell_token, started_again, started_by_shell, with_shell_token, without_token,
+    Start, bounded, role_needs_its_token, shell_token, started_again, started_by_shell,
+    without_token,
 };
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -815,13 +815,10 @@ fn the_apart_variable_over_an_empty_directory_still_starts_the_child() {
 
 #[test]
 fn the_role_variable_starts_a_stand_in_only_with_the_token_of_its_start() {
-    without_token(&case_id(module_path!(), "stand_in_aws"), &[ROLE]).passed();
-    let started = with_shell_token(&case_id(module_path!(), "stand_in_aws"), &[ROLE], ROLE);
-    assert_eq!(started.output.status.code(), Some(101), "{}", started.shown);
-    assert!(
-        started.shown.contains("the stand-in counts the words"),
-        "{}",
-        started.shown
+    role_needs_its_token(
+        &case_id(module_path!(), "stand_in_aws"),
+        &[ROLE],
+        ROLE,
+        "the stand-in counts the words",
     );
-    assert_eq!(started.left, Vec::<String>::new(), "{}", started.shown);
 }

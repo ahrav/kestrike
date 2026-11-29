@@ -22,7 +22,7 @@ use kestrike_tools::temp_dir::{TempDirError, make_temp_dir};
 pub use crate::pre_push_checks::push::executable;
 
 use super::standins;
-use crate::restart::{shell_token, started_by_shell, with_shell_token, without_token};
+use crate::restart::{role_needs_its_token, shell_token, started_by_shell};
 
 pub const TEST: &str = "storage::device::table_tests::a_poll_reports_each_completion_once";
 pub const EXPECT: &str = "a poll counts that completion as delivered";
@@ -1167,13 +1167,5 @@ impl Place {
 
 #[test]
 fn the_role_variable_starts_a_run_only_with_the_token_of_its_start() {
-    without_token(ROLE_TEST, &[ROLE]).passed();
-    let started = with_shell_token(ROLE_TEST, &[ROLE], ROLE);
-    assert_eq!(started.output.status.code(), Some(101), "{}", started.shown);
-    assert!(
-        started.shown.contains("the role is given its arguments"),
-        "{}",
-        started.shown
-    );
-    assert_eq!(started.left, Vec::<String>::new(), "{}", started.shown);
+    role_needs_its_token(ROLE_TEST, &[ROLE], ROLE, "the role is given its arguments");
 }

@@ -4,13 +4,15 @@
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
 
-use crate::restart::{Start, started_again, without_token};
+use crate::restart::{Start, started_again, without_token, without_token_with};
 
 pub(crate) const ROLE: &str = "KESTRIKE_FIS_WINDOW";
 
 pub(crate) const PATH: &str = "/usr/bin:/bin";
 
 const CLAIMED: &str = "the window claimed its start: ";
+
+const WHOLE: &str = "quoted";
 
 const PASSED: &str = "the window passed: ";
 
@@ -54,8 +56,18 @@ pub(crate) fn window_with_input(
         .env("TMPDIR", std::env::temp_dir())
         .envs(env.iter().copied())
         .stdin(stdin);
-    let _start = Start::named(&mut command, ROLE, role);
-    command.output().expect("the window starts")
+    let start = Start::named(&mut command, ROLE, role);
+    let output = command.output().expect("the window starts");
+    if role != WHOLE {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            start.taken() && stdout.contains(&format!("{CLAIMED}{role}\n")),
+            "the window {role} of {name} claimed no start: {}\n{stdout}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    output
 }
 
 /// `passed` fails the case unless the window's run passed its one test.
@@ -105,49 +117,20 @@ pub(crate) fn nocldwait() {
     assert!(!ignores(libc::SIGCHLD), "SIGCHLD keeps its default action");
 }
 
-const PARENTS: [(&str, usize); 12] = [
-    (
-        "fis_controller::aws::a_call_gives_the_stand_in_its_words_and_the_caller_s_environment",
-        1,
-    ),
-    (
-        "fis_controller::aws::an_ignored_sigchld_gives_no_reply_before_the_stand_in_runs",
-        2,
-    ),
-    (
-        "fis_controller::aws::a_sigchld_action_with_sa_nocldwait_gives_no_reply_before_the_stand_in_runs",
-        2,
-    ),
-    (
-        "fis_controller::aws::the_aws_child_reads_the_caller_s_standard_input",
-        1,
-    ),
-    (
-        "fis_controller::aws::the_aws_child_starts_with_the_caller_s_disposition_of_sigxfsz",
-        2,
-    ),
-    (
-        "fis_controller::aws::the_stand_in_and_the_mappings_sentence_hold_under_a_temporary_directory_of_any_name",
-        3,
-    ),
-    (
-        "fis_controller::lane_case::a_start_under_an_auto_reaping_sigchld_is_refused_and_starts_no_case",
-        3,
-    ),
-    (
-        "fis_controller::lane_case::a_case_the_kernel_reaped_is_lost_and_gets_no_signal",
-        1,
-    ),
-    (
-        "fis_controller::lane_case::the_real_case_inherits_the_controller_s_standard_input",
-        1,
-    ),
-    (
-        "fis_controller::run::a_run_under_an_auto_reaping_sigchld_is_refused_at_its_entry",
-        3,
-    ),
-    ("fis_controller::run::a_new_case_log_takes_mode_0644", 1),
-    (OWN, 1),
+const PARENTS: [&str; 13] = [
+    "fis_controller::aws::a_call_gives_the_stand_in_its_words_and_the_caller_s_environment",
+    "fis_controller::aws::an_ignored_sigchld_gives_no_reply_before_the_stand_in_runs",
+    "fis_controller::aws::a_sigchld_action_with_sa_nocldwait_gives_no_reply_before_the_stand_in_runs",
+    "fis_controller::aws::the_aws_child_reads_the_caller_s_standard_input",
+    "fis_controller::aws::the_aws_child_starts_with_the_caller_s_disposition_of_sigxfsz",
+    "fis_controller::aws::the_stand_in_and_the_mappings_sentence_hold_under_a_temporary_directory_of_any_name",
+    "fis_controller::lane_case::a_start_under_an_auto_reaping_sigchld_is_refused_and_starts_no_case",
+    "fis_controller::lane_case::a_case_the_kernel_reaped_is_lost_and_gets_no_signal",
+    "fis_controller::lane_case::the_real_case_inherits_the_controller_s_standard_input",
+    "fis_controller::run::a_run_under_an_auto_reaping_sigchld_is_refused_at_its_entry",
+    "fis_controller::run::a_new_case_log_takes_mode_0644",
+    "fis_controller::lane_case::the_real_case_runs_under_the_start_s_environment_alone",
+    OWN,
 ];
 
 const OWN: &str = "fis_support::window::a_window_reads_its_role_from_the_directory_of_its_token";
@@ -166,11 +149,33 @@ fn a_window_reads_its_role_from_the_directory_of_its_token() {
 }
 
 #[test]
-fn the_window_variables_over_an_empty_directory_still_start_each_window() {
-    for (case, windows) in PARENTS {
+fn a_window_that_claims_no_start_is_not_credited() {
+    let refused = std::panic::catch_unwind(|| window(OWN, "own", &["-u", ROLE], &[]))
+        .expect_err("the window ran the case's own rows");
+    let message = refused
+        .downcast_ref::<String>()
+        .expect("the panic carries a formatted message");
+    assert!(
+        message.starts_with(&format!("the window own of {OWN} claimed no start: ")),
+        "{message}"
+    );
+    assert!(message.contains("1 passed"), "{message}");
+    let whole = window(OWN, WHOLE, &["-u", ROLE], &[]);
+    passed(OWN, &whole);
+}
+
+#[test]
+fn the_window_variable_without_a_token_still_starts_each_window() {
+    for case in PARENTS {
         let ran = without_token(case, &[ROLE]);
         let stdout = ran.passed();
-        assert_eq!(stdout.matches(PASSED).count(), windows, "{}", ran.shown);
+        assert!(stdout.contains(PASSED), "{}", ran.shown);
+        assert!(!stdout.contains(CLAIMED), "{}", ran.shown);
+    }
+    for (case, role) in [(PARENTS[0], "words"), (PARENTS[3], "stdin")] {
+        let ran = without_token_with(case, &[], &[(ROLE, role)]);
+        let stdout = ran.passed();
+        assert_eq!(stdout.matches(PASSED).count(), 1, "{}", ran.shown);
         assert!(!stdout.contains(CLAIMED), "{}", ran.shown);
     }
 }

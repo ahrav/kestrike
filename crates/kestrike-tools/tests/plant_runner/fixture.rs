@@ -544,10 +544,9 @@ impl Fixture {
         ] {
             env.push((OsString::from(name), value));
         }
-        let starts = quoted(&standins);
-        executable(&standins.join("python3"), &wrapper("python3", &starts));
+        executable(&standins.join("python3"), &wrapper("python3", &standins));
         let stand_in = scratch.join("campaign");
-        executable(&stand_in, &wrapper("campaign", &starts));
+        executable(&stand_in, &wrapper("campaign", &standins));
         let store = repo.join("verification").join("plants");
         let mut fixture = Self {
             score: store.join("score.json"),

@@ -29,7 +29,7 @@ use kestrike_tools::process::{INTERRUPT, Interrupt, install_handlers};
 use super::fixture::{Fixture, Held, defaults, hand_over, signal_guard};
 use super::repository::Repository;
 use super::standins::FAILED;
-use crate::restart::{Start, started_again, without_token};
+use crate::restart::{Start, started_again, without_token, without_token_with};
 
 const WINDOW: &str = "PLANT_RUNNER_WINDOW";
 const ARGS: &str = "PLANT_RUNNER_ARGS";
@@ -645,5 +645,8 @@ fn the_window_variables_over_an_empty_directory_still_start_each_role() {
         let ran = without_token(case, &[WINDOW, STARTED]);
         let stdout = ran.passed();
         assert_eq!(stdout.matches(PASSED).count(), 1, "{}", ran.shown);
+        let named = without_token_with(case, &[STARTED], &[(WINDOW, case)]);
+        let stdout = named.passed();
+        assert_eq!(stdout.matches(PASSED).count(), 1, "{}", named.shown);
     }
 }
