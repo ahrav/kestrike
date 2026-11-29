@@ -71,24 +71,18 @@ pub const PROTOCOL_COUNTS: [&str; 6] = [
 
 /// The keys a protocol holds: [`PROTOCOL_COUNTS`] first, then the three others.
 pub const PROTOCOL_KEYS: [&str; 9] = {
-    let mut keys = [
+    let [a, b, c, d, e, f] = PROTOCOL_COUNTS;
+    [
+        a,
+        b,
+        c,
+        d,
+        e,
+        f,
         "max_non_hits",
         "band_coverage",
         "tolerance_ms",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-    ];
-    keys.rotate_right(PROTOCOL_COUNTS.len());
-    let mut at = 0;
-    while at < PROTOCOL_COUNTS.len() {
-        keys[at] = PROTOCOL_COUNTS[at];
-        at += 1;
-    }
-    keys
+    ]
 };
 
 /// The strata of a sample.
@@ -134,7 +128,7 @@ pub const U64: u128 = 1 << 64;
 /// The increment of the seeded draw's mixing function.
 pub const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 
-/// The most bytes a read takes when its caller names no limit: 1 GiB.
+/// The largest size a file may report for a read whose caller names no limit: 1 GiB.
 pub const READ_LIMIT: u64 = 1 << 30;
 
 /// The most requests one run of a cell declares.

@@ -99,6 +99,8 @@ fn the_samples_pattern_matches_the_whole_line_and_gives_its_groups() {
         SAMPLES.fullmatch(&line("1\u{661}", "5", HEX)),
         groups("1\u{661}", "5")
     );
+    // U+16AC0 is a digit of category Nd from Unicode 14.0 on. Python 3.9.25, under Unicode 13.0, finds
+    // no match for this line; the library's digits follow its Unicode 16.0 tables.
     assert_eq!(
         SAMPLES.fullmatch(&line("\u{16ac0}", "5", HEX)),
         groups("\u{16ac0}", "5")

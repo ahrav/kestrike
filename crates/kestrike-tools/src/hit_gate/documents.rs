@@ -14,7 +14,9 @@ use crate::text::{Text, text};
 
 /// `read_document` reads the manifest at `path` once, parses those bytes, checks the document with
 /// [`check_manifest`] and returns it with the hexadecimal SHA-256 of the same bytes. The path stands in
-/// a read's refusal in `form`.
+/// a read's refusal in `form`. The caller names a manifest it trusts: the check builds a value for each
+/// key or code point of a field before it refuses the field, so the memory it uses grows with the
+/// field, within the bytes [`READ_LIMIT`] admits. The stack the parse uses is stated on [`parse`].
 ///
 /// # Errors
 ///
@@ -22,7 +24,17 @@ use crate::text::{Text, text};
 /// check's refusal as a [`Refusal::refused`] with its sentence, and a check error that holds no sentence as
 /// a [`Refusal::fault`].
 pub fn read_document(path: &Path, form: Form) -> Result<(Value, String), Refusal> {
-    let data = read_file(path, form, &Text::from("manifest"), None)?;
+    read_document_with(path, form, &|path, form| {
+        read_file(path, form, &Text::from("manifest"), None)
+    })
+}
+
+/// A load of a document's bytes from its path in a form.
+type Load<'l> = &'l dyn Fn(&Path, Form) -> Result<Vec<u8>, Refusal>;
+
+/// `read_document` over the bytes `load` gives for the path, called once.
+fn read_document_with(path: &Path, form: Form, load: Load<'_>) -> Result<(Value, String), Refusal> {
+    let data = load(path, form)?;
     let what = text!("manifest ", spelled(path, form));
     let document = parse(&data, &what)?;
     if let Err(error) = check_manifest(&document) {
@@ -37,7 +49,10 @@ pub fn read_document(path: &Path, form: Form) -> Result<(Value, String), Refusal
 /// `ObligationIds` is the set of a catalog's record ids. Two ids are one member where
 /// [`python::same_set_member`] holds: `1`, `1.0` and `true` are one member, and so are two NaN.
 /// Set equality ignores catalog order and compares by membership, so a caller compares two sets
-/// through [`ObligationIds::contains`] in both directions.
+/// through [`ObligationIds::contains`] in both directions. Building the set compares each id with every
+/// member kept before it, and [`ObligationIds::contains`] compares the value with each member until one
+/// matches, so the work for a catalog of `n` distinct ids grows as `n` squared; the caller names a
+/// catalog it trusts.
 #[derive(Clone, Debug)]
 pub struct ObligationIds(Vec<Value>);
 
@@ -80,7 +95,8 @@ impl ObligationIds {
 
 /// `obligation_ids` reads the catalog at `path`, parses it and returns the set of the `id` of each record
 /// of its `records`. `records` is iterated as Python iterates it, so an empty array, an empty object and
-/// an empty string each give the empty set. The path stands in a read's refusal in `form`.
+/// an empty string each give the empty set. The path stands in a read's refusal in `form`. The cost of
+/// building the set is stated on [`ObligationIds`], and the stack the parse uses on [`parse`].
 ///
 /// # Errors
 ///

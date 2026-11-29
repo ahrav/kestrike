@@ -12,6 +12,8 @@ static HIGHEST: LazyLock<Integer> = LazyLock::new(|| Integer::from(u64::MAX));
 /// negative; an absent `low` is 0 and an absent `high` is 2⁶⁴ − 1, one below
 /// [`U64`](super::U64). Where `high` is below `low` no value passes, so a caller passes a computed bound
 /// below zero, such as the last index of an empty list, as that negative integer.
+/// A bound is an [`Integer`], of at most [`MAX_INTEGER_DIGITS`](crate::json::MAX_INTEGER_DIGITS) digits,
+/// as every decoded integer is.
 pub fn integer(value: &Value, low: Option<&Integer>, high: Option<&Integer>) -> bool {
     let Value::Integer(value) = value else {
         return false;

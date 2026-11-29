@@ -1,8 +1,8 @@
 //! The rules of the hit-latency gate and the inputs they read.
 //!
-//! A rule returns a value or a [`Refusal`]. A refusal of kind [`Kind::Refused`] holds the gate's own
-//! sentence for an input it refuses; one of kind [`Kind::Fault`] holds the library's sentence for an
-//! input the gate's rules cannot read. The module communicates outcomes through return values alone.
+//! A rule returns a value or a [`Refusal`], whose [`Kind`] says who words its sentence: the gate's rules
+//! ([`Kind::Refused`]), or the library where those rules word none ([`Kind::Fault`]). The module
+//! communicates outcomes through return values alone.
 
 mod constants;
 mod documents;
