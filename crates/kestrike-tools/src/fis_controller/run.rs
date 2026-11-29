@@ -279,7 +279,7 @@ impl<C: Case> Episode<'_, C> {
     }
 
     /// One reading plus the contract's effect timeout, cut at the run's deadline.
-    fn effect_window<S: Seam>(&self, seam: &mut S) -> Result<f64, Failure> {
+    pub(super) fn effect_window<S: Seam>(&self, seam: &mut S) -> Result<f64, Failure> {
         let effect = whole_float(self.operator.effect_timeout_seconds()).map_err(|_| {
             Failure::Refused(Text::from("the effect timeout passes the largest float"))
         })?;
@@ -390,12 +390,12 @@ impl<C: Case> Episode<'_, C> {
     }
 
     /// Whether the section's `first_failure` is truthy.
-    fn failed(&self) -> bool {
+    pub(super) fn failed(&self) -> bool {
         self.section.get("first_failure").is_some_and(truthy)
     }
 
     /// Whether a case was started and has ended.
-    fn case_exited(&mut self) -> Result<bool, Failure> {
+    pub(super) fn case_exited(&mut self) -> Result<bool, Failure> {
         match self.case.as_mut() {
             None => Ok(false),
             Some(case) => Ok(case
@@ -405,7 +405,7 @@ impl<C: Case> Episode<'_, C> {
         }
     }
 
-    fn insert(&mut self, key: &str, value: Value) {
+    pub(super) fn insert(&mut self, key: &str, value: Value) {
         self.section
             .insert(key, value)
             .expect("the run's keys are none the rules own");

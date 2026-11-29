@@ -379,8 +379,9 @@ impl Scene {
     }
 
     /// Builds the episode over the scene's inputs and hands it, or the error of its construction,
-    /// to `body` with the plane and an unarmed record.
-    fn with_episode<T>(
+    /// to `body` with the plane and an unarmed record. A case of a later phase runs the episode in
+    /// `body` and then its own phase on the episode the run left.
+    pub(crate) fn with_episode<T>(
         &mut self,
         body: impl FnOnce(Result<&mut Episode<'_, Case>, Stopped>, &mut Plane, &mut Record<'_>) -> T,
     ) -> T {
