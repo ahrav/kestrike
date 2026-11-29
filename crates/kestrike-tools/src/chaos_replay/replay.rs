@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::copy::copy;
 use super::listing::{self, run_of};
-use super::receipt::{self, Failed, Judging, Ledger, read_json};
+use super::receipt::{self, Failed, Judging, Ledger, Top, read_json};
 use crate::process::{Interrupt, Interrupted};
 use crate::temp_dir::make_temp_dir;
 use crate::text::{Text, is_space, newlines, text};
@@ -78,17 +78,37 @@ pub(super) fn replay_within(
             Text::from_os(under.as_os_str())
         ))
     })?;
-    let judged = judged(root, &scratch, environ, interrupt, limit);
-    let removed = removed(&scratch);
-    let lines = judged
-        .and_then(|lines| interrupt.check().map(|()| lines))
-        .map_err(Stopped::Interrupted)?;
-    removed.map_err(|error| {
-        Stopped::Scratch(format!(
-            "the scratch tree {} cannot be removed: {error}",
-            Text::from_os(scratch.as_os_str())
-        ))
-    })?;
+    let top = match Top::made(&scratch) {
+        Ok(top) => top,
+        Err(error) => {
+            let _ = removed(&scratch);
+            return Err(Stopped::Scratch(format!(
+                "the scratch tree {} cannot be read: {error}",
+                Text::from_os(scratch.as_os_str())
+            )));
+        }
+    };
+    let judged = judged(root, &top, &scratch, environ, interrupt, limit);
+    let shown = Text::from_os(scratch.as_os_str());
+    let removed = match fs::symlink_metadata(&scratch) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("the scratch tree {shown} cannot be read: {error}")),
+        Ok(_) if top.ours() => removed(&scratch)
+            .map_err(|error| format!("the scratch tree {shown} cannot be removed: {error}")),
+        Ok(_) => Err(format!(
+            "the scratch tree {shown} holds another entry than the directory the replay made"
+        )),
+    };
+    let lines = match judged.and_then(|lines| {
+        interrupt
+            .check()
+            .map(|()| lines)
+            .map_err(Stopped::Interrupted)
+    }) {
+        Ok(lines) => lines,
+        Err(stop) => return Err(interrupt.check().err().map_or(stop, Stopped::Interrupted)),
+    };
+    removed.map_err(Stopped::Scratch)?;
     let lines = match lines {
         Ok(lines) => with_runs(root, lines),
         Err(line) => vec![line],
@@ -120,11 +140,12 @@ fn with_runs(root: &Path, mut lines: Vec<Text>) -> Vec<Text> {
 /// accumulated refusals with one diagnostic. `Ok(Err)` carries the receipt-listing error.
 fn judged(
     root: &Path,
+    top: &Top,
     scratch: &Path,
     environ: &[(OsString, OsString)],
     interrupt: &Interrupt,
     limit: Duration,
-) -> Result<Result<Vec<Text>, Text>, Interrupted> {
+) -> Result<Result<Vec<Text>, Text>, Stopped> {
     let mut refusals = Vec::new();
     let ledger = match ledger(root, scratch, &mut refusals) {
         Ok(ledger) => ledger,
@@ -141,6 +162,7 @@ fn judged(
     };
     let judging = Judging {
         scratch,
+        top,
         environ,
         interrupt,
         limit,
@@ -160,7 +182,8 @@ fn judged(
             Err(Failed::Reason(reason)) => {
                 refusals.push(text!(where_, " cannot be replayed: ", reason));
             }
-            Err(Failed::Interrupted(stop)) => return Err(stop),
+            Err(Failed::Interrupted(stop)) => return Err(Stopped::Interrupted(stop)),
+            Err(Failed::Scratch(sentence)) => return Err(Stopped::Scratch(sentence)),
         }
     }
     Ok(Ok(refusals))

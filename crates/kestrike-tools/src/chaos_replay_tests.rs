@@ -1415,6 +1415,91 @@ fn a_judge_that_removes_its_own_scratch_tree_leaves_the_lines_and_the_runs() {
     assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new());
 }
 
+const REMOVER: &str = "/usr/bin/stat -c '%a %u' . >> \"$REPLAY_LOG.tops\"\n\
+if [ ! -e \"$REPLAY_LOG.removed\" ]; then\n\
+  : > \"$REPLAY_LOG.removed\"; top=$PWD; cd /; /bin/rm -rf \"$top\"\n\
+  if [ -n \"${PLANT-}\" ]; then /bin/mkdir -m \"$PLANT\" \"$top\" && printf '%s\\n' \"$top\" > \"$REPLAY_LOG.planted\"; fi\n\
+  exit 0\n\
+fi\n\
+/bin/cp \"$STORED\" \"$5\"\n";
+
+fn removed_then(tree: &Tree, plant: Option<&str>) -> Result<Vec<String>, Stopped> {
+    tree.stored(&held());
+    tree.write(&format!("chaos/receipts/{RUN}-b/{ROW}.json"), &held());
+    let judge = tree.path("remover.sh");
+    fs::write(&judge, REMOVER).expect("the judge is written");
+    tree.ledger(&format!(
+        r#"{{"id": "{ROW}", "judge": "{} {ROW}"}}"#,
+        judge.display()
+    ));
+    let mut environ = tree.environ();
+    environ.push((
+        "STORED".into(),
+        tree.root().join("chaos/stored.json").into(),
+    ));
+    if let Some(mode) = plant {
+        environ.push(("PLANT".into(), mode.into()));
+    }
+    replay_within(
+        &tree.root(),
+        &tree.under(),
+        &environ,
+        &Interrupt::new(),
+        JUDGE_WAIT,
+    )
+    .map(|lines| lines.iter().map(ToString::to_string).collect())
+}
+
+#[test]
+fn a_scratch_top_that_a_judge_removed_is_made_again_with_mode_700_for_the_next_judge() {
+    let tree = Tree::new("replay-top-again");
+    let lines = removed_then(&tree, None).expect("lines");
+    assert_eq!(
+        lines,
+        [path_of(&format!(
+            " has no receipt of its judge to compare with on chaos/runs/{RUN}: No such file or directory (os error 2); the judge exits 0 with ''"
+        ))],
+        "the receipt whose judge removed the tree is refused and the next one passes"
+    );
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    let tops = fs::read_to_string(tree.path("log.tops")).expect("each judge read its directory");
+    assert_eq!(
+        tops.lines().collect::<Vec<_>>(),
+        [format!("700 {uid}"), format!("700 {uid}")],
+        "the next judge runs in a top of mode 0700 that the caller owns"
+    );
+    assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_scratch_top_name_that_holds_another_directory_stops_the_replay_and_stays() {
+    let tree = Tree::new("replay-top-taken");
+    let stopped = removed_then(&tree, Some("755"));
+    let planted =
+        fs::read_to_string(tree.path("log.planted")).expect("the stand-in planted a directory");
+    let planted = PathBuf::from(planted.trim_end());
+    assert_eq!(
+        stopped,
+        Err(Stopped::Scratch(format!(
+            "the scratch tree {} holds another entry than the directory the replay made",
+            planted.display()
+        )))
+    );
+    let tops =
+        fs::read_to_string(tree.path("log.tops")).expect("the first judge read its directory");
+    assert_eq!(
+        tops.lines().count(),
+        1,
+        "no judge starts in the planted directory: {tops}"
+    );
+    assert_eq!(tree.scratch_trees(), [planted.clone()]);
+    let status = fs::symlink_metadata(&planted).expect("the planted directory stands");
+    assert!(status.is_dir());
+    assert_eq!(status.permissions().mode() & 0o7777, 0o755);
+    assert_eq!(fs::read_dir(&planted).expect("lists").count(), 0);
+}
+
 #[test]
 fn a_locked_directory_of_the_scratch_tree_is_opened_and_removed_and_a_locked_parent_stops() {
     let tree = Tree::new("replay-locked");
@@ -1480,7 +1565,7 @@ fn the_repair_behind_a_denied_removal_leaves_a_link_at_the_scratch_tree_s_name_a
     assert_eq!(
         stopped,
         Err(Stopped::Scratch(format!(
-            "the scratch tree {} cannot be removed: Permission denied (os error 13)",
+            "the scratch tree {} holds another entry than the directory the replay made",
             links[0].display()
         )))
     );
