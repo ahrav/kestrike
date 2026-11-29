@@ -20,12 +20,16 @@ pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
     pub(crate) fn new(label: &str) -> Self {
+        let parent = std::env::temp_dir()
+            .canonicalize()
+            .expect("the temporary directory resolves");
+        Self::under(&parent, label)
+    }
+
+    pub(crate) fn under(parent: &Path, label: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         loop {
             let at = NEXT.fetch_add(1, Ordering::Relaxed);
-            let parent = std::env::temp_dir()
-                .canonicalize()
-                .expect("the temporary directory resolves");
             let path = parent.join(format!(
                 "kestrike-tools-{label}-{}-{at}",
                 std::process::id()

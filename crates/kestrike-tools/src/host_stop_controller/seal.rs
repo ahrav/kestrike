@@ -3,15 +3,21 @@
 //! file by its relative path and the SHA-256 digest of the bytes `seal` read.
 //!
 //! `seal` opens each file relative to its directory's descriptor and rejects a symbolic link at the
-//! final path component. It syncs each file it reads, then `records/`, `injection/` and the
-//! evidence directory, before the mark. It looks up a standing mark and links its own by the
-//! pathname `DIR/injection`. Once it holds the lock it refuses a name whose lookup finds another
+//! final path component. It syncs each file it reads and reads it again on the same descriptor past
+//! the page cache (`O_DIRECT`), refusing a file whose second read differs from its first, then
+//! syncs `records/`, `injection/` and the evidence directory, before the mark. It looks up a
+//! standing mark and links its own by the pathname `DIR/injection`. Once it holds the lock it refuses a name whose lookup finds another
 //! entry than the directory it locked; from there no command of the controller removes that
 //! directory, and `seal` trusts the operator to keep it under that name until `seal` returns.
 //!
 //! A seal run again after a refused sync opens new descriptors. Their sync can report success for
-//! pages whose writeback failed under the earlier descriptors, so the bytes a second seal names can
-//! differ from the bytes on storage.
+//! pages whose writeback failed under the earlier descriptors, while the page cache keeps the bytes
+//! written; the read past the cache returns what storage holds, so the seal refuses such a file for
+//! as long as storage returns other bytes.
+//!
+//! Detecting a difference between cached and stored bytes requires the `O_DIRECT` read to bypass the
+//! page cache. On a file system that serves that read from the cache, the second read returns the
+//! cached bytes.
 
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
@@ -68,9 +74,8 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     /// `seal` and can leave the record armed or held; [`entry`](super::entry) disarms the record and
     /// ends its hold.
     ///
-    /// A seal that succeeds after an earlier seal's refused sync of a collected file does not show
-    /// that the bytes of the failed writeback reached storage; the collections are restored from
-    /// their source before sealing again.
+    /// Each file's bytes are sealed only when a read past the page cache after its sync returns
+    /// them.
     ///
     /// # Errors
     ///
@@ -129,7 +134,8 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     }
 
     /// `collect` indexes the bytes of `package.json`, `injection/roles.json` and each other listed
-    /// file by relative path, and syncs all of them before syncing their directories.
+    /// file by relative path, syncing each and reading it back past the page cache before syncing
+    /// their directories.
     fn collect(&mut self, evidence: &OsStr, root: &Path, now: f64) -> Result<Collected, Halt> {
         let shown = |rel: &str| {
             if rel.is_empty() {
@@ -235,8 +241,8 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         Ok((files, bounds))
     }
 
-    /// The file `rel` of the layout, read and synced through the descriptor of its directory once
-    /// the record is read.
+    /// The file `rel` of the layout, read, synced and read back past the page cache through the
+    /// descriptor of its directory once the record is read.
     fn read_in(&mut self, dirs: &[File], rel: &str) -> Result<Vec<u8>, Halt> {
         self.cx.record.read()?;
         let (at, name) = match rel.rsplit_once('/') {

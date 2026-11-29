@@ -619,7 +619,7 @@ fn paused_at_element(
 
 /// Arms the pause before the next batch element; the first `skip` elements
 /// pass through and re-arm, the one after them waits on the barriers.
-fn arm(start: Arc<Barrier>, done: Arc<Barrier>, skip: usize) {
+pub(super) fn arm(start: Arc<Barrier>, done: Arc<Barrier>, skip: usize) {
     INTERPOSE.with(|hook| {
         hook.set(Some((
             Pause::Element,
