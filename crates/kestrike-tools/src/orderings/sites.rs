@@ -410,9 +410,7 @@ fn qualified_path(scanned: &str, at: usize) -> bool {
         Some(c) if is_word(c) => {
             let word = prior.trim_end_matches(is_word);
             let name = &prior[word.len()..];
-            !matches!(name, "true" | "false")
-                && KEYWORDS.contains(&name)
-                && !word.ends_with("r#")
+            !matches!(name, "true" | "false") && KEYWORDS.contains(&name) && !word.ends_with("r#")
         }
         Some(c) => "=!&|^+-*/%<>([{,;.".contains(c),
     };
@@ -551,7 +549,7 @@ fn empty_hooks(scanned: &str) -> Vec<&'static str> {
 /// with `<`. A word with `r#` directly before it in `scanned` is a raw identifier and stays a segment, as
 /// does a macro variable whose name follows `$` with optional Rust white space between, and the tail of a
 /// longer word that the window opens inside. The
-/// scanner treats a word immediately following `'` as a label name and cuts it from the path.
+/// scanner treats a word immediately following `'` or `'r#` as a label name and cuts it from the path.
 fn fence_path(scanned: &str, window: usize, end: usize) -> (usize, usize) {
     let before = &scanned[window..end];
     let span = |found: regex::Match<'_>| (found.start(), found.end());
@@ -570,6 +568,7 @@ fn fence_path(scanned: &str, window: usize, end: usize) -> (usize, usize) {
         let prior = &scanned[..window + start];
         let word = found.get(1).expect("LEADING has group 1").as_str();
         prior.ends_with('\'')
+            || prior.ends_with("'r#")
             || (word == "_" || KEYWORDS.contains(&word))
                 && !prior.ends_with("r#")
                 && !prior.trim_end_matches(is_rust_space).ends_with('$')
@@ -651,7 +650,8 @@ fn fence_calls(view: View<'_>) -> Fences {
             continue;
         }
         let variable = prefix.trim_end_matches(is_rust_space).ends_with('$');
-        if variable || matches!(prefix.chars().next_back(), Some('>' | ':')) || ends_in_word(prefix) {
+        if variable || matches!(prefix.chars().next_back(), Some('>' | ':')) || ends_in_word(prefix)
+        {
             fences
                 .stray
                 .push((start, "a fence callee the matcher cannot delimit"));

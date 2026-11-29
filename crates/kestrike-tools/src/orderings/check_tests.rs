@@ -4165,31 +4165,37 @@ fn read_sites(path: &str, text: &str) -> (Vec<(usize, String, &'static str)>, Ve
 /// callee is one the matcher cannot delimit.
 #[test]
 fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
-    let call = "return ::std::sync::atomic::fence(Ordering::SeqCst);";
-    let planted = |replace: &str| {
+    let planted = |call: &str, replace: &str| {
         let fields = [("find", string(call)), ("replace", string(replace))];
         with_extra(
             &format!("fn extra() {{\n    {call}\n}}"),
             vec![planted_row(&fields)],
         )
     };
-    let report = refused(
-        planted(""),
-        "step",
-        "planted: its replace is not its find after one fence step",
-    );
-    assert_eq!(
-        messages_of(&report, "step"),
-        ["planted: its replace is not its find after one fence step"]
-    );
-    accepted(planted("return "));
+    for (word, cut) in [("return ", ""), ("break 'r#done ", "break 'r#")] {
+        let call = format!("{word}::std::sync::atomic::fence(Ordering::SeqCst);");
+        let report = refused(
+            planted(&call, cut),
+            "step",
+            "planted: its replace is not its find after one fence step",
+        );
+        assert_eq!(
+            messages_of(&report, "step"),
+            ["planted: its replace is not its find after one fence step"],
+            "{word}"
+        );
+        accepted(planted(&call, word));
+    }
     let fence = "::std::sync::atomic::fence(Ordering::SeqCst);";
     let keywords = "as break const continue else enum extern false fn for if impl in let loop match \
                     mod move mut pub ref return static struct trait true type unsafe use where while \
                     async await dyn abstract become box do final macro override priv typeof unsized \
                     virtual yield try gen";
     assert_eq!(keywords.split(' ').count(), 48);
-    for word in keywords.split(' ').chain(["#return", "_", "break 'a"]) {
+    for word in keywords
+        .split(' ')
+        .chain(["#return", "_", "break 'a", "break 'r#done"])
+    {
         let text = format!("fn extra() {{\n    {word} {fence}\n}}\n");
         assert_eq!(
             read_sites(FILL, &text),
