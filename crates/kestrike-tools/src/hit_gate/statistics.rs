@@ -141,6 +141,10 @@ pub fn microseconds(value: &Value) -> Option<Decimal> {
 /// `quantile` selects the nearest rank for `q` from sorted `values`: the index `ceil(q * len) - 1`,
 /// floored at 0, by integer arithmetic. It returns `None` when the index is out of bounds or the
 /// denominator is zero.
+///
+/// # Panics
+///
+/// A debug build panics when `values` is unsorted.
 pub fn quantile<T: Copy + Ord>(values: &[T], q: (u64, u64)) -> Option<T> {
     debug_assert!(values.is_sorted(), "quantile takes sorted values");
     let (numerator, denominator) = q;

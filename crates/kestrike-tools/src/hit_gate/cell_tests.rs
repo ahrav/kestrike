@@ -1169,9 +1169,10 @@ fn a_band_at_exactly_the_tolerance_passes() {
     assert_eq!(verdict(&result), "pass");
 }
 
-/// Two comparisons that exact decimals decide and doubles would not: a contrast of 100 us and a band of
-/// 200 us against a p99 tolerance of 0.3 ms, where `0.1 + 0.2 <= 0.3` is false in doubles, and a
-/// contrast of 1,001 us against a p90 tolerance of 1.001 ms, whose double times 1,000 is below 1,001.
+/// Two comparisons that exact decimals decide and doubles would not: a written contrast of 0.1 ms and
+/// band of 0.2 ms against a p99 tolerance of 0.3 ms, where `0.1 + 0.2 <= 0.3` is false in doubles, and
+/// a written contrast of 1.001 ms against a p90 tolerance of 1.001 ms, whose double times 1,000 is
+/// below 1,001.
 #[test]
 fn the_comparison_is_exact_where_doubles_would_round() {
     let mut q = qualification();
@@ -1236,6 +1237,23 @@ fn a_ceiling_is_compared_exactly_where_doubles_would_round() {
         ["candidate p90 2.007 ms is not below the absolute 2.007 ms"]
     );
     assert_eq!(verdict(&result), "fail");
+    let mut q = qualification();
+    let spec = member_mut(member_mut(&mut q, "workloads"), "request-weighted");
+    for key in ["p90_ms", "p99_ms"] {
+        object_mut(spec).insert(key, integer((1 << 53) + 1));
+    }
+    for run in &mut runs {
+        run.samples = shaped(25_000, |_| 9_007_199_254_740_992_000, HIT);
+    }
+    let result = agreed(
+        "a_ceiling_is_compared_exactly_where_doubles_would_round/one double",
+        judge_in(&q, "request-weighted", &runs),
+    );
+    assert_eq!(
+        (reasons(&result), verdict(&result)),
+        (Vec::<&str>::new(), "pass"),
+        "a p90 of 2^53 ms lies below a ceiling of 2^53 + 1 ms, though both write one double"
+    );
 }
 
 /// A candidate arm short of `min_hits` whose latencies sit past both ceilings gives no ceiling reason,
@@ -1258,6 +1276,38 @@ fn a_short_candidate_arm_leaves_its_ceilings_unjudged() {
         reasons(&result)
     );
     assert_eq!(verdict(&result), "inconclusive");
+    let result = agreed(
+        "a_short_candidate_arm_leaves_its_ceilings_unjudged/whole",
+        judge(&campaign_runs(200, 3_500, 25_000, TEMPLATES)),
+    );
+    let ceilings: Vec<&str> = reasons(&result)
+        .into_iter()
+        .filter(|reason| reason.starts_with("candidate"))
+        .collect();
+    assert_eq!(
+        ceilings,
+        [
+            "candidate p90 3.589 ms is not below the absolute 1.0 ms",
+            "candidate p99 3.598 ms is not below the absolute 3.0 ms",
+        ],
+        "the same arm with every hit is judged against its ceilings"
+    );
+}
+
+/// Candidate `B` runs whose every sample ends at 2^64 - 1 us give a block contrast near 2^65 us, past
+/// a `u64` and an `i64`.
+#[test]
+fn a_contrast_past_a_u64_is_exact() {
+    let mut runs = campaign_runs(0, 0, 25_000, TEMPLATES);
+    for run in candidate(&mut runs, Arm::B) {
+        run.samples = shaped(25_000, |i| u64::MAX - 10 * i, HIT);
+    }
+    let result = agreed("a_contrast_past_a_u64_is_exact", judge(&runs));
+    assert_eq!(
+        floats(member(comparison(&result, "p99"), "candidate")),
+        [1.844_674_407_370_954_8e16, 1.844_674_407_370_954_8e16]
+    );
+    assert_eq!(verdict(&result), "fail");
 }
 
 #[test]
