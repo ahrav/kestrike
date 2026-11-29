@@ -1,0 +1,143 @@
+//! The reads of the two documents every command of the gate takes: the hardware manifest, checked whole by
+//! the hardware lane's rules and named by the SHA-256 of the bytes read, and the set of the obligation
+//! catalog's ids.
+
+use std::path::Path;
+
+use super::parse::parse;
+use super::read::{Form, read_file};
+use super::refusal::Refusal;
+use crate::hardware_lane::check_manifest;
+use crate::json::Value;
+use crate::python::{self, hexdigest, iterated, type_name};
+use crate::text::{Text, text};
+
+/// `read_document` reads the manifest at `path` once, parses those bytes, checks the document with
+/// [`check_manifest`] and returns it with the hexadecimal SHA-256 of the same bytes. The path stands in
+/// a read's refusal in [`Form::Text`].
+///
+/// # Errors
+///
+/// Each refusal of [`read_file`] under `manifest`; each refusal of [`parse`] under `manifest <path>`; the
+/// check's refusal as a [`Refusal::refused`] with its sentence, and a check error that holds no sentence as
+/// a [`Refusal::fault`].
+pub fn read_document(path: &Path) -> Result<(Value, String), Refusal> {
+    let data = read_file(path, Form::Text, &Text::from("manifest"), None)?;
+    let what = text!("manifest ", path);
+    let document = parse(&data, &what)?;
+    if let Err(error) = check_manifest(&document) {
+        return Err(match error.sentence() {
+            Some(sentence) => Refusal::refused(sentence.clone()),
+            None => Refusal::fault(text!(what, " cannot be checked: ", error.to_string())),
+        });
+    }
+    Ok((document, hexdigest(&data)))
+}
+
+/// `ObligationIds` is the set of a catalog's record ids. Two ids are one member where
+/// [`python::same_set_member`] holds: `1`, `1.0` and `true` are one member, and so are two NaN.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ObligationIds(Vec<Value>);
+
+impl ObligationIds {
+    /// `contains` is whether `value` is a member.
+    ///
+    /// # Errors
+    ///
+    /// A [`Refusal::fault`] for an array or an object, which is no set member.
+    pub fn contains(&self, value: &Value) -> Result<bool, Refusal> {
+        if matches!(value, Value::Array(_) | Value::Object(_)) {
+            return Err(Refusal::fault(text!(
+                "a value of type ",
+                type_name(value),
+                " is looked up among the obligation ids"
+            )));
+        }
+        Ok(self.holds(value))
+    }
+
+    fn holds(&self, value: &Value) -> bool {
+        self.0
+            .iter()
+            .any(|member| python::same_set_member(member, value))
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The members, each the first id of its member that the catalog lists.
+    pub fn iter(&self) -> impl Iterator<Item = &Value> {
+        self.0.iter()
+    }
+}
+
+/// `obligation_ids` reads the catalog at `path`, parses it and returns the set of the `id` of each record
+/// of its `records`. `records` is iterated as Python iterates it, so an empty array, an empty object and
+/// an empty string each give the empty set. The path stands in a read's refusal in [`Form::Text`].
+///
+/// # Errors
+///
+/// Each refusal of [`read_file`] under `catalog` and of [`parse`] under `catalog <path>`; and a
+/// [`Refusal::fault`] naming `catalog <path>` for a document that is no object, one without `records`, a
+/// `records` that is a number, a boolean or null, a record that is no object, a record without `id`, and
+/// an `id` that is an array or an object.
+pub fn obligation_ids(path: &Path) -> Result<ObligationIds, Refusal> {
+    let data = read_file(path, Form::Text, &Text::from("catalog"), None)?;
+    let what = text!("catalog ", path);
+    let document = parse(&data, &what)?;
+    let fault = |rest: Text| Refusal::fault(text!(what, rest));
+    let Value::Object(top) = &document else {
+        return Err(fault(text!(
+            " is of type ",
+            type_name(&document),
+            ", where an object with records is read"
+        )));
+    };
+    let records = top
+        .get("records")
+        .ok_or_else(|| fault(Text::from(" holds no records")))?;
+    let records = iterated(records).ok_or_else(|| {
+        fault(text!(
+            " holds records of type ",
+            type_name(records),
+            ", which holds no items"
+        ))
+    })?;
+    let mut ids = ObligationIds::default();
+    for (at, record) in records.iter().enumerate() {
+        let Value::Object(record) = record else {
+            return Err(fault(text!(
+                " holds record ",
+                at,
+                " of type ",
+                type_name(record),
+                ", where an object with an id is read"
+            )));
+        };
+        let id = record
+            .get("id")
+            .ok_or_else(|| fault(text!(" holds record ", at, " without an id")))?;
+        if matches!(id, Value::Array(_) | Value::Object(_)) {
+            return Err(fault(text!(
+                " holds record ",
+                at,
+                " whose id is of type ",
+                type_name(id),
+                ", which is no set member"
+            )));
+        }
+        if !ids.holds(id) {
+            ids.0.push(id.clone());
+        }
+    }
+    Ok(ids)
+}
+
+#[cfg(test)]
+#[path = "documents_tests.rs"]
+mod tests;

@@ -242,48 +242,12 @@ pub(super) fn distinct<'a>(
         if matches!(value, Value::Array(_) | Value::Object(_)) {
             return Err(Fault::Hashed(kind(value)));
         }
-        if !kept.iter().any(|other| same_key(other, value)) {
+        if !kept
+            .iter()
+            .any(|other| python::same_set_member(other, value))
+        {
             kept.push(value);
         }
     }
     Ok(kept.len())
-}
-
-enum Number<'a> {
-    Integer(Cow<'a, Integer>),
-    Float(f64),
-}
-
-fn number(value: &Value) -> Option<Number<'_>> {
-    match value {
-        Value::Integer(integer) => Some(Number::Integer(Cow::Borrowed(integer))),
-        Value::Bool(flag) => Some(Number::Integer(Cow::Owned(Integer::from(u64::from(*flag))))),
-        Value::Float(float) => Some(Number::Float(*float)),
-        _ => None,
-    }
-}
-
-/// Whether two hashable values are one member of a Python set: `==`, exact where an integer meets a float,
-/// with two NaN floats one member.
-fn same_key(left: &Value, right: &Value) -> bool {
-    match (number(left), number(right)) {
-        (Some(Number::Integer(left)), Some(Number::Integer(right))) => left == right,
-        (Some(Number::Float(left)), Some(Number::Float(right))) => {
-            left == right || (left.is_nan() && right.is_nan())
-        }
-        (Some(Number::Integer(integer)), Some(Number::Float(float)))
-        | (Some(Number::Float(float)), Some(Number::Integer(integer))) => {
-            whole(float).is_some_and(|whole| whole == *integer)
-        }
-        (None, None) => left == right,
-        _ => false,
-    }
-}
-
-/// The integer a finite float with no fraction equals.
-fn whole(float: f64) -> Option<Integer> {
-    if !float.is_finite() || float.fract() != 0.0 {
-        return None;
-    }
-    python::int(&Value::Float(float)).ok()
 }

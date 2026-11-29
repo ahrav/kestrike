@@ -1,0 +1,102 @@
+//! Each script value is the parse's at the base under Python 3.9.25 (`python3 -I`) for the same bytes and
+//! `what` of `x`: the value as `json.dumps` writes it, or the refusal's sentence. Where the script's
+//! sentence holds the interpreter's text after `is not JSON: `, a row holds the parse's sentence too.
+//! Where the script reads bytes as UTF-16, UTF-32 or UTF-8 with a surrogate, and where its parser stops
+//! near 990 levels of nesting, the row holds the parse's refusal or value, a stated difference.
+
+use super::parse;
+use crate::json;
+use crate::text::Text;
+
+/// The stack of a thread that parses input nested 1,000 levels deep, whatever the build's profile.
+const DEEP_STACK: usize = 32 << 20;
+
+/// The script's outcome for a row's bytes: the value written by `json.dumps`, or the refusal.
+type Outcome<'a> = Result<&'a str, &'a str>;
+
+/// The parse of `data` on a thread with [`DEEP_STACK`] bytes of stack, written as `json.dumps` writes a
+/// value, or the refusal's sentence.
+fn parsed(data: Vec<u8>) -> Result<String, String> {
+    std::thread::Builder::new()
+        .stack_size(DEEP_STACK)
+        .spawn(move || {
+            parse(&data, &Text::from("x"))
+                .map(|value| json::line(&value))
+                .map_err(|refusal| refusal.to_string())
+        })
+        .expect("the thread starts")
+        .join()
+        .expect("the parse returns")
+}
+
+#[test]
+fn each_input_gives_the_scripts_value_or_refusal() {
+    let nested = |depth: usize| [b"[".repeat(depth), b"]".repeat(depth)].concat();
+    let deep = format!("{}{}", "[".repeat(1000), "]".repeat(1000));
+    let digits = "1".repeat(4300);
+    #[rustfmt::skip]
+    let rows: Vec<(Vec<u8>, Outcome<'_>, Option<Outcome<'_>>)> = vec![
+        (br#"{"a": 1, "a": 2, "b": [true, null]}"#.to_vec(), Ok(r#"{"a": 2, "b": [true, null]}"#), None),
+        (b"\xef\xbb\xbf[1]".to_vec(), Ok("[1]"), None),
+        (b"NaN".to_vec(), Ok("NaN"), None),
+        (b"[-Infinity, 1e400, -0]".to_vec(), Ok("[-Infinity, Infinity, 0]"), None),
+        (br#""\ud800""#.to_vec(), Ok(r#""\ud800""#), None),
+        (b" \t\n\r7 ".to_vec(), Ok("7"), None),
+        (b"1".repeat(4300), Ok(digits.as_str()), None),
+        (b"\xef\xbb\xbf\xef\xbb\xbf[1]".to_vec(), Err("x is not JSON: Expecting value: line 1 column 1 (char 0)"),
+            Some(Err("x is not JSON: expected a value at byte 3"))),
+        (b"\xff".to_vec(), Err("x is not JSON: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"),
+            Some(Err("x is not JSON: the bytes are not UTF-8 from byte 0"))),
+        (b"[1,".to_vec(), Err("x is not JSON: Expecting value: line 1 column 4 (char 3)"),
+            Some(Err("x is not JSON: expected a value at byte 3"))),
+        (b"1 2".to_vec(), Err("x is not JSON: Extra data: line 1 column 3 (char 2)"),
+            Some(Err("x is not JSON: text after the value at byte 2"))),
+        (b"".to_vec(), Err("x is not JSON: Expecting value: line 1 column 1 (char 0)"),
+            Some(Err("x is not JSON: expected a value at byte 0"))),
+        (br#"{"a" 1}"#.to_vec(), Err("x is not JSON: Expecting ':' delimiter: line 1 column 6 (char 5)"),
+            Some(Err("x is not JSON: expected ':' at byte 5"))),
+        (b"[01]".to_vec(), Err("x is not JSON: Expecting ',' delimiter: line 1 column 3 (char 2)"),
+            Some(Err("x is not JSON: expected ',' or ']' at byte 2"))),
+        (b"\"\x01\"".to_vec(), Err("x is not JSON: Invalid control character at: line 1 column 2 (char 1)"),
+            Some(Err("x is not JSON: a control character in a string at byte 1"))),
+        (b"1".repeat(4301), Err("x is not JSON: Exceeds the limit (4300) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit"),
+            Some(Err("x is not JSON: an integer of more digits than the reader takes at byte 0"))),
+        (nested(1001), Err("x is not JSON: maximum recursion depth exceeded while decoding a JSON array from a unicode string"),
+            Some(Err("x is not JSON: nesting deeper than the reader takes at byte 1000"))),
+        (nested(1000), Err("x is not JSON: maximum recursion depth exceeded while decoding a JSON array from a unicode string"),
+            Some(Ok(deep.as_str()))),
+        (b"\x00\x00\x001".to_vec(), Ok("1"), Some(Err("x is not JSON: expected a value at byte 0"))),
+        (b"\"\xed\xa0\x80\"".to_vec(), Ok(r#""\ud800""#), Some(Err("x is not JSON: the bytes are not UTF-8 from byte 1"))),
+    ];
+    for (data, script, tool) in rows {
+        let shown = String::from_utf8_lossy(&data[..data.len().min(16)]).into_owned();
+        let stated = |outcome: Outcome| match outcome {
+            Err(sentence) => sentence.split_once(": ").map(|(what, _)| what.to_owned()),
+            Ok(_) => None,
+        };
+        if let (Some(Err(_)), Err(_)) = (tool, script) {
+            assert_eq!(
+                stated(script),
+                stated(tool.expect("the row holds the parse's outcome")),
+                "{shown}: the sentences differ after `is not JSON: ` alone"
+            );
+        }
+        let expected = tool.unwrap_or(script);
+        assert_eq!(
+            parsed(data),
+            expected.map(str::to_owned).map_err(str::to_owned),
+            "parse({shown:?}, 'x')"
+        );
+    }
+}
+
+/// The refusal for bytes that are no UTF-8 fires on its own: the same bytes with the invalid byte
+/// replaced by a digit parse.
+#[test]
+fn bytes_that_are_no_utf8_are_refused_as_no_json() {
+    assert_eq!(
+        parsed(b"[1, \xc3]".to_vec()),
+        Err("x is not JSON: the bytes are not UTF-8 from byte 4".to_owned())
+    );
+    assert_eq!(parsed(b"[1, 2]".to_vec()), Ok("[1, 2]".to_owned()));
+}
