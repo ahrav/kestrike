@@ -235,13 +235,14 @@ thread_local! {
     static OUTPUT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static CODE: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(Some(101)) };
     static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static NAMED: std::cell::RefCell<Option<OsString>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The loom test's stand-in: it writes the thread's [`OUTPUT`] to the output, counts the call and gives
 /// the thread's [`CODE`].
 fn loom_output(
     _: &Launch<'_>,
-    _: &[OsString],
+    argv: &[OsString],
     _: &Path,
     _: Option<&[(OsString, OsString)]>,
     deadline: Duration,
@@ -249,6 +250,7 @@ fn loom_output(
 ) -> Result<(Option<i32>, f64), Halt> {
     assert_eq!(deadline, Duration::from_secs(3600), "the loom deadline");
     CALLS.with(|calls| calls.set(calls.get() + 1));
+    NAMED.with(|named| *named.borrow_mut() = argv.get(7).cloned());
     std::fs::write(output, OUTPUT.with(|text| text.borrow().clone())).expect("written");
     Ok((CODE.with(std::cell::Cell::get), 1.0))
 }
@@ -283,6 +285,16 @@ fn passed(test: &str) -> String {
 }
 
 fn judged(runner: &mut Runner<'_>, test: &str, failure: &str, output: &str) -> (String, String) {
+    entry_judged(runner, &Text::from(test), failure, output).expect("judged")
+}
+
+/// `entry_judged` expects exactly one result for a single-test loom entry.
+fn entry_judged(
+    runner: &mut Runner<'_>,
+    test: &Text,
+    failure: &str,
+    output: &str,
+) -> Result<(String, String), Halt> {
     OUTPUT.with(|text| *text.borrow_mut() = output.to_owned());
     let code = if output.contains("test result: ok") {
         0
@@ -290,16 +302,24 @@ fn judged(runner: &mut Runner<'_>, test: &str, failure: &str, output: &str) -> (
         101
     };
     CODE.with(|held| held.set(Some(code)));
-    let failure = json::parse(failure).expect("parses");
+    let mut entry = json::Object::new();
+    entry.insert("lane", Value::String(Text::from("loom")));
+    entry.insert("tests", Value::Array(vec![Value::String(test.clone())]));
+    entry.insert("failure", json::parse(failure).expect("parses"));
     let mut runs: Runs = BTreeMap::new();
-    let result = runner
-        .loom(&Text::from(test), &failure, None, &mut runs)
-        .expect("judged");
-    let member = |key: &str| match &result {
+    let mut results = Vec::new();
+    runner.each(&entry, None, &mut runs, &mut |judged| {
+        results.extend(judged);
+        Ok(())
+    })?;
+    let [result] = results.as_slice() else {
+        panic!("one test gives one result: {results:?}");
+    };
+    let member = |key: &str| match result {
         Value::Object(result) => json::line(result.get(key).expect("a member")),
         _ => panic!("a result is an object"),
     };
-    (member("result"), member("reason"))
+    Ok((member("result"), member("reason")))
 }
 
 const WITH_LITERAL: &str =
@@ -432,10 +452,10 @@ fn the_models_remembered_are_those_of_kill_and_unrun_loom_entries() {
         {"id": "c", "unrun": {"needs": [{"lane": "loom", "tests": ["n::v"], "failure": "y"}]}},
         {"id": "d", "unrun": {"needs": [{"lane": "genmc", "tests": ["join-production"], "failure": "z"}]}}
     ]}"#;
-    let path = runner.copy.join(crate::orderings::check::CATALOG);
-    std::fs::create_dir_all(path.parent().expect("a parent")).expect("made");
-    std::fs::write(&path, catalog).expect("written");
-    runner.remember_models().expect("remembered");
+    let catalog = json::parse(catalog).expect("parses");
+    runner
+        .remember_models(&catalog, &super::Checked::new())
+        .expect("remembered");
     let models = runner.models.borrow();
     let names: Vec<String> = models.keys().map(ToString::to_string).collect();
     assert_eq!(names, ["m::t", "n::v"]);
@@ -474,26 +494,77 @@ fn the_profile_is_pr_where_its_set_holds_each_fresh_case() {
         &json::parse(declared).expect("parses"),
         fresh,
     ) {
-        Ok(profile) => profile.to_owned(),
-        Err(Halt::Failed(message)) => message,
+        Ok(profile) => Ok(profile),
+        Err(Halt::Failed(message)) => Err(message),
         Err(other) => panic!("{other:?}"),
     };
+    const MEMBERS: &str =
+        "the pr profile holds an array or an object, and its members must be names of cases";
     #[rustfmt::skip]
-    let rows: [(&str, &[&Text], &str); 10] = [
-        (r#"{"profiles": {"pr": ["join-production"]}}"#, &[&join], "pr"),
-        (r#"{"profiles": {"pr": ["join-production"]}}"#, &[&join, &j], "scheduled"),
-        (r#"{"profiles": {"pr": {"join-production": 0}}}"#, &[&join], "pr"),
-        (r#"{"profiles": {"pr": "jx"}}"#, &[&j], "pr"),
-        (r#"{"profiles": {"pr": "join-production"}}"#, &[&join], "scheduled"),
-        (r#"{"cases": {}}"#, &[&join], "KeyError: 'profiles'"),
-        (r#"{"profiles": {}}"#, &[&join], "KeyError: 'pr'"),
-        (r#"{"profiles": {"pr": 7}}"#, &[&join], "the pr profile is not iterable"),
-        (r#"{"profiles": {"pr": ["join-production", ["x"]]}}"#, &[&join], "the pr profile holds an array or an object, and its members must be names of cases"),
-        (r#"{"profiles": {"pr": ["join-production", {"x": 1}]}}"#, &[&join], "the pr profile holds an array or an object, and its members must be names of cases"),
+    let rows: [(&str, &[&Text], Result<&str, &str>); 12] = [
+        (r#"{"profiles": {"pr": ["join-production"]}}"#, &[&join], Ok("pr")),
+        (r#"{"profiles": {"pr": ["join-production"]}}"#, &[&join, &j], Ok("scheduled")),
+        (r#"{"profiles": {"pr": {"join-production": 0}}}"#, &[&join], Ok("pr")),
+        (r#"{"profiles": {"pr": "jx"}}"#, &[&j], Ok("pr")),
+        (r#"{"profiles": {"pr": "join-production"}}"#, &[&join], Ok("scheduled")),
+        (r#"{"cases": {}}"#, &[&join], Err("KeyError: 'profiles'")),
+        (r#"{"profiles": {}}"#, &[&join], Err("KeyError: 'pr'")),
+        (r#"{"profiles": ["pr"]}"#, &[&join], Err("the profiles member is no object")),
+        (r#"{"profiles": "pr"}"#, &[&join], Err("the profiles member is no object")),
+        (r#"{"profiles": {"pr": 7}}"#, &[&join], Err("the pr profile is not iterable")),
+        (r#"{"profiles": {"pr": ["join-production", ["x"]]}}"#, &[&join], Err(MEMBERS)),
+        (r#"{"profiles": {"pr": ["join-production", {"x": 1}]}}"#, &[&join], Err(MEMBERS)),
     ];
     for (declared, fresh, wanted) in rows {
-        assert_eq!(chosen(declared, fresh), wanted, "{declared}");
+        let found = chosen(declared, fresh);
+        let found = found.as_ref().copied().map_err(String::as_str);
+        assert_eq!(found, wanted, "{declared}");
     }
+}
+
+/// `m::t\udcff` resolves to the same model as `m::t`, and `m\udcff::t` resolves to no model.
+#[test]
+fn a_lone_surrogate_in_a_test_s_last_component_keeps_its_model_lookup() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Scratch::new("weaken-surrogate-name");
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let mut runner = modeled(&scratch, &launch, WITH_LITERAL);
+    let named = |name: &str| match json::parse(name).expect("parses") {
+        Value::String(name) => name,
+        other => panic!("{other:?}"),
+    };
+    let no_text =
+        "a loom entry's failure is no text, so no message literal of its model can hold it";
+    for name in [r#""m::t""#, r#""m::t\udcff""#] {
+        let test = named(name);
+        let ended = entry_judged(&mut runner, &test, "7", &passed("m::t"));
+        assert!(
+            matches!(&ended, Err(Halt::Failed(message)) if message == no_text),
+            "{name}: {ended:?}"
+        );
+        let killed = failed_at("m::t", 3, "the record holds");
+        let (result, reason) =
+            entry_judged(&mut runner, &test, r#""the record holds""#, &killed).expect("judged");
+        assert_eq!(result, "\"killed\"", "{name}: {reason}");
+        assert!(runner.models.borrow()[&test].is_some(), "{name}");
+    }
+    let argument = NAMED
+        .with(|named| named.borrow().clone())
+        .expect("a test ran");
+    assert_eq!(argument.as_bytes(), b"m::t\xff");
+    let module = named(r#""m\udcff::t""#);
+    let other = failed_at("m::t", 3, "the record holds");
+    let (result, reason) =
+        entry_judged(&mut runner, &module, r#""the record holds""#, &other).expect("judged");
+    assert_eq!(
+        (result.as_str(), reason.as_str()),
+        (
+            "\"no verdict\"",
+            "\"failed with another text or at another assertion\""
+        )
+    );
+    assert!(runner.models.borrow()[&module].is_none());
 }
 
 /// The entries of the runner's evidence directory, by name.
@@ -769,17 +840,18 @@ fn the_copy_is_compared_with_the_tree_at_the_checkouts_top() {
 }
 
 /// A signal recorded while the copy's two children run makes their wait kill and reap both and return
-/// that signal's interruption.
+/// that signal's interruption. `waited` returns `Halt::Interrupted(SIGTERM)`, but each child's cached
+/// status identifies SIGKILL as the terminating signal.
 #[test]
 fn a_signal_during_the_copy_kills_and_reaps_both_children() {
+    use std::os::unix::process::ExitStatusExt;
     let spawn = || {
         std::process::Command::new("sleep")
-            .arg("60")
+            .arg("120")
             .spawn()
             .expect("the child starts")
     };
     let mut children = [spawn(), spawn()];
-    let pids: Vec<u32> = children.iter().map(std::process::Child::id).collect();
     let interrupt = Interrupt::new();
     interrupt.record(libc::SIGTERM);
     let waited = super::waited(&mut children, &interrupt);
@@ -787,10 +859,126 @@ fn a_signal_during_the_copy_kills_and_reaps_both_children() {
         matches!(waited, Err(Halt::Interrupted(libc::SIGTERM))),
         "{waited:?}"
     );
-    for pid in pids {
-        assert!(
-            !Path::new(&format!("/proc/{pid}")).exists(),
-            "the child {pid} is killed and reaped"
+    for child in &mut children {
+        let pid = libc::pid_t::try_from(child.id()).expect("a pid");
+        let mut status = 0;
+        // SAFETY: `waitpid` writes one integer to `status`, which outlives the call.
+        let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        let error = std::io::Error::last_os_error();
+        assert_eq!(
+            (reaped, error.raw_os_error()),
+            (-1, Some(libc::ECHILD)),
+            "the wait reaped the child {pid}"
         );
+        let ended = child.try_wait().expect("the kept status reads");
+        assert_eq!(
+            ended.and_then(|status| status.signal()),
+            Some(libc::SIGKILL),
+            "the child {pid} ended by SIGKILL: {ended:?}"
+        );
+    }
+}
+
+#[test]
+fn the_models_remembered_come_from_the_texts_the_check_read() {
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let catalog = json::parse(
+        r#"{"rows": [{"id": "a", "kill": [{"lane": "loom", "tests": ["m::t"], "failure": "the record holds"}]}]}"#,
+    )
+    .expect("parses");
+    let shifted = format!("// a line the check did not read\n{WITH_LITERAL}");
+    let failure = r#""the record holds""#;
+    let rows: [(super::Checked, Option<usize>); 3] = [
+        (
+            [(MODEL.to_owned(), Ok(WITH_LITERAL.to_owned()))].into(),
+            Some(3),
+        ),
+        (
+            [(
+                MODEL.to_owned(),
+                Err(super::Failure::Other(
+                    std::io::ErrorKind::Other,
+                    "unreadable".to_owned(),
+                )),
+            )]
+            .into(),
+            None,
+        ),
+        (super::Checked::new(), Some(4)),
+    ];
+    for (at, (checked, line)) in rows.into_iter().enumerate() {
+        let scratch = Scratch::new("weaken-checked-models");
+        let mut runner = modeled(&scratch, &launch, &shifted);
+        runner
+            .remember_models(&catalog, &checked)
+            .expect("remembered");
+        for panicked in [3, 4] {
+            let output = failed_at("m::t", panicked, "the record holds");
+            let (result, _) = judged(&mut runner, "m::t", failure, &output);
+            let wanted = if line == Some(panicked) {
+                "\"killed\""
+            } else {
+                "\"no verdict\""
+            };
+            assert_eq!(result, wanted, "row {at}, a panic at line {panicked}");
+        }
+    }
+}
+
+/// A `kill` entry's loom test whose last component holds a lone surrogate finds its module path
+/// through the lookup name, and a module file that a path attribute on that path places outside the
+/// copy ends the remembering with the refusal of exit 2 that names it, the test left unremembered. In
+/// the control the same entry's declaration places the file inside the copy, and the test is
+/// remembered with that file's name and text.
+#[test]
+fn a_surrogate_named_kill_test_with_a_model_outside_the_copy_is_refused() {
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let catalog = json::parse(
+        r#"{"rows": [{"id": "a", "kill": [{"lane": "loom", "tests": ["b::t\udcff"], "failure": "the record holds"}]}]}"#,
+    )
+    .expect("parses");
+    let test = match json::parse(r#""b::t\udcff""#).expect("parses") {
+        Value::String(test) => test,
+        other => panic!("{other:?}"),
+    };
+    assert!(test.to_str().is_none(), "the name is no UTF-8 text");
+    let rows = [
+        ("../../../../outside.rs", None),
+        ("inside.rs", Some("crates/kestrike/src/inside.rs")),
+    ];
+    for (target, found) in rows {
+        let scratch = Scratch::new("weaken-surrogate-outside");
+        let declaration = format!("#[path = \"{target}\"]\nmod b;\n");
+        let runner = modeled(&scratch, &launch, &declaration);
+        std::fs::write(scratch.0.join("outside.rs"), WITH_LITERAL).expect("written");
+        std::fs::write(
+            runner.copy.join("crates/kestrike/src/inside.rs"),
+            WITH_LITERAL,
+        )
+        .expect("written");
+        let checked: super::Checked = [(MODEL.to_owned(), Ok(declaration.clone()))].into();
+        let remembered = runner.remember_models(&catalog, &checked);
+        match found {
+            None => {
+                assert_eq!(
+                    refusal_of(remembered),
+                    format!(
+                        "a path outside the checkout: {MODEL}:1: the target ../outside.rs of the \
+                         path attribute '../../../../outside.rs' holds a .. component"
+                    )
+                );
+                assert!(runner.models.borrow().is_empty(), "{target}");
+            }
+            Some(name) => {
+                remembered.expect("remembered");
+                assert_eq!(
+                    runner.models.borrow().get(&test),
+                    Some(&Some((name.to_owned(), WITH_LITERAL.to_owned()))),
+                    "{target}"
+                );
+            }
+        }
     }
 }

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::copy::copy;
 use super::listing::{self, run_of};
-use super::receipt::{self, Judging, Ledger, read_json};
+use super::receipt::{self, Failed, Judging, Ledger, read_json};
 use crate::process::{Interrupt, Interrupted};
 use crate::temp_dir::make_temp_dir;
 use crate::text::{Text, is_space, newlines, text};
@@ -17,6 +17,7 @@ pub const JUDGE_WAIT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Stopped {
+    /// The signal recorded in the caller's `Interrupt`.
     Interrupted(Interrupted),
     /// Why the scratch tree cannot be made, naming its parent, or removed, naming the tree.
     Scratch(String),
@@ -24,6 +25,15 @@ pub enum Stopped {
 
 /// `replay` reads the run receipts listed under `root` and creates its scratch tree under `under`. It
 /// joins each listed path to `root` as supplied. Each judge's run gets the limit [`JUDGE_WAIT`].
+///
+/// The caller must be the sole waiter for the judges `replay` starts, and SIGCHLD must keep the default
+/// disposition or a handler, with `SA_NOCLDWAIT` clear, while `replay` runs.
+///
+/// # Errors
+///
+/// `Stopped::Interrupted` where `interrupt` holds a signal at the call, during the judging or after the
+/// scratch tree's removal, a failed removal included. `Stopped::Scratch` where `under` resolves to
+/// `root/chaos` or a directory below it, or where the scratch tree cannot be made or removed.
 pub fn replay(
     root: &Path,
     under: &Path,
@@ -40,6 +50,28 @@ pub(super) fn replay_within(
     interrupt: &Interrupt,
     limit: Duration,
 ) -> Result<Vec<Text>, Stopped> {
+    interrupt.check().map_err(Stopped::Interrupted)?;
+    let chaos = root.join("chaos");
+    if under.as_os_str().is_empty() {
+        return Err(Stopped::Scratch(
+            "the scratch tree cannot be made under an empty path".into(),
+        ));
+    }
+    let parent = fs::canonicalize(under).map_err(|error| {
+        Stopped::Scratch(format!(
+            "the scratch tree cannot be made under {}: {error}",
+            Text::from_os(under.as_os_str())
+        ))
+    })?;
+    if let Ok(resolved) = fs::canonicalize(&chaos)
+        && parent.starts_with(&resolved)
+    {
+        return Err(Stopped::Scratch(format!(
+            "the scratch tree cannot be made under {}: it lies inside {}",
+            Text::from_os(under.as_os_str()),
+            Text::from_os(chaos.as_os_str())
+        )));
+    }
     let scratch = make_temp_dir("chaos-replay-", under).map_err(|error| {
         Stopped::Scratch(format!(
             "the scratch tree cannot be made under {}: {error}",
@@ -48,23 +80,27 @@ pub(super) fn replay_within(
     })?;
     let judged = judged(root, &scratch, environ, interrupt, limit);
     let removed = removed(&scratch);
-    let lines = match judged {
-        Err(stop) => return Err(Stopped::Interrupted(stop)),
-        Ok(lines) => lines,
-    };
+    let lines = judged
+        .and_then(|lines| interrupt.check().map(|()| lines))
+        .map_err(Stopped::Interrupted)?;
     removed.map_err(|error| {
         Stopped::Scratch(format!(
             "the scratch tree {} cannot be removed: {error}",
             Text::from_os(scratch.as_os_str())
         ))
     })?;
-    let mut lines = match lines {
-        Ok(lines) => lines,
-        Err(line) => return Ok(vec![line]),
+    let lines = match lines {
+        Ok(lines) => with_runs(root, lines),
+        Err(line) => vec![line],
     };
+    interrupt.check().map_err(Stopped::Interrupted)?;
+    Ok(lines)
+}
+
+fn with_runs(root: &Path, mut lines: Vec<Text>) -> Vec<Text> {
     let runs = match listing::runs(root) {
         Ok(runs) => runs,
-        Err(error) => return Ok(vec![unlisted(&error)]),
+        Err(error) => return vec![unlisted(&error)],
     };
     for run in runs {
         let where_ = Text::from_os(run.as_os_str());
@@ -76,7 +112,7 @@ pub(super) fn replay_within(
             Err(reason) => lines.push(text!(where_, " cannot be read: ", reason)),
         }
     }
-    Ok(lines)
+    lines
 }
 
 /// `judged` reads `chaos/project.yaml` and `chaos/ledger.json`, copies `chaos` to `scratch`, and
@@ -116,19 +152,22 @@ fn judged(
         }
         let where_ = Text::from_os(receipt.as_os_str());
         let replayed = match read_json(&root.join(&receipt)) {
-            Ok(data) => receipt::replayed(&judging, &receipt, &data)?,
-            Err(reason) => Err(Text::from(reason)),
+            Ok(data) => receipt::replay(&judging, &receipt, &data),
+            Err(reason) => Err(Failed::Reason(Text::from(reason))),
         };
         match replayed {
             Ok(lines) => refusals.extend(lines),
-            Err(reason) => refusals.push(text!(where_, " cannot be replayed: ", reason)),
+            Err(Failed::Reason(reason)) => {
+                refusals.push(text!(where_, " cannot be replayed: ", reason));
+            }
+            Err(Failed::Interrupted(stop)) => return Err(stop),
         }
     }
     Ok(Ok(refusals))
 }
 
 fn ledger(root: &Path, scratch: &Path, refusals: &mut Vec<Text>) -> Result<Ledger, Text> {
-    let project = fs::read(root.join("chaos/project.yaml"))
+    let project = receipt::read_record(&root.join("chaos/project.yaml"))
         .map_err(|error| error.to_string())
         .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()))
         .map_err(|reason| text!("chaos/project.yaml: ", reason))?;
@@ -190,10 +229,17 @@ fn item(line: &str) -> bool {
 }
 
 fn removed(scratch: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(scratch) {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+    let gone = |result: io::Result<()>| match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    };
+    match gone(fs::remove_dir_all(scratch)) {
+        Err(error)
+            if error.kind() == io::ErrorKind::PermissionDenied
+                && fs::symlink_metadata(scratch).is_ok_and(|status| status.is_dir()) =>
+        {
             opened(scratch);
-            fs::remove_dir_all(scratch)
+            gone(fs::remove_dir_all(scratch))
         }
         other => other,
     }

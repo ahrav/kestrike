@@ -21,6 +21,8 @@ const PYTHON: &str = r#"#!/bin/sh
   printf 'argv'; for word in "$@"; do printf ' <%s>' "$word"; done; printf '\n'
   printf 'cwd %s\n' "$PWD"
   printf 'stdin %s\n' "$(/usr/bin/readlink /proc/$$/fd/0)"
+  printf 'flags %s\n' "$(/usr/bin/sed -n 's/^flags:[[:space:]]*//p' /proc/$$/fdinfo/0)"
+  printf 'environ %s\n' "$(/usr/bin/tr '\0' '\n' < /proc/$$/environ | /usr/bin/sort | /usr/bin/tr '\n' ' ')"
   printf 'mode %s\n' "$(/usr/bin/stat -c %a "$PWD")"
   printf 'group %s\n' "$(/usr/bin/cut -d ' ' -f 5 /proc/$$/stat)"
 } >> "$REPLAY_LOG"
@@ -557,6 +559,27 @@ fn the_judge_starts_with_its_isolating_options_in_the_scratch_tree_on_the_null_d
         )
     );
     assert_eq!(field("stdin "), "/dev/null");
+    let flags = u32::from_str_radix(&field("flags "), 8).expect("octal flags");
+    assert_eq!(
+        flags & 0o3,
+        0o2,
+        "the judge's standard input opens for reading and writing"
+    );
+    assert!(
+        std::env::vars_os().any(|(name, _)| name != "PATH" && name != "REPLAY_LOG"),
+        "the test process holds a variable outside the given pairs"
+    );
+    let mut given: Vec<String> = tree
+        .environ()
+        .iter()
+        .map(|(name, value)| format!("{}={}", name.display(), value.display()))
+        .collect();
+    given.sort();
+    assert_eq!(
+        field("environ ").split_whitespace().collect::<Vec<_>>(),
+        given,
+        "the judge starts with the given environment alone"
+    );
     assert_eq!(field("mode "), "700");
     // SAFETY: `getpgrp` takes no argument and cannot fail.
     let group = unsafe { libc::getpgrp() };
@@ -685,17 +708,25 @@ fn a_denied_receipt_directory_and_a_dangling_run_record_give_no_line() {
         2,
         "the readable receipt and the reached run record"
     );
-    let directory = tree.root().join(format!("chaos/receipts/{RUN}"));
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0)).expect("denied");
     fs::remove_file(&target).expect("the link's target is removed");
+    assert_eq!(
+        lines_of(&tree),
+        [path_of(
+            " has system_build 'x', not 64 lowercase hexadecimal digits"
+        )],
+        "the dangling run record gives no line"
+    );
+    let directory = tree.root().join(format!("chaos/receipts/{RUN}"));
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o0)).expect("denied");
     let denied = fs::read_dir(&directory).is_err();
+    let calls = tree.calls();
     let lines = lines_of(&tree);
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).expect("opened again");
     if denied {
         assert_eq!(lines, Vec::<String>::new());
         assert_eq!(
             tree.calls(),
-            1,
+            calls,
             "the denied directory's receipt starts no judge"
         );
     }
@@ -726,7 +757,7 @@ fn gone(pid: u32, start: &str) -> bool {
 #[test]
 fn a_judge_past_the_limit_is_killed_and_reaped_and_one_inside_it_is_not() {
     for (limit, seconds, past) in [
-        (Duration::from_millis(300), "30", true),
+        (Duration::from_millis(2500), "30", true),
         (Duration::from_secs(20), "0.5", false),
     ] {
         let tree = Tree::new("replay-limit");
@@ -740,7 +771,7 @@ fn a_judge_past_the_limit_is_killed_and_reaped_and_one_inside_it_is_not() {
             assert_eq!(
                 lines,
                 [path_of(
-                    " cannot be replayed: the judge ran past 0.3 seconds"
+                    " cannot be replayed: the judge ran past 2.5 seconds"
                 )]
             );
             assert!(
@@ -749,9 +780,12 @@ fn a_judge_past_the_limit_is_killed_and_reaped_and_one_inside_it_is_not() {
                 begun.elapsed()
             );
         } else {
-            assert!(
-                lines.iter().all(|line| !line.contains("ran past")),
-                "{lines:?}"
+            assert_eq!(
+                lines,
+                [path_of(&format!(
+                    " has no receipt of its judge to compare with on chaos/runs/{RUN}: No such file or directory (os error 2); the judge exits 0 with ''"
+                ))],
+                "the judge inside the limit ends at its own exit"
             );
         }
         assert!(
@@ -827,17 +861,20 @@ fn a_signal_recorded_before_the_first_judge_starts_none() {
         let tree = Tree::new("replay-early-signal");
         tree.stored(&held());
         tree.judge(COPY);
+        LIMITS.with_borrow_mut(Vec::clear);
         let interrupt = Interrupt::new();
         if recorded {
             interrupt.record(libc::SIGINT);
         }
         let replayed = tree.replay_within(JUDGE_WAIT, &interrupt);
+        let attempts = LIMITS.with_borrow(Vec::len);
         if recorded {
             assert_eq!(
                 replayed,
                 Err(Stopped::Interrupted(Interrupted(libc::SIGINT)))
             );
             assert_eq!(tree.calls(), 0, "no judge starts behind the signal");
+            assert_eq!(attempts, 0, "no start is attempted behind the signal");
         } else {
             assert_eq!(replayed, Ok(Vec::new()));
             assert_eq!(
@@ -845,6 +882,7 @@ fn a_signal_recorded_before_the_first_judge_starts_none() {
                 1,
                 "the same tree without the signal starts its judge"
             );
+            assert_eq!(attempts, 1);
         }
         assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new());
     }
@@ -889,11 +927,79 @@ fn a_scratch_parent_that_is_missing_stops_the_replay_with_its_sentence() {
     let Err(Stopped::Scratch(sentence)) = stopped else {
         panic!("{stopped:?}");
     };
-    assert!(
-        sentence.starts_with("the scratch tree cannot be made under "),
-        "{sentence}"
+    assert_eq!(
+        sentence,
+        format!(
+            "the scratch tree cannot be made under {}: No such file or directory (os error 2)",
+            missing.display()
+        )
     );
     assert!(!missing.exists());
+}
+
+const EMPTY_PARENT_ROLE: &str = "KESTRIKE_CHAOS_REPLAY_EMPTY_PARENT_ROLE";
+
+#[test]
+fn an_empty_scratch_parent_stops_the_replay_and_the_working_directory_gains_no_entry() {
+    if let Some(under) = std::env::var_os(EMPTY_PARENT_ROLE) {
+        let here = std::env::current_dir().expect("the working directory");
+        let tree = Tree::new("replay-empty-parent");
+        tree.stored(&held());
+        tree.judge(COPY);
+        let result = replay(
+            &tree.root(),
+            Path::new(&under),
+            &tree.environ(),
+            &Interrupt::new(),
+        );
+        let log = tree.log();
+        let judged_here = log
+            .lines()
+            .filter_map(|line| line.strip_prefix("cwd "))
+            .any(|directory| Path::new(directory).starts_with(&here));
+        let left = fs::read_dir(&here).map_or(usize::MAX, Iterator::count);
+        let code = match result {
+            Err(Stopped::Scratch(sentence))
+                if sentence == "the scratch tree cannot be made under an empty path"
+                    && tree.calls() == 0
+                    && left == 0 =>
+            {
+                0
+            }
+            Ok(lines) if lines.is_empty() && judged_here && left == 0 => 4,
+            _ => 3,
+        };
+        drop(tree);
+        std::process::exit(code);
+    }
+    let name = module_path!()
+        .split_once("::")
+        .map_or("", |(_, rest)| rest)
+        .to_owned()
+        + "::an_empty_scratch_parent_stops_the_replay_and_the_working_directory_gains_no_entry";
+    let scratch = Scratch::new("replay-empty-parent-cwd");
+    let role = |under: &str| {
+        let output =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"))
+                .args([name.as_str(), "--exact", "--test-threads=1"])
+                .env(EMPTY_PARENT_ROLE, under)
+                .current_dir(&scratch.0)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .expect("the role runs");
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let (code, stderr) = role("");
+    assert_eq!(code, Some(0), "the empty parent is refused: {stderr}");
+    let (code, stderr) = role(".");
+    assert_eq!(
+        code,
+        Some(4),
+        "the working directory by its name holds the scratch tree while the judge runs: {stderr}"
+    );
 }
 
 #[test]
@@ -921,4 +1027,772 @@ fn the_tree_under_judgment_is_left_as_it_was() {
             assert_eq!(snapshot(&tree.root()), before);
         }
     }
+}
+
+fn rooted() -> bool {
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    unsafe { libc::geteuid() == 0 }
+}
+
+#[test]
+fn a_denied_status_read_ends_the_walk_of_the_runs_with_the_paths_found_before_it() {
+    let tree = Tree::new("replay-denied-entry");
+    fs::remove_dir_all(tree.root().join("chaos/runs")).expect("the runs are cleared");
+    let runs: Vec<String> = (0..20).map(|at| format!("r{at:02}")).collect();
+    for run in &runs {
+        tree.write(
+            &format!("chaos/runs/{run}/run.json"),
+            r#"{"system_build": "x"}"#,
+        );
+    }
+    let locked = tree.path("locked");
+    fs::create_dir_all(locked.join("inner")).expect("made");
+    symlink(locked.join("inner"), tree.root().join("chaos/runs/denied")).expect("linked");
+    let line = |run: &str| {
+        format!(
+            "chaos/runs/{run}/run.json has system_build 'x', not 64 lowercase hexadecimal digits"
+        )
+    };
+    let all: Vec<String> = runs.iter().map(|run| line(run)).collect();
+    assert_eq!(
+        lines_of(&tree),
+        all,
+        "every run is read beside a readable link"
+    );
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o0)).expect("denied");
+    let order: Vec<String> = fs::read_dir(tree.root().join("chaos/runs"))
+        .expect("the runs list")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    let lines = lines_of(&tree);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("opened again");
+    if rooted() {
+        return;
+    }
+    let before = order
+        .iter()
+        .position(|name| name == "denied")
+        .expect("the link lists");
+    let mut expected: Vec<String> = order[..before].iter().map(|run| line(run)).collect();
+    expected.sort();
+    assert_eq!(
+        lines, expected,
+        "the walk ends at the denied link of {order:?}"
+    );
+}
+
+#[test]
+fn a_denied_listing_of_chaos_runs_gives_no_line() {
+    let tree = Tree::new("replay-denied-runs");
+    tree.write(
+        &format!("chaos/runs/{RUN}/run.json"),
+        r#"{"system_build": "x"}"#,
+    );
+    assert_eq!(lines_of(&tree).len(), 1, "the readable run is refused");
+    let runs = tree.root().join("chaos/runs");
+    fs::set_permissions(&runs, fs::Permissions::from_mode(0o0)).expect("denied");
+    let lines = lines_of(&tree);
+    fs::set_permissions(&runs, fs::Permissions::from_mode(0o700)).expect("opened again");
+    if !rooted() {
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("cannot read chaos/project.yaml, chaos/ledger.json or chaos/: ")
+                && lines[0].ends_with("/chaos/runs: Permission denied (os error 13)"),
+            "the copy's line alone, and no run line: {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn a_listing_that_fails_otherwise_gives_its_one_line() {
+    let long = "n".repeat(300);
+    let tree = Tree::new("replay-unlisted-runs");
+    tree.stored(&receipt("x", "held", "valid"));
+    tree.judge(COPY);
+    symlink(&long, tree.root().join("chaos/runs/long")).expect("linked");
+    let lines = lines_of(&tree);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("cannot list the receipts or the runs: ")
+            && lines[0].ends_with("File name too long (os error 36)"),
+        "{lines:?}"
+    );
+    let tree = Tree::new("replay-unlisted-receipts");
+    tree.stored(&held());
+    tree.judge(COPY);
+    tree.write(
+        &format!("chaos/runs/{RUN}/run.json"),
+        r#"{"system_build": "x"}"#,
+    );
+    symlink(&long, tree.root().join("chaos/receipts/long")).expect("linked");
+    let lines = lines_of(&tree);
+    assert_eq!(lines.len(), 1, "no run line follows: {lines:?}");
+    assert!(
+        lines[0].starts_with("cannot list the receipts or the runs: "),
+        "{lines:?}"
+    );
+    assert_eq!(tree.calls(), 0);
+}
+
+#[test]
+fn each_exit_meets_its_own_outcome_and_an_unmapped_exit_passes_beside_a_null_outcome() {
+    let outcome_line = |code: u8, outcome: &str| {
+        path_of(&format!(
+            ": its judge exits {code} and writes the outcome {outcome} on chaos/runs/{RUN}, which is not the outcome of that exit"
+        ))
+    };
+    let rows: [(u8, &str, Vec<String>); 5] = [
+        (0, "\"held\"", Vec::new()),
+        (2, "\"invalid\"", Vec::new()),
+        (3, "\"incomplete\"", Vec::new()),
+        (7, "null", Vec::new()),
+        (7, "\"held\"", vec![outcome_line(7, "'held'")]),
+    ];
+    for (code, outcome, expected) in rows {
+        let tree = Tree::new("replay-exits");
+        tree.stored(&held().replace("\"outcome\": \"held\"", &format!("\"outcome\": {outcome}")));
+        tree.judge(&format!("{COPY}exit {code}\n"));
+        assert_eq!(lines_of(&tree), expected, "exit {code} beside {outcome}");
+        assert_eq!(tree.calls(), 1, "the judge ran and wrote its receipt");
+    }
+}
+
+#[test]
+fn a_broken_detail_holds_the_rule_as_a_substring_a_list_member_or_an_object_key() {
+    let rule = "the rule text";
+    let rows = [
+        (format!("\"x {rule} y\""), true),
+        (format!("[\"{rule}\"]"), true),
+        (format!("{{\"{rule}\": 1}}"), true),
+        (format!("[\"x {rule} y\"]"), false),
+        (format!("{{\"x\": \"{rule}\"}}"), false),
+    ];
+    for (detail, held_) in rows {
+        let tree = Tree::new("replay-holds");
+        tree.stored(
+            &receipt(BUILD, "broken", "D")
+                .replace("\"detail\": \"D\"", &format!("\"detail\": {detail}")),
+        );
+        tree.judge(&format!("{COPY}exit 1\n"));
+        tree.ledger(&format!(
+            r#"{{"id": "{ROW}", "judge": "chaos/judge.sh {ROW}", "control": {{"expect": "{rule}"}}}}"#
+        ));
+        let lines = lines_of(&tree);
+        if held_ {
+            assert_eq!(lines, Vec::<String>::new(), "{detail}");
+        } else {
+            assert_eq!(
+                lines,
+                [path_of(&format!(
+                    " is broken and its detail holds no rule text the row expects of a control: '{rule}'"
+                ))],
+                "{detail}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_environment_name_that_holds_an_equals_sign_starts_no_judge() {
+    for bad in [false, true] {
+        let tree = Tree::new("replay-environ-name");
+        tree.stored(&held());
+        tree.judge(COPY);
+        let mut environ = tree.environ();
+        let name = if bad { "A=B" } else { "AB" };
+        environ.push((name.into(), "C".into()));
+        let lines = replay_within(
+            &tree.root(),
+            &tree.under(),
+            &environ,
+            &Interrupt::new(),
+            JUDGE_WAIT,
+        )
+        .expect("lines");
+        if bad {
+            assert_eq!(
+                lines.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                [path_of(
+                    " cannot be replayed: python3 cannot be started: illegal environment variable name"
+                )]
+            );
+            assert_eq!(tree.calls(), 0);
+        } else {
+            assert!(lines.is_empty(), "{lines:?}");
+            assert_eq!(tree.calls(), 1, "a valid name starts the judge");
+        }
+    }
+}
+
+fn fifo(path: &Path) {
+    let name =
+        std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).expect("a path without NUL");
+    // SAFETY: `name` is a NUL-terminated path that outlives the call, which reads it alone.
+    assert_eq!(
+        unsafe { libc::mkfifo(name.as_ptr(), 0o600) },
+        0,
+        "the FIFO is made"
+    );
+}
+
+fn within_a_minute(tree: Tree) -> Vec<String> {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(lines_of(&tree));
+    });
+    receive
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the replay returns within a minute")
+}
+
+#[test]
+fn a_record_or_a_judge_s_receipt_that_is_a_fifo_is_refused_at_once() {
+    let refused = "is a FIFO, a socket or a device, which the replay refuses";
+    let tree = Tree::new("replay-fifo-run");
+    fs::remove_file(tree.root().join(format!("chaos/runs/{RUN}/run.json"))).expect("removed");
+    fifo(&tree.root().join(format!("chaos/runs/{RUN}/run.json")));
+    let lines = within_a_minute(tree);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].ends_with("/run.json: is a FIFO, a socket or a device, which the copy refuses"),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines[1],
+        format!("chaos/runs/{RUN}/run.json cannot be read: {refused}")
+    );
+    let tree = Tree::new("replay-fifo-receipt");
+    tree.judge(COPY);
+    fs::create_dir_all(tree.root().join(format!("chaos/receipts/{RUN}"))).expect("made");
+    fifo(&tree.root().join(format!("chaos/receipts/{RUN}/{ROW}.json")));
+    assert_eq!(
+        within_a_minute(tree),
+        [path_of(&format!(" cannot be replayed: {refused}"))]
+    );
+    let tree = Tree::new("replay-fifo-slot");
+    tree.stored(&held());
+    tree.judge("/usr/bin/mkfifo \"$5\"\n");
+    assert_eq!(
+        within_a_minute(tree),
+        [path_of(&format!(
+            " has no receipt of its judge to compare with on chaos/runs/{RUN}: {refused}; the judge exits 0 with ''"
+        ))]
+    );
+    let tree = Tree::new("replay-fifo-project");
+    fs::remove_file(tree.root().join("chaos/project.yaml")).expect("removed");
+    fifo(&tree.root().join("chaos/project.yaml"));
+    assert_eq!(
+        within_a_minute(tree),
+        [format!(
+            "cannot read chaos/project.yaml, chaos/ledger.json or chaos/: chaos/project.yaml: {refused}"
+        )]
+    );
+}
+
+#[test]
+fn a_scratch_parent_inside_the_tree_s_chaos_stops_the_replay_before_it_makes_an_entry() {
+    let tree = Tree::new("replay-inside");
+    tree.stored(&held());
+    tree.judge(COPY);
+    let inside = tree.root().join("chaos/scratch");
+    fs::create_dir_all(&inside).expect("made");
+    let alias = tree.path("alias");
+    symlink(&inside, &alias).expect("linked");
+    for under in [inside.clone(), tree.root().join("chaos"), alias] {
+        let stopped = replay(&tree.root(), &under, &tree.environ(), &Interrupt::new());
+        let Err(Stopped::Scratch(sentence)) = stopped else {
+            panic!("{} gives {stopped:?}", under.display());
+        };
+        assert!(sentence.contains(": it lies inside "), "{sentence}");
+        assert_eq!(
+            fs::read_dir(&inside).expect("lists").count(),
+            0,
+            "no entry is made under {}",
+            under.display()
+        );
+    }
+    assert_eq!(tree.calls(), 0);
+    assert_eq!(
+        lines_of(&tree),
+        Vec::<String>::new(),
+        "a parent beside the tree replays"
+    );
+    assert_eq!(tree.calls(), 1);
+}
+
+#[test]
+fn a_judge_that_removes_its_own_scratch_tree_leaves_the_lines_and_the_runs() {
+    let tree = Tree::new("replay-gone");
+    tree.stored(&held());
+    tree.judge("/bin/rm -rf \"$PWD\"\n");
+    tree.write(
+        &format!("chaos/runs/{RUN}/run.json"),
+        r#"{"system_build": "x"}"#,
+    );
+    let lines = lines_of(&tree);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].contains(" has no receipt of its judge to compare with "),
+        "{lines:?}"
+    );
+    assert!(lines[1].starts_with(&format!("chaos/runs/{RUN}/run.json has system_build 'x'")));
+    assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_locked_directory_of_the_scratch_tree_is_opened_and_removed_and_a_locked_parent_stops() {
+    let tree = Tree::new("replay-locked");
+    tree.stored(&held());
+    tree.judge(&format!(
+        "{COPY}/bin/mkdir locked && printf x > locked/file && /bin/chmod 500 locked\n"
+    ));
+    assert_eq!(lines_of(&tree), Vec::<String>::new());
+    assert_eq!(
+        tree.scratch_trees(),
+        Vec::<PathBuf>::new(),
+        "the locked tree is removed"
+    );
+    let tree = Tree::new("replay-locked-parent");
+    tree.stored(&held());
+    tree.judge(&format!("{COPY}/bin/chmod 500 \"$PWD/..\"\n"));
+    let stopped = tree.replay();
+    fs::set_permissions(tree.under(), fs::Permissions::from_mode(0o700)).expect("opened again");
+    if rooted() {
+        return;
+    }
+    let trees = tree.scratch_trees();
+    assert_eq!(trees.len(), 1, "{trees:?}");
+    assert_eq!(
+        stopped,
+        Err(Stopped::Scratch(format!(
+            "the scratch tree {} cannot be removed: Permission denied (os error 13)",
+            trees[0].display()
+        )))
+    );
+}
+
+#[test]
+fn the_repair_behind_a_denied_removal_leaves_a_link_at_the_scratch_tree_s_name_alone() {
+    let tree = Tree::new("replay-link-repair");
+    tree.stored(&held());
+    let other = tree.path("other");
+    let inner = other.join("inner");
+    fs::create_dir_all(&inner).expect("made");
+    fs::set_permissions(&inner, fs::Permissions::from_mode(0o750)).expect("set");
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).expect("set");
+    tree.judge(&format!(
+        "top=$PWD\n/bin/mv \"$top\" \"$top.moved\" && /bin/ln -s '{}' \"$top\" && /bin/chmod 500 \"${{top%/*}}\"\n",
+        other.display()
+    ));
+    let stopped = tree.replay();
+    fs::set_permissions(tree.under(), fs::Permissions::from_mode(0o700)).expect("opened again");
+    if rooted() {
+        return;
+    }
+    let links: Vec<PathBuf> = tree
+        .scratch_trees()
+        .into_iter()
+        .filter(|path| path.is_symlink())
+        .collect();
+    assert_eq!(links.len(), 1, "{links:?}");
+    assert_eq!(
+        fs::read_link(&links[0]).expect("the link reads"),
+        other,
+        "the judge's link stands at the scratch tree's name"
+    );
+    assert_eq!(
+        stopped,
+        Err(Stopped::Scratch(format!(
+            "the scratch tree {} cannot be removed: Permission denied (os error 13)",
+            links[0].display()
+        )))
+    );
+    let mode = |path: &Path| fs::metadata(path).expect("the status").permissions().mode() & 0o7777;
+    assert_eq!(
+        (mode(&other), mode(&inner)),
+        (0o755, 0o750),
+        "the linked directory and the one below it keep their modes"
+    );
+}
+
+#[test]
+fn a_signal_recorded_at_the_call_of_a_tree_that_starts_no_judge_returns_the_interruption() {
+    for recorded in [false, true] {
+        let tree = Tree::new("replay-no-judge-signal");
+        tree.write(&format!("chaos/receipts/fences/{ROW}.json"), &held());
+        tree.write(
+            &format!("chaos/runs/{RUN}/run.json"),
+            r#"{"system_build": "x"}"#,
+        );
+        let interrupt = Interrupt::new();
+        if recorded {
+            interrupt.record(libc::SIGTERM);
+        }
+        let replayed = tree.replay_within(JUDGE_WAIT, &interrupt);
+        if recorded {
+            assert_eq!(
+                replayed,
+                Err(Stopped::Interrupted(Interrupted(libc::SIGTERM)))
+            );
+        } else {
+            assert_eq!(replayed.map(|lines| lines.len()), Ok(1), "the run's line");
+        }
+        assert_eq!(tree.calls(), 0);
+        assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new());
+    }
+}
+
+#[test]
+fn the_copy_reaches_below_the_top_of_chaos_with_links_modes_and_nested_receipts() {
+    for whole in [true, false] {
+        let tree = Tree::new("replay-nested");
+        tree.stored(&held());
+        tree.ledger(&format!(
+            r#"{{"id": "{ROW}", "judge": "chaos/judges/core/judge.sh {ROW}"}}"#
+        ));
+        tree.write(
+            "chaos/judges/core/judge.sh",
+            &format!(
+                "[ -f chaos/tests/receipts/kept ] || exit 4\n\
+                 [ \"$(/usr/bin/readlink chaos/judges/core/link)\" = ../payload ] || exit 5\n\
+                 [ -L chaos/judges/core/link ] || exit 5\n\
+                 [ \"$(/usr/bin/stat -c %a chaos/judges/payload)\" = 750 ] || exit 6\n\
+                 [ \"$(/bin/cat \"$3/payload\")\" = p ] || exit 7\n\
+                 [ ! -e \"$5\" ] || exit 8\n\
+                 {COPY}"
+            ),
+        );
+        tree.write("chaos/tests/receipts/kept", "k");
+        tree.write("chaos/judges/payload", "q");
+        fs::set_permissions(
+            tree.root().join("chaos/judges/payload"),
+            fs::Permissions::from_mode(0o750),
+        )
+        .expect("the mode is set");
+        symlink("../payload", tree.root().join("chaos/judges/core/link")).expect("linked");
+        if whole {
+            tree.write(&format!("chaos/runs/{RUN}/payload"), "p");
+        }
+        let lines = lines_of(&tree);
+        assert_eq!(tree.calls(), 1, "the nested judge ran");
+        if whole {
+            assert_eq!(lines, Vec::<String>::new());
+        } else {
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(lines[0].contains("; the judge exits 7 with "), "{lines:?}");
+        }
+    }
+}
+
+#[test]
+fn a_ledger_s_invariants_rows_give_judges_and_rules_and_a_later_equal_id_replaces_them() {
+    let tree = Tree::new("replay-invariants");
+    tree.write(
+        "chaos/ledger.json",
+        r#"{"invariants": [{"id": "inv", "judge": "chaos/judge.sh inv", "control": {"expect": "inv rule"}}]}"#,
+    );
+    tree.stored(
+        &receipt(BUILD, "broken", "the inv rule")
+            .replace(&format!("\"row\": \"{ROW}\""), "\"row\": \"inv\""),
+    );
+    tree.judge(&format!("{COPY}exit 1\n"));
+    assert_eq!(lines_of(&tree), Vec::<String>::new());
+    assert!(
+        tree.log().contains("<chaos/judge.sh> <inv>"),
+        "{}",
+        tree.log()
+    );
+    let tree = Tree::new("replay-later-row");
+    tree.write(
+        "chaos/ledger.json",
+        &format!(
+            r#"{{"invariants": [{{"id": "{ROW}", "judge": "chaos/other.sh {ROW}", "control": {{"expect": "first"}}}}], "scenarios": [{{"id": "{ROW}", "judge": "chaos/judge.sh {ROW}", "control": {{"expect": "second"}}}}]}}"#
+        ),
+    );
+    tree.stored(&receipt(BUILD, "broken", "the second rule"));
+    tree.judge(&format!("{COPY}exit 1\n"));
+    assert_eq!(lines_of(&tree), Vec::<String>::new());
+    assert!(
+        tree.log().contains(&format!("<chaos/judge.sh> <{ROW}>")),
+        "{}",
+        tree.log()
+    );
+    let tree = Tree::new("replay-typed-id");
+    tree.write(
+        "chaos/ledger.json",
+        r#"{"invariants": [{"id": 1, "judge": "chaos/judge.sh one"}]}"#,
+    );
+    tree.stored(&held().replace(&format!("\"row\": \"{ROW}\""), "\"row\": 1.0"));
+    tree.judge(COPY);
+    assert_eq!(
+        lines_of(&tree),
+        Vec::<String>::new(),
+        "the id 1.0 finds the row 1"
+    );
+    assert_eq!(tree.calls(), 1);
+}
+
+#[test]
+fn the_comparison_counts_every_field_but_the_judging_s_time_and_interpreter() {
+    let tree = Tree::new("replay-fields");
+    let stored = held()
+        .replace(
+            "\"mode\": \"live\"",
+            r#""judged": "a", "figure": {"a": 1, "b": [1.0, true]}, "mode": "live""#,
+        )
+        .replace("\"run_id\"", r#""started": "a", "run_id""#);
+    let written = held()
+        .replace(
+            "\"mode\": \"live\"",
+            r#""judged": "b", "figure": {"b": [1, 1], "a": 1.0}, "mode": "live""#,
+        )
+        .replace("\"run_id\"", r#""started": "b", "run_id""#)
+        .replace("2026-11-24T10:27:34Z", "2000-01-01T00:00:00Z")
+        .replace("3.9.25", "0")
+        .replacen('{', r#"{"extra": 1, "#, 1);
+    tree.stored(&stored);
+    tree.write("chaos/stored.json", &written);
+    tree.judge(COPY);
+    assert_eq!(
+        lines_of(&tree),
+        [path_of(&format!(
+            " differs in extra, key.judged, run.started from the receipt its judge writes on chaos/runs/{RUN}; the judge exits 0 with ''"
+        ))]
+    );
+}
+
+#[test]
+fn the_out_of_scope_list_is_found_as_its_pattern_finds_it() {
+    let rows = [
+        ("x: 1\nout_of_scope:\n  - a\n", true),
+        ("out_of_scope: \t\n\n  # c\n\t- a\n", true),
+        ("out_of_scope:\n \n  - a", true),
+        ("out_of_scope:\r\n  - a\r\n", true),
+        ("out_of_scope:\n- a\n", false),
+        ("out_of_scope:\n  -a\n", false),
+        ("out_of_scope:\n  - \n", false),
+        ("  out_of_scope:\n  - a\n", false),
+        ("out_of_scope:\n  # c", false),
+        ("out_of_scope:\nx:\n  - y\n", false),
+        ("out_of_scope:\n  - \u{1c}\n", false),
+    ];
+    for (project, listed) in rows {
+        let tree = Tree::new("replay-project");
+        tree.write("chaos/project.yaml", project);
+        let expected: Vec<String> = if listed {
+            Vec::new()
+        } else {
+            vec!["chaos/project.yaml has no out_of_scope list or an empty one".to_owned()]
+        };
+        assert_eq!(lines_of(&tree), expected, "{project:?}");
+    }
+}
+
+#[test]
+fn a_build_of_63_or_65_digits_is_refused_and_one_of_64_passes() {
+    for (digits, refused) in [(63, true), (64, false), (65, true)] {
+        let build = "a".repeat(digits);
+        let tree = Tree::new("replay-build-length");
+        tree.write(
+            &format!("chaos/runs/{RUN}/run.json"),
+            &format!(r#"{{"system_build": "{build}"}}"#),
+        );
+        assert_eq!(
+            lines_of(&tree).len(),
+            usize::from(refused),
+            "{digits} digits"
+        );
+    }
+}
+
+#[test]
+fn a_run_id_joins_the_runs_directory_as_a_pure_posix_path() {
+    let rows = [
+        ("/abs/x", "/abs/x"),
+        ("//two/x", "//two/x"),
+        ("///three/x", "/three/x"),
+        ("a//b/./c/", "chaos/runs/a/b/c"),
+        ("..//../x", "chaos/runs/../../x"),
+        ("", "chaos/runs"),
+        (".", "chaos/runs"),
+        ("a/..", "chaos/runs/a/.."),
+    ];
+    for (run_id, word) in rows {
+        let tree = Tree::new("replay-run-id");
+        tree.stored(&held().replace(
+            &format!("\"run_id\": \"{RUN}\""),
+            &format!("\"run_id\": \"{run_id}\""),
+        ));
+        tree.judge(COPY);
+        let _ = lines_of(&tree);
+        assert!(
+            tree.log()
+                .contains(&format!("<--evidence> <{word}> <--receipt>")),
+            "{run_id:?}: {}",
+            tree.log()
+        );
+    }
+}
+
+#[test]
+fn a_judge_s_output_is_read_as_text_with_its_newlines_and_its_error_tail() {
+    let tree = Tree::new("replay-tail");
+    tree.stored(&held());
+    let accents = "\u{e9}".repeat(299);
+    tree.judge(&format!("printf 'A{accents}Z\\034\\n' >&2\n"));
+    assert_eq!(
+        lines_of(&tree),
+        [path_of(&format!(
+            " has no receipt of its judge to compare with on chaos/runs/{RUN}: No such file or directory (os error 2); the judge exits 0 with '{accents}Z'"
+        ))]
+    );
+    let tree = Tree::new("replay-newlines");
+    tree.stored(&held());
+    tree.write("chaos/stored.json", &receipt(BUILD, "held", "another"));
+    tree.judge(&format!("{COPY}printf 'a\\r\\nb\\rc'\n"));
+    assert_eq!(
+        lines_of(&tree),
+        [path_of(&format!(
+            " differs in key.detail from the receipt its judge writes on chaos/runs/{RUN}; the judge exits 0 with 'a\\nb\\nc'"
+        ))]
+    );
+    let tree = Tree::new("replay-bytes");
+    tree.stored(&held());
+    tree.judge(&format!("{COPY}printf '\\377'\n"));
+    assert_eq!(
+        lines_of(&tree),
+        [path_of(
+            " cannot be replayed: the judge's standard output is not UTF-8"
+        )]
+    );
+}
+
+#[test]
+fn every_refusal_of_a_receipt_stands_in_its_order_behind_the_project_s() {
+    let tree = Tree::new("replay-full-order");
+    tree.write("chaos/project.yaml", "out_of_scope: []\n");
+    tree.ledger(&format!(
+        r#"{{"id": "{ROW}", "judge": "chaos/judge.sh {ROW}", "control": {{"expect": "rule"}}}}"#
+    ));
+    for run in ["a", "a-b"] {
+        tree.write(
+            &format!("chaos/receipts/{run}/{ROW}.json"),
+            &receipt("x", "broken", "d1"),
+        );
+    }
+    tree.write("chaos/written.json", &receipt("x", "broken", "d2"));
+    tree.judge("case \"$5\" in */a/*) /bin/cp chaos/written.json \"$5\";; esac\nexit 3\n");
+    tree.write(&format!("chaos/runs/{RUN}/run.json"), "{}");
+    let lines = lines_of(&tree);
+    let receipt_at = |run: &str| format!("chaos/receipts/{run}/{ROW}.json");
+    let expected = [
+        "chaos/project.yaml has no out_of_scope list or an empty one".to_owned(),
+        format!(
+            "{} has system_build 'x', not 64 lowercase hexadecimal digits",
+            receipt_at("a")
+        ),
+        format!(
+            "{} differs in key.detail from the receipt its judge writes on chaos/runs/{RUN}; the judge exits 3 with ''",
+            receipt_at("a")
+        ),
+        format!(
+            "{}: its judge exits 3 and writes the outcome 'broken' on chaos/runs/{RUN}, which is not the outcome of that exit",
+            receipt_at("a")
+        ),
+        format!(
+            "{} is broken and its detail holds no rule text the row expects of a control: 'rule'",
+            receipt_at("a")
+        ),
+        format!(
+            "{} has system_build 'x', not 64 lowercase hexadecimal digits",
+            receipt_at("a-b")
+        ),
+        format!(
+            "{} has no receipt of its judge to compare with on chaos/runs/{RUN}: No such file or directory (os error 2); the judge exits 3 with ''",
+            receipt_at("a-b")
+        ),
+        format!(
+            "chaos/runs/{RUN}/run.json has system_build None, not 64 lowercase hexadecimal digits"
+        ),
+    ];
+    assert_eq!(lines, expected);
+}
+
+#[test]
+fn a_directory_497_levels_below_chaos_ends_the_copy_and_one_at_496_is_copied() {
+    for (depth, copied) in [(496, true), (497, false)] {
+        let tree = Tree::new("replay-depth");
+        tree.stored(&held());
+        tree.judge(COPY);
+        let mut deep = tree.root().join("chaos");
+        for _ in 0..depth {
+            deep.push("d");
+        }
+        fs::create_dir_all(&deep).expect("the deep tree is made");
+        let lines = lines_of(&tree);
+        if copied {
+            assert_eq!(lines, Vec::<String>::new());
+            assert_eq!(tree.calls(), 1);
+        } else {
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(
+                lines[0]
+                    .starts_with("cannot read chaos/project.yaml, chaos/ledger.json or chaos/: ")
+                    && lines[0].ends_with(
+                        ": lies 497 directory levels below chaos/ or deeper, which the copy refuses"
+                    ),
+                "{lines:?}"
+            );
+            assert_eq!(tree.calls(), 0);
+        }
+        assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new());
+    }
+}
+
+const CLOSED_STDIN_ROLE: &str = "KESTRIKE_CHAOS_REPLAY_CLOSED_STDIN_ROLE";
+
+#[test]
+fn a_judge_reads_the_null_device_where_the_caller_s_standard_input_is_closed() {
+    if std::env::var_os(CLOSED_STDIN_ROLE).is_some() {
+        let tree = Tree::new("replay-closed-stdin");
+        tree.stored(&held());
+        tree.judge(COPY);
+        // SAFETY: the role's process owns descriptor 0 and reads nothing from it after the close.
+        let closed = unsafe { libc::close(0) };
+        let lines = lines_of(&tree);
+        let log = tree.log();
+        let stdin = log.lines().find_map(|line| line.strip_prefix("stdin "));
+        let flags = log
+            .lines()
+            .find_map(|line| line.strip_prefix("flags "))
+            .and_then(|flags| u32::from_str_radix(flags, 8).ok());
+        let good = closed == 0
+            && lines.is_empty()
+            && stdin == Some("/dev/null")
+            && flags.is_some_and(|flags| flags & 0o3 == 0o2);
+        std::process::exit(if good { 0 } else { 3 });
+    }
+    let name = module_path!()
+        .split_once("::")
+        .map_or("", |(_, rest)| rest)
+        .to_owned()
+        + "::a_judge_reads_the_null_device_where_the_caller_s_standard_input_is_closed";
+    let output = std::process::Command::new(std::env::current_exe().expect("the test executable"))
+        .args([name.as_str(), "--exact", "--test-threads=1"])
+        .env(CLOSED_STDIN_ROLE, "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the role runs");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

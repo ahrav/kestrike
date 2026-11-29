@@ -28,11 +28,11 @@ use crate::genmc::refusal::Error;
 use crate::genmc::transcription::check_transcription;
 use crate::genmc::{check_names, is_case_name, is_file, name_refusal, read_source};
 use crate::json::{self, Integer, Object, Text, Value};
-use crate::orderings::check::{CATALOG, GENMC, OUTSIDE, family_kernel, row_entries};
+use crate::orderings::check::{GENMC, OUTSIDE, family_kernel, lookup_name, row_entries};
 use crate::orderings::sources::{diagnostic_sites, kernel_texts, module_file};
 use crate::orderings::verdicts::{LOOM_REBUILT, case_exit, genmc_result, loom_result};
 use crate::ownership::PathError;
-use crate::paths::single;
+use crate::paths::{Outside, single};
 use crate::process::{Interrupt, captured};
 use crate::python::{hexdigest, returncode, truthy};
 use crate::red_green::tree::{Malformed, SUBMODULE, named_entries, tree_difference};
@@ -61,6 +61,37 @@ pub(super) struct Ran {
 
 /// The runs of one plant, by lane and test.
 pub(super) type Runs = BTreeMap<(&'static str, Text), Ran>;
+
+/// A recorded read's failure: the refusal of a path outside the checkout, or the kind and the text of
+/// any other error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Failure {
+    Outside(Outside),
+    Other(io::ErrorKind, String),
+}
+
+impl Failure {
+    /// The failure that records `error`.
+    pub(super) fn of(error: io::Error) -> Self {
+        match Outside::from_error(error) {
+            Ok(outside) => Self::Outside(outside),
+            Err(error) => Self::Other(error.kind(), error.to_string()),
+        }
+    }
+}
+
+/// `Checked` maps each path the check read to the result of its one read: the text, or the read's
+/// failure.
+pub(super) type Checked = BTreeMap<String, Result<String, Failure>>;
+
+/// `replayed` gives a recorded read's result again: a refusal of a path outside the checkout as the
+/// error [`Outside::into_error`] makes of it, any other error with the kind and the text it held.
+pub(super) fn replayed(result: &Result<String, Failure>) -> io::Result<String> {
+    result.clone().map_err(|failure| match failure {
+        Failure::Outside(outside) => outside.into_error(),
+        Failure::Other(kind, text) => io::Error::new(kind, text),
+    })
+}
 
 pub(super) struct Runner<'l> {
     pub(super) work: PathBuf,
@@ -303,20 +334,28 @@ impl<'l> Runner<'l> {
     }
 
     /// `model` is the name and the text of loom test `test`'s model source, as its first lookup in this
-    /// run found them, `None` where that lookup found none or `test` holds a lone surrogate. The name is
-    /// the path the compiler records for the file, which a panic in it reports. Each module file is read
-    /// where the lookup finds it under the copy.
+    /// run found them, `None` where that lookup found none. The lookup searches under the name
+    /// [`lookup_name`] gives for `test`, and the cache keys each result, `None` included, by the full
+    /// name. The name is the path the compiler records for the file, which a panic in it reports. Each
+    /// module file is read where the lookup finds it under the copy.
     ///
     /// # Errors
     ///
     /// A refusal of exit 2 for a module file outside the copy, which is not read.
     pub(super) fn model(&self, test: &Text) -> Result<Option<(String, String)>, Halt> {
+        self.model_read(test, &|path| self.read(path))
+    }
+
+    fn model_read(
+        &self,
+        test: &Text,
+        read: &dyn Fn(&str) -> io::Result<String>,
+    ) -> Result<Option<(String, String)>, Halt> {
         if let Some(found) = self.models.borrow().get(test) {
             return Ok(found.clone());
         }
-        let read = |path: &str| self.read(path);
-        let found = match test.to_str() {
-            Some(name) => module_file(name, &self.copy, &read)
+        let found = match lookup_name(test) {
+            Some(name) => module_file(&name, &self.copy, read)
                 .map_err(|outside| Halt::stop(2, text!(OUTSIDE, outside.to_string())))?,
             None => None,
         };
@@ -324,18 +363,19 @@ impl<'l> Runner<'l> {
         Ok(found)
     }
 
-    /// `remember_models` looks up the model source of each test of every loom entry of a `kill` or
-    /// `unrun` disposition of the copy's catalog, a catalog the check has accepted, so those tests are
-    /// judged against the text the check read before any plant.
+    /// `remember_models` fills the model cache from `catalog`.
     ///
     /// # Errors
     ///
-    /// The catalog cannot be read, or is no object whose `rows` is an array of objects with one
-    /// disposition each, or a lookup halts as [`Runner::model`] says.
-    pub(super) fn remember_models(&self) -> Result<(), Halt> {
-        let source = self.read(CATALOG).map_err(Halt::failed)?;
-        let catalog = json::parse(&source).map_err(Halt::failed)?;
-        let Some(Value::Array(rows)) = json_path(&catalog, &["rows"]) else {
+    /// `remember_models` returns `KeyError: 'rows'` if `catalog.rows` is missing or has a type other
+    /// than array. A non-object row yields `a catalog row is no object`. An error from [`row_entries`]
+    /// yields `ValueError: ` followed by the error reason. A lookup halts as [`Runner::model`] says.
+    pub(super) fn remember_models(&self, catalog: &Value, checked: &Checked) -> Result<(), Halt> {
+        let read = |path: &str| match checked.get(path) {
+            Some(result) => replayed(result),
+            None => self.read(path),
+        };
+        let Some(Value::Array(rows)) = json_path(catalog, &["rows"]) else {
             return Err(Halt::failed("KeyError: 'rows'"));
         };
         for row in rows {
@@ -354,7 +394,7 @@ impl<'l> Runner<'l> {
                 if let Some(Value::Array(tests)) = entry.get("tests") {
                     for test in tests {
                         if let Value::String(test) = test {
-                            self.model(test)?;
+                            self.model_read(test, &read)?;
                         }
                     }
                 }
@@ -901,15 +941,17 @@ fn result_record(lane: &str, test: &Text, members: &Object, verdict: &str, reaso
 ///
 /// # Errors
 ///
-/// Python's `KeyError` where `declared` holds no `profiles` object with a `pr` member; a failure
-/// where `pr` is a number, a boolean or null, or where it holds an array or an object.
+/// Python's `KeyError` where `declared` holds no `profiles` member or its `profiles` no `pr` member; a
+/// failure where `profiles` is no object, where `pr` is a number, a boolean or null, or where an array
+/// `pr` holds an array or an object among its members.
 fn profile(declared: &Value, fresh: &[&Text]) -> Result<&'static str, Halt> {
     let pr = match json_path(declared, &["profiles"]) {
         None => return Err(Halt::failed("KeyError: 'profiles'")),
-        Some(profiles) => match json_path(profiles, &["pr"]) {
+        Some(Value::Object(profiles)) => match profiles.get("pr") {
             Some(pr) => listed(pr, "the pr profile").map_err(Halt::failed)?,
             None => return Err(Halt::failed("KeyError: 'pr'")),
         },
+        Some(_) => return Err(Halt::failed("the profiles member is no object")),
     };
     if pr
         .iter()
