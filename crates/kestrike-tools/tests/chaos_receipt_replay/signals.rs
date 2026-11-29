@@ -1,3 +1,4 @@
+use std::os::unix::process::CommandExt;
 use std::thread;
 use std::time::Duration;
 
@@ -47,5 +48,46 @@ fn a_sigterm_while_a_judge_runs_exits_143_with_the_judge_reaped_and_the_scratch_
             stop(pid, start);
             assert!(reaped(pid, start), "the judge {pid} is stopped");
         }
+    }
+}
+
+#[test]
+fn a_sigterm_pending_at_the_start_exits_143_with_no_scratch_tree_and_no_judge() {
+    for pending in [false, true] {
+        let tree = Tree::new(super::COPY);
+        let mut command = tree.command();
+        if pending {
+            // SAFETY: Between fork and `execve`, the closure uses the async-signal-safe functions
+            // `sigemptyset`, `sigaddset`, `pthread_sigmask`, and `raise`. The signal set lives on the
+            // child's stack.
+            unsafe {
+                command.pre_exec(|| {
+                    let mut set: libc::sigset_t = std::mem::zeroed();
+                    libc::sigemptyset(&mut set);
+                    libc::sigaddset(&mut set, libc::SIGTERM);
+                    if libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()) != 0
+                        || libc::raise(libc::SIGTERM) != 0
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        let run = finished(command.spawn().expect("the tool starts"));
+        if pending {
+            assert_eq!(
+                (run.code, run.stdout.as_str(), run.stderr.as_str()),
+                (Some(143), "", "")
+            );
+            assert!(!tree.marked(".where").exists(), "no judge starts");
+        } else {
+            assert_eq!(
+                (run.code, run.stdout.as_str(), run.stderr.as_str()),
+                (Some(0), "", "")
+            );
+            assert!(tree.marked(".where").exists(), "the judge starts");
+        }
+        assert!(tree.left().is_empty(), "{:?}", tree.left());
     }
 }
