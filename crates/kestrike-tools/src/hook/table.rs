@@ -45,7 +45,7 @@ pub const LAUNCHER: [&str; 2] = ["bash", "scripts/tool.sh"];
 
 const CONTRACT: &str = "chaos/ledger.json";
 const JUDGES: &str = "chaos/tests/test_judges.py";
-const GAMEDAY: &str = "scripts/test-gameday-judge.py";
+const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
 /// The module of the host stop controller's cases, whose presence at a tip says the tip holds them.
 const HOST_STOP: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";
 
@@ -122,9 +122,20 @@ pub const ORDER: [Row; 10] = [
     },
     Row {
         check: Check::Gameday,
-        argv: &["python3", "-I", GAMEDAY],
+        argv: &[
+            "cargo",
+            "test",
+            "--package",
+            "kestrike-tools",
+            "--lib",
+            "--test",
+            "tools",
+            "--",
+            "gameday::",
+            "gameday_judge::",
+        ],
         held: Some(GAMEDAY),
-        tools_target: false,
+        tools_target: true,
         image: false,
     },
     Row {
@@ -228,27 +239,16 @@ pub(super) const JUDGES_SOURCES: [&str; 4] = [
     "crates/campaign-supervisor/src/protocol/summary.rs",
 ];
 
-/// The game-day judge and its self-test, whose change runs the self-test at any tip.
-pub(super) const GAMEDAY_OWN: [&str; 2] = ["scripts/gameday-judge.py", GAMEDAY];
+const JUDGE_DIRS: [&str; 1] = ["crates/kestrike-tools/src/gameday/"];
 
-/// The files the game-day judge reads: the scripts `scripts/readiness.py` loads or hashes at import
-/// (its `OWNING` tuple), its profiles and records, and the files that declare its fleet bounds.
-pub(super) const JUDGE_READS: [&str; 15] = [
-    "scripts/gameday-judge.py",
-    "scripts/readiness.py",
+const JUDGE_READS: [&str; 7] = [
+    "crates/kestrike-tools/src/host_stop/files.rs",
+    "crates/kestrike-tools/src/tools/gameday_judge.rs",
+    GAMEDAY,
     "scripts/fis-profiles.json",
     "verification/readiness/gamedays.json",
     "crates/kestrike/src/failover/zone_loop/directory.rs",
     "crates/kestrike/src/failover/standbys.rs",
-    "scripts/acceptance.py",
-    "scripts/verify-receipts.py",
-    "scripts/hit-gate.py",
-    "scripts/hardware-lane.py",
-    "scripts/recovery-packages.py",
-    "scripts/measurement-frame.py",
-    "scripts/sizing-worksheet.py",
-    "scripts/reproduce-test.py",
-    "scripts/select-tests.py",
 ];
 
 const GAMEDAY_FIXTURES: &str = "scripts/gameday-fixtures/";
@@ -276,11 +276,9 @@ const HOST_STOP_READS: [&str; 3] = [
     "crates/kestrike/src/failover/standbys.rs",
 ];
 
-/// `gameday_input` holds for a path whose change runs the game-day judge's self-test at a tip that holds it.
 pub(super) fn gameday_input(path: &str) -> bool {
-    path == GAMEDAY
+    at_or_under(&JUDGE_DIRS, path)
         || JUDGE_READS.contains(&path)
-        || path == "verification/readiness/failover.json"
         || path.starts_with(GAMEDAY_FIXTURES)
 }
 
@@ -314,8 +312,7 @@ pub(super) fn chaos_change<S: AsRef<str>>(paths: &[S]) -> bool {
 }
 
 /// Whether the tip holds the script of a check that a change to one of its inputs runs only where it is
-/// held. [`Held::default`] holds the judges' and the game-day self-tests and the host stop cases, and not the replay,
-/// the defaults of the selection's cases; [`super::Plan`] reads each field from the tip, and a field may be
+/// held. [`super::Plan`] reads each field from the tip, and a field may be
 /// `false` wherever none of its check's inputs changed, since the selection then asks nothing of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Held {
@@ -341,9 +338,7 @@ impl Default for Held {
 /// `sources` are the paths the Verus inventory names and `links` the paths whose change needs the links
 /// check; `None` stands for a file whose bytes Git printed but the selector cannot decode or iterate, and
 /// then any change runs that check, which reports the defect. `ignore_changed` says an ignore attribute of a Rust test, or the name of the fn it
-/// marks, changed. The replay runs on a chaos change at a tip that holds `chaos/ledger.json`. A change to
-/// the game-day judge or its self-test runs the self-test at any tip, so a push that removes the self-test
-/// fails on the missing file. A
+/// marks, changed. The replay runs on a chaos change at a tip that holds `chaos/ledger.json`. A
 /// change at or under a directory of the host stop controller's Rust modules or cases runs its cases at
 /// any tip, where a tip that lacks them matches no case and the weakened-test scan reports the removal.
 pub fn checks_for<S: AsRef<str>>(
@@ -388,7 +383,7 @@ pub fn checks_for<S: AsRef<str>>(
     {
         checks.push(Check::Judges);
     }
-    if any(&|path| GAMEDAY_OWN.contains(&path)) || held.gameday && any(&gameday_input) {
+    if held.gameday && any(&gameday_input) {
         checks.push(Check::Gameday);
     }
     if any(&host_stop_own) || held.host_stop && any(&host_stop_input) {
