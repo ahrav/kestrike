@@ -38,6 +38,7 @@ struct State {
     sleeps: RefCell<Vec<Duration>>,
     signal: Cell<Option<(u64, Signal, &'static Delivered)>>,
     still: Cell<(u64, u32)>,
+    ceiling: Cell<Option<u64>>,
     patient: Cell<bool>,
     posts: RefCell<Vec<(u64, PathBuf, Post)>>,
 }
@@ -78,11 +79,25 @@ impl Clock {
             .set(u64::try_from(step.as_nanos()).expect("a step fits"));
     }
 
+    pub(crate) fn held<T>(&self, until: u64, body: impl FnOnce() -> T) -> T {
+        let outer = self.0.ceiling.replace(Some(until));
+        let made = body();
+        self.0.ceiling.set(outer);
+        made
+    }
+
+    fn capped(&self, to: u64) -> u64 {
+        let ceiling = self.0.ceiling.get();
+        ceiling.map_or(to, |ceiling| to.min(ceiling.max(self.now())))
+    }
+
     /// Moves the clock by `length` with no read of a record, making the posts due by then and
     /// delivering a signal set for a time it reaches, as a step a reading takes does.
     pub(crate) fn advance(&self, length: Duration) {
         let length = u64::try_from(length.as_nanos()).unwrap_or(u64::MAX);
-        self.0.now.set(self.now().saturating_add(length));
+        self.0
+            .now
+            .set(self.capped(self.now().saturating_add(length)));
         self.deliver_due();
         self.post_due(self.now());
     }
@@ -176,7 +191,7 @@ impl Clock {
     ) -> Result<(), Interrupted> {
         record.read()?;
         let length = u64::try_from(length.as_nanos()).unwrap_or(u64::MAX);
-        let end = self.now().saturating_add(length);
+        let end = self.capped(self.now().saturating_add(length));
         if let Some((at, signal, delivered)) = self.0.signal.get().filter(|(at, ..)| *at <= end) {
             self.0.signal.set(None);
             self.0.now.set(at.max(self.now()));
@@ -197,7 +212,9 @@ impl Clocks for Clock {
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }
         let now = self.now();
-        self.0.now.set(now.saturating_add(self.0.step.get()));
+        self.0
+            .now
+            .set(self.capped(now.saturating_add(self.0.step.get())));
         self.deliver_due();
         self.post_due(self.now());
         Ok(now)

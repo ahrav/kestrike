@@ -62,6 +62,7 @@ pub struct Invocation<'a> {
     pub environ: &'a Environ,
     /// The host reservation, where the controller holds one; the case starts holding it.
     pub reservation: Option<&'a Reservation>,
+    pub profiles_sha256: Option<&'a str>,
 }
 
 /// The environment's count of variables in place of its values, which can hold credentials.
@@ -79,6 +80,7 @@ impl fmt::Debug for Invocation<'_> {
             .field("top", &self.top)
             .field("variables", &self.environ.len())
             .field("reservation", &self.reservation)
+            .field("profiles_sha256", &self.profiles_sha256)
             .finish()
     }
 }

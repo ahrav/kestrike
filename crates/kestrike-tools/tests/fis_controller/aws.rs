@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kestrike_tools::fis_controller::{
-    self, Aws, Deadlines, Failure, Launch, Seam, check_operator, words,
+    self, Aws, Deadlines, Failure, Judged, Judgment, Launch, Seam, check_operator, words,
 };
 use kestrike_tools::hardware_host::System;
 use kestrike_tools::host_stop::{Delivered, Interrupted, Record, Signal};
@@ -60,6 +60,10 @@ impl Seam for Real {
 
     fn start(&mut self, _: &Launch<'_>) -> io::Result<Case> {
         Err(io::Error::other("these cases start no lane"))
+    }
+
+    fn judge(&mut self, _: &mut Record<'_>, _: &Judgment<'_>) -> Result<Judged, Interrupted> {
+        Ok(Judged::Unjudged(Text::from("these cases judge nothing")))
     }
 }
 
