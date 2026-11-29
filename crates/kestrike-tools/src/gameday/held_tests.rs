@@ -5,7 +5,7 @@ use crate::gameday::facts::{Facts, Observed, RuleResult, reading};
 use crate::gameday::test_support::{
     Fixture, Judging, Plant, aborted, budgets, control, controls, edits, field, field_mut, flood,
     guardrail, int, list_mut, names, origin_rows, planted, receipt, replaced, results, simulation,
-    text, update, value, witness_rows,
+    text, unenrolled, update, value, witness_rows,
 };
 use crate::json::{Object, Value, text_sorted};
 use crate::python::str_of;
@@ -161,7 +161,7 @@ fn each_rule_replaced_by_one_that_holds_no_longer_ends_its_controls_disproven() 
     }
 }
 
-fn whole(value: &Value) -> i64 {
+pub(super) fn whole(value: &Value) -> i64 {
     str_of(value).to_string().parse().expect("a whole number")
 }
 
@@ -383,7 +383,7 @@ fn the_rules_read_their_windows_and_counts_at_their_boundaries() {
     }
 }
 
-fn stands_by_for_none(ev: &mut Fixture) {
+pub(super) fn stands_by_for_none(ev: &mut Fixture) {
     ev.role("s4", &[("standby", text("h3"))]);
 }
 
@@ -424,20 +424,12 @@ fn history_from_takeover(ev: &mut Fixture) {
         .retain(|a| *field(a, "shard") != text("s1"));
 }
 
-fn no_enrolled_standby(ev: &mut Fixture) {
-    ev.version("s1", 150, &[("standby", Value::Null)]);
-}
-
 fn drop_rel(rel: &'static str) -> impl Fn(&mut Fixture) {
     move |ev: &mut Fixture| ev.drop_file(rel)
 }
 
 fn mark(rel: &'static str, changes: Vec<(&'static str, Value)>) -> impl Fn(&mut Fixture) {
     move |ev: &mut Fixture| update(ev.file(rel), &changes)
-}
-
-fn names_of(words: &[&str]) -> BTreeSet<String> {
-    names(words)
 }
 
 #[test]
@@ -554,11 +546,7 @@ fn an_unmet_reach_fails_to_inject_and_keeps_a_safety_violation() {
                 Value::Bool(false),
                 "{name}"
             );
-            assert_eq!(
-                results(&record, "unobserved"),
-                names_of(&UNGRADED),
-                "{name}"
-            );
+            assert_eq!(results(&record, "unobserved"), names(&UNGRADED), "{name}");
         }
         for violation in SAFETY {
             let planted_control = control(violation);
@@ -959,10 +947,6 @@ fn short_run(ev: &mut Fixture) {
         .retain(|v| !crate::python::equal(field(v, "time"), &int(180)));
 }
 
-fn shown_float(at: f64) -> String {
-    crate::python::repr_float(at)
-}
-
 #[test]
 fn an_unmet_reach_reads_witness_keys_of_shards_the_target_lost_and_the_guardrails_it_can_show() {
     let lost = |ev: &mut Fixture| {
@@ -995,7 +979,7 @@ fn an_unmet_reach_reads_witness_keys_of_shards_the_target_lost_and_the_guardrail
         let cases: [(&str, Plant<'_>, &str, &str); 2] = [
             (
                 "standby-again",
-                &no_enrolled_standby,
+                &unenrolled,
                 "standby-again",
                 "s1 names no enrolled standby",
             ),
@@ -1168,7 +1152,7 @@ fn origin_load_grades_the_requests_from_the_stop_on_exactly() {
             rows.extend(
                 times
                     .iter()
-                    .map(|t| (*t, format!("img/edge-{}", shown_float(*t)))),
+                    .map(|t| (*t, format!("img/edge-{}", crate::python::repr_float(*t)))),
             );
             let plant = origin_rows(rows);
             move |ev: &mut Fixture| {

@@ -833,45 +833,25 @@ impl Judging {
     }
 
     pub(crate) fn judged(&self, fixture: &Fixture) -> Judged {
-        self.judged_by(&RULES, fixture)
+        let judged = fixture
+            .load()
+            .and_then(|evidence| crate::gameday::judge(&evidence, &self.catalog, &self.profiles));
+        outcome(judged)
     }
 
     pub(crate) fn judged_by(&self, rules: &[Rule], fixture: &Fixture) -> Judged {
         let judged = fixture
             .load()
             .and_then(|evidence| judged_by(rules, &evidence, &self.catalog, &self.profiles));
-        match judged {
-            Ok(record) => {
-                let data = encode(&record).expect("the record encodes");
-                let written = std::str::from_utf8(&data).expect("the record is UTF-8");
-                let decoded = parse_unique(written).expect("the record decodes");
-                let same = text_sorted(&decoded) == text_sorted(&record);
-                assert!(same, "the record's bytes decode to the record");
-                let held = *field(&record, "verdict") == text("HELD");
-                Judged {
-                    code: if held { 0 } else { 1 },
-                    record: Some(decoded),
-                    refusal: None,
-                }
-            }
-            Err(refusal) => Judged {
-                code: 2,
-                record: None,
-                refusal: Some(refusal.to_string()),
-            },
-        }
+        outcome(judged)
     }
 
     pub(crate) fn record(&self, fixture: &Fixture) -> (i32, Value) {
-        self.record_by(&RULES, fixture)
+        recorded(self.judged(fixture))
     }
 
     pub(crate) fn record_by(&self, rules: &[Rule], fixture: &Fixture) -> (i32, Value) {
-        let judged = self.judged_by(rules, fixture);
-        match judged.record {
-            Some(record) => (judged.code, record),
-            None => panic!("the judge refused: {}", judged.refusal.unwrap_or_default()),
-        }
+        recorded(self.judged_by(rules, fixture))
     }
 
     pub(crate) fn assert_pair(&self, fixture: &Fixture, status: &str, verdict: &str) -> Value {
@@ -922,6 +902,38 @@ impl Judging {
         } else {
             set
         }
+    }
+}
+
+/// `outcome` gives the exit code the self-test reads from a judgment: 0 for a HELD record, 1 for any
+/// other record, 2 for a refusal. A record is checked to decode from its bytes to itself.
+fn outcome(judged: Result<Value, Refusal>) -> Judged {
+    match judged {
+        Ok(record) => {
+            let data = encode(&record).expect("the record encodes");
+            let written = std::str::from_utf8(&data).expect("the record is UTF-8");
+            let decoded = parse_unique(written).expect("the record decodes");
+            let same = text_sorted(&decoded) == text_sorted(&record);
+            assert!(same, "the record's bytes decode to the record");
+            let held = *field(&record, "verdict") == text("HELD");
+            Judged {
+                code: if held { 0 } else { 1 },
+                record: Some(decoded),
+                refusal: None,
+            }
+        }
+        Err(refusal) => Judged {
+            code: 2,
+            record: None,
+            refusal: Some(refusal.to_string()),
+        },
+    }
+}
+
+fn recorded(judged: Judged) -> (i32, Value) {
+    match judged.record {
+        Some(record) => (judged.code, record),
+        None => panic!("the judge refused: {}", judged.refusal.unwrap_or_default()),
     }
 }
 
