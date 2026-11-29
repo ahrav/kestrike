@@ -194,11 +194,12 @@ fn a_null_service_token_beside_a_cli_token_is_followed() {
 /// and continues to `p2`: its replies, in order.
 type Later = fn(&Behind) -> Vec<Reply>;
 
-/// A second page whose request fails each time it is sent: each is cut at the call's 1 s.
+/// A second page whose request fails at once while most of the window is left, then is cut at
+/// the call's 1 s each time it is sent again.
 fn failing(_: &Behind) -> Vec<Reply> {
-    (0..3)
-        .map(|_| page(Some((NEXT, "p2")), None, 5.0))
-        .collect()
+    let mut replies = vec![page(Some((NEXT, "p2")), None, 0.0)];
+    replies.extend((0..3).map(|_| page(Some((NEXT, "p2")), None, 5.0)));
+    replies
 }
 
 fn malformed(_: &Behind) -> Vec<Reply> {
@@ -287,10 +288,11 @@ fn cycle(_: &Behind) -> Vec<Reply> {
     ]
 }
 
-/// A page that answers after 1.5 s, past the call's 1 s, each time it is sent.
+/// A page that would answer after 1.5 s, past the call's 1 s, each time it is sent, so only the
+/// call's cut leaves it unanswered.
 fn hung(_: &Behind) -> Vec<Reply> {
     (0..3)
-        .map(|_| page(Some((NEXT, "p2")), None, 1.5))
+        .map(|_| page(Some((NEXT, "p2")), Some(experiments(&[], "{}")), 1.5))
         .collect()
 }
 
@@ -322,29 +324,29 @@ fn an_incomplete_experiment_listing_keeps_the_quarantine() {
         "the template's experiments were not listed before the quarantine lifted, after 1 pages";
     const AGAIN: &str = "the template's experiment listing returned the continuation token 'p2' \
                          again or in another shape, so its pages may be incomplete";
-    let rows: [(&str, Later, &str, Option<u64>); 7] = [
-        ("late error", failing, UNLISTED, Some(1)),
+    let rows: [(&str, Later, &str, u64); 7] = [
+        ("late error", failing, UNLISTED, 1),
         (
             "malformed",
             malformed,
             "the template's experiments were listed in an unreadable shape",
-            Some(1),
+            1,
         ),
         (
             "two tokens",
             two_tokens,
             "the template's experiment listing named two continuation tokens ['p3', 'p4'], so \
              its pages may be incomplete",
-            Some(2),
+            2,
         ),
-        ("repeated token", repeated, AGAIN, Some(2)),
-        ("token cycle", cycle, AGAIN, Some(3)),
-        ("hung page", hung, UNLISTED, Some(1)),
+        ("repeated token", repeated, AGAIN, 2),
+        ("token cycle", cycle, AGAIN, 3),
+        ("hung page", hung, UNLISTED, 1),
         (
-            "deadline",
+            "deadline: the listing advanced page by page and the deadline cut the sixth page",
             chain,
-            "the template's experiments were not listed before the quarantine lifted, after ",
-            None,
+            "the template's experiments were not listed before the quarantine lifted, after 5 pages",
+            5,
         ),
     ];
     for (name, later, reason, read) in rows {
@@ -362,14 +364,11 @@ fn an_incomplete_experiment_listing_keeps_the_quarantine() {
             replies
         });
         assert_eq!(ended.verdict().0, "INCONCLUSIVE", "{name}");
-        let recorded = ended.text("template_experiments_unconfirmed");
-        match read {
-            Some(_) => assert_eq!(recorded, reason, "{name}"),
-            None => assert!(
-                recorded.starts_with(reason) && recorded.ends_with(" pages"),
-                "{name}: {recorded}"
-            ),
-        }
+        assert_eq!(
+            ended.text("template_experiments_unconfirmed"),
+            reason,
+            "{name}"
+        );
         assert_eq!(
             ended.get("fault_end_unconfirmed"),
             Some(&Value::Bool(true)),
@@ -390,27 +389,13 @@ fn an_incomplete_experiment_listing_keeps_the_quarantine() {
             spread < 2.0 + 1.0,
             "{name}: no request starts past the deadline: {spread}"
         );
-        match read {
-            Some(read) => assert_eq!(pages(&ended), &value(&read.to_string()), "{name}"),
-            None => {
-                assert_eq!(
-                    pages(&ended),
-                    &value("5"),
-                    "{name}: the listing advanced page by page"
-                );
-                assert_eq!(
-                    recorded,
-                    format!("{reason}5 pages"),
-                    "{name}: the deadline cut the sixth page"
-                );
-            }
-        }
+        assert_eq!(pages(&ended), &value(&read.to_string()), "{name}");
     }
 }
 
 /// The listing returns the experiments of every answered page in order and the reason it stopped,
-/// for its caller to read: a token that repeats a page's start ends it with the token written as
-/// the script writes a string, and a last page ends it with no reason.
+/// for its caller to read: a token that repeats a page's start ends it with a reason that names
+/// the token as `'p2'`, and a last page ends it with no reason.
 #[test]
 fn the_listing_returns_every_answered_page_and_the_reason_it_stopped() {
     let read = |label: &str, later: Vec<Reply>| {
@@ -517,4 +502,51 @@ fn a_foreign_experiment_named_on_two_pages_is_recorded_once() {
         ended.verdict().1,
         "experiments ['EXP0'] from the template ran beside the controller's"
     );
+}
+
+/// A readable second page whose one continuation token is the empty string, or `false`, ends the
+/// listing as incomplete with a reason that names the token: both pages are counted, the answered
+/// experiment stays, the fault's end stays unconfirmed, and no request continues from the token.
+#[test]
+fn an_unusable_continuation_token_leaves_the_listing_incomplete() {
+    for (token, named) in [(r#""""#, "''"), ("false", "False")] {
+        let mut scene = scene("unusable-token", 60.0);
+        let ended = listed(&mut scene, |run| {
+            vec![
+                page(
+                    None,
+                    Some(experiments(
+                        &[run.own("completed")],
+                        r#"{"nextToken": "p2"}"#,
+                    )),
+                    0.0,
+                ),
+                page(
+                    Some((NEXT, "p2")),
+                    Some(experiments(&[], &format!(r#"{{"nextToken": {token}}}"#))),
+                    0.0,
+                ),
+            ]
+        });
+        assert_eq!(
+            ended.text("template_experiments_unconfirmed"),
+            format!(
+                "the template's experiment listing returned the continuation token {named} again \
+                 or in another shape, so its pages may be incomplete"
+            ),
+            "{token}"
+        );
+        assert_eq!(tokens(&scene), ["-", "p2"], "{token}");
+        assert_eq!(pages(&ended), &value("2"), "{token}");
+        assert_eq!(
+            ended.get("experiment_ids"),
+            Some(&value(r#"["EXP1"]"#)),
+            "{token}"
+        );
+        assert_eq!(
+            ended.get("fault_end_unconfirmed"),
+            Some(&Value::Bool(true)),
+            "{token}"
+        );
+    }
 }

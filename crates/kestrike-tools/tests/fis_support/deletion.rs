@@ -155,6 +155,17 @@ impl Scene {
         })
     }
 
+    /// The limit in seconds of each call of `verb`, in order.
+    pub(crate) fn limits(&self, verb: &str) -> Vec<f64> {
+        self.plane
+            .calls
+            .log
+            .iter()
+            .filter(|call| call.words[1] == verb)
+            .map(|call| call.limit.as_secs_f64())
+            .collect()
+    }
+
     /// Each call's words after the service and the verb up to the region, of the calls of `verb`.
     pub(crate) fn named(&self, verb: &str) -> Vec<Vec<String>> {
         self.plane
@@ -194,7 +205,8 @@ pub(crate) fn foreign() -> Value {
     experiment("EXP0", "running", "another")
 }
 
-fn reply(words: &[&str], value: Option<Value>, takes: f64) -> Reply {
+/// The reply `value`, or none, to the call of `words`, taking `takes`.
+pub(crate) fn reply(words: &[&str], value: Option<Value>, takes: f64) -> Reply {
     Reply {
         request: request(words),
         value,

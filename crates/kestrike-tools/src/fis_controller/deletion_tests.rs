@@ -11,17 +11,19 @@ use crate::fis_controller::{
 };
 use crate::hardware_host::Clocks;
 use crate::hardware_lane::manifest_path;
-use crate::host_stop::{Delivered, Disk, Interrupted, Record};
+use crate::host_stop::{Delivered, Disk, Interrupted, Record, Signal};
 use crate::json::{self, Value};
-use crate::temp_dir::make_temp_dir;
+use crate::paths::tests::Scratch;
 use crate::text::Text;
 
-/// A clock that gives its scripted readings in order and then stands at the last, and records each
-/// sleep, which returns at once.
+/// A clock that gives its scripted readings in order and then stands at the last, fails the one
+/// reading after `fails` is set, and records each sleep, which returns at once. The 10,000th sleep
+/// stops the case, so a loop that never leaves fails it.
 #[derive(Default)]
 struct Still {
     readings: RefCell<VecDeque<u64>>,
     last: Cell<u64>,
+    fails: Cell<bool>,
     sleeps: Vec<Duration>,
 }
 
@@ -35,6 +37,9 @@ impl Still {
 
 impl Clocks for Still {
     fn monotonic_ns(&self) -> io::Result<u64> {
+        if self.fails.replace(false) {
+            return Err(io::Error::other("the clock failed"));
+        }
         if let Some(next) = self.readings.borrow_mut().pop_front() {
             self.last.set(next);
         }
@@ -46,6 +51,10 @@ impl Clocks for Still {
     }
 
     fn sleep(&mut self, _: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
+        assert!(
+            self.sleeps.len() < 10_000,
+            "10,000 sleeps: a loop never left at its deadline"
+        );
         self.sleeps.push(length);
         Ok(())
     }
@@ -75,11 +84,14 @@ impl Case for Unstarted {
 /// The clock's reading before the scripted ones, 1000 s.
 const START: u64 = 1_000_000_000_000;
 
-/// Calls answered in order, each logged by its words.
+/// Calls answered in order, each logged by its words. The clock's next reading fails once the call
+/// numbered `fail_after` is logged, and `interrupt` delivers a signal once the call it numbers is.
 struct Plane {
     clock: Still,
     replies: VecDeque<Option<Value>>,
     log: Vec<Vec<OsString>>,
+    fail_after: Option<usize>,
+    interrupt: Option<(usize, &'static Delivered)>,
 }
 
 impl Seam for Plane {
@@ -93,6 +105,15 @@ impl Seam for Plane {
         _: Duration,
     ) -> Result<Option<Value>, Interrupted> {
         self.log.push(words.to_vec());
+        let made = self.log.len();
+        if self.fail_after == Some(made) {
+            self.clock.fails.set(true);
+        }
+        if let Some((after, delivered)) = self.interrupt
+            && after == made
+        {
+            delivered.deliver(Signal::Terminate);
+        }
         Ok(self
             .replies
             .pop_front()
@@ -105,15 +126,6 @@ impl Seam for Plane {
 
     fn start(&mut self, _: &Launch<'_>) -> io::Result<Unstarted> {
         unreachable!("no row starts a case")
-    }
-}
-
-/// A directory made with mode 0700 under the temporary directory, removed on drop.
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -154,22 +166,26 @@ fn with_episode<T>(
     before: impl FnOnce(&mut Episode<'_, Unstarted>),
     body: impl FnOnce(&mut Episode<'_, Unstarted>) -> T,
 ) -> T {
-    let parent = std::env::temp_dir()
-        .canonicalize()
-        .expect("the temporary directory resolves");
-    let scratch = Scratch(
-        make_temp_dir("kestrike-tools-fis-late-start-", &parent).expect("the scratch is made"),
-    );
+    with_contract("2", before, body)
+}
+
+/// [`with_episode`] on a contract whose effect timeout is the JSON number `effect`.
+fn with_contract<T>(
+    effect: &str,
+    before: impl FnOnce(&mut Episode<'_, Unstarted>),
+    body: impl FnOnce(&mut Episode<'_, Unstarted>) -> T,
+) -> T {
+    let scratch = Scratch::new("fis-late-start");
     let top = top();
     let profiles = value(
         &fs::read_to_string(top.join("scripts/fis-profiles.json")).expect("the profiles read"),
     );
     let manifest = check_manifest(&profiles).expect("the checked-in profiles are admitted");
-    let contract = value(
-        r#"{"account": "111122223333", "region": "us-east-1", "role_arn": "arn:aws:iam::1:role/fis",
-            "volumes": ["vol-0123456789abcdef0"], "attachments": {"vol-0123456789abcdef0": ["i-1"]},
-            "effect_timeout_seconds": 2, "stop_alarms": []}"#,
-    );
+    let contract = value(&format!(
+        r#"{{"account": "111122223333", "region": "us-east-1", "role_arn": "arn:aws:iam::1:role/fis",
+            "volumes": ["vol-0123456789abcdef0"], "attachments": {{"vol-0123456789abcdef0": ["i-1"]}},
+            "effect_timeout_seconds": {effect}, "stop_alarms": []}}"#
+    ));
     let operator = check_operator(&contract).expect("the contract is admitted");
     let (observer, artifacts, custody) = (
         scratch.0.join("observer").into_os_string(),
@@ -206,6 +222,8 @@ fn plane(replies: &[&str]) -> Plane {
         clock: Still::at(START),
         replies: replies.iter().map(|reply| Some(value(reply))).collect(),
         log: Vec::new(),
+        fail_after: None,
+        interrupt: None,
     }
 }
 
@@ -393,6 +411,8 @@ fn on_clock(
                 .map(|reply| Some(value(reply)).filter(|reply| *reply != Value::Null))
                 .collect(),
             log: Vec::new(),
+            fail_after: None,
+            interrupt: None,
         };
         plane.clock.readings = RefCell::new(readings.iter().copied().collect());
         let quiet = Delivered::new();
@@ -423,6 +443,21 @@ fn a_reading_equal_to_a_deadline_sleeps_for_zero_and_leaves_at_the_next_reading(
             assert_eq!(
                 episode.section.get("template_unconfirmed"),
                 Some(&Value::String(Text::from("template-tag")))
+            );
+            assert_eq!(
+                (
+                    episode.section.get("verdict"),
+                    episode.section.get("first_failure"),
+                    episode.section.get("fault_end_unconfirmed"),
+                ),
+                (
+                    Some(&value(r#""INCONCLUSIVE""#)),
+                    Some(&value(
+                        r#""no listing confirmed the template; one tagged template-tag may remain""#
+                    )),
+                    Some(&Value::Bool(true)),
+                ),
+                "with no failure before it the discovery's failure stands"
             );
         },
     );
@@ -511,13 +546,18 @@ fn a_late_start_reads_its_listing_and_the_section_as_the_listing_admits_them() {
         live,
     );
     assert_eq!((bound, calls), (Ok(Some(Text::from("EXP1"))), 1));
-    let (refused, _, _) = run(
+    let (refused, calls, id) = run(
         |episode| episode.insert("unconfirmed_experiments", value(r#""EXP0""#)),
         live,
     );
     assert!(
         matches!(refused, Err(Failure::Unreadable(_))),
         "{refused:?}"
+    );
+    assert_eq!(
+        (calls, id),
+        (1, Some(Value::String(Text::from("EXP1")))),
+        "the stop went out and the start was recorded before the refusal"
     );
     let (bound, calls, _) = run(
         |episode| {
@@ -532,5 +572,369 @@ fn a_late_start_reads_its_listing_and_the_section_as_the_listing_admits_them() {
         (bound, calls),
         (Ok(Some(Text::from("EXP9"))), 1),
         "an absent token matches an absent request tag"
+    );
+}
+
+/// The deletion's acknowledgement.
+const DELETED: &str = r#"{"experimentTemplate": {"id": "EXT1"}}"#;
+
+fn verbs(words: &[&str]) -> Vec<OsString> {
+    words.iter().map(OsString::from).collect()
+}
+
+/// What a deletion left: its result, the verbs of the calls that reached the plane, the words of
+/// each stop, the section, the episode's template, whether it holds the template as gone, and the
+/// signal still stored.
+struct Left {
+    outcome: Result<(), Failure>,
+    verbs: Vec<OsString>,
+    stops: Vec<Vec<OsString>>,
+    section: crate::fis_controller::Section,
+    template_id: Option<Text>,
+    template_gone: bool,
+    pending: Option<Signal>,
+}
+
+/// Deletes `EXT1` from an episode `before` changed, over `replies`: the clock fails at the reading
+/// after the call numbered `fail_after`, a signal is delivered once the call numbered `interrupt`
+/// is logged, before any call where it is zero, and `armed` arms the record.
+fn deleting(
+    before: impl FnOnce(&mut Episode<'_, Unstarted>),
+    replies: &[&str],
+    fail_after: Option<usize>,
+    interrupt: Option<usize>,
+    armed: bool,
+) -> Left {
+    with_episode(
+        |episode| {
+            episode.template_id = Some(Text::from("EXT1"));
+            before(episode);
+        },
+        |episode| {
+            let delivered: &'static Delivered = Box::leak(Box::new(Delivered::new()));
+            let mut plane = plane(replies);
+            plane.fail_after = fail_after;
+            plane.interrupt = interrupt.map(|after| (after, delivered));
+            if interrupt == Some(0) {
+                delivered.deliver(Signal::Terminate);
+            }
+            let mut record = Record::new(delivered);
+            if armed {
+                record.arm();
+            }
+            let outcome = episode.delete_template(&mut plane, &mut record);
+            Left {
+                outcome,
+                verbs: plane.log.iter().map(|words| words[1].clone()).collect(),
+                stops: plane
+                    .log
+                    .iter()
+                    .filter(|words| words[1] == "stop-experiment")
+                    .cloned()
+                    .collect(),
+                section: episode.section.clone(),
+                template_id: episode.template_id.clone(),
+                template_gone: episode.template_gone,
+                pending: record.pending(),
+            }
+        },
+    )
+}
+
+/// A listing deadline that is no finite number is refused before the section's `experiment_pages`
+/// is written, a call is made or a sleep is taken; a finite deadline lists the page.
+#[test]
+fn a_listing_deadline_that_is_no_finite_number_is_refused_before_any_change() {
+    for deadline in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let (calls, sleeps) = on_clock(
+            |_| {},
+            &[],
+            &[],
+            |episode, plane, record| {
+                let listed =
+                    episode.template_experiments(plane, record, &Text::from("EXT1"), deadline);
+                assert!(
+                    matches!(listed, Err(Failure::Refused(_))),
+                    "{deadline}: {listed:?}"
+                );
+                assert_eq!(episode.section.get("experiment_pages"), None, "{deadline}");
+            },
+        );
+        assert_eq!((calls.len(), sleeps.len()), (0, 0), "{deadline}");
+    }
+    let (calls, _) = on_clock(
+        |_| {},
+        &[],
+        &[r#"{"experiments": []}"#],
+        |episode, plane, record| {
+            let listed = episode
+                .template_experiments(plane, record, &Text::from("EXT1"), 1003.0)
+                .expect("the listing is read");
+            assert_eq!(listed.incomplete(), None);
+            assert_eq!(episode.section.get("experiment_pages"), Some(&value("1")));
+        },
+    );
+    assert_eq!(
+        calls,
+        verbs(&["list-experiments"]),
+        "a finite deadline lists"
+    );
+}
+
+/// An effect timeout whose whole number passes the largest float is refused before any clock
+/// reading or call, with the template held; the contract's 2 s timeout sends the deletion.
+#[test]
+fn an_effect_timeout_past_the_largest_float_is_refused_before_any_call() {
+    let huge = format!("1{}", "0".repeat(400));
+    let (outcome, calls, held) = with_contract(
+        &huge,
+        |episode| episode.template_id = Some(Text::from("EXT1")),
+        |episode| {
+            let mut plane = plane(&[]);
+            let quiet = Delivered::new();
+            let mut record = Record::new(&quiet);
+            let outcome = episode.delete_template(&mut plane, &mut record);
+            (outcome, plane.log.len(), episode.template_id.clone())
+        },
+    );
+    assert!(matches!(outcome, Err(Failure::Refused(_))), "{outcome:?}");
+    assert_eq!((calls, held), (0, Some(Text::from("EXT1"))));
+    let control = deleting(
+        |_| {},
+        &[DELETED, r#"{"experiments": []}"#],
+        None,
+        None,
+        false,
+    );
+    assert_eq!(
+        control.verbs,
+        verbs(&["delete-experiment-template", "list-experiments"])
+    );
+}
+
+/// An error behind a confirmed deletion leaves the template gone and records the listing in doubt
+/// before it returns: a failed reading before the first page, a failed reading after a page that
+/// continues, and a signal an armed record raises at the listing's first call. A signal stored
+/// before the deletion under an armed record sends nothing and leaves the template held, with no
+/// doubt of a listing; under a disarmed record the same signal stays pending and the phase lists.
+#[test]
+fn an_error_behind_a_confirmed_deletion_records_the_listing_in_doubt() {
+    let doubt = |left: &Left, name: &str| {
+        assert!(left.template_gone && left.template_id.is_none(), "{name}");
+        assert_eq!(
+            left.section.get("fault_end_unconfirmed"),
+            Some(&Value::Bool(true)),
+            "{name}"
+        );
+        assert_eq!(
+            left.section.get("template_experiments_unconfirmed"),
+            Some(&value(
+                r#""the template's experiments were not listed whole before the deletion's phase failed""#
+            )),
+            "{name}"
+        );
+    };
+    let before_page = deleting(|_| {}, &[DELETED], Some(1), None, false);
+    assert!(
+        matches!(before_page.outcome, Err(Failure::System(_))),
+        "{:?}",
+        before_page.outcome
+    );
+    assert_eq!(before_page.verbs, verbs(&["delete-experiment-template"]));
+    doubt(&before_page, "a failed reading before the first page");
+    let paged = r#"{"experiments": [{"id": "EXP0", "tags": {"request": "another"}}],
+        "nextToken": "p2"}"#;
+    let after_page = deleting(|_| {}, &[DELETED, paged], Some(2), None, false);
+    assert!(
+        matches!(after_page.outcome, Err(Failure::System(_))),
+        "{:?}",
+        after_page.outcome
+    );
+    assert_eq!(
+        after_page.section.get("experiment_pages"),
+        Some(&value("1"))
+    );
+    doubt(&after_page, "a failed reading after a page that continues");
+    let interrupted = deleting(|_| {}, &[DELETED], None, Some(1), true);
+    assert!(
+        matches!(interrupted.outcome, Err(Failure::Interrupted(_))),
+        "{:?}",
+        interrupted.outcome
+    );
+    assert_eq!(interrupted.verbs, verbs(&["delete-experiment-template"]));
+    doubt(&interrupted, "a signal at the listing's first call");
+    let held = deleting(|_| {}, &[], None, Some(0), true);
+    assert!(matches!(held.outcome, Err(Failure::Interrupted(_))));
+    assert_eq!(
+        (
+            held.verbs.len(),
+            held.template_id.clone(),
+            held.template_gone
+        ),
+        (0, Some(Text::from("EXT1")), false)
+    );
+    assert_eq!(held.section.get("fault_end_unconfirmed"), None);
+    let disarmed = deleting(
+        |_| {},
+        &[DELETED, r#"{"experiments": []}"#],
+        None,
+        Some(0),
+        false,
+    );
+    disarmed.outcome.as_ref().expect("the phase goes on");
+    assert_eq!(
+        disarmed.verbs,
+        verbs(&["delete-experiment-template", "list-experiments"])
+    );
+    assert_eq!(disarmed.pending, Some(Signal::Terminate));
+    assert_eq!(
+        disarmed.section.get("template_experiments_unconfirmed"),
+        None
+    );
+}
+
+/// Where another principal's experiment is to join an `unconfirmed_experiments` that is truthy and
+/// no list, the deletion is refused with the member as it stood and the fault's end recorded
+/// unconfirmed; with the member absent the experiment joins a new list.
+#[test]
+fn an_unconfirmed_experiments_that_is_no_list_is_refused_where_a_foreign_experiment_joins_it() {
+    let listing = r#"{"experiments": [{"id": "EXP0", "tags": {"request": "another"}}]}"#;
+    let refused = deleting(
+        |episode| episode.insert("unconfirmed_experiments", value(r#""EXP9""#)),
+        &[DELETED, listing],
+        None,
+        None,
+        false,
+    );
+    assert!(
+        matches!(refused.outcome, Err(Failure::Unreadable(_))),
+        "{:?}",
+        refused.outcome
+    );
+    let section = |key| refused.section.get(key).cloned();
+    assert_eq!(
+        (
+            section("unconfirmed_experiments"),
+            section("experiment_ids"),
+            section("fault_end_unconfirmed")
+        ),
+        (
+            Some(value(r#""EXP9""#)),
+            Some(value(r#"["EXP0"]"#)),
+            Some(Value::Bool(true))
+        )
+    );
+    let joined = deleting(|_| {}, &[DELETED, listing], None, None, false);
+    joined.outcome.as_ref().expect("the deletion ends");
+    assert_eq!(
+        joined.section.get("unconfirmed_experiments"),
+        Some(&value(r#"["EXP0"]"#))
+    );
+}
+
+/// A listed experiment that is running, tagged `request`.
+fn running(id: &str, request: &str) -> String {
+    format!(
+        r#"{{"id": "{id}", "state": {{"status": "running"}}, "tags": {{"request": "{request}"}}}}"#
+    )
+}
+
+/// Behind a requested start, the start under the token is the controller's own and stays out of
+/// the others; the others keep their first-seen order, each once, and join behind the earlier
+/// unconfirmed experiments and the bound start, each once; `experiment_ids` keeps every listed ID
+/// in order.
+#[test]
+fn the_others_keep_their_listing_order_and_join_behind_the_earlier_unconfirmed_ones() {
+    let listing = format!(
+        r#"{{"experiments": [{}, {}, {}, {}, {}]}}"#,
+        running("EXP7", "another"),
+        running("EXP1", "start-unit"),
+        running("EXP3", "another"),
+        running("EXP5", "another"),
+        running("EXP3", "another"),
+    );
+    let left = deleting(
+        |episode| {
+            episode.requested_ns = Some(1);
+            episode.insert("unconfirmed_experiments", value(r#"["OLD", "EXP3"]"#));
+        },
+        &[DELETED, &listing, r#"{"experiment": {}}"#],
+        None,
+        None,
+        false,
+    );
+    left.outcome.as_ref().expect("the deletion ends");
+    assert_eq!(left.stops, [stop("EXP1")]);
+    let section = |key| left.section.get(key).cloned();
+    assert_eq!(section("experiment_id"), Some(value(r#""EXP1""#)));
+    assert_eq!(
+        section("experiment_ids"),
+        Some(value(r#"["EXP7", "EXP1", "EXP3", "EXP5", "EXP3"]"#))
+    );
+    assert_eq!(
+        section("unconfirmed_experiments"),
+        Some(value(r#"["OLD", "EXP3", "EXP1", "EXP7", "EXP5"]"#))
+    );
+    assert_eq!(
+        section("first_failure"),
+        Some(value(
+            r#""experiments ['EXP7', 'EXP3', 'EXP5'] from the template ran beside the controller's""#
+        ))
+    );
+}
+
+/// Behind a requested start, two listed experiments under the start's token bind no start and get
+/// no stop: both join the unconfirmed experiments as others and contaminate the row. One start
+/// listed twice binds none either and is recorded as another principal's experiment. One start
+/// listed once is bound and stopped.
+#[test]
+fn a_start_listed_more_than_once_under_the_token_is_recorded_as_another_s_and_gets_no_stop() {
+    let run = |ids: &[&str]| {
+        let entries: Vec<String> = ids.iter().map(|id| running(id, "start-unit")).collect();
+        let listing = format!(r#"{{"experiments": [{}]}}"#, entries.join(", "));
+        deleting(
+            |episode| episode.requested_ns = Some(1),
+            &[DELETED, &listing, r#"{"experiment": {}}"#],
+            None,
+            None,
+            false,
+        )
+    };
+    for (ids, unconfirmed, failure) in [
+        (
+            &["EXP1", "EXP2"][..],
+            r#"["EXP1", "EXP2"]"#,
+            r#""experiments ['EXP1', 'EXP2'] from the template ran beside the controller's""#,
+        ),
+        (
+            &["EXP1", "EXP1"][..],
+            r#"["EXP1"]"#,
+            r#""experiments ['EXP1'] from the template ran beside the controller's""#,
+        ),
+    ] {
+        let left = run(ids);
+        left.outcome.as_ref().expect("the deletion ends");
+        assert_eq!(
+            (left.stops.len(), left.section.get("experiment_id")),
+            (0, None),
+            "{ids:?}"
+        );
+        assert_eq!(
+            (
+                left.section.get("unconfirmed_experiments"),
+                left.section.get("first_failure")
+            ),
+            (Some(&value(unconfirmed)), Some(&value(failure))),
+            "{ids:?}"
+        );
+    }
+    let once = run(&["EXP1"]);
+    assert_eq!(once.stops, [stop("EXP1")]);
+    assert_eq!(
+        (
+            once.section.get("experiment_id"),
+            once.section.get("first_failure")
+        ),
+        (Some(&value(r#""EXP1""#)), Some(&Value::Null))
     );
 }

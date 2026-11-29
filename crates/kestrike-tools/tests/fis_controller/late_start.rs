@@ -33,7 +33,7 @@ fn mine(token: &str, status: &str) -> Value {
 /// FIS's acceptance of a stop.
 const ACCEPTED: Option<&str> = Some(r#"{"experiment": {}}"#);
 
-const ROWS: [Row; 11] = [
+const ROWS: [Row; 13] = [
     Row {
         name: "a live start",
         listing: |token| vec![foreign(), experiment("EXP1", "running", token)],
@@ -138,14 +138,43 @@ const ROWS: [Row; 11] = [
         abort: None,
         stops: &[],
     },
+    Row {
+        name: "one start listed twice",
+        listing: |token| {
+            vec![
+                experiment("EXP1", "running", token),
+                experiment("EXP1", "running", token),
+            ]
+        },
+        reply: ACCEPTED,
+        bound: None,
+        status: "FAILED_TO_INJECT",
+        abort: None,
+        stops: &[],
+    },
+    Row {
+        name: "a start whose ID holds a NUL",
+        listing: |token| {
+            vec![value(&format!(
+                r#"{{"id": "EXP\u00001", "state": {{"status": "running"}}, "tags": {{"request": "{token}"}}}}"#
+            ))]
+        },
+        reply: ACCEPTED,
+        bound: Some("EXP\u{0}1"),
+        status: "HALTED",
+        abort: Some("refused"),
+        stops: &["EXP\u{0}1"],
+    },
 ];
 
 /// A start first listed after the template's deletion is the controller's where exactly one
 /// listed experiment carries its token: the section names it, its listed state sets the run status,
 /// a live one is asked to stop once, a stop whose reply is empty is refused, and its end stays
 /// unconfirmed. A listed status that is no string names no ended state, so the start counts as
-/// live and is asked to stop. No match and two matches bind nothing and send nothing; another
-/// principal's experiment beside the start gets no stop while the start gets its own.
+/// live and is asked to stop. No match, two matches and one start listed twice bind nothing and
+/// send nothing; another principal's experiment beside the start gets no stop while the start gets
+/// its own. A start whose ID holds a NUL is bound, and its stop, whose words no argument can carry,
+/// gets no reply and is refused; the fake plane answers no call whose words hold a NUL.
 #[test]
 fn a_late_listed_start_is_bound_only_by_one_match_of_its_token() {
     for row in ROWS {
@@ -160,7 +189,13 @@ fn a_late_listed_start_is_bound_only_by_one_match_of_its_token() {
         ]);
         scene.ready_at(T0 + 0.01, 1);
         let ended = scene.behind(
-            |_| -> Vec<Reply> { row.stops.iter().map(|id| stop(id, row.reply)).collect() },
+            |_| -> Vec<Reply> {
+                row.stops
+                    .iter()
+                    .filter(|id| !id.contains('\0'))
+                    .map(|id| stop(id, row.reply))
+                    .collect()
+            },
             |episode, plane, record, run| {
                 let listing = (row.listing)(&run.text("start_token"));
                 episode.late_start(plane, record, &listing)

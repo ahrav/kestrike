@@ -65,10 +65,11 @@
 //! or returns as [`Stopped`]. The run stops nothing itself. [`LaneStart`] starts the real case and
 //! [`LaneCase`] is the case it starts, which a seam hands out.
 //!
-//! [`Episode::delete_template`] finds and deletes a template whose creation reply was lost.
-//! [`Episode::template_experiments`] lists the experiments of a deleted template as
-//! [`Experiments`], and [`Episode::late_start`] binds the listed experiment that carries the start
-//! token.
+//! [`Episode::delete_template`] deletes the episode's template inside one effect window, first
+//! finding it by its creation tag where only the tag is known, and behind a confirmed deletion
+//! lists the template's experiments. [`Episode::template_experiments`] is that listing, returned as
+//! [`Experiments`], and [`Episode::late_start`] binds the one listed experiment that carries the
+//! start token and requests its stop where its listed state is not terminal.
 
 mod arguments;
 mod aws;
