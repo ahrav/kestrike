@@ -38,6 +38,14 @@ fn said(message: &str) -> impl FnOnce() -> Text + '_ {
     move || Text::from(message)
 }
 
+fn needed<T>(value: Option<T>, message: impl FnOnce() -> Text) -> Result<T, Refusal> {
+    value.ok_or_else(|| malformed(&message()))
+}
+
+fn r6() -> &'static Object {
+    object(&R6).expect("R6 is an object of two ceiling rows")
+}
+
 fn at<'a>(object: &'a Object, key: &str) -> &'a Value {
     object.get(key).unwrap_or(&Value::Null)
 }
@@ -105,11 +113,8 @@ fn is_row(row: &Object) -> bool {
 }
 
 fn ceilings_are_r6(h: &Object) -> bool {
-    let Value::Object(r6) = &*R6 else {
-        return false;
-    };
     let mut named = Object::new();
-    for (key, _) in r6.iter() {
+    for (key, _) in r6().iter() {
         named.insert(key.clone(), h.get_text(key).cloned().unwrap_or(Value::Null));
     }
     json::line_sorted(&Value::Object(named)) == json::line_sorted(&R6)
@@ -117,9 +122,7 @@ fn ceilings_are_r6(h: &Object) -> bool {
 
 fn h_keys() -> Vec<&'static str> {
     let mut keys = vec!["boundary"];
-    if let Value::Object(r6) = &*R6 {
-        keys.extend(r6.iter().filter_map(|(key, _)| key.to_str()));
-    }
+    keys.extend(r6().iter().filter_map(|(key, _)| key.to_str()));
     keys.extend(["reported", "strata", "edge"]);
     keys
 }
@@ -145,23 +148,8 @@ fn positive_or_null_in_order<'a>(
 }
 
 fn is_class_list(value: &Value) -> bool {
-    let Value::Array(items) = value else {
-        return false;
-    };
-    let mut names = Vec::with_capacity(items.len());
-    for item in items {
-        let Value::String(name) = item else {
-            return false;
-        };
-        if names.contains(&name) {
-            return false;
-        }
-        names.push(name);
-    }
-    names.len() == CLASSES.len()
-        && names
-            .iter()
-            .all(|name| classes().any(|class| **name == class))
+    matches!(value, Value::Array(items) if items.len() == CLASSES.len()
+        && classes().all(|class| items.iter().any(|item| is_text(item, class))))
 }
 
 fn is_cold_zero(value: &Value) -> bool {
@@ -172,13 +160,11 @@ fn is_cold_zero(value: &Value) -> bool {
     })
 }
 
-fn budget_rows_are_keyed(value: &Value) -> bool {
-    object(value).is_some_and(|budgets| {
-        keys_in_order(budgets, classes())
-            && budgets.iter().all(|(_, rows)| {
-                object(rows).is_some_and(|rows| keys_in_order(rows, FAMILY.into_iter()))
-            })
-    })
+fn budget_rows_are_keyed(budgets: &Object) -> bool {
+    keys_in_order(budgets, classes())
+        && budgets.iter().all(|(_, rows)| {
+            object(rows).is_some_and(|rows| keys_in_order(rows, FAMILY.into_iter()))
+        })
 }
 
 fn is_authority(value: &Value) -> bool {
@@ -194,16 +180,14 @@ pub fn check_policy(records: &Records) -> Result<Vec<Text>, Refusal> {
     let document = records.get(RecordKind::Policy).document();
     let frame = records.get(RecordKind::Frame).document();
     let one = Integer::from(1_u64);
-    let policy = object(document).filter(|policy| {
-        keys_are(policy, &POLICY_KEYS)
-            && is_text(at(policy, "record"), "policy")
-            && integer(at(policy, "version"), Some(&one), None)
-    });
-    let Some(policy) = policy else {
-        return Err(malformed(&Text::from(
-            "policy keys, record name or version",
-        )));
-    };
+    let policy = needed(
+        object(document).filter(|policy| {
+            keys_are(policy, &POLICY_KEYS)
+                && is_text(at(policy, "record"), "policy")
+                && integer(at(policy, "version"), Some(&one), None)
+        }),
+        said("policy keys, record name or version"),
+    )?;
     for kind in [RecordKind::Frame, RecordKind::Statistics] {
         let committed = pin(records, kind)?;
         let named = at(policy, kind.name());
@@ -219,22 +203,20 @@ pub fn check_policy(records: &Records) -> Result<Vec<Text>, Refusal> {
     need(equal(at(policy, "family"), &texts(&FAMILY)), || {
         text!("the family is not ", FAMILY_TEXT)
     })?;
-    let outcomes = object(at(policy, "outcomes"))
-        .filter(|outcomes| keys_in_order(outcomes, FAMILY.into_iter()));
-    let Some(outcomes) = outcomes else {
-        return Err(malformed(&Text::from(
-            "the outcomes are not one row per member",
-        )));
-    };
+    let outcomes = needed(
+        object(at(policy, "outcomes"))
+            .filter(|outcomes| keys_in_order(outcomes, FAMILY.into_iter())),
+        said("the outcomes are not one row per member"),
+    )?;
     for (member, row) in outcomes.iter() {
-        let Some(row) = object(row).filter(|row| is_row(row)) else {
-            return Err(malformed(&text!(
+        let row = needed(object(row).filter(|row| is_row(row)), || {
+            text!(
                 "outcome ",
                 member,
                 " is no row of a unit, text or null normalization and boundary and a positive or \
                  null smallest effect"
-            )));
-        };
+            )
+        })?;
         let unit = at(row, "unit");
         let field = field_unit(frame, member)?;
         need(
@@ -261,32 +243,30 @@ pub fn check_policy(records: &Records) -> Result<Vec<Text>, Refusal> {
             "H's row holds a normalization or smallest effect, but H follows the hit gate's protocol",
         ),
     )?;
-    let (h, f) = (at(policy, "h"), at(policy, "f"));
-    let (readiness, tail) = (at(policy, "readiness"), at(policy, "request_tail_edge_ms"));
-    let h = object(h).filter(|h| keys_are(h, &h_keys()) && ceilings_are_r6(h));
-    let Some(h) = h else {
-        return Err(malformed(&text!(
-            "H is not R6's ",
-            R6_TEXT,
-            " with its boundary, reports and edge thresholds"
-        )));
-    };
+    let h = needed(
+        object(at(policy, "h")).filter(|h| keys_are(h, &h_keys()) && ceilings_are_r6(h)),
+        || {
+            text!(
+                "H is not R6's ",
+                R6_TEXT,
+                " with its boundary, reports and edge thresholds"
+            )
+        },
+    )?;
     need(
         edge_is_rated(at(h, "edge")),
         said(
             "H's edge thresholds do not rate p90 at p90_ms and p99 at p99_ms, or name another ceiling",
         ),
     )?;
-    let f = object(f).filter(|f| {
-        keys_are(f, &F_KEYS)
-            && null_or(at(f, "percentile"), fraction)
-            && null_or(at(f, "budget_ms"), positive)
-    });
-    let Some(f) = f else {
-        return Err(malformed(&Text::from(
-            "F is no boundary with a percentile in (0, 1) and a positive budget, each or null",
-        )));
-    };
+    let f = needed(
+        object(at(policy, "f")).filter(|f| {
+            keys_are(f, &F_KEYS)
+                && null_or(at(f, "percentile"), fraction)
+                && null_or(at(f, "budget_ms"), positive)
+        }),
+        said("F is no boundary with a percentile in (0, 1) and a positive budget, each or null"),
+    )?;
     for (member, boundary, message) in [
         (
             H,
@@ -303,7 +283,7 @@ pub fn check_policy(records: &Records) -> Result<Vec<Text>, Refusal> {
         need(text(boundary) && equal(boundary, row), said(message))?;
     }
     need(
-        positive_or_null_in_order(readiness, READINESS.into_iter()),
+        positive_or_null_in_order(at(policy, "readiness"), READINESS.into_iter()),
         || {
             text!(
                 "the readiness inputs are not ",
@@ -313,28 +293,21 @@ pub fn check_policy(records: &Records) -> Result<Vec<Text>, Refusal> {
         },
     )?;
     need(
-        positive_or_null_in_order(tail, quantiles()),
+        positive_or_null_in_order(at(policy, "request_tail_edge_ms"), quantiles()),
         said(
             "the request tail's edge thresholds are not one positive or null millisecond value per quantile",
         ),
     )?;
-    let class_list = at(policy, "class_list");
-    need(null_or(class_list, is_class_list), || {
+    need(null_or(at(policy, "class_list"), is_class_list), || {
         text!("the class list is not the classes ", CLASSES_TEXT)
     })?;
     need(is_cold_zero(at(policy, "cold_retained_hits")), || {
         text!("the cold class's retained hits are not ", COLD_TEXT)
     })?;
-    let budgets = at(policy, "budgets");
-    need(
-        budget_rows_are_keyed(budgets),
+    let budgets = needed(
+        object(at(policy, "budgets")).filter(|budgets| budget_rows_are_keyed(budgets)),
         said("the budgets are not one row per class and family member"),
     )?;
-    let Some(budgets) = object(budgets) else {
-        return Err(malformed(&Text::from(
-            "the budgets are not one row per class and family member",
-        )));
-    };
     let budget = |class: &str, member: &str| {
         object(at(budgets, class)).map_or(&Value::Null, |rows| at(rows, member))
     };
@@ -369,21 +342,16 @@ pub fn check_policy(records: &Records) -> Result<Vec<Text>, Refusal> {
         equal(at(policy, "counted_by"), &texts(&COUNTED_BY)),
         said("the policy counts for other tickets than #139, #140 and #142"),
     )?;
-    let reservation = at(policy, "foreground_reservation");
-    let authority = at(policy, "campaign_authority");
     need(
-        null_or(reservation, fraction),
+        null_or(at(policy, "foreground_reservation"), fraction),
         said("the foreground reservation is no fraction in (0, 1)"),
     )?;
     need(
-        null_or(authority, is_authority),
+        null_or(at(policy, "campaign_authority"), is_authority),
         said("the campaign authority is no approver with a positive budget_usd and host_hours"),
     )?;
     let found = fixed(RecordKind::Policy, document)?;
-    let pinned = FIXED
-        .iter()
-        .find(|(kind, _)| *kind == RecordKind::Policy.name())
-        .map_or("", |(_, digest)| digest);
+    let pinned = FIXED[RecordKind::Policy as usize].1;
     need(found == pinned, || {
         text!(
             "the policy changes content this script fixes: it hashes to ",
@@ -392,46 +360,59 @@ pub fn check_policy(records: &Records) -> Result<Vec<Text>, Refusal> {
             pinned
         )
     })?;
+    open_items(document, policy, outcomes, h, f)
+}
+
+fn nulls(value: &Value) -> impl Iterator<Item = &Text> {
+    object(value)
+        .into_iter()
+        .flat_map(Object::iter)
+        .filter(|(_, value)| is_null(value))
+        .map(|(key, _)| key)
+}
+
+fn open_items(
+    document: &Value,
+    policy: &Object,
+    outcomes: &Object,
+    h: &Object,
+    f: &Object,
+) -> Result<Vec<Text>, Refusal> {
     let mut open = Vec::new();
     for key in ["percentile", "budget_ms"] {
         if is_null(at(f, key)) {
             open.push(text!("F declares no accepted ", key));
         }
     }
-    let nulls = |value: &Value| -> Vec<Text> {
-        object(value)
-            .into_iter()
-            .flat_map(Object::iter)
-            .filter(|(_, value)| is_null(value))
-            .map(|(key, _)| key.clone())
-            .collect()
-    };
-    for key in nulls(readiness) {
+    for key in nulls(at(policy, "readiness")) {
         open.push(text!("the policy declares no ", key));
     }
     for name in nulls(at(h, "edge")) {
         open.push(text!("H declares no edge threshold for ", name));
     }
-    for name in nulls(tail) {
+    for name in nulls(at(policy, "request_tail_edge_ms")) {
         open.push(text!(
             "the request tail declares no edge threshold for ",
             name
         ));
     }
-    if is_null(class_list) {
-        open.push(Text::from(
+    for (key, item) in [
+        (
+            "class_list",
             "the policy names no readiness-review class list",
-        ));
-    }
-    if is_null(reservation) {
-        open.push(Text::from(
+        ),
+        (
+            "foreground_reservation",
             "the policy declares no foreground reservation for the calibration's worker slots",
-        ));
-    }
-    if is_null(authority) {
-        open.push(Text::from(
+        ),
+        (
+            "campaign_authority",
             "the policy names no campaign authority, budget or host-hour limit",
-        ));
+        ),
+    ] {
+        if is_null(at(policy, key)) {
+            open.push(Text::from(item));
+        }
     }
     for (member, row) in outcomes.iter().filter(|(member, _)| *member != H) {
         for key in nulls(row) {
@@ -459,17 +440,18 @@ pub fn outcome(policy: &Value, class: &str, member: &str) -> Result<&'static str
     if member == H || class == COLD && WARM_ONLY.contains(&member) {
         return Ok(INCONCLUSIVE);
     }
+    let policy = object(policy);
     let (path, budget) = if member == F {
         (
             text!("f.budget_ms"),
-            object(policy)
+            policy
                 .and_then(|policy| object(at(policy, "f")))
                 .and_then(|f| f.get("budget_ms")),
         )
     } else {
         (
             text!("budgets.", class, ".", member),
-            object(policy)
+            policy
                 .and_then(|policy| object(at(policy, "budgets")))
                 .and_then(|budgets| object(at(budgets, class)))
                 .and_then(|rows| rows.get(member)),

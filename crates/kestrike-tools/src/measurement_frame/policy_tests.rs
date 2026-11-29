@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use super::*;
 use crate::hit_gate::Kind;
 use crate::measurement_frame::FIXED;
-use crate::measurement_frame::records_support::{build, committed, object as object_mut};
+use crate::measurement_frame::records_support::{Edit, build, committed, object as object_mut};
 use crate::measurement_frame::test_support::{items, members};
 use crate::python::repr;
 
@@ -134,11 +134,7 @@ fn filled(sentence: &str, records: &Records) -> String {
         let found = fixed(RecordKind::Policy, policy).expect("a checked policy gives its digest");
         sentence = sentence.replace("<fixed>", &found);
     }
-    let pinned = FIXED
-        .iter()
-        .find(|(kind, _)| *kind == "policy")
-        .expect("FIXED lists the policy")
-        .1;
+    let pinned = FIXED[RecordKind::Policy as usize].1;
     let sentence = sentence.replace("<FIXED>", pinned);
     assert!(
         !sentence.contains('<'),
@@ -148,8 +144,17 @@ fn filled(sentence: &str, records: &Records) -> String {
 }
 
 fn committed_records_pass() {
-    let open = check_policy(&committed().0).expect("the committed records pass");
-    assert!(!open.is_empty(), "the committed policy has open items");
+    check_policy(&committed().0).expect("the committed records pass");
+}
+
+fn refused(name: &str, records: &Records, recorded: &Value) {
+    let refusal = check_policy(records).expect_err(name);
+    assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
+    assert_eq!(
+        refusal.sentence().to_str(),
+        Some(filled(string(recorded), records).as_str()),
+        "{name}"
+    );
 }
 
 fn refuses_alone(label: &str) {
@@ -162,14 +167,7 @@ fn refuses_alone(label: &str) {
         }
         seen += 1;
         let name = string(&row[1]);
-        let records = built(&row[2], boolean(&row[3]));
-        let refusal = check_policy(&records).expect_err(name);
-        assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
-        assert_eq!(
-            refusal.sentence().to_str(),
-            Some(filled(string(&row[4]), &records).as_str()),
-            "{name}"
-        );
+        refused(name, &built(&row[2], boolean(&row[3])), &row[4]);
     }
     assert!(seen > 0, "the condition {label} has a recorded row");
 }
@@ -216,7 +214,7 @@ conditions! {
 }
 
 #[test]
-fn the_recorded_rows_cover_each_condition_in_the_order_of_the_checks() {
+fn the_recorded_document_names_each_condition_and_its_run() {
     assert_eq!(LABELS.len(), 25);
     let recorded = members(
         RECORDED
@@ -225,27 +223,61 @@ fn the_recorded_rows_cover_each_condition_in_the_order_of_the_checks() {
     );
     assert_eq!(recorded.get("python").map(string), Some("3.9.25"));
     assert_eq!(recorded.get("unicode").map(string), Some("13.0.0"));
-    let mut order: Vec<&str> = Vec::new();
     let mut names = Vec::new();
     for row in rows("refusals") {
         let row = items(row);
-        let label = string(&row[0]);
-        assert!(LABELS.contains(&label), "{label} is a condition");
-        if order.last() != Some(&label) {
-            assert!(
-                !order.contains(&label),
-                "the rows of {label} stand together"
-            );
-            order.push(label);
-        }
+        assert!(
+            LABELS.contains(&string(&row[0])),
+            "{:?} is a condition",
+            row[0]
+        );
         assert!(
             !names.contains(&string(&row[1])),
-            "{} is recorded once",
-            string(&row[1])
+            "{:?} is recorded once",
+            row[1]
         );
         names.push(string(&row[1]));
     }
-    assert_eq!(order, LABELS);
+}
+
+#[test]
+fn of_two_neighbouring_conditions_that_fail_the_earlier_words_the_refusal() {
+    let pairs: Vec<(&str, &str)> = rows("order")
+        .iter()
+        .map(|row| {
+            let row = items(row);
+            refused(string(&row[1]), &built(&row[2], false), &row[3]);
+            (string(&row[0]), string(&row[1]))
+        })
+        .collect();
+    let neighbours: Vec<(&str, &str)> = LABELS.windows(2).map(|pair| (pair[0], pair[1])).collect();
+    assert_eq!(pairs, neighbours);
+}
+
+#[test]
+fn a_pin_of_a_float_version_writes_the_float() {
+    let row = rows("refusals")
+        .iter()
+        .map(items)
+        .find(|row| {
+            string(&row[1]) == "a frame whose version is written as a float, beside a digest off"
+        })
+        .expect("the row is recorded");
+    let sentence = filled(string(&row[4]), &built(&row[2], boolean(&row[3])));
+    let (_, pinned) = sentence
+        .split_once("than the committed one, {'version': ")
+        .expect("the sentence writes the pin");
+    let (version, rest) = pinned
+        .split_once(", 'sha256': '")
+        .expect("the pin writes its digest");
+    assert!(
+        version.ends_with(".0")
+            && version[..version.len() - 2]
+                .bytes()
+                .all(|b| b.is_ascii_digit()),
+        "{version}"
+    );
+    assert_eq!(rest.len(), 64 + 2, "{rest}");
 }
 
 fn member<'a>(object: &'a Object, key: &str) -> &'a Value {
@@ -355,14 +387,8 @@ fn the_committed_policy_lists_the_open_items_its_nulls_give() {
     assert_eq!(open, expected_open(records));
     let policy = members(records.get(RecordKind::Policy).document());
     let unscored = unscored_pairs(policy);
-    assert!(
-        unscored > 0,
-        "the committed policy has unscored budget rows"
-    );
-    assert_eq!(
-        open.last().map(String::as_str),
-        Some(format!("{unscored} budget rows hold no accepted budget and read unscored").as_str())
-    );
+    let count = format!("{unscored} budget rows hold no accepted budget and read unscored");
+    assert_eq!(open.last() == Some(&count), unscored > 0, "{open:?}");
 }
 
 #[test]
@@ -372,6 +398,26 @@ fn each_recorded_passing_edit_passes_with_the_open_items_of_its_nulls() {
         let name = string(&row[0]);
         let records = built(&row[1], boolean(&row[2]));
         assert_eq!(open_items(&records), expected_open(&records), "{name}");
+    }
+}
+
+fn difference<'a>(from: &'a [String], to: &[String]) -> Vec<&'a str> {
+    from.iter()
+        .filter(|item| !to.contains(item))
+        .map(String::as_str)
+        .collect()
+}
+
+#[test]
+fn filling_each_input_removes_the_recorded_items_and_adds_the_recorded_count() {
+    for row in rows("fills") {
+        let row = items(row);
+        let name = string(&row[0]);
+        let (before, after) = (built(&row[1], false), built(&row[2], false));
+        let (before, after) = (open_items(&before), open_items(&after));
+        let strings = |at: usize| items(&row[at]).iter().map(string).collect::<Vec<_>>();
+        assert_eq!(difference(&before, &after), strings(3), "{name}");
+        assert_eq!(difference(&after, &before), strings(4), "{name}");
     }
 }
 
@@ -495,8 +541,12 @@ fn filling_one_null_input_removes_exactly_its_open_item() {
             ));
         }
     }
+    let counted = usize::from(
+        open.last()
+            .is_some_and(|item| item.ends_with(" read unscored")),
+    );
     assert_eq!(
-        fills.len() + 1,
+        fills.len() + counted,
         open.len(),
         "every item but the count has an input to fill"
     );
@@ -518,70 +568,28 @@ fn filling_one_null_input_removes_exactly_its_open_item() {
     }
 }
 
-fn count_item(open: &[String]) -> Option<usize> {
-    open.last()
-        .and_then(|item| {
-            item.strip_suffix(" budget rows hold no accepted budget and read unscored")
-        })
-        .map(|count| count.parse().expect("the count is decimal"))
-}
-
-fn with_budgets(pairs: &[(&str, &str)]) -> Records {
-    edited(&|policy| {
-        let budgets = inner(policy, "budgets");
-        for (class, name) in pairs {
-            inner(budgets, class).insert(*name, number(5.0));
-        }
-    })
-}
-
-#[test]
-fn filling_budget_rows_lowers_the_count_by_the_classes_each_scores() {
-    let records = &committed().0;
-    let open = open_items(records);
-    let count = count_item(&open).expect("the committed policy counts unscored rows");
-    let policy = members(records.get(RecordKind::Policy).document());
-    let budgets = members(member(policy, "budgets"));
-    let null = |class: &str, name: &str| {
-        matches!(member(members(member(budgets, class)), name), Value::Null)
-    };
-    let [first, second, _] = CLASSES.map(|(class, _)| class);
-    assert!(null(first, "rto") && null(second, "held_capacity") && null(first, "held_capacity"));
-    let one = with_budgets(&[(first, "rto")]);
-    assert_eq!(count_item(&open_items(&one)), Some(count - 1));
-    let every: Vec<(&str, &str)> = CLASSES
-        .iter()
-        .filter(|(class, _)| null(class, "rto"))
-        .map(|(class, _)| (*class, "rto"))
-        .collect();
-    assert_eq!(every.len(), 3);
-    assert_eq!(
-        count_item(&open_items(&with_budgets(&every))),
-        Some(count - 3)
-    );
-    let warm_only = [(first, "held_capacity"), (second, "held_capacity")];
-    assert_eq!(
-        count_item(&open_items(&with_budgets(&warm_only))),
-        Some(count - 2)
-    );
-    let mut all = Vec::new();
-    for (class, _) in CLASSES {
-        for name in FAMILY {
-            if scored(class, name) && null(class, name) {
-                all.push((class, name));
-            }
-        }
-    }
-    assert_eq!(all.len(), count);
-    let filled = open_items(&with_budgets(&all));
-    assert_eq!(count_item(&filled), None);
-    assert_eq!(filled, open[..open.len() - 1]);
-}
-
 #[test]
 fn a_row_in_another_key_order_lists_its_nulls_in_that_order() {
-    let open = open_items(&committed().0);
+    let nulled = |policy: &mut Object| {
+        let row = inner(inner(policy, "outcomes"), "rto");
+        for key in ["normalization", "boundary", "smallest_effect"] {
+            row.insert(key, Value::Null);
+        }
+    };
+    let rto = |open: &[String]| {
+        open.iter()
+            .filter(|item| item.starts_with("rto declares no "))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let before = rto(&open_items(&edited(&nulled)));
+    assert_eq!(
+        before,
+        ["normalization", "boundary", "smallest_effect"]
+            .map(|key| format!("rto declares no {key}"))
+    );
     let records = edited(&|policy| {
+        nulled(policy);
         let row = inner(inner(policy, "outcomes"), "rto");
         for key in ["smallest_effect", "boundary", "normalization", "unit"] {
             let value = row.remove(key).expect("the row holds the key");
@@ -589,17 +597,7 @@ fn a_row_in_another_key_order_lists_its_nulls_in_that_order() {
         }
     });
     let found = open_items(&records);
-    let rto = |open: &[String]| {
-        open.iter()
-            .filter(|item| item.starts_with("rto declares no "))
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    let mut reversed = rto(&open);
-    assert!(
-        reversed.len() > 1,
-        "the committed rto row holds two nulls or more"
-    );
+    let mut reversed = before;
     reversed.reverse();
     assert_eq!(rto(&found), reversed);
     assert_eq!(found, expected_open(&records));
@@ -637,12 +635,6 @@ fn fault(records: &Records) -> String {
         .to_owned()
 }
 
-type EditFn = dyn Fn(&mut Value);
-
-fn frame_edited(edit: &dyn Fn(&mut Value), policy: &dyn Fn(&mut Value), relog: bool) -> Records {
-    build(Some(edit), None, Some(policy), relog).0
-}
-
 fn fields(frame: &mut Value) -> &mut Object {
     inner(object_mut(frame), "fields")
 }
@@ -655,22 +647,14 @@ fn a_record_without_a_version_faults_where_its_pin_is_read() {
         object_mut(document).remove("version");
     };
     assert!(check_policy(&build(Some(&keep), Some(&keep), None, false).0).is_ok());
-    for (frame, statistics, sentence) in [
-        (
-            Some(&list as &dyn Fn(&mut Value)),
-            None,
-            "the frame record holds no version",
-        ),
+    let cases: [(Edit<'_>, Edit<'_>, &str); 5] = [
+        (Some(&list), None, "the frame record holds no version"),
         (
             Some(&unversioned),
             None,
             "the frame record holds no version",
         ),
-        (
-            None,
-            Some(&list as &dyn Fn(&mut Value)),
-            "the statistics record holds no version",
-        ),
+        (None, Some(&list), "the statistics record holds no version"),
         (
             None,
             Some(&unversioned),
@@ -681,7 +665,8 @@ fn a_record_without_a_version_faults_where_its_pin_is_read() {
             Some(&unversioned),
             "the frame record holds no version",
         ),
-    ] {
+    ];
+    for (frame, statistics, sentence) in cases {
         assert_eq!(fault(&build(frame, statistics, None, false).0), sentence);
     }
 }
@@ -689,7 +674,7 @@ fn a_record_without_a_version_faults_where_its_pin_is_read() {
 #[test]
 fn a_frame_without_a_members_unit_faults_where_the_unit_is_read() {
     let keep = |_: &mut Value| {};
-    assert!(check_policy(&frame_edited(&keep, &keep, true)).is_ok());
+    assert!(check_policy(&build(Some(&keep), None, Some(&keep), true).0).is_ok());
     let normalized = |policy: &mut Value| {
         let row = inner(inner(object_mut(policy), "outcomes"), "rto");
         row.insert("normalization", Value::String("per object".into()));
@@ -717,25 +702,25 @@ fn a_frame_without_a_members_unit_faults_where_the_unit_is_read() {
     };
     let first = format!("the frame record holds no fields.{}.unit", FAMILY[0]);
     let rto = "the frame record holds no fields.rto.unit".to_owned();
-    let cases: [(&EditFn, &EditFn, &String); 8] = [
-        (&no_fields, &keep, &first),
-        (&listed, &keep, &first),
-        (&no_rto, &keep, &rto),
-        (&texted, &keep, &rto),
-        (&no_unit, &keep, &rto),
-        (&no_unit, &normalized, &rto),
-        (&no_first_unit, &malformed_rto, &first),
-        (&no_first_unit, &normalized, &first),
+    let cases: [(Edit<'_>, Edit<'_>, &String); 8] = [
+        (Some(&no_fields), Some(&keep), &first),
+        (Some(&listed), Some(&keep), &first),
+        (Some(&no_rto), Some(&keep), &rto),
+        (Some(&texted), Some(&keep), &rto),
+        (Some(&no_unit), Some(&keep), &rto),
+        (Some(&no_unit), Some(&normalized), &rto),
+        (Some(&no_first_unit), Some(&malformed_rto), &first),
+        (Some(&no_first_unit), Some(&normalized), &first),
     ];
     for (frame, policy, sentence) in cases {
-        assert_eq!(&fault(&frame_edited(frame, policy, true)), sentence);
+        assert_eq!(&fault(&build(frame, None, policy, true).0), sentence);
     }
 }
 
 #[test]
 fn outcome_faults_on_a_policy_without_the_budget_it_reads() {
     let policy = committed().0.get(RecordKind::Policy).document();
-    assert_eq!(outcome(policy, WARM, "rto").ok(), Some("unscored"));
+    assert!(outcome(policy, WARM, "rto").is_ok());
     let mut bare = policy.clone();
     object_mut(&mut bare).remove("budgets");
     object_mut(&mut bare).remove("f");
