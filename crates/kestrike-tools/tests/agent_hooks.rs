@@ -295,19 +295,28 @@ fn planted(before: &State, row: &str) {
     );
 }
 
-fn unchanged(before: &State, after: &State, row: &str) {
-    let shown: Vec<String> = changed(before, after)
+fn shown(before: &State, after: &State) -> String {
+    let read = |state: &State, part: &str| {
+        state
+            .get(part)
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+    };
+    let parts: Vec<String> = changed(before, after)
         .iter()
         .map(|part| {
-            let read = |state: &State| {
-                state
-                    .get(part)
-                    .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-            };
-            format!("{part}: {:?} then {:?}", read(before), read(after))
+            format!(
+                "{part}: {:?} then {:?}",
+                read(before, part),
+                read(after, part)
+            )
         })
         .collect();
-    assert!(shown.is_empty(), "{row}:\n{}", shown.join("\n"));
+    parts.join("\n")
+}
+
+fn unchanged(before: &State, after: &State, row: &str) {
+    let shown = shown(before, after);
+    assert!(shown.is_empty(), "{row}:\n{shown}");
 }
 
 #[test]
@@ -416,7 +425,9 @@ fn a_refused_commit_leaves_the_index_and_the_worktree_as_they_were() {
     let after = index_and_worktree(&repo.path, &git);
     assert_eq!(
         changed(&before, &after),
-        ["flags", "index", "staged", "status"]
+        ["flags", "index", "staged", "status"],
+        "{}",
+        shown(&before, &after)
     );
     let hooks = hooks.to_str().expect("the path is UTF-8");
     passes(&["config", "core.hooksPath", hooks]);
@@ -426,9 +437,11 @@ fn a_refused_commit_leaves_the_index_and_the_worktree_as_they_were() {
     let done = run(git().args(["commit", "-q", "-m", "m"]));
     assert_eq!(done.code, Some(0), "{done}");
     let after = index_and_worktree(&repo.path, &git);
-    assert!(
-        changed(&before, &after).contains(&"HEAD".to_owned()),
-        "{done}"
+    assert_eq!(
+        changed(&before, &after),
+        ["HEAD", "refs", "staged", "status"],
+        "{}",
+        shown(&before, &after)
     );
 }
 
@@ -688,7 +701,10 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         );
         let place = fs::read_to_string(fx.logged(".where")).expect("the selection's place reads");
         let place = Path::new(place.lines().next().unwrap_or_default());
-        assert!(place.starts_with(&fx.tmp), "{arm}: {place:?}");
+        assert!(
+            place.starts_with(&fx.tmp) && place != fx.tmp,
+            "{arm}: {place:?}"
+        );
         (before, after)
     };
     for (arm, user_wide, env, text) in arms {
@@ -700,7 +716,8 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
     assert_eq!(
         changed(&before, &after),
         ["./planted", "flags", "index", "staged", "status"],
-        "{arm}"
+        "{arm}: {}",
+        shown(&before, &after)
     );
     plant();
     let done = push(&[]);
