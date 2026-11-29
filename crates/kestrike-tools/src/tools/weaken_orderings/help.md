@@ -260,7 +260,11 @@ that a macro assembles from its metavariables. The file name rule
 compares the keys of the token comparison alone: a source the build
 compiles and the comparison does not key, such as a file under a
 `target` component, one behind a link to a directory or one a path
-attribute loads, can share a case's file name and pass. The report lists the
+attribute loads, can share a case's file name and pass. A package whose
+walk keys no source, such as one whose only files stand under `target`
+or carry no `.rs` name, is compared nowhere and draws no case sentence.
+A source the token reader refuses reaches no include scan: its refusal
+stands for it. The report lists the
 token reader's refusal or the `check!` sentences of each source, then
 the case sentences, ahead of every other refusal, and its path attribute
 sentences right behind those of the shared include scanner.

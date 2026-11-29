@@ -28,6 +28,8 @@ pub(super) struct Guard {
     pub(super) checks: Vec<String>,
     /// The path attribute comparison of each source the token reader accepts, in key order.
     pub(super) paths: Vec<String>,
+    /// The keys of the sources the token reader refuses.
+    pub(super) refused: BTreeSet<String>,
 }
 
 /// `sources` holds each decoded source text with its original line endings, and `kernels` the same keys
@@ -50,6 +52,7 @@ pub(super) fn guard(
         let tokens = match rust_tokens::read(text) {
             Ok(tokens) => tokens,
             Err(refusal) => {
+                found.refused.insert(key.clone());
                 found.checks.push(format!(
                     "{}the token reader refuses the kernel source: {}",
                     place(refusal.line()),

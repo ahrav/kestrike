@@ -75,7 +75,7 @@ use crate::classes::{bounded_iter, compiled};
 use crate::genmc::{self, INCLUDED, no_nul, normalized};
 use crate::json::{Integer, Object, Text, UniqueError, Value, parse_unique};
 use crate::ownership::status;
-use crate::paths::{Outside, resolve};
+use crate::paths::{Outside, resolve, within};
 use crate::production_text::closing;
 use crate::python::{repr, str_of};
 use crate::text::{text, words};
@@ -1231,9 +1231,14 @@ fn kernel_walk(
     package: &Path,
     root: &Path,
     kernels: &BTreeMap<String, String>,
+    refused: &BTreeMap<String, String>,
     package_walk: PackageWalk<'_>,
 ) -> io::Result<Vec<PathBuf>> {
-    let mut listed = package_walk(package, root)?;
+    let mut listed = match package_walk(package, root) {
+        Ok(listed) => listed,
+        Err(_) if includes_fail(package, refused) => package_files(package, root)?,
+        Err(error) => return Err(error),
+    };
     let mut included = BTreeSet::new();
     for (path, text) in kernels {
         let source = package.join(path);
@@ -1248,6 +1253,37 @@ fn kernel_walk(
     }
     listed.extend(included);
     Ok(listed)
+}
+
+fn includes_fail(package: &Path, kernels: &BTreeMap<String, String>) -> bool {
+    kernels.iter().any(|(path, text)| {
+        let source = package.join(path);
+        let directory = source.parent().unwrap_or(package);
+        INCLUDED.captures_iter(text).any(|found| {
+            let target = found.get(1).expect("INCLUDED has group 1").as_str();
+            no_nul(target)
+                .and_then(|target| resolve(&directory.join(target)))
+                .is_err()
+        })
+    })
+}
+
+fn package_files(package: &Path, root: &Path) -> io::Result<Vec<PathBuf>> {
+    within(root, package).map_err(Outside::into_error)?;
+    let mut listed = genmc::walk(package)?;
+    listed.sort();
+    let mut files = Vec::new();
+    for path in listed {
+        if genmc::under_target(&path, package) {
+            genmc::is_file(&path)?;
+            continue;
+        }
+        within(root, &path).map_err(Outside::into_error)?;
+        if genmc::is_file(&path)? {
+            files.push(path);
+        }
+    }
+    Ok(files)
 }
 
 /// The report and the exit code of the catalog check: the catalog, the declarations, the scoped
@@ -1307,9 +1343,14 @@ pub fn check(
     for sentence in &guard.checks {
         refusals.refuse("scope file", Text::from(sentence.as_str()));
     }
+    let (refused, kernels): (BTreeMap<String, String>, BTreeMap<String, String>) = references
+        .kernels()
+        .iter()
+        .map(|(key, text)| (key.clone(), text.clone()))
+        .partition(|(key, _)| guard.refused.contains(key));
     let scope = match package {
         None => scope_files(root, root, read, tree, &|_: &Path, _: &Path| Ok(Vec::new())),
-        Some((_, package)) => include_defects(&package, references.kernels()).and_then(|defects| {
+        Some((_, package)) => include_defects(&package, &kernels).and_then(|defects| {
             for defect in defects {
                 refusals.refuse(defect.name(), Text::from(defect.message()));
             }
@@ -1317,7 +1358,7 @@ pub fn check(
                 refusals.refuse("scope file", Text::from(sentence.as_str()));
             }
             let walk =
-                |at: &Path, root: &Path| kernel_walk(at, root, references.kernels(), package_walk);
+                |at: &Path, root: &Path| kernel_walk(at, root, &kernels, &refused, package_walk);
             scope_files(&package, root, read, tree, &walk)
         }),
     };

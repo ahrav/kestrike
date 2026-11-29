@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -506,8 +506,9 @@ fn one_file_under_two_keys_is_compared_under_each() {
 #[test]
 fn each_path_attribute_shape_reads_its_line_and_text() {
     let some = |path: &str| Some(path.to_owned());
-    let rows: [(&str, Attributes); 16] = [
+    let rows: [(&str, Attributes); 17] = [
         ("#[path = \"x.rs\"]\nmod s;\n", vec![(1, some("x.rs"))]),
+        ("#\u{200e}[path = \"x\"]\nmod s;\n", vec![(1, some("x"))]),
         ("#[path=\"x.rs\"]\nmod s;\n", vec![(1, some("x.rs"))]),
         ("#[path = r\"x.rs\"]\nmod s;\n", vec![(1, some("x.rs"))]),
         ("#[path = r#\"x.rs\"#]\nmod s;\n", vec![(1, some("x.rs"))]),
@@ -1014,6 +1015,53 @@ fn a_deep_conditional_path_attribute_reads_on_a_small_stack() {
         Guard {
             checks: vec![],
             paths: vec![attributes("src/planted.rs", 1, 0, 1, "spare.rs")],
+            refused: BTreeSet::new(),
         }
     );
+}
+
+#[test]
+fn a_lone_carriage_return_in_a_cooked_c_or_byte_string_is_the_readers_refusal() {
+    for text in [
+        "check!(a, c\"one\rtwo\");\n",
+        "check!(a, c\"one\");\nlet _ = b\"x\ry\";\n",
+    ] {
+        let refusal = rust_tokens::read(text).expect_err("the reader refuses the carriage return");
+        let (report, code) = planted_check(text);
+        assert_eq!(code, 1, "{text:?}: {report:?}");
+        assert_eq!(
+            scope(&report),
+            [format!(
+                "{AT}:{}: the token reader refuses the kernel source: {}",
+                refusal.line(),
+                refusal.reason()
+            )],
+            "{text:?}"
+        );
+        let fed = text.replace('\r', "\n");
+        assert!(rust_tokens::read(&fed).is_ok(), "{fed:?}");
+    }
+}
+
+#[test]
+fn a_kernel_the_reader_refuses_reaches_no_include_scan() {
+    let row = "#[path = \"a\u{0}b\"]\nmod m0;\n/*\n";
+    let refusal = rust_tokens::read(row).expect_err("the reader refuses the unclosed comment");
+    let (report, code) = planted_check(row);
+    assert_eq!(code, 1, "{report:?}");
+    assert_eq!(
+        scope(&report),
+        [format!(
+            "{AT}:{}: the token reader refuses the kernel source: {}",
+            refusal.line(),
+            refusal.reason()
+        )]
+    );
+    let (report, code) = planted_check("#[path = \"a\u{0}b\"]\nmod m0;\n");
+    assert_eq!(code, 2, "{report:?}");
+    let Value::Object(report) = report else {
+        panic!("the report is an object");
+    };
+    assert_eq!(report.len(), 1, "{report:?}");
+    assert!(report.get("error").is_some(), "{report:?}");
 }
