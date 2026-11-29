@@ -83,6 +83,55 @@
       "kernel": "#!/*c*/[allow(unused)]\nfn k() { check!(a, c\"m\"); }\n",
       "message": "m",
       "line": null
+    },
+    {
+      "kernel": "#!/usr/bin/env run\nfn k() { check!(a, c\"m\"); }\n",
+      "message": "\ud800",
+      "line": null
+    }
+  ],
+  "renamed": [
+    {
+      "kernel": "use crate::check::check as verify;\nfn k() { check!(a(), c\"declared\"); verify!(b(), c\"other\"); }\n",
+      "message": "declared",
+      "line": null,
+      "renamed": 1
+    },
+    {
+      "kernel": "use crate::check::{check as verify};\nfn k() { check!(a(), c\"declared\"); verify!(b(), c\"other\"); }\n",
+      "message": "declared",
+      "line": null,
+      "renamed": 1
+    },
+    {
+      "kernel": "use crate::check::check as verify;\nfn k() { check!(a(), c\"declared\"); verify!(b(), c\"other\"); }\n",
+      "message": "absent",
+      "line": null,
+      "renamed": 1
+    },
+    {
+      "kernel": "\nuse crate::check::check // the macro\n    as verify;\nfn k() { check!(a(), c\"declared\"); verify!(b(), c\"other\"); }\n",
+      "message": "declared",
+      "line": null,
+      "renamed": 2
+    },
+    {
+      "kernel": "// use crate::check::check as verify;\nconst NOTE: &str = \"check as verify\";\nfn k() { check!(a(), c\"declared\"); }\n",
+      "message": "declared",
+      "line": 3,
+      "renamed": null
+    },
+    {
+      "kernel": "use crate::check::check as _;\nfn k() { check!(a(), c\"declared\"); }\n",
+      "message": "declared",
+      "line": 2,
+      "renamed": null
+    },
+    {
+      "kernel": "fn k() { let recheck = 1u8; let _ = recheck as u16; check!(a(), c\"declared\"); }\n",
+      "message": "declared",
+      "line": 1,
+      "renamed": null
     }
   ]
 }

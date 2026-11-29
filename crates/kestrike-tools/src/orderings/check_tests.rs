@@ -2881,7 +2881,8 @@ fn a_genmc_failure_that_is_no_one_check_message_is_refused() {
 /// feed in the carriage return's place it is the one message. A message whose line holds another
 /// `check!` is refused, and with that check on the next line it is the one message. A check in square
 /// brackets carries its message. A kernel whose first line starts with `#!` and not with `#![` is
-/// refused, and one that opens with `#![` is read.
+/// refused, and one that opens with `#![` is read. A kernel that imports `check` under another name
+/// is refused, and one that spells that import in a comment is read.
 #[test]
 fn a_genmc_failure_spelled_c_only_in_a_comment_is_refused() {
     let literal = "c\"a follower's record was freed or reissued under it\"";
@@ -2952,6 +2953,18 @@ fn a_genmc_failure_spelled_c_only_in_a_comment_is_refused() {
             "a first line that starts with #![",
             call.clone(),
             "#![allow(unused)]\n",
+            false,
+        ),
+        (
+            "check imported under another name",
+            call.clone(),
+            "use crate::check::check as verify;\n",
+            true,
+        ),
+        (
+            "an import under another name in a comment",
+            call.clone(),
+            "// use crate::check::check as verify;\n",
             false,
         ),
     ];

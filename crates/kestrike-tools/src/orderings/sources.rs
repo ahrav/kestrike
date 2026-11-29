@@ -24,9 +24,9 @@
 //! `.` components and keeps `..`, and a root of exactly two slashes stays. A path attribute's target
 //! names its file by the place its walk reaches, each link followed before the `..` after it, as the
 //! compiler opens it, and a model source is named by the path the compiler records, the target joined
-//! to its module file's directory with each `..` kept. Paths sort component by
-//! component, and the include defects by their file's path as text. A refusal is the catalog check's
-//! `scope file` refusal with its sentence, in the order the rules meet it; the classification gives each
+//! to its module file's directory with each `..`, each `.` and each empty component as written.
+//! Paths sort component by component, and the include defects by their file's path as text. A
+//! refusal is the catalog check's `scope file` refusal with its sentence, in the order the rules meet it; the classification gives each
 //! distinct sentence once. Offsets are byte offsets of the source, which its scanned texts share, and
 //! each window before a bracket spans 40 code points of the source. A word edge of a pattern stands
 //! where [`is_word`] holds on one side only, a letter, a number or `_` of any script.
@@ -47,7 +47,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::sites::{MACRO, call_end, line_of, opener};
+use super::sites::{MACRO, call_end, closed_end, line_of, opener};
 use crate::classes::{SPACE, WORD, bounded_iter, captures_bounded, compiled, is_word};
 use crate::genmc::{INCLUDED, check_names, is_file, no_nul, read_text, under_target, walk};
 use crate::json::{Text, Value};
@@ -181,6 +181,26 @@ fn with_suffix(path: &str, suffix: &str) -> io::Result<String> {
 /// an absolute path is dropped.
 fn normpath(path: &str) -> String {
     String::from_utf8(normalize(path.as_bytes())).expect("a UTF-8 path normalizes to UTF-8")
+}
+
+/// `target` under the directory `base` as the compiler records it, the join of [`Path::join`]: each
+/// component of `target` as written, a `.` and an empty one among them, and `target` alone where it
+/// is absolute.
+fn under(base: &str, target: &str) -> String {
+    let joined = Path::new(base).join(target);
+    let text = joined.to_str().expect("two texts join to a text");
+    text.to_owned()
+}
+
+/// The directory of the module file `path` as the compiler records it, the parent of
+/// [`Path::parent`]: `path` up to its last component, with the `.` and the empty components before
+/// that component gone and each earlier one as written.
+fn directory(path: &str) -> String {
+    Path::new(path)
+        .parent()
+        .and_then(Path::to_str)
+        .unwrap_or("")
+        .to_owned()
 }
 
 /// Whether the name of `path` ends in `.rs`.
@@ -318,8 +338,8 @@ pub(super) fn mod_keywords(text: &str) -> impl Iterator<Item = usize> {
         })
 }
 
-/// One path attribute: the path the compiler records for its target, and the place of that path or
-/// its refusal.
+/// One path attribute: the path the compiler records for its target, each component as written,
+/// and the place of that path or its refusal.
 type Spelling = (String, Result<String, Outside>);
 
 /// What the module declarations of one module file load.
@@ -361,6 +381,9 @@ impl Loads {
 /// Among a macro's tokens a path attribute or a `mod` keyword is refused and loads nothing: a
 /// definition's body declares only where it is invoked, and an invocation may drop its tokens or turn
 /// them into a declaration. A macro found among the tokens of an earlier one has no tokens of its own.
+/// A macro's tokens are those between its brackets, which both stay in the reading, so an inline
+/// module that holds a macro call closes where it is written; a bracket that never closes takes the
+/// rest of the text as its tokens.
 fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Loads {
     let (text, scanned) = if live {
         blanked(source)
@@ -372,7 +395,11 @@ fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Lo
     let mut view = scanned.to_owned();
     for head in bounded_iter(&MACRO, scanned) {
         let whole = head.get_match();
-        let end = call_end(&view, whole.end() - 1);
+        let open = whole.end() - 1;
+        if !matches!(view.as_bytes()[open], b'(' | b'[' | b'{') {
+            continue;
+        }
+        let end = closed_end(&view, open).map_or(view.len(), |past| past - 1);
         let tokens = &view[whole.end()..end];
         if mod_keywords(tokens).next().is_some() || !path_attributes(tokens).is_empty() {
             found.refusals.push(Refusal::scope(format!(
@@ -439,8 +466,13 @@ fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Lo
             let declared = found.attributed.entry(place.clone()).or_default();
             declared.insert(name.clone());
         }
+        let spelled = if inside.is_empty() {
+            directory(module)
+        } else {
+            under(child, &inside.join("/"))
+        };
         let spellings = found.written.entry(name).or_default();
-        spellings.push((recorded, place));
+        spellings.push((under(&spelled, target), place));
     }
     if path_attributes(&view).len() != marked.len() {
         found.refusals.push(Refusal::scope(format!(
@@ -470,9 +502,11 @@ fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Lo
 ///
 /// The name is the path the compiler records for the file, which a panic in it reports: a module
 /// file's directory joined with a path attribute's target as written or with a bare declaration's file
-/// name, each `..` kept. Where several path attributes of one module reach one place, the first names
-/// it. Each file is read at the place [`placed`] gives its name under the checkout `root`, and a
-/// module's children load from the directory of its name.
+/// name, each `..`, each `.` and each empty component of the target kept. A module file's directory
+/// is its name up to the last component, as [`Path::parent`] gives it. Where several path
+/// attributes of one module reach one place, the first names it. Each file is read at the place
+/// [`placed`] gives its name under the checkout `root`, and a module's children load from the
+/// directory of its name.
 ///
 /// # Errors
 ///
@@ -489,7 +523,7 @@ pub fn module_file(
     names.pop();
     let mut names = names.as_slice();
     let mut home = CRATE.to_owned();
-    let mut path = joined(&home, "mod.rs");
+    let mut path = under(&home, "mod.rs");
     let mut text = text_at(&path)?;
     while let (Some(current), Some((&first, rest))) = (&text, names.split_first()) {
         let scanned = code(current);
@@ -511,8 +545,8 @@ pub fn module_file(
         }
         let files: Vec<String> = match spellings.first() {
             None => vec![
-                joined(&home, &format!("{first}.rs")),
-                joined(&home, &format!("{first}/mod.rs")),
+                under(&home, &format!("{first}.rs")),
+                under(&home, &format!("{first}/mod.rs")),
             ],
             Some((recorded, _)) => vec![recorded.clone()],
         };
@@ -525,9 +559,9 @@ pub fn module_file(
         }
         let chosen = chosen.unwrap_or_else(|| files[0].clone());
         home = if !spellings.is_empty() || name(&chosen) == "mod.rs" {
-            parent(&chosen)
+            directory(&chosen)
         } else {
-            with_suffix(&chosen, "").expect("a declared module file has a name")
+            under(&directory(&chosen), stem(&chosen))
         };
         text = text_at(&chosen)?;
         path = chosen;
@@ -756,6 +790,31 @@ fn check_heads(text: &str) -> Vec<usize> {
     found
 }
 
+/// The line of the first place where `text` gives `check` another name, outside comments and
+/// literals: the name `check` with no character that [`joins_a_name`] before it, then `as`, then a
+/// name other than `_`, with white space of [`LEXER_SPACE`] or comments between the three. An import
+/// such as `use crate::check::check as verify;` is one, alone or in a braced list.
+fn renamed(text: &str) -> Option<usize> {
+    let view = marked(text, &lexemes(text));
+    let spaced = |rest: &'_ str| -> Option<usize> {
+        let space = rest.len() - rest.trim_start_matches(|c| LEXER_SPACE.contains(c)).len();
+        (space > 0).then_some(space)
+    };
+    let named = |at: usize| -> Option<()> {
+        if view[..at].chars().next_back().is_some_and(joins_a_name) {
+            return None;
+        }
+        let rest = &view[at + CHECK.len()..];
+        let rest = rest[spaced(rest)?..].strip_prefix("as")?;
+        let rest = &rest[spaced(rest)?..];
+        let name: String = rest.chars().take_while(|&c| joins_a_name(c)).collect();
+        (!name.is_empty() && name != "_").then_some(())
+    };
+    view.match_indices(CHECK)
+        .find(|&(at, _)| named(at).is_some())
+        .map(|(at, _)| line_of(text, at))
+}
+
 /// Why a kernel text gives a `check!` message no line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unsited {
@@ -764,6 +823,9 @@ pub enum Unsited {
     /// are no doc comments lead from the `#!` to a `[`; that spelling of an inner attribute is
     /// refused with the rest.
     Interpreter,
+    /// The text gives `check` another name with `as` on this line, as [`renamed`] reads it, so a
+    /// call of the macro can stand under a name this scan does not read.
+    Renamed(usize),
     /// Other than one invocation carries the message: their count.
     Count(usize),
     /// The one invocation that carries the message stands on this line with another `check`, `!` and
@@ -773,18 +835,23 @@ pub enum Unsited {
 
 /// The line of the one `check!` invocation of `text` that carries `message`, as [`check_sites`] finds
 /// it, where that line holds no other `check`, `!` and opening bracket outside comments and literals.
+/// A message of `None`, one with no form as UTF-8, is carried by no invocation.
 ///
 /// # Errors
 ///
-/// Why the message has no such line, as [`Unsited`] says.
-pub fn check_site(text: &str, message: &str) -> Result<usize, Unsited> {
+/// Why the message has no such line, as [`Unsited`] says: the first line and then another name of
+/// `check` are tested ahead of the count, for every message.
+pub fn check_site(text: &str, message: Option<&str>) -> Result<usize, Unsited> {
     let code = text.strip_prefix('\u{feff}').unwrap_or(text);
     if code.starts_with("#!") && !code.starts_with("#![") {
         return Err(Unsited::Interpreter);
     }
+    if let Some(line) = renamed(text) {
+        return Err(Unsited::Renamed(line));
+    }
     let lines: Vec<usize> = check_sites(text)
         .into_iter()
-        .filter(|(content, _)| content == message)
+        .filter(|(content, _)| Some(content.as_str()) == message)
         .map(|(_, line)| line)
         .collect();
     let &[line] = lines.as_slice() else {
@@ -1562,7 +1629,7 @@ pub fn references(
         .iter()
         .map(|(path, text)| {
             let mut sited = c_literals(text);
-            sited.retain(|message| check_site(text, message).is_ok());
+            sited.retain(|message| check_site(text, Some(message)).is_ok());
             (path.clone(), sited)
         })
         .collect();

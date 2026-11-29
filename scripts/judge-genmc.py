@@ -106,6 +106,7 @@ undecodable byte.
 import argparse
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -399,19 +400,41 @@ def check_heads(text):
     return found
 
 
+def renamed(text):
+    """The line of the first place where `text` gives `check` another name, outside comments and literals, or
+    None: the name `check` with no character that `joins_a_name` before it, then `as`, then a name other than
+    `_`, with white space of `LEXER_SPACE` or comments between the three. An import such as
+    `use crate::check::check as verify;` is one, alone or in a braced list."""
+    scanned = marked(text, list(rc11.rust_lexemes(text)))
+    at = scanned.find(CHECK)
+    while at >= 0:
+        rest = scanned[at + len(CHECK):]
+        after = rest.lstrip(LEXER_SPACE)
+        if len(after) < len(rest) and after.startswith("as") and not (at and joins_a_name(scanned[at - 1])):
+            tail = after[len("as"):]
+            name = "".join(itertools.takewhile(joins_a_name, tail.lstrip(LEXER_SPACE)))
+            if len(tail.lstrip(LEXER_SPACE)) < len(tail) and name not in ("", "_"):
+                return text.count("\n", 0, at) + 1
+        at = scanned.find(CHECK, at + len(CHECK))
+    return None
+
+
 def check_line(declared, message):
     """Return the line of the one `check!` invocation that carries `message` as its last argument, where its error
     is reported: the invocations are those outside comments and literals, and the line is counted by the line feeds
     before the macro's name, in the file's text as its bytes decode. A file that starts, behind a byte order mark or
     none, with `#!` and not with `#![` is refused: the compiler drops such a first line, which the scan reads as
     code, unless white space or comments that are no doc comments lead from the `#!` to a `[`, and that spelling
-    of an inner attribute is refused with the rest. So is a message whose line holds another `check`, `!` and
-    opening bracket, where a failure names no one check."""
+    of an inner attribute is refused with the rest. A file that gives `check` another name with `as`, as `renamed`
+    reads it, is refused next, since a call under that name is one the scan does not read. So is a message whose
+    line holds another `check`, `!` and opening bracket, where a failure names no one check."""
     path = ROOT / read_json(EXPECTED)["package"] / declared["file"]
     text = path.read_bytes().decode("utf-8")
     code = text[text.startswith("\ufeff"):]
     if code.startswith("#!") and not code.startswith("#!["):
         raise Refusal(TOOL_FAILURE, f"{declared['file']} starts with #! and not with #![, a line the scan of check! invocations does not read")
+    if (line := renamed(text)) is not None:
+        raise Refusal(TOOL_FAILURE, f"{declared['file']} gives check another name with as on line {line}, a name whose calls the scan of check! invocations does not read")
     lines = [line for content, line in check_sites(text) if content == f"{message}"]
     if len(lines) != 1:
         raise Refusal(TOOL_FAILURE, f"the check {message!r} is the message of {len(lines)} check! invocations in {declared['file']}")

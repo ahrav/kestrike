@@ -467,7 +467,10 @@ fn kernel_root_of(kernel: &str) -> Scratch {
 /// that line: two checks on one line, a check beside one among another macro's tokens, and a check
 /// beside one whose condition ends in a C string. A kernel whose first line starts with `#!` and not
 /// with `#![`, behind a byte order mark or none, is refused whole, an inner attribute spelled with
-/// white space or a comment behind its `#!` among them. White space is the lexer's: a check behind U+200E, a prefix behind U+200F and a call with
+/// white space or a comment behind its `#!` among them, and for a message with no form as UTF-8 too.
+/// A kernel that gives `check` another name with `as`, in an import alone or in a braced list, is
+/// refused whole with the line of that `check`, ahead of the count; the same words in a comment or a
+/// string literal, an import as `_` and a longer name before `as` leave the line as it is. White space is the lexer's: a check behind U+200E, a prefix behind U+200F and a call with
 /// those marks between its name, its `!`, its bracket and its `)` are live, and a combining mark before
 /// the name or before the prefix joins a name and leaves no invocation. A string or char literal between
 /// the name, the `!` and the bracket leaves none either, as in a macro's matcher, and comments of any
@@ -514,7 +517,7 @@ fn a_check_line_is_its_one_live_invocation_counted_by_line_feeds() {
     let Value::Array(first_lines) = member_of(&recorded(), "first_lines") else {
         panic!("the first lines are a list");
     };
-    assert_eq!(first_lines.len(), 6);
+    assert_eq!(first_lines.len(), 7);
     for row in &first_lines {
         let Value::String(kernel) = member_of(row, "kernel") else {
             panic!("a kernel is a text");
@@ -537,6 +540,37 @@ fn a_check_line_is_its_one_live_invocation_counted_by_line_feeds() {
                 "{kernel:?}"
             ),
             (found, wanted) => panic!("{kernel:?}: {wanted:?}, not {found:?}"),
+        }
+    }
+    let Value::Array(renamed) = member_of(&recorded(), "renamed") else {
+        panic!("the renamed kernels are a list");
+    };
+    assert_eq!(renamed.len(), 7);
+    for row in &renamed {
+        let Value::String(kernel) = member_of(row, "kernel") else {
+            panic!("a kernel is a text");
+        };
+        let kernel = kernel.to_string();
+        let scratch = kernel_root_of(&kernel);
+        let file = parse(r#"{"file": "src/k.rs"}"#).expect("JSON");
+        let found = check_line(&scratch.0, &file, &member_of(row, "message"));
+        match (found, member_of(row, "line"), member_of(row, "renamed")) {
+            (Ok(found), Value::Integer(wanted), Value::Null) => {
+                assert_eq!(found.to_string(), wanted.to_string(), "{kernel:?}");
+            }
+            (Err(Error::Refusal(refused)), Value::Null, Value::Integer(at)) => assert_eq!(
+                (refused.code(), refused.reason()),
+                (
+                    Code::ToolFailure,
+                    format!(
+                        "src/k.rs gives check another name with as on line {at}, a name whose \
+                         calls the scan of check! invocations does not read"
+                    )
+                    .as_str()
+                ),
+                "{kernel:?}"
+            ),
+            (found, wanted, at) => panic!("{kernel:?}: {wanted:?} or {at:?}, not {found:?}"),
         }
     }
     for file in ["src/k.rs/", "src/k.rs/."] {

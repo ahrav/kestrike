@@ -384,8 +384,9 @@ pass, which outlasts the lane's own 30-second grace.
   as it opened. A raw C string is no message. The line is that of the
   `check` token, also where a path before it starts on a line above. The
   message is refused where its line holds another `check`, `!` and
-  opening bracket, and where the kernel file starts with `#!` and not
-  with `#![`. The reading does not show that a call is expanded or
+  opening bracket, where the kernel file starts with `#!` and not with
+  `#![`, and where the kernel file gives `check` another name with
+  `as`. The reading does not show that a call is expanded or
   active under `cfg`: a `check!` among another macro's tokens and a
   literal that ends a condition count as candidates, and a line at which
   no check fires gives `no verdict`. The judgment compares the kernel

@@ -1209,8 +1209,8 @@ class CheckLine(unittest.TestCase):
             return JUDGE.check_line({"file": file}, message)
 
     def test_a_check_line_is_its_one_live_invocation_counted_by_line_feeds(self):
-        sizes = [len(self.recorded[key]) for key in ("lines", "counts", "shared", "first_lines")]
-        self.assertEqual(sizes, [20, 21, 6, 6])
+        sizes = [len(self.recorded[key]) for key in ("lines", "counts", "shared", "first_lines", "renamed")]
+        self.assertEqual(sizes, [20, 21, 6, 7, 7])
         for message, line in self.recorded["lines"].items():
             with self.subTest(message=message):
                 self.assertEqual(self.line(message), line)
@@ -1242,6 +1242,19 @@ class CheckLine(unittest.TestCase):
                     (refused.exception.code, str(refused.exception)),
                     (JUDGE.TOOL_FAILURE,
                      "src/k.rs starts with #! and not with #![, a line the scan of check! invocations does not read"),
+                )
+        for row in self.recorded["renamed"]:
+            with self.subTest(kernel=row["kernel"], message=row["message"]):
+                if row["line"] is not None:
+                    self.assertEqual(self.line(row["message"], kernel=row["kernel"]), row["line"])
+                    continue
+                with self.assertRaises(JUDGE.Refusal) as refused:
+                    self.line(row["message"], kernel=row["kernel"])
+                self.assertEqual(
+                    (refused.exception.code, str(refused.exception)),
+                    (JUDGE.TOOL_FAILURE,
+                     f"src/k.rs gives check another name with as on line {row['renamed']}, "
+                     "a name whose calls the scan of check! invocations does not read"),
                 )
 
     def test_every_declared_check_is_one_live_invocation_of_its_kernel(self):

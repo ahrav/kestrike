@@ -1998,20 +1998,32 @@ fn the_message_literals_keep_their_reading() {
     assert_eq!(c_literals(&far), ["n"]);
 }
 
-/// A macro call inside an inline module blanks its tokens and leaves its bracket, so the module's block
-/// runs to the end of the text and a later declaration loads from inside it.
+/// A macro call inside an inline module blanks its tokens and keeps both of its brackets, so the
+/// module closes where it is written and a later declaration loads beside the module file, in each
+/// form of bracket. A bracket that never closes takes the rest of the text as the macro's tokens, and
+/// a declaration there is refused and loads nothing.
 #[test]
-fn a_macro_inside_an_inline_module_keeps_the_module_open() {
-    let declared = loads(
-        &top(),
-        "d/m.rs",
-        "d/m",
-        "mod helpers { fn f() { assert!(true); } }\nmod x;\n",
-        false,
-    );
+fn a_macro_inside_an_inline_module_leaves_the_module_closed() {
+    for body in [
+        "assert!(true);",
+        "let _ = vec![1];",
+        "let _ = matches! { 1, 1 };",
+    ] {
+        let source = format!("mod helpers {{ fn f() {{ {body} }} }}\nmod x;\n");
+        let declared = loads(&top(), "d/m.rs", "d/m", &source, false);
+        assert_eq!(
+            declared.bare.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["d/m/x.rs", "d/m/x/mod.rs"],
+            "{body}"
+        );
+        assert_eq!(declared.refusals, [], "{body}");
+    }
+    let unclosed = "mod helpers { fn f() { assert!(true;\nmod x;\n";
+    let declared = loads(&top(), "d/m.rs", "d/m", unclosed, false);
+    assert!(declared.bare.is_empty(), "{:?}", declared.bare);
     assert_eq!(
-        declared.bare.iter().map(String::as_str).collect::<Vec<_>>(),
-        ["d/m/helpers/x.rs", "d/m/helpers/x/mod.rs"]
+        messages(&declared.refusals),
+        [format!("d/m.rs:1: {MACRO_TOKENS}")]
     );
 }
 
@@ -3378,10 +3390,53 @@ fn every_spelling_of_a_path_attribute_is_held_to_the_checkout() {
     assert!(asked.borrow().iter().any(|path| path == model));
 }
 
+/// A path attribute behind an inline module is its module file's own, whatever the module holds: a
+/// macro call inside the module keeps both of its brackets in the reading, so the module closes where
+/// it is written. Each row is a root module that declares `m` by two path attributes under opposite
+/// `cfg`s with an inline module between them, and the second attribute's absolute target is refused
+/// by its line, with the root module alone read. The first row's inline module holds no macro call;
+/// the others hold one in each form of bracket.
+#[test]
+fn a_path_attribute_behind_an_inline_module_is_its_files_own() {
+    let module = "crates/kestrike/src/mod.rs";
+    for (label, body) in [
+        ("no macro call", "let _ = 1;"),
+        ("a call in round brackets", "assert!(true);"),
+        ("a call in square brackets", "let _ = vec![1];"),
+        ("a call in curly brackets", "let _ = matches! { 1, 1 };"),
+    ] {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-behind-inline");
+        let text = format!(
+            "#[cfg(not(loom))]\n#[path = \"a.rs\"]\nmod m;\nmod other {{ fn f() {{ {body} }} }}\n\
+             #[cfg(loom)]\n#[path = \"/nowhere/m.rs\"]\nmod m;\n"
+        );
+        written(&crate_dir, &[("a.rs", "// a\n"), ("mod.rs", &text)]);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = spying(&root, &asked);
+        let refused = super::module_file("m::t", &root, &read)
+            .expect_err(&format!("{label}: the absolute target is refused"));
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "{module}:6: the target /nowhere/m.rs of the path attribute '/nowhere/m.rs' is \
+                 absolute"
+            ),
+            "{label}"
+        );
+        assert_eq!(
+            *asked.borrow(),
+            [module],
+            "{label}: the root module alone is read"
+        );
+    }
+}
+
 /// A path attribute loads the file the compiler opens, under the name the compiler records for it, and
 /// the module's children load beside that name: the attribute's path is followed from its module
 /// file's directory with each link before the `..` after it, a link at the file's own name is followed
-/// by the read alone, and the name keeps each `..` as written. Each row is a crate that the compiler
+/// by the read alone, and the name keeps each `..`, each `.` and each empty component as written,
+/// while a child's name starts at the directory of its parent's name, where a `.` and an empty
+/// component before the file's own name are gone. Each row is a crate that the compiler
 /// was run on, with a file it must not load beside each one it loads: the file of the collapsed name,
 /// the child beside the collapsed name, and the child beside a link's target.
 #[test]
@@ -3393,7 +3448,7 @@ fn a_path_attribute_loads_the_file_and_the_children_the_compiler_opens() {
         &'r [(&'r str, &'r str)],
         &'r [(&'r str, &'r str, &'r str)],
     );
-    let rows: [Row<'_>; 5] = [
+    let rows: [Row<'_>; 7] = [
         (
             "a directory link before a parent step",
             &[
@@ -3474,6 +3529,32 @@ fn a_path_attribute_loads_the_file_and_the_children_the_compiler_opens() {
             ],
             &[],
             &[("m::t", "sub/../m.rs", "// the model\n")],
+        ),
+        (
+            "a target that starts with a current-directory step",
+            &[
+                ("mod.rs", "#[path = \"./m.rs\"]\nmod m;\n"),
+                ("m.rs", "mod child;\n// the model\n"),
+                ("child.rs", "// the child\n"),
+            ],
+            &[],
+            &[
+                ("m::t", "./m.rs", "mod child;\n// the model\n"),
+                ("m::child::t", "child.rs", "// the child\n"),
+            ],
+        ),
+        (
+            "a target with an empty component and current-directory steps",
+            &[
+                ("mod.rs", "#[path = \".//sub/./n.rs\"]\nmod n;\n"),
+                ("sub/n.rs", "mod child;\n// the model\n"),
+                ("sub/child.rs", "// the child\n"),
+            ],
+            &[],
+            &[
+                ("n::t", ".//sub/./n.rs", "mod child;\n// the model\n"),
+                ("n::child::t", ".//sub/child.rs", "// the child\n"),
+            ],
         ),
     ];
     for (label, files, links, tests) in rows {
@@ -3587,4 +3668,40 @@ fn a_loom_site_carries_the_name_a_panic_reports_for_a_path_attribute() {
         judged("crates/kestrike/src/inside/m.rs"),
         Verdict::NoVerdict
     );
+}
+
+/// The site of a loom failure keeps a `.` and an empty component of a path attribute's target as
+/// written, as the compiler records them: a panic that reports the target's own spelling at the
+/// site's line is a kill, and one that reports the same file without those components is none.
+#[test]
+fn a_loom_site_keeps_the_current_directory_steps_of_a_path_attribute() {
+    use crate::orderings::verdicts::{Verdict, loom_result};
+    let failure = "the slot is held";
+    let model = "fn t() {\n    assert!(held, \"the slot is held\");\n}\n";
+    for (target, file, collapsed) in [
+        ("./m.rs", "m.rs", "crates/kestrike/src/m.rs"),
+        (".//sub/./n.rs", "sub/n.rs", "crates/kestrike/src/sub/n.rs"),
+    ] {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-panic-steps");
+        let declaration = format!("#[path = \"{target}\"]\nmod m;\n");
+        written(&crate_dir, &[("mod.rs", &declaration), (file, model)]);
+        let read = |path: &str| read_source(&root, path);
+        let recorded = format!("crates/kestrike/src/{target}");
+        let site =
+            super::loom_site("m::t", failure, &root, &read).expect("the model stands inside");
+        assert_eq!(site, Some((recorded.clone(), 2)), "{target}");
+        let judged = |file: &str| {
+            let output = format!(
+                "   Compiling kestrike v0.1.0\nrunning 1 test\ntest m::t ... FAILED\nthread 'm::t' \
+                 (7) panicked at {file}:2:5:\n{failure}\ntest result: FAILED. 0 passed; 1 failed; 0 \
+                 ignored; 0 measured; 0 filtered out\n"
+            );
+            let site = site.as_ref().map(|(name, line)| (name.as_str(), *line));
+            loom_result(&output, Some(101), failure, true, site)
+                .expect("the run is read")
+                .0
+        };
+        assert_eq!(judged(&recorded), Verdict::Killed, "{target}");
+        assert_eq!(judged(collapsed), Verdict::NoVerdict, "{target}");
+    }
 }

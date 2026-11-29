@@ -83,6 +83,7 @@ fn tuple(items: &[&str]) -> String {
 ///
 /// `check_line` returns a tool failure when other than one such invocation carries the message, when
 /// its line holds another `check!` invocation, when the file starts with `#!` and not with `#![`,
+/// when the file gives `check` another name with `as`,
 /// and when the declared path names no file under `root`, [`Error::Value`] for a kernel path that holds a NUL
 /// byte or bytes that are no UTF-8, and [`Error::Os`] for a failed read.
 pub fn check_line(root: &Path, declared: &Value, message: &Value) -> Result<usize, Error> {
@@ -105,15 +106,17 @@ pub fn check_line(root: &Path, declared: &Value, message: &Value) -> Result<usiz
     })?;
     let source = std::fs::read_to_string(&path).map_err(read_error)?;
     let wanted = str_of(message);
-    let sited = wanted
-        .to_str()
-        .map_or(Err(Unsited::Count(0)), |wanted| check_site(&source, wanted));
+    let sited = check_site(&source, wanted.to_str());
     let (check, file) = (repr(message), str_of(file));
     sited.map_err(|unsited| {
         tool_failure(match unsited {
             Unsited::Interpreter => format!(
                 "{file} starts with #! and not with #![, a line the scan of check! \
                  invocations does not read"
+            ),
+            Unsited::Renamed(line) => format!(
+                "{file} gives check another name with as on line {line}, a name whose calls the \
+                 scan of check! invocations does not read"
             ),
             Unsited::Count(count) => {
                 format!("the check {check} is the message of {count} check! invocations in {file}")
