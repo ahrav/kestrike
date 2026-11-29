@@ -11,7 +11,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Stdio;
 
-use super::push::{Fixture, STUB, executable, finished, spawn_with_input, which};
+use super::push::{Fixture, STUB, directory, executable, finished, spawn_with_input, which};
 
 const PATHSPEC_MODES: [&str; 4] = [
     "GIT_LITERAL_PATHSPECS",
@@ -109,7 +109,7 @@ fn a_check_that_cannot_start_exits_1_after_the_worktree_is_removed() {
     let mut fx = Fixture::new();
     let head = fx.commit(&[INVENTORY]);
     let bare = fx.temp.join("git-only");
-    fs::create_dir(&bare).expect("the directory is made");
+    directory(&bare, 0o755);
     symlink(which("git"), bare.join("git")).expect("the link is made");
     fx.set("PATH", bare.clone());
     let run = fx.push(&[(&head, &fx.base)]);
@@ -271,7 +271,7 @@ fn a_git_that_cannot_start_exits_1_before_any_check() {
     let fx = Fixture::new();
     let head = fx.commit(&[INVENTORY]);
     let empty = fx.temp.join("empty");
-    fs::create_dir(&empty).expect("the directory is made");
+    directory(&empty, 0o755);
     for ignored in [false, true] {
         let mut command = fx.tool();
         if ignored {
@@ -329,7 +329,7 @@ fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
     let tools = fx.temp.join("tools");
     let linked = fx.temp.join("git-dir");
     for dir in [&tools, &linked] {
-        fs::create_dir(dir).expect("the directory is made");
+        directory(dir, 0o755);
     }
     for program in [
         "cat", "cut", "env", "grep", "head", "ls", "mv", "rm", "sed", "sleep", "tr",
@@ -866,7 +866,7 @@ fn a_relative_tmpdir_is_read_against_the_working_directory() {
         .create(&parent)
         .expect("the parent is made");
     let started = fx.repo.join("sub");
-    fs::create_dir(&started).expect("the working directory is made");
+    directory(&started, 0o755);
     let started = fs::canonicalize(&started).expect("the working directory resolves");
     fx.set("TMPDIR", "../../relative");
     fx.wrap_git_around(
@@ -978,7 +978,7 @@ fn a_failed_add_beside_a_removal_whose_git_cannot_start_exits_1() {
     let fx = Fixture::new();
     let head = fx.commit(&[INVENTORY]);
     let tools = fx.temp.join("tools");
-    fs::create_dir(&tools).expect("the directory is made");
+    directory(&tools, 0o755);
     symlink(which("rm"), tools.join("rm")).expect("the link is made");
     fx.wrap_git_around(
         "if [ \"$1 $2\" = 'worktree add' ]; then rm -f \"$0\"; echo 'fatal: refused by the stand-in' >&2; exit 128; fi",
