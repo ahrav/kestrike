@@ -27,7 +27,7 @@ use super::failure::{Failure, SystemError};
 use super::section::Section;
 use super::whole::{episode_file, exists, is_symlink, parent, sync, write_file};
 use crate::hardware_host::boot_id;
-use crate::host_stop::Files;
+use crate::host_stop::{Files, Record};
 use crate::json::{self, Object, Value};
 use crate::python::{iterated, str_of, truthy};
 use crate::text::{Text, text};
@@ -144,9 +144,11 @@ impl Marker {
     /// experiment to name is no text, before anything is written; the system error of
     /// [`write_file`], where a failed sync of the custody directory after the rename returns with the
     /// new marker at the name. The section is unchanged in each case.
+    #[allow(clippy::too_many_arguments)]
     pub fn write(
         &self,
         files: &impl Files,
+        record: &mut Record<'_>,
         section: &mut Section,
         progress: &Progress,
         note: &str,
@@ -161,7 +163,7 @@ impl Marker {
             moment,
             boot_id(&self.boot),
         )?;
-        write_file(files, &self.path, &line)?;
+        write_file(files, record, &self.path, &line)?;
         section
             .insert("quarantine", Value::String(self.shown.clone()))
             .expect("quarantine is no key the rules own");

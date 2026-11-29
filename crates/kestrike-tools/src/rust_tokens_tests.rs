@@ -1,13 +1,16 @@
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::ops::Range;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::Path;
 use std::process::Command;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use proc_macro2::TokenStream;
 use ra_ap_rustc_lexer::{self as lexer, FrontmatterAllowed, TokenKind};
 
+use crate::paths::tests::Scratch;
 use crate::rust_tokens::{Bracket, Entry, Kind, LiteralKind, Reason, Refusal, Tokens, read};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,6 +176,9 @@ fn shape(text: &str, tokens: &Tokens) -> Result<(), String> {
     for (index, entry) in entries.iter().enumerate() {
         let range = entry.range();
         let fault = |what: &str| Err(format!("entry {index} at {range:?}: {what}"));
+        if range.is_empty() {
+            return fault("holds no byte");
+        }
         if index > 0 && entries[index - 1].range().start >= range.start {
             return fault("starts at or before the entry ahead of it");
         }
@@ -316,69 +322,95 @@ fn compare(text: &str) -> Result<Outcome, String> {
     }
 }
 
-fn tracked_rust_files(top: &Path) -> Vec<String> {
-    let git = |args: &[&str]| {
-        let mut command = Command::new("git");
-        command.args(args).current_dir(top);
-        for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("GIT_") {
-                command.env_remove(name);
-            }
+fn git(top: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let mut command = Command::new("git");
+    command.args(args).current_dir(top);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
         }
-        let output = command.output().expect("git starts");
-        assert!(
-            output.status.success(),
-            "{}",
+    }
+    let output = command
+        .output()
+        .map_err(|error| format!("git starts: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{}: git {args:?}: {}",
+            top.display(),
             String::from_utf8_lossy(&output.stderr)
-        );
-        output.stdout
-    };
-    let prefix = git(&["rev-parse", "--show-prefix"]);
-    assert!(
-        prefix == b"\n",
-        "{}: no top of a work tree, prefix {:?}",
-        top.display(),
-        String::from_utf8_lossy(&prefix)
-    );
-    let listed = git(&["ls-files", "-z", "*.rs"]);
-    let listed = String::from_utf8(listed).expect("the tracked paths are UTF-8");
-    let Some(paths) = listed.strip_suffix('\0') else {
-        panic!("the listing {listed:?} holds no path, or ends inside one");
-    };
-    paths.split('\0').map(str::to_owned).collect()
+        ));
+    }
+    Ok(output.stdout)
 }
 
-fn tracked_text(top: &Path, name: &str) -> String {
+fn tracked_rust_files(top: &Path) -> Result<Vec<String>, String> {
+    let place = git(
+        top,
+        &["rev-parse", "--is-inside-work-tree", "--show-prefix"],
+    )?;
+    if place != b"true\n\n" {
+        return Err(format!(
+            "{}: no top of a work tree, rev-parse gives {:?}",
+            top.display(),
+            String::from_utf8_lossy(&place)
+        ));
+    }
+    tracked_names(&git(top, &["ls-files", "-z", "*.rs"])?)
+}
+
+fn tracked_names(listed: &[u8]) -> Result<Vec<String>, String> {
+    let listed = std::str::from_utf8(listed).map_err(|_| "the tracked paths are no UTF-8")?;
+    let Some(paths) = listed.strip_suffix('\0') else {
+        return Err(format!(
+            "the listing {listed:?} holds no path, or ends inside one"
+        ));
+    };
+    paths
+        .split('\0')
+        .map(|name| {
+            let plain = name.ends_with(".rs")
+                && name
+                    .split('/')
+                    .all(|component| !matches!(component, "" | "." | ".."));
+            if plain {
+                Ok(name.to_owned())
+            } else {
+                Err(format!("{name:?}: no plain relative path of a .rs file"))
+            }
+        })
+        .collect()
+}
+
+fn tracked_text(top: &Path, name: &str) -> Result<String, String> {
+    let failed = |error: std::io::Error| format!("{name}: {error}");
     let mut parent = top.to_path_buf();
     let components: Vec<&str> = name.split('/').collect();
     for component in &components[..components.len() - 1] {
         parent.push(component);
-        let metadata =
-            std::fs::symlink_metadata(&parent).unwrap_or_else(|error| panic!("{name}: {error}"));
-        assert!(metadata.is_dir(), "{name}: {component} is no directory");
+        if !std::fs::symlink_metadata(&parent).map_err(failed)?.is_dir() {
+            return Err(format!("{name}: {component} is no directory"));
+        }
     }
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC)
         .open(top.join(name))
-        .unwrap_or_else(|error| panic!("{name}: {error}"));
-    let metadata = file
-        .metadata()
-        .unwrap_or_else(|error| panic!("{name}: {error}"));
-    assert!(metadata.is_file(), "{name}: no regular file");
+        .map_err(failed)?;
+    if !file.metadata().map_err(failed)?.is_file() {
+        return Err(format!("{name}: no regular file"));
+    }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .unwrap_or_else(|error| panic!("{name}: {error}"));
-    String::from_utf8(bytes).unwrap_or_else(|_| panic!("{name}: no UTF-8"))
+    file.read_to_end(&mut bytes).map_err(failed)?;
+    String::from_utf8(bytes).map_err(|_| format!("{name}: no UTF-8"))
 }
 
 #[test]
 fn every_tracked_rust_file_reads_as_the_lexer_reads_it() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let names = tracked_rust_files(&top);
+    let names = tracked_rust_files(&top).unwrap_or_else(|error| panic!("{error}"));
     let mut compared = 0;
     for name in &names {
-        let text = tracked_text(&top, name);
+        let text = tracked_text(&top, name).unwrap_or_else(|error| panic!("{error}"));
         match compare(&text) {
             Ok(Outcome::Same | Outcome::BothRefuse(_)) => compared += 1,
             Ok(Outcome::ReaderRefuses(refusal)) => {
@@ -389,6 +421,84 @@ fn every_tracked_rust_file_reads_as_the_lexer_reads_it() {
     }
     assert!(compared > 0);
     assert_eq!(compared, names.len());
+}
+
+#[test]
+fn the_listing_refuses_a_directory_below_the_top_or_outside_the_work_tree() {
+    let below = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let error = tracked_rust_files(below).expect_err("a directory below the top is refused");
+    assert!(
+        error.starts_with(&format!("{}: no top of a work tree", below.display())),
+        "{error}"
+    );
+    let scratch = Scratch::new("rust-tokens-work-tree");
+    let repo = scratch.0.join("repo");
+    let elsewhere = scratch.0.join("elsewhere");
+    fs::create_dir(&elsewhere).expect("the other work tree is made");
+    git(&scratch.0, &["init", "-q", "repo"]).expect("git init");
+    fs::write(repo.join("x.rs"), "fn f() {}\n").expect("x.rs is written");
+    git(&repo, &["add", "x.rs"]).expect("git add");
+    assert_eq!(tracked_rust_files(&repo), Ok(vec!["x.rs".to_owned()]));
+    let elsewhere = elsewhere.to_str().expect("the scratch path is UTF-8");
+    git(&repo, &["config", "core.worktree", elsewhere]).expect("git config");
+    let listed = git(&repo, &["ls-files", "-z", "*.rs"]).expect("git ls-files");
+    assert_eq!(tracked_names(&listed), Ok(vec!["x.rs".to_owned()]));
+    let error =
+        tracked_rust_files(&repo).expect_err("a directory outside the work tree is refused");
+    assert!(
+        error.starts_with(&format!("{}: no top of a work tree", repo.display())),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_listing_refuses_a_name_that_is_no_plain_relative_rust_path() {
+    assert_eq!(
+        tracked_names(b"a.rs\0b/.rs\0c d\ne.rs\0"),
+        Ok(vec![
+            "a.rs".to_owned(),
+            "b/.rs".to_owned(),
+            "c d\ne.rs".to_owned()
+        ])
+    );
+    for name in ["a/../b.rs", "/a.rs", "a//b.rs", "./a.rs", "a.txt"] {
+        let error =
+            tracked_names(format!("a.rs\0{name}\0").as_bytes()).expect_err("the name is refused");
+        assert!(error.starts_with(&format!("{name:?}:")), "{error}");
+    }
+    assert!(tracked_names(b"").is_err());
+    assert!(tracked_names(b"a.rs").is_err());
+}
+
+#[test]
+fn a_tracked_name_through_a_link_or_at_a_fifo_is_refused_with_its_name() {
+    let scratch = Scratch::new("rust-tokens-links");
+    let top = scratch.0.clone();
+    fs::create_dir(top.join("real")).expect("the directory is made");
+    fs::write(top.join("real/x.rs"), "fn f() {}\n").expect("x.rs is written");
+    symlink("real", top.join("link")).expect("the directory link is made");
+    symlink("real/x.rs", top.join("y.rs")).expect("the file link is made");
+    assert_eq!(
+        tracked_text(&top, "real/x.rs"),
+        Ok("fn f() {}\n".to_owned())
+    );
+    assert_eq!(
+        tracked_text(&top, "link/x.rs"),
+        Err("link/x.rs: link is no directory".to_owned())
+    );
+    let error = tracked_text(&top, "y.rs").expect_err("a linked file is refused");
+    assert!(error.starts_with("y.rs: "), "{error}");
+    let made = Command::new("/usr/bin/mkfifo")
+        .arg(top.join("f.rs"))
+        .output()
+        .expect("mkfifo starts");
+    assert!(made.status.success(), "{made:?}");
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || send.send(tracked_text(&top, "f.rs")));
+    let read = receive
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the read of a FIFO with no writer returns");
+    assert_eq!(read, Err("f.rs: no regular file".to_owned()));
 }
 
 macro_rules! members {
@@ -450,6 +560,7 @@ const ROWS: &[(&str, Expect)] = &[
     ("a\u{a0}b\n)", Refused(2, Lex)),
     ("ab\"s\"\na\u{a0}b", Refused(1, Prefix)),
     ("a\u{a0}b\nab\"s\"", Refused(1, Gap)),
+    ("\u{a0}\nab\"s\"", Refused(1, Gap)),
     ("fn f(/*ERROR*/) {}", Same),
     ("\u{feff}\u{feff}fn f() {}", Refused(1, Gap)),
     ("#!/bin/sh\n\u{feff}fn main() {}\n", Refused(2, Lex)),
@@ -510,6 +621,14 @@ const ROWS: &[(&str, Expect)] = &[
     ("b\"a\\\r\n\r\n\r b\"", Same),
     ("c\"a\\\n \r\tb\"", Same),
     ("\"a\\\\\n\rb\"", Class(Member::LoneReturn, 1, Lex)),
+    ("\"a\\\n\t\r\r b\"", Same),
+    ("r\"a\\\n\r\nb\"", Same),
+    ("r\"a\\\n\rb\"", Class(Member::LoneReturn, 1, Lex)),
+    ("br\"a\\\n\rb\"", Class(Member::LoneReturn, 1, Lex)),
+    ("cr\"a\\\n\rb\"", Class(Member::LoneReturn, 1, Lex)),
+    ("/** a\\\n\rb */\nfn f() {}", Class(Member::LoneReturn, 1, Lex)),
+    ("/*! a\\\n\rb */\nfn f() {}", Class(Member::LoneReturn, 1, Lex)),
+    ("fn f() {}\n\n/** a\\\n\rb */\nfn g() {}", Class(Member::LoneReturn, 3, Lex)),
     ("x.\u{c}\nexpect(\"m\")", Same),
     ("1.0e", Refused(1, EmptyExponent)),
     ("1e+", Refused(1, EmptyExponent)),
@@ -706,10 +825,7 @@ fn groups_hold_their_entries_three_deep() {
 
 #[test]
 fn direct_entries_gives_each_groups_own_entries_three_deep() {
-    let Ok(tokens) = read("a(b[c{d}e])f") else {
-        panic!("a(b[c{{d}}e])f is refused");
-    };
-    let direct = |group| {
+    let direct = |tokens: &Tokens, group| {
         tokens.direct_entries(group).map(|entries| {
             entries
                 .map(|(index, entry)| {
@@ -719,12 +835,36 @@ fn direct_entries_gives_each_groups_own_entries_three_deep() {
                 .collect::<Vec<_>>()
         })
     };
-    assert_eq!(direct(None), Some(vec![0, 1, 8]));
-    assert_eq!(direct(Some(1)), Some(vec![2, 3]));
-    assert_eq!(direct(Some(3)), Some(vec![4, 5, 7]));
-    assert_eq!(direct(Some(5)), Some(vec![6]));
-    assert_eq!(direct(Some(0)), None);
-    assert_eq!(direct(Some(9)), None);
+    for text in ["a(b[c{d}e])f", "a()b(/*ERROR*/)[]", "((x)(y{}))z", ""] {
+        let tokens = read(text).unwrap_or_else(|refusal| panic!("{text:?}: {refusal:?}"));
+        let groups = tokens
+            .entries()
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| matches!(entry.kind(), Kind::Group { .. }))
+            .map(|(index, _)| Some(index));
+        for group in std::iter::once(None).chain(groups) {
+            let scanned: Vec<usize> = (0..tokens.entries().len())
+                .filter(|&index| tokens.entries()[index].group() == group)
+                .collect();
+            assert_eq!(direct(&tokens, group), Some(scanned), "{text:?} {group:?}");
+        }
+    }
+    let tokens = read("a(b[c{d}e])f").expect("a(b[c{d}e])f is read");
+    assert_eq!(direct(&tokens, None), Some(vec![0, 1, 8]));
+    assert_eq!(direct(&tokens, Some(1)), Some(vec![2, 3]));
+    assert_eq!(direct(&tokens, Some(3)), Some(vec![4, 5, 7]));
+    assert_eq!(direct(&tokens, Some(5)), Some(vec![6]));
+    assert_eq!(direct(&tokens, Some(0)), None);
+    assert_eq!(direct(&tokens, Some(9)), None);
+    let tokens = read("a()b(/*ERROR*/)[]").expect("a()b(/*ERROR*/)[] is read");
+    assert_eq!(direct(&tokens, None), Some(vec![0, 1, 2, 3, 4]));
+    for empty in [1, 3, 4] {
+        assert_eq!(direct(&tokens, Some(empty)), Some(vec![]), "{empty}");
+    }
+    let tokens = read("").expect("the empty text is read");
+    assert_eq!(direct(&tokens, None), Some(vec![]));
+    assert_eq!(direct(&tokens, Some(0)), None);
 }
 
 #[test]
@@ -787,17 +927,68 @@ fn a_sign_before_a_char_literal_stays_one_sign() {
 }
 
 #[test]
+fn a_refusal_inside_a_run_of_signs_ends_the_table_there() {
+    let walked = |text: &str| {
+        let stream: TokenStream = text.parse().expect("the text lexes");
+        let mut walk = super::Walk {
+            text,
+            base: 0,
+            entries: Vec::new(),
+            line: 1,
+            counted: 0,
+            end: 0,
+            refused: None,
+        };
+        walk.run(stream);
+        proc_macro2::extra::invalidate_current_thread_spans();
+        (walk.entries.len(), walk.refused)
+    };
+    let signs = "-".repeat(64);
+    assert_eq!(walked(&format!("x #!{signs}")), (67, None));
+    assert_eq!(
+        walked(&format!("x ##{signs}")),
+        (2, Some((2, GuardedPrefix)))
+    );
+}
+
+fn following(reason: Option<Reason>) -> Option<Reason> {
+    match reason {
+        None => Some(Lex),
+        Some(Lex) => Some(Frontmatter),
+        Some(Frontmatter) => Some(Gap),
+        Some(Gap) => Some(Prefix),
+        Some(Prefix) => Some(GuardedPrefix),
+        Some(GuardedPrefix) => Some(EmptyExponent),
+        Some(EmptyExponent) => Some(BasedFloat),
+        Some(BasedFloat) => Some(Reason::TooLong),
+        Some(Reason::TooLong) => None,
+    }
+}
+
+fn reasons() -> Vec<Reason> {
+    std::iter::successors(following(None), |&reason| following(Some(reason))).collect()
+}
+
+fn pair(reason: Reason) -> Option<(&'static str, &'static str)> {
+    match reason {
+        Lex => Some(("x\n)", "x\n;")),
+        Frontmatter => Some(("\n---\n", "\n--;\n")),
+        Gap => Some(("a\n\u{a0}b", "a\n\u{2028}b")),
+        Prefix => Some(("x\nab\"s\"", "x\na \"s\"")),
+        GuardedPrefix => Some(("x\n#\"s\"", "x\n!\"s\"")),
+        EmptyExponent => Some(("x\n1e;", "x\n1e3")),
+        BasedFloat => Some(("x\n0x1.5", "x\n0x1_5")),
+        Reason::TooLong => None,
+    }
+}
+
+#[test]
 fn each_refusal_names_its_line_beside_an_accepted_text_one_character_apart() {
-    let pairs = [
-        ("x\n)", "x\n;", Lex),
-        ("\n---\n", "\n--;\n", Frontmatter),
-        ("a\n\u{a0}b", "a\n\u{2028}b", Gap),
-        ("x\nab\"s\"", "x\na \"s\"", Prefix),
-        ("x\n#\"s\"", "x\n!\"s\"", GuardedPrefix),
-        ("x\n1e;", "x\n1e3", EmptyExponent),
-        ("x\n0x1.5", "x\n0x1_5", BasedFloat),
-    ];
-    for (refused, accepted, reason) in pairs {
+    for reason in reasons() {
+        let Some((refused, accepted)) = pair(reason) else {
+            assert_eq!(reason, Reason::TooLong);
+            continue;
+        };
         let refusal = read(refused).expect_err(refused);
         let lexer_flags = reason != BasedFloat;
         assert_eq!(lexed(refused).is_err(), lexer_flags, "{refused:?}");
@@ -855,7 +1046,8 @@ fn read_clears_the_threads_source_map_on_each_return() {
 
 #[test]
 fn the_shape_check_fails_an_entry_that_names_another_group() {
-    let group = |open, close, group, place| Entry {
+    let text = "((x a))";
+    let group = |open, close, group| Entry {
         kind: Kind::Group {
             bracket: Bracket::Parenthesis,
             open,
@@ -864,7 +1056,7 @@ fn the_shape_check_fails_an_entry_that_names_another_group() {
         range: open..close + 1,
         line: 1,
         group,
-        place,
+        place: 0,
     };
     let ident = |at, group, place| Entry {
         kind: IDENT,
@@ -873,19 +1065,53 @@ fn the_shape_check_fails_an_entry_that_names_another_group() {
         group,
         place,
     };
-    let top = Tokens {
-        entries: vec![group(0, 2, None, 0), ident(1, None, 1)],
+    for wrong in [None, Some(0)] {
+        let table = Tokens {
+            entries: vec![
+                group(0, 6, None),
+                group(1, 5, Some(0)),
+                ident(2, Some(1), 0),
+                ident(4, wrong, 1),
+            ],
+        };
+        assert_eq!(leaves(&table), lexed(text).expect(text), "{wrong:?}");
+        let fault = shape(text, &table).expect_err("the table names another group");
+        assert!(fault.contains("names another group"), "{fault}");
+    }
+    assert_eq!(shape(text, &read(text).expect(text)), Ok(()));
+}
+
+#[test]
+fn the_shape_check_fails_an_entry_of_no_byte() {
+    let entry = |kind, range: Range<usize>, group, place| Entry {
+        kind,
+        range,
+        line: 1,
+        group,
+        place,
     };
-    let ancestor = Tokens {
+    let group = |open, close| Kind::Group {
+        bracket: Bracket::Parenthesis,
+        open,
+        close,
+    };
+    let sign = Tokens {
         entries: vec![
-            group(0, 4, None, 0),
-            group(1, 3, Some(0), 0),
-            ident(2, Some(0), 1),
+            entry(IDENT, 0..1, None, 0),
+            entry(Kind::Punct, 1..1, None, 1),
+            entry(IDENT, 2..3, None, 2),
         ],
     };
-    for (text, table) in [("(a)", top), ("((a))", ancestor)] {
+    let reversed = Tokens {
+        entries: vec![
+            entry(group(0, 3), 0..4, None, 0),
+            entry(group(2, 1), 2..2, Some(0), 0),
+        ],
+    };
+    for (text, table) in [("a b", sign), ("()()", reversed)] {
         assert_eq!(leaves(&table), lexed(text).expect(text), "{text:?}");
-        assert!(shape(text, &table).is_err(), "{text:?}");
+        let fault = shape(text, &table).expect_err("an entry holds no byte");
+        assert!(fault.ends_with("holds no byte"), "{text:?}: {fault}");
         assert_eq!(shape(text, &read(text).expect(text)), Ok(()), "{text:?}");
     }
 }
@@ -933,21 +1159,30 @@ fn white_space_is_the_lexers() {
     }
 }
 
+fn sentence(reason: Reason) -> &'static str {
+    match reason {
+        Lex => {
+            "a token does not lex: an unpaired or mismatched bracket, an unclosed comment, a doc comment or a literal that is unclosed or malformed, a malformed identifier or lifetime, a number that ends elsewhere than the compiler's lexer ends it, or a character that starts no token"
+        }
+        Frontmatter => "a frontmatter block opens the text",
+        Gap => "a character outside every token is neither white space nor inside a comment",
+        Prefix => "an identifier stands directly before `#`, `\"` or `'`",
+        GuardedPrefix => "a `#` stands directly before `#` or `\"`",
+        EmptyExponent => "a number's exponent holds no digit",
+        BasedFloat => {
+            "a number with a base prefix stands directly before a fraction's `.` or an exponent's `e` or `E`"
+        }
+        Reason::TooLong => "the text holds 2^32 - 1 bytes or more",
+    }
+}
+
 #[test]
 fn each_reason_has_its_own_sentence() {
-    let reasons = [
-        Lex,
-        Frontmatter,
-        Gap,
-        Prefix,
-        GuardedPrefix,
-        EmptyExponent,
-        BasedFloat,
-        Reason::TooLong,
-    ];
+    let reasons = reasons();
+    assert_eq!(reasons.len(), 8);
     let sentences: Vec<String> = reasons.iter().map(Reason::to_string).collect();
     for (at, sentence) in sentences.iter().enumerate() {
-        assert!(!sentence.is_empty(), "{:?}", reasons[at]);
+        assert_eq!(sentence, self::sentence(reasons[at]), "{:?}", reasons[at]);
         assert!(!sentences[..at].contains(sentence), "{:?}", reasons[at]);
     }
 }
@@ -1054,7 +1289,7 @@ fn every_text_of_three_fragments_reads_as_the_lexer_reads_it() {
                     Ok(Outcome::Same) => same += 1,
                     Ok(Outcome::BothRefuse(_)) => {}
                     Ok(Outcome::ReaderRefuses(refusal)) => assert!(
-                        compiler_rejects_or_ruled(&text),
+                        excused(&text, &refusal),
                         "{text:?}: the lexer accepts and the reader refuses, {refusal:?}"
                     ),
                     Err(difference) => panic!("{text:?}: {difference}"),
@@ -1065,19 +1300,30 @@ fn every_text_of_three_fragments_reads_as_the_lexer_reads_it() {
     assert!(same > 0);
 }
 
-fn compiler_rejects_or_ruled(text: &str) -> bool {
+fn excused(text: &str, refusal: &Refusal) -> bool {
+    ruled(text) == Some(refusal.reason())
+}
+
+fn ruled(text: &str) -> Option<Reason> {
     let leaves = lexed(text).expect("the lexer leaves the text unflagged");
-    leaves.iter().enumerate().any(|(at, (range, leaf))| {
+    let mut ruled = None;
+    for (at, (range, leaf)) in leaves.iter().enumerate() {
         let token = &text[range.clone()];
         let next = leaves.get(at + 1).map(|(next, _)| &text[next.clone()]);
-        match leaf {
+        let lex = match leaf {
             Leaf::Literal(LiteralKind::Char | LiteralKind::Byte, Some(content)) => {
                 let content = &text[content.clone()];
                 content.chars().count() != 1 && !content.starts_with('\\')
             }
-            Leaf::Literal(LiteralKind::Float, None) => ["0b", "0o", "0x"]
-                .iter()
-                .any(|base| token.starts_with(base)),
+            Leaf::Literal(LiteralKind::Float, None) => {
+                if ["0b", "0o", "0x"]
+                    .iter()
+                    .any(|base| token.starts_with(base))
+                {
+                    ruled = Some(BasedFloat);
+                }
+                false
+            }
             Leaf::Literal(kind, Some(content)) => {
                 let content = &text[content.clone()];
                 let cooked = matches!(
@@ -1101,8 +1347,37 @@ fn compiler_rejects_or_ruled(text: &str) -> bool {
                     })
             }
             _ => false,
+        };
+        if lex {
+            return Some(Lex);
         }
-    })
+    }
+    let parsed = text.parse::<TokenStream>().is_ok();
+    proc_macro2::extra::invalidate_current_thread_spans();
+    if parsed { ruled } else { ruled.and(Some(Lex)) }
+}
+
+#[test]
+fn the_fragment_excuse_names_the_reason_it_excuses() {
+    let refusal = |reason| Refusal { line: 1, reason };
+    assert!(excused("0x1.", &refusal(BasedFloat)));
+    assert!(!excused("0x1.", &refusal(Lex)));
+    assert!(excused("'ab'", &refusal(Lex)));
+    assert!(!excused("'ab'", &refusal(BasedFloat)));
+    assert_eq!(ruled("'ab' 0x1."), Some(Lex));
+    assert_eq!(ruled("0x11.0b"), Some(Lex));
+    assert_eq!(ruled("a b"), None);
+    for accepted in [
+        "\"a\\\n\r b\"",
+        "b\"a\\\r\n\r\n\r b\"",
+        "c\"a\\\n \r\tb\"",
+        "\"a\\\n\t\r\r b\"",
+    ] {
+        assert_eq!(ruled(accepted), None, "{accepted:?}");
+    }
+    for refused in ["\"a\\\\\n\rb\"", "\"a\rb\"", "r\"a\\\n\rb\""] {
+        assert_eq!(ruled(refused), Some(Lex), "{refused:?}");
+    }
 }
 
 fn without_continuations(content: &str) -> String {

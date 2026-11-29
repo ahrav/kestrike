@@ -7,6 +7,7 @@ use std::path::Path;
 
 use crate::hardware_host::{Observer, ObserverError};
 use crate::host_stop::Interrupted;
+use crate::host_stop_controller::os_error_class;
 use crate::plants::files::strerror;
 use crate::python::repr_float;
 use crate::text::Text;
@@ -89,6 +90,25 @@ impl fmt::Display for Failure {
 }
 
 impl std::error::Error for Failure {}
+
+impl Failure {
+    pub fn classed(&self) -> Text {
+        let class = match self {
+            Self::System(error) => error.errno().map_or("OSError", os_error_class),
+            Self::Refused(_) => "Stop",
+            Self::Unreadable(_) => "Unreadable",
+            Self::Interrupted(_) => "KeyboardInterrupt",
+        };
+        let mut classed = Text::from(class);
+        classed.push_str(": ");
+        match self {
+            Self::System(error) => classed.push_text(&error.text),
+            Self::Refused(text) | Self::Unreadable(text) => classed.push_text(text),
+            Self::Interrupted(_) => classed.push_str(&self.to_string()),
+        }
+        classed
+    }
+}
 
 impl From<SystemError> for Failure {
     fn from(error: SystemError) -> Self {

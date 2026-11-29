@@ -11,7 +11,8 @@
 //! child that writes its process id to `STUB_LOG.child` and sleeps, writes its own process id to
 //! `STUB_LOG.leader`, and waits for the child; one that holds `# linger` starts the same child, writing
 //! `STUB_LOG.lingering`, and exits 0 at once. A script that holds `# env` writes its environment to
-//! `STUB_LOG.env`, its working directory and that directory's mode to `STUB_LOG.where`, the line
+//! `STUB_LOG.env`, the output of `holds_lock` to `STUB_LOG.fds`, its working directory and that
+//! directory's mode to `STUB_LOG.where`, the line
 //! `output of NAME` to standard output and `error output of NAME` to standard error. A `# hang` script
 //! sends its own two output streams and its child's to `/dev/null` first. A script that holds `# deaf`
 //! ignores SIGINT, SIGTERM, SIGHUP and SIGQUIT and then hangs as `# hang` does; one that holds
@@ -32,7 +33,8 @@ use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -49,17 +51,28 @@ pub const LIMIT: Duration = Duration::from_secs(10);
 /// The longest run of the tool in a case.
 pub const RUN_LIMIT: Duration = Duration::from_secs(120);
 
-/// The fixture starts the tool through this shell line, so `STUB_TOOL` holds the tool's own process id.
-const TOOL: &str = r#"STUB_TOOL=$$ && export STUB_TOOL && exec "$@""#;
+#[cfg(target_os = "linux")]
+pub const ROW_LOCK: &str = "target/tools/pre-push.lock";
 
+/// The stand-in creates `STUB_LOG.reached` to mark the point where the case can signal the tool, and
+/// polls for `STUB_LOG.signalled` with at most 3000 sleeps of 0.01 seconds each. If the final check
+/// finds the marker absent, the stand-in appends a diagnostic to `STUB_LOG.unsent`. The case sends the
+/// signal.
 pub fn signal_tool() -> &'static str {
-    r#"if [ "$PPID" = "${STUB_TOOL-}" ]; then kill -TERM "$PPID"; else printf 'the parent %s is not the tool %s\n' "$PPID" "${STUB_TOOL-}" >> "$STUB_LOG.unsent"; fi"#
+    r#": > "$STUB_LOG.reached"; n=0; while [ ! -e "$STUB_LOG.signalled" ] && [ "$n" -lt 3000 ]; do : > "$STUB_LOG.waiting"; sleep 0.01; n=$((n + 1)); done; if [ ! -e "$STUB_LOG.signalled" ]; then printf 'the case sent no signal while the stand-in waited\n' >> "$STUB_LOG.unsent"; fi"#
 }
+
+pub const HOLDS_LOCK: &str = r#"holds_lock() {
+  for d in /proc/$$/fd/*; do
+    case "$(readlink "$d" 2>/dev/null)" in */pre-push.lock) echo yes; return;; esac
+  done
+  echo no
+}
+"#;
 
 const LOCK: &str = "# the checkout's lock\nversion = 4\n";
 
-const PYTHON: &str = r#"#!/bin/sh
-isolated=no
+const PYTHON: &str = r#"isolated=no
 if [ "$1" = -I ]; then isolated=yes; shift; fi
 script=$1
 shift
@@ -93,6 +106,7 @@ if grep -qx '# release' "$script"; then
   exit 0
 fi
 if grep -qx '# env' "$script"; then
+  holds_lock > "$STUB_LOG.fds"
   env > "$STUB_LOG.env"
   pwd > "$STUB_LOG.where"
   ls -ld . | cut -c1-10 >> "$STUB_LOG.where"
@@ -104,7 +118,15 @@ eval "code=\${STUB_$var:-0}"
 exit "$code"
 "#;
 
-const CARGO: &str = r#"#!/bin/sh
+const CARGO: &str = r#"released() {
+  n=0
+  while [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done
+}
+if [ "${1-}" = --outside ]; then
+  printf '%s %s\n' "$$" "$(holds_lock)" > "$STUB_LOG.outside.tmp" && mv "$STUB_LOG.outside.tmp" "$STUB_LOG.outside"
+  released
+  exit 0
+fi
 line=cargo
 for arg; do line="$line $arg"; done
 printf '%s\n' "$line" >> "$STUB_LOG"
@@ -115,6 +137,49 @@ else lock=own; fi
 printf '%s %s %s\n' "${CARGO_BUILD_BUILD_DIR-unset}" "${CARGO_CACHE_RUSTC_INFO-unset}" "$lock" >> "$STUB_LOG.build"
 printf '%s\n' "$#" "$@" >> "$STUB_LOG.args"
 pwd -P >> "$STUB_LOG.cwd"
+holds_lock >> "$STUB_LOG.lock"
+if [ -n "${STUB_RELOCK-}" ]; then printf '# relocked\n' >> Cargo.lock && cat Cargo.lock > "$STUB_LOG.relocked"; fi
+for leave in ${STUB_LEAVE-}; do
+  case "$leave" in
+    group) ( released ) > /dev/null 2>&1 < /dev/null & ;;
+    thread)
+      "$STUB_PYTHON" -c 'import ctypes, os, sys, threading, time
+def held():
+    n = 0
+    while not os.path.exists(sys.argv[1] + ".release") and n < 6000:
+        time.sleep(0.01)
+        n += 1
+threading.Thread(target=held).start()
+ctypes.CDLL(None).pthread_exit(None)' "$STUB_LOG" > /dev/null 2>&1 < /dev/null &
+      n=0
+      while [ "$n" -lt 1000 ]; do
+        case "$(cut -d' ' -f3 "/proc/$!/stat" 2>/dev/null)" in Z) break ;; esac
+        sleep 0.01; n=$((n + 1))
+      done ;;
+    orphan)
+      ( sh -c 'printf "%s\n" "$$" > "$1.left.tmp" && mv "$1.left.tmp" "$1.left"; n=0; while [ ! -e "$1.release" ] && [ "$n" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done' sh "$STUB_LOG" > /dev/null 2>&1 < /dev/null & )
+      n=0
+      while [ ! -e "$STUB_LOG.left" ] && [ "$n" -lt 1000 ]; do sleep 0.01; n=$((n + 1)); done
+      continue ;;
+    ended)
+      rm -f "$STUB_LOG.orphaned"
+      ( sh -c 'printf "%s\n" "$$" > "$1.left.tmp" && mv "$1.left.tmp" "$1.left"; n=0; while [ ! -e "$1.orphaned" ] && [ "$n" -lt 1000 ]; do sleep 0.01; n=$((n + 1)); done' sh "$STUB_LOG" > /dev/null 2>&1 < /dev/null & )
+      : > "$STUB_LOG.orphaned"
+      n=0
+      while [ "$n" -lt 1000 ]; do
+        pid=$(cat "$STUB_LOG.left" 2>/dev/null) && case "$(cut -d' ' -f3 "/proc/$pid/stat" 2>/dev/null)" in Z) break ;; esac
+        sleep 0.01; n=$((n + 1))
+      done
+      continue ;;
+    session)
+      setsid "$0" --outside > /dev/null 2>&1 < /dev/null &
+      n=0
+      while [ ! -e "$STUB_LOG.outside" ] && [ "$n" -lt 1000 ]; do sleep 0.01; n=$((n + 1)); done
+      [ -e "$STUB_LOG.outside" ] || exit 97
+      continue ;;
+  esac
+  printf '%s\n' "$!" > "$STUB_LOG.left.tmp" && mv "$STUB_LOG.left.tmp" "$STUB_LOG.left"
+done
 if [ -n "${STUB_BUILT-}" ]; then
   own=$(git rev-parse HEAD)
   printf '%s\n' "$own" > "$STUB_BUILT"
@@ -123,10 +188,13 @@ if [ -n "${STUB_BUILT-}" ]; then
   while [ "$(ls "$STUB_LOG".unit.* 2>/dev/null | wc -l)" -lt 2 ] && [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done
   printf '%s %s\n' "$own" "$(cat "$STUB_BUILT")" >> "$STUB_LOG.units"
 fi
-if [ -n "${STUB_HOLD-}" ]; then
+if [ "${STUB_HOLD-}" = fifo ]; then
+  mkfifo "$STUB_LOG.fifo" && printf '%s\n' "$$" > "$STUB_LOG.leader.tmp" && mv "$STUB_LOG.leader.tmp" "$STUB_LOG.leader"
+  read -r held < "$STUB_LOG.fifo"
+elif [ -n "${STUB_HOLD-}" ]; then
   printf '%s\n' "$$" > "$STUB_LOG.leader.tmp" && mv "$STUB_LOG.leader.tmp" "$STUB_LOG.leader"
   n=0
-  while [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done
+  while [ ! -e "$STUB_LOG.hold" ] && [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done
 fi
 exit "${STUB_CARGO:-0}"
 "#;
@@ -181,6 +249,77 @@ pub fn executable(path: &Path, text: &str) {
     );
 }
 
+/// The process umask masks `mode` at creation, so `set_permissions` applies `mode` itself to each
+/// directory `directory` made.
+pub fn directory(path: &Path, mode: u32) {
+    let mut missing = Vec::new();
+    let mut at = Some(path);
+    while let Some(step) = at.filter(|step| !step.exists()) {
+        missing.push(step);
+        at = step.parent();
+    }
+    for step in missing.into_iter().rev() {
+        match DirBuilder::new().mode(mode).create(step) {
+            Ok(()) => fs::set_permissions(step, fs::Permissions::from_mode(mode))
+                .unwrap_or_else(|error| panic!("{}: {error}", step.display())),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && step.is_dir() => {}
+            Err(error) => panic!("{}: {error}", step.display()),
+        }
+    }
+}
+
+/// `scratch_root()` probes once whether the built tool accepts a `TMPDIR` under `CARGO_TARGET_TMPDIR`.
+/// The probe identifies a refusal by the `pre-push: the scratch directory ` prefix in stderr and panics
+/// with a message that includes the matching line.
+pub fn scratch_root() -> &'static Path {
+    static CHECKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    CHECKED.get_or_init(|| {
+        directory(root, 0o755);
+        let probe = fresh(root, "scratch-root-");
+        let ran = Command::new(BINARY)
+            .arg(&probe)
+            .args(["pre-push-checks", "origin", "url"])
+            .env("TMPDIR", &probe)
+            .current_dir(&probe)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("the tool starts");
+        fs::remove_dir_all(&probe).expect("the probe's directory is removed");
+        let stderr = String::from_utf8_lossy(&ran.stderr);
+        let refusal = stderr
+            .lines()
+            .find(|line| line.starts_with("pre-push: the scratch directory "));
+        if let Some(refusal) = refusal {
+            panic!(
+                "the tool refuses every scratch directory below the cases' root {}, so no started \
+                 case can run: {refusal}",
+                root.display()
+            );
+        }
+    });
+    root
+}
+
+/// A directory made below a setgid directory takes that directory's group and its setgid bit.
+/// `own_group` sets `path`'s group to the process's effective group and its mode to 0700, which clears
+/// the setgid bit.
+pub fn own_group(path: &Path) {
+    // SAFETY: `getegid` always succeeds.
+    let group = unsafe { libc::getegid() };
+    let reported = fs::metadata(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+        .gid();
+    if reported != group {
+        std::os::unix::fs::chown(path, None, Some(group))
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
 /// One run of the tool: its exit code and both streams.
 #[derive(Debug)]
 pub struct Run {
@@ -200,6 +339,7 @@ pub struct Fixture {
     pub top: PathBuf,
     pub env: Vec<(OsString, OsString)>,
     pub base: String,
+    pub umask: libc::mode_t,
 }
 
 impl Drop for Fixture {
@@ -210,7 +350,7 @@ impl Drop for Fixture {
             return;
         }
         if let Some(unsent) = unsent {
-            panic!("a stand-in sent its parent no signal: {unsent}");
+            panic!("a stand-in waited for a signal the case did not send: {unsent}");
         }
         if let Err(error) = removed {
             panic!("{}: {error}", self.temp.display());
@@ -230,9 +370,8 @@ impl Fixture {
     /// its `GIT_` and `GITHUB_` variables.
     pub fn with(extra: &[(&str, &str)]) -> Self {
         subreaper();
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        fs::create_dir_all(root).expect("the scratch root is made");
-        let temp = fresh(root, "pre-push-tool-");
+        let temp = fresh(scratch_root(), "pre-push-tool-");
+        own_group(&temp);
         let (repo, tmp, bin) = (temp.join("repo"), temp.join("tmp"), temp.join("bin"));
         let top = temp.join("top");
         for dir in [&repo, &tmp, &bin, &top] {
@@ -241,8 +380,14 @@ impl Fixture {
                 .create(dir)
                 .expect("the directory is made");
         }
-        executable(&bin.join("python3"), PYTHON);
-        executable(&bin.join("cargo"), CARGO);
+        executable(
+            &bin.join("python3"),
+            &format!("#!/bin/sh\n{HOLDS_LOCK}{PYTHON}"),
+        );
+        executable(
+            &bin.join("cargo"),
+            &format!("#!/bin/sh\n{HOLDS_LOCK}{CARGO}"),
+        );
         fs::write(top.join("Cargo.lock"), LOCK).expect("the checkout's lock is written");
         let log = temp.join("stub.log");
         let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
@@ -286,6 +431,7 @@ impl Fixture {
             top,
             env,
             base: String::new(),
+            umask: 0o022,
         };
         fixture.git(&["init", "-q", "-b", "main"]);
         fixture.base = fixture.commit(&[
@@ -313,6 +459,15 @@ impl Fixture {
             .env_clear()
             .envs(self.env.iter().cloned())
             .current_dir(&self.repo);
+        let umask = self.umask;
+        // SAFETY: the closure runs in the child before `execve` and calls `umask` alone, which is
+        // async-signal-safe and always succeeds.
+        unsafe {
+            command.pre_exec(move || {
+                libc::umask(umask);
+                Ok(())
+            });
+        }
         command
     }
 
@@ -334,8 +489,7 @@ impl Fixture {
     pub fn commit_with(&self, files: &[(&str, &str)], message: &str) -> String {
         for (name, content) in files {
             let path = self.repo.join(name);
-            fs::create_dir_all(path.parent().expect("a file has a parent"))
-                .expect("the parent is made");
+            directory(path.parent().expect("a file has a parent"), 0o755);
             fs::write(path, content).expect("the file is written");
             self.git(&["add", "--", name]);
         }
@@ -350,8 +504,7 @@ impl Fixture {
         if path.symlink_metadata().is_ok() {
             self.git(&["rm", "-rq", "--", name]);
         }
-        fs::create_dir_all(path.parent().expect("a link has a parent"))
-            .expect("the parent is made");
+        directory(path.parent().expect("a link has a parent"), 0o755);
         std::os::unix::fs::symlink(target, &path).expect("the link is made");
         self.git(&["add", "--", name]);
         self.git(&["commit", "-q", "-m", "link"]);
@@ -386,6 +539,17 @@ impl Fixture {
             ".build",
             ".args",
             ".cwd",
+            ".lock",
+            ".relocked",
+            ".fds",
+            ".left",
+            ".outside",
+            ".hold",
+            ".fifo",
+            ".orphaned",
+            ".reached",
+            ".waiting",
+            ".signalled",
         ] {
             let _ = fs::remove_file(self.logged(suffix));
         }
@@ -429,7 +593,7 @@ impl Fixture {
         self.lines(".isolated")
     }
 
-    fn lines(&self, suffix: &str) -> Vec<String> {
+    pub fn lines(&self, suffix: &str) -> Vec<String> {
         match fs::read_to_string(self.logged(suffix)) {
             Ok(text) => text.lines().map(str::to_owned).collect(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -454,12 +618,29 @@ impl Fixture {
     /// `tool` prepares the built binary as `pre-push-checks origin url` in the repository, with the
     /// fixture's environment alone.
     pub fn tool(&self) -> Command {
-        let mut command = self.command("/bin/sh");
+        self.tool_at(&self.top)
+    }
+
+    pub fn tool_at(&self, top: &Path) -> Command {
+        let mut command = self.command(BINARY);
+        command.arg(top).args(["pre-push-checks", "origin", "url"]);
         command
-            .args(["-c", TOOL, "sh", BINARY])
-            .arg(&self.top)
-            .args(["pre-push-checks", "origin", "url"]);
-        command
+    }
+
+    /// The tool must remain unreaped through `signal` so its PID cannot be reassigned before SIGTERM is
+    /// sent.
+    pub fn signalled(&self, tool: Tool) -> Run {
+        if !waited(|| self.logged(".reached").exists()) {
+            let run = finished(tool);
+            panic!("no stand-in reached its step: {run:?}");
+        }
+        signal(tool.id(), libc::SIGTERM);
+        fs::write(self.logged(".signalled"), "").expect("the stand-in is told to go on");
+        finished(tool)
+    }
+
+    pub fn push_signalled(&self, pairs: &[(&str, &str)]) -> Run {
+        self.signalled(self.start(&Self::input(pairs)))
     }
 
     /// `start_in` is [`Fixture::start`] in `dir`, with each `STUB_<NAME>` of `codes` set for this run.
@@ -511,8 +692,8 @@ impl Fixture {
         );
     }
 
-    /// `wrap_git` puts a `git` first on `PATH` that runs `git worktree add` with `--lock` and then sends
-    /// SIGTERM to its parent, and runs every other Git command as Git's own program.
+    /// The wrapper adds `--lock` when Git's first two arguments are `worktree add`, runs Git's own
+    /// program, then executes the command generated by [`signal_tool`] for that add even if Git fails.
     pub fn wrap_git(&self) {
         let git = which("git");
         executable(

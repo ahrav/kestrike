@@ -1052,6 +1052,15 @@ fn a_fingerprint_collision_ends_collided_before_any_table_write() {
             },
             |storage, volume, control| {
                 let before = pristine(storage);
+                assert!(
+                    before.0 > 0 && resident(storage) == 0,
+                    "the relaunch finds an empty pool"
+                );
+                let own = printed(storage, &entries);
+                assert!(
+                    own[0].1 != own[1].1 && own[0].0.key != own[1].0.key,
+                    "the two keys and their own fingerprints differ"
+                );
                 reach(volume, control, Stage::Mark);
                 let warm = volume.metadata.warm.as_ref().expect("staged");
                 let pieces = (warm.converted.iter()).filter(|piece| piece.destination == at);
@@ -1063,6 +1072,7 @@ fn a_fingerprint_collision_ends_collided_before_any_table_write() {
                     at == 0 || at >= warm.split.lanes,
                     "a later round deals destination {at}"
                 );
+                let cursors = progress(volume);
                 settle(volume, control);
                 refused(
                     storage,
@@ -1070,7 +1080,57 @@ fn a_fingerprint_collision_ends_collided_before_any_table_write() {
                     control,
                     (MetadataOutcome::Collided, before),
                 );
+                // The pool's units and resident count would also read as before after an install that was
+                // undone. The stage only advances and the cursors and the count only rise, so these hold
+                // only when the allocator's hold and the install never ran.
+                let warm = volume.metadata.warm.as_ref().expect("staged");
+                assert_eq!(
+                    (stage(volume), warm.rows()),
+                    (Some(Stage::Mark), 0),
+                    "the attempt ended at the marks and installed no slot"
+                );
+                assert_eq!(progress(volume), cursors, "no install or index publication");
                 assert!(volume.warm_decided(), "the collision decides the account");
+            },
+        );
+    }
+}
+
+/// The loads of `a_fingerprint_collision_ends_collided_before_any_table_write` with each key's own fingerprint:
+/// both entries in one chunk of the first destination, in two chunks of it, and in one chunk of the last. Each
+/// ends `Open` and `Loaded` with both entries resident and the writer's units, so the shared fingerprint alone
+/// ends those loads `Collided`.
+#[test]
+fn the_same_loads_with_each_key_s_own_fingerprint_end_open_and_loaded() {
+    let (store, entries, writer) = written(2);
+    for (split, at) in [(false, 0), (true, 0), (false, DESTINATIONS - 1)] {
+        relaunch(
+            &store,
+            |storage, _| {
+                let held = printed(storage, &entries);
+                assert_ne!(held[0].1, held[1].1, "the two fingerprints differ");
+                let mut shards: Vec<Vec<Chunk>> = vec![Vec::new(); DESTINATIONS];
+                shards[at] = if split {
+                    (held.iter())
+                        .map(|pair| Chunk::holding(std::slice::from_ref(pair)))
+                        .collect()
+                } else {
+                    vec![Chunk::holding(&held)]
+                };
+                SlotLoad::handed(shards)
+            },
+            |storage, volume, control| {
+                settle(volume, control);
+                assert_eq!(
+                    (volume.metadata_outcome(), volume.readiness()),
+                    (MetadataOutcome::Open, State::Loaded),
+                    "split {split}, destination {at}"
+                );
+                assert_eq!(
+                    (units(storage), resident(storage)),
+                    (writer, 2),
+                    "split {split}, destination {at}: both entries are resident"
+                );
             },
         );
     }

@@ -297,8 +297,7 @@ fn an_unreadable_origin_main_fails_the_push_with_a_git_error() {
     let head = repository.commit(&[("crates/plain.rs", "edited\n")]);
     repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     let reference = repository.top.join(".git/refs/remotes/origin/main");
-    std::fs::create_dir_all(reference.parent().expect("a ref has a parent"))
-        .expect("the ref directory is made");
+    super::push::directory(reference.parent().expect("a ref has a parent"), 0o755);
     std::fs::write(reference, format!("{}\n", "1".repeat(40))).expect("the ref is written");
     repository.in_child(
         &id(
@@ -389,11 +388,13 @@ fn an_unreadable_history_without_origin_main_still_notes_the_skipped_scan() {
         let head = row.get("HEAD");
         let mut plan = Plan::new("origin".as_ref(), || Ok(())).expect("the plan starts");
         let mut note = None;
+        let before = format!("{plan:?}");
         let error = plan
             .line(&line(&head, ZERO), |skipped| {
                 note = Some(skipped.to_string())
             })
             .expect_err("the history cannot be read");
+        assert_eq!(format!("{plan:?}"), before);
         assert!(
             matches!(&error, Failure::Git(_)) && error.to_string().starts_with("git rev-list "),
             "{error}"
@@ -413,21 +414,64 @@ fn an_unreadable_history_without_origin_main_still_notes_the_skipped_scan() {
         return;
     }
     let (repository, base) = fixture("unreadable-history");
-    let head = repository.commit(&[("crates/plain.rs", "edited\n")]);
+    let head = repository.commit(&[
+        ("crates/plain.rs", "edited\n"),
+        ("chaos/receipts/run/row.json", LEAK),
+    ]);
     repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
-    let tree = repository.git(&["rev-parse", &format!("{base}^{{tree}}")]);
-    let object = repository
-        .top
-        .join(".git/objects")
-        .join(&tree[..2])
-        .join(&tree[2..]);
-    std::fs::remove_file(object).expect("the base's tree is a loose object");
+    remove_tree(&repository, &base);
     repository.in_child(
         &id(
             module_path!(),
             "an_unreadable_history_without_origin_main_still_notes_the_skipped_scan",
         ),
         &[("HEAD", &head)],
+    );
+}
+
+const LEAK: &str = r#"{"account": 123456789012}"#;
+
+fn remove_tree(repository: &Repository, commit: &str) {
+    let tree = repository.git(&["rev-parse", &format!("{commit}^{{tree}}")]);
+    let object = repository
+        .top
+        .join(".git/objects")
+        .join(&tree[..2])
+        .join(&tree[2..]);
+    std::fs::remove_file(object).expect("the commit's tree is a loose object");
+}
+
+#[test]
+fn a_line_whose_last_read_fails_leaves_no_scan_no_check_and_no_guarded_tip() {
+    if let Some(row) = child() {
+        let (base, head) = (row.get("BASE"), row.get("HEAD"));
+        let mut plan = Plan::new("origin".as_ref(), || Ok(())).expect("the plan starts");
+        let before = format!("{plan:?}");
+        let error = plan
+            .line(&line(&head, &base), |_| panic!("a based line has no note"))
+            .expect_err("the pushed commits cannot be listed");
+        assert_eq!(format!("{plan:?}"), before);
+        assert!(
+            matches!(&error, Failure::Git(_)) && error.to_string().starts_with("git rev-list "),
+            "{error}"
+        );
+        assert!(plan.scans().is_empty() && plan.checks().is_empty());
+        assert_eq!(
+            plan.guard().expect("a plan with no line reads nothing"),
+            Vec::<String>::new()
+        );
+        return;
+    }
+    let (repository, base) = fixture("failed-last-read");
+    let middle = repository.commit(&[("crates/v.rs", "edited\n")]);
+    let head = repository.commit(&[("chaos/receipts/run/row.json", LEAK)]);
+    remove_tree(&repository, &middle);
+    repository.in_child(
+        &id(
+            module_path!(),
+            "a_line_whose_last_read_fails_leaves_no_scan_no_check_and_no_guarded_tip",
+        ),
+        &[("BASE", &base), ("HEAD", &head)],
     );
 }
 
@@ -576,7 +620,7 @@ fn an_unrelated_edit_reads_no_self_test_presence() {
             "crates/kestrike-tools/tests/host_stop_controller/mod.rs",
             "",
         ),
-        ("scripts/test-gameday-judge.py", STUB),
+        ("crates/kestrike-tools/tests/gameday_judge.rs", ""),
     ]);
     let head = repository.commit(&[("crates/plain.rs", "edited\n")]);
     let trace = repository.top.join("../trace");
@@ -599,14 +643,14 @@ fn an_unrelated_edit_reads_no_self_test_presence() {
     assert!(
         lookups
             .iter()
-            .any(|line| line.contains("scripts/chaos-receipt-replay.py")),
+            .any(|line| line.contains("chaos/ledger.json")),
         "{traced}"
     );
     assert!(
         !lookups
             .iter()
             .any(|line| line.contains("tests/host_stop_controller/mod.rs")
-                || line.contains("test-gameday-judge.py")),
+                || line.contains("tests/gameday_judge.rs")),
         "{traced}"
     );
 }

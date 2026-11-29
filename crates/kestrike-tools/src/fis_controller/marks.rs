@@ -109,7 +109,7 @@ impl Marks {
         section
             .insert("effect_window", Value::Object(window))
             .expect("effect_window is no key the rules own");
-        write_file(files, &self.started, &ordinal.to_string())?;
+        write_file(files, record, &self.started, &ordinal.to_string())?;
         Ok(ordinal)
     }
 
@@ -140,7 +140,7 @@ impl Marks {
             )));
         };
         window.insert("end_ordinal", Value::Integer(ordinal.clone()));
-        write_file(files, &self.ended, &ordinal.to_string())?;
+        write_file(files, record, &self.ended, &ordinal.to_string())?;
         Ok(ordinal)
     }
 
@@ -151,8 +151,8 @@ impl Marks {
     /// # Errors
     ///
     /// The write's system error.
-    pub fn abandon(&self, files: &impl Files) -> Result<(), SystemError> {
-        write_file(files, &self.abandoned, "abandoned")
+    pub fn abandon(&self, files: &impl Files, record: &mut Record<'_>) -> Result<(), Failure> {
+        write_file(files, record, &self.abandoned, "abandoned")
     }
 }
 

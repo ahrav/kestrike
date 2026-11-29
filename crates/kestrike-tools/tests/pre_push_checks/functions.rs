@@ -118,25 +118,90 @@ fn literal_strings(path: &str, name: &str) -> Vec<String> {
     )
 }
 
+const MUTATORS: [&str; 13] = [
+    "append",
+    "extend",
+    "insert",
+    "remove",
+    "pop",
+    "clear",
+    "update",
+    "setdefault",
+    "sort",
+    "reverse",
+    "popitem",
+    "add",
+    "discard",
+];
+
 /// `literals` is [`literal_strings`] over `text`, the file `path` holds.
 fn literals(path: &str, text: &str, name: &str) -> Vec<String> {
-    let starts: Vec<&str> = text
-        .split('\n')
-        .filter(|line| {
-            line.strip_prefix(name)
-                .map(str::trim_start)
-                .is_some_and(|rest| rest.starts_with('=') && !rest.starts_with("=="))
-        })
-        .collect();
-    assert_eq!(starts.len(), 1, "{path} assigns {name} once");
-    let at = text
-        .find(starts[0])
-        .expect("the assignment stands in the text");
-    let value = &text[at..][text[at..].find('=').expect("an assignment holds `=`") + 1..];
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let assigns = |rest: &str| {
+        let rest = rest.trim_start();
+        (rest.starts_with('=') && !rest.starts_with("=="))
+            || [
+                ":=", "+=", "-=", "*=", "/=", "%=", "@=", "&=", "|=", "^=", ">>=", "<<=",
+            ]
+            .iter()
+            .any(|operator| rest.starts_with(operator))
+    };
+    let mut values = Vec::new();
+    let mut at = 0;
+    for line in text.split('\n') {
+        let mut from = 0;
+        while let Some(found) = line[from..].find(name) {
+            let (start, end) = (from + found, from + found + name.len());
+            from = end;
+            let (before, rest) = (&line[..start], &line[end..]);
+            if before.ends_with(word) || rest.starts_with(word) {
+                continue;
+            }
+            let leads = before.trim_start().is_empty();
+            let top = leads && before.is_empty();
+            let plain = rest.trim_start().starts_with('=') && !rest.trim_start().starts_with("==");
+            if top && plain {
+                values.push(at + line.len() - rest.trim_start().len() + 1);
+            } else {
+                let behind = rest.trim_start();
+                let keyword = |keyword: &str| {
+                    before
+                        .trim_end()
+                        .strip_suffix(keyword)
+                        .is_some_and(|ahead| !ahead.ends_with(word))
+                };
+                let stored = behind
+                    .strip_prefix('[')
+                    .and_then(|inner| inner.split_once(']'))
+                    .is_some_and(|(_, after)| assigns(after));
+                let called = behind.strip_prefix('.').is_some_and(|method| {
+                    MUTATORS.iter().any(|mutator| {
+                        method
+                            .strip_prefix(mutator)
+                            .is_some_and(|after| after.trim_start().starts_with('('))
+                    })
+                });
+                let written = assigns(rest)
+                    || keyword("del")
+                    || keyword("for")
+                    || stored
+                    || called
+                    || leads && behind.starts_with(['.', '[', ',', ':']);
+                assert!(
+                    !written,
+                    "{path} writes {name} outside its one top-level assignment: {line:?}"
+                );
+            }
+        }
+        at += line.len() + 1;
+    }
+    assert_eq!(values.len(), 1, "{path} assigns {name} once");
+    let value = &text[values[0]..];
     let mut depth = 0_i32;
-    let mut strings = Vec::new();
-    let mut chars = value.chars();
+    let mut strings: Vec<String> = Vec::new();
+    let mut chars = value.chars().peekable();
     let mut opened = false;
+    let mut adjacent = false;
     while let Some(c) = chars.next() {
         if opened && depth == 0 {
             match c {
@@ -158,68 +223,122 @@ fn literals(path: &str, text: &str, name: &str) -> Vec<String> {
             '"' => {
                 let literal: String = chars.by_ref().take_while(|&c| c != '"').collect();
                 assert!(!literal.contains('\\'), "{literal} holds no escape");
-                strings.push(literal);
+                assert!(
+                    chars.peek() != Some(&'"'),
+                    "{path}: {name} holds a quote directly behind the literal {literal:?}"
+                );
+                match strings.last_mut() {
+                    Some(last) if adjacent => last.push_str(&literal),
+                    _ => strings.push(literal),
+                }
+                adjacent = true;
+                continue;
             }
             ',' | ':' => {}
-            c if c.is_whitespace() => {}
+            c if c.is_whitespace() => continue,
             c => panic!("{path}: {name} holds {c:?}, which the read does not take"),
         }
+        adjacent = false;
     }
     strings
 }
 
-/// The table read takes the two forms of the tables it reads and fails on a member that is no
-/// double-quoted string and on a second statement after the table's closing line.
 #[test]
 fn the_table_read_fails_on_a_member_it_does_not_read() {
     let read =
         |text: &str| std::panic::catch_unwind(|| literals("t.py", text, "T")).map_err(|_| ());
+    let strings =
+        |members: &[&str]| Ok(members.iter().map(|member| (*member).to_owned()).collect());
     assert_eq!(
         read("T = (\"a\", \"b\",\n     \"c\")  # note\nU = 1\n"),
-        Ok(vec!["a".to_owned(), "b".to_owned(), "c".to_owned()])
+        strings(&["a", "b", "c"])
     );
     assert_eq!(
         read("T = {\"k\": (\"p\", \"N\"),\n     \"j\": (\"q\", \"M\")}\n"),
-        Ok(["k", "p", "N", "j", "q", "M"].map(str::to_owned).to_vec())
+        strings(&["k", "p", "N", "j", "q", "M"])
+    );
+    assert_eq!(
+        read("T = (\"a\" \"b\",\n     \"c\"\n     \"d\", \"e\")\n"),
+        strings(&["ab", "cd", "e"])
+    );
+    assert_eq!(
+        read(
+            "XT = (\"a\",\n      \"other\")\nT = (\"a\",\n     \"own\")\nif T == XT or T_X:\n    pass\n"
+        ),
+        strings(&["a", "own"])
+    );
+    assert_eq!(
+        read(
+            "\"\"\"\nT names the members.\n\"\"\"\nT = (\"a\",)  # the model T holds\nU = T.count(\"a\")\n"
+        ),
+        strings(&["a"])
     );
     for refused in [
+        "T = [\"a\"]\nif U: T[0] = \"b\"\n",
+        "T = [\"a\"]\nU = 1; T.append(\"b\")\n",
+        "T = (\"a\",)\nfor T in U:\n    pass\n",
         "T = (\"a\", 'b')\n",
         "T = (\"a\", NAME)\n",
         "T = (\"a\",); T = ()\n",
+        "T = (\"a\",)\nT += (\"b\",)\n",
+        "T = [\"a\"]\nT.append(\"b\")\n",
+        "T = [\"a\"]\nT[0] = \"b\"\n",
+        "T = (\"a\",)\nif U:\n    T = (\"b\",)\n",
+        "T = (\"a\",)\nU = T = (\"b\",)\n",
+        "T = (\"a\",)\nU = (T := (\"b\",))\n",
+        "T = (\"a\",)\ndel T\n",
+        "T = (\"a\",)\nT = (\"b\",)\n",
+        "T: tuple = (\"a\",)\n",
+        "T = (\"\"\"a\"\"\",)\n",
+        "T = (\"a\"\"b\",)\n",
     ] {
         assert_eq!(read(refused), Err(()), "{refused}");
     }
 }
 
-/// Each game-day judge input runs the judge's self-test at a tip that holds it, and the judge and its
-/// self-test run it at any tip; each file of the judge's fleet bounds and each script of the readiness
-/// module's `OWNING` tuple, read from those files, selects it, so the hook's copy of those tables cannot
-/// fall behind them.
 #[test]
 fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
     assert_eq!(
         argv(Check::Gameday),
-        ["python3", "-I", "scripts/test-gameday-judge.py"]
+        [
+            "cargo",
+            "test",
+            "--package",
+            "kestrike-tools",
+            "--lib",
+            "--test",
+            "tools",
+            "--",
+            "gameday::",
+            "gameday_judge::",
+        ]
+    );
+    let row = &kestrike_tools::hook::ORDER[Check::Gameday as usize];
+    assert!(row.tools_target);
+    assert_eq!(
+        row.held,
+        Some("crates/kestrike-tools/tests/gameday_judge.rs")
     );
     let no_host_stop = Held {
         host_stop: false,
         ..Held::default()
     };
     let inputs = [
-        "scripts/readiness.py",
+        "crates/kestrike-tools/src/gameday",
+        "crates/kestrike-tools/src/gameday/read.rs",
+        "crates/kestrike-tools/src/gameday/record_tests.rs",
+        "crates/kestrike-tools/src/host_stop/files.rs",
+        "crates/kestrike-tools/src/tools/gameday_judge.rs",
+        "crates/kestrike-tools/tests/gameday_judge.rs",
         "scripts/fis-profiles.json",
         "verification/readiness/gamedays.json",
-        "verification/readiness/failover.json",
         "scripts/gameday-fixtures/held/package.json",
-        "scripts/measurement-frame.py",
-        "scripts/acceptance.py",
-        "scripts/hit-gate.py",
     ];
-    for path in ["scripts/gameday-judge.py", "scripts/test-gameday-judge.py"]
-        .into_iter()
-        .chain(inputs)
-    {
-        assert_eq!(selected(path, no_host_stop), [Check::Gameday], "{path}");
+    for path in inputs {
+        assert!(
+            selected(path, no_host_stop).contains(&Check::Gameday),
+            "{path}"
+        );
     }
     let neither = Held {
         gameday: false,
@@ -227,54 +346,75 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
         ..Held::default()
     };
     for path in inputs {
-        assert_eq!(selected(path, neither), [], "{path}");
+        assert!(!selected(path, neither).contains(&Check::Gameday), "{path}");
     }
     let no_gameday = Held {
         gameday: false,
         ..Held::default()
     };
-    assert_eq!(
-        selected("scripts/test-gameday-judge.py", no_gameday),
-        [Check::Gameday]
-    );
-    let bounds = literal_strings("scripts/gameday-judge.py", "FLEET_BOUNDS");
-    assert!(
-        !bounds.is_empty() && bounds.len().is_multiple_of(3),
-        "each bound is a key, a path and a constant: {bounds:?}"
-    );
-    let mut paths: Vec<&String> = bounds.iter().skip(1).step_by(3).collect();
-    paths.sort_unstable();
-    paths.dedup();
-    for path in paths {
+    for path in fleet_bound_paths() {
         for (test, unheld) in [
             (Check::Gameday, no_gameday),
             (Check::HostStop, no_host_stop),
         ] {
-            assert!(selected(path, Held::default()).contains(&test), "{path}");
-            assert!(!selected(path, unheld).contains(&test), "{path}");
+            assert!(selected(&path, Held::default()).contains(&test), "{path}");
+            assert!(!selected(&path, unheld).contains(&test), "{path}");
         }
     }
     let owning = literal_strings("scripts/readiness.py", "OWNING");
     assert!(owning.len() >= 9, "{owning:?}");
-    let own = ["scripts/gameday-judge.py", "scripts/test-gameday-judge.py"];
-    let shared: Vec<String> = owning
-        .iter()
-        .map(|name| format!("scripts/{name}"))
-        .filter(|path| own.contains(&path.as_str()))
-        .collect();
-    assert_eq!(shared, ["scripts/gameday-judge.py"]);
-    for name in &owning {
+    for name in
+        owning
+            .iter()
+            .map(String::as_str)
+            .chain(["readiness.py", "test-readiness.py", "tool.sh"])
+    {
         let path = format!("scripts/{name}");
         assert!(
-            selected(&path, Held::default()).contains(&Check::Gameday),
-            "{path}"
-        );
-        assert_eq!(
-            selected(&path, no_gameday).contains(&Check::Gameday),
-            own.contains(&path.as_str()),
+            !selected(&path, Held::default()).contains(&Check::Gameday),
             "{path}"
         );
     }
+    for path in [
+        "verification/readiness/failover.json",
+        "crates/kestrike-tools/src/gameday_other.rs",
+        "crates/kestrike-tools/src/host_stop/mark.rs",
+        "crates/kestrike-tools/tests/gameday_judge.rs.orig",
+    ] {
+        assert!(
+            !selected(path, Held::default()).contains(&Check::Gameday),
+            "{path}"
+        );
+    }
+}
+
+fn fleet_bound_paths() -> Vec<String> {
+    let path = "crates/kestrike-tools/src/gameday/constants.rs";
+    let text =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/gameday/constants.rs"))
+            .expect("the constants read");
+    let starts: Vec<usize> = text
+        .match_indices("const FLEET_BOUNDS:")
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(starts.len(), 1, "{path} declares FLEET_BOUNDS once");
+    let declaration = &text[starts[0]..];
+    let body = &declaration[declaration.find("= [").expect("an array")
+        ..declaration.find("];").expect("the array closes")];
+    let strings: Vec<&str> = body.split('"').skip(1).step_by(2).collect();
+    assert!(
+        !strings.is_empty() && strings.len().is_multiple_of(3),
+        "each bound is a key, a path and a constant: {strings:?}"
+    );
+    let mut paths: Vec<String> = strings
+        .iter()
+        .skip(1)
+        .step_by(3)
+        .map(|path| (*path).to_owned())
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    paths
 }
 
 /// The host stop controller's row runs its Rust cases by a `cargo test` filter, built into the launcher's
@@ -309,7 +449,8 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
     assert!(
         kestrike_tools::hook::ORDER
             .iter()
-            .all(|other| other.tools_target == (other.check == Check::HostStop))
+            .all(|other| other.tools_target
+                == matches!(other.check, Check::HostStop | Check::Gameday))
     );
     let own = [
         "crates/kestrike-tools/src/host_stop/launch.rs",
@@ -335,6 +476,7 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
     ];
     let unheld = Held {
         host_stop: false,
+        gameday: false,
         ..Held::default()
     };
     for path in own.iter().chain(&inputs) {
@@ -352,7 +494,7 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
     for path in [
         "scripts/host-stop-controller.py",
         "scripts/test-host-stop-controller.py",
-        "scripts/gameday-judge.py",
+        "crates/kestrike-tools/src/tools/gameday_judge.rs",
         "scripts/readiness.py",
         "scripts/acceptance.py",
         "scripts/fis-controller.py",

@@ -235,8 +235,7 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     let (repository, _) = fixture("no-base-held");
     let base = contract(&repository);
     let full = repository.commit(&[
-        ("scripts/chaos-receipt-replay.py", STUB),
-        ("scripts/test-gameday-judge.py", STUB),
+        ("crates/kestrike-tools/tests/gameday_judge.rs", ""),
         (
             "crates/kestrike-tools/tests/host_stop_controller/mod.rs",
             "",
@@ -261,6 +260,7 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
         Check::Links,
         Check::LinksSelfTest,
         Check::Contract,
+        Check::Replay,
         Check::Judges,
     ]);
     assert_plan(
@@ -365,9 +365,9 @@ fn a_game_day_judge_input_runs_its_self_test_only_at_a_tip_that_holds_it() {
         return plan_row();
     }
     let (repository, base) = fixture("gameday");
-    let input = "verification/readiness/failover.json";
+    let input = "scripts/fis-profiles.json";
     let unheld = repository.commit(&[(input, "{}\n")]);
-    let held = repository.commit(&[("scripts/test-gameday-judge.py", STUB)]);
+    let held = repository.commit(&[("crates/kestrike-tools/tests/gameday_judge.rs", "")]);
     let head = repository.commit(&[(input, "{\"x\": 1}\n")]);
     assert_plan(
         &repository,
@@ -406,6 +406,8 @@ fn an_ignore_added_to_a_path_ending_in_a_carriage_return_runs_no_check() {
 
 /// A Rust file that holds a byte outside UTF-8 is read with the byte replaced, so an ignore attribute it
 /// gains selects the selection checks.
+/// In the `ignore` reason, 0xFF and 0xFE both decode to U+FFFD, so the commit that swaps one for the
+/// other leaves the span unchanged and selects nothing.
 #[test]
 fn an_ignore_added_to_a_file_outside_utf8_runs_selection_checks() {
     if child().is_some() {
@@ -419,15 +421,24 @@ fn an_ignore_added_to_a_file_outside_utf8_runs_selection_checks() {
         repository.commit(&[])
     };
     let before = write(b"// \xff\nfn t() {}\n");
-    let after = write(b"// \xff\n#[ignore]\nfn t() {}\n");
+    let after = write(b"// \xff\n#[ignore = \"\xff\"]\nfn t() {}\n");
+    let swapped = write(b"// \xff\n#[ignore = \"\xfe\"]\nfn t() {}\n");
+    let replaced = write("// \u{fffd}\n#[ignore = \"\u{fffd}\"]\nfn t() {}\n".as_bytes());
+    let emptied = write(b"// \xff\n#[ignore = \"\"]\nfn t() {}\n");
     assert_plan(
         &repository,
         &id(
             module_path!(),
             "an_ignore_added_to_a_file_outside_utf8_runs_selection_checks",
         ),
-        &[(&before, &base), (&after, &before)],
-        &[(&after, &SELECTION)],
+        &[
+            (&before, &base),
+            (&after, &before),
+            (&swapped, &after),
+            (&replaced, &swapped),
+            (&emptied, &swapped),
+        ],
+        &[(&after, &SELECTION), (&emptied, &SELECTION)],
     );
 }
 
@@ -440,12 +451,11 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it() {
     }
     let (repository, _) = fixture("replay");
     let base = repository.commit(&[
-        ("chaos/ledger.json", "r\n"),
         ("chaos/READINESS.md", "r\n"),
         ("chaos/tools/validate_contract.py", STUB),
     ]);
     let before = repository.commit(&[("chaos/READINESS.md", "r\n\n")]);
-    let held = repository.commit(&[("scripts/chaos-receipt-replay.py", STUB)]);
+    let held = repository.commit(&[("chaos/ledger.json", "r\n")]);
     let head = repository.commit(&[("chaos/READINESS.md", "r\n\n\n")]);
     assert_plan(
         &repository,

@@ -36,12 +36,19 @@
 //! `git worktree add` runs. After a Git read or scan returns, the tool honors the recorded signal
 //! regardless of the result and starts no further read, scan or check, and it then prints only a failed
 //! worktree removal and a running check whose SIGKILL or reap failed.
+//! The tool also checks the signal record after validating each ref line's form and before reporting a
+//! refusal for that line.
 //!
 //! The tool makes a worktree's directory only under a scratch path that resolves to a directory, and
 //! exits 1 if the scratch path's metadata lookup fails or reports a type other than directory.
+//!
+//! The tool catches SIGXFSZ through [`catch_file_size_signal`] before it starts a thread or a child.
+//! When the soft file size limit keeps a write from transferring any byte, the write returns `EFBIG`.
+//! Each Git child and each check starts with SIGXFSZ at its default action, which `execve` restores.
 
 mod cancel;
 mod lock;
+mod place;
 mod worktree;
 
 use std::ffi::{OsStr, OsString};
@@ -52,7 +59,7 @@ use std::path::Path;
 
 use crate::git::GitError;
 use crate::hook::{Failure, Plan, argument, short};
-use crate::stream::{SLICE, emit, writable};
+use crate::stream::{SLICE, catch_file_size_signal, emit, writable};
 use crate::text::Text;
 use crate::tools::scan_weakened_tests::scan_range;
 
@@ -65,6 +72,7 @@ const STREAM_FAILED: u8 = 120;
 type Exit = u8;
 
 /// `run` installs the signal record, then runs the push's checks and returns the exit code.
+/// `run` installs the signal record only after [`catch_file_size_signal`] succeeds.
 ///
 /// `run` is meant to run once, in a process of its own, whether a caller names it or reaches it through
 /// the tool table: it replaces the handlers of SIGINT, SIGTERM, SIGHUP and SIGQUIT and SIGCHLD's
@@ -72,7 +80,7 @@ type Exit = u8;
 /// it records stays recorded for the life of the process. Where the installation fails, part of those
 /// changes can stand, the four signals blocked in the calling thread among them.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
-    if let Err(error) = cancel::install() {
+    if let Err(error) = catch_file_size_signal().and_then(|()| cancel::install()) {
         return fail(&format!("{NAME}: the signal handlers: {error}"), 2);
     }
     let destination = args.first().map_or(OsStr::new(""), OsString::as_os_str);
@@ -146,6 +154,7 @@ fn refused(failure: &Failure) -> Exit {
 /// `push` checks the scratch directory, reads the ref lines from standard input, checks the form of every
 /// line, plans them, and runs the scans, the guard and the checks
 /// in that order. It returns the exit code, through `Err` where the push ends early.
+/// A recorded signal takes precedence over the refusal of a malformed ref line.
 fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
     let mut input = Vec::new();
     worktree::scratch()?;
@@ -157,7 +166,9 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
     let lines = Text::from_os(OsStr::from_bytes(&input)).splitlines();
     drop(input);
     for line in &lines {
-        Plan::object_ids(&argument(line)).map_err(|failure| refused(&failure))?;
+        let formed = Plan::object_ids(&argument(line));
+        cancel::check()?;
+        formed.map_err(|failure| refused(&failure))?;
     }
     let started = Plan::new(destination, cancel::check);
     cancel::check()?;

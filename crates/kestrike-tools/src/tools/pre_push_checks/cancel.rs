@@ -23,13 +23,15 @@ use std::io;
 use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 #[path = "cancel_tests.rs"]
 mod tests;
 
 const SIGNALS: [i32; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
+
+const GROUP_WAIT: Duration = Duration::from_secs(1);
 
 /// The first pause of the wait on a check; each later pause doubles, up to [`LONGEST_PAUSE`].
 const FIRST_PAUSE: Duration = Duration::from_micros(500);
@@ -236,4 +238,21 @@ pub(super) fn stop(child: &mut Child, exited: bool) -> io::Result<()> {
     };
     let reaped = child.kill().and_then(|()| child.wait().map(drop));
     grouped.and(reaped)
+}
+
+/// `gone` returns `true` only when `killpg(group, 0)` reports `ESRCH`.
+pub(super) fn gone(group: u32) -> bool {
+    let group = libc::pid_t::try_from(group).expect("a process id fits pid_t");
+    let start = Instant::now();
+    let mut pause = FIRST_PAUSE;
+    loop {
+        // SAFETY: `killpg` with signal 0 sends nothing and touches no memory of the caller.
+        let absent = unsafe { libc::killpg(group, 0) } != 0
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        if absent || start.elapsed() >= GROUP_WAIT {
+            return absent;
+        }
+        thread::sleep(pause);
+        pause = (pause * 2).min(LONGEST_PAUSE);
+    }
 }

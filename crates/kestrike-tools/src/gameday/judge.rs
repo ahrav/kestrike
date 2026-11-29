@@ -781,3 +781,7 @@ mod held_tests;
 #[cfg(test)]
 #[path = "judge_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "record_tests.rs"]
+mod record_tests;

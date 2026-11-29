@@ -65,7 +65,7 @@ impl Repository {
     /// `made` is [`Repository::new`] with `options` added to `git init`.
     fn made(name: &str, options: &[&str]) -> Self {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        fs::create_dir_all(root).expect("the scratch root is made");
+        super::push::directory(root, 0o755);
         let temp = (0..1000)
             .map(|at| {
                 root.join(format!(
@@ -76,7 +76,7 @@ impl Repository {
             .find(|temp| DirBuilder::new().mode(0o700).create(temp).is_ok())
             .expect("a new scratch directory is made");
         let top = temp.join("repo");
-        fs::create_dir(&top).expect("the repository directory is made");
+        super::push::directory(&top, 0o755);
         let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
             .filter(|(key, _)| {
                 let key = key.to_string_lossy();
@@ -87,6 +87,8 @@ impl Repository {
             ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
             ("GIT_CONFIG_GLOBAL", temp.join("global").into_os_string()),
             ("GIT_CEILING_DIRECTORIES", temp.clone().into_os_string()),
+            ("GIT_ATTR_NOSYSTEM", OsString::from("1")),
+            ("XDG_CONFIG_HOME", temp.join("config").into_os_string()),
             ("GIT_AUTHOR_NAME", OsString::from("t")),
             ("GIT_AUTHOR_EMAIL", OsString::from("t@example.com")),
             ("GIT_COMMITTER_NAME", OsString::from("t")),
@@ -127,8 +129,7 @@ impl Repository {
     pub fn commit(&self, files: &[(&str, &str)]) -> String {
         for (name, content) in files {
             let path = self.top.join(name);
-            fs::create_dir_all(path.parent().expect("a file has a parent"))
-                .expect("the parent is made");
+            super::push::directory(path.parent().expect("a file has a parent"), 0o755);
             fs::write(path, content).expect("the file is written");
             self.git(&["add", "--", name]);
         }
@@ -142,8 +143,7 @@ impl Repository {
         if path.symlink_metadata().is_ok() {
             self.git(&["rm", "-rq", "--", name]);
         }
-        fs::create_dir_all(path.parent().expect("a link has a parent"))
-            .expect("the parent is made");
+        super::push::directory(path.parent().expect("a link has a parent"), 0o755);
         symlink(target, &path).expect("the link is made");
         self.git(&["add", "--", name]);
         self.git(&["commit", "-q", "-m", "link"]);
