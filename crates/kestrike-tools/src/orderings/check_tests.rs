@@ -4162,7 +4162,10 @@ fn read_sites(path: &str, text: &str) -> (Vec<(usize, String, &'static str)>, Ve
 /// deletes the `return` is refused as no fence step, with exit 1 and no credit; the row whose replace
 /// keeps `return ` is accepted. `gen` is such a keyword; `crate`, the weak keyword `union` and the raw
 /// identifier `r#return` stay path segments. With no space or only a line break before the `::`, the
-/// callee is one the matcher cannot delimit.
+/// callee is one the matcher cannot delimit. A `<` of a comparison or a shift, read up to the `>` of a
+/// later `=>`, is cut as a keyword is: the row that deletes the rooted call of the match arm alone is
+/// accepted. A label or a word that holds a combining mark before the rooted path, `'a\u{338}b`, gives
+/// a callee the matcher cannot delimit; the same label with no mark gives the site at `::`.
 #[test]
 fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
     let planted = |call: &str, replace: &str| {
@@ -4243,6 +4246,56 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
                 )]
             ),
             "{gap:?}"
+        );
+    }
+    let rooted = "::std::sync::atomic::fence(Ordering::SeqCst)";
+    for (function, line) in [
+        (
+            format!(
+                "fn extra(hits: u64, limit: u64, mode: Mode) {{\n    if hits < limit {{\n        \
+                 match mode {{\n            Mode::Strong => {rooted},\n            Mode::Weak => \
+                 {{}}\n        }}\n    }}\n}}"
+            ),
+            4,
+        ),
+        (
+            format!(
+                "fn extra(mode: Mode) {{\n    let shift = 1 << 3;\n    match mode {{\n        \
+                 Mode::Strong => {rooted},\n        Mode::Weak => {{}}\n    }}\n}}"
+            ),
+            4,
+        ),
+    ] {
+        assert_eq!(
+            read_sites(FILL, &format!("{function}\n")),
+            (vec![(line, rooted.to_owned(), "fence")], Vec::new()),
+            "{function}"
+        );
+        let fields = [("find", string(rooted)), ("replace", string(""))];
+        accepted(with_extra(&function, vec![planted_row(&fields)]));
+    }
+    let labeled = |label: &str| {
+        format!("fn extra() {{\n    '{label}: loop {{ break '{label} {fence} }}\n}}\n")
+    };
+    assert_eq!(
+        read_sites(FILL, &labeled("ab")),
+        (vec![(2, fence.to_owned(), "fence")], Vec::new())
+    );
+    for text in [
+        labeled("a\u{338}b"),
+        "fn extra() {\n    a\u{338}b::fence(Ordering::SeqCst);\n}\n".to_owned(),
+    ] {
+        let (sites, defects) = read_sites(FILL, &text);
+        assert_eq!(
+            (sites.iter().map(|site| site.2).collect::<Vec<_>>(), defects),
+            (
+                vec!["unread"],
+                vec![format!(
+                    "{FILL}:2: a fence callee the matcher cannot delimit hides the sites it names \
+                     from the matcher"
+                )]
+            ),
+            "{text:?}"
         );
     }
 }

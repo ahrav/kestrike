@@ -48,7 +48,7 @@ use std::sync::LazyLock;
 
 use regex::{Match, Regex};
 
-use crate::classes::{SPACE, WORD, bounded_iter, captures_bounded, compiled, is_word};
+use crate::classes::{Class, SPACE, WORD, bounded_iter, captures_bounded, compiled, is_word};
 use crate::production_text::{analyzed, closing};
 use crate::rust_text::{Lexeme, ahead, back, lexemes};
 use crate::text::strip_str;
@@ -212,6 +212,16 @@ static FENCE_PATH: LazyLock<Regex> = LazyLock::new(|| {
         r"(?:::{GAP}*)?(?:(?:<(?:[^<>]|<[^<>]*>)*>|{WORD}+){GAP}*::{GAP}*)*\$?{WORD}*\z"
     ))
 });
+
+/// A qualified path's angle group at the start of a text: its `<` and the first `>` outside a nested
+/// group, the one [`FENCE_PATH`] reads.
+static ANGLE_GROUP: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A<(?:[^<>]|<[^<>]*>)*>"));
+
+/// The combining marks, categories `Mn` and `Mc`, which a Rust identifier may hold after its first
+/// character and which [`WORD`] leaves out of a word. A fence path that starts directly behind one,
+/// as `b::` of `a\u{338}b::fence(..)` does, gives a callee the matcher cannot delimit; a mark directly
+/// before the fence name, with no path between, leaves the site at the name.
+static MARK: LazyLock<Class> = LazyLock::new(|| Class::new(r"[\p{Mn}\p{Mc}]"));
 
 /// The first segment of a path and the `::` after it.
 static LEADING: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A({WORD}+){GAP}*::")));
@@ -550,6 +560,9 @@ fn empty_hooks(scanned: &str) -> Vec<&'static str> {
 /// does a macro variable whose name follows `$` with optional Rust white space between, and the tail of a
 /// longer word that the window opens inside. The
 /// scanner treats a word immediately following `'` or `'r#` as a label name and cuts it from the path.
+/// A leading angle group whose closing `>` is that of `=>` or `->`, or that holds `{`, `}` or `;`, reads
+/// as a comparison or a shift and is cut the same way, and the path starts at the rooted `::` behind it:
+/// `if a < b { match m { X => ::std::sync::atomic::fence(..) } }` gives a site that starts at `::std`.
 fn fence_path(scanned: &str, window: usize, end: usize) -> (usize, usize) {
     let before = &scanned[window..end];
     let span = |found: regex::Match<'_>| (found.start(), found.end());
@@ -564,6 +577,15 @@ fn fence_path(scanned: &str, window: usize, end: usize) -> (usize, usize) {
         Some(short) if short.0 < full.0 => short,
         _ => full,
     };
+    let path = &before[start..end];
+    let comparison = ANGLE_GROUP.find(path).filter(|group| {
+        let group = group.as_str();
+        group.ends_with("=>") || group.ends_with("->") || group.contains(['{', '}', ';'])
+    });
+    if let Some(group) = comparison {
+        let rooted = path[group.end()..].find("::").unwrap_or(0);
+        return (start + group.end() + rooted, end);
+    }
     let keyword = LEADING.captures(&before[start..end]).filter(|found| {
         let prior = &scanned[..window + start];
         let word = found.get(1).expect("LEADING has group 1").as_str();
@@ -650,7 +672,11 @@ fn fence_calls(view: View<'_>) -> Fences {
             continue;
         }
         let variable = prefix.trim_end_matches(is_rust_space).ends_with('$');
-        if variable || matches!(prefix.chars().next_back(), Some('>' | ':')) || ends_in_word(prefix)
+        let last = prefix.chars().next_back();
+        if variable
+            || matches!(last, Some('>' | ':'))
+            || (path_points > 0 && last.is_some_and(|c| MARK.contains(c)))
+            || ends_in_word(prefix)
         {
             fences
                 .stray
