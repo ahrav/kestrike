@@ -266,6 +266,8 @@ mod put_fragment_length_tests;
 #[cfg(test)]
 mod put_permission_rekey_tests;
 #[cfg(test)]
+mod put_receipt_base_tests;
+#[cfg(test)]
 mod put_replay_tests;
 #[cfg(test)]
 pub(crate) mod put_tests;

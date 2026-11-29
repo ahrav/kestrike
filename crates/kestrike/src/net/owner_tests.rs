@@ -2755,20 +2755,57 @@ fn an_empty_object_completes_and_a_corrupt_header_succeeds_never() {
     );
 }
 
-/// A lookup that finds another key's object through a shared fingerprint ends `Missing` with no byte exposed, counted as a false positive and not a defect.
-#[test]
-fn a_fingerprint_false_positive_answers_missing() {
-    let object = payload(5_000, 12);
-    let storage = one_chain_storage();
+/// What a GET reads and what the device holds for it.
+#[derive(Debug, Clone, Copy)]
+enum KeyRead {
+    /// A one-extent object; the index gives a stranger key that object's fingerprint, and the GET names the stranger key, so the key mismatch is at the first extent.
+    FirstExtentStranger,
+    /// The same one-extent object with no forged fingerprint, read under its own key.
+    FirstExtentOwnKey,
+    /// A three-extent object whose second extent's header names another key, read under its own key, so the key mismatch is at a later extent.
+    LaterExtentStranger,
+    /// The same three-extent object with every header naming its key.
+    EveryExtentOwnKey,
+}
+
+/// Publishes `read`'s object, starts an owner over it with the client endpoint as its one peer and serves one GET of the whole object. Returns the GET's outcome, the bytes the client was handed, the object on the device, and the owner's false-positive and defect counts.
+///
+/// Each test serves one GET, so one storage: `publish_sequence` writes its extents' headers under the fixture's constant session, which is the session of the first storage a test's thread opens, and a second storage in the same test would refuse those headers at the first extent.
+fn key_read(read: KeyRead) -> (Option<Outcome>, Vec<u8>, Vec<u8>, (u64, u64)) {
+    let sequence = matches!(
+        read,
+        KeyRead::LaterExtentStranger | KeyRead::EveryExtentOwnKey
+    );
+    let storage = if sequence {
+        sequence_storage()
+    } else {
+        one_chain_storage()
+    };
     let buffers = arena(8);
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let (client_end, owner_end, net) = network(64, 8384, 12, [Faults::default(); 2]);
-    let (owner_key, stranger) = (key(0x11), key(0x12));
     let mut device = Device::new(&storage, &buffers);
-    publish(&storage, &mut device, &owner_key, 0, &object);
-    forge(&storage, &owner_key, &stranger);
+    let (owner_key, stranger) = (key(0x11), key(0x12));
+    let (asked, object) = match read {
+        KeyRead::FirstExtentStranger | KeyRead::FirstExtentOwnKey => {
+            let object = payload(5_000, 12);
+            publish(&storage, &mut device, &owner_key, 0, &object);
+            if matches!(read, KeyRead::FirstExtentOwnKey) {
+                (owner_key, object)
+            } else {
+                forge(&storage, &owner_key, &stranger);
+                (stranger, object)
+            }
+        }
+        KeyRead::LaterExtentStranger | KeyRead::EveryExtentOwnKey => {
+            let plant = matches!(read, KeyRead::LaterExtentStranger)
+                .then_some(Plant::Identity(1, |identity| identity.key[0] ^= 1));
+            let object = publish_sequence(&storage, &mut device, &owner_key, 3, 0, plant);
+            (owner_key, object)
+        }
+    };
     let Device { volume, control } = device;
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
@@ -2797,7 +2834,7 @@ fn a_fingerprint_false_positive_answers_missing() {
     let nets = [net];
     let turn = open(&mut client, &mut owner, &control, &nets, 0);
     let id = client
-        .get(stranger, 0, 1 << 20, turn * 100, 30_000_000)
+        .get(asked, 0, 1 << 20, turn * 100, 30_000_000)
         .unwrap();
     let mut bytes = Vec::new();
     drive(
@@ -2806,18 +2843,37 @@ fn a_fingerprint_false_positive_answers_missing() {
         &control,
         &nets,
         turn,
-        5_000,
+        60_000,
         |clients| {
             collect(clients[0], id, &mut bytes);
             clients[0].outcome(id).is_some()
         },
     );
-    assert_eq!(client.outcome(id), Some(Outcome::Missing));
+    let report = owner.report();
+    (
+        client.outcome(id),
+        bytes,
+        object,
+        (report.false_positives, report.defects),
+    )
+}
+
+/// A lookup that finds another key's object through a shared fingerprint ends `Missing` with no byte exposed, counted as a false positive and not a defect.
+#[test]
+fn a_fingerprint_false_positive_answers_missing() {
+    let (outcome, bytes, _, counted) = key_read(KeyRead::FirstExtentStranger);
+    assert_eq!(outcome, Some(Outcome::Missing));
     assert!(bytes.is_empty());
-    assert_eq!(
-        (owner.report().false_positives, owner.report().defects),
-        (1, 0)
-    );
+    assert_eq!(counted, (1, 0));
+}
+
+/// The same one-extent object with no forged fingerprint, read under its own key, completes with the whole object handed out and neither a false positive nor a defect counted.
+#[test]
+fn the_same_one_extent_get_with_no_key_mismatch_completes_and_counts_nothing() {
+    let (outcome, bytes, object, counted) = key_read(KeyRead::FirstExtentOwnKey);
+    assert_eq!(outcome, Some(Outcome::Complete));
+    assert!(bytes == object, "the whole object");
+    assert_eq!(counted, (0, 0));
 }
 
 /// A GET of an object whose second extent is sealed under another key
@@ -2827,68 +2883,23 @@ fn a_fingerprint_false_positive_answers_missing() {
 /// extent, not a fingerprint collision.
 #[test]
 fn a_wrong_key_at_a_later_extent_answers_integrity_error_after_the_first_extent() {
-    let storage = sequence_storage();
-    let buffers = arena(8);
-    let receive = pool();
-    let client_pool = pool();
-    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 12, [Faults::default(); 2]);
-    let mut device = Device::new(&storage, &buffers);
-    let plant = Plant::Identity(1, |identity| identity.key[0] ^= 1);
-    let payload = publish_sequence(&storage, &mut device, &key(1), 3, 0, Some(plant));
-    let Device { volume, control } = device;
-    let cache = storage.issue_cache().unwrap();
-    let registration = cache.register().unwrap();
-    let keys = Keys {
-        principals: &PRINCIPALS[..1],
-        entries: &entries()[..1],
-        epoch: 1,
-        put: &[],
-    };
-    let bundle = Bundle {
-        cache,
-        registration,
-        volume,
-    };
-    let mut owner = Owner::start(
-        OWNER,
-        bundle,
-        keys,
-        Mux::new(vec![owner_end]),
-        &receive,
-        &mut EngineBudget::new(1 << 26),
-    )
-    .map_err(|refused| refused.error)
-    .unwrap();
-    let mut client = client(0, &client_pool, &releases, client_end);
-    let nets = [net];
-    let turn = open(&mut client, &mut owner, &control, &nets, 0);
-    let id = client
-        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
-        .unwrap();
-    let mut bytes = Vec::new();
-    drive(
-        &mut [&mut client],
-        &mut owner,
-        &control,
-        &nets,
-        turn,
-        20_000,
-        |clients| {
-            collect(clients[0], id, &mut bytes);
-            clients[0].outcome(id).is_some()
-        },
-    );
-    assert_eq!(
-        client.outcome(id),
-        Some(Outcome::Incomplete(Status::IntegrityError))
-    );
+    let (outcome, bytes, object, counted) = key_read(KeyRead::LaterExtentStranger);
+    assert_eq!(outcome, Some(Outcome::Incomplete(Status::IntegrityError)));
     let first = crate::storage::EXTENT_PAYLOAD as usize;
-    assert!(bytes == payload[..first], "the first extent alone");
-    assert_eq!(
-        (owner.report().false_positives, owner.report().defects),
-        (0, 0)
+    assert!(
+        object.len() > first && bytes == object[..first],
+        "the first extent alone"
     );
+    assert_eq!(counted, (0, 0));
+}
+
+/// The same three-extent object with every header naming its key completes with the whole object handed out and neither a false positive nor a defect counted.
+#[test]
+fn the_same_three_extent_get_with_no_key_mismatch_completes_and_counts_nothing() {
+    let (outcome, bytes, object, counted) = key_read(KeyRead::EveryExtentOwnKey);
+    assert_eq!(outcome, Some(Outcome::Complete));
+    assert!(bytes == object, "the whole object");
+    assert_eq!(counted, (0, 0));
 }
 
 /// A volume lost under a GET answers it `OwnerUnavailable`, closes admission so a later GET is refused the same way without a read, and counts no defect.
