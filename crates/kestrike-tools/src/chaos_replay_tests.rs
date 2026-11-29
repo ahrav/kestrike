@@ -4,7 +4,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::receipt::{self, Failed, Judging, LIMITS, Ledger, Top};
+use super::receipt::{self, Failed, Judging, LIMITS, Ledger, Top, Unheld};
 use super::replay::{replay_within, unopened};
 use super::{JUDGE_WAIT, Stopped, replay};
 use crate::json;
@@ -93,6 +93,7 @@ impl Tree {
             ("PATH".into(), self.scratch.0.join("bin").into()),
             ("REPLAY_LOG".into(), self.scratch.0.join("log").into()),
             ("UNDER".into(), under.into()),
+            ("OTHER".into(), self.scratch.0.join("other").into()),
         ]
     }
 
@@ -1459,12 +1460,7 @@ const REMOVES_ITSELF: &str = "/bin/rm -rf \"$PWD\"\n";
 
 const LOCKS_ITS_PARENT: &str = "/bin/cp chaos/stored.json \"$5\"\n/bin/chmod 500 \"$PWD/..\"\n";
 
-fn moves_itself(other: &Path) -> String {
-    format!(
-        "top=$PWD\n/bin/mv \"$top\" \"$top.moved\" && /bin/ln -s '{}' \"$top\" && /bin/chmod 500 \"${{top%/*}}\"\n",
-        other.display()
-    )
-}
+const MOVES_ITSELF: &str = "top=$PWD\n/bin/mv \"$top\" \"$top.moved\" && /bin/ln -s \"$OTHER\" \"$top\" && /bin/chmod 500 \"${top%/*}\"\n";
 
 const REMOVER: &str = "/usr/bin/stat -c '%a %u' . >> \"$REPLAY_LOG.tops\"\n\
 if [ ! -e \"$REPLAY_LOG.removed\" ]; then\n\
@@ -1646,32 +1642,82 @@ fn a_receipt_under_a_scratch_name_that_holds_another_directory_is_not_read() {
 #[test]
 fn a_scratch_tree_whose_open_fails_is_removed_and_a_recorded_signal_decides_ahead_of_its_sentence()
 {
-    for signal in [None, Some(libc::SIGHUP)] {
+    for (foreign, signal) in [
+        (false, None),
+        (false, Some(libc::SIGHUP)),
+        (true, None),
+        (true, Some(libc::SIGHUP)),
+    ] {
         let tree = Tree::new("replay-top-unopened");
         let scratch = tree.under().join("top");
         fs::create_dir_all(scratch.join("chaos")).expect("the tree is made");
+        fs::set_permissions(&scratch, fs::Permissions::from_mode(0o700)).expect("set to 0700");
         let interrupt = Interrupt::new();
         if let Some(signal) = signal {
             interrupt.record(signal);
         }
         let error = std::io::Error::from_raw_os_error(libc::EMFILE);
-        let stopped = unopened(&scratch, &error, &interrupt);
-        let expected = signal.map_or_else(
-            || {
-                Stopped::Scratch(format!(
-                    "the scratch tree {} cannot be read: {error}",
-                    scratch.display()
-                ))
-            },
-            |signal| Stopped::Interrupted(Interrupted(signal)),
-        );
-        assert_eq!(stopped, expected, "{signal:?}");
+        let sentence = if foreign {
+            format!(
+                "the scratch tree {} holds another entry than the directory the replay made",
+                scratch.display()
+            )
+        } else {
+            format!(
+                "the scratch tree {} cannot be read: {error}",
+                scratch.display()
+            )
+        };
+        let unheld = if foreign {
+            Unheld::Foreign
+        } else {
+            Unheld::Unopened(error)
+        };
+        let stopped = unopened(&scratch, &unheld, &interrupt);
+        let expected = signal.map_or(Stopped::Scratch(sentence), |signal| {
+            Stopped::Interrupted(Interrupted(signal))
+        });
+        assert_eq!(stopped, expected, "{foreign} {signal:?}");
+        let left = if foreign {
+            vec![scratch.clone()]
+        } else {
+            Vec::new()
+        };
         assert_eq!(
             tree.scratch_trees(),
-            Vec::<PathBuf>::new(),
-            "{signal:?}: the tree is removed"
+            left,
+            "{foreign} {signal:?}: a directory of another owner stays and the replay's own is removed"
         );
     }
+}
+
+#[test]
+fn a_scratch_top_of_another_owner_is_refused_and_one_of_the_caller_is_held() {
+    let tree = Tree::new("replay-top-owner");
+    let (scratch, top) = held_top(&tree);
+    assert_eq!(top.found(), Ok(true), "the caller's own directory is held");
+    fs::set_permissions(&scratch, fs::Permissions::from_mode(0o750)).expect("set to 0750");
+    assert!(
+        matches!(Top::made(&scratch), Err(Unheld::Foreign)),
+        "a directory with a group bit is refused"
+    );
+    let error = std::io::Error::from_raw_os_error(libc::EMFILE);
+    let stopped = unopened(&scratch, &Unheld::Unopened(error), &Interrupt::new());
+    assert!(matches!(stopped, Stopped::Scratch(_)), "{stopped:?}");
+    assert!(
+        scratch.is_dir(),
+        "a directory whose mode is not the replay's is not removed by its name"
+    );
+    if rooted() {
+        eprintln!(
+            "the top of another owner is passed over: root owns the directory the case names"
+        );
+        return;
+    }
+    assert!(
+        matches!(Top::made(Path::new("/")), Err(Unheld::Foreign)),
+        "a directory of another owner is refused"
+    );
 }
 
 fn stand_in_run(tree: &Tree, text: &str, directory: &Path) -> Option<i32> {
@@ -1706,11 +1752,7 @@ fn a_stand_in_that_acts_by_its_working_directory_refuses_one_outside_its_scratch
             "chaos-replay-c",
             false,
         ),
-        (
-            format!("{GUARD}{}", moves_itself(&tree.path("other"))),
-            "chaos-replay-d",
-            false,
-        ),
+        (format!("{GUARD}{MOVES_ITSELF}"), "chaos-replay-d", false),
     ];
     let mode = |path: &Path| {
         fs::metadata(path)
@@ -1720,11 +1762,18 @@ fn a_stand_in_that_acts_by_its_working_directory_refuses_one_outside_its_scratch
             & 0o7777
     };
     let kept = |directory: &Path| fs::read_to_string(directory.join("sentinel")).ok();
+    for fixture in [tree.path(""), tree.under()] {
+        fs::set_permissions(&fixture, fs::Permissions::from_mode(0o700)).expect("set to 0700");
+    }
     let parent = tree.path("");
     let before = mode(&parent);
     for (at, (text, name, removes)) in stand_ins.iter().enumerate() {
         let elsewhere = tree.path(&format!("elsewhere-{at}"));
-        fs::create_dir(&elsewhere).expect("the unrelated directory is made");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&elsewhere)
+            .expect("the unrelated directory is made");
+        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o700)).expect("set to 0700");
         fs::write(elsewhere.join("sentinel"), "kept").expect("the sentinel is written");
         assert_eq!(
             stand_in_run(&tree, text, &elsewhere),
@@ -1733,6 +1782,20 @@ fn a_stand_in_that_acts_by_its_working_directory_refuses_one_outside_its_scratch
         );
         assert_eq!(kept(&elsewhere).as_deref(), Some("kept"), "{at}");
         assert_eq!(fs::read_dir(&elsewhere).expect("lists").count(), 1, "{at}");
+        let named = elsewhere.join(name);
+        fs::create_dir(&named).expect("a directory of the expected name is made");
+        fs::write(named.join("sentinel"), "kept").expect("the sentinel is written");
+        assert_eq!(
+            stand_in_run(&tree, text, &named),
+            Some(9),
+            "{at}: the stand-in refuses the expected name under another parent"
+        );
+        assert_eq!(kept(&named).as_deref(), Some("kept"), "{at}");
+        assert_eq!(
+            mode(&elsewhere),
+            0o700,
+            "{at}: the other parent keeps its mode"
+        );
         assert_eq!(mode(&parent), before, "{at}: the parent keeps its mode");
         assert!(!tree.path("log.removed").exists(), "{at}");
         let expected = tree.under().join(name);
@@ -1922,7 +1985,7 @@ fn the_repair_behind_a_denied_removal_leaves_a_link_at_the_scratch_tree_s_name_a
     fs::create_dir_all(&inner).expect("made");
     fs::set_permissions(&inner, fs::Permissions::from_mode(0o750)).expect("set");
     fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).expect("set");
-    tree.judge(&format!("{GUARD}{}", moves_itself(&other)));
+    tree.judge(&format!("{GUARD}{MOVES_ITSELF}"));
     let stopped = tree.replay();
     fs::set_permissions(tree.under(), fs::Permissions::from_mode(0o700)).expect("opened again");
     if rooted() {

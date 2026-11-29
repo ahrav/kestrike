@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 
 use super::{COPY, Run, Tree, finished, receipt};
@@ -31,6 +32,27 @@ fn an_accepted_tree_prints_no_line_exits_0_and_removes_the_scratch_tree_its_judg
         assert!(!place.exists(), "{} is removed", place.display());
         assert!(tree.left().is_empty(), "{:?}", tree.left());
     }
+}
+
+#[test]
+fn a_umask_that_withholds_the_owner_s_read_bit_leaves_an_accepted_tree_at_exit_0() {
+    let tree = Tree::new(&format!("umask 022\n{COPY}"));
+    let mut command = tree.command();
+    // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `umask`, which takes
+    // one integer and always succeeds.
+    unsafe {
+        command.pre_exec(|| {
+            libc::umask(0o400);
+            Ok(())
+        });
+    }
+    let run = finished(command.spawn().expect("the tool starts"));
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (Some(0), "", "")
+    );
+    assert!(tree.marked(".where").exists(), "the judge ran");
+    assert!(tree.left().is_empty(), "{:?}", tree.left());
 }
 
 #[test]
@@ -112,6 +134,7 @@ fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
     let tree = Tree::new(COPY);
     for set in [false, true] {
         let mut command = tree.command();
+        command.env("UNDER", fs::canonicalize("/tmp").expect("/tmp resolves"));
         if set {
             command.env("TMPDIR", "");
         } else {

@@ -142,15 +142,44 @@ pub(super) struct Top {
     held: RefCell<File>,
 }
 
-fn directory(path: &Path) -> io::Result<File> {
-    File::options()
+#[derive(Debug)]
+pub(super) enum Unheld {
+    /// The I/O error from creating, opening, or reading metadata for the scratch directory.
+    Unopened(io::Error),
+    /// The opened directory's owner UID differs from the process's effective UID, or its mode holds
+    /// a group or other bit.
+    Foreign,
+}
+
+pub(super) fn taken(path: &Path) -> String {
+    format!(
+        "the scratch tree {} holds another entry than the directory the replay made",
+        Text::from_os(path.as_os_str())
+    )
+}
+
+pub(super) fn own(status: &fs::Metadata) -> bool {
+    // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
+    let user = unsafe { libc::geteuid() };
+    status.is_dir() && status.uid() == user && status.mode() & 0o077 == 0
+}
+
+/// `O_PATH` opens the directory without a read bit, which a restrictive umask withholds from a
+/// directory the replay made.
+fn directory(path: &Path) -> Result<File, Unheld> {
+    let held = File::options()
         .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(path)
+        .map_err(Unheld::Unopened)?;
+    if !own(&held.metadata().map_err(Unheld::Unopened)?) {
+        return Err(Unheld::Foreign);
+    }
+    Ok(held)
 }
 
 impl Top {
-    pub(super) fn made(path: &Path) -> io::Result<Self> {
+    pub(super) fn made(path: &Path) -> Result<Self, Unheld> {
         Ok(Self {
             path: path.to_path_buf(),
             held: RefCell::new(directory(path)?),
@@ -170,9 +199,7 @@ impl Top {
         if named.is_dir() && (named.dev(), named.ino()) == (held.dev(), held.ino()) {
             Ok(true)
         } else {
-            Err(format!(
-                "the scratch tree {shown} holds another entry than the directory the replay made"
-            ))
+            Err(taken(&self.path))
         }
     }
 
@@ -189,9 +216,15 @@ impl Top {
         DirBuilder::new()
             .mode(0o700)
             .create(&self.path)
+            .map_err(Unheld::Unopened)
             .and_then(|()| directory(&self.path))
             .map(|made| drop(self.held.replace(made)))
-            .map_err(|error| format!("the scratch tree {shown} cannot be made again: {error}"))
+            .map_err(|unheld| match unheld {
+                Unheld::Unopened(error) => {
+                    format!("the scratch tree {shown} cannot be made again: {error}")
+                }
+                Unheld::Foreign => taken(&self.path),
+            })
     }
 
     pub(super) fn below(&self, below: &Path) -> Result<(), Failed> {
@@ -230,7 +263,7 @@ fn entered(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<OwnedFd> {
             return Err(error);
         }
     }
-    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: `name` is NUL-terminated and outlives the call, and `parent` is open for its borrow.
     // The flags open an existing entry, so `openat` takes only `dirfd`, `path` and `flags`.
     let opened = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
@@ -243,7 +276,7 @@ fn entered(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<OwnedFd> {
 
 /// `spawned_in` starts `command` with the directory open at `top` as the child's working directory,
 /// whatever entry the directory's name holds at the start.
-fn spawned_in(command: &mut Command, top: &File) -> io::Result<Child> {
+fn spawned_in(mut command: Command, top: &File) -> io::Result<Child> {
     // SAFETY: `fcntl` with `F_DUPFD_CLOEXEC` takes a descriptor and an integer and reads no memory of
     // the caller.
     let copy = unsafe { libc::fcntl(top.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
@@ -257,6 +290,7 @@ fn spawned_in(command: &mut Command, top: &File) -> io::Result<Child> {
     // allocates nothing. `copy` is open in the parent for the whole of `spawn`, so the child's copy
     // stands at the same number when the closure runs. `F_DUPFD_CLOEXEC` placed it at 3 or above, and
     // the child's standard-stream redirections target descriptors 0 through 2 before the closure runs.
+    // `command`, which holds the closure, is dropped with `copy` at the return.
     unsafe {
         command.pre_exec(move || {
             if libc::fchdir(descriptor) != 0 {
@@ -405,7 +439,7 @@ pub(super) fn started(judging: &Judging<'_>, arguments: &[OsString]) -> Result<O
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     environ::give(&mut command, judging.environ);
-    let child = spawned_in(&mut command, &judging.top.held.borrow())
+    let child = spawned_in(command, &judging.top.held.borrow())
         .map_err(|error| text!("python3 cannot be started: ", error.to_string()))?;
     match process::captured_within(child, judging.limit, judging.interrupt) {
         Err(stop) => Err(Failed::Interrupted(stop)),

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::copy::copy;
 use super::listing::{self, run_of};
-use super::receipt::{self, Failed, Judging, Ledger, Top, read_json};
+use super::receipt::{self, Failed, Judging, Ledger, Top, Unheld, own, read_json, taken};
 use crate::process::{Interrupt, Interrupted};
 use crate::temp_dir::make_temp_dir;
 use crate::text::{Text, is_space, newlines, text};
@@ -80,7 +80,7 @@ pub(super) fn replay_within(
     })?;
     let top = match Top::made(&scratch) {
         Ok(top) => top,
-        Err(error) => return Err(unopened(&scratch, &error, interrupt)),
+        Err(unheld) => return Err(unopened(&scratch, &unheld, interrupt)),
     };
     let judged = judged(root, &top, &scratch, environ, interrupt, limit);
     let shown = Text::from_os(scratch.as_os_str());
@@ -110,17 +110,23 @@ pub(super) fn replay_within(
     Ok(lines)
 }
 
-pub(super) fn unopened(scratch: &Path, error: &io::Error, interrupt: &Interrupt) -> Stopped {
-    let _ = removed(scratch);
-    interrupt.check().err().map_or_else(
-        || {
-            Stopped::Scratch(format!(
+pub(super) fn unopened(scratch: &Path, unheld: &Unheld, interrupt: &Interrupt) -> Stopped {
+    let sentence = match unheld {
+        Unheld::Unopened(error) => {
+            if fs::symlink_metadata(scratch).is_ok_and(|status| own(&status)) {
+                let _ = removed(scratch);
+            }
+            format!(
                 "the scratch tree {} cannot be read: {error}",
                 Text::from_os(scratch.as_os_str())
-            ))
-        },
-        Stopped::Interrupted,
-    )
+            )
+        }
+        Unheld::Foreign => taken(scratch),
+    };
+    interrupt
+        .check()
+        .err()
+        .map_or(Stopped::Scratch(sentence), Stopped::Interrupted)
 }
 
 fn with_runs(root: &Path, mut lines: Vec<Text>) -> Vec<Text> {

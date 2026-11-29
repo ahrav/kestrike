@@ -27,7 +27,10 @@ if [ \"$1\" != -I ] || [ \"$2\" != -B ]; then exit 9; fi\n\
 shift 2\n\
 exec /bin/sh \"$@\"\n";
 
-pub const COPY: &str = "case \"$(/bin/pwd -P)\" in */chaos-replay-????????) ;; *) exit 9 ;; esac\n\
+pub const COPY: &str = "here=$(/bin/pwd -P)\n\
+[ \"${here%/*}\" = \"$UNDER\" ] || exit 9\n\
+case \"${here##*/}\" in chaos-replay-*) ;; *) exit 9 ;; esac\n\
+[ \"$(/bin/cat chaos/fixture 2>/dev/null)\" = \"$FIXTURE\" ] || exit 9\n\
 pwd > \"$MARK.where\"\n/bin/cp chaos/stored.json \"$5\"\n";
 
 pub const WAIT: &str = "printf '%s\\n' \"$$\" > \"$MARK.tmp\" && /bin/mv \"$MARK.tmp\" \"$MARK\" && exec /bin/sleep 600\n";
@@ -81,6 +84,7 @@ impl Tree {
             r#"{"invariants": [{"id": "row-a", "judge": "chaos/judges/judge.sh row-a"}]}"#,
         );
         tree.write("chaos/project.yaml", "out_of_scope:\n  - x\n");
+        tree.write("chaos/fixture", &tree.fixture());
         tree.write("chaos/judges/judge.sh", judge);
         tree.write("chaos/receipts/run-a/row-a.json", &receipt("d"));
         tree.write("chaos/stored.json", &receipt("d"));
@@ -89,6 +93,14 @@ impl Tree {
             &format!("{{\"system_build\": \"{BUILD}\"}}\n"),
         );
         tree
+    }
+
+    fn fixture(&self) -> String {
+        self.top
+            .file_name()
+            .expect("the scratch has a name")
+            .to_string_lossy()
+            .into_owned()
     }
 
     pub fn write(&self, name: &str, text: &str) {
@@ -109,6 +121,11 @@ impl Tree {
             .env_clear()
             .env("PATH", path)
             .env("TMPDIR", &self.tmp)
+            .env(
+                "UNDER",
+                fs::canonicalize(&self.tmp).expect("the scratch parent resolves"),
+            )
+            .env("FIXTURE", self.fixture())
             .env("MARK", &self.mark)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

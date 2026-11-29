@@ -10,10 +10,10 @@ pub use replayed::run;
 #[cfg(target_os = "linux")]
 mod replayed {
     use std::ffi::OsString;
-    use std::fs::{self, File};
+    use std::fs::File;
     use std::io::{self, Write};
     use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
-    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
     use std::path::Path;
 
     use super::NAME;
@@ -64,6 +64,9 @@ mod replayed {
     }
 
     fn written(stream: BorrowedFd<'_>, text: &str) -> bool {
+        if text.is_empty() {
+            return true;
+        }
         if let Some(pipe) = reopened(stream) {
             return piped(&pipe, text.as_bytes());
         }
@@ -82,32 +85,37 @@ mod replayed {
         true
     }
 
-    /// The separate file description keeps `O_NONBLOCK` local to the reopened pipe.
+    /// The separate file description keeps `O_NONBLOCK` local to the reopened pipe. A packet-mode
+    /// pipe keeps the inherited description to preserve `O_DIRECT` packet semantics.
     fn reopened(stream: BorrowedFd<'_>) -> Option<File> {
         // SAFETY: `fcntl` with `F_GETFL` takes a descriptor and touches no memory of the caller.
         let flags = unsafe { libc::fcntl(stream.as_raw_fd(), libc::F_GETFL) };
-        if flags < 0 || flags & libc::O_ACCMODE == libc::O_RDONLY {
+        if flags < 0 || flags & libc::O_ACCMODE == libc::O_RDONLY || flags & libc::O_DIRECT != 0 {
             return None;
         }
-        let path = format!("/proc/self/fd/{}", stream.as_raw_fd());
-        if !fs::metadata(&path).ok()?.file_type().is_fifo() {
+        let named = File::from(stream.try_clone_to_owned().ok()?)
+            .metadata()
+            .ok()?;
+        if !named.file_type().is_fifo() {
             return None;
         }
-        File::options()
+        let pipe = File::options()
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
-            .open(&path)
-            .ok()
+            .open(format!("/proc/self/fd/{}", stream.as_raw_fd()))
+            .ok()?;
+        let opened = pipe.metadata().ok()?;
+        ((opened.dev(), opened.ino()) == (named.dev(), named.ino())).then_some(pipe)
     }
 
-    /// A pipe can accept a slice that fits in its mergeable tail buffer even when all pipe-buffer
-    /// slots are occupied.
+    /// One nonblocking write of the whole remainder lets the kernel pack the bytes into the pipe's
+    /// pages up to the pipe's available capacity.
     fn piped(mut pipe: &File, mut rest: &[u8]) -> bool {
         while !rest.is_empty() {
             if INTERRUPT.check().is_err() {
                 return false;
             }
-            match pipe.write(&rest[..rest.len().min(SLICE)]) {
+            match pipe.write(rest) {
                 Ok(0) => return false,
                 Ok(count) => rest = &rest[count..],
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {

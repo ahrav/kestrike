@@ -33,9 +33,16 @@ fn page() -> usize {
 }
 
 fn pipe_of(wanted: usize) -> (OwnedFd, OwnedFd, usize) {
+    pipe_with(wanted, 0)
+}
+
+fn pipe_with(wanted: usize, flags: libc::c_int) -> (OwnedFd, OwnedFd, usize) {
     let mut fds = [0; 2];
     // SAFETY: `pipe2` writes two new descriptors into the two slots of `fds`.
-    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+    assert_eq!(
+        unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | flags) },
+        0
+    );
     // SAFETY: `pipe2` gives the caller exclusive ownership of both descriptors, which `from_raw_fd`
     // transfers to the two `OwnedFd` values.
     let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
@@ -158,15 +165,58 @@ fn a_refusal_behind_queued_bytes_fits_a_pipe_of_one_page_whose_reader_waits_for_
 }
 
 #[test]
-fn refusals_of_63000_bytes_fit_a_pipe_of_65536_whose_reader_waits_for_the_exit() {
+fn refusals_behind_queued_bytes_fill_a_pipe_of_two_pages_whose_reader_waits_for_the_exit() {
     let tree = Tree::new(COPY);
-    refused_runs(&tree, 600);
-    let (read, write, capacity) = pipe_of(65_536);
-    assert_eq!(capacity, 65_536, "the pipe holds 65,536 bytes");
+    refused_runs(&tree, 75);
+    let (read, write, capacity) = pipe_of(2 * page());
+    assert_eq!(capacity, 2 * page(), "the pipe holds two pages");
+    fill(&write, 100);
     let (run, bytes) = read_after_the_exit(&tree, read, write);
     assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
-    assert_eq!(refusals(600).len(), 63_000);
-    assert_eq!(bytes, refusals(600));
+    assert_eq!(refusals(75).len(), 7_875);
+    assert_eq!(bytes, format!("{}{}", ".".repeat(100), refusals(75)));
+}
+
+#[test]
+fn refusals_near_a_pipe_s_capacity_fit_it_where_the_reader_waits_for_the_exit() {
+    let tree = Tree::new(COPY);
+    let (read, write, capacity) = pipe_of(65_536);
+    let count = (capacity / 105).min(999);
+    assert!(count > 0, "the pipe holds a line: {capacity}");
+    refused_runs(&tree, count);
+    let (run, bytes) = read_after_the_exit(&tree, read, write);
+    assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
+    assert_eq!(refusals(count).len(), count * 105);
+    assert_eq!(bytes, refusals(count));
+}
+
+#[test]
+fn a_packet_mode_pipe_takes_each_slice_of_the_tool_as_one_packet() {
+    let tree = Tree::new(COPY);
+    refused_runs(&tree, 10);
+    let (read, write, _) = pipe_with(65_536, libc::O_DIRECT);
+    let mut command = tree.command();
+    command.stdout(Stdio::from(write));
+    let child = command.spawn().expect("the tool starts");
+    drop(command);
+    let run = finished(child);
+    assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
+    let mut reader = File::from(read);
+    let mut buffer = vec![0; 65_536];
+    let mut packets = Vec::new();
+    loop {
+        let count = reader.read(&mut buffer).expect("the pipe reads");
+        if count == 0 {
+            break;
+        }
+        packets.push(buffer[..count].to_vec());
+    }
+    assert_eq!(
+        packets.iter().map(Vec::len).collect::<Vec<_>>(),
+        [512, 512, 26],
+        "each read takes one packet of the tool"
+    );
+    assert_eq!(packets.concat(), refusals(10).into_bytes());
 }
 
 fn limited(command: &mut Command, bytes: libc::rlim_t) {
