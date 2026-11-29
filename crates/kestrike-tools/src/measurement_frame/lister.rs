@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::child::{Ended, output_within};
 use super::repository::{Sources, lossy};
@@ -67,7 +68,7 @@ pub fn rust_declarations(
         Some(content.as_bytes()),
         sources.limit(),
     )?;
-    let output = ran(ended, &named, sources)?;
+    let output = ran(ended, &named, sources.limit())?;
     let listed = std::str::from_utf8(&output).map_err(|error| {
         Refusal::fault(text!(
             "`",
@@ -110,11 +111,7 @@ fn lister(sources: &mut Sources) -> Result<PathBuf, Refusal> {
     }
     let mut environ = sources.environ().clone();
     environ::set(&mut environ, "CARGO_ENCODED_RUSTFLAGS", OsString::new());
-    let mut command = Text::from_os(sources.cargo());
-    for arg in BUILD {
-        command.push_str(" ");
-        command.push_str(arg);
-    }
+    let command = text!(Text::from_os(sources.cargo()), " ", BUILD.join(" "));
     let ended = output_within(
         sources.cargo(),
         &BUILD,
@@ -123,7 +120,7 @@ fn lister(sources: &mut Sources) -> Result<PathBuf, Refusal> {
         None,
         sources.limit(),
     )?;
-    let output = ran(ended, &command, sources)?;
+    let output = ran(ended, &command, sources.limit())?;
     let found = artifacts(&output, &command)?;
     let [executable] = &found[..] else {
         return Err(Refusal::refused(text!(
@@ -147,7 +144,7 @@ fn lister(sources: &mut Sources) -> Result<PathBuf, Refusal> {
     Ok(lister)
 }
 
-fn ran(ended: Ended, named: &Text, sources: &Sources) -> Result<Vec<u8>, Refusal> {
+fn ran(ended: Ended, named: &Text, limit: Duration) -> Result<Vec<u8>, Refusal> {
     let unrun = |reason: String| Refusal::refused(text!("`", named, "` did not run: ", reason));
     let output = match ended {
         Ended::Exited(output) => output,
@@ -155,7 +152,7 @@ fn ran(ended: Ended, named: &Text, sources: &Sources) -> Result<Vec<u8>, Refusal
         Ended::Passed(_) => {
             return Err(unrun(format!(
                 "timed out after {} seconds",
-                sources.limit().as_secs_f64()
+                limit.as_secs_f64()
             )));
         }
     };

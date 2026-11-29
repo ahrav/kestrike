@@ -16,7 +16,7 @@ pub use crate::hit_gate::{Kind, Refusal};
 pub use floors::floor_kind;
 pub use lister::{Declaration, rust_declarations};
 pub use patterns::{BytesPattern, COMMIT, DECLARATION, PATHED, Pattern, SNAKE, TICKET, VARIANT};
-pub use repository::{LIMIT, Sources, Tracked, git_show, prior_log, test_code, tracked};
+pub use repository::{Sources, Tracked, git_show, prior_log, test_code, tracked};
 pub use values::{
     VALUES, ValueTest, Values, digest, fraction, is_pin, is_ref, malformed, text, texts,
 };

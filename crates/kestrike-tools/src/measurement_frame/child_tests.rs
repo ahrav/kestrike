@@ -58,6 +58,17 @@ fn unreaped(pid: u32) -> bool {
     false
 }
 
+fn exited_unreaped(pid: u32) {
+    let id = libc::id_t::try_from(pid).expect("a process id fits id_t");
+    // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` overwrites; the pointer outlives the
+    // call.
+    let found = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        libc::waitid(libc::P_PID, id, &mut info, libc::WEXITED | libc::WNOWAIT)
+    };
+    assert_eq!(found, 0, "waitid: {}", io::Error::last_os_error());
+}
+
 fn read_pid(path: &Path) -> u32 {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -130,7 +141,7 @@ fn a_child_past_its_limit_ends_by_signal_9_and_is_reaped_beside_one_that_exits_i
             recorded.display()
         ),
     );
-    let limit = Duration::from_millis(300);
+    let limit = Duration::from_secs(1);
     let start = Instant::now();
     let ended = run(&program, None, limit);
     let elapsed = start.elapsed();
@@ -155,12 +166,14 @@ fn a_child_past_its_limit_ends_by_signal_9_and_is_reaped_beside_one_that_exits_i
         .stderr(std::process::Stdio::null())
         .spawn()
         .expect("the held child starts");
+    held.kill().expect("the held child is killed");
+    exited_unreaped(held.id());
     assert!(
         unreaped(held.id()),
-        "a child held unreaped reads as unreaped"
+        "a killed child that no wait has reaped reads as unreaped"
     );
-    held.kill().expect("the held child is killed");
     held.wait().expect("the held child is reaped");
+    assert!(!unreaped(held.id()), "the reaped child reads as reaped");
 
     script(&program, "#!/bin/sh\nexec /usr/bin/sleep 0.05\n");
     assert!(exited(run(&program, None, LONG)).status.success());
@@ -283,7 +296,7 @@ fn the_limit_counts_from_a_clock_first_read_once_the_child_has_executed_its_prog
         "no child of this thread runs before the call"
     );
     let mut readings: Vec<(Instant, Vec<u32>)> = Vec::new();
-    let limit = Duration::from_millis(300);
+    let limit = Duration::from_secs(1);
     let ended = within(
         program.as_os_str(),
         &[] as &[&OsStr],
@@ -317,29 +330,171 @@ fn the_limit_counts_from_a_clock_first_read_once_the_child_has_executed_its_prog
     );
 }
 
-#[test]
-fn the_child_starts_with_the_given_environment_alone_in_the_given_directory() {
-    let scratch = Scratch::new("child-environ");
-    let program = scratch.0.join("program");
-    script(&program, "#!/bin/sh\n/usr/bin/env\npwd\n");
-    let environ: Environ = vec![(OsString::from("ONE"), OsString::from("1"))];
+fn listed_environ(environ: &Environ) -> Vec<String> {
     let output = exited(
         output_within(
-            program.as_os_str(),
+            OsStr::new("/usr/bin/env"),
             &[] as &[&str],
-            &scratch.0,
-            &environ,
+            Path::new("/"),
+            environ,
             None,
             LONG,
         )
         .expect("the start returns an outcome"),
     );
     let text = String::from_utf8(output.stdout).expect("the listing is UTF-8");
-    let lines: Vec<&str> = text.lines().collect();
-    assert!(lines.contains(&"ONE=1"), "{text}");
-    assert!(
-        !lines.iter().any(|line| line.starts_with("HOME=")),
-        "{text}"
+    text.lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn the_child_gets_the_given_environment_alone_with_the_first_of_a_repeated_name() {
+    let given: Environ = [("ONE", "1"), ("TWO", "2"), ("ONE", "3")]
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+        .to_vec();
+    let mut listed = listed_environ(&given);
+    listed.sort();
+    assert_eq!(listed, ["ONE=1", "TWO=2"]);
+    let mut wider = given.clone();
+    wider.push(("HOME".into(), "/case-home".into()));
+    assert!(listed_environ(&wider).contains(&"HOME=/case-home".to_owned()));
+}
+
+#[test]
+fn the_child_starts_in_the_given_directory() {
+    let scratch = Scratch::new("child-directory");
+    let output = exited(
+        output_within(
+            OsStr::new("/usr/bin/pwd"),
+            &["-P"],
+            &scratch.0,
+            &caller(),
+            None,
+            LONG,
+        )
+        .expect("the start returns an outcome"),
     );
-    assert_eq!(lines.last().copied(), scratch.0.to_str(), "{text}");
+    let expected = format!("{}\n", scratch.0.display());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+}
+
+#[test]
+fn a_child_that_exits_while_its_descendant_holds_a_stream_is_reaped_at_the_limit() {
+    let scratch = Scratch::new("child-held-stream");
+    let program = scratch.0.join("program");
+    let marker = scratch.0.join("marker");
+    let status = scratch.0.join("status");
+    script(
+        &program,
+        &format!(
+            "#!/bin/sh\n(trap '' PIPE; /usr/bin/sleep 2; echo late; echo $? > '{}'; echo lived > '{}') &\nexit 0\n",
+            status.display(),
+            marker.display()
+        ),
+    );
+    let limit = Duration::from_millis(500);
+    let start = Instant::now();
+    let ended = run(&program, None, limit);
+    let elapsed = start.elapsed();
+    match ended {
+        Ended::Passed(status) => assert_eq!(status.code(), Some(0)),
+        other => panic!("the limit passed, not {other:?}"),
+    }
+    assert!(elapsed >= limit, "the call returned after {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "the call returned after {elapsed:?}, at its limit"
+    );
+    assert!(
+        !marker.exists(),
+        "the descendant still sleeps when the call returns"
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !marker.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the descendant ends by itself and writes its marker"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let written = fs::read_to_string(&status).expect("the descendant records its write");
+    assert_ne!(written.trim(), "0", "the call's end of the pipe is closed");
+
+    script(&program, "#!/bin/sh\nexit 0\n");
+    let start = Instant::now();
+    assert!(exited(run(&program, None, limit)).status.success());
+    assert!(
+        start.elapsed() < limit,
+        "a child with no descendant ends the call at its exit"
+    );
+}
+
+#[test]
+fn a_child_that_closes_both_streams_and_outlives_its_limit_is_killed_and_reaped() {
+    let scratch = Scratch::new("child-closed");
+    let program = scratch.0.join("program");
+    let recorded = scratch.0.join("pid");
+    script(
+        &program,
+        &format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec </dev/null >/dev/null 2>/dev/null\nexec /usr/bin/sleep 30\n",
+            recorded.display()
+        ),
+    );
+    let limit = Duration::from_secs(1);
+    let start = Instant::now();
+    let ended = run(&program, None, limit);
+    let elapsed = start.elapsed();
+    match ended {
+        Ended::Passed(status) => assert_eq!(status.signal(), Some(libc::SIGKILL)),
+        other => panic!("the limit passed, not {other:?}"),
+    }
+    assert!(
+        elapsed >= limit && elapsed < Duration::from_secs(20),
+        "{elapsed:?}"
+    );
+    assert!(
+        !unreaped(read_pid(&recorded)),
+        "the killed child was reaped"
+    );
+}
+
+#[test]
+fn the_limit_ends_the_call_at_the_clock_reading_that_reaches_it() {
+    let scratch = Scratch::new("child-fake-clock");
+    let program = scratch.0.join("program");
+    script(&program, "#!/bin/sh\nexec /usr/bin/sleep 30\n");
+    let limit = Duration::from_secs(60);
+    let origin = Instant::now();
+    let mut readings = 0_u32;
+    let start = Instant::now();
+    let ended = within(
+        program.as_os_str(),
+        &[] as &[&OsStr],
+        &scratch.0,
+        &caller(),
+        None,
+        limit,
+        || {
+            readings += 1;
+            match readings {
+                1 => origin,
+                2..=4 => origin + limit - Duration::from_nanos(1),
+                _ => origin + limit,
+            }
+        },
+    )
+    .expect("the start returns an outcome");
+    assert!(
+        matches!(ended, Ended::Passed(_)),
+        "the limit passed, not {ended:?}"
+    );
+    assert!(
+        readings >= 5,
+        "the call read the clock until it reached the limit: {readings}"
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
+    );
 }

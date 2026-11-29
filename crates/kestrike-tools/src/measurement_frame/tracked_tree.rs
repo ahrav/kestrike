@@ -91,6 +91,8 @@ pub(crate) struct StandIns {
     pub(crate) cargo: PathBuf,
     pub(crate) lister: PathBuf,
     pub(crate) log: PathBuf,
+    pub(crate) places: PathBuf,
+    pub(crate) lister_environ: PathBuf,
 }
 
 /// On each invocation, `cargo` emits one `compiler-artifact` record for `source-anchors` with `lister` as
@@ -100,6 +102,8 @@ pub(crate) fn stand_ins(directory: &Path) -> StandIns {
     let cargo = directory.join("cargo");
     let lister = directory.join("lister");
     let log = directory.join("starts.log");
+    let places = directory.join("places.log");
+    let lister_environ = directory.join("lister.environ");
     let shown = lister.to_str().expect("a scratch path is UTF-8");
     assert!(
         !shown.contains(['"', '\\', '\'']),
@@ -108,18 +112,27 @@ pub(crate) fn stand_ins(directory: &Path) -> StandIns {
     script(
         &cargo,
         &format!(
-            "#!/bin/sh\necho cargo >> '{}'\necho '{{\"reason\":\"compiler-artifact\",\"target\":{{\"name\":\"source-anchors\"}},\"executable\":\"{shown}\"}}'\n",
-            log.display()
+            "#!/bin/sh\necho cargo >> '{}'\n/usr/bin/pwd -P >> '{}'\necho '{{\"reason\":\"compiler-artifact\",\"target\":{{\"name\":\"source-anchors\"}},\"executable\":\"{shown}\"}}'\n",
+            log.display(),
+            places.display()
         ),
     );
     script(
         &lister,
         &format!(
-            "#!/bin/sh\necho lister >> '{}'\nsed -n 's/^\\(pub [a-z]* [A-Za-z]*\\).*/production\\titem\\t\\1/p'\n",
-            log.display()
+            "#!/bin/sh\necho lister >> '{}'\n/usr/bin/pwd -P >> '{}'\n/usr/bin/cat /proc/$$/environ > '{}'\n/usr/bin/sed -n 's/^\\(pub [a-z]* [A-Za-z]*\\).*/production\\titem\\t\\1/p'\n",
+            log.display(),
+            places.display(),
+            lister_environ.display()
         ),
     );
-    StandIns { cargo, lister, log }
+    StandIns {
+        cargo,
+        lister,
+        log,
+        places,
+        lister_environ,
+    }
 }
 
 pub(crate) fn starts(log: &Path) -> Vec<String> {

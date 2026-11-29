@@ -5,6 +5,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::process::Command;
 
 use super::*;
+use crate::environ::Environ;
+use crate::fixtures::tests::script;
 use crate::hit_gate::Kind;
 use crate::hit_gate::test_support::top;
 use crate::measurement_frame::tracked_tree::{commit, environ, git, repository, sources};
@@ -189,6 +191,13 @@ fn a_git_that_cannot_start_is_a_fault_of_each_read_beside_one_on_the_path() {
             "the tracked files cannot be listed: No such file or directory (os error 2)".to_owned()
         )
     );
+    assert_eq!(
+        refused(git_show(&unstartable, &Text::new(), &Text::from("file"))),
+        (
+            Kind::Refused,
+            "revision '' names no commit of this repository".to_owned()
+        )
+    );
     let reader = sources(&scratch.0);
     assert_eq!(
         git_show(&reader, &head, &Text::from("file")),
@@ -254,7 +263,8 @@ fn a_tracked_name_that_is_no_utf8_is_its_bytes() {
 #[test]
 fn a_root_that_is_no_repository_is_refused_with_gits_code_and_message() {
     let scratch = Scratch::new("tracked-none");
-    let (kind, sentence) = refused(tracked(&mut sources(&scratch.0)));
+    let mut reader = sources(&scratch.0);
+    let (kind, sentence) = refused(tracked(&mut reader));
     assert_eq!(kind, Kind::Refused);
     assert_eq!(
         sentence,
@@ -262,10 +272,7 @@ fn a_root_that_is_no_repository_is_refused_with_gits_code_and_message() {
          of the parent directories): .git"
     );
     crate::measurement_frame::tracked_tree::tracked_tree(&scratch.0);
-    assert_eq!(
-        tracked(&mut sources(&scratch.0)),
-        Ok(Arc::new(Tracked::new()))
-    );
+    assert_eq!(tracked(&mut reader), Ok(Arc::new(Tracked::new())));
 }
 
 #[test]
@@ -322,8 +329,189 @@ fn test_code_holds_for_each_test_form_of_a_component_and_faults_on_no_component(
         "src/json.rs",
         "scripts/frame-test.py",
         "src/test-dir/main.rs",
+        "src/contests/case.rs",
+        "src/contests.rs",
+        "src/a_tests_b.rs",
+        "scripts/testing.py",
+        "src/tests.py",
     ] {
         assert_eq!(test_code(&parts(path)), Ok(false), "{path}");
     }
-    assert_eq!(refused(test_code(&[])).0, Kind::Fault);
+    assert_eq!(
+        refused(test_code(&[])),
+        (
+            Kind::Fault,
+            "a path of no component names no file".to_owned()
+        )
+    );
+}
+
+fn git_stand_in(directory: &Path, log: &Path, answers: &str) -> Environ {
+    script(
+        &directory.join("git"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n{answers}\nesac\nexec /usr/bin/git \"$@\"\n",
+            log.display()
+        ),
+    );
+    let mut environ = environ();
+    let path = crate::environ::get(&environ, "PATH")
+        .cloned()
+        .unwrap_or_default();
+    let mut joined = directory.as_os_str().to_owned();
+    joined.push(":");
+    joined.push(path);
+    crate::environ::set(&mut environ, "PATH", joined);
+    environ
+}
+
+fn logged(log: &Path) -> Vec<String> {
+    let text = fs::read_to_string(log).unwrap_or_default();
+    let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    fs::remove_file(log).ok();
+    lines
+}
+
+#[test]
+fn git_show_starts_five_reads_in_order_and_reads_no_blob_past_its_limit() {
+    let scratch = repository(
+        "show-starts",
+        &[("ten", b"0123456789"), ("eleven", b"0123456789a")],
+    );
+    commit(&scratch.0, "Hold a file of ten bytes and one of eleven");
+    let bin = Scratch::new("show-starts-bin");
+    let log = bin.0.join("git.log");
+    let environ = git_stand_in(&bin.0, &log, "");
+    let limited = Sources::new(scratch.0.clone(), scratch.0.clone(), environ).with_blob_limit(10);
+    let head = Text::from("HEAD");
+    assert_eq!(
+        git_show(&limited, &head, &Text::from("ten")),
+        Ok(Some(b"0123456789".to_vec()))
+    );
+    let id = String::from_utf8(git(&scratch.0, &["rev-parse", "HEAD:ten"]).stdout)
+        .expect("an id is UTF-8")
+        .trim()
+        .to_owned();
+    let prefix = format!("--no-replace-objects -C {}", scratch.0.display());
+    assert_eq!(
+        logged(&log),
+        [
+            format!("{prefix} rev-parse --verify --quiet --end-of-options HEAD^{{commit}}"),
+            format!("{prefix} rev-parse --verify --quiet --end-of-options HEAD:ten"),
+            format!("{prefix} cat-file -t {id}"),
+            format!("{prefix} cat-file -s {id}"),
+            format!("{prefix} cat-file blob {id}"),
+        ]
+    );
+    assert_eq!(
+        refused(git_show(&limited, &head, &Text::from("eleven"))),
+        (Kind::Refused, "eleven at HEAD exceeds 10 bytes".to_owned())
+    );
+    let starts = logged(&log);
+    assert_eq!(starts.len(), 4, "{starts:?}");
+    assert!(
+        !starts.iter().any(|start| start.contains("cat-file blob")),
+        "{starts:?}"
+    );
+}
+
+#[test]
+fn each_answer_git_gives_a_read_of_a_blob_has_its_own_outcome() {
+    let scratch = repository("show-answers", &[("file", b"bytes\n")]);
+    commit(&scratch.0, "Hold one file");
+    let head = Text::from("HEAD");
+    let file = Text::from("file");
+    for (answers, expected) in [
+        (
+            "*\"cat-file -s\"*) echo 5x; exit 0;;",
+            (
+                Kind::Fault,
+                "the size of file at HEAD is no decimal number: 5x\n",
+            ),
+        ),
+        (
+            "*\"cat-file -s\"*) echo 99999999999999999999999; exit 0;;",
+            (Kind::Refused, "file at HEAD exceeds 1073741824 bytes"),
+        ),
+        (
+            "*\"cat-file -s\"*) exit 1;;",
+            (Kind::Refused, "file at HEAD is no readable blob"),
+        ),
+        (
+            "*\"cat-file blob\"*) exit 1;;",
+            (Kind::Refused, "file at HEAD cannot be read"),
+        ),
+        (
+            "*\"--end-of-options HEAD:file\"*) printf '\\377\\n'; exit 0;;",
+            (
+                Kind::Fault,
+                "the object id of file at HEAD is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0",
+            ),
+        ),
+    ] {
+        let bin = Scratch::new("show-answers-bin");
+        let log = bin.0.join("git.log");
+        let environ = git_stand_in(&bin.0, &log, answers);
+        let reader = Sources::new(scratch.0.clone(), scratch.0.clone(), environ);
+        assert_eq!(
+            refused(git_show(&reader, &head, &file)),
+            (expected.0, expected.1.to_owned()),
+            "{answers}"
+        );
+    }
+    let bin = Scratch::new("show-answers-bin");
+    let log = bin.0.join("git.log");
+    let honest = Sources::new(
+        scratch.0.clone(),
+        scratch.0.clone(),
+        git_stand_in(&bin.0, &log, ""),
+    );
+    assert_eq!(
+        git_show(&honest, &head, &file),
+        Ok(Some(b"bytes\n".to_vec()))
+    );
+}
+
+#[test]
+fn a_base_log_that_is_no_json_no_utf8_or_no_object_of_lists_is_refused() {
+    let scratch = repository("log-shapes", &[("notes.md", b"notes\n")]);
+    let root = &scratch.0;
+    let reader = sources(root);
+    let mut utf16 = vec![0xff, 0xfe];
+    for unit in r#"{"frame": [], "statistics": [], "policy": []}"#.encode_utf16() {
+        utf16.extend_from_slice(&unit.to_le_bytes());
+    }
+    let kinds = "does not list every kind of ('frame', 'statistics', 'policy')";
+    for (bytes, expected) in [
+        (
+            b"not json".to_vec(),
+            "is not JSON: expected a value at byte 0".to_owned(),
+        ),
+        (
+            utf16,
+            "is not JSON: the bytes are not UTF-8 from byte 0".to_owned(),
+        ),
+        (b"[]".to_vec(), kinds.to_owned()),
+        (
+            br#"{"frame": [], "statistics": {}, "policy": []}"#.to_vec(),
+            kinds.to_owned(),
+        ),
+    ] {
+        written(root, "verification/measurement/revisions.json", &bytes);
+        let id = commit(root, "Hold a log of another shape");
+        assert_eq!(
+            refused(prior_log(&reader, &Text::from(id.as_str()))),
+            (
+                Kind::Refused,
+                format!("the revision log at {id} {expected}")
+            )
+        );
+    }
+    written(
+        root,
+        "verification/measurement/revisions.json",
+        br#"{"frame": [], "statistics": [], "policy": []}"#,
+    );
+    let id = commit(root, "Hold a log that lists every kind");
+    assert!(prior_log(&reader, &Text::from(id)).expect("read").is_some());
 }

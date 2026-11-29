@@ -21,9 +21,8 @@ use crate::text::{Text, text};
 /// `Tracked` groups tracked file names by directory.
 pub type Tracked = BTreeMap<Text, BTreeSet<Text>>;
 
-pub const LIMIT: Duration = Duration::from_secs(600);
+const LIMIT: Duration = Duration::from_secs(600);
 
-#[derive(Debug)]
 pub struct Sources {
     root: PathBuf,
     build: PathBuf,
@@ -148,44 +147,28 @@ pub fn git_show(
         ))
     })?;
     let blob = argument(&Text::from(blob).strip())?;
+    let at = |tail: &str| Refusal::refused(text!(path, " at ", revision, tail));
     let kind = shown(sources, &["cat-file", "-t"], &blob)?;
-    let size = shown(sources, &["cat-file", "-s"], &blob)?;
-    if stripped(&kind.stdout) != b"blob" || !size.status.success() {
-        return Err(Refusal::refused(text!(
-            path,
-            " at ",
-            revision,
-            " is no readable blob"
-        )));
+    let sized = shown(sources, &["cat-file", "-s"], &blob)?;
+    if stripped(&kind.stdout) != b"blob" || !sized.status.success() {
+        return Err(at(" is no readable blob"));
     }
-    let Some(digits) = decimal(stripped(&size.stdout)) else {
+    let Some(bytes) = decimal(stripped(&sized.stdout)) else {
         return Err(Refusal::fault(text!(
             "the size of ",
             path,
             " at ",
             revision,
             " is no decimal number: ",
-            String::from_utf8_lossy(&size.stdout).into_owned()
+            String::from_utf8_lossy(&sized.stdout).into_owned()
         )));
     };
-    if digits.is_none_or(|size| size > sources.blob_limit) {
-        return Err(Refusal::refused(text!(
-            path,
-            " at ",
-            revision,
-            " exceeds ",
-            sources.blob_limit.to_string(),
-            " bytes"
-        )));
+    if bytes.is_none_or(|bytes| bytes > sources.blob_limit) {
+        return Err(at(&format!(" exceeds {} bytes", sources.blob_limit)));
     }
     let read = shown(sources, &["cat-file", "blob"], &blob)?;
     if !read.status.success() {
-        return Err(Refusal::refused(text!(
-            path,
-            " at ",
-            revision,
-            " cannot be read"
-        )));
+        return Err(at(" cannot be read"));
     }
     Ok(Some(read.stdout))
 }
@@ -237,7 +220,7 @@ pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
     ];
     let done = git::output(&sources.environ, &args).map_err(|error| {
         unlisted(Text::from(match error {
-            GitError::Start(error) => error.to_string(),
+            GitError::Start(start) => start.to_string(),
             other => other.to_string(),
         }))
     })?;

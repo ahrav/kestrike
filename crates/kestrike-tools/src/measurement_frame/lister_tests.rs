@@ -83,8 +83,12 @@ fn the_lister_is_built_once_per_process_and_runs_once_per_distinct_source() {
     );
 }
 
-fn recording(directory: &Path) -> (PathBuf, PathBuf, PathBuf) {
-    let StandIns { lister, .. } = stand_ins(directory);
+fn recording(directory: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    let StandIns {
+        lister,
+        lister_environ,
+        ..
+    } = stand_ins(directory);
     let cargo = directory.join("recording-cargo");
     let args = directory.join("args");
     let environ = directory.join("environ");
@@ -98,7 +102,7 @@ fn recording(directory: &Path) -> (PathBuf, PathBuf, PathBuf) {
             lister.display()
         ),
     );
-    (cargo, args, environ)
+    (cargo, args, environ, lister_environ)
 }
 
 fn recorded_environ(path: &Path) -> Environ {
@@ -119,6 +123,11 @@ fn recorded_environ(path: &Path) -> Environ {
         .collect()
 }
 
+fn whole(mut environ: Environ) -> Environ {
+    environ.sort();
+    environ
+}
+
 fn sorted(mut environ: Environ) -> Environ {
     environ.retain(|(name, _)| name != "CARGO_ENCODED_RUSTFLAGS");
     environ.sort();
@@ -128,7 +137,7 @@ fn sorted(mut environ: Environ) -> Environ {
 #[test]
 fn the_lister_is_a_host_executable_whatever_target_the_environment_names() {
     let scratch = Scratch::new("lister-target");
-    let (cargo, args, recorded) = recording(&scratch.0);
+    let (cargo, args, recorded, listed_in) = recording(&scratch.0);
     let mut caller = environ();
     set(
         &mut caller,
@@ -140,13 +149,17 @@ fn the_lister_is_a_host_executable_whatever_target_the_environment_names() {
     let listed = rows(&rust_declarations(&mut reader, "pub fn one() {}\n").expect("listed"));
     assert_eq!(listed, item("pub fn one"));
     let given = fs::read_to_string(&args).expect("the arguments are recorded");
-    assert!(given.ends_with("--target\nhost-tuple\n"), "{given}");
+    assert_eq!(
+        given,
+        "build\n--quiet\n--release\n--message-format=json-render-diagnostics\n--package\nsource-anchors\n--target\nhost-tuple\n"
+    );
     let started = recorded_environ(&recorded);
     assert_eq!(
         get(&started, "CARGO_ENCODED_RUSTFLAGS"),
         Some(&OsString::new())
     );
     assert_eq!(sorted(started), sorted(caller.clone()));
+    assert_eq!(whole(recorded_environ(&listed_in)), whole(caller.clone()));
     assert_eq!(reader.environ(), &caller);
 }
 
@@ -163,7 +176,7 @@ fn the_lister_runs_by_itself_whatever_rustflags_the_environment_names() {
         (triple.as_str(), "-C prefer-dynamic"),
     ] {
         let scratch = Scratch::new("lister-flags");
-        let (cargo, _, recorded) = recording(&scratch.0);
+        let (cargo, _, recorded, listed_in) = recording(&scratch.0);
         let mut caller = environ();
         set(&mut caller, name, value.into());
         let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), caller.clone())
@@ -177,6 +190,11 @@ fn the_lister_runs_by_itself_whatever_rustflags_the_environment_names() {
             "{name}"
         );
         assert_eq!(sorted(started), sorted(caller.clone()), "{name}");
+        assert_eq!(
+            whole(recorded_environ(&listed_in)),
+            whole(caller.clone()),
+            "{name}"
+        );
         assert_eq!(
             get(reader.environ(), name),
             Some(&OsString::from(value)),
@@ -201,7 +219,10 @@ fn a_rust_source_is_refused_when_the_lister_does_not_run() {
             )
         )
     );
-    fs::copy(&cargo, &absent).expect("the stand-in is copied");
+    script(
+        &absent,
+        &fs::read_to_string(&cargo).expect("the stand-in is read"),
+    );
     let listed = rows(&rust_declarations(&mut reader, "pub fn one() {}\n").expect("listed"));
     assert_eq!(listed, item("pub fn one"));
     assert_eq!(starts(&log), ["cargo", "lister"]);
@@ -210,7 +231,9 @@ fn a_rust_source_is_refused_when_the_lister_does_not_run() {
 #[test]
 fn a_failed_start_of_the_lister_keeps_no_rows_and_the_next_call_on_the_value_lists() {
     let scratch = Scratch::new("lister-later");
-    let StandIns { cargo, lister, log } = stand_ins(&scratch.0);
+    let StandIns {
+        cargo, lister, log, ..
+    } = stand_ins(&scratch.0);
     let kept = scratch.0.join("lister-kept");
     fs::rename(&lister, &kept).expect("the lister is moved aside");
     let mut reader = with(&scratch, &cargo);
@@ -255,8 +278,6 @@ fn a_build_that_names_no_executable_or_two_is_refused_beside_one_that_names_one(
             r#"{{"reason":"compiler-artifact","target":{{"name":"other"}},"executable":"{shown}"}}"#
         ),
         r#"{"reason":"compiler-artifact","target":{"name":"source-anchors"},"executable":""}"#
-            .to_owned(),
-        r#"{"reason":"compiler-artifact","target":{"name":"source-anchors"},"executable":7}"#
             .to_owned(),
         r#"{"reason":"compiler-artifact","executable":"/x"}"#.to_owned(),
     ];
@@ -437,5 +458,97 @@ fn a_lister_that_fails_or_passes_its_limit_is_refused() {
                 lister.display()
             )
         )
+    );
+}
+
+#[test]
+fn an_executable_that_is_no_text_does_not_count_and_one_that_cannot_be_a_path_is_a_fault() {
+    let scratch = Scratch::new("lister-executable");
+    let StandIns { lister, .. } = stand_ins(&scratch.0);
+    let numbered =
+        r#"{"reason":"compiler-artifact","target":{"name":"source-anchors"},"executable":7}"#;
+    let cargo = cargo_printing(
+        &scratch.0,
+        &format!(
+            "echo '{numbered}'\necho '{}'",
+            artifact(&lister.display().to_string())
+        ),
+    );
+    let listed =
+        rows(&rust_declarations(&mut with(&scratch, &cargo), "pub fn one() {}\n").expect("listed"));
+    assert_eq!(listed, item("pub fn one"));
+    let cargo = cargo_printing(&scratch.0, &format!("echo '{numbered}'"));
+    assert_eq!(
+        refused(rust_declarations(
+            &mut with(&scratch, &cargo),
+            "pub fn one() {}\n"
+        )),
+        (
+            Kind::Refused,
+            format!(
+                "`{}` named 0 source-anchors executables, not one",
+                command(&cargo)
+            )
+        )
+    );
+    let cargo = cargo_printing(&scratch.0, &format!("echo '{}'", artifact("/x\\ud800")));
+    assert_eq!(
+        refused(rust_declarations(
+            &mut with(&scratch, &cargo),
+            "pub fn one() {}\n"
+        )),
+        (
+            Kind::Fault,
+            format!(
+                "`{}` named the executable '/x\\ud800', which cannot be encoded as a path",
+                command(&cargo)
+            )
+        )
+    );
+}
+
+#[test]
+fn the_listing_is_cut_at_every_line_break_a_text_holds() {
+    let scratch = Scratch::new("lister-breaks");
+    let lister = scratch.0.join("printing-lister");
+    let mut reader = lister_printing(&scratch, "printf 'production\\titem\\tpub fn a\\034b\\n'");
+    assert_eq!(
+        refused(rust_declarations(&mut reader, "pub fn a() {}\n")),
+        (
+            Kind::Fault,
+            format!("`{}` listed a row of 1 fields: 'b'", lister.display())
+        )
+    );
+    let mut reader = lister_printing(&scratch, "printf 'production\\titem\\tpub fn a\\r\\n'");
+    let listed = rows(&rust_declarations(&mut reader, "pub fn a() {}\n").expect("listed"));
+    assert_eq!(listed, item("pub fn a"));
+}
+
+#[test]
+fn the_build_and_the_lister_run_in_the_build_directory_and_git_reads_the_root() {
+    let root = crate::measurement_frame::tracked_tree::repository(
+        "lister-root",
+        &[("rooted.rs", b"root\n")],
+    );
+    crate::measurement_frame::tracked_tree::commit(&root.0, "Hold one file at the root");
+    let build = Scratch::new("lister-build");
+    let StandIns {
+        cargo, places, log, ..
+    } = stand_ins(&build.0);
+    let mut reader =
+        Sources::new(root.0.clone(), build.0.clone(), environ()).with_cargo(cargo.into());
+    let listed = rows(&rust_declarations(&mut reader, "pub fn one() {}\n").expect("listed"));
+    assert_eq!(listed, item("pub fn one"));
+    assert_eq!(starts(&log), ["cargo", "lister"]);
+    let shown = build.0.display().to_string();
+    assert_eq!(starts(&places), [shown.as_str(), shown.as_str()]);
+    let tracked = crate::measurement_frame::tracked(&mut reader).expect("the root is listed");
+    assert_eq!(
+        tracked.get(&Text::from("")),
+        Some(&std::collections::BTreeSet::from([Text::from("rooted.rs")]))
+    );
+    assert_eq!(
+        crate::measurement_frame::git_show(&reader, &Text::from("HEAD"), &Text::from("rooted.rs")),
+        Ok(Some(b"root\n".to_vec()))
     );
 }

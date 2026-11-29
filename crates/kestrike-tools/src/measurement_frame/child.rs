@@ -11,7 +11,7 @@ use std::process::{
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::environ::Environ;
+use crate::environ::{self, Environ};
 use crate::hit_gate::Refusal;
 use crate::text::text;
 
@@ -31,8 +31,8 @@ const CHUNK: usize = 32 * 1024;
 const FIRST_PAUSE: Duration = Duration::from_micros(500);
 const LAST_PAUSE: Duration = Duration::from_millis(50);
 
-/// `output_within` starts `program` with `args` in `directory`, given only the variables of `environ`, the
-/// last of a repeated name. With `input` the child's standard input is a pipe that takes those bytes and
+/// `output_within` starts `program` with `args` in `directory`, using only the variables in `environ`.
+/// With `input` the child's standard input is a pipe that takes those bytes and
 /// then closes; with `None`, the null device. Both output streams are pipes read to their end.
 ///
 /// The limit counts on [`Instant`] from the instant the spawn returns and covers the write of the input,
@@ -42,7 +42,8 @@ const LAST_PAUSE: Duration = Duration::from_millis(50);
 /// the call goes on reading.
 ///
 /// Signaling the child by its process id requires the call to be the child's one waiter, with SIGCHLD at
-/// its default disposition or a handler and `SA_NOCLDWAIT` clear.
+/// its default disposition or a handler and `SA_NOCLDWAIT` clear. A write to a closed input returns an
+/// error when the process ignores SIGPIPE (Rust's default before `main`).
 ///
 /// # Errors
 ///
@@ -69,7 +70,7 @@ pub(crate) fn output_within<S: AsRef<OsStr>>(
 }
 
 /// `within` is [`output_within`] on the clock `now`, read first after the spawn returns.
-pub(super) fn within<S: AsRef<OsStr>>(
+fn within<S: AsRef<OsStr>>(
     program: &OsStr,
     args: &[S],
     directory: &Path,
@@ -79,11 +80,11 @@ pub(super) fn within<S: AsRef<OsStr>>(
     mut now: impl FnMut() -> Instant,
 ) -> Result<Ended, Refusal> {
     let mut command = Command::new(program);
+    command.env_clear();
+    environ::give(&mut command, environ);
     command
         .args(args)
         .current_dir(directory)
-        .env_clear()
-        .envs(environ.iter().map(|(name, value)| (name, value)))
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -100,7 +101,12 @@ pub(super) fn within<S: AsRef<OsStr>>(
     let (stdout, stderr) = match pipes.drain(program, deadline, &mut now) {
         Drained::Ended(stdout, stderr) => (stdout, stderr),
         Drained::Passed => return stopped(&mut child, program).map(Ended::Passed),
-        Drained::Failed(fault) => return stopped(&mut child, program).and(Err(fault)),
+        Drained::Failed(fault) => {
+            return Err(match stopped(&mut child, program) {
+                Ok(_) => fault,
+                Err(stop) => Refusal::fault(text!(fault.sentence(), "; ", stop.sentence())),
+            });
+        }
     };
     let mut pause = FIRST_PAUSE;
     loop {
