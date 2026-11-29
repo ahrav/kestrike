@@ -61,12 +61,12 @@ use std::path::Path;
 
 use super::aws::words;
 use super::bounds::{phase_bound, run_bound};
-use super::deadline::{call, now, start};
+use super::deadline::{now, start};
 use super::episode::{Episode, Invocation, Stopped, field, linked};
 use super::error::Error;
 use super::failure::{Failure, SystemError, observer_failure};
 use super::marker::Moment;
-use super::replies::acknowledged;
+use super::replies::{acknowledged, ask};
 use super::seam::{Case, Launch, Seam};
 use super::seconds::{Seconds, whole_float};
 use super::section::{Status, Verdict};
@@ -458,12 +458,14 @@ impl<C: Case> Episode<'_, C> {
     /// Creates the experiment template under the client token `tag`: `fis create-experiment-template
     /// --cli-input-json <document> --client-token <tag>`, the document as [`json::line`] writes the
     /// template, sent in one effect window until a reply acknowledges a template, whose ID it returns;
-    /// none once the window has passed. FIS answers a repeated token with the template it created.
+    /// none once the window has passed. Each request goes through [`ask`], so words that no OS
+    /// argument can carry read the record and are no reply. FIS answers a repeated token with the
+    /// template it created.
     ///
     /// # Errors
     ///
     /// [`Failure::Unreadable`] for a profile the template cannot be built from; a clock's read, and
-    /// a call's or a sleep's signal.
+    /// a call's, a record read's or a sleep's signal.
     fn create<S: Seam>(
         &mut self,
         seam: &mut S,
@@ -486,10 +488,13 @@ impl<C: Case> Episode<'_, C> {
         );
         let deadline = self.effect_window(seam)?;
         loop {
-            let created = match &words {
-                Some(words) => call(seam, &self.deadlines, record, words, Some(deadline))?,
-                None => None,
-            };
+            let created = ask(
+                seam,
+                &self.deadlines,
+                record,
+                words.as_deref(),
+                Some(deadline),
+            )?;
             if let Some(id) = created
                 .as_ref()
                 .and_then(|reply| acknowledged(reply, "experimentTemplate"))
@@ -508,13 +513,15 @@ impl<C: Case> Episode<'_, C> {
     /// one effect window until a reply acknowledges an experiment, whose ID it returns. It returns
     /// none where the case has exited before a request, clearing the start's reading before the
     /// first; and, before a resend, where the window has passed, or where the target check with the
-    /// window's deadline leaves a failure standing, the case exited or the window passed. FIS answers
-    /// a repeated token with the experiment it started.
+    /// window's deadline leaves a failure standing, the case exited or the window passed. Each
+    /// request goes through [`ask`], so words that no OS argument can carry read the record and are
+    /// no reply. FIS answers a repeated token with the experiment it started.
     ///
     /// # Errors
     ///
     /// [`Failure::Unreadable`] for a section with no `start_token`, before any request; a clock's
-    /// read, a look at the case's end, the target check's errors, and a call's or a sleep's signal.
+    /// read, a look at the case's end, the target check's errors, and a call's, a record read's or a
+    /// sleep's signal.
     fn start_experiment<S: Seam<Case = C>>(
         &mut self,
         seam: &mut S,
@@ -562,10 +569,13 @@ impl<C: Case> Episode<'_, C> {
                 }
             }
             first = false;
-            let started = match &words {
-                Some(words) => call(seam, &self.deadlines, record, words, Some(deadline))?,
-                None => None,
-            };
+            let started = ask(
+                seam,
+                &self.deadlines,
+                record,
+                words.as_deref(),
+                Some(deadline),
+            )?;
             if let Some(id) = started
                 .as_ref()
                 .and_then(|reply| acknowledged(reply, "experiment"))
