@@ -3,7 +3,7 @@ use std::fs;
 use kestrike_tools::json::{Integer, Value};
 use kestrike_tools::links::Outcome;
 
-use super::support::{ALL, MODEL, REGISTRY, Tree, ended, lines, object, string};
+use super::support::{ALL, MODEL, REGISTRY, Tree, ended, lines, models_of, object, string};
 
 fn first_anchor(tree: &Tree, name: &str, change: impl FnOnce(&mut kestrike_tools::json::Object)) {
     tree.change_row(name, |rows, at| {
@@ -26,13 +26,6 @@ fn registry_row(plant: impl FnOnce(&Tree) -> String) {
     let refusal = plant(&tree);
     assert_eq!(tree.check(), ended(&refusal));
     tree.unstarted();
-}
-
-fn models_of(data: &mut Value) -> &mut Vec<Value> {
-    match object(data).get_mut("models") {
-        Some(Value::Array(models)) => models,
-        _ => panic!("the registry holds models"),
-    }
 }
 
 #[test]
@@ -173,12 +166,46 @@ fn child_row(label: &str, plant: impl FnOnce(&mut Tree) -> Outcome) {
 
 #[test]
 fn each_shape_rule_of_the_registry_ends_the_check_alone() {
-    let label = |tree: &Tree, name: &str| {
-        format!(
-            "{REGISTRY}: row {} ({MODEL} action {name})",
-            tree.index(name)
-        )
-    };
+    registry_row(|tree| {
+        let mut text = fs::read(tree.path(REGISTRY)).expect("the registry reads");
+        let at = text
+            .windows(5)
+            .position(|window| window == b"tla/I")
+            .expect("the registry names Identity");
+        text[at + 4] = 0xff;
+        fs::write(tree.path(REGISTRY), text).expect("the registry is written");
+        let offset = at + 4;
+        format!("unreadable {REGISTRY}: invalid utf-8 sequence of 1 bytes from index {offset}")
+    });
+    for digest in [
+        "0".repeat(63),
+        "0".repeat(65),
+        format!("{}A", "0".repeat(63)),
+    ] {
+        registry_row(|tree| {
+            first_anchor(tree, "CAbandon", |anchor| {
+                anchor.insert("digest", string(&digest))
+            });
+            format!(
+                "{} anchor 0 digest is not 64 lowercase hex digits",
+                label(tree, "CAbandon")
+            )
+        });
+    }
+    let mut tree = Tree::new("digest-control");
+    let digest = format!("{}abcdef", "0123456789".repeat(5)) + "12345678";
+    first_anchor(&tree, "CAbandon", |anchor| {
+        anchor.insert("digest", string(&digest))
+    });
+    tree.load("load-runner");
+    assert_eq!(
+        tree.check(),
+        ended("tla/check.py cannot be loaded: invalid syntax (check.py, line 1)")
+    );
+    assert!(
+        tree.started(),
+        "a digest of 64 lowercase hex digits passes the registry"
+    );
     registry_row(|tree| {
         let text = "{\"rows\": [], \"models\": [], \"rows\": [], \"models\": []}";
         fs::write(tree.path(REGISTRY), text).expect("the registry is written");

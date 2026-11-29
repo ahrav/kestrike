@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::json::{Object, UniqueError, Value};
-use crate::text::{Text, text};
+use crate::text::{Text, is_space, newlines, text};
 
 const REGISTRY: &str = "verification/models/links.json";
 const KINDS: [&str; 1] = [ACTION];
@@ -66,9 +66,8 @@ pub(super) fn read(root: &Path) -> Result<Registry, Text> {
 /// object key is a parse error whose reason lists that object's repeated keys, sorted, as Python's
 /// `repr` of a list.
 fn parsed(root: &Path) -> Result<Value, String> {
-    let bytes = std::fs::read(root.join(REGISTRY)).map_err(|error| error.to_string())?;
-    let read = String::from_utf8(bytes).map_err(|error| error.utf8_error().to_string())?;
-    match crate::json::parse_unique(&crate::text::newlines(read)) {
+    let read = utf8(&root.join(REGISTRY))?;
+    match crate::json::parse_unique(&read) {
         Ok(value) => Ok(value),
         Err(UniqueError::Syntax(error)) => Err(error.to_string()),
         Err(UniqueError::Repeated(_, keys)) => {
@@ -89,6 +88,7 @@ fn parsed(root: &Path) -> Result<Value, String> {
 
 fn enrolled(models: Vec<Value>) -> Result<Vec<Model>, Text> {
     let mut enrolled: Vec<Model> = Vec::new();
+    let mut paths: BTreeSet<Text> = BTreeSet::new();
     for (at, model) in models.into_iter().enumerate() {
         let label = text!("model ", at);
         let model = shaped(model, &["path", "kinds"], &["path", "kinds"], &label)?;
@@ -114,8 +114,8 @@ fn enrolled(models: Vec<Value>) -> Result<Vec<Model>, Text> {
                 in_order(&KINDS)
             ));
         };
-        let path = text_field(&model, "path", &label)?;
-        if enrolled.iter().any(|known| known.path == path) {
+        let path = text_field(&model, "path", &label)?.clone();
+        if !paths.insert(path.clone()) {
             return Err(text!(REGISTRY, ": model ", path, " is enrolled twice"));
         }
         enrolled.push(Model { path, kinds });
@@ -134,9 +134,9 @@ fn row_of(at: usize, row: Value) -> Result<Row, Text> {
     let keys = ["model", "kind", "name", "anchors", "abstraction", "note"];
     let at_row = text!("row ", at);
     let mut row = shaped(row, &keys, &["model", "kind", "name", "note"], &at_row)?;
-    let model = text_field(&row, "model", &at_row)?;
-    let kind = text_field(&row, "kind", &at_row)?;
-    let name = text_field(&row, "name", &at_row)?;
+    let model = text_field(&row, "model", &at_row)?.clone();
+    let kind = text_field(&row, "kind", &at_row)?.clone();
+    let name = text_field(&row, "name", &at_row)?.clone();
     text_field(&row, "note", &at_row)?;
     let label = text!("row ", at, " (", model, " ", kind, " ", name, ")");
     let abstraction = row.get("abstraction").is_some();
@@ -227,11 +227,19 @@ fn shaped(value: Value, keys: &[&str], required: &[&str], label: &Text) -> Resul
     }
 }
 
-fn text_field(object: &Object, key: &str, label: &Text) -> Result<Text, Text> {
+fn text_field<'a>(object: &'a Object, key: &str, label: &Text) -> Result<&'a Text, Text> {
     match object.get(key) {
-        Some(Value::String(text)) if !text.strip().is_empty() => Ok(text.clone()),
+        Some(Value::String(text)) if text.code_points().any(|code| !is_space(code)) => Ok(text),
         _ => Err(text!(REGISTRY, ": ", label, " has no ", key, " text")),
     }
+}
+
+/// `utf8` reads `path` as strict UTF-8 with `\r\n` and `\r` as `\n`. Its error is the read's
+/// `io::Error` text or the decode's `Utf8Error` text.
+pub(super) fn utf8(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let read = String::from_utf8(bytes).map_err(|error| error.utf8_error().to_string())?;
+    Ok(newlines(read))
 }
 
 fn listed(names: &[&str]) -> String {

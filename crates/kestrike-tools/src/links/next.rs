@@ -32,11 +32,17 @@ pub(super) fn unquoted(body: &[u32]) -> Vec<u32> {
     let mut out = Vec::with_capacity(body.len());
     let mut at = 0;
     while at < body.len() {
-        if body[at] == QUOTE
-            && let Some(close) = closing(body, at + 1)
-        {
-            out.push(u32::from(' '));
-            at = close + 1;
+        if body[at] == QUOTE {
+            match closing(body, at + 1) {
+                Ok(close) => {
+                    out.push(u32::from(' '));
+                    at = close + 1;
+                }
+                Err(failed) => {
+                    out.extend_from_slice(&body[at..failed]);
+                    at = failed;
+                }
+            }
             continue;
         }
         out.push(body[at]);
@@ -45,19 +51,23 @@ pub(super) fn unquoted(body: &[u32]) -> Vec<u32> {
     out
 }
 
-/// `closing` returns the offset of the closing `"`, with `at` just past the opening one.
-fn closing(body: &[u32], mut at: usize) -> Option<usize> {
+/// `closing` returns `Ok` with the offset of the closing `"`, with `at` just past the opening one,
+/// or `Err` with the offset where the scan stopped: a backslash before a line feed, or the end of
+/// `body`.
+fn closing(body: &[u32], mut at: usize) -> Result<usize, usize> {
     loop {
-        let code = *body.get(at)?;
+        let Some(&code) = body.get(at) else {
+            return Err(body.len());
+        };
         if code == QUOTE {
-            return Some(at);
+            return Ok(at);
         }
         if code == BACKSLASH {
-            let escaped = *body.get(at + 1)?;
-            if escaped == u32::from('\n') {
-                return None;
+            match body.get(at + 1) {
+                None => return Err(body.len()),
+                Some(&escaped) if escaped == u32::from('\n') => return Err(at),
+                Some(_) => at += 2,
             }
-            at += 2;
         } else {
             at += 1;
         }

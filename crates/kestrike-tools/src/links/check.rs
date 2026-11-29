@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::anchor::{Across, anchor};
 use super::next;
-use super::registry::{self, ACTION, Registry};
+use super::registry::{self, ACTION, Model, Registry};
 use super::{Definitions, Failed, Failure, Links, Started, start};
 use crate::text::{Text, text};
 
@@ -38,11 +38,11 @@ impl Asker<'_> {
         if (self.stop)() {
             return Err(End::Stopped);
         }
-        call(&mut self.links).map_err(|failure| End::Line(stopped(&failure)))
+        call(&mut self.links).map_err(|failure| End::Line(child_failed(&failure)))
     }
 }
 
-fn stopped(failure: &Failure) -> Text {
+fn child_failed(failure: &Failure) -> Text {
     text!("the check stopped: ", failure.0)
 }
 
@@ -81,7 +81,7 @@ pub fn check(
         Ok(Started::Unrendered { class, text, .. }) => {
             return Outcome::Ended(raised(&class, &text));
         }
-        Err(failure) => return Outcome::Ended(stopped(&failure)),
+        Err(failure) => return Outcome::Ended(child_failed(&failure)),
     };
     let mut asker = Asker { links, stop };
     let judged = judge(root, &registry, &mut asker);
@@ -89,7 +89,7 @@ pub fn check(
     match (judged, closed) {
         (Err(End::Stopped), _) => Outcome::Stopped,
         (Err(End::Line(line)), _) => Outcome::Ended(line),
-        (Ok(_), Err(failure)) => Outcome::Ended(stopped(&failure)),
+        (Ok(_), Err(failure)) => Outcome::Ended(child_failed(&failure)),
         (Ok(refusals), Ok(())) => Outcome::Refused(refusals),
     }
 }
@@ -107,13 +107,9 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
             ));
             continue;
         };
-        let read = std::fs::read(root.join(&file))
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| {
-                String::from_utf8(bytes).map_err(|error| error.utf8_error().to_string())
-            });
+        let read = registry::utf8(&root.join(&file));
         let model_text = match read {
-            Ok(read) => Text::from(crate::text::newlines(read)),
+            Ok(read) => Text::from(read),
             Err(reason) => return Err(End::Line(text!(path, " cannot be read: ", reason))),
         };
         let Some((body, defined)) = actions(asker, &model_text)? else {
@@ -157,9 +153,14 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
     }
     let mut seen: BTreeMap<(Text, Text, Text), usize> = BTreeMap::new();
     let mut across = Across::default();
+    let enrolled: BTreeMap<&Text, &Model> = registry
+        .models
+        .iter()
+        .map(|model| (&model.path, model))
+        .collect();
     for row in &registry.rows {
         let label = text!(row.model, " ", row.kind, " ", row.name);
-        let Some(model) = registry.models.iter().find(|model| model.path == row.model) else {
+        let Some(model) = enrolled.get(&row.model) else {
             refusals.push(text!(label, ": the row's model is not enrolled"));
             continue;
         };
@@ -223,7 +224,9 @@ fn inside(root: &Path, path: &Text) -> Option<(Text, OsString)> {
     }
     let file = path.to_os().filter(|file| !file.as_bytes().contains(&0))?;
     let resolved = crate::paths::resolve(&root.join(&file)).ok()?;
-    resolved.starts_with(root).then_some((name, file))
+    let same_root = crate::paths::root(resolved.as_os_str().as_bytes())
+        == crate::paths::root(root.as_os_str().as_bytes());
+    (same_root && resolved.starts_with(root)).then_some((name, file))
 }
 
 type NextBody = (Vec<u32>, BTreeSet<Text>);

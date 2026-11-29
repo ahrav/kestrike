@@ -1,10 +1,8 @@
 use std::fs;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-use kestrike_tools::json::Value;
 use kestrike_tools::links::Outcome;
 
-use super::support::{ALL, MODEL, Scratch, Tree, ended, lines, string};
+use super::support::{ALL, MODEL, Scratch, Tree, ended, lines, object, string};
 
 #[test]
 fn a_failed_step_of_identifiers_ends_the_check_with_its_class() {
@@ -82,32 +80,17 @@ fn a_child_that_exits_other_than_0_at_the_close_ends_a_passing_check() {
     tree.asked();
 }
 
-fn enroll(tree: &Tree, path: &str) {
-    let mut data = tree.registry();
-    let Value::Object(object) = &mut data else {
-        panic!("the registry is an object");
-    };
-    let Some(Value::Array(models)) = object.get_mut("models") else {
-        panic!("the registry holds models");
-    };
-    let mut enrolled = kestrike_tools::json::Object::new();
-    enrolled.insert("path", string(path));
-    enrolled.insert("kinds", Value::Array(vec![string("action")]));
-    models.push(Value::Object(enrolled));
-    tree.write_registry(&data);
-}
-
 #[test]
 fn a_model_path_with_a_nul_reads_as_outside_the_tree() {
     let mut tree = Tree::new("nul");
-    enroll(&tree, "tla/\u{0}.tla");
+    tree.enroll(string("tla/\u{0}.tla"), false);
     tree.models("runner", &ALL);
     let refusal = "tla/\u{0}.tla: an enrolled model must be named tla/<file> and lie in tla/ of the tree, where \
                    tla/check.py reads its models";
     assert_eq!(tree.check(), lines(&[refusal]));
     tree.asked();
     let mut control = Tree::new("nul-control");
-    enroll(&control, "tla/Absent.tla");
+    control.enroll(string("tla/Absent.tla"), false);
     control.models("runner", &ALL);
     assert_eq!(
         control.check(),
@@ -141,51 +124,52 @@ fn a_runner_that_does_not_load_beside_a_model_that_is_no_utf8_gives_the_load_lin
     tree.asked();
 }
 
-fn field_22(stat: &str) -> Option<String> {
-    let (_, fields) = stat.rsplit_once(')')?;
+fn field_22(stat: &[u8]) -> Option<String> {
+    let close = stat.iter().rposition(|&byte| byte == b')')?;
+    let fields = std::str::from_utf8(&stat[close + 1..]).ok()?;
     fields.split_whitespace().nth(19).map(str::to_owned)
 }
 
-fn start_time(pid: &str) -> Option<String> {
-    field_22(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+fn start_time(pid: u32) -> Option<String> {
+    match fs::read(format!("/proc/{pid}/stat")) {
+        Ok(stat) => Some(field_22(&stat).expect("the process record holds its start time")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("the process record of {pid} reads: {error}"),
+    }
 }
 
-fn stopped_behind_the_first_request(tree: &Tree) {
-    let calls = AtomicUsize::new(0);
-    let held = std::sync::Mutex::new(None);
-    let read = |name: &str| {
-        fs::read_to_string(tree.scratch.0.join(name)).expect("the stand-in's record reads")
-    };
+fn stopped_before(tree: &Tree, request: usize) {
+    let mut calls = 0_usize;
+    let mut held = None;
+    let read =
+        |name: &str| fs::read(tree.scratch.0.join(name)).expect("the stand-in's record reads");
     let outcome = tree.check_with(&mut || {
-        if calls.fetch_add(1, Ordering::SeqCst) < 2 {
+        calls += 1;
+        if calls <= request {
             return false;
         }
-        let pid = read("pid").trim().to_owned();
+        let pid: u32 = String::from_utf8(read("pid"))
+            .expect("the process id is text")
+            .trim()
+            .parse()
+            .expect("the stand-in recorded a process id");
         let started = field_22(&read("stat")).expect("the stand-in recorded its start time");
         assert_eq!(
-            start_time(&pid),
+            start_time(pid),
             Some(started.clone()),
             "the idle child is found"
         );
-        *held.lock().expect("the record locks") = Some((pid, started));
+        held = Some((pid, started));
         true
     });
     assert_eq!(outcome, Outcome::Stopped);
     assert_eq!(
-        calls.load(Ordering::SeqCst),
-        3,
+        calls,
+        request + 1,
         "the probe is asked before the start and each request"
     );
-    let (pid, started) = held
-        .lock()
-        .expect("the record locks")
-        .take()
-        .expect("the probe said stop");
-    assert_ne!(
-        start_time(&pid),
-        Some(started),
-        "the closed child is reaped"
-    );
+    let (pid, started) = held.expect("the probe said stop");
+    assert_ne!(start_time(pid), Some(started), "the closed child is reaped");
     assert!(
         tree.ended_at_input_end(),
         "the stopped check closed the child's input"
@@ -196,7 +180,7 @@ fn stopped_behind_the_first_request(tree: &Tree) {
 fn a_probe_that_says_stop_behind_the_first_request_closes_and_reaps_the_child() {
     let mut tree = Tree::new("stop");
     tree.exchange("Lifecycle", &["definitions"]);
-    stopped_behind_the_first_request(&tree);
+    stopped_before(&tree, 2);
     tree.asked();
 }
 
@@ -205,8 +189,93 @@ fn a_stopped_check_whose_child_exits_other_than_0_is_still_stopped() {
     let mut tree = Tree::new("stop-exit");
     tree.env.push(("LINKS_EXIT".into(), "3".into()));
     tree.exchange("Lifecycle", &["definitions"]);
-    stopped_behind_the_first_request(&tree);
+    stopped_before(&tree, 2);
     tree.asked();
+}
+
+#[test]
+fn a_probe_that_says_stop_before_each_request_sends_the_requests_before_it_alone() {
+    let mut full = Tree::new("stop-each-control");
+    full.models("runner", &ALL);
+    let expected = full.expected();
+    assert_eq!(expected.len(), 9);
+    for request in 1..=expected.len() {
+        let mut tree = Tree::new("stop-each");
+        tree.models("runner", &ALL);
+        stopped_before(&tree, request);
+        assert_eq!(tree.requests(), expected[..request - 1], "{request}");
+    }
+    assert_eq!(full.check(), lines(&[]));
+    full.asked();
+}
+
+#[test]
+fn a_line_that_ends_the_check_stands_where_the_close_then_fails() {
+    let mut tree = Tree::new("line-then-close");
+    tree.env.push(("LINKS_EXIT".into(), "3".into()));
+    fs::write(tree.path("tla/Identity.tla"), b"\xff").expect("the model is written");
+    tree.models("runner", &ALL[..1]);
+    assert_eq!(
+        tree.check(),
+        ended("tla/Identity.tla cannot be read: invalid utf-8 sequence of 1 bytes from index 0")
+    );
+    tree.asked();
+    assert!(tree.ended_at_input_end());
+    let breach = Tree::new("breach-under-stop");
+    let at = breach.index("Done");
+    breach.change_row("Done", |rows, at| {
+        object(&mut rows[at]).remove("note");
+    });
+    let mut calls = 0_usize;
+    let outcome = breach.check_with(&mut || {
+        calls += 1;
+        true
+    });
+    assert_eq!(
+        outcome,
+        ended(&format!(
+            "verification/models/links.json: row {at} is not an object with ['kind', 'model', 'name', \
+             'note'] among ['abstraction', 'anchors', 'kind', 'model', 'name', 'note']"
+        ))
+    );
+    assert_eq!(calls, 0);
+    breach.unstarted();
+    let control = Tree::new("breach-under-stop-control");
+    let mut calls = 0_usize;
+    let outcome = control.check_with(&mut || {
+        calls += 1;
+        true
+    });
+    assert_eq!(outcome, Outcome::Stopped);
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn an_answer_that_is_no_json_or_of_another_number_ends_the_check_in_place_of_the_refusals() {
+    for (answer, sentence) in [
+        (
+            "not json",
+            "an answer of `python3` is no JSON: expected a value at byte 0",
+        ),
+        (
+            "{\"n\": 7, \"ok\": null}",
+            "an answer of `python3` has another number than its request's",
+        ),
+    ] {
+        let mut tree = Tree::new("raw");
+        tree.env.push(("LINKS_HOLD".into(), "1".into()));
+        tree.edit(MODEL, "\nNext ==\n", "\nStep ==\n");
+        tree.model("no-next");
+        tree.raw("Identity", "definitions", answer);
+        assert_eq!(
+            tree.check(),
+            ended(&format!(
+                "the check stopped: {sentence}; the module sent SIGKILL to `python3` and reaped it"
+            )),
+            "{answer}"
+        );
+        tree.asked();
+    }
 }
 
 #[test]
@@ -280,12 +349,12 @@ fn a_close_that_fails_behind_refusals_ends_the_check_in_their_place() {
 fn the_probe_is_asked_before_the_start_and_before_each_request() {
     let mut tree = Tree::new("probe-count");
     tree.models("runner", &ALL);
-    let calls = AtomicUsize::new(0);
+    let mut calls = 0_usize;
     let outcome = tree.check_with(&mut || {
-        calls.fetch_add(1, Ordering::SeqCst);
+        calls += 1;
         false
     });
     assert_eq!(outcome, lines(&[]));
     tree.asked();
-    assert_eq!(calls.load(Ordering::SeqCst), 1 + tree.requests().len());
+    assert_eq!(calls, 1 + tree.requests().len());
 }

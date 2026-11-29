@@ -1,6 +1,6 @@
 use kestrike_tools::json::Value;
 
-use super::support::{ALL, MODEL, Tree, lines, object, string};
+use super::support::{ALL, MODEL, OUTSIDE, Tree, ended, lines, models_of, object, rows, string};
 
 #[test]
 fn sandbox_passes() {
@@ -230,11 +230,7 @@ fn row_of_a_model_that_is_not_enrolled() {
 fn rows_are_matched_to_actions_of_their_own_model() {
     let mut tree = Tree::new("moved");
     let mut data = tree.registry();
-    let rows = match object(&mut data).get_mut("rows") {
-        Some(Value::Array(rows)) => rows,
-        _ => panic!("the registry holds rows"),
-    };
-    let done = rows
+    let done = rows(&mut data)
         .iter_mut()
         .find(|row| match row {
             Value::Object(row) => {
@@ -272,8 +268,6 @@ fn row_of_a_kind_the_model_does_not_enroll() {
     );
 }
 
-const OUTSIDE: &str = ": an enrolled model must be named tla/<file> and lie in tla/ of the tree, where tla/check.py reads its models";
-
 #[test]
 fn model_outside_tla() {
     let outside = super::support::Scratch::new("outside");
@@ -292,17 +286,7 @@ fn model_outside_tla() {
         "tla/../tla/Lifecycle.tla",
     ] {
         let mut tree = Tree::new("outside");
-        let mut data = tree.registry();
-        match object(&mut data).get_mut("models") {
-            Some(Value::Array(models)) => {
-                let mut enrolled = kestrike_tools::json::Object::new();
-                enrolled.insert("path", string(model));
-                enrolled.insert("kinds", Value::Array(vec![string("action")]));
-                models.push(Value::Object(enrolled));
-            }
-            _ => panic!("the registry holds models"),
-        }
-        tree.write_registry(&data);
+        tree.enroll(string(model), false);
         tree.models("runner", &ALL);
         assert_eq!(
             tree.check(),
@@ -349,7 +333,7 @@ fn a_coverage_name_that_is_no_text_ends_the_check_at_the_cases_line() {
     tree.cases("runner-number", "Lifecycle.tla");
     assert_eq!(
         tree.check(),
-        super::support::ended("tla/check.py cannot list its cases: a coverage name is a int")
+        ended("tla/check.py cannot list its cases: a coverage name is a int")
     );
     tree.asked();
 }
@@ -370,7 +354,7 @@ fn empty_anchor_list() {
             "verification/models/links.json: row {} (tla/Lifecycle.tla action {name}) anchors are not a non-empty list",
             tree.index(name)
         );
-        assert_eq!(tree.check(), super::support::ended(&refusal), "{name}");
+        assert_eq!(tree.check(), ended(&refusal), "{name}");
         tree.unstarted();
     }
     super::support::passing_control("empty-control");
@@ -392,7 +376,7 @@ fn registry_that_drops_the_lifecycle_enrollment() {
         tree.write_registry(&Value::Object(data));
         assert_eq!(
             tree.check(),
-            super::support::ended(
+            ended(
                 "verification/models/links.json: tla/Lifecycle.tla is not enrolled for action rows"
             )
         );
@@ -404,32 +388,19 @@ fn registry_that_drops_the_lifecycle_enrollment() {
 #[test]
 fn a_registry_breach_starts_no_child() {
     let tree = Tree::new("breach");
+    let at = tree.index("Done");
     tree.change_row("Done", |rows, at| {
         object(&mut rows[at]).remove("note");
     });
-    assert!(matches!(
+    assert_eq!(
         tree.check(),
-        kestrike_tools::links::Outcome::Ended(_)
-    ));
+        ended(&format!(
+            "verification/models/links.json: row {at} is not an object with ['kind', 'model', 'name', \
+             'note'] among ['abstraction', 'anchors', 'kind', 'model', 'name', 'note']"
+        ))
+    );
     tree.unstarted();
-    let mut control = Tree::new("breach-control");
-    control.models("runner", &ALL);
-    assert_eq!(control.check(), lines(&[]));
-    control.asked();
-}
-
-fn enroll(tree: &Tree, path: Value) {
-    let mut data = tree.registry();
-    match object(&mut data).get_mut("models") {
-        Some(Value::Array(models)) => {
-            let mut enrolled = kestrike_tools::json::Object::new();
-            enrolled.insert("path", path);
-            enrolled.insert("kinds", Value::Array(vec![string("action")]));
-            models.push(Value::Object(enrolled));
-        }
-        _ => panic!("the registry holds models"),
-    }
-    tree.write_registry(&data);
+    super::support::passing_control("breach-control");
 }
 
 #[test]
@@ -465,7 +436,7 @@ fn the_path_rule_reads_dots_and_surrogates_as_the_name_test_and_the_encoding_giv
     ];
     for (path, expected) in rows {
         let mut tree = Tree::new("dots");
-        enroll(&tree, Value::String(path.clone()));
+        tree.enroll(Value::String(path.clone()), false);
         tree.models("runner", &ALL);
         assert_eq!(tree.check(), expected, "{path:?}");
         tree.asked();
@@ -476,13 +447,10 @@ fn the_path_rule_reads_dots_and_surrogates_as_the_name_test_and_the_encoding_giv
 fn refusals_of_several_models_and_names_come_sorted() {
     let mut tree = Tree::new("sorted-rows");
     let mut data = tree.registry();
-    match object(&mut data).get_mut("rows") {
-        Some(Value::Array(rows)) => rows.retain(|row| match row {
-            Value::Object(row) => !matches!(row.get("name"), Some(name) if ["CExpire", "CAbandon", "Admit"].iter().any(|gone| *name == string(gone))),
-            _ => true,
-        }),
-        _ => panic!("the registry holds rows"),
-    }
+    rows(&mut data).retain(|row| match row {
+        Value::Object(row) => !matches!(row.get("name"), Some(name) if ["CExpire", "CAbandon", "Admit"].iter().any(|gone| *name == string(gone))),
+        _ => true,
+    });
     tree.write_registry(&data);
     tree.models("runner", &ALL);
     assert_eq!(
@@ -536,6 +504,11 @@ fn literals_bounds_and_word_edges_of_next_read_as_their_rules_give() {
         "    \\/ Done\n\nSpec ==",
         concat!(
             "    \\/ Done\n",
+            "    \\/ ( [ ] )\n",
+            "    \\/\t\n",
+            "    \\/ (Done /\\ \"a\\\\\" # \"x\")\n",
+            "    \\/ (Done /\\ \"a\n       b\" # \"x\")\n",
+            "    \\/ (Done /\\ Next # Next)\n",
             "    \\/ (Done /\\ \"a\\\"b\" # \"x\")\n",
             "    \\/ (Done /\\ \"a\\\n       \" # \"x\")\n",
             "    \\/ (Done /\\ \\lorx = \\Ex)\n",
@@ -549,5 +522,139 @@ fn literals_bounds_and_word_edges_of_next_read_as_their_rules_give() {
     tree.cases("runner", "Lifecycle.tla");
     tree.models("runner", &ALL[1..]);
     assert_eq!(tree.check(), lines(&[]));
+    tree.asked();
+}
+
+#[test]
+fn an_action_named_only_in_a_disjunct_that_takes_a_step_stays_an_action() {
+    let mut tree = Tree::new("step-only");
+    tree.edit(
+        MODEL,
+        "    \\/ Done\n\nSpec ==",
+        "    \\/ (Done /\\ UNCHANGED <<c, o>>)\n\nSpec ==",
+    );
+    tree.model("step-only");
+    tree.cases("runner", "Lifecycle.tla");
+    tree.models("runner", &ALL[1..]);
+    assert_eq!(
+        tree.check(),
+        lines(&[
+            "tla/Lifecycle.tla: the disjunct '(Done /\\\\ UNCHANGED <<c, o>>)' of Next names no definition or takes a step of its own"
+        ])
+    );
+    tree.asked();
+}
+
+#[test]
+fn a_disjunct_of_braces_alone_is_asked_and_names_no_definition() {
+    let mut tree = Tree::new("braces");
+    tree.edit(
+        MODEL,
+        "    \\/ Done\n\nSpec ==",
+        "    \\/ Done\n    \\/ {}\n\nSpec ==",
+    );
+    tree.model("braces");
+    tree.cases("runner", "Lifecycle.tla");
+    tree.models("runner", &ALL[1..]);
+    assert_eq!(
+        tree.check(),
+        lines(&[
+            "tla/Lifecycle.tla: the disjunct '{}' of Next names no definition or takes a step of its own"
+        ])
+    );
+    tree.asked();
+}
+
+#[test]
+fn refusals_of_several_rows_come_in_file_order_and_each_row_takes_every_rule() {
+    let mut tree = Tree::new("several-rows");
+    tree.change_row("CSend", |rows, at| {
+        let mut bogus = rows[at].clone();
+        object(&mut bogus).insert("name", string("Bogus"));
+        object(&mut bogus).remove("abstraction");
+        let mut aardvark = rows[at].clone();
+        object(&mut aardvark).insert("name", string("Aardvark"));
+        rows.push(bogus.clone());
+        rows.push(bogus);
+        rows.push(aardvark);
+    });
+    tree.models("runner", &ALL);
+    assert_eq!(
+        tree.check(),
+        lines(&[
+            "tla/Lifecycle.tla action Bogus: the row names no action of tla/Lifecycle.tla",
+            "tla/Lifecycle.tla action Bogus: the row holds neither of an anchor and an abstraction text",
+            "tla/Lifecycle.tla action Bogus: the row names no action of tla/Lifecycle.tla",
+            "tla/Lifecycle.tla action Bogus: two rows name this action",
+            "tla/Lifecycle.tla action Bogus: the row holds neither of an anchor and an abstraction text",
+            "tla/Lifecycle.tla action Aardvark: the row names no action of tla/Lifecycle.tla",
+        ])
+    );
+    tree.asked();
+}
+
+#[test]
+fn refusals_of_one_model_come_in_the_order_of_its_rules_and_the_rows_follow() {
+    let mut tree = Tree::new("several-rules");
+    tree.edit(
+        MODEL,
+        "\\/ CExpire \\/ CAbandon \\/ CClose",
+        "\\/ CExpire \\/ CClose",
+    );
+    tree.change_row("CClose", |rows, at| {
+        rows.remove(at);
+    });
+    tree.model("removed");
+    tree.cases("runner-omits", "Lifecycle.tla");
+    tree.models("runner", &ALL[1..]);
+    assert_eq!(
+        tree.check(),
+        lines(&[
+            "tla/Lifecycle.tla: action CNicReturn of Next is in no completing case's coverage in tla/check.py",
+            "tla/Lifecycle.tla: coverage name CAbandon in tla/check.py is no action of Next",
+            "tla/Lifecycle.tla action CAbandon: the row names no action of tla/Lifecycle.tla",
+            "tla/Lifecycle.tla action CClose: the action has no row",
+        ])
+    );
+    tree.asked();
+}
+
+#[test]
+fn a_registry_with_two_breaches_ends_at_the_first_rule() {
+    let tree = Tree::new("two-breaches");
+    let mut data = tree.registry();
+    models_of(&mut data).retain(|model| match model {
+        Value::Object(model) => model.get("path") != Some(&string(MODEL)),
+        _ => true,
+    });
+    object(&mut rows(&mut data)[0]).remove("note");
+    tree.write_registry(&data);
+    assert_eq!(
+        tree.check(),
+        ended("verification/models/links.json: tla/Lifecycle.tla is not enrolled for action rows")
+    );
+    tree.unstarted();
+    super::support::passing_control("two-breaches-control");
+}
+
+#[test]
+fn a_model_link_that_resolves_under_a_root_of_two_slashes_is_outside_the_tree() {
+    let mut tree = Tree::new("two-slashes");
+    std::os::unix::fs::symlink("loop", tree.path("tla/loop")).expect("the loop is made");
+    let target = format!("loop//{}/tla/Lifecycle.tla", tree.root.display());
+    std::os::unix::fs::symlink(target, tree.path("tla/Twisted.tla")).expect("the link is made");
+    tree.enroll(string("tla/Twisted.tla"), true);
+    tree.models("runner", &ALL);
+    assert_eq!(tree.check(), lines(&[&format!("tla/Twisted.tla{OUTSIDE}")]));
+    tree.asked();
+}
+
+#[test]
+fn a_model_that_links_to_itself_is_outside_the_tree() {
+    let mut tree = Tree::new("self-link");
+    std::os::unix::fs::symlink("Loop.tla", tree.path("tla/Loop.tla")).expect("the link is made");
+    tree.enroll(string("tla/Loop.tla"), true);
+    tree.models("runner", &ALL);
+    assert_eq!(tree.check(), lines(&[&format!("tla/Loop.tla{OUTSIDE}")]));
     tree.asked();
 }

@@ -18,9 +18,10 @@ fn here() -> PathBuf {
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     let text = fs::read_to_string(here().join("recorded.json")).expect("the records read");
-    match json::parse(&text).expect("the records are JSON") {
-        Value::Object(records) => records,
-        _ => panic!("the records are an object"),
+    match json::parse_unique(&text) {
+        Ok(Value::Object(records)) => records,
+        Ok(_) => panic!("the records are an object"),
+        Err(error) => panic!("recorded.json: {error}"),
     }
 });
 
@@ -74,10 +75,13 @@ fn copied(from: &Path, to: &Path) {
     for entry in fs::read_dir(from).expect("the tree lists") {
         let entry = entry.expect("the tree lists");
         let target = to.join(entry.file_name());
-        if entry.file_type().expect("the entry's type reads").is_dir() {
+        let kind = entry.file_type().expect("the entry's type reads");
+        if kind.is_dir() {
             copied(&entry.path(), &target);
-        } else {
+        } else if kind.is_file() {
             fs::copy(entry.path(), &target).expect("the file copies");
+        } else {
+            panic!("{} is no file or directory", entry.path().display());
         }
     }
 }
@@ -138,8 +142,8 @@ impl Tree {
     }
 
     pub(super) fn registry(&self) -> Value {
-        json::parse(&fs::read_to_string(self.path(REGISTRY)).expect("the registry reads"))
-            .expect("the registry is JSON")
+        let text = fs::read_to_string(self.path(REGISTRY)).expect("the registry reads");
+        json::parse_unique(&text).unwrap_or_else(|error| panic!("the registry: {error}"))
     }
 
     pub(super) fn write_registry(&self, data: &Value) {
@@ -205,9 +209,39 @@ impl Tree {
             self.cases(runner, &format!("{name}.tla"));
         }
     }
+
+    pub(super) fn raw(&mut self, record_name: &str, ask: &str, answer: &str) {
+        let entry = record(record_name)[1..]
+            .iter()
+            .find(|entry| *member(member(entry, "request"), "ask") == string(ask))
+            .unwrap_or_else(|| panic!("{record_name} asks no {ask}"));
+        let number = self.exchanges.len() + 1;
+        let request = line(number, member(entry, "request"));
+        self.exchanges.push((request, answer.to_owned()));
+    }
+
+    pub(super) fn enroll(&self, path: Value, first: bool) {
+        let mut data = self.registry();
+        let mut enrolled = Object::new();
+        enrolled.insert("path", path);
+        enrolled.insert("kinds", Value::Array(vec![string("action")]));
+        let models = models_of(&mut data);
+        let at = if first { 0 } else { models.len() };
+        models.insert(at, Value::Object(enrolled));
+        self.write_registry(&data);
+    }
 }
 
-fn rows(data: &mut Value) -> &mut Vec<Value> {
+pub(super) const OUTSIDE: &str = ": an enrolled model must be named tla/<file> and lie in tla/ of the tree, where tla/check.py reads its models";
+
+pub(super) fn models_of(data: &mut Value) -> &mut Vec<Value> {
+    match object(data).get_mut("models") {
+        Some(Value::Array(models)) => models,
+        _ => panic!("the registry holds models"),
+    }
+}
+
+pub(super) fn rows(data: &mut Value) -> &mut Vec<Value> {
     match data {
         Value::Object(object) => match object.get_mut("rows") {
             Some(Value::Array(rows)) => rows,
