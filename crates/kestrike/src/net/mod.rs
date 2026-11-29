@@ -346,6 +346,8 @@ mod upload_source_slot_tests;
 #[cfg(test)]
 mod upload_tests;
 #[cfg(test)]
+mod upload_unknown_tests;
+#[cfg(test)]
 mod upload_untaken_begin_tests;
 #[cfg(test)]
 mod window_tests;
