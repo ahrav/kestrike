@@ -1,10 +1,12 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use kestrike_tools::fis_controller::{
@@ -17,9 +19,9 @@ use super::case::Case;
 use super::clock::Clock;
 use super::ending::Closing;
 use super::episode::{EPISODE, Scene};
-use super::fis::{Fis, Stage};
+use super::fis::{Fis, Service, Stage};
 use super::service::{Run, Seen};
-use super::{hardware_manifest, tree, value};
+use super::{delivered, hardware_manifest, tree, value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum When {
@@ -33,6 +35,7 @@ pub(crate) enum Act {
     Panic,
     Look(PathBuf),
     Plant(PathBuf, PathBuf),
+    Advance(f64),
 }
 
 #[derive(Clone, Debug)]
@@ -78,17 +81,19 @@ pub(crate) struct Tapped<'s> {
     counts: HashMap<String, usize>,
     delivered: &'static Delivered,
     looked: Vec<Option<String>>,
+    fired: Vec<bool>,
 }
 
 impl Tapped<'_> {
     fn act(&mut self, verb: &str, when: When) {
         let count = self.counts.get(verb).copied().unwrap_or(0);
-        let due: Vec<Act> = self
-            .taps
-            .iter()
-            .filter(|tap| tap.verb == verb && tap.count == count && tap.when == when)
-            .map(|tap| tap.act.clone())
-            .collect();
+        let mut due = Vec::new();
+        for (at, tap) in self.taps.iter().enumerate() {
+            if tap.verb == verb && tap.count == count && tap.when == when {
+                self.fired[at] = true;
+                due.push(tap.act.clone());
+            }
+        }
         for act in due {
             match act {
                 Act::Deliver(signal) => self.delivered.deliver(signal),
@@ -99,6 +104,11 @@ impl Tapped<'_> {
                         fs::create_dir_all(directory).expect("the link's directory is made");
                     }
                     std::os::unix::fs::symlink(target, link).expect("the link is planted");
+                }
+                Act::Advance(seconds) => {
+                    self.stage
+                        .clocks()
+                        .advance(Duration::from_secs_f64(seconds));
                 }
             }
         }
@@ -148,9 +158,12 @@ pub(crate) struct Writes {
     pub(crate) signals: Vec<(usize, Signal)>,
     pub(crate) refused: Vec<usize>,
     pub(crate) unsynced: Vec<usize>,
+    pub(crate) unremovable_at: Option<usize>,
+    pub(crate) barred: Cell<bool>,
     pub(crate) marker_signal: Option<(usize, Signal)>,
     pub(crate) marker_writes: RefCell<usize>,
     pub(crate) marker_refused: bool,
+    pub(crate) marker_refused_at: Option<usize>,
     pub(crate) unlstat: Option<PathBuf>,
     pub(crate) refused_paths: Vec<PathBuf>,
     pub(crate) log: RefCell<Vec<String>>,
@@ -187,6 +200,23 @@ impl Writes {
             .count()
     }
 
+    fn bar(&self) {
+        let directory = self.receipt.parent().expect("the receipt has a directory");
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o555))
+            .expect("the directory's mode is set");
+        let probe = directory.join("probe");
+        match File::create(&probe) {
+            Ok(_) => fs::remove_file(&probe).expect("the probe is removed"),
+            Err(_) => self.barred.set(true),
+        }
+    }
+
+    pub(crate) fn unbar(&self) {
+        let directory = self.receipt.parent().expect("the receipt has a directory");
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o755))
+            .expect("the directory's mode is set");
+    }
+
     fn deliver(&self, signal: Signal) {
         self.delivered
             .expect("a case that delivers a signal names its store")
@@ -210,6 +240,9 @@ impl Files for Writes {
                     self.deliver(*signal);
                 }
             }
+            if self.unremovable_at == Some(write) {
+                self.bar();
+            }
             if self.refused.contains(&write) {
                 return Err(io::Error::from_raw_os_error(libc::ENOSPC));
             }
@@ -225,7 +258,7 @@ impl Files for Writes {
             {
                 self.deliver(signal);
             }
-            if self.marker_refused {
+            if self.marker_refused || self.marker_refused_at == Some(write) {
                 return Err(io::Error::from_raw_os_error(libc::ENOSPC));
             }
         }
@@ -349,8 +382,57 @@ fn shown(value: Option<&Value>, key: &str, section: &Object) -> String {
     }
 }
 
-pub(crate) fn store() -> &'static Delivered {
-    Box::leak(Box::new(Delivered::new()))
+pub(crate) type Hook = Box<dyn FnMut(&str, &[OsString], Duration, &Seen) -> Option<Option<Value>>>;
+
+#[derive(Default)]
+pub(crate) struct Served {
+    pub(crate) hook: Option<Hook>,
+    pub(crate) lost: Option<&'static str>,
+    pub(crate) unwritten: bool,
+    pub(crate) stale: bool,
+    pub(crate) out_broken: bool,
+    pub(crate) err_broken: bool,
+}
+
+#[derive(Default)]
+struct Sink {
+    bytes: Vec<u8>,
+    broken: bool,
+}
+
+impl io::Write for Sink {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.broken {
+            return Err(io::Error::from_raw_os_error(libc::EPIPE));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn standing(path: &Path) -> Option<Vec<u8>> {
+    match fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(_) if path.is_dir() => None,
+        Err(error) => panic!("the entry at {} reads: {error}", path.display()),
+    }
+}
+
+fn partials(directory: &Path) -> Vec<OsString> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => panic!("the directory {} lists: {error}", directory.display()),
+    };
+    entries
+        .map(|entry| entry.expect("the entry reads").file_name())
+        .filter(|name| name.to_string_lossy().ends_with(".json.partial"))
+        .collect()
 }
 
 impl Scene {
@@ -386,15 +468,74 @@ impl Scene {
         self.closed_unheld(run, taps, files)
     }
 
+    pub(crate) fn unwritten_over(
+        &mut self,
+        run: Run,
+        taps: Vec<Tap>,
+        files: &impl Files,
+    ) -> Closed {
+        let served = Served {
+            unwritten: true,
+            ..Served::default()
+        };
+        self.served_over(run, taps, files, served)
+    }
+
+    pub(crate) fn served_over(
+        &mut self,
+        run: Run,
+        taps: Vec<Tap>,
+        files: &impl Files,
+        served: Served,
+    ) -> Closed {
+        let closing = run
+            .closing
+            .clone()
+            .unwrap_or_else(|| Closing::of(&run.lane));
+        self.close(closing);
+        self.closed_served(run, taps, files, served)
+    }
+
     pub(crate) fn closed_unheld(&mut self, run: Run, taps: Vec<Tap>, files: &impl Files) -> Closed {
+        self.closed_served(run, taps, files, Served::default())
+    }
+
+    pub(crate) fn closed_served(
+        &mut self,
+        run: Run,
+        taps: Vec<Tap>,
+        files: &impl Files,
+        served: Served,
+    ) -> Closed {
         let _ = self.plane.clock.clone().patient();
         let delivered = match run.signal {
             Some((_, _, delivered)) => delivered,
-            None => self.signals.unwrap_or_else(store),
+            None => self.signals.unwrap_or_else(delivered),
         };
         let mut fis: Fis = self.fis(run.plan, run.lane);
         fis.signal = run.signal;
-        let (seen, service) = run.aws.service(self.plane.clock.clone());
+        let (seen, mut inner) = run.aws.service(self.plane.clock.clone());
+        let held = Rc::clone(&seen);
+        let Served {
+            mut hook,
+            lost,
+            unwritten,
+            stale,
+            out_broken,
+            err_broken,
+        } = served;
+        let service: Service = Box::new(move |words: &[OsString], limit: Duration| {
+            let verb = words[1].to_string_lossy().into_owned();
+            let looked = match hook.as_mut() {
+                Some(hook) => hook(&verb, words, limit, &held.borrow()),
+                None => None,
+            };
+            let answer = looked.or_else(|| inner(words, limit));
+            match answer {
+                Some(Some(_)) if lost == Some(verb.as_str()) => Some(None),
+                answer => answer,
+            }
+        });
         fis.service = Some(service);
         for _ in 0..2 {
             self.plane.judges.answer(Judged::Reasons(Vec::new()));
@@ -435,7 +576,16 @@ impl Scene {
             profiles_sha256: self.profiles_sha256.as_deref(),
         };
         let manifest = check_manifest(&self.profiles).expect("the scene's profiles are admitted");
-        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut out = Sink {
+            broken: out_broken,
+            ..Sink::default()
+        };
+        let mut err = Sink {
+            broken: err_broken,
+            ..Sink::default()
+        };
+        let mut expected = None;
+        let fired = vec![false; taps.len()];
         let mut tapped = Tapped {
             stage: Stage {
                 plane: &mut self.plane,
@@ -445,6 +595,7 @@ impl Scene {
             counts: HashMap::new(),
             delivered,
             looked: Vec::new(),
+            fired,
         };
         let result = episode(
             &mut tapped,
@@ -458,7 +609,11 @@ impl Scene {
             &mut err,
         )
         .map(|(code, section)| {
-            let Value::Object(receipt) = section.receipt() else {
+            let receipt = section.receipt();
+            let mut text = kestrike_tools::json::indented(&receipt).unwrap_or_default();
+            text.push('\n');
+            expected = Some(text);
+            let Value::Object(receipt) = receipt else {
                 unreachable!("a receipt is an object");
             };
             let Some(Value::Object(members)) = receipt.get("fis") else {
@@ -467,23 +622,26 @@ impl Scene {
             (code, members.clone())
         });
         let looked = std::mem::take(&mut tapped.looked);
-        let stray: Vec<_> = fs::read_dir(self.path("artifacts"))
-            .map(|entries| {
-                entries
-                    .filter_map(|entry| entry.ok().map(|entry| entry.file_name()))
-                    .filter(|name| name.to_string_lossy().ends_with(".json.partial"))
-                    .collect()
-            })
-            .unwrap_or_default();
-        assert!(stray.is_empty(), "no partial receipt stays: {stray:?}");
+        let unfired: Vec<&Tap> = tapped
+            .taps
+            .iter()
+            .zip(&tapped.fired)
+            .filter_map(|(tap, fired)| (!fired).then_some(tap))
+            .collect();
+        assert!(unfired.is_empty(), "each planted tap fires: {unfired:?}");
+        let stray = partials(&self.path("artifacts"));
+        assert!(
+            stale || stray.is_empty(),
+            "no partial receipt stays: {stray:?}"
+        );
         let receipt_path = self.receipt_path();
         let marker_path = self.marker();
         let closed = Closed {
             result,
-            out: String::from_utf8(out).expect("the verdict line is UTF-8"),
-            err: String::from_utf8(err).expect("the receipt's line is UTF-8"),
-            receipt: fs::read(&receipt_path).ok(),
-            marker: fs::read(&marker_path).ok(),
+            out: String::from_utf8(out.bytes).expect("the verdict line is UTF-8"),
+            err: String::from_utf8(err.bytes).expect("the receipt's line is UTF-8"),
+            receipt: standing(&receipt_path),
+            marker: standing(&marker_path),
             marker_path,
             calls: fis.calls(),
             seen: seen.borrow().clone(),
@@ -491,16 +649,23 @@ impl Scene {
             deleted: fis.sent("delete-experiment-template", "--id"),
             looked,
         };
-        if closed.result.is_ok() && closed.receipt.is_some() {
-            let sorted = |section: &Object| {
-                kestrike_tools::json::indented(&Value::Object(section.clone()))
-                    .expect("the section has a JSON form")
-            };
-            assert_eq!(
-                sorted(&closed.written()),
-                sorted(closed.section()),
-                "the receipt on disk holds the section returned"
-            );
+        if closed.result.is_ok() && !stale {
+            if unwritten {
+                assert!(
+                    closed.receipt.is_none(),
+                    "a receipt whose write failed stands at no name: {closed:?}"
+                );
+            } else {
+                let bytes = closed
+                    .receipt
+                    .as_ref()
+                    .expect("an episode that returns a code leaves its receipt");
+                assert_eq!(
+                    String::from_utf8_lossy(bytes),
+                    expected.expect("the returned section has a JSON form"),
+                    "the receipt's bytes are the returned section's, indented, and one line feed"
+                );
+            }
         }
         closed
     }
