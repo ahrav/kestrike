@@ -106,6 +106,8 @@ pub use placement::PlacementRefusal;
 pub(crate) use placement::place;
 #[cfg(test)]
 mod placement_tests;
+#[cfg(test)]
+mod queue_full_tick_tests;
 mod read;
 #[cfg(test)]
 mod read_ahead_tests;
@@ -123,6 +125,8 @@ mod readiness_tests;
 mod ready;
 #[cfg(kani)]
 mod ready_kani;
+#[cfg(test)]
+mod ready_read_done_bound_tests;
 #[cfg(test)]
 mod removed_slot_tests;
 #[cfg(test)]
@@ -168,6 +172,8 @@ mod warm_named_capture_tests;
 #[cfg(test)]
 mod withheld_report_gate_tests;
 mod write;
+#[cfg(test)]
+mod write_charge_tests;
 #[cfg(test)]
 pub(crate) mod write_guard;
 #[cfg(test)]

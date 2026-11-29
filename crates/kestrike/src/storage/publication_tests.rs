@@ -4,11 +4,13 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Barrier, Mutex};
 
 use super::admission::{Admitted, Decision};
+use super::attempt::BeginError;
 use super::attempt_tests::{begin, departed, gate, invalidate, live, records, revoked, service};
 use super::budget::WorkBudget;
 use super::claim_exit_tests::{FREE, RETIRED, conserved_after_service, conserved_at};
 use super::fill::Record;
 use super::finalize::FinalizeError;
+use super::gate::GateError;
 use super::image::NO_RECORD;
 use super::join_tests::FOLLOWERS;
 use super::lease::{Credit, CreditError, reserve_credit, reserve_shared_credits, return_credit};
@@ -909,9 +911,14 @@ fn every_unwind_cut_leaves_a_known_owner_or_fixed_custody() {
         let k = key(1);
         let incumbent = publish(&storage, &mut dev, &k, &[1; 20]).unwrap();
         let inc = incumbent.id();
+        assert_ne!(inc.slot_index(), NO_RECORD, "premise: {case}");
         drain(&storage);
         ticks(&storage, &[Some(if refused { 10 * SECOND } else { 1 })]);
         let stable = sequence(&storage);
+        assert!(
+            stable.is_multiple_of(2) && stable < TERMINAL,
+            "premise: a stable sequence: {case}"
+        );
         let fill = filled(&storage, &mut dev, &k, &[2; 20]);
         let serial = fill.serial();
         let candidate = fill.id();
@@ -924,7 +931,11 @@ fn every_unwind_cut_leaves_a_known_owner_or_fixed_custody() {
         assert_eq!(CUT.with(std::cell::Cell::get), None, "{case}");
 
         let poisoned = !matches!(cut, BeforeGate | ReleasedPreRetirement);
-        assert_eq!(gate(&storage).try_lock().is_err(), poisoned, "{case}");
+        assert_eq!(
+            gate(&storage).try_lock().err(),
+            poisoned.then_some(GateError::Poisoned),
+            "{case}"
+        );
         let odd = matches!(cut, AfterOdd | MidStores);
         let committed = matches!(
             cut,
@@ -938,6 +949,7 @@ fn every_unwind_cut_leaves_a_known_owner_or_fixed_custody() {
             stable + u64::from(odd) + 2 * u64::from(committed)
         };
         assert_eq!(sequence(&storage), expected, "{case}");
+        assert_eq!(report(&storage, 0).terminal, terminal, "{case}");
 
         let expected_phase = match cut {
             BeforeGate | HeldPreCustody | SettledPreRelease | ReleasedPreRetirement => phase::NONE,
@@ -996,6 +1008,13 @@ fn every_unwind_cut_leaves_a_known_owner_or_fixed_custody() {
         }
         drop(reader);
         if poisoned {
+            // A poisoned gate refuses a later fill of another key as `Contended`: a grant takes the shard
+            // gate and reads no sequence, so the refusal says nothing of the bracket.
+            assert_eq!(
+                begin(&storage, &key(2)).err(),
+                Some(BeginError::Contended),
+                "{case}"
+            );
             assert_eq!(
                 storage.service_fills(SHARD, TRIES, &mut budget()).err(),
                 Some(FillServiceError::Poisoned),
@@ -1016,6 +1035,54 @@ fn every_unwind_cut_leaves_a_known_owner_or_fixed_custody() {
                 "{case}"
             );
         }
+    }
+}
+
+/// The control of [`every_unwind_cut_leaves_a_known_owner_or_fixed_custody`]: the same two publications
+/// with no cut. The one that commits returns its lease and the one whose in-bracket sample is at the
+/// deadline refuses `Expired`; both settle, so the sequence is even at the stable value plus two, the shard
+/// is not terminal, the gate is free, custody is empty, and a lookup of the key, a fill of another key and
+/// the fill service all proceed.
+#[test]
+fn the_same_publications_without_a_cut_settle_and_leave_the_shard_stable() {
+    for (refused, returned) in [(false, Ok(())), (true, Err(FillPublishError::Expired))] {
+        let case = format!("refused={refused}");
+        let storage = ready_with(2, 16, 8);
+        let buffers = arena();
+        let mut dev = Device::new(&storage, &buffers);
+        let k = key(1);
+        let incumbent = publish(&storage, &mut dev, &k, &[1; 20]).unwrap();
+        drain(&storage);
+        ticks(&storage, &[Some(if refused { 10 * SECOND } else { 1 })]);
+        let stable = sequence(&storage);
+        let fill = filled(&storage, &mut dev, &k, &[2; 20]);
+        let lease = fill.publish(&mut dev.volume, 10 * SECOND, TRIES, &mut budget());
+        assert_eq!(
+            lease.as_ref().map(|_| ()).map_err(|error| *error),
+            returned,
+            "{case}"
+        );
+        let shard = report(&storage, 0);
+        assert_eq!(
+            (shard.sequence, shard.terminal),
+            (stable + 2, false),
+            "{case}"
+        );
+        assert_eq!(gate(&storage).try_lock().err(), None, "{case}");
+        assert_eq!(custody(&storage), no_custody(), "{case}");
+        let mut reader = storage.register().unwrap();
+        ticks(&storage, &[Some(1), Some(1)]);
+        assert_eq!(lookup(&mut reader, &k, RETRIES).err(), None, "{case}");
+        drop(reader);
+        assert_eq!(begin(&storage, &key(2)).err(), None, "{case}");
+        assert_eq!(
+            storage.service_fills(SHARD, TRIES, &mut budget()).err(),
+            None,
+            "{case}"
+        );
+        drop(lease);
+        drop(incumbent);
+        drop(dev);
     }
 }
 

@@ -726,6 +726,8 @@ mod init;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod join;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod join_refusal_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod join_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod keyops_replay_tests;
@@ -807,6 +809,8 @@ mod parked_model;
 mod pending;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod pending_walk_reads_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod placed_claim_hint_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod placement;
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
@@ -817,6 +821,8 @@ mod policy_bit_write_tests;
 mod policy_model;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod policy_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod pool_index_drops_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod portable;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -828,23 +834,39 @@ mod prepare;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod prepare_ahead_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod prepare_take_route_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod prepare_tests;
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod probe;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod promise_clean_reserve_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod publication;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod publication_close_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod publication_refusal_order_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod publication_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod publish;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod publish_refund_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod publish_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod read_refusal_lease_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod read_right_bound_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod readiness;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod readiness_table_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod readiness_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod reclaim_certified_era_tests;
 #[cfg(not(test))]
 mod record;
 #[cfg(test)]

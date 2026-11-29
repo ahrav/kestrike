@@ -33,6 +33,8 @@ mod locator;
 mod partition;
 #[cfg(test)]
 mod partition_tests;
+#[cfg(test)]
+mod placeable_join_tests;
 mod plan;
 #[cfg(test)]
 mod replay_tests;
