@@ -63,12 +63,18 @@
 //! under one client token, and ends there or at the first failure, which it records in the section
 //! or returns as [`Stopped`]. The run stops nothing itself. [`LaneStart`] starts the real case and
 //! [`LaneCase`] is the case it starts, which a seam hands out.
+//!
+//! [`Episode::delete_template`] finds and deletes a template whose creation reply was lost.
+//! [`Episode::template_experiments`] lists the experiments of a deleted template as
+//! [`Experiments`], and [`Episode::late_start`] binds the listed experiment that carries the start
+//! token.
 
 mod arguments;
 mod aws;
 mod bounds;
 mod constants;
 mod deadline;
+mod deletion;
 mod episode;
 mod error;
 mod failure;
@@ -99,6 +105,7 @@ pub use constants::{
     RUN_CALLS, RUN_WINDOWS, TAG_VALUE_MAX,
 };
 pub use deadline::{Deadlines, call, duration, now, seconds, start};
+pub use deletion::Experiments;
 pub use episode::{Episode, Invocation, Stopped};
 pub use error::{Error, Rejected};
 pub use failure::{Failure, SystemError, observer_failure};

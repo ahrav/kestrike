@@ -1,0 +1,379 @@
+//! The cases of the listing of a deleted template's experiments, behind a run that started `EXP1`
+//! from `EXT1` and a deletion acknowledged at once. Each case scripts the listing's pages, keyed by
+//! the token each request continues from, and asserts what the listing recorded and the pages it
+//! asked for.
+
+use kestrike_tools::json::Value;
+
+use crate::fis_support::calls::Reply;
+use crate::fis_support::deletion::{
+    Behind, DELETED, Ended, delete, experiments, foreign, owned, page,
+};
+use crate::fis_support::episode::{CREATED, STARTED, Scene, T0, create, describes, start, volume};
+use crate::fis_support::value;
+
+const NEXT: &str = "--next-token";
+const CLI_NEXT: &str = "--starting-token";
+
+/// The words of the run's calls and of a deletion acknowledged at once.
+fn scene(label: &str, aws_seconds: f64) -> Scene {
+    let mut scene = Scene::new(label, "fis-read-latency");
+    scene.aws_seconds = aws_seconds;
+    let eligible = volume(&[]);
+    scene.replies(vec![
+        describes(&eligible),
+        describes(&eligible),
+        create(Some(CREATED), 0.0),
+        describes(&eligible),
+        start(Some(STARTED), 0.0),
+    ]);
+    scene.ready_at(T0 + 0.01, 1);
+    scene
+}
+
+/// Runs the episode and the deletion with the pages `pages` builds from what the run left.
+fn listed(scene: &mut Scene, pages: impl FnOnce(&Behind) -> Vec<Reply>) -> Ended<()> {
+    let ended = scene.deleted(|run| {
+        let mut replies = vec![delete(Some(DELETED), 0.0)];
+        replies.extend(pages(run));
+        replies
+    });
+    ended.outcome.as_ref().expect("the deletion ends");
+    assert_eq!(scene.plane.calls.left(), 0, "every page was asked for");
+    ended
+}
+
+/// The token each page's request continued from, `-` for the first.
+fn tokens(scene: &Scene) -> Vec<String> {
+    scene
+        .named("list-experiments")
+        .iter()
+        .map(|words| match words.as_slice() {
+            [_, _] => "-".to_owned(),
+            [_, _, _, token] => token.clone(),
+            other => panic!("a page's words: {other:?}"),
+        })
+        .collect()
+}
+
+fn pages(ended: &Ended<()>) -> &Value {
+    ended
+        .get("experiment_pages")
+        .expect("the pages are counted")
+}
+
+/// A first page naming the controller's own ended experiment, with a `nextToken`, and a second
+/// naming another principal's live experiment: the listing follows the token, counts both pages,
+/// records both IDs, and the foreign experiment joins the unconfirmed ones, leaves the fault's end
+/// unconfirmed and fails the row as `INCONCLUSIVE`.
+#[test]
+fn a_foreign_experiment_on_a_later_page_of_the_template_s_listing_keeps_the_quarantine() {
+    let mut scene = scene("later-page", 60.0);
+    let ended = listed(&mut scene, |run| {
+        vec![
+            page(
+                None,
+                Some(experiments(
+                    &[run.own("completed")],
+                    r#"{"nextToken": "p2"}"#,
+                )),
+                0.0,
+            ),
+            page(
+                Some((NEXT, "p2")),
+                Some(experiments(&[foreign()], "{}")),
+                0.0,
+            ),
+        ]
+    });
+    assert_eq!(
+        ended.verdict(),
+        (
+            "INCONCLUSIVE".to_owned(),
+            "experiments ['EXP0'] from the template ran beside the controller's".to_owned()
+        )
+    );
+    assert_eq!(
+        tokens(&scene),
+        ["-", "p2"],
+        "the second request starts at the first page's token"
+    );
+    assert_eq!(pages(&ended), &value("2"));
+    assert_eq!(
+        ended.get("experiment_ids"),
+        Some(&value(r#"["EXP1", "EXP0"]"#))
+    );
+    assert_eq!(
+        ended.get("unconfirmed_experiments"),
+        Some(&value(r#"["EXP0"]"#))
+    );
+    assert_eq!(ended.get("fault_end_unconfirmed"), Some(&Value::Bool(true)));
+    assert_eq!(ended.get("template_experiments_unconfirmed"), None);
+    assert_eq!(
+        scene.calls(),
+        [
+            "ec2 describe-volumes",
+            "ec2 describe-volumes",
+            "fis create-experiment-template",
+            "ec2 describe-volumes",
+            "fis start-experiment",
+            "fis delete-experiment-template",
+            "fis list-experiments",
+            "fis list-experiments",
+        ],
+        "the foreign experiment gets no stop"
+    );
+}
+
+/// Pages that name only the controller's own experiment, on the third page here, are followed to
+/// the last page: a `nextToken` with `--next-token`, then a `NextToken` with `--starting-token`.
+/// Every page is counted and the row stays `HELD`.
+#[test]
+fn a_multi_page_listing_naming_only_the_own_experiment_lifts_the_quarantine() {
+    let mut scene = scene("own-only", 60.0);
+    let ended = listed(&mut scene, |run| {
+        vec![
+            page(None, Some(experiments(&[], r#"{"nextToken": "p2"}"#)), 0.0),
+            page(
+                Some((NEXT, "p2")),
+                Some(experiments(&[], r#"{"NextToken": "p3"}"#)),
+                0.0,
+            ),
+            page(
+                Some((CLI_NEXT, "p3")),
+                Some(experiments(&[run.own("completed")], "{}")),
+                0.0,
+            ),
+        ]
+    });
+    assert_eq!(ended.verdict(), ("HELD".to_owned(), String::new()));
+    assert_eq!(tokens(&scene), ["-", "p2", "p3"]);
+    assert_eq!(
+        scene.named("list-experiments")[2],
+        owned(&["--experiment-template-id", "EXT1", CLI_NEXT, "p3"])
+    );
+    assert_eq!(
+        (pages(&ended), ended.get("experiment_ids")),
+        (&value("3"), Some(&value(r#"["EXP1"]"#)))
+    );
+    assert_eq!(ended.get("fault_end_unconfirmed"), None);
+}
+
+/// A page whose `nextToken` is null and whose `NextToken` names a continuation has a next page:
+/// the listing follows it, so the foreign experiment listed there joins the unconfirmed ones.
+#[test]
+fn a_null_service_token_beside_a_cli_token_is_followed() {
+    let mut scene = scene("null-service", 60.0);
+    let ended = listed(&mut scene, |run| {
+        vec![
+            page(
+                None,
+                Some(experiments(
+                    &[run.own("completed")],
+                    r#"{"nextToken": null, "NextToken": "p2"}"#,
+                )),
+                0.0,
+            ),
+            page(
+                Some((CLI_NEXT, "p2")),
+                Some(experiments(&[foreign()], "{}")),
+                0.0,
+            ),
+        ]
+    });
+    assert_eq!(ended.verdict().0, "INCONCLUSIVE");
+    assert_eq!(tokens(&scene), ["-", "p2"]);
+    assert_eq!(
+        ended.get("unconfirmed_experiments"),
+        Some(&value(r#"["EXP0"]"#))
+    );
+    assert_eq!(ended.get("fault_end_unconfirmed"), Some(&Value::Bool(true)));
+}
+
+/// What one later page does to a listing whose first page names the controller's own experiment
+/// and continues to `p2`: its replies, in order.
+type Later = fn(&Behind) -> Vec<Reply>;
+
+/// A second page whose request fails each time it is sent: each is cut at the call's 1 s.
+fn failing(_: &Behind) -> Vec<Reply> {
+    (0..3)
+        .map(|_| page(Some((NEXT, "p2")), None, 5.0))
+        .collect()
+}
+
+fn malformed(_: &Behind) -> Vec<Reply> {
+    vec![page(
+        Some((NEXT, "p2")),
+        Some(value(
+            r#"{"experiments": [{"state": {"status": "completed"}}]}"#,
+        )),
+        0.0,
+    )]
+}
+
+fn repeated(_: &Behind) -> Vec<Reply> {
+    vec![page(
+        Some((NEXT, "p2")),
+        Some(experiments(&[], r#"{"nextToken": "p2"}"#)),
+        0.0,
+    )]
+}
+
+/// A first page naming the controller's own experiment and another principal's live one, then a
+/// later page that fails, answers in another shape or repeats its token: the listing is incomplete,
+/// and the section still names the foreign experiment the answered page listed.
+#[test]
+fn an_incomplete_listing_records_the_experiments_its_answered_pages_named() {
+    let rows: [(&str, Later); 3] = [
+        ("late error", failing),
+        ("malformed", malformed),
+        ("repeated token", repeated),
+    ];
+    for (name, later) in rows {
+        let mut scene = scene("named", 1.0);
+        let ended = listed(&mut scene, |run| {
+            let mut replies = vec![page(
+                None,
+                Some(experiments(
+                    &[run.own("running"), foreign()],
+                    r#"{"nextToken": "p2"}"#,
+                )),
+                0.0,
+            )];
+            replies.extend(later(run));
+            replies
+        });
+        assert_eq!(ended.verdict().0, "INCONCLUSIVE", "{name}");
+        assert!(
+            ended.get("template_experiments_unconfirmed").is_some(),
+            "{name}"
+        );
+        assert_eq!(
+            ended.get("experiment_ids"),
+            Some(&value(r#"["EXP1", "EXP0"]"#)),
+            "{name}"
+        );
+        assert_eq!(
+            ended.get("unconfirmed_experiments"),
+            Some(&value(r#"["EXP0"]"#)),
+            "{name}"
+        );
+    }
+}
+
+fn two_tokens(_: &Behind) -> Vec<Reply> {
+    vec![page(
+        Some((NEXT, "p2")),
+        Some(experiments(
+            &[],
+            r#"{"nextToken": "p3", "NextToken": "p4"}"#,
+        )),
+        0.0,
+    )]
+}
+
+fn cycle(_: &Behind) -> Vec<Reply> {
+    vec![
+        page(
+            Some((NEXT, "p2")),
+            Some(experiments(&[], r#"{"nextToken": "p3"}"#)),
+            0.0,
+        ),
+        page(
+            Some((NEXT, "p3")),
+            Some(experiments(&[], r#"{"nextToken": "p2"}"#)),
+            0.0,
+        ),
+    ]
+}
+
+/// A page that answers after 1.5 s, past the call's 1 s, each time it is sent.
+fn hung(_: &Behind) -> Vec<Reply> {
+    (0..3)
+        .map(|_| page(Some((NEXT, "p2")), None, 1.5))
+        .collect()
+}
+
+/// Pages `p2` to `p9` that each answer in 0.6 s and continue to the next, which together outlast
+/// the listing's one deadline.
+fn chain(_: &Behind) -> Vec<Reply> {
+    (2..7)
+        .map(|n| {
+            let next = format!(r#"{{"nextToken": "p{}"}}"#, n + 1);
+            let token = format!("p{n}");
+            page(
+                Some((NEXT, token.as_str())),
+                Some(experiments(&[], &next)),
+                0.6,
+            )
+        })
+        .collect()
+}
+
+/// A later page that fails until the deadline, answers in another shape, names two continuation
+/// tokens, repeats an earlier token at once or after another page, or answers slower than the
+/// call's seconds on every request leaves the listing incomplete, and so do pages that each answer
+/// in time but together outlast the listing's one deadline: the reason is recorded, the fault's
+/// end stays unconfirmed, the pages read are counted, and every request starts within the
+/// listing's window of the effect timeout and one call's seconds.
+#[test]
+fn an_incomplete_experiment_listing_keeps_the_quarantine() {
+    let rows: [(&str, Later, &str, Option<u64>); 7] = [
+        ("late error", failing, "not listed", Some(1)),
+        ("malformed", malformed, "unreadable", Some(1)),
+        ("two tokens", two_tokens, "two continuation tokens", Some(2)),
+        ("repeated token", repeated, "continuation token", Some(2)),
+        ("token cycle", cycle, "continuation token", Some(3)),
+        ("hung page", hung, "not listed", Some(1)),
+        ("deadline", chain, "after", None),
+    ];
+    for (name, later, reason, read) in rows {
+        let mut scene = scene("incomplete", 1.0);
+        let ended = listed(&mut scene, |run| {
+            let mut replies = vec![page(
+                None,
+                Some(experiments(
+                    &[run.own("completed")],
+                    r#"{"nextToken": "p2"}"#,
+                )),
+                0.0,
+            )];
+            replies.extend(later(run));
+            replies
+        });
+        assert_eq!(ended.verdict().0, "INCONCLUSIVE", "{name}");
+        let recorded = ended.text("template_experiments_unconfirmed");
+        assert!(recorded.contains(reason), "{name}: {recorded}");
+        assert_eq!(
+            ended.get("fault_end_unconfirmed"),
+            Some(&Value::Bool(true)),
+            "{name}"
+        );
+        let asked = tokens(&scene);
+        assert_eq!(asked[..2], ["-", "p2"], "{name}");
+        let times: Vec<u64> = scene
+            .plane
+            .calls
+            .log
+            .iter()
+            .filter(|call| call.words[1] == "list-experiments")
+            .map(|call| call.at)
+            .collect();
+        let spread = (times[times.len() - 1] - times[0]) as f64 / 1e9;
+        assert!(
+            spread < 2.0 + 1.0,
+            "{name}: no request starts past the deadline: {spread}"
+        );
+        match read {
+            Some(read) => assert_eq!(pages(&ended), &value(&read.to_string()), "{name}"),
+            None => {
+                let Value::Integer(count) = pages(&ended) else {
+                    panic!("{name}: the pages are a count");
+                };
+                let count: u64 = count.to_string().parse().expect("a count");
+                assert!(count >= 3, "{name}: the listing advanced page by page");
+                assert!(!asked.iter().any(|token| token == "p10"), "{name}");
+            }
+        }
+    }
+}

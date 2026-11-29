@@ -11,12 +11,15 @@
 //!
 //! The scene of one episode's run over the plane in [`episode`], and the one-owner check over a
 //! launch log's lines in [`owner`].
+//!
+//! The template's end behind a run, with the replies of its calls, in [`deletion`].
 
 #![cfg(target_os = "linux")]
 
 pub(crate) mod calls;
 pub(crate) mod case;
 pub(crate) mod clock;
+pub(crate) mod deletion;
 pub(crate) mod episode;
 pub(crate) mod owner;
 pub(crate) mod plane;
