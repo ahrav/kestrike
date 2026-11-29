@@ -150,6 +150,14 @@ fn the_start_passes_isolation_no_bytecode_the_question_the_root_and_the_environm
         "_",
     ];
     assert!(names.iter().all(|name| shell.contains(name)), "{exported}");
+    let own = std::env::vars_os()
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .find(|name| !shell.contains(&name.as_str()))
+        .expect("the test process holds a variable the shell does not set");
+    assert!(
+        !names.contains(&own.as_str()),
+        "{own} stays in the test process"
+    );
 }
 
 /// Each request goes out as one JSON line under its number, and each answer is read to its values, one
@@ -485,12 +493,17 @@ fn a_refused_answer_stops_and_reaps_the_child() {
     }
 }
 
-/// An answer of `file` whose step is neither half, or that failed without its step, is refused.
+/// An answer of `file` whose step is neither half, that failed without its step or with a failure of
+/// another shape, or whose texts have another shape, is refused.
 #[test]
 fn a_file_answer_without_its_half_is_refused() {
     for answer in [
         "{\"n\": 1, \"step\": \"other\", \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
+        "{\"n\": 1, \"step\": 1, \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
         "{\"n\": 1, \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
+        "{\"n\": 1, \"step\": \"read\", \"failed\": {\"kind\": \"exit\", \"class\": \"X\"}}\n",
+        "{\"n\": 1, \"ok\": {\"code\": \"x\"}}\n",
+        "{\"n\": 1, \"ok\": {\"code\": 1, \"masked\": \"x\"}}\n",
     ] {
         let stand = Stand::new("links-half", ONE_THEN_STAY, &[LOADED, answer]);
         let (mut links, pid, started) = stand.loaded();
@@ -581,4 +594,27 @@ fn a_dropped_handle_stops_and_reaps_its_child() {
         "the module ends the child itself"
     );
     assert!(gone(&pid, &started), "the dropped child is reaped");
+}
+
+/// After a failed write, the grace counts from that write and not from the later end of the answers:
+/// a child that closed its input, closes its answers 3 s later and stays is stopped by the module's
+/// SIGKILL near [`ENDING`] after the write.
+#[test]
+fn the_grace_after_a_failed_write_counts_from_the_write() {
+    let body = "/bin/cat \"$d/0\"\nexec 0<&-\n/bin/sleep 3\nexec 1>&-\nexec /bin/sleep 60\n";
+    let stand = Stand::new("links-grace", body, &[LOADED]);
+    let (mut links, pid, started) = stand.loaded();
+    let asked = Instant::now();
+    assert_eq!(
+        links.identifiers(&[text(&"x".repeat(1 << 20))]),
+        Err(Failure(text(&format!(
+            "`python3` closed its answers before an answer was whole and still ran 5 s after{KILLED}"
+        ))))
+    );
+    let elapsed = asked.elapsed();
+    assert!(
+        elapsed >= ENDING && elapsed < ENDING + std::time::Duration::from_secs(2),
+        "{elapsed:?}"
+    );
+    assert!(gone(&pid, &started), "the child is reaped");
 }

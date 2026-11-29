@@ -19,7 +19,7 @@ mod child;
 mod question;
 
 pub use answer::{Definitions, Failed, Half, Row, Source};
-pub use child::{ENDING, Failure, Links, PYTHON, Started, start};
+pub use child::{ENDING, Failure, Links, Started, start};
 
 #[cfg(test)]
 #[path = "../links_tests.rs"]

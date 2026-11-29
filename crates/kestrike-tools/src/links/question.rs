@@ -15,12 +15,13 @@
 /// a line and writes one JSON answer a line that repeats the request's `n`. Each step that calls the
 /// runner or the judge catches `Exception` and `SystemExit` and answers with the kind, the class name and
 /// `str(error)`; a result of another type than the check reads is a failed step of the kind `type`
-/// with the name of the type found, an error raised while the question reads a result of `definitions`
-/// among them, except in `cases`, where a coverage name that is no text raises a `TypeError` inside
-/// the step. A `definitions` step that gives no value leaves no pattern for `identifiers`. The path of
-/// `file` is opened as the bytes the request's text stands for. At the end of its input it exits 0; an
-/// interrupt ends it with exit status 130, and a closed answer descriptor or a request cut short by the
-/// caller's end with exit status 1, each without a traceback.
+/// with the name of the type found; an error raised while the question reads a result of
+/// `definitions` names the type of the whole result. In `cases`, a coverage name that is no text
+/// raises a `TypeError` inside the step instead. A `definitions` step that gives no value leaves no
+/// pattern for `identifiers`. The path of `file` is opened as the bytes the request's text stands
+/// for. At the end of its input it exits 0; an interrupt ends it with exit status 130, and a closed
+/// answer descriptor or a request cut short by the caller's end with exit status 1, each without a
+/// traceback.
 pub(super) const QUESTION: &str = r#"import importlib.util, json, os, sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -132,10 +133,13 @@ asks = {'definitions': definitions, 'identifiers': identifiers, 'cases': cases, 
 try:
     if started():
         for line in iter(sys.stdin.buffer.readline, b''):
-            request = json.loads(line)
+            try:
+                request = json.loads(line)
+            except ValueError:
+                raise SystemExit(1)
             say({'n': request['n'], **asks[request['ask']](request)})
 except KeyboardInterrupt:
     raise SystemExit(130)
-except (BrokenPipeError, ValueError):
+except BrokenPipeError:
     raise SystemExit(1)
 "#;

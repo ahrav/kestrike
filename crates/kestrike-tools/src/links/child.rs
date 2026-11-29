@@ -26,7 +26,7 @@ use crate::process::exited_within;
 use crate::text::{Text, text};
 
 /// The program the module starts, found on the `PATH` of the environment its caller gives.
-pub const PYTHON: &str = "python3";
+const PYTHON: &str = "python3";
 
 /// The grace on the monotonic clock from a read that finds the answers at their end, or from a failed
 /// write of a request, within which the child ends on its own; one that still runs then gets SIGKILL.
@@ -334,19 +334,25 @@ impl Links {
             return Err(Broke::Other(text!("the pipes of `python3` are closed")));
         };
         let mut read = Vec::new();
+        let mut searched = 0;
         let mut chunk = vec![0; CHUNK];
         let mut broken: Option<(Text, Instant)> = None;
         loop {
             if !request.is_empty() && !read.is_empty() {
-                return Err(Broke::Other(text!(EARLY)));
+                return Err(Broke::Other(match &broken {
+                    Some((reason, _)) => text!(reason, "; ", EARLY),
+                    None => text!(EARLY),
+                }));
             }
-            if let Some(end) = read.iter().position(|&byte| byte == b'\n') {
+            if let Some(end) = read[searched..].iter().position(|&byte| byte == b'\n') {
+                let end = searched + end;
                 if end + 1 != read.len() {
                     return Err(Broke::Other(text!(PAST)));
                 }
                 read.truncate(end);
                 return Ok(read);
             }
+            searched = read.len();
             let timeout = match &broken {
                 None => -1,
                 Some((reason, at)) => match left(*at) {
