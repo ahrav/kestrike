@@ -26,7 +26,7 @@ use super::slot_index::take_timer_scans;
 
 type Chunk = Box<[u8]>;
 
-const SESSION: Admitted = Admitted {
+pub(super) const SESSION: Admitted = Admitted {
     peer: PeerId(0),
     epoch: 3,
     caps: Caps {
@@ -1774,7 +1774,7 @@ fn every_client_path_allocates_nothing() {
 }
 
 /// Delivers DATA fragment `index` of `start`'s manifest, full of the byte `index`, to `client` in a lease of `pool`.
-fn deliver<'p>(
+pub(super) fn deliver<'p>(
     client: &mut impl StaleFrames<'p>,
     pool: &'p PacketPool,
     crc: Crc32c,
@@ -1808,7 +1808,7 @@ fn deliver_at<'p>(
 }
 
 /// The last frame `client` sends when polled at `now_us`: its GET, ACK or CANCEL.
-fn last_sent<'p>(client: &mut impl StaleFrames<'p>, now_us: u64) -> Header {
+pub(super) fn last_sent<'p>(client: &mut impl StaleFrames<'p>, now_us: u64) -> Header {
     let mut get = None;
     client.poll(now_us, 4, |ask| {
         get = Some(ask.header);
@@ -1996,7 +1996,7 @@ fn negative_control_a_session_blind_client_lets_a_replaced_session_reach_the_req
 }
 
 /// The frame calls the stale-frame check makes, so it runs over the production client and over a broken one.
-trait StaleFrames<'p> {
+pub(super) trait StaleFrames<'p> {
     fn fetch(
         &mut self,
         session: Admitted,
@@ -2257,7 +2257,7 @@ pub(super) fn client<'p>(
 }
 
 /// A START for `get`'s request naming a `total`-byte body under allocation 9.
-fn start_for(get: &Header, total: u64) -> Header {
+pub(super) fn start_for(get: &Header, total: u64) -> Header {
     Header {
         kind: Kind::Start,
         allocation: 9,

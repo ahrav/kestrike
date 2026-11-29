@@ -1438,6 +1438,207 @@ fn a_worker_that_outlives_a_signal_is_reported_and_one_sigkill_ended_is_gone() {
     assert!(matches!(late, Err(Stays::Late(_))), "{late:?}");
 }
 
+/// `script` receives `marker` as `$1`, since `sh` stands as `$0`.
+fn bounded(
+    script: &str,
+    marker: &Path,
+    limit: Duration,
+    interrupt: &Interrupt,
+) -> Result<std::io::Result<Option<std::process::Output>>, Interrupted> {
+    use std::process::Stdio;
+    let child = Command::new("/bin/sh")
+        .args(["-c", script, "sh"])
+        .arg(marker)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the child starts");
+    super::captured_within(child, limit, interrupt)
+}
+
+fn pid_in(marker: &Path) -> String {
+    std::fs::read_to_string(marker)
+        .expect("the marker holds a pid")
+        .trim()
+        .to_owned()
+}
+
+fn live(pid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rfind(')')
+            .and_then(|end| stat[end + 1..].split_whitespace().next())
+            .is_some_and(|state| state != "Z" && state != "X")
+    })
+}
+
+#[test]
+fn a_bounded_capture_returns_the_output_of_an_exit_within_its_limit() {
+    let scratch = crate::paths::tests::Scratch::new("bounded-exit");
+    let output = bounded(
+        "printf out; printf err >&2; exit 3",
+        &scratch.0.join("marker"),
+        Duration::from_secs(30),
+        &Interrupt::new(),
+    )
+    .expect("no signal")
+    .expect("the capture reads")
+    .expect("the child exits within the limit");
+    assert_eq!(
+        (
+            output.status.code(),
+            output.stdout.as_slice(),
+            output.stderr.as_slice()
+        ),
+        (Some(3), &b"out"[..], &b"err"[..])
+    );
+}
+
+#[test]
+fn a_bounded_capture_kills_and_reaps_a_running_child_at_its_limit_and_leaves_a_descendant() {
+    for running in [true, false] {
+        let scratch = crate::paths::tests::Scratch::new("bounded-limit");
+        let marker = scratch.0.join("marker");
+        let tail = if running {
+            "exec /bin/sleep 600"
+        } else {
+            "exit 0"
+        };
+        let script = format!(
+            "/bin/sleep 30 & echo \"$$ $!\" > \"$1.tmp\" && /bin/mv \"$1.tmp\" \"$1\"; {tail}"
+        );
+        let begun = Instant::now();
+        let captured = bounded(
+            &script,
+            &marker,
+            Duration::from_millis(2500),
+            &Interrupt::new(),
+        );
+        assert!(matches!(captured, Ok(Ok(None))), "{captured:?}");
+        assert!(
+            begun.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            begun.elapsed()
+        );
+        let ids = pid_in(&marker);
+        let (child, descendant) = ids.split_once(' ').expect("two ids");
+        assert!(
+            !Path::new(&format!("/proc/{child}")).exists(),
+            "the child {child} is reaped before the return"
+        );
+        assert!(
+            live(descendant),
+            "the descendant {descendant} that holds the pipes runs on"
+        );
+    }
+}
+
+#[test]
+fn a_signal_recorded_during_a_bounded_capture_kills_and_reaps_the_child() {
+    for running in [true, false] {
+        let interrupt = Interrupt::new();
+        let scratch = crate::paths::tests::Scratch::new("bounded-signal");
+        let marker = scratch.0.join("marker");
+        let script = if running {
+            "echo \"$$ $$\" > \"$1.tmp\" && /bin/mv \"$1.tmp\" \"$1\"; exec /bin/sleep 600"
+        } else {
+            "/bin/sleep 30 & echo \"$$ $!\" > \"$1.tmp\" && /bin/mv \"$1.tmp\" \"$1\"; exit 0"
+        };
+        let (stop, elapsed) = std::thread::scope(|scope| {
+            let signaller = scope.spawn(|| {
+                let begun = Instant::now();
+                while !marker.exists() && begun.elapsed() < Duration::from_secs(30) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if !running {
+                    let child = pid_in(&marker);
+                    let (child, _) = child.split_once(' ').expect("two ids");
+                    while Path::new(&format!("/proc/{child}")).exists()
+                        && begun.elapsed() < Duration::from_secs(30)
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                interrupt.record(libc::SIGHUP);
+                Instant::now()
+            });
+            let stop = bounded(script, &marker, Duration::from_secs(600), &interrupt);
+            let returned = Instant::now();
+            let signalled = signaller.join().expect("the signalling thread ends");
+            (stop, returned.saturating_duration_since(signalled))
+        });
+        assert_eq!(stop.map(|_| ()), Err(Interrupted(libc::SIGHUP)));
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "returned {elapsed:?} after the signal"
+        );
+        let ids = pid_in(&marker);
+        let (child, descendant) = ids.split_once(' ').expect("two ids");
+        assert!(
+            !Path::new(&format!("/proc/{child}")).exists(),
+            "the child {child} is reaped"
+        );
+        if !running {
+            assert!(live(descendant), "the descendant {descendant} runs on");
+        }
+    }
+}
+
+#[test]
+fn a_bounded_capture_reads_the_signal_and_the_clock_after_it_sees_the_exit() {
+    for (limit, recorded) in [(Duration::ZERO, false), (Duration::from_secs(30), true)] {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("the child starts");
+        let pid = child.id();
+        let begun = Instant::now();
+        while live(&pid.to_string()) && begun.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let interrupt = Interrupt::new();
+        if recorded {
+            interrupt.record(libc::SIGINT);
+        }
+        let captured = super::captured_within(child, limit, &interrupt);
+        if recorded {
+            assert_eq!(captured.map(|_| ()), Err(Interrupted(libc::SIGINT)));
+        } else {
+            assert!(matches!(captured, Ok(Ok(None))), "{captured:?}");
+        }
+        assert!(
+            !Path::new(&format!("/proc/{pid}")).exists(),
+            "the exited child {pid} is reaped"
+        );
+    }
+}
+
+#[test]
+fn a_descendant_that_writes_past_the_limit_meets_a_closed_pipe() {
+    let scratch = crate::paths::tests::Scratch::new("bounded-writer");
+    let marker = scratch.0.join("marker");
+    let captured = bounded(
+        "/usr/bin/timeout 60 /bin/sh -c 'while :; do echo x || exit; done' & echo \"$!\" > \"$1.tmp\" && /bin/mv \"$1.tmp\" \"$1\"; exit 0",
+        &marker,
+        Duration::from_secs(1),
+        &Interrupt::new(),
+    );
+    assert!(matches!(captured, Ok(Ok(None))), "{captured:?}");
+    let descendant = pid_in(&marker);
+    let begun = Instant::now();
+    while live(&descendant) && begun.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !live(&descendant),
+        "the writer {descendant} ends at the closed pipe within {:?}",
+        begun.elapsed()
+    );
+}
+
 /// A watch is refused where its fixture's start stands [`WATCH_BEGINS`] before the watch's own instant,
 /// the bound itself.
 #[test]

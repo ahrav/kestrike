@@ -426,6 +426,106 @@ fn live_data_survives_a_control_retirement_and_drains_to_the_shrunk_cap() {
     snapshot(&retired, &[&last]);
 }
 
+/// One record of `drained_records`: the data leases still held; the view's `(data, data_cap, reserve_shortfall(), free)`; whether every held lease has the buffer identity and the bytes it started with; and whether `acquire(Data)` and `retain_as_data` on a fresh control lease each admit.
+type Drain = (u32, (u32, u32, u32, u32), bool, [bool; 2]);
+
+/// Over a view of six buffers with a control reserve of three, three data leases take the whole data cap, each with bytes of its own length and value. Then `retirements` buffers retire: the free stack's top buffer gets its terminal incarnation, is leased for control and dropped. The leases then drain one by one. Returns one record before each drain and one with no lease left; the trial leases of a record are dropped at once and leave the counts as they were.
+fn drained_records(retirements: u32) -> Vec<Drain> {
+    const KIND: PoolKind = PoolKind::PacketReceive;
+    let arena_config = packet_config(6, 16384);
+    let arena = packet_arena(&arena_config);
+    let pool = PacketPool::new(&arena, KIND, 3).unwrap();
+    let mut held = Vec::new();
+    for index in 0..3u8 {
+        let mut lease = pool.acquire(PacketUse::Data).unwrap();
+        let bytes = vec![b'a' + index; 5 + usize::from(index)];
+        lease.buffer_mut()[..bytes.len()].copy_from_slice(&bytes);
+        lease.set_len(bytes.len());
+        held.push((lease.identity(), bytes, lease));
+    }
+    let full = pool.report();
+    assert_eq!((full.data, full.data_cap, full.free), (3, 3, 3));
+    for retired in 1..=retirements {
+        let top = *arena.pools().free_stack(KIND).last().unwrap();
+        arena.pools().set_incarnation(KIND, top as usize, u64::MAX);
+        let control = pool.acquire(PacketUse::Control).unwrap();
+        assert_eq!(control.identity(), (top, u64::MAX));
+        drop(control);
+        assert_eq!(arena.report(KIND).retired, retired);
+    }
+    let mut records = Vec::new();
+    loop {
+        let report = pool.report();
+        let kept = held.iter().all(|(identity, bytes, lease)| {
+            lease.identity() == *identity && lease.bytes() == bytes.as_slice()
+        });
+        let acquired = pool.acquire(PacketUse::Data).is_ok();
+        let mut control = pool
+            .acquire(PacketUse::Control)
+            .expect("a buffer is free for the conversion trial");
+        let converted = control.retain_as_data().is_ok();
+        drop(control);
+        let after = pool.report();
+        assert_eq!((after.data, after.free), (report.data, report.free));
+        records.push((
+            held.len() as u32,
+            (
+                report.data,
+                report.data_cap,
+                report.reserve_shortfall(),
+                report.free,
+            ),
+            kept,
+            [acquired, converted],
+        ));
+        if held.pop().is_none() {
+            return records;
+        }
+    }
+}
+
+/// One buffer retires while three data leases hold the cap of three. The cap is two: the three leases keep their bytes and identities, the reserve is short by one, and the view refuses data and conversion although two buffers are free. With two leases left data is at the cap, the shortfall is zero and the view still refuses both. With one lease left data is below the cap and the view admits both.
+#[test]
+fn live_data_above_a_cap_one_retirement_shrank_admits_no_data_until_it_drains_below_the_cap() {
+    assert_eq!(
+        drained_records(1),
+        [
+            (3, (3, 2, 1, 2), true, [false; 2]),
+            (2, (2, 2, 0, 3), true, [false; 2]),
+            (1, (1, 2, 0, 4), true, [true; 2]),
+            (0, (0, 2, 0, 5), true, [true; 2]),
+        ]
+    );
+}
+
+/// Two buffers retire while three data leases hold the cap of three. The cap is one and the reserve is short by `data - data_cap`: by two, then by one after the first lease drains, with a buffer free and no data admitted or converted at either point. Data at the cap of one is still refused, and the view admits once no data lease is left. Every held lease keeps its identity and bytes throughout.
+#[test]
+fn live_data_two_above_a_shrunk_cap_drains_through_each_shortfall_with_no_data_admitted() {
+    assert_eq!(
+        drained_records(2),
+        [
+            (3, (3, 1, 2, 1), true, [false; 2]),
+            (2, (2, 1, 1, 2), true, [false; 2]),
+            (1, (1, 1, 0, 3), true, [false; 2]),
+            (0, (0, 1, 0, 4), true, [true; 2]),
+        ]
+    );
+}
+
+/// With no retirement the same three data leases at the cap of three are refused a fourth, the reserve is never short, and the view admits and converts as soon as one lease drains.
+#[test]
+fn the_same_leases_with_no_retirement_never_exceed_the_cap_and_admit_after_one_drains() {
+    assert_eq!(
+        drained_records(0),
+        [
+            (3, (3, 3, 0, 3), true, [false; 2]),
+            (2, (2, 3, 0, 4), true, [true; 2]),
+            (1, (1, 3, 0, 5), true, [true; 2]),
+            (0, (0, 3, 0, 6), true, [true; 2]),
+        ]
+    );
+}
+
 #[test]
 fn a_view_holds_its_kind_alone_until_it_drops() {
     let arena_config = packet_config(4, 16384);

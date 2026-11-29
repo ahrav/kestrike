@@ -101,6 +101,11 @@ impl Calls {
         self.replies.len()
     }
 
+    /// Adds `replies` behind the replies still to give, for the calls of a later phase.
+    pub(crate) fn then(&mut self, replies: Vec<Reply>) {
+        self.replies.extend(replies);
+    }
+
     /// Answers one call of `words` within `limit` on `clock`.
     ///
     /// # Errors
