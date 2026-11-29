@@ -12,7 +12,7 @@ use super::refusal::{
 };
 use crate::genmc::is_file;
 use crate::json::{Object, Text, Value};
-use crate::paths::{joined, parent, resolve};
+use crate::paths::{joined, parent, resolve, walks_whole};
 use crate::python::{equal, repr, str_of};
 
 const OPTION: &str = "--dump-error-graph=";
@@ -123,14 +123,31 @@ pub fn check_config(evidence: &Path) -> Result<(), Error> {
     }
 }
 
+/// `path` as [`resolve`] resolves it, with a NUL byte refused where the walk looks a name up: in the
+/// first component that holds one, when the walk reads that far, and in the resolved path. A component
+/// behind a link whose target leads back to that link is kept as written and looked up only as part of
+/// the resolved path, so a NUL there counts unless a later `..` cancels its component.
 fn resolved(path: &Path) -> Result<PathBuf, Error> {
-    resolve(openable(path)?).map_err(|error| {
+    let failed = |error: io::Error| {
         if error.kind() == io::ErrorKind::Other {
             Error::Runtime(error.to_string())
         } else {
             Error::Os(error)
         }
-    })
+    };
+    let raw = path.as_os_str().as_bytes();
+    if let Some(nul) = raw.iter().position(|&byte| byte == 0) {
+        let before = raw[..nul]
+            .iter()
+            .rposition(|&byte| byte == b'/')
+            .map_or(0, |slash| slash + 1);
+        if walks_whole(&raw[..before]).map_err(failed)? {
+            openable(path)?;
+        }
+    }
+    let resolved = resolve(path).map_err(failed)?;
+    openable(&resolved)?;
+    Ok(resolved)
 }
 
 fn ran_declared(
@@ -151,7 +168,7 @@ fn ran_declared(
     let Some(path) = graph_option.strip_prefix(OPTION) else {
         return Ok(false);
     };
-    Ok(resolved(Path::new(path))? == graph
+    Ok(resolved(Path::new(path))?.as_os_str() == graph.as_os_str()
         && resolved(Path::new(manifest_argument))?.as_os_str() == manifest.as_os_str())
 }
 
@@ -161,15 +178,16 @@ fn ran_declared(
 /// holds exactly the case's five pinned entries.
 ///
 /// The checkout root is resolved before the manifest's path is built from it, and the graph and manifest
-/// arguments are resolved before they are compared.
+/// arguments are resolved before they are compared. Each comparison is of the resolved spellings, byte
+/// for byte, so a path with the root `//` differs from the same components under `/`.
 ///
 /// # Errors
 ///
 /// `check_command` returns a tool failure for a command or environment mismatch, [`Error::Key`] for a
 /// member the declaration or the identity record lacks, [`Error::Type`] for a member of another JSON
-/// type, [`Error::Value`] for a recorded path that holds a NUL byte, [`Error::Runtime`] for a path
-/// whose lookup meets a link loop or links nested past [`crate::paths::DEPTH`], and [`Error::Os`] for
-/// another failed lookup.
+/// type, [`Error::Value`] for a recorded path whose resolution looks up a name that holds a NUL byte,
+/// [`Error::Runtime`] for a path whose lookup meets a link loop or links nested past
+/// [`crate::paths::DEPTH`], and [`Error::Os`] for another failed lookup.
 pub fn check_command(
     root: &Path,
     name: &str,

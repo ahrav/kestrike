@@ -374,6 +374,18 @@ fn walk(
     Ok((path, true))
 }
 
+/// Whether the walk of [`resolve`] and [`realpath`] reads every component of `path`. It is `false`
+/// where a link's target leads back to a link still being resolved: the walk ends at that link and
+/// keeps the components after it as written, without a lookup.
+///
+/// # Errors
+///
+/// `walks_whole` returns an error when a link that `lstat` reports cannot be read and when links nest
+/// more than [`DEPTH`] deep.
+pub(crate) fn walks_whole(path: &[u8]) -> io::Result<bool> {
+    Ok(walk(Vec::new(), path, &mut HashMap::new(), 0, false)?.1)
+}
+
 /// `split` returns the part of `path` before its last `/`, without trailing slashes unless it is all
 /// slashes, and the part after it.
 pub(crate) fn split(path: &[u8]) -> (Vec<u8>, Vec<u8>) {

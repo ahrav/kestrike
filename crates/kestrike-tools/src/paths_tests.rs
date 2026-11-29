@@ -122,6 +122,37 @@ fn a_link_loop_stays_unresolved_unless_the_final_path_loops() {
     }
 }
 
+/// The walk reads every component of a path without a link loop, and stops at a link whose target
+/// leads back to it: the components after that link are unread, a `..` that leaves the link included.
+#[test]
+fn a_walk_reads_every_component_up_to_a_link_that_leads_back_to_itself() {
+    let scratch = tree();
+    let whole = |rest: &str| {
+        let path = format!("{}{rest}", scratch.0.display());
+        super::walks_whole(path.as_bytes()).expect("the path is walked")
+    };
+    for rest in [
+        "",
+        "/",
+        "/link/new/../x",
+        "/missing/a",
+        "/real/up/x",
+        "/down/..",
+    ] {
+        assert!(whole(rest), "{rest}");
+    }
+    for rest in [
+        "/loop",
+        "/loop/",
+        "/loop/x",
+        "/loop/../real",
+        "/link/../loop/..",
+    ] {
+        assert!(!whole(rest), "{rest}");
+    }
+    assert!(super::walks_whole(b"").expect("the empty path is walked"));
+}
+
 #[test]
 fn links_nested_past_the_depth_are_refused() {
     let scratch = Scratch::new("paths-depth");

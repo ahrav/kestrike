@@ -329,7 +329,8 @@ fn the_sources_are_read_under_the_given_root() {
 
 /// A callee is found as literal text at each start that no word character, `.` or `$` precedes, with an
 /// optional `::<...>` before its `(`; each offset is the byte offset of that `(`. A rejected start moves
-/// one code point on, so an overlapping occurrence is still found, and a callee of any length is text.
+/// one code point on, so an overlapping occurrence is still found, and a callee of any length is text:
+/// one of a million characters, past the size a pattern compiled from it may take, is found 0 times.
 #[test]
 fn a_callee_is_found_as_literal_text_at_its_boundaries() {
     #[rustfmt::skip]
@@ -344,9 +345,12 @@ fn a_callee_is_found_as_literal_text_at_its_boundaries() {
     for (scope, call, wanted) in rows {
         assert_eq!(calls(scope, call), wanted, "{scope} {call}");
     }
-    assert_eq!(calls("call(a)", &"x".repeat(200_000)), Vec::<usize>::new());
+    assert_eq!(
+        calls("call(a)", &"x".repeat(1_000_000)),
+        Vec::<usize>::new()
+    );
     let scratch = planted();
-    let long = "x".repeat(200_000);
+    let long = "x".repeat(1_000_000);
     let binding = production(
         "long",
         "call",
@@ -405,4 +409,795 @@ fn the_transcribed_files_are_a_membership_as_python_reads_one() {
         other => panic!("a drift, not {other:?}"),
     }
     assert!(matches!(checked("7"), Err(Error::Type(_))));
+}
+
+/// The counts `among` and `matching` compare with the occurrences as Python's `!=` compares numbers:
+/// a float or a boolean of the count's value is that count, and a text, a `NaN` or another value is
+/// not. Each row is the drift of one binding of the planted source; over the one call of `fn weakened`
+/// each count is tried alone, the other at its default of 1.
+#[test]
+fn an_occurrence_count_is_a_number_by_its_value_whatever_its_json_kind() {
+    let scratch = planted();
+    let two_loads = |counts: &str| {
+        let site = format!(r#""scope": ["fn two_loads"], "call": "cell.load", {counts}"#);
+        drift_of(
+            &scratch.0,
+            &production("first-match", "load", "[]", r#"["SeqCst"]"#, &site),
+            false,
+        )
+    };
+    let one_load = |counts: &str| {
+        let site = format!(r#""scope": ["fn weakened"], "call": "cell.load", {counts}"#);
+        drift_of(
+            &scratch.0,
+            &production("weakened", "load", "[]", r#"["SeqCst"]"#, &site),
+            false,
+        )
+    };
+    let appears = ["first-match: the production cell.load appears 2 times in fn two_loads"];
+    let operands = ["first-match: the production cell.load operands are [[], []], bound []"];
+    let none: [&str; 0] = [];
+    #[rustfmt::skip]
+    let rows: [(&str, &[&str]); 11] = [
+        (r#""among": 2, "matching": 2"#, &none),
+        (r#""among": 2.0, "matching": 2.0"#, &none),
+        (r#""among": 2.0, "matching": 2"#, &none),
+        (r#""among": 2e0, "matching": 2"#, &none),
+        (r#""among": 2, "matching": true"#, &operands),
+        (r#""among": 2, "matching": 1.0"#, &operands),
+        (r#""among": 1, "matching": 2"#, &appears),
+        (r#""among": true, "matching": 2"#, &appears),
+        (r#""among": "2", "matching": 2"#, &appears),
+        (r#""among": NaN, "matching": 2"#, &appears),
+        (r#""among": 2.5, "matching": 2"#, &appears),
+    ];
+    for (counts, wanted) in rows {
+        assert_eq!(two_loads(counts), wanted, "{counts}");
+    }
+    let once = ["weakened: the production cell.load appears 1 times in fn weakened"];
+    let one_match = ["weakened: the production cell.load operands are [[]], bound []"];
+    #[rustfmt::skip]
+    let rows: [(&str, &[&str]); 10] = [
+        (r#""among": 1"#, &none),
+        (r#""among": 1.0"#, &none),
+        (r#""among": true"#, &none),
+        (r#""among": false"#, &once),
+        (r#""among": 0"#, &once),
+        (r#""matching": true"#, &none),
+        (r#""matching": 1.0"#, &none),
+        (r#""matching": false"#, &one_match),
+        (r#""matching": 0.0"#, &one_match),
+        (r#""matching": 0"#, &one_match),
+    ];
+    for (counts, wanted) in rows {
+        assert_eq!(one_load(counts), wanted, "{counts}");
+    }
+    // A `matching` of false or 0.0 is the count of a callee whose calls all carry other operands, and
+    // leaves no call to read.
+    for counts in [r#""matching": false"#, r#""matching": 0.0"#] {
+        let site = format!(r#""scope": ["fn weakened"], "call": "cell.load", {counts}"#);
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/p.rs/"], "strengths": [], "bindings": [{}]}}"#,
+            production("weakened", "load", r#"["x"]"#, r#"["SeqCst"]"#, &site)
+        ))
+        .expect("JSON");
+        let found = transcription_drift(&declared, &scratch.0);
+        assert!(matches!(found, Err(Error::Index(_))), "{counts}: {found:?}");
+    }
+}
+
+/// A production file is among the transcribed files where a member equals it as a Python value: a
+/// number of another JSON kind, `null`, and the reader's one `NaN` are members, after which the file,
+/// being no text, is a type error; a file equal to no member drifts.
+#[test]
+fn a_transcribed_file_is_a_member_by_the_equality_of_python_values() {
+    let scratch = planted();
+    let drift = |transcribed: &str, file: &str| {
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": {transcribed}, "strengths": [], "bindings": [
+                {{"id": "weakened", "kind": "load", "operands": [], "orderings": ["SeqCst"],
+                  "production": {{"file": {file}, "scope": ["fn weakened"], "call": "cell.load"}}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0)
+    };
+    assert_eq!(
+        drift(r#"["src/p.rs/"]"#, r#""src/p.rs/""#).expect("the source reads"),
+        Vec::<String>::new()
+    );
+    for (transcribed, file) in [
+        ("[1.0]", "1"),
+        ("[true]", "1"),
+        ("[1]", "true"),
+        ("[NaN]", "NaN"),
+        ("[null]", "null"),
+    ] {
+        let found = drift(transcribed, file);
+        assert!(
+            matches!(found, Err(Error::Type(_))),
+            "{file} in {transcribed}: {found:?}"
+        );
+    }
+    for (transcribed, file) in [("[2]", "1"), (r#"["1"]"#, "1")] {
+        assert_eq!(
+            drift(transcribed, file).expect("the declaration is read"),
+            ["weakened: 1 is not among the transcribed files"],
+            "{file} in {transcribed}"
+        );
+    }
+}
+
+/// The repository's declaration resolves with no drift. Each `among` and `matching` it writes is a JSON
+/// integer, so its counts compare as they are written; its first `"among": 2` raised to 3 drifts, and
+/// the same one written `2.0` does not.
+#[test]
+fn the_repository_s_declaration_resolves_with_its_counts_as_written() {
+    use crate::json::Value;
+    let declared = crate::genmc::case::tests::declaration();
+    assert_eq!(
+        transcription_drift(&declared, &root()).expect("the sources read"),
+        Vec::<String>::new()
+    );
+    let Value::Object(object) = &declared else {
+        panic!("the declaration is an object");
+    };
+    let Some(Value::Array(bindings)) = object.get("bindings") else {
+        panic!("the declaration lists its bindings");
+    };
+    let mut counts = Vec::new();
+    for site in bindings
+        .iter()
+        .flat_map(|entry| ["production", "kernel"].map(|side| super::present(entry, side)))
+        .filter_map(|site| site.expect("a binding is an object"))
+    {
+        let Value::Object(site) = site else {
+            panic!("a site is an object");
+        };
+        counts.extend(["among", "matching"].map(|key| site.get(key)));
+    }
+    let counts: Vec<&Value> = counts.into_iter().flatten().collect();
+    assert!(!counts.is_empty());
+    assert!(
+        counts
+            .iter()
+            .all(|count| matches!(count, Value::Integer(_))),
+        "{counts:?}"
+    );
+    let text = fs::read_to_string(root().join("verification/genmc/expected.json"))
+        .expect("the declaration reads");
+    assert!(text.contains(r#""among": 2"#));
+    let raised = parse(&text.replacen(r#""among": 2"#, r#""among": 3"#, 1)).expect("JSON");
+    assert_eq!(
+        transcription_drift(&raised, &root())
+            .expect("the sources read")
+            .len(),
+        1
+    );
+    let float = parse(&text.replacen(r#""among": 2"#, r#""among": 2.0"#, 1)).expect("JSON");
+    assert_eq!(
+        transcription_drift(&float, &root()).expect("the sources read"),
+        Vec::<String>::new()
+    );
+}
+
+/// A lone surrogate in a scope header, an operand, a text anchor or a strength's `impl`, written in the
+/// declaration as the escape `\ud800`, is read as a code point of the text. One inside a comment of
+/// the field is removed with the comment and the binding resolves; one in a string literal is emptied
+/// with the literal; one that stays in the normalized text equals no text of a source, so the scope,
+/// the operand, the anchor or the `impl` is found 0 times and the binding drifts. A drift line writes a
+/// surrogate of a scope or an `impl` as `\ud800`, and Python's repr of an operand or an anchor writes
+/// the same six characters. U+FFFD and a private-use code point in a header are themselves and drift
+/// the same way.
+#[test]
+fn a_lone_surrogate_in_a_declared_text_is_a_code_point_that_no_source_holds() {
+    let scratch = planted();
+    let weakened = |scope: &str| {
+        let site = format!(r#""scope": [{scope}], "call": "cell.load""#);
+        production("weakened", "load", "[]", r#"["SeqCst"]"#, &site)
+    };
+    let store = |operands: &str, rest: &str| {
+        let site = format!(r#""scope": ["fn own_anchor"], "call": "cell.store"{rest}"#);
+        production("own-anchor", "store", operands, r#"["Release"]"#, &site)
+    };
+    let appears = |where_: &str| {
+        vec![format!(
+            "weakened: the production scope {where_} in src/p.rs/ appears 0 times"
+        )]
+    };
+    let none = Vec::<String>::new;
+    #[rustfmt::skip]
+    let rows: Vec<(&str, String, Vec<String>)> = vec![
+        ("a scope header", weakened(r#""fn weakened""#), none()),
+        ("a scope header, in a block comment", weakened(r#""fn weakened /*\ud800*/""#), none()),
+        ("a scope header, in a line comment", weakened(r#""fn weakened //\ud800""#), none()),
+        ("a scope header, in a string literal", weakened(r#""fn weakened", "\"\ud800\"""#),
+         appears(r#"fn weakened > "\ud800""#)),
+        ("a scope header, bare", weakened(r#""fn weakened\ud800""#), appears(r"fn weakened\ud800")),
+        ("a scope header, bare between spaces", weakened(r#""fn weakened \ud800 ""#), appears(r"fn weakened \ud800 ")),
+        ("a scope header, a low surrogate at its start", weakened(r#""\udfff fn weakened""#), appears(r"\udfff fn weakened")),
+        ("a second scope header that is the surrogate", weakened(r#""fn weakened", "\ud800""#), appears(r"fn weakened > \ud800")),
+        ("a scope header, U+FFFD", weakened(r#""fn weakened\ufffd""#), appears("fn weakened\u{fffd}")),
+        ("a scope header, U+E000", weakened(r#""fn weakened\ue000""#), appears("fn weakened\u{e000}")),
+        ("an operand", store(r#"["v"]"#, ""), none()),
+        ("an operand, in a comment", store(r#"["v /*\ud800*/"]"#, ""), none()),
+        ("an operand, bare", store(r#"["v\ud800"]"#, ""),
+         vec![r"own-anchor: the production cell.store operands are [['v']], bound ['v\ud800']".to_owned()]),
+        ("the site's own operand, bare before a space", store(r#"["v"]"#, r#", "operands": ["\ud800 v"]"#),
+         vec![r"own-anchor: the production cell.store operands are [['v']], bound ['\ud800v']".to_owned()]),
+        ("a second operand that is a comment", store(r#"["v", "/*\ud800*/"]"#, ""),
+         vec!["own-anchor: the production cell.store operands are [['v']], bound ['v', '']".to_owned()]),
+        ("a text anchor", store(r#"["v"]"#, r#", "before": ["Ordering::Release"]"#), none()),
+        ("a text anchor, in a comment", store(r#"["v"]"#, r#", "before": ["Ordering::Release /*\ud800*/"]"#), none()),
+        ("a text anchor, bare", store(r#"["v"]"#, r#", "before": ["Ordering::Release\ud800"]"#),
+         vec![r"own-anchor: the production anchor 'Ordering::Release\ud800' appears 0 times in its scope".to_owned()]),
+        ("an after anchor that is the surrogate", store(r#"["v"]"#, r#", "after": ["\ud800"]"#),
+         vec![r"own-anchor: the production anchor '\ud800' appears 0 times in its scope".to_owned()]),
+        ("a text anchor that is a comment", store(r#"["v"]"#, r#", "before": ["/*\ud800*/"]"#),
+         vec![r"own-anchor: the production anchor '/*\ud800*/' appears 35 times in its scope".to_owned()]),
+    ];
+    for (row, binding, wanted) in rows {
+        assert_eq!(drift_of(&scratch.0, &binding, false), wanted, "{row}");
+    }
+    let kernel = r#"{"id": "strength", "kind": "load", "operands": [], "orderings": ["SeqCst"],
+        "kernel": {"file": "src/k.rs", "scope": ["fn read"], "call": "CELL.load"}}"#;
+    let strength = |implementation: &str| {
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": [], "bindings": [{kernel}],
+                "strengths": [{{"file": "src/k.rs", "impl": {implementation}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0).expect("the sources read")
+    };
+    assert_eq!(strength(r#""impl ModelStrength for Sequential""#), none());
+    assert_eq!(
+        strength(r#""impl ModelStrength /*\ud800*/ for Sequential""#),
+        none()
+    );
+    assert_eq!(
+        strength(r#""impl ModelStrength for Sequential\ud800""#),
+        [
+            r"src/k.rs declares impl ModelStrength for Sequential\ud800 0 times",
+            "strength: the kernel names S::LOAD, which no declared strength of kernels/src/k.rs defines"
+        ]
+    );
+    for binding in [
+        weakened("7"),
+        store("[7]", ""),
+        store(r#"["v"]"#, r#", "before": [7]"#),
+    ] {
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/p.rs/"], "strengths": [], "bindings": [{binding}]}}"#
+        ))
+        .expect("JSON");
+        let found = transcription_drift(&declared, &scratch.0);
+        assert!(matches!(found, Err(Error::Type(_))), "{binding}: {found:?}");
+    }
+}
+
+/// The normalized form of a text with lone surrogates keeps each surrogate that stands outside a
+/// comment and a literal as itself, beside a private-use code point of either range that stands in for
+/// surrogates, and removes the white space around it as around any code point that is no word
+/// character.
+#[test]
+fn a_text_normalizes_with_its_surrogates_as_code_points() {
+    use crate::json::Text;
+    let text = |codes: &[u32]| Text::from_code_points(codes.iter().copied()).expect("code points");
+    let spelled = |text: &str| -> Vec<u32> { text.chars().map(u32::from).collect() };
+    let normalized = |codes: Vec<u32>| -> Vec<u32> {
+        super::normalized_text(&text(&codes))
+            .code_points()
+            .collect()
+    };
+    assert_eq!(normalized(spelled("fn  f ( x )")), spelled("fn f(x)"));
+    let mut mixed = spelled("a ");
+    mixed.extend([0xd800, 0xe000, 0xe800, 0xdfff]);
+    mixed.extend(spelled(" b /* "));
+    mixed.push(0xdc00);
+    mixed.extend(spelled(" */ c"));
+    let mut wanted = spelled("a");
+    wanted.extend([0xd800, 0xe000, 0xe800, 0xdfff]);
+    wanted.extend(spelled("b c"));
+    assert_eq!(normalized(mixed), wanted);
+    // A code point of the two planes that stand in for surrogates is itself beside a surrogate that
+    // stays, whichever surrogate it would stand for.
+    let planes = vec![
+        0xd800, 0xf0000, 0x10_0000, 0xdfff, 0xf07ff, 0x10_07ff, 0xf0000, 0xd800, 0x10_0000,
+    ];
+    assert_eq!(normalized(planes.clone()), planes);
+    // A string literal and a char literal that hold a surrogate are emptied with it.
+    for (quote, prefix) in [('"', ""), ('\'', ""), ('"', "x "), ('\'', "x "), ('"', "b")] {
+        let mut literal = spelled(prefix);
+        literal.extend([u32::from(quote), 0xd800, u32::from(quote)]);
+        let emptied = spelled(&format!("{}{quote}{quote}", prefix.trim_end()));
+        assert_eq!(normalized(literal), emptied, "{prefix}{quote}");
+    }
+}
+
+/// A surrogate of a declared text is itself and no code point that resembles it. The source holds a
+/// header, an operand and an anchor with U+FFFD, with U+E000 and with the six ASCII characters
+/// `\ud800`: the declaration that spells each of those resolves, so the source is read as it stands,
+/// and the declaration that holds the surrogate finds its scope and its anchor 0 times and no call
+/// with its operand.
+#[test]
+fn a_declared_surrogate_matches_no_look_alike_of_a_source() {
+    let scratch = Scratch::new("transcription-alike");
+    fs::create_dir_all(scratch.0.join("src")).expect("the directory is made");
+    fs::write(
+        scratch.0.join("src/l.rs"),
+        "fn alike\u{fffd}() {\n    cell.load(Ordering::SeqCst);\n}\n\n\
+         fn alike\u{e000}() {\n    cell.load(Ordering::SeqCst);\n}\n\n\
+         fn alike\\ud800() {\n    cell.load(Ordering::SeqCst);\n}\n\n\
+         fn alike\u{f0000}\u{f0000}() {\n    cell.load(Ordering::SeqCst);\n}\n\n\
+         fn alike\u{100000}\u{100000}() {\n    cell.load(Ordering::SeqCst);\n}\n\n\
+         fn operands() {\n    cell.store(v\u{fffd}, Ordering::Release);\n    \
+         cell.store(v\u{e000}, Ordering::Release);\n    cell.store(v\\ud800, Ordering::Release);\n}\n\n\
+         fn anchored() {\n    cell.store(v, Ordering::Release);\n    mark\u{fffd};\n    mark\u{e000};\n    \
+         mark\\ud800;\n}\n",
+    )
+    .expect("the source writes");
+    let drift = |kind: &str, operands: &str, orderings: &str, site: &str| {
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/l.rs"], "strengths": [], "bindings": [
+                {{"id": "alike", "kind": "{kind}", "operands": {operands}, "orderings": {orderings},
+                  "production": {{"file": "src/l.rs", {site}}}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0).expect("the source reads")
+    };
+    let none = Vec::<String>::new;
+    let scope = |header: &str| {
+        let site = format!(r#""scope": ["fn alike{header}"], "call": "cell.load""#);
+        drift("load", "[]", r#"["SeqCst"]"#, &site)
+    };
+    let operand = |text: &str| {
+        let site = r#""scope": ["fn operands"], "call": "cell.store", "among": 3"#;
+        drift("store", &format!(r#"["v{text}"]"#), r#"["Release"]"#, site)
+    };
+    let anchor = |text: &str| {
+        let site =
+            format!(r#""scope": ["fn anchored"], "call": "cell.store", "before": ["mark{text}"]"#);
+        drift("store", r#"["v"]"#, r#"["Release"]"#, &site)
+    };
+    for alike in [r"\ufffd", r"\ue000", r"\\ud800"] {
+        assert_eq!(scope(alike), none(), "scope {alike}");
+        assert_eq!(operand(alike), none(), "operand {alike}");
+        assert_eq!(anchor(alike), none(), "anchor {alike}");
+    }
+    assert_eq!(
+        scope(r"\ud800"),
+        [r"alike: the production scope fn alike\ud800 in src/l.rs appears 0 times"]
+    );
+    assert_eq!(
+        scope(r"\udfff"),
+        [r"alike: the production scope fn alike\udfff in src/l.rs appears 0 times"]
+    );
+    // A private-use code point of either plane that stands in for surrogates is itself in a header:
+    // twice it names the source's header, and beside a surrogate it names none.
+    for plane in ['\u{f0000}', '\u{100000}'] {
+        assert_eq!(
+            scope(&format!("{plane}{plane}")),
+            none(),
+            "U+{:X} twice",
+            u32::from(plane)
+        );
+        for header in [format!(r"{plane}\ud800"), format!(r"\ud800{plane}")] {
+            assert_eq!(
+                scope(&header),
+                [format!(
+                    "alike: the production scope fn alike{header} in src/l.rs appears 0 times"
+                )],
+                "U+{:X} beside a surrogate",
+                u32::from(plane)
+            );
+        }
+    }
+    assert_eq!(
+        operand(r"\ud800"),
+        [format!(
+            "alike: the production cell.store operands are [['v{}'], ['v{}'], ['v{}']], bound ['v{}']",
+            "\u{fffd}", r"\ue000", r"\\ud800", r"\ud800"
+        )]
+    );
+    assert_eq!(
+        anchor(r"\ud800"),
+        [r"alike: the production anchor 'mark\ud800' appears 0 times in its scope"]
+    );
+}
+
+/// A production file that is an array or an object and equals a member of the transcribed files is a
+/// type error once its call has passed the kind's rule, before the site's scope is read: a site without
+/// a scope gives the type error and not the missing key. A file of those kinds that is no member
+/// drifts, one whose call is not of the kind drifts on the call, and a number, `null` or the reader's
+/// `NaN` that is a member goes on to the scope, whose absence is the missing key.
+#[test]
+fn a_member_file_that_is_an_array_or_an_object_is_a_type_error_before_its_scope() {
+    let scratch = planted();
+    let drift = |transcribed: &str, file: &str, call: &str| {
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": {transcribed}, "strengths": [], "bindings": [
+                {{"id": "w", "kind": "load", "operands": [], "orderings": ["SeqCst"],
+                  "production": {{"file": {file}, "call": "{call}"}}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0)
+    };
+    for (transcribed, file) in [("[[true]]", "[1]"), (r#"[{"a": 1.0}]"#, r#"{"a": 1}"#)] {
+        let found = drift(transcribed, file, "cell.load");
+        assert!(matches!(found, Err(Error::Type(_))), "{file}: {found:?}");
+    }
+    assert_eq!(
+        drift("[[2]]", "[1]", "cell.load").expect("the declaration is read"),
+        ["w: [1] is not among the transcribed files"]
+    );
+    assert_eq!(
+        drift("[[1]]", "[1]", "cell.store").expect("the declaration is read"),
+        ["w: the production cell.store is no load"]
+    );
+    for (transcribed, file) in [("[1.0]", "1"), ("[null]", "null"), ("[NaN]", "NaN")] {
+        let found = drift(transcribed, file, "cell.load");
+        assert!(matches!(found, Err(Error::Key(_))), "{file}: {found:?}");
+    }
+}
+
+/// An anchor names a binding where it equals a binding's id as a Python value: the anchors `1.0` and
+/// `true` name the binding `1` and the anchor `NaN` the binding `NaN`, which the reader gives as one
+/// object; neither binding is located, so each anchor is an entry that was not located. A number that
+/// equals no id is read as source text and is a type error, as an array is. Two sites whose scopes are
+/// objects of one key with the values `1` and `1.0` stand in one scope, and with `1` and `2` in two.
+#[test]
+fn an_anchor_names_a_binding_by_the_equality_of_python_values() {
+    let scratch = planted();
+    let declared = |bindings: &str| {
+        parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/p.rs/"], "strengths": [], "bindings": [{bindings}]}}"#
+        ))
+        .expect("JSON")
+    };
+    let anchored = |anchors: &str| {
+        let site = format!(r#""scope": ["fn weakened"], "call": "cell.load", "before": {anchors}"#);
+        let located = production("weakened", "load", "[]", r#"["SeqCst"]"#, &site);
+        let bindings = format!(
+            r#"{{"id": 1, "kind": "nothing"}}, {{"id": NaN, "kind": "nothing"}}, {located}"#
+        );
+        transcription_drift(&declared(&bindings), &scratch.0)
+    };
+    let unknown = ["1: unknown kind 'nothing'", "nan: unknown kind 'nothing'"];
+    let lines = |rest: &[&str]| -> Vec<String> {
+        unknown
+            .iter()
+            .chain(rest)
+            .map(|&line| line.to_owned())
+            .collect()
+    };
+    assert_eq!(
+        anchored("[1.0, true, NaN]").expect("the sources read"),
+        lines(&[
+            "weakened: the production anchor entry 1.0 was not located",
+            "weakened: the production anchor entry True was not located",
+            "weakened: the production anchor entry nan was not located",
+        ])
+    );
+    assert_eq!(
+        anchored("[1]").expect("the sources read"),
+        lines(&["weakened: the production anchor entry 1 was not located"])
+    );
+    assert_eq!(
+        anchored(r#"["no such text"]"#).expect("the sources read"),
+        lines(&["weakened: the production anchor 'no such text' appears 0 times in its scope"])
+    );
+    for anchors in ["[2]", "[[7]]", "[null]"] {
+        let found = anchored(anchors);
+        assert!(matches!(found, Err(Error::Type(_))), "{anchors}: {found:?}");
+    }
+    let scoped = |other: &str| {
+        let site = |scope: &str, after: &str| {
+            format!(
+                r#""scope": {{"fn two_loads": {scope}}}, "call": "cell.load", "among": 2, "matching": 2, "after": ["{after}"]"#
+            )
+        };
+        let bindings = format!(
+            "{}, {}",
+            production("a", "load", "[]", r#"["SeqCst"]"#, &site("1", "b")),
+            production("b", "load", "[]", r#"["SeqCst"]"#, &site(other, "a"))
+        );
+        transcription_drift(&declared(&bindings), &scratch.0).expect("the sources read")
+    };
+    assert_eq!(scoped("1.0"), Vec::<String>::new());
+    assert_eq!(
+        scoped("2"),
+        [
+            "a: the production anchor entry b sits in another scope",
+            "b: the production anchor entry a sits in another scope"
+        ]
+    );
+}
+
+/// An empty scope header stands at every place of a text that no word character adjoins, and its body
+/// is the next brace block, so each empty header after `fn f` multiplies the scopes: over `n` nested
+/// blocks, `n` empty headers give C(2n-1, n) scopes, each held as its own text before the count is
+/// read. One block and one header is the one scope that holds the call.
+#[test]
+fn empty_scope_headers_expand_to_every_nested_block_before_the_count_is_read() {
+    let scratch = Scratch::new("transcription-expansion");
+    fs::create_dir_all(scratch.0.join("src")).expect("the directory is made");
+    let drift = |blocks: usize| {
+        let source = format!(
+            "fn f() {}g(); {}\n",
+            "{ ".repeat(blocks),
+            "} ".repeat(blocks)
+        );
+        fs::write(scratch.0.join("src/n.rs"), source).expect("the source writes");
+        let scope = format!(r#"["fn f"{}]"#, r#", """#.repeat(blocks));
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/n.rs"], "strengths": [], "bindings": [
+                {{"id": "deep", "kind": "call", "operands": [], "orderings": [],
+                  "production": {{"file": "src/n.rs", "scope": {scope}, "call": "g"}}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0).expect("the source reads")
+    };
+    assert_eq!(drift(1), Vec::<String>::new());
+    for (blocks, scopes) in [(2, 3), (3, 10), (4, 35), (5, 126), (6, 462), (8, 6435)] {
+        assert_eq!(
+            drift(blocks),
+            [format!(
+                "deep: the production scope fn f{} in src/n.rs appears {scopes} times",
+                " > ".repeat(blocks)
+            )],
+            "{blocks}"
+        );
+    }
+    let planted = planted();
+    let weakened = |scope: &str| {
+        let site = format!(r#""scope": {scope}, "call": "cell.load""#);
+        drift_of(
+            &planted.0,
+            &production("weakened", "load", "[]", r#"["SeqCst"]"#, &site),
+            false,
+        )
+    };
+    #[rustfmt::skip]
+    let rows = [
+        (r#"[""]"#, "weakened: the production scope the file in src/p.rs/ appears 26 times"),
+        (r#"["", ""]"#, "weakened: the production scope  >  in src/p.rs/ appears 32 times"),
+        ("[]", "weakened: the production cell.load appears 5 times in the file"),
+    ];
+    for (scope, wanted) in rows {
+        assert_eq!(weakened(scope), [wanted], "{scope}");
+    }
+    assert_eq!(weakened(r#"["fn weakened", ""]"#), Vec::<String>::new());
+}
+
+/// The method rule of each binding kind reads the last segment of the callee, after its last `.` and
+/// then its last `::`: a row holds where the kind takes the method and the binding goes on to its
+/// scope, and fails with the drift `is no <kind>`. `rmw` takes `swap` and every `fetch_` method,
+/// `fetch_update` included, which `cas` takes too.
+#[test]
+fn each_binding_kind_takes_the_methods_its_rule_names() {
+    let scratch = planted();
+    let methods = [
+        "load",
+        "store",
+        "swap",
+        "fetch_add",
+        "fetch_update",
+        "fetch_",
+        "compare_exchange",
+        "compare_exchange_weak",
+        "try_update",
+        "fence",
+        "$fence",
+        "fence_release",
+        "compiler_fence",
+        "Load",
+        "loads",
+    ];
+    let drift = |kind: &str, call: &str| {
+        let site = format!(r#""scope": ["fn weakened"], "call": "{call}""#);
+        drift_of(&scratch.0, &production("k", kind, "[]", "[]", &site), false)
+    };
+    #[rustfmt::skip]
+    let rows: [(&str, &[&str]); 6] = [
+        ("load", &["load"]),
+        ("store", &["store"]),
+        ("rmw", &["swap", "fetch_add", "fetch_update", "fetch_"]),
+        ("cas", &["fetch_update", "compare_exchange", "compare_exchange_weak", "try_update"]),
+        ("fence", &["fence", "$fence", "fence_release"]),
+        ("call", &methods),
+    ];
+    for (kind, taken) in rows {
+        for method in methods {
+            let call = format!("x.{method}");
+            let wanted = if taken.contains(&method) {
+                format!("k: the production {call} appears 0 times in fn weakened")
+            } else {
+                format!("k: the production {call} is no {kind}")
+            };
+            assert_eq!(drift(kind, &call), [wanted], "{kind} {method}");
+        }
+    }
+    #[rustfmt::skip]
+    let rows = [
+        ("a::b.c::load", "k: the production a::b.c::load appears 0 times in fn weakened"),
+        ("load", "k: the production load appears 0 times in fn weakened"),
+        ("x.y::store", "k: the production x.y::store is no load"),
+        ("a.load.b", "k: the production a.load.b is no load"),
+    ];
+    for (call, wanted) in rows {
+        assert_eq!(drift("load", call), [wanted], "{call}");
+    }
+}
+
+/// Where several calls of one callee stand in a scope, the first whose operands are the bound ones gives
+/// the orderings: here the first call has other operands and the second and third have the bound one,
+/// so the binding holds with the second call's ordering and drifts with the first's or the third's.
+#[test]
+fn the_first_call_with_the_bound_operands_gives_the_orderings() {
+    let scratch = planted();
+    fs::write(
+        scratch.0.join("src/m.rs"),
+        "fn mixed() {\n    cell.store(a, Ordering::Relaxed);\n    cell.store(b, Ordering::Release);\n    \
+         cell.store(b, Ordering::SeqCst);\n}\n",
+    )
+    .expect("the source writes");
+    let drift = |orderings: &str| {
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/m.rs"], "strengths": [], "bindings": [
+                {{"id": "second", "kind": "store", "operands": ["b"], "orderings": {orderings},
+                  "production": {{"file": "src/m.rs", "scope": ["fn mixed"], "call": "cell.store",
+                                  "among": 3, "matching": 2}}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0).expect("the source reads")
+    };
+    assert_eq!(drift(r#"["Release"]"#), Vec::<String>::new());
+    assert_eq!(
+        drift(r#"["Relaxed"]"#),
+        ["second: the production orderings are ['Release'], bound ['Relaxed']"]
+    );
+    assert_eq!(
+        drift(r#"["SeqCst"]"#),
+        ["second: the production orderings are ['Release'], bound ['SeqCst']"]
+    );
+}
+
+/// A decimal digit that Unicode assigned after 13.0 is no word character of an ordering's path or
+/// name, of a strength constant or of a constant's definition: an argument that holds one is an
+/// operand, and a definition that holds one defines nothing. A digit of Unicode 13.0 in the same place
+/// is a word character. U+11F50 is the later digit and U+0663 the earlier one.
+#[test]
+fn a_digit_assigned_after_unicode_13_is_no_word_character_of_an_ordering_or_a_constant() {
+    let (later, earlier) = ('\u{11f50}', '\u{663}');
+    let scratch = Scratch::new("transcription-later-digit");
+    fs::create_dir_all(scratch.0.join("src")).expect("the directory is made");
+    fs::create_dir_all(scratch.0.join("kernels/src")).expect("the directory is made");
+    fs::write(
+        scratch.0.join("src/d.rs"),
+        format!(
+            "fn later_path() {{\n    cell.load(m{later}::Ordering::SeqCst);\n}}\n\n\
+             fn earlier_path() {{\n    cell.load(m{earlier}::Ordering::SeqCst);\n}}\n\n\
+             fn later_name() {{\n    cell.load(Ordering::SeqCst{later});\n}}\n\n\
+             fn earlier_name() {{\n    cell.load(Ordering::SeqCst{earlier});\n}}\n"
+        ),
+    )
+    .expect("the source writes");
+    let production = |scope: &str, ordering: &str| {
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/d.rs"], "strengths": [], "bindings": [
+                {{"id": "{scope}", "kind": "load", "operands": [], "orderings": ["{ordering}"],
+                  "production": {{"file": "src/d.rs", "scope": ["fn {scope}"], "call": "cell.load"}}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0).expect("the source reads")
+    };
+    let kernel = |constants: &str, named: &str, ordering: &str| {
+        fs::write(
+            scratch.0.join("kernels/src/k.rs"),
+            format!(
+                "struct Sequential;\n\nimpl ModelStrength for Sequential {{\n{constants}}}\n\n\
+                 fn read() {{\n    CELL.load(S::{named});\n}}\n"
+            ),
+        )
+        .expect("the kernel writes");
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": [], "strengths": {STRENGTHS}, "bindings": [
+                {{"id": "strength", "kind": "load", "operands": [], "orderings": ["{ordering}"],
+                  "kernel": {{"file": "src/k.rs", "scope": ["fn read"], "call": "CELL.load"}}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0).expect("the kernel reads")
+    };
+    let constant = |name: &str, ordering: &str| {
+        format!("    const {name}: Ordering = Ordering::{ordering};\n")
+    };
+    let none = Vec::<String>::new;
+    #[rustfmt::skip]
+    let rows: Vec<(&str, Vec<String>, Vec<String>)> = vec![
+        ("a later digit in an ordering's path", production("later_path", "SeqCst"),
+         vec![format!("later_path: the production cell.load operands are [['m{later}::Ordering::SeqCst']], bound []")]),
+        ("an earlier digit in an ordering's path", production("earlier_path", "SeqCst"), none()),
+        ("a later digit in an ordering's name", production("later_name", &format!("SeqCst{later}")),
+         vec![format!("later_name: the production cell.load operands are [['Ordering::SeqCst{later}']], bound []")]),
+        ("an earlier digit in an ordering's name", production("earlier_name", &format!("SeqCst{earlier}")), none()),
+        ("a later digit in a strength constant", kernel(&constant(&format!("L{later}"), "SeqCst"), &format!("L{later}"), "SeqCst"),
+         vec![format!("strength: the kernel CELL.load operands are [['S::L{later}']], bound []")]),
+        ("an earlier digit in a strength constant", kernel(&constant(&format!("L{earlier}"), "SeqCst"), &format!("L{earlier}"), "SeqCst"), none()),
+        ("a later digit in the ordering of a second definition, which defines nothing",
+         kernel(&(constant("LOAD", "SeqCst") + &constant("LOAD", &format!("Relaxed{later}"))), "LOAD", "SeqCst"), none()),
+        ("an earlier digit in the ordering of a second definition, which is the last",
+         kernel(&(constant("LOAD", "SeqCst") + &constant("LOAD", &format!("Relaxed{earlier}"))), "LOAD", "SeqCst"),
+         vec![format!("strength: the kernel orderings are ['Relaxed{earlier}'], bound ['SeqCst']")]),
+        ("a later digit in the ordering of the only definition", kernel(&constant("LOAD", &format!("SeqCst{later}")), "LOAD", &format!("SeqCst{later}")),
+         vec!["strength: the kernel names S::LOAD, which no declared strength of kernels/src/k.rs defines".to_owned()]),
+        ("an earlier digit in the ordering of the only definition",
+         kernel(&constant("LOAD", &format!("SeqCst{earlier}")), "LOAD", &format!("SeqCst{earlier}")), none()),
+    ];
+    for (row, found, wanted) in rows {
+        assert_eq!(found, wanted, "{row}");
+    }
+}
+
+/// A site's call is normalized as its source is, with a lone surrogate as a code point: a comment of
+/// the call goes with what it holds, so the call it leaves is found, and a surrogate that stays stands
+/// in no source, so the call appears 0 times. The kind's rule reads the last segment of the call as it
+/// is declared, comment and surrogate included. A drift line writes a surrogate as `\ud800`, and a
+/// source that spells those six characters holds no surrogate.
+#[test]
+fn a_site_s_call_is_normalized_with_its_surrogates_as_code_points() {
+    let scratch = Scratch::new("transcription-call");
+    fs::create_dir_all(scratch.0.join("src")).expect("the directory is made");
+    fs::write(
+        scratch.0.join("src/h.rs"),
+        "fn h() {\n    self.observers.fetch_sub(1, Ordering::Release);\n}\n\n\
+         fn escaped() {\n    self.observers\\ud800.fetch_sub(1, Ordering::Release);\n}\n",
+    )
+    .expect("the source writes");
+    let drift_in = |scope: &str, kind: &str, call: &str| {
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/h.rs"], "strengths": [], "bindings": [
+                {{"id": "h", "kind": "{kind}", "operands": ["1"], "orderings": ["Release"],
+                  "production": {{"file": "src/h.rs", "scope": ["fn {scope}"], "call": {call}}}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0)
+    };
+    let drift = |kind: &str, call: &str| drift_in("h", kind, call);
+    let absent = |call: &str| vec![format!("h: the production {call} appears 0 times in fn h")];
+    let none = Vec::<String>::new;
+    #[rustfmt::skip]
+    let rows: Vec<(&str, &str, &str, Vec<String>)> = vec![
+        ("the call as the source spells it", "rmw", r#""self.observers.fetch_sub""#, none()),
+        ("a surrogate in a block comment of the call", "rmw", r#""self.observers/*\ud800*/.fetch_sub""#, none()),
+        ("a surrogate in a line comment that ends the call", "rmw", r#""self.observers.fetch_sub//\ud800""#, none()),
+        ("a surrogate in a comment that ends the method", "rmw", r#""self.observers.fetch_sub/*\ud800*/""#, none()),
+        ("the same call under a kind whose rule reads the whole segment", "store", r#""self.observers.fetch_sub/*\ud800*/""#,
+         vec![r"h: the production self.observers.fetch_sub/*\ud800*/ is no store".to_owned()]),
+        ("a bare surrogate in the call", "rmw", r#""self.observers\ud800.fetch_sub""#, absent(r"self.observers\ud800.fetch_sub")),
+        ("a bare surrogate that ends a method of the kind's prefix", "rmw", r#""self.observers.fetch_sub\ud800""#,
+         absent(r"self.observers.fetch_sub\ud800")),
+        ("a bare surrogate that ends a method the kind names whole", "load", r#""self.observers.load\ud800""#,
+         vec![r"h: the production self.observers.load\ud800 is no load".to_owned()]),
+        ("a surrogate as the last segment, under the kind that takes every method", "call", r#""self.observers.\ud800""#,
+         absent(r"self.observers.\ud800")),
+        ("a surrogate ahead of a fence's name", "fence", r#""atomic::\ud800fence""#,
+         vec![r"h: the production atomic::\ud800fence is no fence".to_owned()]),
+        ("a call that is the surrogate", "call", r#""\ud800""#, absent(r"\ud800")),
+    ];
+    for (row, kind, call, wanted) in rows {
+        assert_eq!(
+            drift(kind, call).expect("the source reads"),
+            wanted,
+            "{row}"
+        );
+    }
+    // Over a source that spells the six ASCII characters of the escape, the call that spells them
+    // is found and the call that holds the surrogate is not.
+    let escaped = |call: &str| drift_in("escaped", "rmw", call).expect("the source reads");
+    assert_eq!(escaped(r#""self.observers\\ud800.fetch_sub""#), none());
+    assert_eq!(
+        escaped(r#""self.observers\ud800.fetch_sub""#),
+        [r"h: the production self.observers\ud800.fetch_sub appears 0 times in fn escaped"]
+    );
+    let number = drift("rmw", "7");
+    assert!(matches!(number, Err(Error::Type(_))), "{number:?}");
 }
