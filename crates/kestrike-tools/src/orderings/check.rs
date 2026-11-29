@@ -138,8 +138,9 @@ impl Refusals {
 
     fn refuse_source(&mut self, file: &str, line: usize, reason: &str) {
         let message = text!(file, ":", line, ": ", reason);
+        let wanted = Value::String(message.clone());
         let held = self.listed.iter().any(|entry| match entry {
-            Value::Object(entry) => entry.get("message") == Some(&Value::String(message.clone())),
+            Value::Object(entry) => entry.get("message") == Some(&wanted),
             _ => false,
         });
         if self.sources.insert(file.to_owned()) && !held {
@@ -683,7 +684,6 @@ fn check_failure(
     let name = row.id;
     let mut sources: Vec<String> = Vec::new();
     let mut kernels: Vec<&str> = Vec::new();
-    let mut unread = false;
     for test in tests {
         if lane == "loom" {
             let source = match lookup_name(test)
@@ -696,7 +696,6 @@ fn check_failure(
                 }
                 Some(Err(Unread::NoRust { file, line, reason })) => {
                     refusals.refuse_source(&file, line, &reason);
-                    unread = true;
                     continue;
                 }
                 None => None,
@@ -725,9 +724,6 @@ fn check_failure(
     };
     let wanted = failure.to_str();
     if lane == "loom" {
-        if unread {
-            return;
-        }
         let messages: Vec<Vec<String>> = sources.iter().map(|text| diagnostics(text)).collect();
         if !messages
             .iter()
@@ -1135,35 +1131,22 @@ pub(crate) const STAND_IN_PLANES: [u32; 2] = [15, 16];
 pub(crate) fn lookup_name(test: &Text) -> Option<String> {
     let codes: Vec<u32> = test.code_points().collect();
     let colon = u32::from(b':');
-    let (mut at, mut last) = (0, None);
+    let mut name = String::new();
+    let (mut start, mut at) = (0, 0);
     while at + 1 < codes.len() {
         if codes[at] == colon && codes[at + 1] == colon {
-            last = Some(at);
-            at += 2;
-        } else {
-            at += 1;
-        }
-    }
-    let Some(last) = last else {
-        return Some(String::new());
-    };
-    let mut name = String::new();
-    let mut push = |module: &[u32]| {
-        let spelled: Option<String> = module.iter().map(|&code| char::from_u32(code)).collect();
-        name.push_str(spelled.as_deref().unwrap_or("\u{fffd}"));
-        name.push_str("::");
-    };
-    let (mut start, mut at) = (0, 0);
-    while at < last {
-        if at + 1 < last && codes[at] == colon && codes[at + 1] == colon {
-            push(&codes[start..at]);
+            let spelled: Option<String> = codes[start..at]
+                .iter()
+                .map(|&code| char::from_u32(code))
+                .collect();
+            name.push_str(spelled.as_deref().unwrap_or("\u{fffd}"));
+            name.push_str("::");
             at += 2;
             start = at;
         } else {
             at += 1;
         }
     }
-    push(&codes[start..last]);
     Some(name)
 }
 

@@ -443,12 +443,8 @@ fn bracket(entry: &Entry) -> Option<Bracket> {
     }
 }
 
-fn direct(tokens: &Tokens, group: usize) -> Vec<(usize, &Entry)> {
-    tokens
-        .direct_entries(Some(group))
-        .into_iter()
-        .flatten()
-        .collect()
+fn direct(tokens: &Tokens, group: Option<usize>) -> Vec<(usize, &Entry)> {
+    tokens.direct_entries(group).into_iter().flatten().collect()
 }
 
 /// The index in `items` of a macro's token group where a macro starts at `at`: the group behind a
@@ -467,7 +463,7 @@ fn macro_tokens(source: &str, items: &[(usize, &Entry)], at: usize) -> Option<us
 /// Whether the attribute whose bracket group is `group` names `path`: its first entry is `path`, or
 /// it is `cfg_attr` and its parenthesis group holds `path` directly before `=` at any depth.
 fn names_path(source: &str, tokens: &Tokens, group: usize) -> bool {
-    let held = direct(tokens, group);
+    let held = direct(tokens, Some(group));
     match held.as_slice() {
         [(_, first), ..] if ident(source, first) == Some("path") => true,
         [(_, first), (list, second), ..]
@@ -517,7 +513,7 @@ fn held_paths(source: &str, tokens: &Tokens, hash: &Entry, group: usize) -> Vec<
         cooked,
         target: source[content].to_owned(),
     };
-    let held = direct(tokens, group);
+    let held = direct(tokens, Some(group));
     if let Some(value) = path_value(source, &held) {
         return vec![attribute(true, value)];
     }
@@ -532,7 +528,7 @@ fn held_paths(source: &str, tokens: &Tokens, hash: &Entry, group: usize) -> Vec<
     };
     let mut values = Vec::new();
     while let Some(list) = lists.pop() {
-        let held = direct(tokens, list);
+        let held = direct(tokens, Some(list));
         let Some(comma) = held.iter().position(|(_, entry)| sign(source, entry, ",")) else {
             continue;
         };
@@ -618,14 +614,10 @@ fn declarations(
     let mut found = Declarations::default();
     let mut groups: Vec<(Option<usize>, Vec<String>)> = vec![(None, Vec::new())];
     while let Some((group, prefix)) = groups.pop() {
-        let items: Vec<(usize, &Entry)> = tokens
-            .direct_entries(group)
-            .into_iter()
-            .flatten()
-            .filter(|(_, entry)| {
-                production.is_none_or(|text| in_production(text, entry.range().start))
-            })
-            .collect();
+        let mut items = direct(&tokens, group);
+        items.retain(|(_, entry)| {
+            production.is_none_or(|text| in_production(text, entry.range().start))
+        });
         let mut hidden = BTreeSet::new();
         let mut bodies = BTreeMap::new();
         for at in 0..items.len() {
@@ -701,9 +693,25 @@ fn modules(
         }
         view.replace_range(tokens.clone(), &blank(held));
     }
+    let starts: BTreeSet<usize> = DECLARED
+        .find_iter(&text)
+        .map(|whole| whole.start())
+        .filter(|&start| view.as_bytes()[start] == b'#')
+        .collect();
     let mut paired = 0;
     for declaration in &read.items {
         let inside = &declaration.prefix;
+        let nested = inside.join("/");
+        let base = if inside.is_empty() {
+            parent(module)
+        } else {
+            joined(child, &nested)
+        };
+        let spelled = if inside.is_empty() {
+            directory(module)
+        } else {
+            under(child, &nested)
+        };
         let mut names = inside.clone();
         names.push(declaration.name.clone());
         let name = names.join("::");
@@ -713,7 +721,7 @@ fn modules(
             continue;
         }
         if !declaration.paths.iter().any(|attribute| attribute.direct) {
-            let home = joined(child, &inside.join("/"));
+            let home = joined(child, &nested);
             let file = &declaration.name;
             found
                 .loads
@@ -731,6 +739,7 @@ fn modules(
         for (index, attribute) in declaration.paths.iter().enumerate() {
             let span = attribute.hash..declaration.end;
             let pair = Some(index) == first
+                && starts.contains(&attribute.hash)
                 && DECLARED
                     .find(&text[span.clone()])
                     .is_some_and(|whole| whole.start() == 0 && whole.end() == span.len());
@@ -744,11 +753,6 @@ fn modules(
                 found.escaped.insert(name.clone());
                 continue;
             }
-            let base = if inside.is_empty() {
-                parent(module)
-            } else {
-                joined(child, &inside.join("/"))
-            };
             let recorded = joined(&base, target);
             let place = placed(root, &recorded).map_err(|outside| {
                 outside.named(format!(
@@ -762,11 +766,6 @@ fn modules(
                 let declared = found.loads.attributed.entry(place.clone()).or_default();
                 declared.insert(name.clone());
             }
-            let spelled = if inside.is_empty() {
-                directory(module)
-            } else {
-                under(child, &inside.join("/"))
-            };
             let spellings = found.loads.written.entry(name.clone()).or_default();
             spellings.push((under(&spelled, target), place));
         }
@@ -779,14 +778,18 @@ fn modules(
     Ok(found)
 }
 
+fn no_rust(file: &str, refusal: &rust_tokens::Refusal) -> Unread {
+    Unread::NoRust {
+        file: file.to_owned(),
+        line: refusal.line(),
+        reason: refusal.reason().to_string(),
+    }
+}
+
 fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Loads {
     modules(root, module, child, source, live).map_or_else(
         |refusal| Loads {
-            refusals: vec![Refusal::scope(format!(
-                "{module}:{}: {}",
-                refusal.line(),
-                refusal.reason()
-            ))],
+            refusals: vec![Refusal::scope(no_rust(module, &refusal).to_string())],
             ..Loads::default()
         },
         |found| found.loads,
@@ -812,24 +815,16 @@ pub fn module_file(
     let mut prefix: Vec<&str> = Vec::new();
     let mut pathed = false;
     let mut found: Option<Modules> = None;
-    let unread = |file: &str, refusal: rust_tokens::Refusal| Unread::NoRust {
-        file: file.to_owned(),
-        line: refusal.line(),
-        reason: refusal.reason().to_string(),
-    };
     while let (Some(current), Some((&first, rest))) = (&text, names.split_first()) {
         let declared = match found.take() {
             Some(declared) => declared,
             None => modules(root, &path, &home, current, false)
-                .map_err(|refusal| unread(&path, refusal))?,
+                .map_err(|refusal| no_rust(&path, &refusal))?,
         };
         let first = first.strip_prefix("r#").unwrap_or(first);
         let mut within = prefix.clone();
         within.push(first);
         let key = within.join("::");
-        if declared.escaped.contains(&key) {
-            return Ok(None);
-        }
         let spellings = declared
             .loads
             .written
@@ -838,6 +833,9 @@ pub fn module_file(
         let mut places = BTreeSet::new();
         for (_, place) in spellings {
             places.insert(place.clone().map_err(Unread::Outside)?);
+        }
+        if declared.escaped.contains(&key) {
+            return Ok(None);
         }
         let inline = declared.inline.get(&key).copied();
         let bare = declared.loads.bare.contains(&joined(

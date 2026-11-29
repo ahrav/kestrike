@@ -3958,6 +3958,39 @@ fn the_lookup_counts_each_place_of_a_module() {
             "r#m::t",
             found(TREE),
         ),
+        (
+            "a raw declaration asked without `r#`",
+            vec![(TREE, "mod r#m;\n"), (m, "")],
+            "m::t",
+            found(m),
+        ),
+        (
+            "a declaration inside a macro under an inline prefix",
+            vec![
+                (TREE, "mod group { m!(mod model;); }\n"),
+                ("crates/kestrike/src/group/model.rs", ""),
+            ],
+            "group::model::t",
+            found(TREE),
+        ),
+        (
+            "a target outside the checkout before an escaped one",
+            vec![(
+                TREE,
+                "#[path = \"/nowhere/m.rs\"]\n#[path = \"a\\x62.rs\"]\nmod m;\n",
+            )],
+            "m::t",
+            absolute(1, "/nowhere/m.rs"),
+        ),
+        (
+            "a target outside the checkout behind an escaped one",
+            vec![(
+                TREE,
+                "#[path = \"a\\x62.rs\"]\n#[path = \"/nowhere/m.rs\"]\nmod m;\n",
+            )],
+            "m::t",
+            absolute(2, "/nowhere/m.rs"),
+        ),
     ];
     for (label, files, test, expected) in rows {
         assert_eq!(lookup(files, test), expected, "{label}");
@@ -4046,6 +4079,25 @@ fn the_classification_pairs_a_path_attribute_with_its_declaration() {
     assert_eq!((live.attributed.len(), live.refusals), (0, vec![]));
     let all = loads(&top(), STORAGE, child, tested, false);
     assert_eq!((all.attributed.len(), all.refusals), (1, vec![]));
+    for refused in [
+        "// #[path = \"x\"]\n#[path = \"credit_steps.rs\"]\nmod steps;\n",
+        "/// #[path = \"x\"]\n#[path = \"credit_steps.rs\"]\nmod steps;\n",
+        "#[path = \"credit_steps.rs\"]\n#[path = \"fill.rs\"]\nmod steps;\n",
+        "#![path = \"credit_steps.rs\"]\nmod steps;\n",
+        "#[path = \"credit_steps.rs\"]\nfn steps() {}\n",
+        "#[path = \"credit_steps.rs\"]\nmod steps {}\n",
+        "#[cfg_attr(path = \"x\", allow(dead_code))]\nmod steps;\n",
+        "#[cfg_attr(loom, path = \"credit_steps.rs\")]\nmod steps;\n",
+    ] {
+        for live in [false, true] {
+            let declared = loads(&top(), STORAGE, child, refused, live);
+            assert_eq!(
+                messages(&declared.refusals),
+                [cannot.as_str()],
+                "{refused:?}, live {live}"
+            );
+        }
+    }
     let raw = loads(
         &top(),
         STORAGE,

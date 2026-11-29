@@ -5709,6 +5709,97 @@ fn a_module_file_that_is_no_rust_is_refused_once() {
 }
 
 #[test]
+fn a_module_file_only_the_lookup_reads_is_refused_once() {
+    let index = "crates/kestrike/src/index/mod.rs";
+    let probe = "crates/kestrike/src/index/probe_path.rs";
+    let tests = ["index::probe_path::model::a", "index::probe_path::model::b"];
+    let plants = |planted: &str| {
+        let mut records = value(&committed(super::OBLIGATIONS));
+        let Some(Value::Array(listed)) = object(&mut records).get_mut("records") else {
+            panic!("the obligation records list records");
+        };
+        let held = listed
+            .iter_mut()
+            .map(object)
+            .find_map(|record| match record.get_mut("tests") {
+                Some(Value::Array(held))
+                    if held.contains(&string(&format!(
+                        "{FILL_MODEL}two_owners_on_one_key_and_a_servicer"
+                    ))) =>
+                {
+                    Some(held)
+                }
+                _ => None,
+            })
+            .expect("a record lists the fill model's tests");
+        held.extend(tests.map(string));
+        let mut plants = with_catalog(|catalog| {
+            let need = with(DEPARTED, &[("tests", list(&tests.map(string)))]);
+            needing(catalog, "fill-observe", list(&[need]));
+        });
+        plants.push((super::OBLIGATIONS, text(json::dump(&records))));
+        plants.push((
+            index,
+            text(format!("{}\nmod probe_path;\n", committed(index))),
+        ));
+        plants.push((probe, text(planted.to_owned())));
+        plants
+    };
+    let open = "mod model;\n/* open\n";
+    let refusal = crate::rust_tokens::read(open).expect_err("the comment stays open");
+    let sentence = format!("{probe}:2: {}", refusal.reason());
+    let (report, code) = checked(plants(open));
+    assert_eq!(
+        (
+            code,
+            messages_of(&report, "scope file"),
+            messages_of(&report, "reference")
+        ),
+        (1, vec![sentence], vec![]),
+        "{report:?}"
+    );
+    let (report, code) = checked(plants("mod model;\n// open\n"));
+    assert_eq!(
+        (code, messages_of(&report, "scope file")),
+        (1, vec![]),
+        "{report:?}"
+    );
+    assert_eq!(
+        messages_of(&report, "reference"),
+        tests.map(|test| format!("fill-observe: no model source of {test} can be read"))
+    );
+}
+
+#[test]
+fn a_refused_model_source_leaves_the_other_tests_of_its_entry_checked() {
+    let fill = "storage::fill_model::two_owners_on_one_key_and_a_servicer";
+    let scan =
+        "index::scan_model::readers_return_no_copy_or_a_copy_of_one_stable_state_across_an_insert";
+    let plants = |planted: String| {
+        let mut plants = with_catalog(|catalog| {
+            let need = with(DEPARTED, &[("tests", list(&[string(fill), string(scan)]))]);
+            needing(catalog, "fill-observe", list(&[need]));
+        });
+        plants.push((STORAGE, text(planted)));
+        plants
+    };
+    let lacking = "fill-observe: the failure 'a departed record whose owner had not ended' is no \
+                   message literal of a model source of its tests";
+    for planted in [
+        format!("{}\n/* open\n", committed(STORAGE)),
+        committed(STORAGE),
+    ] {
+        let report = refused(plants(planted.clone()), "reference", lacking);
+        assert_eq!(
+            messages_of(&report, "reference"),
+            [lacking],
+            "{}",
+            planted.ends_with("open\n")
+        );
+    }
+}
+
+#[test]
 fn a_module_named_with_a_lone_surrogate_is_one_nothing_declares() {
     let colons = [u32::from(b':'); 2];
     let named = |modules: &[&[u32]]| {
