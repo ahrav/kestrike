@@ -65,6 +65,10 @@ pub struct Launch<'a> {
 
 /// The lane's started case. An exit code is Python's: the status a case exited with, or the negated
 /// number of the signal that ended it.
+///
+/// The caller must keep the implementing value as the case's sole waiter for the case's lifetime,
+/// and must keep `SIGCHLD` set to `SIG_DFL` or a signal handler, with `SA_NOCLDWAIT` cleared in
+/// either case.
 pub trait Case {
     /// The exit code of a case that ended, or none while it runs; the call does not block.
     ///
