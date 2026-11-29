@@ -5386,6 +5386,477 @@ const I13_JUDGED_PREMISE: &[&str] = &["upload prepared", "upload DATA supplied"]
 
 const I13: &[Obligation] = &[Obligation::History];
 
+/// I33: a changed retry never replays the attempt. The oracle's attempt
+/// checker raises "a changed retry replayed the attempt" for an
+/// acknowledged retry whose key, serial, lengths or deadline differ from
+/// its attempt's BEGIN (`oracle/attempts.rs`, `retries`), and the obligation
+/// record `terminal-put-row-conflict-keeps-evidence` of
+/// `verification/obligations.json` states the owner's side of it: a changed
+/// PREPARE to a retained row draws `ConflictingRequest`, and the original
+/// PREPARE then draws the row's RESULT. The histories judge the frames the
+/// owner sends on the link through the same text.
+///
+/// At an ended upload's
+/// retained record, a PUT PREPARE under the upload's request identity, key
+/// and serial that names another manifest is answered `ConflictingRequest`,
+/// and only a PREPARE that names the accepted manifest replays the
+/// attempt's RESULT. Both histories upload one object under key 1 with no
+/// GET beside it. A link rule holds the first PUT PREPARE toward the owner
+/// for [`I33_SLOW_TURNS`] link turns, so a step reads the PREPARE's header
+/// from the link. The upload is then supplied, and a step reads its outcome
+/// without retiring it. Once no frame is in flight in either direction, a
+/// step injects one authenticated PUT PREPARE toward the owner, with the
+/// session, request id, key and serial of the upload's own PREPARE and a
+/// sequence above every sequence the client sent. The next frame toward the
+/// client is the owner's answer; a second link rule holds it, so a step
+/// reads its header from the link: the newest frame in flight toward the
+/// client under the PREPARE's request id and key.
+/// `i33-put-changed-prepare-refused`
+/// injects a PREPARE that names a body one byte longer: a PUT RESULT, READY
+/// or ACK in answer is the rule, and a PUT ERROR `ConflictingRequest`
+/// passes. Once that answer reached the client and no frame is in flight,
+/// the history's last step reads the kind of every frame the link carried
+/// toward the client since the injection: a RESULT, READY or ACK among
+/// them is the rule as well, so a replay the owner sends behind its
+/// refusal fails as one sent in the refusal's place does.
+/// `i33-put-unchanged-prepare-replayed` injects the upload's own
+/// PREPARE, unchanged but for its sequence, and the owner answers it with
+/// the RESULT again: a PUT RESULT under the PREPARE's request id, key and
+/// serial that names the PREPARE's manifest. A PUT RESULT that differs from
+/// the PREPARE in one of them is another answer. A premise that does not
+/// form ends the run unsuccessful
+/// under its name: the step read a PUT PREPARE of key 1 from the link, the
+/// upload's outcome read `Published`, and the answer's header was read from
+/// the link. Each reading from the link waits at most [`CANCEL_BOUND_US`],
+/// the PREPARE's since the upload began and the answer's since the
+/// injection, so a PREPARE the client never sends and an injection the
+/// owner never answers end the run unsuccessful under the reading's name.
+/// Any other answer ends the run unsuccessful too.
+/// `i33-put-unchanged-judged-changed` is a control: it runs the steps of
+/// `i33-put-unchanged-prepare-replayed` and judges the owner's answer with
+/// `i33_refused`, as `i33-put-changed-prepare-refused` does. The answer is
+/// the RESULT again, which fails the check.
+/// `i33-put-unchanged-retired-as-changed` is a control of the last step's
+/// check: it runs the steps of `i33-put-unchanged-prepare-replayed` and
+/// ends with `i33_retire_unreplayed`, the last step of
+/// `i33-put-changed-prepare-refused`. The link carried the RESULT toward
+/// the client since the injection, which fails the check.
+///
+/// Link turns a held frame waits in the link: 400 us, below the client's
+/// first retransmission.
+const I33_SLOW_TURNS: u64 = 4;
+
+/// How far above the upload's PREPARE the injected frame's sequence lies:
+/// more than the frames one upload sends, so the owner has seen no frame of
+/// that sequence.
+const I33_SEQUENCE_JUMP: u64 = 1 << 20;
+
+const I33_ARMED: &str = "the link held the first PREPARE";
+const I33_LEARNED: &str = "the PREPARE's header was read from the link";
+const I33_PUBLISHED: &str = "the upload's outcome read Published";
+const I33_CHANGED: &str = "a PREPARE naming another body length was injected";
+const I33_UNCHANGED: &str = "the upload's own PREPARE was injected again";
+const I33_ANSWER_READ: &str = "the owner's answer was read from the link";
+const I33_REFUSED: &str = "the owner refused the changed PREPARE as a conflicting request";
+const I33_AGAIN: &str = "the owner answered the unchanged PREPARE with the RESULT again";
+
+/// The first PUT PREPARE toward the owner waits [`I33_SLOW_TURNS`] turns;
+/// every other frame is carried as sent. The chain is tapped after its
+/// rule, so the link captures each frame it carries.
+fn i33_slow_prepare(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let prepare = Selector::All(vec![
+        Selector::Kind(Kind::PutPrepare),
+        Selector::Toward(OWNER_SIDE),
+    ]);
+    set_rules(
+        world,
+        vec![Rule::new(prepare, Effect::Delay(I33_SLOW_TURNS)).window(0, 1)],
+    );
+    mark(world, I33_ARMED)
+}
+
+/// The header of the newest frame in flight toward end `side` of the
+/// uploading client's link.
+fn i33_in_flight(
+    world: &Mixed<'_, '_, '_>,
+    side: usize,
+) -> Option<super::super::super::frame::Header> {
+    let crc = crate::storage::Crc32c::detect();
+    world.scene.nets[CLIENT]
+        .borrow()
+        .peek(side)
+        .and_then(|bytes| {
+            super::super::super::frame::parse(crc, &bytes, false)
+                .ok()
+                .map(|frame| frame.header())
+        })
+}
+
+/// The newest frame in flight toward the owner, when that frame is the
+/// upload's PUT PREPARE.
+fn i33_prepare_in_flight(world: &Mixed<'_, '_, '_>) -> Option<super::super::super::frame::Header> {
+    i33_in_flight(world, OWNER_SIDE)
+        .filter(|header| header.kind == Kind::PutPrepare && header.key == key(1))
+}
+
+/// The link holds the upload's PREPARE, or the wait for it passed
+/// [`CANCEL_BOUND_US`] since the upload began.
+fn i33_prepare_sent(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    i33_prepare_in_flight(world).is_some() || now > world.history.since + CANCEL_BOUND_US
+}
+
+/// Keeps the PREPARE's header while the link holds the frame. The premise
+/// forms when the newest frame toward the owner is the upload's PREPARE: a
+/// wait that passed its bound with no such frame in flight forms none.
+fn i33_learn(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let Some(prepare) = i33_prepare_in_flight(world) else {
+        world.first.record(Failure::Unsuccessful(I33_LEARNED));
+        return 0;
+    };
+    world.history.learned = Some(prepare);
+    mark(world, I33_LEARNED)
+}
+
+/// The client holds the owner's READY: a grant above zero, so the supply is
+/// taken at once. The delayed PREPARE is answered only after the link's
+/// turns pass, so the supply waits on this guard.
+fn i33_granted(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    world
+        .history
+        .put
+        .and_then(|id| world.scene.clients[CLIENT].put_receipt(id))
+        .is_some_and(|(_, _, grant)| grant > 0)
+}
+
+/// Reads the decided upload's outcome and leaves the upload unretired. The
+/// rule is about a retry of an accepted attempt, so an outcome other than
+/// `Published` forms no premise.
+fn i33_read_published(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    if world.collect_put(id) != Some(UploadOutcome::Published) {
+        world.first.record(Failure::Unsuccessful(I33_PUBLISHED));
+        return 0;
+    }
+    mark(world, I33_PUBLISHED)
+}
+
+/// No frame is in flight between the uploading client and the owner, in
+/// either direction.
+fn i33_quiet(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    let net = world.scene.nets[CLIENT].borrow();
+    net.pending(OWNER_SIDE) == 0 && net.pending(CLIENT) == 0
+}
+
+/// The kinds of the frames the link has carried toward the uploading client
+/// since its rules were last set, in the order it carried them.
+fn i33_carried(world: &Mixed<'_, '_, '_>) -> Vec<Option<Kind>> {
+    world.scene.nets[CLIENT]
+        .borrow()
+        .rules()
+        .captures()
+        .iter()
+        .filter(|capture| capture.toward == CLIENT)
+        .map(|capture| capture.kind)
+        .collect()
+}
+
+/// Injects `edit` of the learned PREPARE toward the owner, tagged under the
+/// uploading client's key, with a sequence above every sequence the client
+/// sent. The client's send sequence moves past the injected frame's, so a
+/// later frame of the client reuses no sequence. The link's rules are set
+/// anew first: the next frame toward the client, which is the owner's
+/// answer since the link is quiet and the client sends nothing after its
+/// outcome, waits [`I33_SLOW_TURNS`] turns in the link, where a step reads
+/// its header. The bounded wait for that answer begins at `now`.
+fn i33_resend(
+    world: &mut Mixed<'_, '_, '_>,
+    edit: fn(super::super::super::frame::Header) -> super::super::super::frame::Header,
+    now: u64,
+) {
+    let learned = world.history.learned.expect("the PREPARE's header");
+    let prepare = edit(super::super::super::frame::Header {
+        sequence: learned.sequence + I33_SEQUENCE_JUMP,
+        ..learned
+    });
+    set_rules(
+        world,
+        vec![Rule::new(Selector::Toward(CLIENT), Effect::Delay(I33_SLOW_TURNS)).window(0, 1)],
+    );
+    world.scene.inject(CLIENT, &prepare);
+    // The owner is peer 0 of the client's sessions.
+    world.scene.clients[CLIENT]
+        .sessions_mut()
+        .set_send(PeerId(0), prepare.sequence + 1);
+    world.history.since = now;
+}
+
+/// `prepare` naming a body one byte longer, with the total and the fragment
+/// count of that manifest.
+fn i33_longer(prepare: super::super::super::frame::Header) -> super::super::super::frame::Header {
+    let total = prepare.total + 1;
+    super::super::super::frame::Header {
+        body_len: prepare.body_len + 1,
+        total,
+        count: super::super::super::geometry::FragmentGeometry::fragments(total) as u32,
+        ..prepare
+    }
+}
+
+fn i33_same(prepare: super::super::super::frame::Header) -> super::super::super::frame::Header {
+    prepare
+}
+
+/// The changed retry: the upload's PREPARE again, naming another body
+/// length.
+fn i33_inject_changed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i33_resend(world, i33_longer, now);
+    mark(world, I33_CHANGED)
+}
+
+/// The unchanged retry: the upload's PREPARE again, as the client sent it.
+fn i33_inject_unchanged(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i33_resend(world, i33_same, now);
+    mark(world, I33_UNCHANGED)
+}
+
+/// The newest frame in flight toward the client, when it carries the
+/// learned PREPARE's request id and key, which the owner's answer to the
+/// injected frame echoes.
+fn i33_answer_in_flight(world: &Mixed<'_, '_, '_>) -> Option<super::super::super::frame::Header> {
+    let prepare = world.history.learned?;
+    i33_in_flight(world, CLIENT)
+        .filter(|header| header.request == prepare.request && header.key == prepare.key)
+}
+
+/// The link holds the owner's answer to the injected PREPARE, or the wait
+/// for one passed [`CANCEL_BOUND_US`] since the injection.
+fn i33_answered(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    i33_answer_in_flight(world).is_some() || now > world.history.since + CANCEL_BOUND_US
+}
+
+/// The owner's answer: the newest frame in flight toward the client under
+/// the PREPARE's request id and key, read while the link holds it. The
+/// premise forms when that header is read: a wait that passed its bound
+/// with no such frame in flight forms none. When the owner queued two
+/// frames in one poll the newest is the later one, so the premise forms on
+/// either and the step judges the one it read.
+fn i33_answer(world: &mut Mixed<'_, '_, '_>) -> Option<super::super::super::frame::Header> {
+    let header = i33_answer_in_flight(world);
+    if header.is_none() {
+        world.first.record(Failure::Unsuccessful(I33_ANSWER_READ));
+        return None;
+    }
+    mark(world, I33_ANSWER_READ);
+    header
+}
+
+/// The changed retry's check: an answer that replays the accepted attempt
+/// (its RESULT, a READY or an ACK) to the PREPARE that names another
+/// manifest is the rule; a PUT ERROR `ConflictingRequest` passes.
+fn i33_refused(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let Some(answer) = i33_answer(world) else {
+        return 0;
+    };
+    match answer.kind {
+        Kind::PutError if answer.status == Status::ConflictingRequest as u16 => {
+            mark(world, I33_REFUSED)
+        }
+        Kind::PutResult | Kind::PutReady | Kind::PutAck => fail(
+            world,
+            Obligation::History,
+            "a changed retry replayed the attempt",
+        ),
+        _ => {
+            world.first.record(Failure::Unsuccessful(I33_REFUSED));
+            0
+        }
+    }
+}
+
+/// The unchanged retry's reading: the unchanged PREPARE is answered with
+/// the RESULT again, a PUT RESULT under the learned PREPARE's serial that
+/// names its manifest: the metadata and body lengths, the total and the
+/// fragment count. The answer carries the PREPARE's request id and key by
+/// its premise.
+fn i33_replayed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let Some(answer) = i33_answer(world) else {
+        return 0;
+    };
+    let prepare = world.history.learned.expect("the PREPARE's header");
+    let again = answer.kind == Kind::PutResult
+        && answer.allocation == prepare.allocation
+        && answer.metadata_len == prepare.metadata_len
+        && answer.body_len == prepare.body_len
+        && answer.total == prepare.total
+        && answer.count == prepare.count;
+    if !again {
+        world.first.record(Failure::Unsuccessful(I33_AGAIN));
+        return 0;
+    }
+    mark(world, I33_AGAIN)
+}
+
+/// Once the answer reached the client, the upload still reads `Published`
+/// and is retired.
+fn i33_retire(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    put_published(world, now)
+}
+
+/// The changed retry's check over every frame the link carried toward the
+/// client since the injection, the answer and any frame behind it: a
+/// RESULT, READY or ACK among them replays the accepted attempt and is the
+/// rule. With none, the upload is retired as [`i33_retire`] retires it.
+fn i33_retire_unreplayed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let replayed = i33_carried(world)
+        .iter()
+        .any(|kind| matches!(kind, Some(Kind::PutResult | Kind::PutReady | Kind::PutAck)));
+    if replayed {
+        return fail(
+            world,
+            Obligation::History,
+            "a changed retry replayed the attempt",
+        );
+    }
+    i33_retire(world, now)
+}
+
+const I33_CHANGED_RETRY: [Step; 10] = [
+    step("slow-prepare", always, i33_slow_prepare),
+    step("put-begin", active_put, put_begin),
+    step("put-prepare", always, put_prepare),
+    step("learn", i33_prepare_sent, i33_learn),
+    step("put-supply", i33_granted, put_supply),
+    step("first-reading", put_decided, i33_read_published),
+    step("changed-prepare", i33_quiet, i33_inject_changed),
+    step("answered", i33_answered, i33_refused),
+    step("put-result", i33_quiet, i33_retire_unreplayed),
+    JUDGE,
+];
+
+const I33_UNCHANGED_RETRY: [Step; 10] = [
+    step("slow-prepare", always, i33_slow_prepare),
+    step("put-begin", active_put, put_begin),
+    step("put-prepare", always, put_prepare),
+    step("learn", i33_prepare_sent, i33_learn),
+    step("put-supply", i33_granted, put_supply),
+    step("first-reading", put_decided, i33_read_published),
+    step("unchanged-prepare", i33_quiet, i33_inject_unchanged),
+    step("answered", i33_answered, i33_replayed),
+    step("put-result", i33_quiet, i33_retire),
+    JUDGE,
+];
+
+/// The owner's answer to the unchanged PREPARE, judged as the answer to a
+/// changed one.
+const I33_JUDGED_CHANGED: [Step; 10] = replaced(
+    I33_UNCHANGED_RETRY,
+    "answered",
+    step("answered-as-changed", i33_answered, i33_refused),
+);
+
+/// The frames the link carried after the unchanged PREPARE, judged at the
+/// last step as the frames after a changed one.
+const I33_RETIRED_AS_CHANGED: [Step; 10] = replaced(
+    I33_UNCHANGED_RETRY,
+    "put-result",
+    step("put-result-as-changed", i33_quiet, i33_retire_unreplayed),
+);
+
+const I33_CHANGED_WITNESSES: &[&str] = &[
+    I33_ARMED,
+    "upload prepared",
+    I33_LEARNED,
+    "upload DATA supplied",
+    I33_PUBLISHED,
+    I33_CHANGED,
+    I33_ANSWER_READ,
+    I33_REFUSED,
+    "upload published",
+];
+
+const I33_UNCHANGED_WITNESSES: &[&str] = &[
+    I33_ARMED,
+    "upload prepared",
+    I33_LEARNED,
+    "upload DATA supplied",
+    I33_PUBLISHED,
+    I33_UNCHANGED,
+    I33_ANSWER_READ,
+    I33_AGAIN,
+    "upload published",
+];
+
+const I33_OBLIGATIONS: &[Obligation] = &[Obligation::History];
+
+/// The I33 histories and their controls, which `every` chains behind
+/// [`INCIDENTS`].
+pub(crate) const RETRIED_PREPARES: [History; 4] = [
+    control(
+        getting(
+            uploading(
+                history(
+                    "i33-put-changed-prepare-refused",
+                    &I33_CHANGED_RETRY,
+                    I33_CHANGED_WITNESSES,
+                    I33_OBLIGATIONS,
+                    Expect::Pass,
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        &[I33_PUBLISHED, I33_CHANGED, I33_ANSWER_READ],
+    ),
+    control(
+        getting(
+            uploading(
+                history(
+                    "i33-put-unchanged-prepare-replayed",
+                    &I33_UNCHANGED_RETRY,
+                    I33_UNCHANGED_WITNESSES,
+                    I33_OBLIGATIONS,
+                    Expect::Pass,
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        &[I33_PUBLISHED, I33_UNCHANGED, I33_ANSWER_READ],
+    ),
+    control(
+        getting(
+            uploading(
+                history(
+                    "i33-put-unchanged-judged-changed",
+                    &I33_JUDGED_CHANGED,
+                    I33_UNCHANGED_WITNESSES,
+                    I33_OBLIGATIONS,
+                    Expect::Violation(Obligation::History, "a changed retry replayed the attempt"),
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        &[I33_PUBLISHED, I33_UNCHANGED, I33_ANSWER_READ],
+    ),
+    control(
+        getting(
+            uploading(
+                history(
+                    "i33-put-unchanged-retired-as-changed",
+                    &I33_RETIRED_AS_CHANGED,
+                    I33_UNCHANGED_WITNESSES,
+                    I33_OBLIGATIONS,
+                    Expect::Violation(Obligation::History, "a changed retry replayed the attempt"),
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        &[I33_PUBLISHED, I33_UNCHANGED, I33_ANSWER_READ, I33_AGAIN],
+    ),
+];
+
 /// The read of the ready uploads' lanes that a control replaces.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum I10Read {
@@ -8799,6 +9270,251 @@ mod tests {
         );
         for root in roots {
             violates_at("i16-publish-judged-unsampled", root, &rule);
+        }
+    }
+
+    /// Each control of the I33 histories declares the rule's violation
+    /// with its premise and ends in it, and the family holds no other
+    /// history that expects a failure.
+    #[test]
+    fn every_retried_prepare_control_fails_through_its_named_check() {
+        let rule = "a changed retry replayed the attempt";
+        let killed = [
+            "i33-put-unchanged-judged-changed",
+            "i33-put-unchanged-retired-as-changed",
+        ];
+        for name in killed {
+            let declared = super::RETRIED_PREPARES
+                .iter()
+                .find(|h| h.name == name)
+                .expect(name);
+            assert_eq!(
+                declared.expect,
+                Expect::Violation(Obligation::History, rule),
+                "{name}"
+            );
+            assert!(!declared.premise.is_empty(), "{name} declares its premise");
+            let (outcome, violation, _) = ran(name);
+            assert_eq!(
+                (outcome, violation),
+                (
+                    Outcome::Violation,
+                    Some(failure_code(&Failure::Violation(Obligation::History, rule)))
+                ),
+                "{name}"
+            );
+        }
+        let controls = super::RETRIED_PREPARES
+            .iter()
+            .filter(|h| h.expect != Expect::Pass)
+            .count();
+        assert_eq!(controls, killed.len());
+    }
+
+    /// A PUT PREPARE that names another manifest than its published upload
+    /// is refused and no frame behind the refusal replays the attempt, under
+    /// each sampled root; the upload's own PREPARE draws its RESULT again.
+    /// For those roots, each control judges that RESULT as the answer to a
+    /// changed PREPARE and ends in the rule.
+    #[test]
+    fn a_changed_prepare_is_refused_and_the_unchanged_one_replays_the_result() {
+        let roots = [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305];
+        for name in [
+            "i33-put-changed-prepare-refused",
+            "i33-put-unchanged-prepare-replayed",
+        ] {
+            for root in roots {
+                passes_at(name, root);
+            }
+        }
+        let rule = Failure::Violation(Obligation::History, "a changed retry replayed the attempt");
+        for name in [
+            "i33-put-unchanged-judged-changed",
+            "i33-put-unchanged-retired-as-changed",
+        ] {
+            for root in roots {
+                violates_at(name, root, &rule);
+            }
+        }
+    }
+
+    /// The `put-prepare` step of the I33 histories with no PREPARE sent.
+    fn i33_nothing_prepared(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
+        world.history.marks.len() as u64
+    }
+
+    /// The injecting step of the I33 histories with nothing injected: the
+    /// link's rules are set anew and the wait for an answer begins, and the
+    /// owner receives no frame to answer.
+    fn i33_nothing_injected(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
+        super::set_rules(world, Vec::new());
+        world.history.since = now;
+        world.history.marks.len() as u64
+    }
+
+    const I33_UNPREPARED: [super::Step; 10] = super::replaced(
+        super::I33_CHANGED_RETRY,
+        "put-prepare",
+        super::step("no-prepare", super::always, i33_nothing_prepared),
+    );
+
+    const I33_UNANSWERED: [super::Step; 10] = super::replaced(
+        super::I33_CHANGED_RETRY,
+        "changed-prepare",
+        super::step("hold", super::i33_quiet, i33_nothing_injected),
+    );
+
+    /// A wait for the upload's PREPARE that none ends is bounded: the
+    /// `learn` step ends the run unsuccessful under the PREPARE's premise.
+    #[test]
+    fn a_prepare_the_link_never_holds_ends_unsuccessful_under_its_premise() {
+        assert_eq!(
+            first_failure_under("i33-put-changed-prepare-refused", &I33_UNPREPARED),
+            Some(Failure::Unsuccessful(super::I33_LEARNED))
+        );
+    }
+
+    /// A wait for the owner's answer that none ends is bounded: the
+    /// `answered` step ends the run unsuccessful under the answer's premise.
+    #[test]
+    fn an_injection_the_owner_never_answers_ends_unsuccessful_under_its_premise() {
+        assert_eq!(
+            first_failure_under("i33-put-changed-prepare-refused", &I33_UNANSWERED),
+            Some(Failure::Unsuccessful(super::I33_ANSWER_READ))
+        );
+    }
+
+    /// The injecting step of `i33-put-changed-prepare-refused`, after which
+    /// the PREPARE the answer is read against names key 2.
+    fn i33_injected_under_another_key(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
+        let marked = super::i33_inject_changed(world, now);
+        let prepare = world
+            .history
+            .learned
+            .as_mut()
+            .expect("the PREPARE's header");
+        prepare.key = super::key(2);
+        marked
+    }
+
+    /// The injecting step of `i33-put-changed-prepare-refused` with the
+    /// upload's own PREPARE injected behind the changed one in the same
+    /// turn, under the next sequence, so the owner queues its refusal and
+    /// the RESULT again in one poll.
+    fn i33_changed_then_unchanged(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
+        let marked = super::i33_inject_changed(world, now);
+        let learned = world.history.learned.expect("the PREPARE's header");
+        let again = crate::net::frame::Header {
+            sequence: learned.sequence + super::I33_SEQUENCE_JUMP + 1,
+            ..learned
+        };
+        world.scene.inject(super::CLIENT, &again);
+        world.scene.clients[super::CLIENT]
+            .sessions_mut()
+            .set_send(super::PeerId(0), again.sequence + 1);
+        marked
+    }
+
+    const I33_ANSWER_OF_ANOTHER_KEY: [super::Step; 10] = super::replaced(
+        super::I33_CHANGED_RETRY,
+        "changed-prepare",
+        super::step(
+            "changed-prepare-another-key",
+            super::i33_quiet,
+            i33_injected_under_another_key,
+        ),
+    );
+
+    const I33_REPLAY_IN_ONE_POLL: [super::Step; 10] = super::replaced(
+        super::I33_CHANGED_RETRY,
+        "changed-prepare",
+        super::step(
+            "changed-then-unchanged",
+            super::i33_quiet,
+            i33_changed_then_unchanged,
+        ),
+    );
+
+    /// A refusal counts as the owner's answer only under the PREPARE's key:
+    /// read against a PREPARE of another key, the owner's PUT ERROR is no
+    /// answer and the run ends unsuccessful under the answer's premise.
+    #[test]
+    fn a_refusal_under_another_key_is_not_the_owner_s_answer() {
+        assert_eq!(
+            first_failure_under(
+                "i33-put-changed-prepare-refused",
+                &I33_ANSWER_OF_ANOTHER_KEY
+            ),
+            Some(Failure::Unsuccessful(super::I33_ANSWER_READ))
+        );
+    }
+
+    /// A RESULT the owner queues behind its refusal in one poll fails
+    /// through the rule: the changed retry's steps with the upload's own
+    /// PREPARE injected behind the changed one end in the violation, not
+    /// unsuccessful under the answer's premise.
+    #[test]
+    fn a_result_queued_behind_the_refusal_in_one_poll_fails_through_the_rule() {
+        assert_eq!(
+            first_failure_under("i33-put-changed-prepare-refused", &I33_REPLAY_IN_ONE_POLL),
+            Some(Failure::Violation(
+                Obligation::History,
+                "a changed retry replayed the attempt"
+            ))
+        );
+    }
+
+    /// The `answered` step of `i33-put-unchanged-prepare-replayed` with the
+    /// learned PREPARE renamed to the next fill serial before the answer is
+    /// read.
+    fn replayed_under_another_serial(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
+        let prepare = world
+            .history
+            .learned
+            .as_mut()
+            .expect("the PREPARE's header");
+        prepare.allocation += 1;
+        super::i33_replayed(world, now)
+    }
+
+    /// That step with the learned PREPARE naming a body one byte longer.
+    fn replayed_of_another_manifest(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
+        let prepare = world.history.learned.expect("the PREPARE's header");
+        world.history.learned = Some(super::i33_longer(prepare));
+        super::i33_replayed(world, now)
+    }
+
+    const I33_ANOTHER_SERIAL: [super::Step; 10] = super::replaced(
+        super::I33_UNCHANGED_RETRY,
+        "answered",
+        super::step(
+            "answered-another-serial",
+            super::i33_answered,
+            replayed_under_another_serial,
+        ),
+    );
+
+    const I33_ANOTHER_MANIFEST: [super::Step; 10] = super::replaced(
+        super::I33_UNCHANGED_RETRY,
+        "answered",
+        super::step(
+            "answered-another-manifest",
+            super::i33_answered,
+            replayed_of_another_manifest,
+        ),
+    );
+
+    /// A PUT RESULT counts as the RESULT again only under the PREPARE's
+    /// serial and manifest: read against a PREPARE of another fill serial,
+    /// or of another body length, the owner's RESULT ends the run
+    /// unsuccessful under the reading's name.
+    #[test]
+    fn a_result_of_another_serial_or_manifest_is_not_the_result_again() {
+        for script in [&I33_ANOTHER_SERIAL, &I33_ANOTHER_MANIFEST] {
+            assert_eq!(
+                first_failure_under("i33-put-unchanged-prepare-replayed", script),
+                Some(Failure::Unsuccessful(super::I33_AGAIN))
+            );
         }
     }
 

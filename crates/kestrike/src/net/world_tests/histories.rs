@@ -4692,6 +4692,7 @@ pub(crate) fn every() -> impl Iterator<Item = &'static History> {
         .chain(incidents::descending::DESCENDING.iter())
         .chain(incidents::unknowns::UNKNOWNS.iter())
         .chain(incidents::INCIDENTS.iter())
+        .chain(incidents::RETRIED_PREPARES.iter())
         .chain(incidents::RESENT_FRAGMENTS.iter())
         .chain(incidents::PROVEN_STOP_CLOSES.iter())
         .chain(cohorts::COHORTS.iter())
