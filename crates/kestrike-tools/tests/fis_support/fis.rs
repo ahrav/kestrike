@@ -128,6 +128,8 @@ pub(crate) struct LanePlan {
     pub(crate) linger_seconds: f64,
     /// Each observation's `monotonic_ns`, in place of the clock's reading, by name.
     pub(crate) readings: Vec<(&'static str, u64)>,
+    /// `raw_readings` maps observation names to JSON values for `monotonic_ns`.
+    pub(crate) raw_readings: Vec<(&'static str, Value)>,
 }
 
 impl Default for LanePlan {
@@ -142,6 +144,7 @@ impl Default for LanePlan {
             observe_on_started: false,
             linger_seconds: 0.0,
             readings: Vec::new(),
+            raw_readings: Vec::new(),
         }
     }
 }
@@ -249,8 +252,12 @@ impl Lane {
                 return;
             }
             let reading = self.plan.readings.iter().find(|(n, _)| *n == name);
+            let raw = self.plan.raw_readings.iter().find(|(n, _)| *n == name);
+            let reading = raw
+                .map(|(_, at)| at.clone())
+                .or_else(|| reading.map(|(_, at)| Value::Integer((*at).into())));
             let names = (self.profile.as_str(), "owner");
-            append(&self.own, names, clock, name, reading.map(|(_, at)| *at));
+            append(&self.own, names, clock, name, reading);
             self.next += 1;
             self.due = clock.now() + nanoseconds(self.plan.seconds);
         }
@@ -268,7 +275,7 @@ fn append(
     (profile, role): (&str, &str),
     clock: &mut Clock,
     name: &str,
-    reading: Option<u64>,
+    reading: Option<Value>,
 ) {
     let log = observer.path().expect("the lane logs");
     let mut after = Object::new();
@@ -293,7 +300,7 @@ fn append(
     fields.insert("detail", Value::String(Text::new()));
     fields.insert("case", Value::String(Text::from("case")));
     if let Some(reading) = reading {
-        fields.insert("monotonic_ns", Value::Integer(reading.into()));
+        fields.insert("monotonic_ns", reading);
     }
     let quiet = Delivered::new();
     observer
@@ -395,7 +402,7 @@ impl Fis {
     }
 
     /// The reply to a `get-experiment` at `now`.
-    fn get(&mut self, now: u64) -> Option<Value> {
+    fn get(&mut self, now: u64, id: &str) -> Option<Value> {
         let plan = &self.plan;
         self.gets += 1;
         if self.gets <= plan.raw_first_gets {
@@ -415,7 +422,7 @@ impl Fis {
             } else {
                 plan.gets.get(self.gets - past - 1).copied().unwrap_or(last)
             };
-            return Some(snapshot(&template, status, action, &plan.mutated));
+            return Some(snapshot(&template, id, status, action, &plan.mutated));
         }
         let ran = self.ran(now);
         match plan.lost {
@@ -454,12 +461,12 @@ impl Fis {
         } else {
             "completed"
         };
-        Some(snapshot(&template, status, action, &plan.mutated))
+        Some(snapshot(&template, id, status, action, &plan.mutated))
     }
 
     /// The reply to a `stop-experiment` at `now`: refused where the plan or an alarm refuses it,
     /// else accepted, its reply lost where the plan names that.
-    fn stop(&mut self, now: u64) -> Option<Value> {
+    fn stop(&mut self, now: u64, id: &str) -> Option<Value> {
         if self.plan.stop_refused || self.alarmed {
             return None;
         }
@@ -470,7 +477,11 @@ impl Fis {
         if let Some(raw) = &self.plan.stop_raw {
             return Some(raw.clone());
         }
-        Some(value(r#"{"experiment": {"id": "EXP1"}}"#))
+        let mut experiment = Object::new();
+        experiment.insert("id", Value::String(Text::from(id)));
+        let mut reply = Object::new();
+        reply.insert("experiment", Value::Object(experiment));
+        Some(Value::Object(reply))
     }
 
     /// The reply to a `describe-volume-status` of `words`.
@@ -513,10 +524,11 @@ fn declared(template: &Value) -> f64 {
         .expect("the duration's seconds")
 }
 
-/// The experiment `EXP1` as FIS reports it: the template's snapshot in `status` with the fault action
+/// The experiment `id` as FIS reports it: the template's snapshot in `status` with the fault action
 /// in `action`, then the fields `mutated` names.
 fn snapshot(
     template: &Value,
+    id: &str,
     status: &str,
     action: &str,
     mutated: &[(&'static str, Value)],
@@ -534,7 +546,7 @@ fn snapshot(
     };
     fault.insert("state", value(&format!(r#"{{"status": "{action}"}}"#)));
     let mut experiment = Object::new();
-    experiment.insert("id", Value::String(Text::from("EXP1")));
+    experiment.insert("id", Value::String(Text::from(id)));
     experiment.insert("state", value(&format!(r#"{{"status": "{status}"}}"#)));
     experiment.insert("startTime", Value::String(Text::from("t0")));
     experiment.insert("endTime", Value::String(Text::from("t1")));
@@ -644,13 +656,17 @@ impl Seam for Stage<'_> {
                 {
                     delivered.deliver(Signal::Terminate);
                 }
+                let id = words
+                    .iter()
+                    .position(|word| word == "--id")
+                    .map_or_else(String::new, |at| shown(&words[at + 1]));
                 match verb.as_str() {
                     "get-experiment" => {
-                        let got = fis.get(now);
+                        let got = fis.get(now, &id);
                         fis.lost += usize::from(got.is_none());
                         got
                     }
-                    "stop-experiment" => fis.stop(now),
+                    "stop-experiment" => fis.stop(now, &id),
                     _ => fis.status(words),
                 }
             }
