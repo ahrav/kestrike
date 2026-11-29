@@ -542,7 +542,8 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(2));
+            assert_eq!(document["format"], json!(3));
+            assert_eq!(document["gate"], Value::Null);
             assert_eq!(document["tick"], json!(tick));
             assert_eq!(document["client"], json!("Admitted"));
             assert_eq!(document["directory_version"], json!(1));
@@ -913,6 +914,13 @@ mod runs {
         }
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0), "{}", log());
+        assert!(
+            log().contains(
+                "the loop admits that listing and its report and request keys at its `version`"
+            ),
+            "the refusal names both key kinds a repeat compares: {}",
+            log()
+        );
         let (exit, calls) = calls(&scratch);
         assert_eq!(exit, json!("Stopped"));
         for call in [

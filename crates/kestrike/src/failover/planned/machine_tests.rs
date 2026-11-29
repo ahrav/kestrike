@@ -15,6 +15,8 @@ use crate::storage::store_tests::record;
 pub(crate) enum Plant {
     TransferBeforeCertify,
     WaitOnBlockers,
+    /// The confirm of an unopened tenure requires a suffix of the own session in the record where its rule requires
+    /// none.
     OwnSuffixRequired,
     /// A restart or roll proceeds over a record that names no standby, and the roll's start skips its standby check.
     StandbyIgnored,
@@ -29,7 +31,8 @@ pub(crate) fn planted(plant: Plant) -> bool {
     PLANTED.with(Cell::get) == Some(plant)
 }
 
-/// The count of outstanding device commands that [`Plant::WaitOnBlockers`] reads while [`drive`] runs.
+/// The count of outstanding device commands that [`Plant::WaitOnBlockers`] reads while [`drive`] runs; the planted
+/// machine waits while the count is positive.
 pub(super) fn blockers() -> Option<u32> {
     BLOCKERS.with(Cell::get)
 }
@@ -180,8 +183,9 @@ const TRANSFER_REFUSED: usize = 17;
 const TRANSFER_UNKNOWN: usize = 18;
 const TICK: usize = 19;
 const LATE: usize = 20;
+const BACKWARD: usize = 22;
 
-fn columns() -> [Input; 22] {
+fn columns() -> [Input; 23] {
     let unnamed = ShardRecord {
         standby: None,
         ..receipt(0)
@@ -217,6 +221,7 @@ fn columns() -> [Input; 22] {
         Input::Clock(10),
         Input::Clock(DEADLINE),
         Input::Unopened,
+        Input::Clock(1),
     ]
 }
 
@@ -264,6 +269,7 @@ fn each_named_column_holds_its_input() {
         (TRANSFER_UNKNOWN, Input::Transfer(Transferred::Unknown)),
         (TICK, Input::Clock(10)),
         (LATE, Input::Clock(DEADLINE)),
+        (BACKWARD, Input::Clock(1)),
     ];
     for (column, input) in named {
         assert_eq!(c[column], input, "column {column}");
@@ -302,77 +308,77 @@ fn rows() -> Vec<(&'static str, Planned, &'static str)> {
     .concat();
     let restarting = [&restart_withdrawn[..], &inputs(&[TICK])].concat();
     vec![
-        ("received", at(transfer(), &[]), "fSOwwwwwwwwwwwwwwwwwDw"),
+        ("received", at(transfer(), &[]), "fSOwwwwwwwwwwwwwwwwwDww"),
         (
             "fills stopped",
             at(transfer(), &inputs(&[RECORD])),
-            "wSOwwwwwwwwwwwwwwwwcDw",
+            "wSOwwwwwwwwwwwwwwwwcDwc",
         ),
         (
             "capturing",
             at(transfer(), &inputs(&[RECORD, TICK])),
-            "wSOmCCOCwwwwwwwwwwwwDw",
+            "wSOmCCOCwwwwwwwwwwwwDww",
         ),
         (
             "capturing a restart",
             at(ExitKind::Restart, &inputs(&[RECORD, TICK])),
-            "wSOmmCOCwwwwwwwwwwwwDw",
+            "wSOmmCOCwwwwwwwwwwwwDww",
         ),
         (
             "roll without a slot",
             at(roll, &inputs(&[RECORD])),
-            "wSOwwwwwwwwwwwwwwwwmDw",
+            "wSOwwwwwwwwwwwwwwwwmDwm",
         ),
         (
             "sealed",
             at(transfer(), &certifying[..3]),
-            "wSOwwwwwwwwwwwwwwwwsDw",
+            "wSOwwwwwwwwwwwwwwwwsDws",
         ),
         (
             "sealed and closed",
             at(transfer(), &certifying[..5]),
-            "wSOwwwwwwwwkwKwwwwwwDw",
+            "wSOwwwwwwwwkwKwwwwwwDww",
         ),
         (
             "certifying",
             at(transfer(), &certifying),
-            "wSOwwwwwTCOwwwwwwwwwDw",
+            "wSOwwwwwTCOwwwwwwwwwDww",
         ),
         (
             "certifying a restart",
             at(ExitKind::Restart, &certifying),
-            "wSOwwwwwRCOwwwwwwwwwDw",
+            "wSOwwwwwRCOwwwwwwwwwDww",
         ),
         (
             "withdrawn",
             at(transfer(), &withdrawn),
-            "wwwwwwwwwwwwwwwwxwwwww",
+            "wwwwwwwwwwwwwwwwxwwwwww",
         ),
         (
             "refused",
             at(transfer(), &refused),
-            "rrxwwwwwwwwwwwwwwwwwww",
+            "rrxwwwwwwwwwwwwwwwwwwww",
         ),
         (
             "restart withdrawn",
             at(ExitKind::Restart, &restart_withdrawn),
-            "wwwwwwwwwwwwwwwwwwwppw",
+            "wwwwwwwwwwwwwwwwwwwppwp",
         ),
         (
             "transferred",
             at(transfer(), &transferred),
-            "wwwwwwwwwwwwwwwwwwwwww",
+            "wwwwwwwwwwwwwwwwwwwwwww",
         ),
-        ("exited", at(transfer(), &exited), "wwwwwwwwwwwwwwwwwwwwww"),
+        ("exited", at(transfer(), &exited), "wwwwwwwwwwwwwwwwwwwwwww"),
         (
             "resumed",
             at(transfer(), &inputs(&[UNNAMED])),
-            "wwwwwwwwwwwwwwwwwwwwww",
+            "wwwwwwwwwwwwwwwwwwwwwww",
         ),
         (
             "restarting",
             at(ExitKind::Restart, &restarting),
-            "wwwwwwwwwwwwwwwwwwwwww",
+            "wwwwwwwwwwwwwwwwwwwwwww",
         ),
     ]
 }
@@ -407,6 +413,58 @@ fn declared(code: char, before: State, input: Input) -> (Step, State) {
     }
 }
 
+/// The staleness rule of [`Input::Suffix`] in the tests' own terms, which [`latched`] and the walk oracle hold the
+/// machine to: `new` is stale against `seen` when it reads below it in durable or in head, or reads settled at the
+/// counters `seen` read pending at.
+fn stale(new: Position, seen: Position) -> bool {
+    let same = (new.durable, new.head) == (seen.durable, seen.head);
+    new.durable < seen.durable || new.head < seen.head || (same && seen.pending && !new.pending)
+}
+
+/// The machine a waiting step leaves after `input`: a clock reading holds the later of the two times; a draining
+/// machine keeps a suffix snapshot not behind the one it holds and the coverage reading, and a certify's
+/// acknowledgment in `Sealed` outside the confirm answers the certify requested last; a withdrawn transfer with no
+/// outcome takes a refused or unknown write's outcome; `Sealed` takes [`Input::Unopened`] before the seal or the
+/// confirm is issued. Every other input leaves the machine equal.
+fn latched(before: &Planned, input: Input) -> Planned {
+    let mut after = before.clone();
+    let draining = matches!(
+        before.state,
+        State::Received | State::FillsStopped | State::Sealed
+    );
+    let sealed = before.state == State::Sealed;
+    let failed = before.state == State::Withdrawn
+        && matches!(before.kind, ExitKind::Transfer { .. })
+        && before.retry.is_none();
+    match input {
+        Input::Clock(now) => after.now_us = before.now_us.max(now),
+        Input::Suffix(position) if draining => {
+            if !before.suffix.is_some_and(|seen| stale(position, seen)) {
+                after.suffix = Some(position);
+            }
+        }
+        Input::Coverage { acknowledgeable } if draining => after.acknowledgeable = acknowledgeable,
+        Input::Certified(_) if sealed && !before.confirming => after.certifying = None,
+        Input::Transfer(Transferred::Refused) if failed => {
+            after.retry = Some(Restart::TransferRefused);
+        }
+        Input::Transfer(Transferred::Unknown) if failed => {
+            after.retry = Some(Restart::TransferUnknown);
+        }
+        Input::Unopened if sealed && !before.seal_issued && !before.confirming => {
+            after.unopened = true;
+        }
+        Input::Record(_)
+        | Input::Published(_)
+        | Input::Certified(_)
+        | Input::Suffix(_)
+        | Input::Coverage { .. }
+        | Input::Transfer(_)
+        | Input::Unopened => {}
+    }
+    after
+}
+
 #[test]
 fn every_state_and_input_pair_takes_its_declared_step() {
     let mut broken = Vec::new();
@@ -423,16 +481,9 @@ fn every_state_and_input_pair_takes_its_declared_step() {
                     after.state()
                 ));
             }
-            let latches = planned.state() == State::Withdrawn && planned.retry.is_none();
-            let ignored = match input {
-                Input::Record(_) | Input::Published(_) | Input::Certified(_) => true,
-                Input::Transfer(_) => !latches,
-                Input::Suffix(_) | Input::Coverage { .. } | Input::Clock(_) => false,
-                Input::Unopened => false,
-            };
-            if code == 'w' && ignored && after != planned {
+            if code == 'w' && after != latched(&planned, input) {
                 broken.push(format!(
-                    "{name}, column {column}: an ignored input changed the machine"
+                    "{name}, column {column}: the input changed the machine beyond its latch"
                 ));
             }
         }
@@ -501,46 +552,171 @@ fn no_input_resumes_a_withdrawn_exit() {
     }
 }
 
+/// Whether `trace`, of a machine of `kind` built by [`machine`], keeps the cut rule and
+/// WITHDRAWN-EXITS-ONLY-TO-CLOSED. The oracle keeps the evidence the module documentation names: the checkpoint and
+/// cut of the receipt and of the Publish that stopped mutations, the newest suffix snapshot under the staleness rule
+/// of [`Input::Suffix`], the certify requested last until an acknowledgment answers it, the coverage latch from the
+/// stop of mutations, and the clock. A record is admitted when it names the own tenure with room for the exit's
+/// bumps and the required standby. The expected checkpoint and cut are those of an admitted acknowledged Publish
+/// that names a checkpoint of the own session other than the receipt's; or those of the receipt when a restart's or
+/// a publishing roll's Publish found no free slot, or when a roll without a Publish stopped mutations on a clock
+/// reading; and in each case only when fills stopped on an admitted record. Mutations stopped on any other input
+/// leave no expected checkpoint, and no withdrawal holds after that. A withdrawal holds only on the acknowledgment
+/// that answers the certify requested last, over an admitted record that names the expected checkpoint and cut, and
+/// the own suffix certified at that end or no suffix and the cut at that end, with a floor, the newest snapshot
+/// settled at that end, no acknowledgeable coverage write and the deadline ahead, and with the exit's own [`Then`].
+/// After a resume every step waits; after the withdrawal the steps are those of [`Planned::withdrawn`]'s rule.
 fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
-    let (mut receipt, mut published, mut skipped) = (None, None, false);
-    let mut certify = None;
-    let (mut durable, mut head) = (0, 0);
-    for (input, step) in trace {
-        if let (Input::Record(record), Step::StopFills) = (input, step) {
-            receipt = record.checkpoint;
-        }
-        if let Input::Suffix(position) = input {
-            durable = durable.max(position.durable);
-            head = head.max(position.head);
-        }
-        if *step == Step::StopMutations {
-            match input {
-                Input::Published(Published::Acknowledged(record)) => published = record.checkpoint,
-                _ => skipped = true,
-            }
-        }
-        if let Step::Certify { end } = step {
-            certify = Some(*end);
-        }
-        if let Step::Withdraw(_) = step {
-            let Input::Certified(Certified::Acknowledged { record, .. }) = input else {
+    let tenure = session();
+    let admits = |record: &ShardRecord| {
+        let (bumps, standby) = match kind {
+            ExitKind::Transfer { target } => (2, record.standby == Some(target)),
+            ExitKind::Restart | ExitKind::Roll { .. } => (1, record.standby.is_some()),
+        };
+        record.shard == tenure.shard()
+            && Target::of(record) == tenure.target()
+            && record.attempts + bumps <= ATTEMPTS_MAX
+            && standby
+    };
+    let (mut filled, mut receipt, mut expected) = (false, None, None);
+    let mut position: Option<Position> = None;
+    let mut requested = None;
+    let mut acknowledgeable = true;
+    let mut now = 0;
+    let mut resumed = false;
+    for (at, (input, step)) in trace.iter().enumerate() {
+        if resumed {
+            if *step != Step::Wait {
                 return false;
-            };
-            let named = match published {
-                Some(published) => record.checkpoint == Some(published),
-                None => {
-                    skipped
-                        && !matches!(kind, ExitKind::Transfer { .. })
-                        && record.checkpoint.is_some()
-                        && record.checkpoint == receipt
+            }
+            continue;
+        }
+        let answered = match *input {
+            Input::Clock(reading) => {
+                now = now.max(reading);
+                None
+            }
+            Input::Suffix(snapshot) => {
+                if !position.is_some_and(|seen| stale(snapshot, seen)) {
+                    position = Some(snapshot);
                 }
-            };
-            let own = (record.ancestry.as_slice().iter()).find(|suffix| suffix.session == SESSION);
-            let recorded = own.map_or(record.cut, |own| own.certified);
-            return named && certify == Some(durable) && durable == head && recorded == durable;
+                None
+            }
+            Input::Coverage {
+                acknowledgeable: reading,
+            } => {
+                acknowledgeable = reading;
+                None
+            }
+            Input::Certified(_) => requested.take(),
+            Input::Record(_) | Input::Published(_) | Input::Transfer(_) | Input::Unopened => None,
+        };
+        match (*step, *input) {
+            (Step::StopFills, Input::Record(record)) => {
+                filled = admits(&record);
+                receipt = record.checkpoint.map(|named| (named, record.cut));
+            }
+            (Step::StopMutations, stopped) => {
+                acknowledgeable = true;
+                expected = match (kind, stopped) {
+                    _ if !filled => None,
+                    (ExitKind::Roll { publish: false }, Input::Clock(_)) => receipt,
+                    (ExitKind::Roll { publish: false }, _) => None,
+                    (_, Input::Published(Published::Acknowledged(record))) if admits(&record) => {
+                        (record.checkpoint)
+                            .filter(|named| {
+                                named.session == SESSION
+                                    && Some(*named) != receipt.map(|(at, _)| at)
+                            })
+                            .map(|named| (named, record.cut))
+                    }
+                    (
+                        ExitKind::Restart | ExitKind::Roll { publish: true },
+                        Input::Published(Published::NoSlot),
+                    ) => receipt,
+                    _ => None,
+                };
+            }
+            (Step::Certify { end }, _) => requested = Some(end),
+            (Step::Resume(_), _) => resumed = true,
+            (Step::Withdraw(then), input) => {
+                let Input::Certified(Certified::Acknowledged { record, floor }) = input else {
+                    return false;
+                };
+                let (Some(end), Some(snapshot), Some((checkpoint, cut))) =
+                    (answered, position, expected)
+                else {
+                    return false;
+                };
+                let exit = match kind {
+                    ExitKind::Transfer { target } => Then::Transfer { target },
+                    ExitKind::Restart | ExitKind::Roll { .. } => Then::Restart,
+                };
+                let named = record.checkpoint == Some(checkpoint) && record.cut == cut;
+                let suffixes = record.ancestry.as_slice();
+                let covered = match suffixes.iter().find(|suffix| suffix.session == SESSION) {
+                    Some(own) => own.certified == end,
+                    None => suffixes.is_empty() && cut == end,
+                };
+                let settled = !snapshot.pending && snapshot.durable == end && snapshot.head == end;
+                return admits(&record)
+                    && then == exit
+                    && named
+                    && covered
+                    && settled
+                    && floor.is_some()
+                    && !acknowledgeable
+                    && now < DEADLINE
+                    && closes(kind, &trace[at + 1..]);
+            }
+            _ => {}
         }
     }
     true
+}
+
+/// Whether the steps after a withdrawal end the exit as [`Planned::withdrawn`] states: a transfer exits on its
+/// acknowledged write, and after a refused or unknown one keeps that outcome and restarts once on a record read naming
+/// the own tenure or exits on one naming a later `(g, E)`; a restart or roll restarts once on the next clock reading;
+/// every other step waits.
+fn closes(kind: ExitKind, tail: &[(Input, Step)]) -> bool {
+    let own = session().target();
+    let mut failed = None;
+    let mut ended = false;
+    tail.iter().all(|(input, step)| {
+        let expected = match (ended, kind, *input, failed) {
+            (true, ..) => Step::Wait,
+            (false, ExitKind::Transfer { .. }, Input::Transfer(outcome), None) => match outcome {
+                Transferred::Acknowledged => Step::Exit,
+                Transferred::Refused => {
+                    failed = Some(Restart::TransferRefused);
+                    Step::Wait
+                }
+                Transferred::Unknown => {
+                    failed = Some(Restart::TransferUnknown);
+                    Step::Wait
+                }
+            },
+            (false, ExitKind::Transfer { .. }, Input::Record(record), Some(reason))
+                if record.shard == session().shard() =>
+            {
+                let seen = Target::of(&record);
+                if seen == own {
+                    Step::Restart(reason)
+                } else if (seen.generation, seen.attempts) > (own.generation, own.attempts) {
+                    Step::Exit
+                } else {
+                    Step::Wait
+                }
+            }
+            (false, ExitKind::Restart | ExitKind::Roll { .. }, Input::Clock(_), _) => {
+                Step::Restart(Restart::Planned)
+            }
+            (false, ..) => Step::Wait,
+        };
+        ended |= expected != Step::Wait;
+        *step == expected
+    })
 }
 
 fn kinds() -> [ExitKind; 4] {
@@ -582,6 +758,22 @@ fn moved_progress(kind: ExitKind) -> Vec<Input> {
     [&to_sealed(kind)[..], &moves].concat()
 }
 
+/// The progress of a drain whose suffix reads pending at the certified end when the first certify is acknowledged,
+/// then settles one block later: the first acknowledgment answers the certify and waits, and the second certify's
+/// acknowledgment withdraws.
+fn pending_progress(kind: ExitKind) -> Vec<Input> {
+    let first = acknowledged(cut_record(kind, END));
+    let second = acknowledged(cut_record(kind, END + 1));
+    let moves = [
+        settled(END),
+        suffix(true, END, END),
+        first,
+        settled(END + 1),
+        second,
+    ];
+    [&to_sealed(kind)[..], &moves].concat()
+}
+
 fn recertified(trace: &[(Input, Step)]) -> bool {
     let steps: Vec<Step> = trace
         .iter()
@@ -594,7 +786,16 @@ fn recertified(trace: &[(Input, Step)]) -> bool {
     })
 }
 
-fn walks(kind: ExitKind) -> (Vec<Vec<(Input, Step)>>, u32, u32) {
+/// The outcome of [`walks`] for one kind: the traces the oracle refuses, the count of walks that withdrew, of those
+/// that withdrew after a second certify, and of those that withdrew and the oracle accepts.
+struct Walked {
+    broken: Vec<Trace>,
+    withdrew: u32,
+    again: u32,
+    blessed: u32,
+}
+
+fn walks(kind: ExitKind) -> Walked {
     let mut state = 0x9E37_79B9_7F4A_7C15_u64;
     let mut next = move || {
         state ^= state << 13;
@@ -605,11 +806,11 @@ fn walks(kind: ExitKind) -> (Vec<Vec<(Input, Step)>>, u32, u32) {
     let drawn: Vec<Input> = (columns().into_iter())
         .filter(|input| !matches!(input, Input::Clock(DEADLINE) | Input::Unopened))
         .collect();
-    let scripts = [progress(kind), moved_progress(kind)];
+    let scripts = [progress(kind), moved_progress(kind), pending_progress(kind)];
     let template = machine(kind);
-    let (mut broken, mut withdrew, mut again) = (Vec::new(), 0, 0);
+    let (mut broken, mut withdrew, mut again, mut blessed) = (Vec::new(), 0, 0, 0);
     for walk in 0..5_000 {
-        let script = &scripts[walk % 2];
+        let script = &scripts[walk % scripts.len()];
         let mut planned = template.clone();
         let mut trace = Vec::with_capacity(32);
         let mut at = 0;
@@ -628,17 +829,29 @@ fn walks(kind: ExitKind) -> (Vec<Vec<(Input, Step)>>, u32, u32) {
             .any(|(_, step)| matches!(step, Step::Withdraw(_)));
         withdrew += u32::from(reached);
         again += u32::from(reached && recertified(&trace));
-        if !withdrawal_follows_the_cut(kind, &trace) {
+        if withdrawal_follows_the_cut(kind, &trace) {
+            blessed += u32::from(reached);
+        } else {
             broken.push(trace);
         }
     }
-    (broken, withdrew, again)
+    Walked {
+        broken,
+        withdrew,
+        again,
+        blessed,
+    }
 }
 
 #[test]
 fn every_withdrawal_follows_the_publish_and_a_certify_at_the_head() {
     for kind in kinds() {
-        let (broken, withdrew, again) = walks(kind);
+        let Walked {
+            broken,
+            withdrew,
+            again,
+            ..
+        } = walks(kind);
         assert!(withdrew >= 1_000, "{kind:?}: {withdrew} walks withdrew");
         assert!(
             again >= 100,
@@ -651,11 +864,452 @@ fn every_withdrawal_follows_the_publish_and_a_certify_at_the_head() {
 #[test]
 fn control_transfer_before_certify_fails_the_cut_rule() {
     for kind in kinds() {
-        let (broken, _, _) = with_plant(Plant::TransferBeforeCertify, || walks(kind));
-        assert!(
-            !broken.is_empty(),
-            "HandoffCutIsExact: the planted transfer passed for {kind:?}"
+        let walked = with_plant(Plant::TransferBeforeCertify, || walks(kind));
+        assert!(walked.withdrew > 0, "{kind:?}: no planted walk withdrew");
+        assert_eq!(
+            walked.blessed, 0,
+            "HandoffCutIsExact: {} planted withdrawals passed for {kind:?}",
+            walked.blessed
         );
+    }
+}
+
+/// Each input paired with the step attributed to it; a forged trace pairs an input with a step the machine did not
+/// return.
+type Trace = Vec<(Input, Step)>;
+
+/// The trace the machine returns over `progress(kind)`, which ends in a withdrawal, and named forged traces. Each
+/// forged trace replaces the record fills stopped on, the Publish mutations stopped on, the acknowledgment or the
+/// withdrawal step, inserts an input paired with [`Step::Wait`] or with a resume before the withdrawal, moves the
+/// coverage reading ahead of the stop of mutations, or appends input-step pairs after the withdrawal, so that the
+/// cut rule, the rule that every step after a resume waits, or WITHDRAWN-EXITS-ONLY-TO-CLOSED fails.
+fn forged(kind: ExitKind) -> (Trace, Vec<(&'static str, Trace)>) {
+    let mut planned = machine(kind);
+    let trace: Trace = (progress(kind).into_iter())
+        .map(|input| (input, planned.step(input)))
+        .collect();
+    let (ack, withdrawal) = *trace.last().unwrap();
+    assert!(matches!(withdrawal, Step::Withdraw(_)), "{trace:?}");
+    let Input::Certified(Certified::Acknowledged { record, .. }) = ack else {
+        panic!("the progress ends in the certify's acknowledgment");
+    };
+    let before = &trace[..trace.len() - 1];
+    let at = |extra: &[(Input, Step)], ack: Input| [before, extra, &[(ack, withdrawal)]].concat();
+    let with = |changed: ShardRecord| at(&[], acknowledged(changed));
+    let then = |step: (Input, Step)| [&trace[..], &[step]].concat();
+    let other = match kind {
+        ExitKind::Transfer { .. } => Then::Restart,
+        ExitKind::Restart | ExitKind::Roll { .. } => Then::Transfer { target: target() },
+    };
+    let checkpoint = record.checkpoint.map(|named| NamedCheckpoint {
+        capture: 9,
+        ..named
+    });
+    let wait = |input: Input| (input, Step::Wait);
+    let stop = (trace.iter())
+        .position(|(_, step)| *step == Step::StopMutations)
+        .unwrap();
+    let swapped = |at: usize, input: Input, ack: Input| {
+        let mut forged = trace.clone();
+        forged[at].0 = input;
+        *forged.last_mut().unwrap() = (ack, withdrawal);
+        forged
+    };
+    let mut cases = vec![
+        (
+            "W1 no floor",
+            at(
+                &[],
+                Input::Certified(Certified::Acknowledged {
+                    record,
+                    floor: None,
+                }),
+            ),
+        ),
+        ("W2 another cut", with(ShardRecord { cut: 1, ..record })),
+        (
+            "W2 another checkpoint",
+            with(ShardRecord {
+                checkpoint,
+                ..record
+            }),
+        ),
+        (
+            "W3 own suffix below the end",
+            with(cut_record(kind, END - 1)),
+        ),
+        (
+            "W3 own suffix past the end",
+            with(cut_record(kind, END + 1)),
+        ),
+        (
+            "W3 pending at the certified end",
+            at(&[wait(suffix(true, END, END))], ack),
+        ),
+        (
+            "W3 head past the certified end",
+            at(&[wait(suffix(true, END, END + 1))], ack),
+        ),
+        (
+            "W3 settled past the certified end",
+            at(&[wait(settled(END + 1))], ack),
+        ),
+        (
+            "W3 only the head past the certified end",
+            at(&[wait(suffix(false, END, END + 1))], ack),
+        ),
+        (
+            "W3 only durable past the certified end",
+            at(&[wait(suffix(false, END + 1, END))], ack),
+        ),
+        (
+            "W3 no suffix and the cut below the end",
+            with(ShardRecord {
+                ancestry: Ancestry::default(),
+                ..record
+            }),
+        ),
+        (
+            "W3 a settled snapshot below the newest head",
+            at(&[wait(suffix(true, END, END + 1)), wait(settled(END))], ack),
+        ),
+        (
+            "W3 a settled snapshot at the counters of a pending one",
+            at(&[wait(suffix(true, END, END)), wait(settled(END))], ack),
+        ),
+        ("a consumed certify", at(&[wait(ack)], ack)),
+        (
+            "W4 an acknowledgeable coverage write",
+            at(
+                &[wait(Input::Coverage {
+                    acknowledgeable: true,
+                })],
+                ack,
+            ),
+        ),
+        (
+            "W5 no standby",
+            with(ShardRecord {
+                standby: None,
+                ..record
+            }),
+        ),
+        (
+            "W6 a passed deadline",
+            at(&[wait(Input::Clock(DEADLINE))], ack),
+        ),
+        (
+            "W6 a clock reading below a passed deadline",
+            at(&[wait(Input::Clock(DEADLINE)), wait(Input::Clock(1))], ack),
+        ),
+        (
+            "another tenure",
+            with(ShardRecord {
+                attempts: 2,
+                ..record
+            }),
+        ),
+        (
+            "another shard",
+            with(ShardRecord {
+                shard: Shard::new(record.shard.get() + 1).unwrap(),
+                ..record
+            }),
+        ),
+        (
+            "another owner",
+            with(ShardRecord {
+                owner: Host::new(8).unwrap(),
+                ..record
+            }),
+        ),
+        (
+            "another generation",
+            with(ShardRecord {
+                generation: ShardGeneration::new(4).unwrap(),
+                ..record
+            }),
+        ),
+        (
+            "a withdrawal after a resume",
+            [
+                before,
+                &[
+                    (Input::Clock(30), Step::Resume(Resume::Cut)),
+                    (ack, withdrawal),
+                ],
+            ]
+            .concat(),
+        ),
+        (
+            "the other exit",
+            [before, &[(ack, Step::Withdraw(other))]].concat(),
+        ),
+        (
+            "a resume after the withdrawal",
+            then((Input::Clock(30), Step::Resume(Resume::Cut))),
+        ),
+        ("a second withdrawal", then((ack, withdrawal))),
+    ];
+    let clear = (trace.iter())
+        .position(|(input, _)| *input == columns()[CLEAR])
+        .unwrap();
+    let mut early = trace.clone();
+    let reading = early.remove(clear);
+    early.insert(stop, reading);
+    cases.push(("W4 a coverage reading before the stop of mutations", early));
+    let after = |tail: &[(Input, Step)]| [&trace[..], tail].concat();
+    match kind {
+        ExitKind::Transfer { .. } => {
+            let outcome = |outcome: Transferred, step: Step| (Input::Transfer(outcome), step);
+            let refused = outcome(Transferred::Refused, Step::Wait);
+            let read = |attempts: u32, step: Step| {
+                let read = ShardRecord {
+                    attempts,
+                    ..receipt(0)
+                };
+                (Input::Record(read), step)
+            };
+            let elsewhere = ShardRecord {
+                shard: Shard::new(record.shard.get() + 1).unwrap(),
+                ..receipt(0)
+            };
+            let stranger = ShardRecord {
+                owner: Host::new(8).unwrap(),
+                ..receipt(0)
+            };
+            let later = ShardRecord {
+                generation: ShardGeneration::new(4).unwrap(),
+                attempts: 0,
+                ..receipt(0)
+            };
+            let restart = Step::Restart(Restart::TransferRefused);
+            let exit = outcome(Transferred::Acknowledged, Step::Exit);
+            cases.extend([
+                ("a second exit", after(&[exit, exit])),
+                (
+                    "a restart on an acknowledged transfer",
+                    after(&[outcome(Transferred::Acknowledged, restart)]),
+                ),
+                (
+                    "an exit on a refused transfer",
+                    after(&[outcome(Transferred::Refused, Step::Exit)]),
+                ),
+                (
+                    "an exit on an unknown transfer",
+                    after(&[outcome(Transferred::Unknown, Step::Exit)]),
+                ),
+                ("an exit on a second outcome", after(&[refused, exit])),
+                (
+                    "a restart on a record before any outcome",
+                    after(&[read(1, restart)]),
+                ),
+                (
+                    "an exit on the own tenure's record",
+                    after(&[refused, read(1, Step::Exit)]),
+                ),
+                (
+                    "a restart on a later tenure's record",
+                    after(&[refused, read(2, restart)]),
+                ),
+                (
+                    "an exit on an earlier tenure's record",
+                    after(&[refused, read(0, Step::Exit)]),
+                ),
+                (
+                    "a restart on another shard's record",
+                    after(&[refused, (Input::Record(elsewhere), restart)]),
+                ),
+                (
+                    "a restart on another owner's record",
+                    after(&[refused, (Input::Record(stranger), restart)]),
+                ),
+                (
+                    "an exit on another owner's record",
+                    after(&[refused, (Input::Record(stranger), Step::Exit)]),
+                ),
+                (
+                    "a wait on a later generation's record",
+                    after(&[refused, (Input::Record(later), Step::Wait)]),
+                ),
+            ]);
+        }
+        ExitKind::Restart | ExitKind::Roll { .. } => {
+            let restart = (Input::Clock(30), Step::Restart(Restart::Planned));
+            cases.push(("a second restart", after(&[restart, restart])));
+        }
+    }
+    cases.push((
+        "fills stopped on a record of another tenure",
+        swapped(
+            0,
+            Input::Record(ShardRecord {
+                attempts: 2,
+                ..receipt(0)
+            }),
+            ack,
+        ),
+    ));
+    if let Input::Published(Published::Acknowledged(published)) = trace[stop].0 {
+        let publish = |record: ShardRecord| Input::Published(Published::Acknowledged(record));
+        let foreign = published.checkpoint.map(|named| NamedCheckpoint {
+            session: PREDECESSOR,
+            ..named
+        });
+        cases.extend([
+            (
+                "W2 a Publish record of another tenure",
+                swapped(
+                    stop,
+                    publish(ShardRecord {
+                        attempts: 2,
+                        ..published
+                    }),
+                    ack,
+                ),
+            ),
+            (
+                "W2 a Publish naming another session's checkpoint",
+                swapped(
+                    stop,
+                    publish(ShardRecord {
+                        checkpoint: foreign,
+                        ..published
+                    }),
+                    acknowledged(ShardRecord {
+                        checkpoint: foreign,
+                        ..record
+                    }),
+                ),
+            ),
+            (
+                "W2 a Publish naming the receipt's checkpoint",
+                swapped(stop, publish(receipt(0)), acknowledged(receipt(END))),
+            ),
+        ]);
+    }
+    if matches!(kind, ExitKind::Transfer { .. }) {
+        cases.push((
+            "W5 a standby other than the target",
+            with(ShardRecord {
+                standby: Some(Host::new(8).unwrap()),
+                ..record
+            }),
+        ));
+    }
+    (trace, cases)
+}
+
+/// The trace the machine returns over a drain whose checkpoint covers the whole log, which withdraws on a record
+/// holding no suffix with the cut at the certified end, and that trace with the acknowledged record holding a
+/// predecessor's suffix beside the same checkpoint and cut, which breaks W3 alone.
+fn forged_whole_log(kind: ExitKind) -> (Trace, Trace) {
+    let short = ShardRecord {
+        ancestry: Ancestry::new(&[Suffix {
+            end: END,
+            ..own_suffix(0)
+        }])
+        .unwrap(),
+        ..receipt(0)
+    };
+    let covering = |named: ShardRecord| ShardRecord {
+        cut: END,
+        ancestry: Ancestry::default(),
+        ..named
+    };
+    let (whole, to_sealed) = match kind {
+        ExitKind::Roll { publish: false } => {
+            let whole = covering(receipt(0));
+            let script = [&[Input::Record(whole)][..], &inputs(&[TICK, TICK, CLEAR])].concat();
+            (whole, script)
+        }
+        ExitKind::Transfer { .. } | ExitKind::Restart | ExitKind::Roll { publish: true } => {
+            let whole = covering(committed(0));
+            let published = Input::Published(Published::Acknowledged(whole));
+            let script = [
+                &[Input::Record(short), Input::Clock(10), published][..],
+                &inputs(&[TICK, CLEAR]),
+            ]
+            .concat();
+            (whole, script)
+        }
+    };
+    let left = ShardRecord {
+        ancestry: Ancestry::new(&[Suffix {
+            session: PREDECESSOR,
+            ..own_suffix(END)
+        }])
+        .unwrap(),
+        ..whole
+    };
+    let mut planned = machine(kind);
+    let trace: Trace = [&to_sealed[..], &[settled(END), acknowledged(whole)]]
+        .concat()
+        .into_iter()
+        .map(|input| (input, planned.step(input)))
+        .collect();
+    let withdrawal = trace.last().unwrap().1;
+    assert!(matches!(withdrawal, Step::Withdraw(_)), "{trace:?}");
+    let mut forged = trace.clone();
+    *forged.last_mut().unwrap() = (acknowledged(left), withdrawal);
+    (trace, forged)
+}
+
+/// A trace whose mutations stop on `stopped` with no Publish of this drain, and which then withdraws on a record
+/// naming the receipt's checkpoint and cut with the own suffix certified at the settled end.
+fn skipped(kind: ExitKind, stopped: Input) -> Trace {
+    let exit = match kind {
+        ExitKind::Transfer { target } => Then::Transfer { target },
+        ExitKind::Restart | ExitKind::Roll { .. } => Then::Restart,
+    };
+    let c = columns();
+    vec![
+        (c[RECORD], Step::StopFills),
+        (stopped, Step::StopMutations),
+        (c[CLEAR], Step::Wait),
+        (settled(END), Step::Certify { end: END }),
+        (acknowledged(receipt(END)), Step::Withdraw(exit)),
+    ]
+}
+
+#[test]
+fn control_each_break_of_the_cut_fails_the_walk_oracle() {
+    for kind in kinds() {
+        let (trace, cases) = forged(kind);
+        assert!(withdrawal_follows_the_cut(kind, &trace), "{kind:?}");
+        let blessed: Vec<&str> = (cases.iter())
+            .filter(|(_, forged)| withdrawal_follows_the_cut(kind, forged))
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(blessed, Vec::<&str>::new(), "HandoffCutIsExact: {kind:?}");
+        let (whole, left) = forged_whole_log(kind);
+        assert!(withdrawal_follows_the_cut(kind, &whole), "{kind:?}");
+        assert!(
+            !withdrawal_follows_the_cut(kind, &left),
+            "HandoffCutIsExact: {kind:?}: a predecessor's suffix beside the whole-log cut"
+        );
+        let c = columns();
+        let stops = [
+            c[TICK],
+            c[NO_SLOT],
+            Input::Published(Published::Refused),
+            Input::Published(Published::Store),
+        ];
+        for stopped in stops {
+            let skips = matches!(
+                (kind, stopped),
+                (ExitKind::Roll { publish: false }, Input::Clock(_))
+                    | (
+                        ExitKind::Restart | ExitKind::Roll { publish: true },
+                        Input::Published(Published::NoSlot)
+                    )
+            );
+            assert_eq!(
+                withdrawal_follows_the_cut(kind, &skipped(kind, stopped)),
+                skips,
+                "HandoffCutIsExact: {kind:?}: the receipt's checkpoint after {stopped:?}"
+            );
+        }
     }
 }
 
@@ -673,8 +1327,9 @@ fn classify(input: &Input) {
 }
 
 /// Runs a transfer through `turns` turns of a driver that performs each step and feeds every completion, with
-/// `blockers` device commands outstanding throughout, and returns the withdrawal if one comes.
-fn drive(blockers: Option<u32>, turns: u64) -> Option<Step> {
+/// `blockers` device commands outstanding throughout, and returns the withdrawal if one comes and the state the
+/// machine ends in.
+fn drive(blockers: Option<u32>, turns: u64) -> (Option<Step>, State) {
     BLOCKERS.with(|cell| cell.set(blockers));
     let c = columns();
     let mut planned = machine(transfer());
@@ -697,24 +1352,34 @@ fn drive(blockers: Option<u32>, turns: u64) -> Option<Step> {
         }
     }
     BLOCKERS.with(|cell| cell.set(None));
-    withdrawal
+    (withdrawal, planned.state())
 }
 
 #[test]
 fn an_unrelated_device_read_leaves_the_transfer_reachable() {
-    let transfer = Some(Step::Withdraw(Then::Transfer { target: target() }));
+    let transfer = (
+        Some(Step::Withdraw(Then::Transfer { target: target() })),
+        State::Withdrawn,
+    );
     assert_eq!(drive(Some(1), 100), transfer);
-    let idle = with_plant(Plant::WaitOnBlockers, || drive(None, 100));
-    assert_eq!(idle, transfer, "the planted wait needs a blocker");
+    for count in [None, Some(0)] {
+        let idle = with_plant(Plant::WaitOnBlockers, || drive(count, 100));
+        assert_eq!(
+            idle, transfer,
+            "the planted wait needs a blocker: {count:?}"
+        );
+    }
 }
 
-/// The planted machine holds the certify's acknowledgment while a device command is outstanding.
+/// The planted machine holds the certify's acknowledgment while a device command is outstanding, so it stays in
+/// `Sealed` with no withdrawal and no resume until the deadline.
 #[test]
 fn control_a_wait_on_blockers_never_reaches_the_transfer() {
     let held = with_plant(Plant::WaitOnBlockers, || drive(Some(1), DEADLINE - 1));
     assert_eq!(
-        held, None,
-        "#120 R11: the planted wait reached the transfer"
+        held,
+        (None, State::Sealed),
+        "#120 R11: the planted wait reached the transfer or resumed"
     );
 }
 
@@ -824,23 +1489,6 @@ fn each_precondition_false_alone_resumes_with_its_reason() {
         change(&mut record);
         acknowledged(record)
     };
-    let chain = |suffixes: &[Suffix]| {
-        with(&|record| {
-            record.ancestry = Ancestry::new(suffixes).unwrap();
-        })
-    };
-    let predecessor = |certified| Suffix {
-        session: PREDECESSOR,
-        start: 0,
-        certified,
-        end: END,
-    };
-    let current = |certified| Suffix {
-        session: SESSION,
-        start: END,
-        certified,
-        end: 64,
-    };
     let receipt_named = with(&|record| record.checkpoint = Some(receipt_checkpoint()));
     let other_checkpoint = with(&|record| {
         record.checkpoint = Some(NamedCheckpoint {
@@ -851,7 +1499,7 @@ fn each_precondition_false_alone_resumes_with_its_reason() {
     let other_cut = with(&|record| record.cut = 1);
     let other_standby = with(&|record| record.standby = Some(Host::new(8).unwrap()));
     let c = columns();
-    let cases: [(&str, Vec<Input>, Resume); 10] = [
+    let cases: [(&str, Vec<Input>, Resume); 8] = [
         ("W1 floor", vec![floorless], Resume::Cut),
         ("W2 receipt checkpoint", vec![receipt_named], Resume::Cut),
         ("W2 other checkpoint", vec![other_checkpoint], Resume::Cut),
@@ -859,16 +1507,6 @@ fn each_precondition_false_alone_resumes_with_its_reason() {
         (
             "W3 certified end",
             vec![acknowledged(committed(END - 1))],
-            Resume::Cut,
-        ),
-        (
-            "W3 predecessor certified at the end",
-            vec![chain(&[predecessor(END), current(END + 1)])],
-            Resume::Cut,
-        ),
-        (
-            "W3 no own suffix",
-            vec![chain(&[predecessor(END)])],
             Resume::Cut,
         ),
         (
@@ -898,6 +1536,63 @@ fn each_precondition_false_alone_resumes_with_its_reason() {
         passing.step(acknowledged(good)),
         Step::Withdraw(_)
     ));
+}
+
+/// A transfer by [`successor`]'s tenure over records that hold the suffix of the earlier attempt of the same
+/// generation, certified at the certify's end: W3 reads the own suffix alone, so the record withdraws when the own
+/// suffix is certified at that end and resumes `cut` when it is certified past it or absent.
+#[test]
+fn a_predecessor_suffix_at_the_certified_end_leaves_w3_to_the_own_suffix() {
+    let later = NamedCheckpoint {
+        session: LATER_SESSION,
+        capture: 0,
+        ..receipt_checkpoint()
+    };
+    let own = |certified| Suffix {
+        session: LATER_SESSION,
+        start: END,
+        certified,
+        end: 64,
+    };
+    let at = |suffixes: &[Suffix]| ShardRecord {
+        checkpoint: Some(later),
+        ancestry: Ancestry::new(suffixes).unwrap(),
+        ..predecessor_only()
+    };
+    let cases = [
+        ("own suffix at the end", at(&[loaded(), own(END)]), None),
+        (
+            "own suffix past the end",
+            at(&[loaded(), own(END + 1)]),
+            Some(Resume::Cut),
+        ),
+        ("no own suffix", at(&[loaded()]), Some(Resume::Cut)),
+    ];
+    for (name, record, resumes) in cases {
+        assert_eq!(ShardRecord::decode(&record.encode()), Ok(record), "{name}");
+        let mut planned = started(transfer(), &successor(), 0, deadline());
+        let script = [
+            Input::Record(predecessor_only()),
+            Input::Clock(10),
+            Input::Published(Published::Acknowledged(at(&[loaded(), own(END)]))),
+            Input::Clock(10),
+            Input::Coverage {
+                acknowledgeable: false,
+            },
+            settled(END),
+        ];
+        let steps = run(&mut planned, &script);
+        assert_eq!(
+            steps.last(),
+            Some(&Step::Certify { end: END }),
+            "{name}: {steps:?}"
+        );
+        let expected = resumes.map_or(
+            Step::Withdraw(Then::Transfer { target: target() }),
+            Step::Resume,
+        );
+        assert_eq!(planned.step(acknowledged(record)), expected, "{name}");
+    }
 }
 
 #[test]
@@ -1247,6 +1942,10 @@ fn publish_and_certify_acknowledgments_check_their_record() {
 #[test]
 fn a_record_of_another_tenure_resumes_or_decides_by_its_tenure() {
     let own = receipt(0);
+    let bare = ShardRecord {
+        ancestry: Ancestry::default(),
+        ..own
+    };
     let variants = [
         (
             ShardRecord {
@@ -1258,7 +1957,7 @@ fn a_record_of_another_tenure_resumes_or_decides_by_its_tenure() {
         (
             ShardRecord {
                 generation: ShardGeneration::new(4).unwrap(),
-                ..own
+                ..bare
             },
             Step::Exit,
         ),
@@ -1267,14 +1966,14 @@ fn a_record_of_another_tenure_resumes_or_decides_by_its_tenure() {
                 generation: ShardGeneration::new(4).unwrap(),
                 attempts: 0,
                 standby: None,
-                ..own
+                ..bare
             },
             Step::Exit,
         ),
         (
             ShardRecord {
                 generation: ShardGeneration::new(2).unwrap(),
-                ..own
+                ..bare
             },
             Step::Wait,
         ),
@@ -1282,19 +1981,29 @@ fn a_record_of_another_tenure_resumes_or_decides_by_its_tenure() {
             ShardRecord {
                 generation: ShardGeneration::new(2).unwrap(),
                 attempts: 5,
-                ..own
+                ..bare
             },
             Step::Wait,
         ),
         (
             ShardRecord {
                 owner: target(),
+                standby: Some(own.owner),
                 ..own
             },
             Step::Wait,
         ),
         (ShardRecord { attempts: 2, ..own }, Step::Exit),
     ];
+    let unreadable: Vec<_> = (variants.iter())
+        .filter(|(record, _)| ShardRecord::decode(&record.encode()) != Ok(*record))
+        .map(|(record, _)| (record.generation.get(), record.attempts, record.owner))
+        .collect();
+    assert_eq!(
+        unreadable,
+        Vec::new(),
+        "each variant is a record a read returns"
+    );
     for (outcome, reason) in [
         (TRANSFER_REFUSED, Restart::TransferRefused),
         (TRANSFER_UNKNOWN, Restart::TransferUnknown),
@@ -1342,6 +2051,10 @@ fn a_transfer_outcome_ends_in_one_exit_or_one_restart() {
         standby: None,
         ..committed(END)
     };
+    assert_eq!(
+        ShardRecord::decode(&target_named.encode()),
+        Ok(target_named)
+    );
     for (outcome, later, reason) in [
         (TRANSFER_REFUSED, TRANSFER_UNKNOWN, Restart::TransferRefused),
         (TRANSFER_UNKNOWN, TRANSFER_REFUSED, Restart::TransferUnknown),
@@ -1602,7 +2315,11 @@ fn to_unopened(kind: ExitKind) -> Vec<Input> {
 
 #[test]
 fn an_unopened_tenure_confirms_and_withdraws_with_no_seal_or_certify() {
-    for kind in [ExitKind::Restart, ExitKind::Roll { publish: false }] {
+    for kind in [
+        ExitKind::Restart,
+        ExitKind::Roll { publish: true },
+        ExitKind::Roll { publish: false },
+    ] {
         let mut planned = unopened(kind);
         let mut steps = run(&mut planned, &to_unopened(kind));
         steps.push(planned.step(Input::Clock(20)));
@@ -1699,14 +2416,184 @@ fn every_other_drain_keeps_the_seal_and_the_certified_end() {
     assert_eq!(sealed.step(short), Step::Resume(Resume::Cut));
 }
 
+/// The planted confirm requires an own suffix where the rule requires none, and every other check stays as it is: the
+/// record with no own suffix resumes `cut`, and the record holding one withdraws.
 #[test]
 fn control_requiring_an_own_suffix_resumes_the_unopened_tenure() {
     let kind = ExitKind::Roll { publish: false };
-    let step = with_plant(Plant::OwnSuffixRequired, || {
+    let confirm = |record| {
+        with_plant(Plant::OwnSuffixRequired, || {
+            let mut planned = unopened(kind);
+            let _ = run(&mut planned, &to_unopened(kind));
+            assert_eq!(planned.step(Input::Clock(20)), Step::Confirm);
+            planned.step(acknowledged(record))
+        })
+    };
+    assert_eq!(
+        confirm(predecessor_only()),
+        Step::Resume(Resume::Cut),
+        "FP-HAND-09"
+    );
+    assert_eq!(
+        confirm(opened()),
+        Step::Withdraw(Then::Restart),
+        "the plant inverts only the own-suffix check"
+    );
+}
+
+/// The `exit-restarting` row's transfer labels: a transfer whose write is refused or ends unknown, followed by a
+/// record that still names the own tenure, steps to its one same-host restart with reason `TransferRefused` or
+/// `TransferUnknown`; the exit tracker records that reason, and the report labels it `restarting-transfer-refused`
+/// and `restarting-transfer-unknown`, the labels the catalog row names.
+#[test]
+fn a_refused_or_unknown_transfer_gives_the_transfer_labels_of_the_restarting_row() {
+    use crate::failover::report::alarm_tests::{catalog, row};
+    use crate::failover::report::tests::authority;
+    use crate::failover::report::{ExitStatus, ExitTracker};
+    let restarting = row(&catalog(), "exit-restarting");
+    let named = restarting["condition"]["values"]
+        .as_array()
+        .unwrap()
+        .clone();
+    for (outcome, reason, label) in [
+        (
+            TRANSFER_REFUSED,
+            Restart::TransferRefused,
+            "restarting-transfer-refused",
+        ),
+        (
+            TRANSFER_UNKNOWN,
+            Restart::TransferUnknown,
+            "restarting-transfer-unknown",
+        ),
+    ] {
+        let mut planned = machine(transfer());
+        let steps = run(
+            &mut planned,
+            &[&to_certifying()[..], &inputs(&[CERTIFIED, outcome, RECORD])].concat(),
+        );
+        assert_eq!(steps.last(), Some(&Step::Restart(reason)), "{label}");
+        let mut tracker = ExitTracker::new(session().shard(), session().target().owner);
+        let operation = ExitOperation::new([0xC3; 16]).unwrap();
+        let serving = authority(crate::failover::serving::State::Serving, 2, None);
+        tracker.received(operation, &serving);
+        tracker.restarting(reason);
+        let status = tracker.last().unwrap().status;
+        assert_eq!(status, ExitStatus::Restarting(reason), "{label}");
+        assert_eq!(crate::failover::report::tests::exit_label(status), label);
+        assert!(named.iter().any(|value| value == label), "{label}");
+    }
+}
+
+/// [`predecessor_only`] with the predecessor's suffix certified below its end: the record holds no suffix of the
+/// own session, its cut is 0, and the replay of the predecessor's suffix is certified only to 3 of the 5 LSNs the
+/// tenure loaded.
+fn uncovered_predecessor() -> ShardRecord {
+    let short = Suffix {
+        certified: END - 2,
+        ..loaded()
+    };
+    ShardRecord {
+        ancestry: Ancestry::new(&[short]).unwrap(),
+        ..predecessor_only()
+    }
+}
+
+/// A restart or roll that skipped its Publish, fed no [`Input::Unopened`], seals a settled empty log and certifies
+/// at 0, the record's cut. Its record holds no suffix of the own session and still holds the predecessor's suffix,
+/// which the checkpoint does not cover, so the acknowledgment resumes `cut`, with the predecessor's suffix certified
+/// below its end or at it.
+#[test]
+fn a_cut_at_the_certified_end_with_a_predecessor_suffix_left_resumes_cut() {
+    assert_eq!(
+        ShardRecord::decode(&uncovered_predecessor().encode()),
+        Ok(uncovered_predecessor())
+    );
+    assert_eq!(
+        uncovered_predecessor().succeeds(&uncovered_predecessor()),
+        Ok(())
+    );
+    for record in [uncovered_predecessor(), predecessor_only()] {
+        for kind in [
+            ExitKind::Restart,
+            ExitKind::Roll { publish: true },
+            ExitKind::Roll { publish: false },
+        ] {
+            let mut planned = unopened(kind);
+            let stop = match kind {
+                ExitKind::Roll { publish: false } => vec![],
+                _ => inputs(&[NO_SLOT]),
+            };
+            let script = [
+                &[Input::Record(record)][..],
+                &inputs(&[TICK]),
+                &stop,
+                &inputs(&[CLEAR]),
+            ]
+            .concat();
+            let steps = run(&mut planned, &script);
+            assert_eq!(steps.last(), Some(&Step::Wait), "{kind:?}: {steps:?}");
+            assert_eq!(planned.step(Input::Clock(20)), Step::Seal, "{kind:?}");
+            assert_eq!(
+                planned.step(settled(0)),
+                Step::Certify { end: 0 },
+                "{kind:?}"
+            );
+            assert_eq!(
+                planned.step(acknowledged(record)),
+                Step::Resume(Resume::Cut),
+                "{kind:?} over {:?}",
+                record.ancestry
+            );
+        }
+    }
+}
+
+/// [`Input::Unopened`] latches only in `Sealed` before the seal or the confirm is issued. Fed in `Received`, in
+/// `FillsStopped` before or during the capture, after the seal or after the confirm, it leaves the machine equal, so
+/// a premature reading leaves the drain to its seal and certify after mutations stop.
+#[test]
+fn an_unopened_input_outside_its_window_changes_nothing() {
+    let kind = ExitKind::Restart;
+    let record = Input::Record(predecessor_only());
+    let no_slot = Input::Published(Published::NoSlot);
+    let mut at = Vec::new();
+    let mut walk = |name: &'static str, script: &[Input]| {
         let mut planned = unopened(kind);
-        let _ = run(&mut planned, &to_unopened(kind));
-        let _ = planned.step(Input::Clock(20));
-        planned.step(acknowledged(predecessor_only()))
-    });
-    assert_eq!(step, Step::Resume(Resume::Cut), "FP-HAND-09");
+        let _ = run(&mut planned, script);
+        at.push((name, planned));
+    };
+    walk("received", &[]);
+    walk("fills stopped", &[record]);
+    walk("capturing", &[record, Input::Clock(10)]);
+    walk(
+        "sealed",
+        &[record, Input::Clock(10), no_slot, Input::Clock(20)],
+    );
+    let confirming = [&to_unopened(kind)[..], &[Input::Clock(20)]].concat();
+    walk("confirming", &confirming);
+    for (name, planned) in at {
+        let mut after = planned.clone();
+        assert_eq!(after.step(Input::Unopened), Step::Wait, "{name}");
+        assert_eq!(after, planned, "{name}: the input changed the machine");
+    }
+    for early in [0, 1, 2] {
+        let mut planned = unopened(kind);
+        let mut script = vec![
+            record,
+            Input::Clock(10),
+            no_slot,
+            Input::Coverage {
+                acknowledgeable: false,
+            },
+        ];
+        script.insert(early, Input::Unopened);
+        let _ = run(&mut planned, &script);
+        assert_eq!(planned.state(), State::Sealed, "Unopened at {early}");
+        assert_eq!(
+            planned.step(Input::Clock(20)),
+            Step::Seal,
+            "Unopened at {early}"
+        );
+    }
 }

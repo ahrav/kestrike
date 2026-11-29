@@ -319,6 +319,14 @@ fn an_altered_witness_trace_fails_at_the_action_it_changes() {
         "a window with no heartbeat reads a declared suspicion gray"
     );
 
+    let mut probed = witness("Probe");
+    event(&mut probed, 4)["res"] = "Alive".into();
+    assert_eq!(
+        replay_detect(&probed.to_string()).unwrap_err(),
+        "result at 4: Dead != Alive",
+        "a probe of a peer the detector reads dead records a DEAD vote"
+    );
+
     let mut declined = witness("Quorum");
     declined["states"][4]["coreCase::detect::nominated"] = true.into();
     assert_eq!(

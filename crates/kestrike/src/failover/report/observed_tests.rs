@@ -2,6 +2,9 @@
 
 use super::*;
 use crate::failover::evidence::NotSole;
+use crate::failover::records::VolumeId;
+use crate::failover::report::VolumeEntry;
+use crate::net::ownership::Shard;
 use crate::storage::store::Tally;
 
 #[test]
@@ -116,6 +119,14 @@ fn the_backlog_reads_blocks_of_the_bound_and_its_age_in_microseconds() {
     );
     assert_eq!(backlog(0, Some(0)).flush_lag_us, Some(0));
     assert_eq!(
+        backlog(5, Some(5_500)),
+        Backlog {
+            blocks: Gauge::Unavailable,
+            flush_lag_us: Some(5),
+        },
+        "a count past the bound reads the gauge unavailable and keeps the lag"
+    );
+    assert_eq!(
         backlog(1, None),
         Backlog {
             blocks: Gauge::known(1, 4),
@@ -123,6 +134,44 @@ fn the_backlog_reads_blocks_of_the_bound_and_its_age_in_microseconds() {
         },
         "a failed clock sample loses only the lag"
     );
+}
+
+/// A backlog with no block reads no positive lag, whatever age its source carries, and the entry it fills encodes: a
+/// positive age beside no block contradicts the source's own rule that such a backlog's age is 0, so the lag reads
+/// unavailable for 1,999 ns and for 999 ns, which rounds to 0 µs, beside a known count of 0 of 4 and beside a count
+/// the gauge cannot read; an age of 0 reads 0 µs and an age the clock could not sample reads unavailable.
+#[test]
+fn a_known_empty_backlog_reads_no_positive_lag_and_encodes() {
+    for (limit, age_ns, lag) in [
+        (4, Some(1_999), None),
+        (4, Some(999), None),
+        (4, Some(0), Some(0)),
+        (4, None, None),
+        (0, Some(1_999), None),
+    ] {
+        let suffix = Backlog::from(SuffixBacklog {
+            blocks: 0,
+            limit,
+            age_ns,
+        });
+        assert_eq!(
+            suffix,
+            Backlog {
+                blocks: Gauge::known(0, limit),
+                flush_lag_us: lag,
+            },
+            "an empty backlog of {limit} aged {age_ns:?} ns"
+        );
+        let entry = VolumeEntry {
+            suffix,
+            ..VolumeEntry::unobserved(VolumeId::new("vol-0a").unwrap(), Shard::new(1).unwrap())
+        };
+        assert_eq!(
+            entry.encode().map(|_| ()),
+            Ok(()),
+            "an empty backlog of {limit} aged {age_ns:?} ns encodes"
+        );
+    }
 }
 
 /// Each recovery time counts from the start of initialization to its own milestone: a report whose attach first
@@ -213,11 +262,139 @@ fn the_recovery_times_count_each_milestone_from_the_first_tick() {
         },
         "a first hit and a fill before the load's end, with live out of order"
     );
+    // Each of the next rows moves one milestone out of order on the full report and leaves the rest in place.
+    let full = RecoveryTimes::of(&report);
+    let mut unequal = report;
+    phase(
+        &mut unequal,
+        RecoveryPhase::RetainedReadiness,
+        1_800,
+        Some(1_800),
+    );
+    assert_eq!(
+        RecoveryTimes::of(&unequal),
+        RecoveryTimes {
+            retained_us: None,
+            ..full
+        },
+        "retained readiness after live"
+    );
+    let mut early_fill = report;
+    phase(&mut early_fill, RecoveryPhase::FillReadiness, 1_500, None);
+    assert_eq!(
+        RecoveryTimes::of(&early_fill),
+        RecoveryTimes {
+            fill_us: None,
+            ..full
+        },
+        "a fill after the load's end and before live"
+    );
+    let mut below = report;
+    phase(&mut below, RecoveryPhase::Initialization, 1_000, Some(900));
+    assert_eq!(
+        RecoveryTimes::of(&below),
+        RecoveryTimes {
+            loaded_us: None,
+            ..full
+        },
+        "a load's end before its first tick"
+    );
     phase(&mut report, RecoveryPhase::FirstSafeHit, 1_600, Some(1_600));
     assert_eq!(
         RecoveryTimes::of(&report).first_hit_us,
         None,
         "a first hit before live"
+    );
+}
+
+/// Retained readiness is the live time of an attach that reached live over restored bindings, so it reads
+/// unavailable while live does: a report whose retained readiness started at 1,700 reads it unavailable with no
+/// transition into live, with a transition into live at 1,200 that the load's end at 1,300 leaves out of order, and
+/// with a transition into live at 1,800; a first hit and a fill between the load's end and that retained readiness
+/// keep their distances while live reads unavailable, and each entry encodes, a codec entry that carries retained
+/// readiness with no live time included.
+#[test]
+fn retained_readiness_reads_unavailable_while_live_does() {
+    use crate::storage::Readiness;
+    use crate::storage::Transition;
+    let mut report = RecoveryReport::default();
+    let phase = |report: &mut RecoveryReport, phase: RecoveryPhase, start, end| {
+        let entry = &mut report.phases[phase as usize];
+        (entry.start, entry.end) = (Some(start), end);
+    };
+    phase(
+        &mut report,
+        RecoveryPhase::Initialization,
+        1_000,
+        Some(1_300),
+    );
+    phase(
+        &mut report,
+        RecoveryPhase::RetainedReadiness,
+        1_700,
+        Some(1_700),
+    );
+    let loaded = RecoveryTimes {
+        loaded_us: Some(300),
+        ..RecoveryTimes::UNAVAILABLE
+    };
+    assert_eq!(
+        RecoveryTimes::of(&report),
+        loaded,
+        "no transition into live"
+    );
+    report.transitions[0] = Some(Transition {
+        from: Readiness::Replaying,
+        to: Readiness::Live,
+        at: 1_200,
+    });
+    assert_eq!(
+        RecoveryTimes::of(&report),
+        loaded,
+        "a transition into live before the load's end"
+    );
+    let encodes = |times: RecoveryTimes| {
+        let entry = VolumeEntry {
+            times,
+            ..VolumeEntry::unobserved(VolumeId::new("vol-0a").unwrap(), Shard::new(1).unwrap())
+        };
+        entry.encode().map(|bytes| VolumeEntry::decode(&bytes))
+    };
+    phase(&mut report, RecoveryPhase::FirstSafeHit, 1_500, Some(1_500));
+    phase(&mut report, RecoveryPhase::FillReadiness, 1_600, None);
+    let before_live = RecoveryTimes {
+        first_hit_us: Some(500),
+        fill_us: Some(600),
+        ..loaded
+    };
+    assert_eq!(
+        RecoveryTimes::of(&report),
+        before_live,
+        "a first hit and a fill before the retained readiness, live out of order"
+    );
+    assert!(matches!(encodes(before_live), Ok(Ok(entry)) if entry.times == before_live));
+    report.transitions[0] = Some(Transition {
+        from: Readiness::Replaying,
+        to: Readiness::Live,
+        at: 1_800,
+    });
+    let late_live = RecoveryTimes {
+        live_us: Some(800),
+        ..loaded
+    };
+    assert_eq!(
+        RecoveryTimes::of(&report),
+        late_live,
+        "a transition into live after the retained readiness, the first hit and the fill before it"
+    );
+    assert!(matches!(encodes(late_live), Ok(Ok(entry)) if entry.times == late_live));
+    let retained_alone = RecoveryTimes {
+        retained_us: Some(700),
+        ..loaded
+    };
+    assert!(
+        matches!(encodes(retained_alone), Ok(Ok(entry)) if entry.times == retained_alone),
+        "the codec carries retained readiness with no live time"
     );
 }
 

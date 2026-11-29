@@ -46,7 +46,8 @@
 //! - A restart held after a bump whose reply is unknown reports one diagnostic entry ([`VolumeEntry::held_restart`]):
 //!   its tenure is the `(g, 2E)` of the `(g, owner, E)` the restart read, which names no session of the held
 //!   incarnation and can equal the earlier session's tenure that set `E`, and every other field but its role, phase,
-//!   exit label and recovery part reads null or unavailable, so the entry adds to no counter series.
+//!   exit label and recovery part reads null or unavailable, so the entry adds to no counter series. The decoder
+//!   refuses an entry of phase held beside that recovery part and a tenure in any other shape (HELD-RESTART-SHAPE).
 //! - `report_age_us` is the authority's Report age on its serving clock. `checkpoint_age_us` counts from this owner
 //!   tenure's first read of a shard record naming the checkpoint, on the owner's turn clock, and restarts with each
 //!   tenure, so a monitor compares checkpoint identity across reports for the checkpoint's age across tenures.
@@ -80,7 +81,8 @@
 //!   match exhaustively over their top-level variants, so a new top-level cause compiles only with a label or an
 //!   aggregation into one; the registrant, metadata and store-class conversions match the same way. `Report` and
 //!   `Admission` aggregate their inner causes, and the recorded-holder hold, the no-holder hold and a lapsed
-//!   deferral's withdrawal read `recorded-holder`, `unheld` and `unverified` with no flip request. A hold after a deposing status keeps `conflict` or
+//!   deferral's withdrawal read `recorded-holder`, `unheld` and `unverified` with no flip request; the decoder refuses
+//!   `unverified` beside a flip request or a serving state other than `Withdrawn` or `Closed`. A hold after a deposing status keeps `conflict` or
 //!   `preempt-aborted` with no flip request, which a pending STATUS-REJUDGE and a status withdrawal followed by a
 //!   successor observation (`SupersededRequestsNoFlip`) also show; the entry's [`Hold`] label tells them apart. The
 //!   retained refusal need not explain the current withdrawal. The serving and load-refusal lists also form
@@ -421,7 +423,8 @@ labels! {
         Held,
         /// A deposing status awaits its rejudge.
         Pending,
-        /// A successor observation superseded a status withdrawal, which requests no flip.
+        /// A successor observation, before any flip request, superseded a status withdrawal or a rejudge a deposing
+        /// status awaits, whatever the withdrawal cause; it requests no flip.
         Superseded,
     ]
 }
@@ -430,7 +433,7 @@ labels! {
     /// The attach's metadata outcome, one label per top-level variant of [`MetadataOutcome`].
     Metadata, METADATA, [
         Bootstrapping, Unformatted, Open, SlotUnreadable, Unsupported, FormatMismatch, TiedRoots, StaleSession,
-        Unfenced, EntropyUnavailable, MetadataFailed, Collided, Unloadable,
+        Unfenced, EntropyUnavailable, MetadataFailed, Collided, Unloadable, ForeignFormat,
     ]
 }
 
@@ -1009,6 +1012,7 @@ impl From<&MetadataOutcome> for Metadata {
             MetadataOutcome::MetadataFailed => Self::MetadataFailed,
             MetadataOutcome::Collided => Self::Collided,
             MetadataOutcome::Unloadable(_) => Self::Unloadable,
+            MetadataOutcome::ForeignFormat { .. } => Self::ForeignFormat,
         }
     }
 }
@@ -1358,7 +1362,9 @@ impl VolumeEntry {
     /// request, count or duration. Its tenure is [`held_tenure`] of the `(g, owner, E)` the restart read: the shard
     /// record stands at `E` or, when the bump committed, at `E + 1`. That tenure names no session of the held
     /// incarnation and can equal the tenure of the earlier session whose bump set `E`, so a reader that keys a series
-    /// or a join on an entry's tenure tells this entry apart by this predicate.
+    /// or a join on an entry's tenure tells this entry apart by this predicate. A decoded entry of phase `Held` beside
+    /// that recovery part and a tenure meets it, since [`VolumeEntry::decode`] refuses that phase, recovery part and
+    /// tenure in any other shape.
     pub fn held_restart(&self) -> bool {
         let activated = self.tenure.is_some_and(|(_, epoch)| epoch.is_activated());
         let diagnostic = Self {
@@ -1880,7 +1886,13 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     out.withheld = flags & 1 != 0;
     out.quarantine = flags & 2 != 0;
     out.flip = flags & 4 != 0;
-    out.withdrawal = f.label(WITHDRAWALS)?;
+    let withdrawal = f.label(WITHDRAWALS)?;
+    out.withdrawal = withdrawal;
+    let withdrawn = matches!(
+        serving,
+        Some(serving::State::Withdrawn | serving::State::Closed)
+    );
+    field((withdrawal != Some(Withdrawal::Unverified)) | (withdrawn & (flags & 4 == 0)))?;
     out.refusal = f.label(REFUSALS)?;
     out.enumeration = f.pick(ENUMERATIONS)?;
     out.watermark = f.pick(WATERMARKS)?;
@@ -2002,7 +2014,11 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     out.read_defects = f.count()?;
     out.served = f.count()?;
     debug_assert!(f.at == ENTRY_LEN, "the fields cover the entry");
-    Ok(())
+    // HELD-RESTART-SHAPE: phase held beside the unknown-bump hold and a tenure is the held restart's diagnostic entry
+    // alone.
+    let reserved =
+        out.phase == Some(Phase::Held) && out.tenure.is_some() && out.recovery.unknown_bump_hold();
+    field(!reserved || out.held_restart())
 }
 
 /// The retention account in `bytes`. An absent account uses the all-zero encoding. A present account's first damage
@@ -2262,6 +2278,17 @@ pub struct Reader {
     seen: BTreeMap<Host, Vec<KeptBoot>>,
 }
 
+/// How a [`Reader`] held the boot of a report it accepted, and the slot it keeps the boot in, below [`BOOTS`]. A
+/// kept boot keeps its slot. A boot new to the reader takes the next slot while fewer than [`BOOTS`] boots are
+/// kept, and otherwise the slot of the boot it replaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootAdmission {
+    /// The boot joined the boots the reader keeps with this report.
+    New { slot: usize },
+    /// The reader already kept the boot, and the report raised the boot's sequence high-water.
+    Kept { slot: usize },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct KeptBoot {
     boot: [u8; 16],
@@ -2287,17 +2314,30 @@ impl Reader {
         bytes: &[u8],
         key: impl FnOnce(Host) -> Option<ReportKey>,
     ) -> Result<HostReport, ReportError> {
+        self.accept_boot(bytes, key).map(|(report, _)| report)
+    }
+
+    /// Accepts `bytes` as [`Reader::accept`] does, and also returns how the reader held the report's boot.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Reader::accept`], in its order.
+    pub fn accept_boot(
+        &mut self,
+        bytes: &[u8],
+        key: impl FnOnce(Host) -> Option<ReportKey>,
+    ) -> Result<(HostReport, BootAdmission), ReportError> {
         let layout = |bytes: &[u8]| layout(bytes, TAG_LEN).map(drop);
         let key = |host| key(host).map(|key| key.0);
         let body = authenticated(bytes, (MAGIC, SCHEMA, DOMAIN), layout, key)?;
         let report = decode_body(body)?;
-        admit(
+        let admission = admit(
             &mut self.seen,
             report.writer,
             report.sequence,
             report.sealed_at_us,
         )?;
-        Ok(report)
+        Ok((report, admission))
     }
 }
 
@@ -2341,7 +2381,9 @@ pub(crate) fn authenticated<'a>(
 }
 
 /// Records an authenticated record of `writer` with `sequence` and `sealed_at_us` in `seen`, the boots a reader keeps
-/// per host (WRITER-SEQUENCE); `seen` changes only when the record is admitted.
+/// per host (WRITER-SEQUENCE); `seen` changes only when the record is admitted. It returns
+/// [`BootAdmission::Kept`] when `seen` already kept the record's boot and [`BootAdmission::New`] otherwise, each
+/// with the boot's slot in `seen`.
 ///
 /// # Errors
 ///
@@ -2352,7 +2394,7 @@ pub(crate) fn admit(
     writer: WriterId,
     sequence: u64,
     sealed_at_us: u64,
-) -> Result<(), ReportError> {
+) -> Result<BootAdmission, ReportError> {
     let boots = seen.entry(writer.host).or_default();
     let at = boots.iter().position(|kept| kept.boot == writer.boot);
     let oldest = boots
@@ -2378,11 +2420,19 @@ pub(crate) fn admit(
             let kept = &mut boots[at];
             kept.sealed_at_us = kept.sealed_at_us.max(sealed_at_us);
             kept.sequence = sequence;
+            Ok(BootAdmission::Kept { slot: at })
         }
-        (None, None) => boots.push(arrived),
-        (None, Some((oldest, _))) => boots[oldest] = arrived,
+        (None, None) => {
+            boots.push(arrived);
+            Ok(BootAdmission::New {
+                slot: boots.len() - 1,
+            })
+        }
+        (None, Some((oldest, _))) => {
+            boots[oldest] = arrived;
+            Ok(BootAdmission::New { slot: oldest })
+        }
     }
-    Ok(())
 }
 
 /// Follows the last owner-requested exit of one shard's owner host by its operation identity. Its status is an

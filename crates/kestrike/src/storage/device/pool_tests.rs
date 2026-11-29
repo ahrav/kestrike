@@ -323,6 +323,210 @@ fn a_forgotten_handle_blocks_release_without_an_unmap() {
     }
 }
 
+const KINDS: usize = PoolKind::ALL.len();
+/// Buffers of each kind in the arena [`released_after`] brings up: twelve 4 KiB buffers in one 2 MiB backing
+/// page, so one held buffer is the smallest nonzero count and never a whole pool.
+const COUNT: u32 = 2;
+const BUFFER_LEN: u32 = 4096;
+
+/// What a handle does after it acquired its buffer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Handle {
+    /// Leaked with `mem::forget`: no drop returns the buffer.
+    Forgotten,
+    Dropped,
+}
+
+/// One `release()` call: what it returned and the platform's unmap calls after it.
+#[derive(Debug, PartialEq, Eq)]
+struct Call {
+    result: Result<Released, Refusal>,
+    /// The base and extent of every unmap the platform has logged, relative to the mapping's base.
+    unmapped: Vec<(usize, usize)>,
+}
+
+/// A refused release: the holders it names and what the arena it hands back reports.
+#[derive(Debug, PartialEq, Eq)]
+struct Refusal {
+    held: [(PoolKind, u32); KINDS],
+    served: [(PoolKind, bool); KINDS],
+    registrations: u32,
+    /// The free buffers of every kind in the returned arena.
+    free: [u32; KINDS],
+    /// The bytes of every buffer of each kind that is neither free nor retired, in the returned arena.
+    held_bytes: [u64; KINDS],
+}
+
+/// Brings up an arena with [`COUNT`] buffers of every pool kind, acquires one buffer for each entry of
+/// `handles`, lets each handle go as its entry says, and calls `release()` up to twice: again on the arena the
+/// first refusal returns. Each call records what it returned, what the handed-back arena reports for every
+/// kind, and the platform's unmap calls so far.
+fn released_after(handles: &[(PoolKind, Handle)]) -> Vec<Call> {
+    let pools = PoolKind::ALL.map(|kind| PoolSpec {
+        kind,
+        count: COUNT,
+        buffer_len: BUFFER_LEN,
+    });
+    let config = BufferConfig {
+        hugepage: HugepageSize::TwoMiB,
+        nodes: NodeMask::from_nodes(&[0]).unwrap(),
+        pools: &pools,
+    }
+    .validate()
+    .unwrap();
+    let platform = TestPlatform::heap(4096);
+    let log = platform.log();
+    let mut budget = EngineBudget::new(config.charge());
+    let mut arena = Some(BufferArena::initialize(&config, platform, &mut budget).unwrap());
+    let mapped = log.mapped();
+    assert_eq!(mapped.len(), 1, "premise: the arena maps one backing");
+    let (base, extent) = mapped[0];
+    assert_eq!(extent, TWO_MIB, "premise: the backing is one hugepage");
+
+    {
+        let arena = arena.as_ref().unwrap();
+        for &(kind, handle) in handles {
+            let buffer = arena
+                .acquire(kind)
+                .expect("premise: the kind has a free buffer");
+            match handle {
+                Handle::Forgotten => std::mem::forget(buffer),
+                Handle::Dropped => drop(buffer),
+            }
+        }
+    }
+
+    let mut calls = Vec::new();
+    while let Some(live) = arena.take() {
+        let result = match live.release() {
+            Ok(released) => Ok(released),
+            Err(blocked) => {
+                let reports = PoolKind::ALL.map(|kind| blocked.arena.report(kind));
+                let refusal = Refusal {
+                    held: blocked.held,
+                    served: blocked.served,
+                    registrations: blocked.registrations,
+                    free: reports.map(|report| report.free),
+                    held_bytes: reports.map(|report| report.held_bytes),
+                };
+                // The second call releases the arena the first refusal handed back; a second refusal ends the case.
+                if calls.is_empty() {
+                    arena = Some(blocked.arena);
+                }
+                Err(refusal)
+            }
+        };
+        let unmapped = log
+            .ranges(Op::Unmap)
+            .into_iter()
+            .map(|(at, len)| (at - base, len))
+            .collect();
+        calls.push(Call { result, unmapped });
+    }
+    calls
+}
+
+/// The refusal of an arena whose kinds hold `held` buffers each, with nothing served or registered.
+fn refusal(held: [u32; KINDS]) -> Refusal {
+    Refusal {
+        held: PoolKind::ALL.map(|kind| (kind, held[kind.index()])),
+        served: PoolKind::ALL.map(|kind| (kind, false)),
+        registrations: 0,
+        free: held.map(|held| COUNT - held),
+        held_bytes: held.map(|held| u64::from(held) * u64::from(BUFFER_LEN)),
+    }
+}
+
+/// A refused call: it names `held` and the platform has unmapped nothing.
+fn refused(held: [u32; KINDS]) -> Call {
+    Call {
+        result: Err(refusal(held)),
+        unmapped: Vec::new(),
+    }
+}
+
+/// A complete release: one unmap of the whole backing.
+fn complete() -> Call {
+    Call {
+        result: Ok(Released::Complete),
+        unmapped: vec![(0, TWO_MIB)],
+    }
+}
+
+fn one_of(kind: PoolKind) -> [u32; KINDS] {
+    let mut held = [0; KINDS];
+    held[kind.index()] = 1;
+    held
+}
+
+/// One forgotten handle, for each kind in turn: both calls refuse with that kind at 1 and every other kind at 0,
+/// no kind served, no registration, the kind's pool one buffer short of free, and no unmap.
+#[test]
+fn release_refuses_twice_and_unmaps_nothing_while_one_forgotten_handle_holds_a_buffer_of_any_kind()
+{
+    let seen = PoolKind::ALL.map(|kind| (kind, released_after(&[(kind, Handle::Forgotten)])));
+    for (kind, calls) in seen {
+        assert_eq!(
+            calls,
+            [refused(one_of(kind)), refused(one_of(kind))],
+            "one forgotten {kind:?} handle still holds its buffer; release returns ReleaseBlocked with that kind held once and the backing stays mapped, on the first call and on the returned arena"
+        );
+    }
+}
+
+/// The same acquisition with the handle dropped, and an arena nothing was acquired from, end
+/// `Released::Complete` with one unmap of the whole backing.
+#[test]
+fn release_completes_with_one_unmap_of_the_backing_once_every_handle_was_dropped() {
+    let untouched = released_after(&[]);
+    let seen = PoolKind::ALL.map(|kind| (kind, released_after(&[(kind, Handle::Dropped)])));
+    assert_eq!(
+        untouched,
+        [complete()],
+        "an arena nothing was acquired from"
+    );
+    for (kind, calls) in seen {
+        assert_eq!(
+            calls,
+            [complete()],
+            "a dropped {kind:?} handle returned its buffer"
+        );
+    }
+}
+
+/// Two forgotten handles of one kind refuse with that kind at 2, on both calls.
+#[test]
+fn release_refuses_two_forgotten_handles_of_one_kind_and_counts_both() {
+    let seen = PoolKind::ALL.map(|kind| {
+        let both = [(kind, Handle::Forgotten), (kind, Handle::Forgotten)];
+        (kind, released_after(&both))
+    });
+    for (kind, calls) in seen {
+        let mut held = [0; KINDS];
+        held[kind.index()] = 2;
+        assert_eq!(calls, [refused(held), refused(held)], "{kind:?}");
+    }
+}
+
+/// One forgotten handle in each of two kinds refuses with both at 1; a dropped handle of a third kind counts
+/// for nothing.
+#[test]
+fn release_refuses_one_forgotten_handle_in_each_of_two_kinds_beside_a_dropped_one() {
+    let calls = released_after(&[
+        (PoolKind::ReadResponse, Handle::Forgotten),
+        (PoolKind::Maintenance, Handle::Dropped),
+        (PoolKind::Reservation, Handle::Forgotten),
+    ]);
+    let mut held = [0; KINDS];
+    held[PoolKind::ReadResponse.index()] = 1;
+    held[PoolKind::Reservation.index()] = 1;
+    assert_eq!(
+        calls,
+        [refused(held), refused(held)],
+        "release refuses while any kind's held count is nonzero; the dropped handle counts for nothing"
+    );
+}
+
 /// Pools that fill the backing exactly leave no tail: the last buffer ends at the backing's end and release still unmaps once.
 #[test]
 fn pools_that_fill_the_backing_exactly_leave_no_tail() {

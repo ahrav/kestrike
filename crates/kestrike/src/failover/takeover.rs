@@ -22,9 +22,11 @@
 //!    under the own key, and every other registrant the own pair or a pair of `VolumeRecord::admitted`: a recorded
 //!    pair, or a non-holding registrant under the key of an ended or gone entry (ENDED-NEVER-RETIRES).
 //! 6. Register the own pair when Report #1 listed no record of it, whatever count that Report shows: at `N_reg`
-//!    registrants the table holds `N_reg + 1` until step 7's preempt removes the holder's registration, and a
-//!    sequence that stops between the two leaves this host's restart a Report over the bound, which refuses
-//!    `NotHolding(Excess)` with the flip request. The restart's lineage arm alone holds before such a Register
+//!    registrants the table holds `N_reg + 1` until step 7's preempt removes the holder's registration. A sequence
+//!    that stops between the two leaves the own registration, holding nothing, as the row above the bound. The
+//!    Report buffer holds that row, and this host's restart reads its Report #1 as the table at `N_reg` beside the
+//!    own Register (`restart::parse_first`) and takes its lineage arm over it with no second Register. The
+//!    takeover's Report #1 keeps the `N_reg` rule. The restart's lineage arm alone holds before such a Register
 //!    (REGISTER-ROOM in `failover::restart`).
 //! 7. Read the shard record and refuse `Superseded` unless it still names this tenure and active volume, then
 //!    Preempt-and-Abort naming the own key as CRKEY and the key of the holder Report #1 showed as PRKEY.
@@ -96,19 +98,26 @@
 //!   SUPERSEDED-TENURE-PREEMPT while every other registrant is a pair of `VolumeRecord::admitted`: a recorded pair,
 //!   or a non-holding registrant under the key of an ended or gone entry. One case differs: a successor that
 //!   registered into a table already at `N_reg` registrants (step 6) and stopped before its preempt leaves
-//!   `N_reg + 1`. Its restart's Report #1 is over the bound and refuses `NotHolding(Excess)` with the flip request,
-//!   and the process parks with the volume retained, since no automatic step serves that request
-//!   ([`Exit::Retire`](crate::host::Exit::Retire)). A fresh host designated over that tenure reads the same count:
-//!   its takeover refuses `Unparsed(Excess)` at Report #1, after its CAS and before any Register or preempt, and
-//!   its restart refuses `NotHolding(Excess)` and parks the same way. No automatic step ends that case: the volume
-//!   stays retained and the shard unavailable until an operator removes a registration or the volume is lost. A
+//!   `N_reg + 1`, with its own registration as the row above the bound. Its own restart reads that as the own
+//!   Register beside the full table and preempts the holder through its lineage arm. A takeover whose Report #1
+//!   counts more than `N_reg` refuses after its CAS and before any Register or preempt: the driver withholds a
+//!   Report above the bound, which refuses `FirstReport`, and the takeover's parse refuses `Unparsed(Excess)` for
+//!   such bytes that reach it. The successor nominated again over its own registration beside the full table
+//!   refuses so and completes on its restart. A fresh host designated over that tenure reads the count with no row
+//!   of its own: its takeover refuses the same way, and its restart, whose checks admit every row, refuses
+//!   `Lineage::Full` before its bump with no flip request and holds at its tenure (FULL-ABOVE-HOLDS in
+//!   `failover::restart`). The volume stays retained and the shard unavailable until a registration leaves the
+//!   table: with the stopped successor's registration removed, the next designated standby's takeover registers
+//!   into the table at `N_reg` and preempts the holder. The predecessor designated over that tenure while its own
+//!   pair still holds refuses the same way at its takeover, and its restart refuses `Unobserved` before its bump
+//!   with no flip request; its rerun takes the self preempt once the table counts `N_reg`. A
 //!   Report #1 with nobody holding refuses `Holder(Unresolved)`. When `unheld_among_recorded` accepts the successor's
 //!   restart Report, that restart refuses `Unheld` with no flip under NO-HOLDER-HOLD, so a registration that ended
 //!   without a preempt leaves the volume retained as well; an unrecorded registrant keeps the refusal and its flip. A
 //!   successor restart whose device step fails holds with no flip (DEVICE-FAILURE-HOLD), so a transient fault on it
 //!   keeps the volume.
-//! - UNIT-ZERO-INERT: the sequence reads and writes no unit 0; its authority is the acknowledged CAS on the record
-//!   naming this host as standby, so a predecessor's activation record at unit 0 changes nothing it decides.
+//! - ACTIVATION-INERT: the sequence reads and writes no activation unit; its authority is the acknowledged CAS on the
+//!   record naming this host as standby, so a predecessor's activation record changes nothing it decides.
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) refuses a standby change in a replacement; the
 //!   reconciler's designation ([`Reconciler::designate`]) names the standby, and the flip, the takeover CAS and the
@@ -197,7 +206,9 @@ pub enum Check {
     /// Report can resolve its holder.
     Predecessor,
     /// Step 1 or a volume reread after a Report that ends this host's own entry (`Local::Ended`); step 2, or a volume
-    /// reread that enrolls no pair or another pair for this host's live attach.
+    /// reread whose entry for this host's live attach binds an instance other than the holder's (`Local::Binding`) or
+    /// that enrolls no pair or another pair for that attach (`Local::Unenrolled`, `Local::Altered`). Step 2 also
+    /// refuses the local record ([`Local`]).
     Local(Local),
     /// Step 3: the takeover CAS did not acknowledge success.
     TakeOver(StoreError),
@@ -319,8 +330,20 @@ impl<'a> Takeover<'a> {
             attempts: self.target.attempts + 1,
             ..self.target
         };
-        let own = bound(&self.restart.holder, local, volume.value())
-            .map_err(|local| before(Check::Local(local)))?;
+        let own = bound(&self.restart.holder, local, volume.value());
+        #[cfg(test)]
+        let own = crate::failover::restart::tests::step_two(
+            own,
+            &self.restart.holder,
+            local,
+            volume.value(),
+        );
+        let own = own.map_err(|local| before(Check::Local(local)))?;
+        // The attach entry step 2's record enrolls the own pair for, which every later volume read judges.
+        let pin = (
+            own,
+            volume.value().pinned_attach(self.restart.holder.host, own),
+        );
         let taken = client
             .take_over(&shard, self.target, self.restart.holder.host)
             .map_err(|error| Refused {
@@ -359,7 +382,7 @@ impl<'a> Takeover<'a> {
             .map_err(|failed| refuse(Check::FirstReport(failed)))?;
         let report = parse(self.restart.limits, &first, &mut entries)
             .map_err(|refusal| refuse(Check::Unparsed(refusal)))?;
-        let volume = self.reread(client, own, shard.value()).map_err(refuse)?;
+        let volume = self.reread(client, pin, shard.value()).map_err(refuse)?;
         let admitted: Vec<Pair> = volume.value().admitted(report.entries).copied().collect();
         let preempt = LineagePreempt::resolve(
             &report,
@@ -383,7 +406,7 @@ impl<'a> Takeover<'a> {
             .map_err(|failed| refuse(Check::SecondReport(failed)))?;
         let report = parse(self.restart.limits, &second, &mut entries)
             .map_err(|refusal| refuse(Check::SecondUnparsed(refusal)))?;
-        let volume = self.reread(client, own, shard.value()).map_err(refuse)?;
+        let volume = self.reread(client, pin, shard.value()).map_err(refuse)?;
         let recorded: Vec<Pair> = volume.value().admitted(report.entries).copied().collect();
         let fenced = Fenced::restarted(&report, own, &recorded, &self.restart.bounds)
             .map_err(|refusal| refuse(Check::NotSole(refusal)))?;
@@ -391,7 +414,7 @@ impl<'a> Takeover<'a> {
         Restarted::complete(
             client,
             (&current, volume.value()),
-            (session, fenced, recorded),
+            (session, fenced, recorded, pin.1),
             self.restart.intervals,
         )
         .map_err(|refused| refuse(Check::Coverage(refused)))
@@ -460,7 +483,7 @@ impl<'a> Takeover<'a> {
         if record.checkpoint.is_none() && !record.ancestry.as_slice().is_empty() {
             return Err(Check::SuffixOnly);
         }
-        self.judge(record, volume.value())?;
+        self.judge(record, volume.value(), None)?;
         if !volume.value().records_pair_of(self.target.owner) {
             return Err(Check::Predecessor);
         }
@@ -469,10 +492,16 @@ impl<'a> Takeover<'a> {
 
     /// The poll's OWNER-EVENTS rule for this host over `self.restart.peers`, so the predecessor and each other live
     /// host is enrolled or bound.
-    fn judge(&self, shard: &ShardRecord, volume: &VolumeRecord) -> Result<(), Check> {
+    fn judge(
+        &self,
+        shard: &ShardRecord,
+        volume: &VolumeRecord,
+        own: Option<(Pair, Option<u32>)>,
+    ) -> Result<(), Check> {
         match contradiction(
             Role::Active,
             Some(self.restart.peers),
+            own,
             &self.restart.holder,
             shard,
             volume,
@@ -484,17 +513,17 @@ impl<'a> Takeover<'a> {
     }
 
     /// READ-ORDER-ADMISSION: a Report is judged against a volume record read after it, which must pass the volume
-    /// checks and still enroll the own pair.
+    /// checks and still enroll the own pair under an entry that binds the holder's instance or none.
     fn reread<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
-        own: Pair,
+        (own, attach): (Pair, Option<u32>),
         shard: &ShardRecord,
     ) -> Result<Read<VolumeRecord>, Check> {
         let volume = client
             .read::<VolumeRecord>(Key::Volume(self.restart.holder.volume))
             .map_err(Check::Records)?;
-        self.judge(shard, volume.value())?;
+        self.judge(shard, volume.value(), Some((own, attach)))?;
         enrolled(&self.restart.holder, volume.value(), own).map_err(Check::Local)?;
         Ok(volume)
     }

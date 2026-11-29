@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use crate::failover::arbiter::Partition;
 use crate::failover::detect::beat::BeatKey;
 use crate::failover::detect::probe::ProbeKey;
+use crate::failover::planned::RequestKey;
 use crate::failover::records::{Host, LayoutRefusal};
 use crate::failover::report::{MAX_ENTRIES, ReportKey};
 pub(crate) use crate::failover::sim::instance;
@@ -56,9 +57,20 @@ fn report_key(number: u64) -> DerivedKey {
     DerivedKey::Report(ReportKey::derive(&host_key(number)))
 }
 
+fn request_key(number: u64) -> DerivedKey {
+    DerivedKey::Request(RequestKey::value(&host_key(number)))
+}
+
+/// The report key and the planned-request key of every host of `listing`, in host order.
 pub(crate) fn report_keys(listing: &Listing) -> Vec<(Host, DerivedKey)> {
-    let keyed = |entry: &HostEntry| (entry.host, report_key(entry.host.get()));
-    listing.hosts.iter().map(keyed).collect()
+    let keyed = |entry: &HostEntry| {
+        let number = entry.host.get();
+        [
+            (entry.host, report_key(number)),
+            (entry.host, request_key(number)),
+        ]
+    };
+    listing.hosts.iter().flat_map(keyed).collect()
 }
 
 fn beat_keys(listing: &Listing) -> Vec<(Host, DerivedKey)> {
@@ -237,27 +249,29 @@ fn duplicates_foreign_shards_and_unkeyed_hosts_are_refused() {
         )
     );
     assert_eq!(
-        refused(|l| l.shards[1].layout.units = 9),
+        refused(|l| l.shards[1].layout.units = 17),
         DirectoryRefusal::Layout(
             Shard::new(2).unwrap(),
             LayoutRefusal::BelowFloor {
-                units: 9,
-                floor: 10
+                units: 17,
+                floor: 18
             }
         )
     );
     let mut listing = listing(4, 4);
     let full = report_keys(&listing);
-    let short = Directory::<ReconcilerProjection>::new(listing.clone(), full[..3].to_vec());
+    let short = Directory::<ReconcilerProjection>::new(listing.clone(), full[..6].to_vec());
     assert_eq!(short.unwrap_err(), DirectoryRefusal::MissingKey(host(4)));
     let mut keys = full.clone();
-    keys.remove(2);
+    keys.remove(4);
     let missing = Directory::<ReconcilerProjection>::new(listing.clone(), keys.clone());
     assert_eq!(missing.unwrap_err(), DirectoryRefusal::MissingKey(host(3)));
+    keys.remove(4);
     listing.hosts.remove(2);
-    let between = Directory::<ReconcilerProjection>::new(listing.clone(), full[..3].to_vec());
+    let between = Directory::<ReconcilerProjection>::new(listing.clone(), full[..6].to_vec());
     assert_eq!(between.unwrap_err(), DirectoryRefusal::UnlistedKey(host(3)));
     keys.push((host(9), report_key(9)));
+    keys.push((host(9), request_key(9)));
     let unlisted = Directory::<ReconcilerProjection>::new(listing, keys);
     assert_eq!(
         unlisted.unwrap_err(),
@@ -330,6 +344,15 @@ fn each_projection_refuses_the_other_projections_keys() {
     beats[0] = report_keys(&listing)[0];
     let built = Directory::<HostProjection>::new(listing.clone(), beats);
     assert_eq!(built.unwrap_err(), DirectoryRefusal::ForeignKey(host(1)));
+    let mut requests = host_keys(&listing);
+    requests[0] = report_keys(&listing)[1];
+    let built = Directory::<HostProjection>::new(listing.clone(), requests);
+    assert_eq!(built.unwrap_err(), DirectoryRefusal::ForeignKey(host(1)));
+    let reports_only = (report_keys(&listing).into_iter())
+        .filter(|(_, key)| matches!(key, DerivedKey::Report(_)))
+        .collect();
+    let built = Directory::<ReconcilerProjection>::new(listing.clone(), reports_only);
+    assert_eq!(built.unwrap_err(), DirectoryRefusal::MissingKey(host(1)));
     let mut doubled = host_keys(&listing);
     doubled.push(doubled[2]);
     let built = Directory::<HostProjection>::new(listing.clone(), doubled);
@@ -373,7 +396,7 @@ fn two_hosts_never_share_one_key() {
         );
     }
     let mut shared = report_keys(&listing);
-    shared[2].1 = shared[0].1;
+    shared[4].1 = shared[0].1;
     let built = Directory::<ReconcilerProjection>::new(listing.clone(), shared);
     assert_eq!(built.unwrap_err(), DirectoryRefusal::SharedKey(host(257)));
     let mut shared = host_keys(&listing);
@@ -624,4 +647,58 @@ fn the_host_projection_holds_each_hosts_probe_key_and_the_reconciler_projection_
     doubled.push(probe_keys(&listing)[0]);
     let built = Directory::<HostProjection>::new(listing, doubled);
     assert_eq!(built.unwrap_err(), DirectoryRefusal::DuplicateKey(host(1)));
+}
+
+#[test]
+fn the_reconciler_projection_holds_each_host_s_request_key() {
+    use crate::failover::planned::{Kind, PlannedRequest, Sequence, decode, encode};
+    use crate::failover::report::ExitOperation;
+    use crate::net::ownership::ShardGeneration;
+    let listing = listing(3, 1);
+    let directory =
+        Directory::<ReconcilerProjection>::new(listing.clone(), report_keys(&listing)).unwrap();
+    let request = PlannedRequest {
+        kind: Kind::Restart,
+        operation: ExitOperation::new([5; 16]).unwrap(),
+        sequence: Sequence::of(7, 1),
+        shard: Shard::new(1).unwrap(),
+        generation: ShardGeneration::new(3).unwrap(),
+        attempts: 2,
+        owner: host(2),
+        deadline_us: core::num::NonZeroU32::new(1_000).unwrap(),
+    };
+    let sealed = encode(&request, &directory.keys().request(host(2)).unwrap());
+    let own = RequestKey::derive(&host_key(2));
+    assert_eq!(
+        decode(&sealed, host(2), &own).map(|ok| *ok.request()),
+        Ok(request)
+    );
+    let other = directory.keys().request(host(3)).unwrap();
+    assert!(decode(&sealed, host(2), &other).is_err());
+    assert!(directory.keys().request(host(9)).is_none());
+}
+
+#[test]
+fn a_request_key_change_alone_breaks_the_repeat_and_keeps_the_host_s_report_state() {
+    let listing = listing(3, 2);
+    let held =
+        Directory::<ReconcilerProjection>::new(listing.clone(), report_keys(&listing)).unwrap();
+    let swap = |keys: Vec<(Host, DerivedKey)>, from: fn(u64) -> DerivedKey| {
+        let replaced = (keys.into_iter()).map(|(at, key)| {
+            let kind = std::mem::discriminant(&key);
+            match kind == std::mem::discriminant(&from(1)) && at == host(1) {
+                true => (at, from(9)),
+                false => (at, key),
+            }
+        });
+        replaced.collect::<Vec<_>>()
+    };
+    let requested = swap(report_keys(&listing), request_key);
+    let requested = Directory::<ReconcilerProjection>::new(listing.clone(), requested).unwrap();
+    assert!(!requested.repeats(&held));
+    assert_eq!(requested.rekeyed(&held), Vec::<Host>::new());
+    let reported = swap(report_keys(&listing), report_key);
+    let reported = Directory::<ReconcilerProjection>::new(listing.clone(), reported).unwrap();
+    assert!(!reported.repeats(&held));
+    assert_eq!(reported.rekeyed(&held), [host(1)]);
 }

@@ -7,7 +7,7 @@ use super::super::os::HugepageSize;
 use super::super::placement::NodeMask;
 use super::super::seeded::SplitMix64;
 use super::super::test_platform::TestPlatform;
-use super::{Buffer, BufferArena, BufferConfig, HoldError, PoolKind, PoolSpec, RxPosted};
+use super::{Buffer, BufferArena, BufferConfig, HoldError, PoolKind, PoolSpec, Released, RxPosted};
 
 const READ: PoolKind = PoolKind::ReadResponse;
 const RECEIVE: PoolKind = PoolKind::PacketReceive;
@@ -522,28 +522,134 @@ fn a_buffer_past_u32_max_reuses_stays_in_service() {
     assert_eq!(incarnation, u64::from(u32::MAX) + 1);
 }
 
-/// Release refuses a NIC-held buffer and a posted receive buffer, handing the arena back, and succeeds once both return.
+/// The held counts of the read and the receive kind, and the sum over every other kind.
+fn held_counts(counts: &[(PoolKind, u32)]) -> (u32, u32, u32) {
+    let of = |kind: PoolKind| {
+        counts
+            .iter()
+            .filter(|(counted, _)| *counted == kind)
+            .map(|(_, count)| *count)
+            .sum::<u32>()
+    };
+    let all: u32 = counts.iter().map(|(_, count)| *count).sum();
+    (of(READ), of(RECEIVE), all - of(READ) - of(RECEIVE))
+}
+
+/// What a refused release showed.
+#[derive(Debug, PartialEq, Eq)]
+struct ReleaseRefused {
+    /// Held buffers: read, receive, every other kind.
+    held: (u32, u32, u32),
+    served: bool,
+    registrations: u32,
+}
+
+/// A device reference to a read buffer whose handle dropped, as its raw identity, and one receive buffer posted and left posted.
+fn device_custody(arena: &BufferArena<TestPlatform>) -> (PoolKind, u32, u64) {
+    let buffer = arena.acquire(READ).unwrap();
+    let raw = buffer.source(0..8).unwrap().hold().unwrap().into_raw();
+    drop(buffer);
+    // A posting that ends without `unpost` stays posted, as for a device that may still write it.
+    let _ = arena.post(RECEIVE).unwrap();
+    raw
+}
+
+/// Releases `arena`. A refusal gives what it named and the arena it handed back; a granted release is the broken property, stated as text.
+fn release_refused(
+    arena: BufferArena<TestPlatform>,
+    while_held: &str,
+) -> Result<(ReleaseRefused, BufferArena<TestPlatform>), String> {
+    match arena.release() {
+        Err(blocked) => Ok((
+            ReleaseRefused {
+                held: held_counts(&blocked.held),
+                served: blocked.served.iter().any(|(_, served)| *served),
+                registrations: blocked.registrations,
+            },
+            blocked.arena,
+        )),
+        Ok(released) => Err(format!(
+            "release ended {released:?} and unmapped the backing while {while_held}"
+        )),
+    }
+}
+
+/// The two refusals of a release under device custody, whether the reference returned between them, and, with `probe`, whether the arena the first refusal handed back serves a buffer that keeps its bytes. The run holds only the reference's raw identity when `release` runs, so nothing here reads memory a wrongly granted release unmapped.
+fn refused_releases(
+    probe: bool,
+) -> Result<(ReleaseRefused, Option<bool>, bool, ReleaseRefused), String> {
+    let arena = arena();
+    let (kind, index, incarnation) = device_custody(&arena);
+    let (first, arena) = release_refused(
+        arena,
+        "a device holds a read buffer and a posted receive buffer",
+    )?;
+    // The backing stays mapped: the arena serves a buffer whose bytes take a write and give it back.
+    let usable = if probe {
+        let mut buffer = arena
+            .acquire(READ)
+            .map_err(|refusal| format!("the handed-back arena serves no buffer: {refusal:?}"))?;
+        buffer.bytes_mut().fill(0xA5);
+        Some(buffer.bytes().iter().all(|byte| *byte == 0xA5) && buffer.bytes().len() == 4096)
+    } else {
+        None
+    };
+    // SAFETY: the reference named here was detached with `into_raw` and returns once.
+    let returned = unsafe { arena.nic_return(kind, index, incarnation) };
+    let (second, _arena) = release_refused(arena, "a device holds a posted receive buffer")?;
+    Ok((first, usable, returned, second))
+}
+
+/// Release refuses a NIC-held buffer and a posted receive buffer, naming one held buffer of each kind and no other holder, and hands the arena back with its backing mapped. Once the reference returns, release still refuses and names the posted buffer alone. The refusals are the same whether the reference returns at once or after the handed-back arena served a buffer.
 #[test]
 fn release_refuses_outstanding_device_custody() {
+    let nothing_else = |held| ReleaseRefused {
+        held,
+        served: false,
+        registrations: 0,
+    };
+    for probe in [false, true] {
+        assert_eq!(
+            refused_releases(probe),
+            Ok((
+                // One buffer of each kind is held by a device, and that alone blocks the release.
+                nothing_else((1, 1, 0)),
+                probe.then_some(true),
+                true,
+                // The reference returned: the posted buffer alone blocks the release.
+                nothing_else((0, 1, 0)),
+            )),
+            "probe {probe}: release returns ReleaseBlocked with the arena and holder counts when any held count is nonzero"
+        );
+    }
+}
+
+/// The same device custody ended before the release, the reference through `nic_return` and the posting through `complete` and the buffer's drop: release then unmaps.
+#[test]
+fn release_completes_once_every_device_hold_ended() {
     let arena = arena();
     let buffer = arena.acquire(READ).unwrap();
     let (kind, index, incarnation) = buffer.source(0..8).unwrap().hold().unwrap().into_raw();
     drop(buffer);
-    // A posting that ends without `unpost` stays posted, as for a device that may still write it.
-    let _ = arena.post(RECEIVE).unwrap();
-    let blocked = arena.release().expect_err("custody is outstanding");
-    assert!(
-        blocked.held.contains(&(READ, 1)) && blocked.held.contains(&(RECEIVE, 1)),
-        "{:?}",
-        blocked.held
+    let posted = arena.post(RECEIVE).unwrap();
+    let before = (arena.report(READ).free, arena.report(RECEIVE).posted);
+    // SAFETY: the reference named here was detached with `into_raw` and returns once.
+    let returned = unsafe { arena.nic_return(kind, index, incarnation) };
+    // SAFETY: no device received the posted buffer's address, so nothing else reaches its bytes.
+    let received = unsafe { posted.complete() };
+    drop(received);
+    let after = (
+        arena.report(READ).free,
+        arena.report(RECEIVE).free,
+        arena.report(RECEIVE).posted,
     );
-    let arena = blocked.arena;
-    // SAFETY: each live reference named here was detached with `into_raw` and returns once; any other identity names no live reference.
-    assert!(unsafe { arena.nic_return(kind, index, incarnation) });
-    let blocked = arena
+    let released = arena
         .release()
-        .expect_err("the posted buffer is outstanding");
-    assert_eq!(blocked.held.iter().map(|(_, count)| count).sum::<u32>(), 1);
+        .map_err(|blocked| (blocked.held, blocked.registrations));
+    assert_eq!(before, (3, 1), "a reference and a posting are outstanding");
+    assert!(returned, "the reference returned");
+    assert_eq!(after, (4, 4, 0), "every buffer is free again");
+    assert_eq!(released, Ok(Released::Complete));
 }
 
 /// What the oracle knows of one buffer.

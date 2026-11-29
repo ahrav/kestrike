@@ -44,6 +44,7 @@ use super::cycles::{Verdict, hex};
 use super::fleet::hosts::Scenario;
 use super::fleet::{Config, Evidence, Plant, Report, ShardReport, run};
 use super::{content, first};
+use crate::bind::fixture::output_quiet;
 use crate::failover::loss::Receipt;
 use crate::failover::loss::Request;
 use crate::failover::loss::tests::receipt;
@@ -476,13 +477,15 @@ fn judgment(files: Files) -> (i32, String, Scratch) {
     }
     let record_path = scratch.0.join("record.json");
     let judge = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/gameday-judge.py");
-    let output = (Command::new("python3").arg(&judge))
-        .arg("--evidence")
-        .arg(&evidence)
-        .arg("--record")
-        .arg(&record_path)
-        .output()
-        .expect("python3 starts the judge");
+    let output = output_quiet(
+        Command::new("python3")
+            .arg(&judge)
+            .arg("--evidence")
+            .arg(&evidence)
+            .arg("--record")
+            .arg(&record_path),
+    )
+    .expect("python3 starts the judge");
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     let Some(code) = output.status.code() else {
         panic!("the judge ended by {}: {stderr}", output.status);
@@ -1193,13 +1196,16 @@ fn admission(files: Files, state: impl FnOnce(&mut Value), pinned: &str, absent:
         std::fs::remove_dir_all(&evidence).expect("the evidence directory is removed");
     }
     let readiness = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/readiness.py");
-    let output = (Command::new("python3").arg("-c").arg(ADMIT))
-        .arg(&readiness)
-        .arg(&evidence)
-        .arg(&stated)
-        .arg(pinned)
-        .output()
-        .expect("python3 starts the admission");
+    let output = output_quiet(
+        Command::new("python3")
+            .arg("-c")
+            .arg(ADMIT)
+            .arg(&readiness)
+            .arg(&evidence)
+            .arg(&stated)
+            .arg(pinned),
+    )
+    .expect("python3 starts the admission");
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(output.status.success(), "the admission ran: {stderr}");
     serde_json::from_slice(&output.stdout).expect("the admission prints JSON")

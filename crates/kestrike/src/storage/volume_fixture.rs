@@ -573,11 +573,12 @@ fn probe_within(
     })
 }
 
-/// The root-block layout at `unit`, over the [`TEST_METADATA_UNITS`](super::TEST_METADATA_UNITS)-unit prefix.
+/// The root-block layout at `unit`, over the [`PREFIX_UNITS`](super::owner_fixture::PREFIX_UNITS)-unit prefix of
+/// [`storage_prefixed_as`](super::owner_fixture::storage_prefixed_as).
 fn root_layout(unit: u32) -> super::recovery::Layout {
     super::recovery::Layout {
         unit,
-        metadata_units: super::TEST_METADATA_UNITS,
+        metadata_units: super::owner_fixture::PREFIX_UNITS,
     }
 }
 
@@ -626,7 +627,7 @@ pub(crate) fn decoded_roots(
 }
 
 /// The generation each root slot of `store` decodes to, for blocks of `unit` bytes over a
-/// [`TEST_METADATA_UNITS`](super::TEST_METADATA_UNITS)-unit prefix, or `None` as [`decoded_roots`] gives it.
+/// [`PREFIX_UNITS`](super::owner_fixture::PREFIX_UNITS)-unit prefix, or `None` as [`decoded_roots`] gives it.
 pub(crate) fn root_generations(store: &Media, unit: u32) -> [Option<u64>; 2] {
     decoded_roots(store, root_layout(unit)).map(|root| root.map(|(_, root)| root.generation))
 }
@@ -1026,7 +1027,7 @@ mod probe_tests {
     use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    use super::super::owner_fixture::{CHUNK_LEN, FIXTURE, arena, storage_shaped_as};
+    use super::super::owner_fixture::{CHUNK_LEN, FIXTURE, arena, storage_prefixed_as};
     use super::super::recovery::{FormatId, Root, Slot, encode, session_at};
     use super::*;
 
@@ -1065,7 +1066,7 @@ mod probe_tests {
     }
 
     fn probed(rounds: u32) -> Probe {
-        let storage = storage_shaped_as(FIXTURE, CHUNK_LEN);
+        let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
         let arena = arena(16);
         probe_within(
             rounds,
@@ -1080,7 +1081,7 @@ mod probe_tests {
     #[test]
     fn a_probe_reads_the_outcome_its_last_round_produced() {
         let rounds = {
-            let storage = storage_shaped_as(FIXTURE, CHUNK_LEN);
+            let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
             let arena = arena(16);
             let store = media(MEDIA);
             let authority = crate::storage::ServingAuthority::fixture_under(session_at(1, 0));

@@ -8,7 +8,7 @@
   },
   "defect": "A read that hands off with a kept grant submits its next command inside the scan and spends the call's submit quota; the waiting pass runs only with quota left, so with a submit burst at or below the reads that hand off in one call a waiting read is not submitted while every resource has room.",
   "property": {
-    "text": "Every waiting read submits within read_ops calls with room in slot order from the cursor, stopping at the first submit refused as full.",
+    "text": "Every waiting read submits within read_ops calls with room in slot order from the waiting cursor, stopping at the first submit refused as full.",
     "place": "obligation",
     "pointer": "tick-cursor-moves-only-on-a-call-that-serves"
   },
