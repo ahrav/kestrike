@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Write;
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -19,9 +20,9 @@ use crate::fis_support::{Scratch, delivered, tree, value};
 
 const STAND_IN: &str = r#"#!/bin/sh
 state="${0%/*}"
+read -r mode < "$state/mode"
 printf '%s\n' "$$" > "$state/pid"
 for word in "$@"; do printf '%s\n' "$word"; done > "$state/words"
-read -r mode < "$state/mode"
 case "$mode" in
 never) exec /usr/bin/sleep 30 ;;
 early) printf '[]'; exit 0 ;;
@@ -145,6 +146,11 @@ impl Bench {
     fn hold(&self) -> File {
         let input = format!("/proc/{}/fd/0", self.pid());
         let held = File::open(&input).unwrap_or_else(|error| panic!("{input}: {error}"));
+        let kind = held
+            .metadata()
+            .expect("the opened input is read")
+            .file_type();
+        assert!(kind.is_fifo(), "{input} is the receipt's pipe: {kind:?}");
         self.scratch.file("open", b"");
         held
     }
@@ -475,6 +481,7 @@ fn a_signal_in_the_wait_for_the_receipt_s_writer_ends_the_judge_at_once() {
                 assert!(Instant::now() < deadline, "the limit ends the stand-in");
                 thread::sleep(Duration::from_millis(5));
             }
+            thread::sleep(Duration::from_millis(300));
             store.deliver(Signal::Terminate);
             (Instant::now(), pipe)
         });

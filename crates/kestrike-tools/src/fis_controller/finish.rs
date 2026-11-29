@@ -55,11 +55,11 @@ impl<C: Case> Episode<'_, C> {
         files: &impl Files,
         record: &mut Record<'_>,
     ) -> Result<(), Failure> {
-        if self.experiment_id.is_none() {
-            return Ok(());
-        }
         if self.section.contains("case_exit") {
             return Err(ended_already());
+        }
+        if self.experiment_id.is_none() {
+            return Ok(());
         }
         self.watch(seam, files, record)?;
         let abandon_first = self.section.get("first_failure") != Some(&Value::Null);

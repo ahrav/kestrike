@@ -9,7 +9,7 @@ use kestrike_tools::fis_controller::{Judged, Judgment};
 use kestrike_tools::host_stop::{Delivered, Interrupted, Record, Signal};
 use kestrike_tools::json::{Text, Value};
 
-use super::clock::Clock;
+use super::clock::{Clock, Post};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Asked {
@@ -27,6 +27,7 @@ pub(crate) struct Answer {
     pub(crate) reads: bool,
     pub(crate) rewrite: Option<(PathBuf, Vec<u8>)>,
     pub(crate) later: Option<(Clock, &'static Delivered)>,
+    pub(crate) spoil: Option<(Clock, PathBuf, Option<&'static Delivered>)>,
 }
 
 #[derive(Default)]
@@ -48,6 +49,7 @@ impl Judges {
             reads: false,
             rewrite: None,
             later: None,
+            spoil: None,
         });
     }
 
@@ -58,6 +60,7 @@ impl Judges {
             reads,
             rewrite: None,
             later: None,
+            spoil: None,
         });
     }
 
@@ -68,6 +71,7 @@ impl Judges {
             reads: false,
             rewrite: Some((path, bytes)),
             later: None,
+            spoil: None,
         });
     }
 
@@ -78,6 +82,23 @@ impl Judges {
             reads: false,
             rewrite: None,
             later: Some((clock, delivered)),
+            spoil: None,
+        });
+    }
+
+    pub(crate) fn spoiling(
+        &mut self,
+        clock: Clock,
+        log: PathBuf,
+        delivered: Option<&'static Delivered>,
+    ) {
+        self.answers.push_back(Answer {
+            judged: Judged::Reasons(Vec::new()),
+            signal: None,
+            reads: false,
+            rewrite: None,
+            later: None,
+            spoil: Some((clock, log, delivered)),
         });
     }
 
@@ -113,6 +134,14 @@ impl Judges {
                 Signal::Terminate,
                 delivered,
             );
+        }
+        if let Some((clock, log, delivered)) = answer.spoil {
+            clock.step(Duration::from_millis(1));
+            let at = clock.now() as f64 / 1e9 + 0.0005;
+            if let Some(delivered) = delivered {
+                clock.signal_at(at, Signal::Terminate, delivered);
+            }
+            clock.post_at(at, log, Post::Append(b"{no json\n".to_vec()));
         }
         if let Some(delivered) = answer.signal {
             delivered.deliver(Signal::Terminate);

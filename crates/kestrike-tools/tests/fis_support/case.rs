@@ -129,13 +129,17 @@ impl Case {
         *self.state.log.borrow_mut() = Some(log);
     }
 
-    fn beside(&self, waiting: bool) -> Option<u64> {
+    fn beside(&self, waiting: bool, until: Option<u64>) -> Option<u64> {
         if !self.state.open() {
             return None;
         }
         let handle = Handle(Rc::clone(&self.state));
         let mut beside = self.state.beside.borrow_mut();
-        beside.as_mut().and_then(|beside| beside(&handle, waiting))
+        let beside = beside.as_mut()?;
+        match until {
+            Some(until) => self.state.clock.held(until, || beside(&handle, waiting)),
+            None => beside(&handle, waiting),
+        }
     }
 
     /// Waits for the case's end within `bound` (none for no bound), the record read first.
@@ -155,7 +159,7 @@ impl Case {
         let deadline = bound
             .map(|bound| begun.saturating_add(u64::try_from(bound.as_nanos()).unwrap_or(u64::MAX)));
         loop {
-            let due = self.beside(true);
+            let due = self.beside(true, deadline);
             match self.state.look() {
                 End::Lost => return Err(echild()),
                 End::Code(code) => return Ok(Some(code)),
@@ -179,7 +183,7 @@ impl Case {
             self.state.clock.pass(record, span)?;
             let bounded = left.is_some_and(|left| span >= left);
             if bounded && !span.is_zero() {
-                self.state.clock.still(|| self.beside(true));
+                self.beside(true, deadline);
             }
             match self.state.look() {
                 End::Lost => return Err(echild()),
@@ -275,7 +279,7 @@ impl Handle {
 
 impl fis_controller::Case for Case {
     fn ended(&mut self) -> io::Result<Option<i32>> {
-        self.beside(false);
+        self.beside(false, None);
         match self.state.look() {
             End::Lost => {
                 let now = self.state.clock.now();
