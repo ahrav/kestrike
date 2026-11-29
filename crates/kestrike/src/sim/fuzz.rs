@@ -747,8 +747,7 @@ mod tests {
     /// path with no entry holds no name.
     #[test]
     fn a_merge_refuses_a_corpus_it_cannot_list() {
-        let dir = std::env::temp_dir().join(format!("sim-fuzz-corpus-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::scratch::own_dir(&std::env::temp_dir(), "sim-fuzz-corpus", 0o777);
         let file = dir.join("file");
         std::fs::write(&file, b"input").unwrap();
         let path = file.to_str().unwrap();

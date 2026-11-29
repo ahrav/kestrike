@@ -24,14 +24,28 @@
 //!   displaces a live named standby (SLOT-HOST in `plan`) gives its `Enrolling` shard the blocker `Zone::choose`
 //!   returns for that host, after `DeviceFailureHold` and ahead of the host-side blocker. An `Enrolling` shard in
 //!   phase `Unreserved` whose reservation the plan withholds for a refused fresh need (FRESH-FIRST in `plan`)
-//!   carries `CensusFull`, ahead of the host-side blocker. When a hold, warm-up or
-//!   a limit withholds an `Enrolling` shard's step, the plan's holds and in-flight count report the reason.
-//! - EXPOSURE: [`Exposure`] counts, per shard, from the first tick that observed it without a live named standby to
-//!   the tick that observes one. A shard read `Initial` closes its clock. A tick that leaves the shard `Unobserved`
-//!   preserves the clock's state: an open clock keeps counting and can cross the target. Strictly past
-//!   `standby_target_us` the shard reads overdue. A shard that leaves the directory drops its clock. The clocks live
-//!   in process memory: each loop starts with an empty set of clocks and reports the caller's elapsed time at its
-//!   first survey.
+//!   carries `CensusFull`, ahead of the host-side blocker. So does one whose entry the tick releases and whose start
+//!   the in-flight limit or the start window leaves out after a charged fresh need took the in-flight unit or the
+//!   start credit. When a hold or warm-up withholds an `Enrolling` shard's step, the plan's holds report it. When
+//!   the tick's own admission otherwise withholds the step, at `enroll_inflight_max` counting the reservations the
+//!   tick admitted before it or at `attach_starts_per_window` in the start window, the shard reads `Enrolling` with
+//!   no blocker for that limit, and no status field names the limit: [`ZoneStatus::inflight`] counts the units in
+//!   flight before the plan.
+//!   An `Enrolling` shard in `EnrollPhase::Reserved` whose census slot host `Zone::opens` refuses carries
+//!   `NoEligibleHost`, after `ControlPlaneUnavailable`, that host's `DeviceFailureHold` and the `refused` blocker
+//!   `Zone::choose` returns for a displacing slot host.
+//! - EXPOSURE: [`Exposure`] holds one clock per shard, and only
+//!   [`ZoneLoop::survey`](crate::failover::zone_loop::ZoneLoop::survey) opens or closes one: a survey opens a
+//!   shard's clock when it reads the shard without a live named standby whose pair is enrolled for its live attach
+//!   of the active volume, and closes it when it reads the shard with one. A survey that reads the shard `Initial`
+//!   removes its clock and opens none; a shard at `E = 0` that an
+//!   earlier rule of ONE-STATE reads in another state, such as `VolumeImpaired`, runs its clock as any other shard
+//!   does. A survey that leaves the shard `Unobserved` preserves the clock's state: an open clock keeps counting and
+//!   can cross the target. Strictly past `standby_target_us` the shard reads overdue. Each admission of a directory,
+//!   by a survey or by a call of [`ZoneLoop::observe`](crate::failover::zone_loop::ZoneLoop::observe) alone, drops
+//!   the clock of every shard the directory leaves out and changes no other clock, so a live named standby that
+//!   `observe` alone reads closes no clock. The clocks live in process memory: each loop starts with an empty set of
+//!   clocks, and [`ZoneStatus::started_us`] holds the caller's elapsed time at the loop's first survey.
 
 use std::collections::BTreeMap;
 
@@ -39,6 +53,7 @@ use crate::failover::loss::Phase;
 use crate::failover::records::Host;
 use crate::failover::report::status::{Class, positions};
 use crate::failover::retire::Target;
+use crate::failover::rollout::{Reason, State};
 use crate::failover::standbys::{Closed, Need};
 use crate::failover::zone_loop::config::CapBelowShards;
 use crate::failover::zone_loop::evidence::HostEvidence;
@@ -62,7 +77,8 @@ pub enum EnrollPhase {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShardState {
-    /// The shard record names a standby whose host reads live and has a live attach of the active volume.
+    /// The shard record names a standby whose host reads live and has a live attach of the active volume with its
+    /// pair enrolled for that attach.
     Protected,
     /// The store holds no shard record and the census no slot for the shard, or the record is at `E = 0`.
     Initial,
@@ -77,9 +93,11 @@ pub enum ShardState {
     /// `Closed` applies when either condition holds:
     /// - [`Attach::of`](crate::failover::standbys::Attach::of) returns `Closed` for the host of the shard's current
     ///   census slot, or for every candidate host that reached the attach check when the shard has no current slot;
-    ///   the slot's host, or the lowest-numbered such candidate, names the cause. Each host classified as `Closed`
-    ///   needs a new attach that the active volume blocks, or holds an unpaired live attach whose derived key is
-    ///   absent or held by a recorded pair.
+    ///   the slot's host, or the lowest-numbered such candidate, names the cause. A stale slot's live incumbent
+    ///   that has not failed is the one candidate, so its bound names the cause on the tick the release pass drops
+    ///   that slot. Each host classified as `Closed`
+    ///   needs a new attach that the active volume blocks, or holds an unpaired live attach that cannot enroll: the
+    ///   recorded pairs reach the pair cap, or its derived key is absent or held by a recorded pair.
     /// - The active volume's record blocks census reservations: it is neither fresh nor active, or its provisioned
     ///   origin changed. Such a shard names no cause.
     Closed,
@@ -135,14 +153,18 @@ impl ShardState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Blocker {
     /// The shard needs a new census slot, and the census already lists `population_cap` shards including this plan's
-    /// reservations; or the plan withholds the shard's re-reservation so its entry's release admits a fresh need.
+    /// reservations; or the plan withholds the shard's re-reservation so its entry's release admits a fresh need; or
+    /// the plan releases the shard's entry and leaves its re-reservation out, because a fresh need charged for a
+    /// freed place took the in-flight unit or the start credit that re-reservation needed.
     CensusFull,
-    /// No active host of the zone other than the owner reads live.
+    /// The zone has zero live, active non-owner hosts, or `Zone::opens` refuses every live candidate for a new
+    /// attach, including the census slot's own host.
     NoEligibleHost,
     AttachClosed,
     /// Every remaining candidate lacks recovery or attachment headroom.
     Headroom,
     ControlPlaneUnavailable,
+    /// The store failed a read of the shard's records, or holds no shard record for a shard the census names.
     StoreUnavailable,
     SelfSuspect,
     /// The owner's entry reports the recorded-holder hold.
@@ -158,7 +180,8 @@ pub enum Blocker {
     OwnerNotReady,
     /// Every candidate shares the owner's partition or color.
     Placement,
-    /// Every candidate holds `standbys_per_host_max` census entries or `host_roles_max` roles.
+    /// Every candidate holds `standbys_per_host_max` census entries, counting for an entry that adds to the host's
+    /// entries and displaced designations those designations and the tick's unread shards, or `host_roles_max` roles.
     PerHostCap,
     /// The owner reads lost, and the named standby's possible probers, counted from the zone's directory, this
     /// tick's verdicts and a retired host's instance and report evidence, span fewer than
@@ -266,14 +289,16 @@ pub struct Holds {
     /// answered every read of (`Observation::answered`), where a shard's record, a lookup or a receipt reread that
     /// does not decode counts as answered and a census that does not decode does not.
     pub warm_up: bool,
-    /// More hosts read lost or unknown than both the largest partition holds and the configured fraction of active
-    /// hosts.
+    /// The lost or unknown hosts the directory has not retired, draining hosts included, outnumber the hosts of its
+    /// largest placement partition (`Directory::largest_partition`, which leaves retired hosts out), and the lost or
+    /// unknown active hosts exceed the configured fraction `host_hold` of the active hosts.
     pub zone_host: bool,
     pub operator: bool,
 }
 
-/// `VerdictCounts` counts the zone's directory hosts by verdict for the tick. Retired hosts count as lost; the zone
-/// host hold considers only hosts satisfying `host.entry.state != DirectoryState::Retired`.
+/// `VerdictCounts` counts every host of the zone's directory by its verdict for the tick, retired hosts as lost. The
+/// totals merge the two cohorts [`Holds::zone_host`] reads: its partition test counts the lost or unknown hosts the
+/// directory has not retired, and its fraction counts the lost or unknown active hosts against the active hosts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VerdictCounts {
     pub live: usize,
@@ -325,6 +350,10 @@ pub struct ZoneStatus {
     pub cap: usize,
     /// The configured cap is below the shard count of the last directory this loop admitted.
     pub cap_below: Option<CapBelowShards>,
+    /// The enrollments in flight before this tick's plan admits a start: one for each directory-listed shard whose
+    /// census slot holds an in-flight unit, as `Zone::holds_slot` judges it for a shard whose records the survey read
+    /// and as a slot whose host does not read lost for a shard it left unread or found without a record. The count
+    /// leaves out the reservations this tick's plan admits. `None` when the tick read no directory or no census.
     pub inflight: Option<usize>,
     /// If the directory read fails or is refused, `operator` retains the last admitted directory's hold and
     /// `zone_host` is false.
@@ -335,6 +364,8 @@ pub struct ZoneStatus {
     /// [`ZoneView::unnamed`](crate::failover::zone_loop::observe::ZoneView::unnamed) of the tick's observation,
     /// `None` without one.
     pub unnamed: Option<u32>,
+    /// The deploy gate's state and reason at the loop's last deploy phase, `None` while the phase is not open.
+    pub gate: Option<(State, Option<Reason>)>,
     /// The survey's sequence number in this loop, 1 for the first survey.
     pub tick: u64,
     /// The caller's elapsed time at the loop's first survey.

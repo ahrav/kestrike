@@ -21,10 +21,15 @@
 //! directory's owner and root can rename the entry there, so `/tmp` passes. Any user can make a link in
 //! such a directory and replace it later, so [`scratch`] also refuses a parent whose path passes through
 //! a link that a user other than the real user and root owns in a directory its group or every user can
-//! write; a link in a directory that only its owner can write is trusted with that owner. The tool
-//! trusts the owner of a directory above the parent, whoever that is: where root's directories read as
-//! another id, as in a user namespace that maps the real user alone, a `TMPDIR` the user owns still
-//! passes, and a sticky `/tmp` whose owner reads as another id is refused.
+//! write. In a directory writable only by its owner, the directory owner's trust extends to links in that directory.
+//! [`foreign_entry`] tests the owner of each entry along the path.
+//! A link passes the owner test when the tool's real user or root owns it, and when the directory that holds it gives its group and other users no write access.
+//! A directory on the way passes the owner test when the tool's real user or root owns it.
+//! The owner of a directory can rename what stands below it between any two steps, so [`scratch`] refuses a parent below a directory that another account owns, and the remedy is a `TMPDIR` outside that directory.
+//! When a user namespace maps only a nonroot real UID, root-owned directories and every other account's directories appear to have the overflow UID, and the tool reads one owner for both.
+//! [`unmapped`] returns that UID when no range of the namespace's map covers it.
+//! A directory with that owner passes the owner test inside a directory that gives its group and other users no write access, so `/home` and `/tmp` pass on the path to a user-owned `TMPDIR`.
+//! [`scratch`] rejects that `/tmp` as the scratch directory itself.
 //!
 //! Cargo and rustup search the ancestors of their working directory for configuration. For a row with
 //! `tools_target`, [`refusal`] fails the row before Cargo starts when [`foreign_toolchain_paths`] names
@@ -32,6 +37,8 @@
 //! Cargo or rustup entry there that another user owns or can write. The default `/tmp` is such a
 //! directory. The failure line names the paths. The check covers configuration another user plants above
 //! the worktree. The check trusts the tip's files and the pusher's environment.
+//!
+//! A tip that runs Cargo gets its worktree under [`own`] because Cargo searches its working directory and its ancestors for configuration.
 //!
 //! `git worktree add` and `git worktree remove` each lead a process group of their own, so a signal sent to
 //! the tool's process group reaches them only through the tool. A recorded cancellation signal causes the
@@ -50,7 +57,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::thread;
 
@@ -58,24 +65,40 @@ use crate::environ::Environ;
 use crate::git::{self, GitError};
 use crate::hook::{Check, TOOLS_TARGET, argument, short};
 use crate::ownership::{
-    self, Opened, SHARED, foreign_toolchain_paths, ignored, real_uid, status, traversed,
+    self, Opened, SHARED, TOOLCHAIN_FILES, foreign_toolchain_paths, ignored, real_uid, status,
+    traversed,
 };
 use crate::text::{Text, strip_str};
 
 use super::cancel::{self, Unwaited};
-use super::{Exit, NAME, fail, say};
+use super::lock::{self, Held, Unheld};
+use super::{Exit, NAME, fail, say, shown};
 
 const PREFIX: &str = "kestrike-pre-push-";
 const LETTERS: &[u8; 37] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
 const NAME_LENGTH: usize = 8;
 const NAME_ATTEMPTS: usize = 10_000;
 
+pub(super) const OWN: &str = "pre-push.d";
+
+/// [`OWN`] contains the lock file named by [`LOCK`].
+pub(super) const LOCK: &str = "lock";
+
+/// The most bytes of one configuration file that [`differs`] compares.
+const CONFIGURATION_LIMIT: u64 = 1 << 20;
+
 /// The sticky bit of a directory's mode: only an entry's owner, the directory's owner and root can rename
 /// or remove the entry.
 const STICKY: u32 = 0o1000;
 
-/// The most links [`foreign_link`] reads on one path, the most Linux follows in one path's resolution.
+/// The most links [`foreign_entry`] reads on one path, the most Linux follows in one path's resolution.
 const MAX_LINKS: usize = 40;
+
+/// The file that holds the id an owner reads as when the process's user namespace maps no id to it.
+const OVERFLOW: &str = "/proc/sys/kernel/overflowuid";
+
+/// The file that holds the id ranges the process's user namespace maps.
+const MAP: &str = "/proc/self/uid_map";
 
 #[cfg(test)]
 #[path = "worktree_tests.rs"]
@@ -103,6 +126,9 @@ enum Ended {
 /// failed checks' commands. Each check starts in `environ` with the worktree as its working directory and
 /// the tool's three streams, leading a process group of its own, and fails on any status but 0.
 ///
+/// When [`placed`] holds for any check, `run_checks` holds the
+/// lock of [`row_lock`] from before the worktree is added until the checks have ended.
+///
 /// # Errors
 ///
 /// The exit code where the push ends here: `128 + n` for a recorded signal, after a line that names the
@@ -117,14 +143,21 @@ pub(super) fn run_checks(
     tip: &Text,
     checks: &[Check],
 ) -> Result<Vec<String>, Exit> {
-    let tree = match make_tree() {
-        Ok(tree) => tree,
-        Err(error) => {
-            cancel::check()?;
-            return Err(error.exit());
-        }
+    let refused = |error: Unusable| match cancel::check() {
+        Ok(()) => error.exit(),
+        Err(code) => code,
     };
-    let ran = checks_in(environ, top, &tree, tip, checks);
+    let linux = cfg!(target_os = "linux");
+    let (parent, lock) = if checks.iter().any(|check| placed(*check, linux)) {
+        let parent = own(top).map_err(refused)?;
+        let lock = row_lock(&parent, tip)?;
+        (Some(parent), Some(lock))
+    } else {
+        (None, None)
+    };
+    let tree = make_tree(parent.as_deref()).map_err(refused)?;
+    let ran = checks_in(environ, top, &tree, tip, checks, lock.as_ref());
+    drop(lock);
     let removed = remove(environ, &tree);
     let cleared = match fs::remove_dir_all(&tree) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -168,6 +201,7 @@ fn checks_in(
     tree: &Path,
     tip: &Text,
     checks: &[Check],
+    lock: Option<&Result<Held, String>>,
 ) -> Result<Vec<String>, Ended> {
     cancel::check().map_err(Ended::Cancelled)?;
     add(environ, tree, tip)?;
@@ -187,16 +221,38 @@ fn checks_in(
         }
         let mut started = git::command(environ, program);
         if row.tools_target {
+            match lock {
+                Some(Ok(_)) => {}
+                Some(Err(reason)) => {
+                    failures.push(format!("{command}: {reason}"));
+                    continue;
+                }
+                None => unreachable!(
+                    "run_checks takes the lock for each tip whose row placed holds for"
+                ),
+            }
             let target = top.join(TOOLS_TARGET);
             if let Some(reason) = refusal(tree, &target)? {
                 failures.push(format!("{command}: {reason}"));
                 continue;
             }
             copy_lock(top, tree)?;
+            for name in TOOLCHAIN_FILES.iter().filter(|name| **name != ".cargo") {
+                if differs(&top.join(name), &tree.join(name)) {
+                    let said = say(&format!(
+                        "pre-push: {}: the working copy's {name} differs from the tip's; the row's \
+                         build reads the working copy's configuration beside the tip's",
+                        short(tip)
+                    ));
+                    cancel::check().map_err(Ended::Cancelled)?;
+                    said.map_err(Ended::Stream)?;
+                }
+            }
             started
                 .env("CARGO_TARGET_DIR", &target)
                 .env("CARGO_BUILD_BUILD_DIR", &target)
                 .env("CARGO_CACHE_RUSTC_INFO", "0");
+            cancel::check().map_err(Ended::Cancelled)?;
         }
         let mut child = started
             .args(args)
@@ -221,24 +277,76 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
     )
 }
 
+/// `placed` identifies rows that run Cargo on this host.
+fn placed(check: Check, linux: bool) -> bool {
+    check.row().tools_target && unrunnable(check, linux).is_none()
+}
+
+/// `row_lock` distinguishes a lock refusal, which carries a reason, from a failure that carries an exit code.
+fn row_lock(parent: &Path, tip: &Text) -> Result<Result<Held, String>, Exit> {
+    let path = parent.join(LOCK);
+    let waiting = || {
+        say(&format!(
+            "pre-push: {}: waiting for the lock {}, which another push of this checkout holds",
+            short(tip),
+            shown(&path)
+        ))
+    };
+    match lock::take(&path, waiting) {
+        Ok(held) => Ok(Ok(held)),
+        Err(Unheld::Refused(reason)) => Ok(Err(reason)),
+        Err(Unheld::Cancelled(code)) => Err(code),
+        Err(Unheld::Unsaid(code)) => Err(cancel::check().map_or_else(|signal| signal, |()| code)),
+        Err(Unheld::Fault(message)) => Err(fail(&format!("{NAME}: {message}"), 1)),
+    }
+}
+
 /// A `tools_target` row fails before Cargo starts if [`foreign_toolchain_paths`] finds a path another
 /// user owns or can write for the worktree's parent, or if `target` holds a brace, which Cargo reads in a
 /// build directory as a template.
+/// The ownership check starts at the resolved parent because ancestor directories can supply Cargo or rustup configuration for the worktree.
+/// A `tools_target` row requires a regular `Cargo.toml` at the worktree root to keep Cargo from selecting an ancestor's manifest.
+/// `lstat` decides the entry's kind, so a link there fails the row whatever file it names.
 ///
 /// # Errors
 ///
-/// The ownership check fails to read a path.
+/// The ownership check fails to read a path, or the `lstat` of the manifest fails with another error
+/// than an absent path's.
 fn refusal(tree: &Path, target: &Path) -> Result<Option<String>, Ended> {
     let parent = tree.parent().unwrap_or(tree);
-    let foreign = foreign_toolchain_paths(parent)
+    let parent = crate::paths::resolve(parent)
+        .map_err(|error| Ended::Fault(format!("{}: {error}", shown(parent))))?;
+    let foreign = foreign_toolchain_paths(&parent)
         .map_err(|error| Ended::Fault(format!("{}: {}", shown(error.path()), error.error())))?;
     if !foreign.is_empty() {
         let named: Vec<Text> = foreign.iter().map(|path| shown(path)).collect();
         return Ok(Some(format!(
             "another user owns or can write {}, and so can configure Cargo or rustup in the tip's \
-             worktree; set TMPDIR to a directory only you control",
+             worktree, which stands under the checkout; clear the group and other write bits of \
+             each named path that you own, or push from a checkout below directories that only \
+             you can write",
             Text::join(", ", &named)
         )));
+    }
+    let manifest = tree.join("Cargo.toml");
+    let found = match fs::symlink_metadata(&manifest) {
+        Ok(found) => Some(found),
+        Err(error) if ignored(&error) => None,
+        Err(error) => return Err(Ended::Fault(format!("{}: {error}", shown(&manifest)))),
+    };
+    if found.as_ref().is_some_and(fs::Metadata::is_symlink) {
+        return Ok(Some(
+            "the tip's Cargo.toml is a link, and Cargo would read the file the link names in \
+             place of a manifest the tip holds"
+                .to_owned(),
+        ));
+    }
+    if !found.is_some_and(|found| found.is_file()) {
+        return Ok(Some(
+            "the tip holds no Cargo.toml at its top, and Cargo would build the workspace of the \
+             checkout above the worktree"
+                .to_owned(),
+        ));
     }
     let bytes = target.as_os_str().as_bytes();
     if bytes.contains(&b'{') || bytes.contains(&b'}') {
@@ -279,6 +387,27 @@ fn copy_lock(top: &Path, tree: &Path) -> Result<(), Ended> {
     };
     copy.write_all(&bytes)
         .map_err(|error| fault(&target, &error))
+}
+
+/// `differs` reads up to one byte past [`CONFIGURATION_LIMIT`] through the same descriptor to detect oversized files.
+/// An unreadable file, a non-regular entry and an oversized file each count as differing.
+fn differs(ours: &Path, theirs: &Path) -> bool {
+    let read = |path: &Path| match ownership::open_regular(path) {
+        Ok(Opened::Absent) => Some(None),
+        Ok(Opened::File(file)) => {
+            let mut bytes = Vec::new();
+            let read = file
+                .take(CONFIGURATION_LIMIT + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            (u64::try_from(read).ok()? <= CONFIGURATION_LIMIT).then_some(Some(bytes))
+        }
+        Ok(Opened::Other) | Err(_) => None,
+    };
+    match (read(ours), read(theirs)) {
+        (Some(ours), Some(theirs)) => ours != theirs,
+        _ => true,
+    }
 }
 
 /// `ended` is how a run of `program` ended where [`cancel::wait`] gave no status.
@@ -400,11 +529,6 @@ fn remove(environ: &Environ, tree: &Path) -> Result<bool, Exit> {
     Ok(started)
 }
 
-/// `shown` writes `path` as a line names it, each byte outside UTF-8 as `\udcXX`.
-fn shown(path: &Path) -> Text {
-    Text::from_os(path.as_os_str())
-}
-
 /// Why a scratch parent is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Exposure {
@@ -414,6 +538,8 @@ pub(super) enum Exposure {
     Writable,
     /// A link on the way that [`planted`] holds for.
     Linked,
+    /// A directory on the way that [`barred`] holds for.
+    Planted,
 }
 
 /// `exposed` judges the scratch parent by its owner and its mode, for the real user `user`: a directory
@@ -427,51 +553,107 @@ pub(super) fn exposed(owner: u32, mode: u32, user: u32) -> Option<Exposure> {
     }
 }
 
-/// `writable` holds for a mode with a group or other write bit and no sticky bit, the one test of a
-/// directory above the scratch parent, whose owner the tool trusts.
+/// `writable` holds for a mode with a group or other write bit and no sticky bit, the mode test of the
+/// scratch parent and of each directory above it.
 pub(super) fn writable(mode: u32) -> bool {
     mode & SHARED != 0 && mode & STICKY == 0
 }
 
-/// `planted` holds for a link that `owner` owns in a directory of mode `holder`, for the real user `user`:
-/// the mode gives the directory's group or every user write access, so any of them can make an entry
-/// there, and the link's owner, who can replace the link, is neither `user` nor root. A link in a
-/// directory that only its owner can write is trusted with that owner.
+/// `planted` holds when the mode `holder` of a directory has a group or other write bit and `owner`, the
+/// owner of an entry in that directory, differs from both `user` and root.
 pub(super) fn planted(owner: u32, holder: u32, user: u32) -> bool {
     holder & SHARED != 0 && ![user, 0].contains(&owner)
 }
 
-/// `foreign_link` returns the first link that [`planted`] holds for, for the real user `user`, among the
-/// links that resolving the absolute `path` passes through, the path's own name included. It reads each
-/// name from the root down with `lstat`, and at a link it goes on from the link's directory through the
-/// link's target and the names that follow. It returns `None` where the walk reaches an absent name, the
-/// path's end or the link after the first [`MAX_LINKS`] before it meets such a link.
+/// `barred` holds for a directory on the way whose `owner` differs from both `user` and root, in a
+/// directory of any mode `holder`. The one owner it passes beside them is `unmapped`, the id of
+/// [`unmapped`], in a directory whose mode has no group or other write bit.
+pub(super) fn barred(owner: u32, holder: u32, user: u32, unmapped: Option<u32>) -> bool {
+    ![user, 0].contains(&owner) && (holder & SHARED != 0 || unmapped != Some(owner))
+}
+
+/// `unmapped` returns the id in `overflow` when no line of `map` covers it. `overflow` is the text of
+/// [`OVERFLOW`], decimal digits and a line feed. Each line of `map`, the text of [`MAP`], holds three
+/// decimal numbers: the first id of a range inside the namespace, the first id outside it and the
+/// range's length. Root's directories read as that id in a user namespace that maps the pushing user
+/// alone. A text of another form returns `None`.
+pub(super) fn unmapped(overflow: &str, map: &str) -> Option<u32> {
+    let number = |text: &str| {
+        let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        digits.then(|| text.parse::<u32>().ok()).flatten()
+    };
+    let id = number(overflow.strip_suffix('\n')?)?;
+    for line in map.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let first = number(fields.next()?)?;
+        number(fields.next()?)?;
+        let length = number(fields.next()?)?;
+        if fields.next().is_some() || (id >= first && id - first < length) {
+            return None;
+        }
+    }
+    Some(id)
+}
+
+/// `overflow` is [`unmapped`] of the two files' text, and `None` where either file cannot be read.
+fn overflow() -> Option<u32> {
+    let text = |path: &str| fs::read_to_string(path).ok();
+    unmapped(&text(OVERFLOW)?, &text(MAP)?)
+}
+
+/// `foreign_entry` resolves the absolute `path` from the root with `lstat`, following each link through
+/// its target, and returns the first link whose owner and containing directory's mode satisfy
+/// [`planted`], or the first directory that [`barred`] holds for, given the id `unmapped`.
+/// It returns a link with [`Exposure::Linked`].
+/// `foreign_entry` returns qualifying directories, including the final directory, with [`Exposure::Planted`].
+/// A `..` component participates only in path resolution.
+/// `foreign_entry` treats `trusted` and its ancestors as trusted entries.
+/// `foreign_entry` returns `None` when it encounters an absent name or exhausts the path.
+/// It also returns `None` after it has followed `MAX_LINKS + 1` links.
 ///
 /// # Errors
 ///
 /// [`Unusable::Fault`] where an `lstat` fails with another error than an absent path's, or a link
 /// cannot be read.
-pub(super) fn foreign_link(path: &Path, user: u32) -> Result<Option<PathBuf>, Unusable> {
+pub(super) fn foreign_entry(
+    trusted: &Path,
+    path: &Path,
+    user: u32,
+    unmapped: Option<u32>,
+) -> Result<Option<(PathBuf, Exposure)>, Unusable> {
     let fault = |at: &Path, error: io::Error| Unusable::Fault(format!("{}: {error}", shown(at)));
     let mut path = path.to_path_buf();
     for _ in 0..=MAX_LINKS {
         let (mut holder, mut mode) = (PathBuf::from("/"), 0);
         let mut names = path.components();
-        let (link, owner) = loop {
+        let link = loop {
             let Some(name) = names.next() else {
                 return Ok(None);
             };
             let entry = holder.join(name);
-            match fs::symlink_metadata(&entry) {
-                Ok(found) if found.is_symlink() => break (entry, found.uid()),
-                Ok(found) => (holder, mode) = (entry, found.mode()),
+            let found = match fs::symlink_metadata(&entry) {
+                Ok(found) => found,
                 Err(error) if ignored(&error) => return Ok(None),
                 Err(error) => return Err(fault(&entry, error)),
+            };
+            let exposure = if found.is_symlink() {
+                planted(found.uid(), mode, user).then_some(Exposure::Linked)
+            } else {
+                (found.is_dir()
+                    && name != Component::ParentDir
+                    && barred(found.uid(), mode, user, unmapped))
+                .then_some(Exposure::Planted)
+            };
+            if let Some(exposure) = exposure
+                && !trusted.starts_with(&entry)
+            {
+                return Ok(Some((entry, exposure)));
             }
+            if found.is_symlink() {
+                break entry;
+            }
+            (holder, mode) = (entry, found.mode());
         };
-        if planted(owner, mode, user) {
-            return Ok(Some(link));
-        }
         let target = fs::read_link(&link).map_err(|error| fault(&link, error))?;
         path = holder.join(target).join(names.as_path());
     }
@@ -482,8 +664,8 @@ pub(super) fn foreign_link(path: &Path, user: u32) -> Result<Option<PathBuf>, Un
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Unusable {
     /// The scratch parent `parent` is refused for `at`: itself, by [`exposed`], a directory its path is
-    /// reached through, by [`writable`], or a link on the way, by [`foreign_link`]. `pre-push:
-    /// <sentence>` names both and the cause, and the exit is 2.
+    /// reached through, by [`writable`], or a link or a directory on the way, by [`foreign_entry`].
+    /// `pre-push: <sentence>` names both and the cause, and the exit is 2.
     Exposed {
         parent: PathBuf,
         at: PathBuf,
@@ -494,49 +676,144 @@ pub(super) enum Unusable {
     Cancelled(u8),
     /// A failed step of the tool's own; `pre-push-checks: <text>` is printed, and the exit is 1.
     Fault(String),
+    /// [`own`] refuses the entry `at` for `state`. `exit` prints `pre-push: <sentence>` and returns 2.
+    Taken { at: PathBuf, state: Taken },
+}
+
+/// The state of an entry that [`own`] refuses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Taken {
+    Link,
+    Other,
+    Owned,
+    Writable,
+}
+
+/// Only its owner and root can replace an entry of a directory whose mode has no group or other write
+/// bit.
+fn own(top: &Path) -> Result<PathBuf, Unusable> {
+    let read = || {
+        let fault =
+            |at: &Path, error: io::Error| Unusable::Fault(format!("{}: {error}", shown(at)));
+        let target = top.join(TOOLS_TARGET);
+        let beside = target.parent().unwrap_or(top);
+        let at = beside.join(OWN);
+        fs::create_dir_all(beside).map_err(|error| fault(beside, error))?;
+        match DirBuilder::new().mode(0o700).create(&at) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                return Err(fault(&at, error));
+            }
+            _ => {}
+        }
+        let found = fs::symlink_metadata(&at).map_err(|error| fault(&at, error))?;
+        match taken(
+            found.is_symlink(),
+            found.is_dir(),
+            found.uid(),
+            found.mode(),
+            real_uid(),
+        ) {
+            Some(state) => Err(Unusable::Taken { at, state }),
+            None => Ok(at),
+        }
+    };
+    let read = read();
+    cancel::check().map_err(Unusable::Cancelled)?;
+    read
+}
+
+pub(super) fn taken(
+    link: bool,
+    directory: bool,
+    owner: u32,
+    mode: u32,
+    user: u32,
+) -> Option<Taken> {
+    if link {
+        Some(Taken::Link)
+    } else if !directory {
+        Some(Taken::Other)
+    } else if owner != user {
+        Some(Taken::Owned)
+    } else {
+        (mode & SHARED != 0).then_some(Taken::Writable)
+    }
 }
 
 impl Unusable {
     /// `exit` prints the line of `self`, where it has one, and returns its exit code.
     fn exit(&self) -> Exit {
+        match self.line() {
+            Ok((line, code)) => fail(&line, code),
+            Err(code) => code,
+        }
+    }
+
+    /// `line` returns `Err(code)` for a recorded signal; otherwise it returns `Ok((line, code))`, where
+    /// `exit` prints `line` and returns `code`.
+    pub(super) fn line(&self) -> Result<(String, Exit), Exit> {
         match self {
             Self::Exposed {
                 parent,
                 at,
                 exposure,
             } => {
-                let cause = match exposure {
-                    Exposure::Owned => "is owned by another user",
-                    Exposure::Writable => {
-                        "is writable by its group or by other users and has no sticky bit"
+                let (parent, entry) = (shown(parent), shown(at));
+                let named = match exposure {
+                    Exposure::Linked => format!(
+                        "the scratch directory {parent} is reached through the link {entry}, which \
+                         another user owns"
+                    ),
+                    Exposure::Planted => format!(
+                        "the scratch directory {parent} is reached through the directory {entry}, \
+                         which another user owns"
+                    ),
+                    Exposure::Owned | Exposure::Writable => {
+                        let cause = if *exposure == Exposure::Owned {
+                            "is owned by another user"
+                        } else {
+                            "is writable by its group or by other users and has no sticky bit"
+                        };
+                        if parent == entry {
+                            format!("the scratch directory {parent} {cause}")
+                        } else {
+                            format!(
+                                "the scratch directory {parent} is reached through {entry}, which \
+                                 {cause}"
+                            )
+                        }
                     }
-                    Exposure::Linked => "another user owns",
                 };
-                let named = if *exposure == Exposure::Linked {
-                    format!(
-                        "the scratch directory {} is reached through the link {}, which {cause}",
-                        shown(parent),
-                        shown(at)
-                    )
-                } else if at == parent {
-                    format!("the scratch directory {} {cause}", shown(parent))
-                } else {
-                    format!(
-                        "the scratch directory {} is reached through {}, which {cause}",
-                        shown(parent),
-                        shown(at)
-                    )
+                let outside = match exposure {
+                    Exposure::Planted => format!(" outside {entry}"),
+                    _ => String::new(),
                 };
-                fail(
-                    &format!(
-                        "pre-push: {named}; set TMPDIR to a directory that you own and only you can \
-                         write"
+                Ok((
+                    format!(
+                        "pre-push: {named}; set TMPDIR to a directory{outside} that you own and \
+                         only you can write"
                     ),
                     2,
-                )
+                ))
             }
-            Self::Cancelled(code) => *code,
-            Self::Fault(text) => fail(&format!("{NAME}: {text}"), 1),
+            Self::Cancelled(code) => Err(*code),
+            Self::Fault(text) => Ok((format!("{NAME}: {text}"), 1)),
+            Self::Taken { at, state } => {
+                let state = match state {
+                    Taken::Link => "is a link",
+                    Taken::Other => "is no directory",
+                    Taken::Owned => "is owned by another user",
+                    Taken::Writable => "is writable by its group or by other users",
+                };
+                Ok((
+                    format!(
+                        "pre-push: the worktree directory {} {state}; remove it, and the next push \
+                         makes it",
+                        shown(at)
+                    ),
+                    2,
+                ))
+            }
         }
     }
 }
@@ -549,14 +826,15 @@ fn parent() -> Result<PathBuf, Unusable> {
     checked(&chosen)
 }
 
-/// `checked` is [`judged`] for the tool's real user.
+/// `checked` is [`judged`] for the tool's real user and the id [`overflow`] reads.
 pub(super) fn checked(chosen: &OsStr) -> Result<PathBuf, Unusable> {
-    judged(chosen, real_uid())
+    judged(Path::new("/"), chosen, real_uid(), overflow())
 }
 
-/// `judged` makes `chosen` absolute against the working directory and reads, for the real user `user`,
+/// `judged` makes `chosen` absolute against the working directory and reads, for the real user `user`
+/// and the id `unmapped` of [`unmapped`],
 /// the status of each directory in which that path looks a name up, from the root down and through the
-/// links on the way, then the owner of each link on the way, and then the status of the path itself,
+/// links along the path, then the owner of each entry [`foreign_entry`] tests, then the status of the path itself,
 /// following links. A path that names no directory, an absent one included, is returned as it is, and
 /// the `mkdir` under it reports the failure.
 ///
@@ -564,10 +842,15 @@ pub(super) fn checked(chosen: &OsStr) -> Result<PathBuf, Unusable> {
 ///
 /// [`Unusable::Cancelled`] where a signal is recorded once the statuses are read, whatever the reads
 /// gave; else [`Unusable::Exposed`] for the first directory above the path that is [`writable`], for the
-/// link [`foreign_link`] returns, or for the path itself where [`exposed`] refuses it, and
+/// entry [`foreign_entry`] returns, or for the path itself where [`exposed`] refuses it, and
 /// [`Unusable::Fault`] where the working directory or a link on the way cannot be read, or a `stat` or
 /// an `lstat` fails with another error than an absent path's.
-pub(super) fn judged(chosen: &OsStr, user: u32) -> Result<PathBuf, Unusable> {
+pub(super) fn judged(
+    trusted: &Path,
+    chosen: &OsStr,
+    user: u32,
+    unmapped: Option<u32>,
+) -> Result<PathBuf, Unusable> {
     let fault = |error: crate::ownership::PathError| Unusable::Fault(error.to_string());
     let read = || {
         let parent =
@@ -583,8 +866,12 @@ pub(super) fn judged(chosen: &OsStr, user: u32) -> Result<PathBuf, Unusable> {
                 });
             }
         }
-        if let Some(at) = foreign_link(&parent, user)? {
-            let exposure = Exposure::Linked;
+        if let Some((at, exposure)) = foreign_entry(trusted, &parent, user, unmapped)? {
+            let exposure = if exposure == Exposure::Planted && at == parent {
+                Exposure::Owned
+            } else {
+                exposure
+            };
             return Err(Unusable::Exposed {
                 parent,
                 at,
@@ -622,11 +909,14 @@ pub(super) fn scratch() -> Result<(), Exit> {
 ///
 /// # Errors
 ///
-/// [`parent`] refuses the parent, cannot read it or finds a signal recorded, the random bytes cannot be
+/// [`own`] or [`parent`] refuses the directory, cannot read it, or detects a recorded signal, the random bytes cannot be
 /// read, a `mkdir` fails with another error than a taken name, or every name drawn is taken; the text
 /// names the path where a `mkdir` failed.
-fn make_tree() -> Result<PathBuf, Unusable> {
-    let parent = parent()?;
+fn make_tree(own: Option<&Path>) -> Result<PathBuf, Unusable> {
+    let parent = match own {
+        Some(own) => own.to_path_buf(),
+        None => parent()?,
+    };
     let random = |error: io::Error| Unusable::Fault(format!("/dev/urandom: {error}"));
     let mut source = File::open("/dev/urandom").map_err(random)?;
     for _ in 0..NAME_ATTEMPTS {

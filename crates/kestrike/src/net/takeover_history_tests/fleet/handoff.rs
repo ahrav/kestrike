@@ -68,6 +68,9 @@ pub(crate) struct Park {
     /// The round since the hosts started at which the park ended, and the exit of its last view period, or `None`
     /// for a crash of its host.
     pub(crate) left: Option<(u64, Option<Exit>)>,
+    /// The rounds in which a retired serving tenure's parked process sent its host's agent a status. A parked
+    /// restart counts none here; [`super::hosts::HostLog::parked_published`] lists its statuses.
+    pub(crate) published: u32,
 }
 
 /// A parked process the fleet still runs: the member's process for cell `at`.
@@ -243,6 +246,7 @@ impl<'c> Fleet<'c> {
             periods: 0,
             commands,
             left: None,
+            published: 0,
         });
         self.parks.push(Parked {
             at,
@@ -272,6 +276,7 @@ impl<'c> Fleet<'c> {
             periods: 0,
             commands: Vec::new(),
             left: None,
+            published: 0,
         });
         self.parks.push(Parked {
             at,

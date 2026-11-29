@@ -12,10 +12,13 @@ gives each record, and the command line."""
 
 import contextlib
 import copy
+import errno
+import fcntl
 import hashlib
 import importlib.util
 import io
 import json
+import mmap
 import os
 import re
 import shutil
@@ -67,6 +70,44 @@ OUTSIDE_REASONS = {"origin": "the simulated world runs no origin", "provider": "
 SET_BUDGETS = {"re-enrollment-drain": 100, "origin-load": 2}
 SEAL = "injection/collected.json"
 PLAIN = json.JSONDecoder()
+
+
+def clone_top(root):
+    """The checkout whose build tree the checkout `root` falls back to: the clone's own checkout, which holds Git's
+    common directory as its `.git`, so a worktree the pre-push hook links to the clone under the temporary directory
+    builds under the clone's own tree; `root` itself where the common directory has another name (a bare repository,
+    or a Git directory that stands apart from its checkout, from which Git names no checkout) and where `root` is
+    no Git checkout."""
+    try:
+        common = Path(os.fsdecode(subprocess.run(
+            ("git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"),
+            capture_output=True, check=True).stdout.removesuffix(b"\n")))
+    except (OSError, subprocess.CalledProcessError):
+        return root
+    return common.parent if common.name == ".git" else root
+
+
+def direct_scratch(own):
+    """The directory the cases that read a file with `sync` build it under: the first of the default temporary
+    directory and `own`, a directory of the clone's build tree that is made when the first is passed, in which this
+    host lets the test write a file that takes O_DIRECT, the flag such a read sets to pass the page cache. A host
+    where neither serves O_DIRECT ends the self-test with a message that names them."""
+    tried = (Path(tempfile.gettempdir()), own)
+    for directory in tried:
+        try:
+            if directory == own:
+                own.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.TemporaryFile(dir=directory) as probe:
+                fcntl.fcntl(probe.fileno(), fcntl.F_SETFL, fcntl.fcntl(probe.fileno(), fcntl.F_GETFL) | os.O_DIRECT)
+        except OSError:
+            continue
+        return str(directory)
+    raise SystemExit(f"no file system under {', '.join(map(str, tried))} serves O_DIRECT, which a synced read needs "
+                     "to pass the page cache: run this self-test with one of them on a disk file system, or on tmpfs "
+                     "from Linux 6.6 on")
+
+
+SCRATCH = direct_scratch(clone_top(ROOT) / "target" / "test-gameday-judge")
 
 
 def names(directory):
@@ -962,12 +1003,19 @@ class Refusals(Judging):
 
     def test_lists_past_the_fleets_declared_bounds_are_refused_before_any_set_is_built(self):
         # The test reads MAX_HOSTS and MAX_SLOTS from their Rust declarations so its boundary cases track the fleet
-        # limits.
+        # limits. It builds a list one entry past each bound, so a declaration past BUILT_MAX fails here by name
+        # before the test builds the boundary-case list for that declaration.
+        BUILT_MAX = 1 << 16
+
         def declared(rel, name):
             text = gj.read_file(ROOT / rel, rel).replace(b"\r\n", b"\n").decode("utf-8")
             found = re.findall(rf"^pub const {name}: usize = ([0-9]+);$", text, re.MULTILINE)
             self.assertEqual(len(found), 1, f"{rel} declares {name} once")
-            return int(found[0])
+            self.assertLessEqual(len(found[0]), 20, f"{rel} declares {name} with more digits than a 64-bit usize")
+            bound = int(found[0])
+            self.assertLessEqual(bound, BUILT_MAX, f"{rel} declares {name} = {bound}, past the {BUILT_MAX} entries "
+                                 "this test builds a list of")
+            return bound
 
         hosts = declared("crates/kestrike/src/failover/zone_loop/directory.rs", "MAX_HOSTS")
         slots = declared("crates/kestrike/src/failover/standbys.rs", "MAX_SLOTS")
@@ -988,7 +1036,7 @@ class Refusals(Judging):
                     gj.check_package(package)
 
     def test_a_file_past_the_limit_is_refused_before_it_is_read_and_one_that_grows_before_it_is_synced(self):
-        with tempfile.TemporaryDirectory() as scratch:
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             path = Path(scratch, "big.json")
             path.write_bytes(b"12345")
             opened = len(os.listdir("/proc/self/fd"))
@@ -1015,6 +1063,110 @@ class Refusals(Judging):
             self.assertEqual(gj.read_file(path, "big", sync=True), b"12345")
             with self.assertRaises(TypeError):
                 gj.read_file(path, "big", None, True)
+
+    def test_a_synced_file_is_returned_only_when_a_read_past_the_page_cache_returns_its_bytes(self):
+        page = mmap.PAGESIZE
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            path = Path(scratch, "rows.jsonl")
+            opened = len(os.listdir("/proc/self/fd"))
+            # Sizes on each side of a page boundary go through the file system's own direct read.
+            for size in (0, 1, page - 1, page, page + 1, gj.DIRECT_BLOCK, gj.DIRECT_BLOCK + 1, 3 * page):
+                data = bytes(i % 251 for i in range(size))
+                path.write_bytes(data)
+                self.assertEqual(gj.read_file(path, "rows", sync=True), data)
+            calls = []
+
+            def storage(held, step):
+                """A direct read of a file whose storage holds `held`, at most `step` bytes a call."""
+                def read(fd, buffers, offset):
+                    calls.append((fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_DIRECT, offset, len(buffers[0]) % page))
+                    part = held[offset:offset + min(step, len(buffers[0]))]
+                    buffers[0][:len(part)] = part
+                    return len(part)
+                return read
+            # A read that ends on a page boundary is followed by the next, up to the end of the file.
+            with mock.patch.object(gj.os, "preadv", storage(data, page)):
+                self.assertEqual(gj.read_file(path, "rows", sync=True), data)
+            self.assertEqual(calls, [(os.O_DIRECT, n * page, 0) for n in range(4)])
+            for held in (data[:-1], data + b"x", data[:page] + b"x" + data[page + 1:], b""):
+                with self.subTest(held=len(held)), \
+                        mock.patch.object(gj.os, "preadv", storage(held, len(held) + 1)), \
+                        self.assertRaisesRegex(gj.Refusal, "rows reads back other bytes after its sync, so storage "
+                                                           "may not hold the bytes written"):
+                    gj.read_file(path, "rows", sync=True)
+            # A file system that refuses the flag or the aligned read is named as the cause.
+            for owner, name in ((gj.fcntl, "fcntl"), (gj.os, "preadv")):
+                with self.subTest(refused=name), \
+                        mock.patch.object(owner, name, side_effect=OSError(errno.EINVAL, "Invalid argument")), \
+                        self.assertRaisesRegex(gj.Refusal, r"rows cannot be read and synced: Invalid argument; its "
+                                                           r"file system serves no read past the page cache"):
+                    gj.read_file(path, "rows", sync=True)
+            # A read that fails past the first is refused as the first is, with the buffer released.
+            def failing(fd, buffers, offset, real=os.preadv):
+                if offset:
+                    raise OSError(errno.EIO, "I/O error")
+                return real(fd, buffers, offset)
+            with mock.patch.object(gj, "DIRECT_BLOCK", page), mock.patch.object(gj.os, "preadv", failing), \
+                    self.assertRaisesRegex(gj.Refusal, "rows cannot be read and synced: I/O error; storage may not "
+                                                       "hold its bytes, so write it again from its source"):
+                gj.read_file(path, "rows", sync=True)
+            self.assertEqual(len(os.listdir("/proc/self/fd")), opened)
+
+    def test_a_synced_read_stands_where_o_direct_is_served_or_the_self_test_ends_naming_the_directories(self):
+        real = fcntl.fcntl
+
+        def serving(*served):
+            """`fcntl.fcntl` with a change of flags refused, as tmpfs refused O_DIRECT before Linux 6.6, for every
+            descriptor of a file outside the directories `served`."""
+            def control(fd, command, *argument):
+                if command == fcntl.F_SETFL and not os.readlink(f"/proc/self/fd/{fd}").startswith(served):
+                    raise OSError(errno.EINVAL, "Invalid argument")
+                return real(fd, command, *argument)
+            return control
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as top:
+            own = Path(top, "target", "own")
+            with mock.patch.object(fcntl, "fcntl", serving(f"{own}{os.sep}")):
+                self.assertEqual(direct_scratch(own), str(own))
+            self.assertTrue(own.is_dir())
+            with mock.patch.object(fcntl, "fcntl", serving()), self.assertRaises(SystemExit) as ended:
+                direct_scratch(own)
+            self.assertIn(f"no file system under {tempfile.gettempdir()}, {own} serves O_DIRECT", str(ended.exception))
+
+    def test_the_clone_top_of_a_linked_worktree_is_its_clone_and_of_a_plain_directory_the_directory(self):
+        # The hook's worktree is a linked worktree under the temporary directory, which may refuse O_DIRECT; the
+        # build tree the self-test falls back to is the clone's, on the clone's own file system. The ceiling keeps Git
+        # from finding a repository above the scratch directory, which may stand in the clone's build tree. Git reads
+        # the user's and the system's configuration from no file here: the planted home holds a hook that refuses
+        # every commit and a signing rule with no signer, and the scratch commits pass.
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as top, mock.patch.dict(
+                os.environ, {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                             "GIT_CEILING_DIRECTORIES": top, "HOME": str(Path(top, "home")),
+                             "XDG_CONFIG_HOME": str(Path(top, "home", ".config")),
+                             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}, clear=True):
+            # The clone's name holds a byte that is no UTF-8, which Git prints as it is and a path keeps.
+            clone, linked, plain = Path(top, os.fsdecode(b"clone\xff")), Path(top, "linked"), Path(top, "plain")
+            apart, beside = Path(top, "apart"), Path(top, "beside")
+            plain.mkdir()
+            Path(top, "home", "hooks").mkdir(parents=True)
+            Path(top, "home", "hooks", "pre-commit").write_text("#!/bin/sh\nexit 1\n")
+            Path(top, "home", "hooks", "pre-commit").chmod(0o755)
+            Path(top, "home", ".gitconfig").write_text(
+                f"[core]\n\thooksPath = {Path(top, 'home', 'hooks')}\n[commit]\n\tgpgsign = true\n"
+                "[gpg]\n\tprogram = false\n")
+            for made, extra, worktree in ((clone, (), linked),
+                                          (apart, (f"--separate-git-dir={Path(top, 'apart.git')}",), beside)):
+                for command in (("init", "--quiet", *extra, str(made)),
+                                ("-C", str(made), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet",
+                                 "--allow-empty", "-m", "t"),
+                                ("-C", str(made), "worktree", "add", "--quiet", "--detach", str(worktree))):
+                    subprocess.run(("git", *command), check=True)
+            self.assertEqual(clone_top(linked).resolve(), clone.resolve())
+            self.assertEqual(clone_top(clone).resolve(), clone.resolve())
+            self.assertEqual(clone_top(plain), plain)
+            # Git's common directory names the clone's checkout only where it is that checkout's `.git`: from a Git
+            # directory that stands apart Git names no checkout, and the build tree stays the worktree's own.
+            self.assertEqual(clone_top(apart), apart)
+            self.assertEqual(clone_top(beside), beside)
 
     def test_a_fleet_bound_is_read_from_its_own_declaration_or_refused(self):
         # Planted declarations with distinct values show which constant bounds each list; the cache is cleared around

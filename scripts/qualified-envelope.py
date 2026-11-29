@@ -264,6 +264,13 @@ def deadlines(domain, measured, minutes):
     return written
 
 
+def checkout_path(path):
+    """`path` relative to the repository root when it lies inside this checkout, else as given, so an envelope names a
+    committed file the same way in every checkout."""
+    resolved = Path(path).resolve()
+    return str(resolved.relative_to(ROOT)) if resolved.is_relative_to(ROOT) else str(path)
+
+
 def core(domain, environ, *, record, bindings, target, rustflags, native, measured, minutes):
     """The envelope fields both domains share, with the install record's recorded target checked against
     `target`."""
@@ -276,7 +283,7 @@ def core(domain, environ, *, record, bindings, target, rustflags, native, measur
         "run": environ.get("GITHUB_RUN_ID") or "local",
         "target": target,
         "rustflags": rustflags,
-        "install": str(record),
+        "install": checkout_path(record),
         "generated": str(Path(bindings).parent),
         **found,
         "native": native,

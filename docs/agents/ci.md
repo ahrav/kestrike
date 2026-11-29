@@ -17,10 +17,16 @@ Pull requests and pushes to `main` run, in dependency order:
    test suite, the atomic-site census self-test
    `scripts/test-classify-atomics.py`, which runs
    here because the `mc-atomic-classification` record's credit needs the
-   census the lane's witness tests validate, and the simulation worker's
+   census the lane's witness tests validate, the bound on the library test
+   process's peak resident memory, and the simulation worker's
    protocol contract case under `--cfg protocol_contract`, in its own target
    directory, which feeds each worker output form the supervisor's parser
-   reads through that parser.
+   reads through that parser. Cargo starts each test binary of the suite
+   through `scripts/peak-rss.py`, which records the binary's peak resident
+   memory in `peak-rss.txt` in the evidence; the lane fails when the
+   library's test process, `kestrike-<hash>`, peaked above
+   `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (4096 MiB on four test
+   threads), and the message names the figure.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
@@ -89,9 +95,10 @@ when the step's test selection or the nightly pin changes.
   peaked at 10.1 to 10.7 GiB, and at four workers they reached the threshold
   in three of four runs with two arenas and were killed for memory in both
   runs with the allocator's default arenas. The `scheduled` profile holds
-  225 harnesses. At three workers under the four-CPU quota with a 40 GiB
-  memory maximum the command over 222 of them, build included, took 184
-  minutes, its
+  226 harnesses, the deploy gate's `room` harness among them, which verifies
+  in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
+  with a 40 GiB memory maximum the command over 222 of them, build included,
+  took 184 minutes, its
   verification 32,267 CPU-seconds, and it peaked at 14.6 GiB; at four
   workers with no quota and no memory bound it took 136 minutes. The largest
   CBMC process of the lane takes 5.3 GiB. `kani-driver` keeps every finished
@@ -162,12 +169,17 @@ when the step's test selection or the nightly pin changes.
   budget, one `cargo kani` process a batch, in order, in one target
   directory, under one shared deadline. A harness weighs 1 unless it
   declares a weight. A harness whose CBMC process reaches 2 GiB resident, or
-  whose CBMC result reaches 1 GB of JSON, weighs the `scheduled` budget and
-  runs alone. Measure both from the CBMC command Kani prints for the harness
-  under `cargo kani -p kestrike --exact --harness NAME --verbose` (the
-  `[Kani] Running: cbmc ...` line): run that command as
-  `/usr/bin/time -f %M COMMAND` for the peak resident set in KiB, and as
-  `COMMAND --json-ui | wc -c` for the result's bytes. The judge reads only
+  whose CBMC result reaches 1 GB of JSON, weighs the `scheduled` budget, so
+  it runs alone in a `scheduled` batch; the `pr` budget is larger, and a `pr`
+  batch can hold several such harnesses beside weight-1 ones. Measure both
+  from the CBMC command Kani prints for the harness under the lane's own
+  CBMC arguments, which `python3 scripts/judge-kani.py arguments` prints:
+  `cargo kani -p kestrike --exact --harness NAME --verbose -Z unstable-options --cbmc-args ARGUMENTS`,
+  with `--cbmc-args` and its arguments last. The `[Kani] Running: cbmc ...`
+  line names the command, which holds those arguments and ends with
+  `--json-ui`. Run that command once as `/usr/bin/time -f %M COMMAND > /dev/null`
+  for the peak resident set in KiB, and once as `COMMAND | wc -c` for the
+  result's bytes. The judge reads only
   Kani's terse output, which names neither size, so the weights rest on
   this measurement and on the declaration's review. A heavy harness left at
   weight 1 shows as a memory-high event or a kill in its batch when the
@@ -294,7 +306,9 @@ when the step's test selection or the nightly pin changes.
   280 cases before that withdrawal took 12,613 case-seconds on that host
   under those builds, the 49 free-scheduler cases at seven workers two at a
   time and the rest at three workers five at a time, 489 of them in the 20
-  cases the arm adds, and 132 of whose 134 cases from `reclaimInit` took 2,409
+  arm cases then registered and measured, before the arm's later merges
+  and review registered more, and 132 of whose 134 cases from
+  `reclaimInit` took 2,409
   case-seconds after #263's review fixes at three workers four at a time
   on that host under those builds with Node.js v24.22.3,
   the 384 tenure cases with the handoff schedule, whose 365 cases before
@@ -722,24 +736,55 @@ named source or as an open gap with its owner; `floors` names the floors, the
 classes of item an exception never covers, and each item names its floor;
 `waves` names the az-color unit and the fields a wave's authorization names,
 and `authority` the launch and risk roles, all null.
-`docs/runbooks/failover/index.json` lists one entry per runbook slug: an
+`docs/runbooks/failover/index.json` lists in `sections`, for each section of
+`docs/runbooks/failover/README.md` that cites a production source file, that
+file with one declaration of it, and one entry per runbook slug: an
 entry's `id` is the slug an alarm catalog row names in `runbook`, and its
 `file` is the runbook under `docs/runbooks/failover/`. One file may serve
-several slugs, one entry each. Every alarm catalog `runbook` slug needs an
+several slugs, one entry each, and `check` refuses entries of one file that
+differ in their actions, their verification or their rehearsal. Every alarm
+catalog `runbook` slug needs an
 entry, and an entry no row names holds no alarms, of either kind. An entry's
 `executor` and `author` are opaque handles copied from a rehearsal record that
 stays outside the repository; `check` compares the handles and reads no record.
 `check` refuses an item with no criterion or of a kind its class excludes, a
 runbook slug off its form, an unresolved runbook action anchor (naming the
-runbook STALE), an action anchor in test code, a runbook file outside
+runbook STALE), an action anchor in test code, a runbook that cites a
+production `.rs` or `.py` file, by its path or by a tail of it, that no action
+of its entry anchors, a cited tail that several production sources share, a
+cited Rust file that the check cannot place in a build, a local link to a
+`.rs` or `.py` path where git tracks no file, a line that names a
+source file outside plain text, a runbook file outside
 `docs/runbooks/failover/` or in another spelling, rehearsal `paths` that name
 no anchor of the file, an index entry whose alarms are not the present
 catalog's rows that link it, a VERIFIED entry without a MET tabletop rehearsal
 naming at least one path, or without each action source's SHA-256, and a
-rehearsal executed by its author. It lists a runbook whose bytes, or whose action source's bytes,
-changed after verification as STALE, a VERIFIED WITH LIMITATIONS entry with its
-limitations and a catalog row with no index entry as open under `runbooks`,
-where a standing reason also stays while the gate is unlifted, since `check`
+rehearsal executed by its author, and a paging catalog row whose `runbook`
+names no index entry. It lists a runbook whose bytes, or whose action source's bytes,
+changed after verification as STALE, and so one whose linked sections of
+`docs/runbooks/failover/README.md` changed or whose linked README anchor is
+gone, since the verified digest covers the runbook and the README sections it
+links. The digest also holds the SHA-256 of each production source file those
+sections cite, with the declaration each such section anchors in it, so a
+change to such a file after an entry's rehearsal, or a declaration moved to
+another section, reads that entry STALE; `check` refuses a README that cites a production source the
+`sections` list does not anchor, and a listed source its section does not
+cite. The digest covers the whole README for a link that names no section.
+While the README leaves the form its own section on changing a runbook states
+(`sectioned` in `scripts/readiness.py`), no link to one of its anchors
+resolves, and each rehearsed entry with such a link reads STALE. It lists a
+VERIFIED WITH LIMITATIONS entry with its
+limitations and a ticket row with no index entry as open under `runbooks`,
+and with them each entry that is neither DRAFT nor STALE, that the README's
+rung rule holds to the `isolated-live` or `game-day` rung and that lists
+neither: an entry a paging row names, a procedure the row's guide reaches for
+that alarm, an entry whose file names IRREVERSIBLE or HIGH-BLAST-RADIUS
+anywhere, an entry whose header states no READ-ONLY or REVERSIBLE effect in
+the README's header table, and an entry whose header states one over text
+the check does not read in full (an HTML tag or comment outside a code span,
+a fence off the first column, a link other than a plain inline link, a
+character outside ASCII). A tabletop alone lifts no gate for such an entry.
+A standing reason also stays while the gate is unlifted, since `check`
 holds no inventory of operator actions; `judge` grades a lift of `runbooks`
 against the runbook and operator-procedures items. It lists each null
 `max_age_days` as POLICY UNDEFINED under `evidence-age`, each not-applicable
@@ -780,7 +825,9 @@ the injection (a fault-injection profile by its name in
 `scripts/fis-profiles.json` where one applies), an oracle that shows the
 intended fault was reached and the expected outcome, abort guardrails, a
 restoration class and the prerequisites, a missing one reading `TBD - BLOCKS
-EXECUTION`. Budgets stay null until the owner sets them. The catalog's
+EXECUTION`. A prerequisite names the environment or a capability the runbooks
+mark blocked; the access a runbook step states for itself is the runbook's.
+Budgets stay null until the owner sets them. The catalog's
 `run_rule` states what every run obeys: what its filled package pins before any
 injection, when a phase failed to inject, and which observations grade a
 clause. An oracle text that leaves a precondition unnamed is decided by that
@@ -791,7 +838,8 @@ a package whose prerequisites are not as many distinct texts as
 `GAMEDAY_PREREQUISITES` counts (a met prerequisite stays listed without the
 marker), a bounded clause that grades a floor item, a package whose safety
 floor items are not the ones `GAMEDAY_SAFETY` fixes, a tabletop item without
-the `runbook` invalidator, a package item without the `guardrail` invalidator
+the `runbook` invalidator, an item without it whose package's oracle reads the
+runbook index, a package item without the `guardrail` invalidator
 or, where its package names a profile, the `manifest` one, and a package that
 stops or restarts hosts, a partition or an AZ (GD-2 to GD-5, GD-7, GD-10, GD-12
 and GD-13) without the guardrails against a generation change and a
@@ -828,7 +876,26 @@ naming both verdicts. Either seal refusal reads MISSING; a record that differs
 from the rerun's reads FAILED when the rerun reads DISPROVEN and MISSING
 otherwise. Absent evidence, or evidence the game-day judge refuses, leaves a
 HELD record UNVERIFIED with that reason. For every other package `judge` reads
-the record's verdict as its producer attests it. Each grade read
+the record's verdict as its producer attests it, and a package with no owning
+judge is never VERIFIED. Each entry of `verification/readiness/gamedays.json`
+names its owning judge under `judge`: the script whose rules re-derive the
+package's result from its run records, `scripts/gameday-judge.py` for GD-2 and
+null for every other package today. `check` refuses a catalog whose `judge`
+differs from the script `GAMEDAY_JUDGES` in `scripts/readiness.py` fixes, and
+the script refuses to load unless `GAMEDAY_JUDGES` names a package exactly
+where `GAMEDAY_CONFIRMS` holds the function that confirms its run record by
+the judge's rerun. A run record reads VERIFIED only through that function, so
+a package gains a judge in the field and in the grader's rerun together. A run
+record of a package whose `judge` is null that would read VERIFIED after aging
+reads UNVERIFIED instead, marked `unjudged` in the receipt and in the class
+cells that cite it, with a reason naming the producer's verdict ("GD-14 reads
+MET, unjudged: ..."); its other grades stand. An unjudged item is unresolved,
+so it holds the verdict at NOT READY on a floor item and needs an accepted
+exception elsewhere, and a lifted `gamedays` gate is contradicted until every
+package that grades an applicable item has its judge. A package whose items
+all read not applicable with an approver has no run record graded and needs
+none. The package digest leaves `judge` out, so a package
+that gains a judge stales no run record. Each grade read
 from a run record is marked `run_record_graded`. A reviewer entry names the release
 revision it graded and reads STALE under another. The inputs name each
 runbook's rehearsal record by its file, and `judge` compares the SHA-256 of
@@ -935,7 +1002,10 @@ fixtures, `scripts/readiness.py` or a script it loads or hashes at import,
 `scripts/fis-profiles.json`,
 `verification/readiness/gamedays.json`, a file that declares one of its
 `FLEET_BOUNDS` or
-`verification/readiness/failover.json`. No CI job runs it yet: the line that
+`verification/readiness/failover.json`. For a file other than the judge and
+its self-test it runs it only at a tip that holds the self-test; a change to
+the judge or its self-test runs it at any tip, so a push that removes the
+self-test fails on the missing file. No CI job runs it yet: the line that
 adds it to the "Script self-checks" step after `python3 scripts/readiness.py
 check` waits for a login with the `workflow` scope, so a clone without the
 hook runs it by hand.
@@ -1076,7 +1146,7 @@ of DIR, checked for shape: a seal removed and written again over changed files, 
 reads to the judge as the first one does. The record carries the seal's SHA-256 and time, and `seal` prints that digest.
 The inputs file of `readiness.py judge` pins the printed digest as GD-2's `seal_sha256`, outside DIR, and `judge`
 refuses a record or a directory whose seal differs from it, so a second seal over changed files is told from the first
-there. The run's producers write every file of DIR,
+there, and a record of the judge run alone establishes no origin of DIR. The run's producers write every file of DIR,
 so a directory with a shard, a row or a date left out or changed reads as an honest one does, and a `HELD` record states
 that the evidence delivered meets GD-2's oracle. The record's `package_sha256` covers `package.json` alone (the lists,
 the revision and the date): `readiness.py judge` compares it with its inputs entry, which binds them when that entry's
@@ -1347,10 +1417,16 @@ also for a mark it linked whose sync then failed (exit 1), since that mark
 stands or may stand again after a crash. It makes no AWS call. It lists DIR, `records/` and `injection/` as the judge
 does and refuses an entry outside the layout before it reads any file but
 `package.json`. It reads each file relative to the descriptor of its
-directory, following no link, syncs each file, then `records/`, `injection/` and DIR, and runs
+directory, following no link, syncs each file and reads it again past the
+page cache (`O_DIRECT`), refusing a file whose second read differs from its
+first and asking for it to be written again from its source, then syncs
+`records/`, `injection/` and DIR, and runs
 the judge's loader over the bytes it seals with the mark it would write, so
 it refuses evidence the loader would refuse; the judge's witness checks
-against `roles.json` run in the judge alone. The seal names a restoration
+against `roles.json` run in the judge alone. Keep a game-day run's evidence
+directory on a file system that serves `O_DIRECT` reads (a disk file system,
+or tmpfs from Linux 6.6 on): `seal` refuses a DIR whose file system refuses
+such a read. The seal names a restoration
 that stands, so an operator who started the target before the seal runs
 `restore` first. A `restore` after the seal reads DIR as the judge does
 before any call, refuses a package other than the approval's and any evidence
@@ -1444,14 +1520,36 @@ directory its path is reached through, from the root down and through links,
 gives its group or every user write access without the sticky bit: such a
 user could swap a worktree or a directory on the way between the
 steps that name them. It also refuses a directory there whose path passes
-through a link that such a user owns in a directory its group or every user
-can write, a sticky one included, since that user can replace the link. It
-reads the statuses again before each worktree it adds. A directory above the
-scratch directory that another user owns is trusted, and with it a link in a
-directory that only its owner can write. The default `/tmp` is sticky and
-root's, and passes. Where root's directories read as another id, as in a user
-namespace that maps the pushing user alone, such a `/tmp` is refused and a
-`TMPDIR` the user owns passes. CI
+through a link that such a user owns in a directory its group
+or every user can write, a sticky one included, since that user can replace
+the link. A link that another user owns is trusted where the directory that
+holds it gives its group and other users no write access. A directory above
+the scratch directory that another account owns is refused whatever the mode
+of the directory that holds it, since its owner can rename what stands below
+it between any two steps: `/tmp/build/tmp` is refused where another user made
+`/tmp/build`, and `/home/alice/tmp` is refused for every pusher but Alice,
+root included. The remedy for a refused directory is a `TMPDIR` outside it.
+The sentence names the scratch directory and the entry. It
+reads the statuses again before each worktree it adds. The default `/tmp` is
+sticky and root's, and passes. Inside a user namespace that maps the pushing
+user alone, root's directories and every other account's read as one id, the
+one in `/proc/sys/kernel/overflowuid`, which no line of `/proc/self/uid_map`
+covers. The tool cannot tell root's directory from another account's there,
+and passes a directory with that owner where the directory that holds it
+gives its group and other users no write access: such a `/home` and `/tmp`
+pass on the way to a `TMPDIR` the user owns, and such a `/tmp` is refused as
+the scratch directory itself. Where either file cannot be read, or a range of
+the map covers that id, a directory with that owner is refused.
+A build the launcher starts, and the programs that build starts, make their
+own entries under `TMPDIR` ahead of the tool's check, each created by the
+process that uses it: on the pinned toolchain the linker driver creates three
+files for each link, exclusively and with mode 0600, and unlinks them, and
+rustc's own link directory stands beside the output under `target/tools`.
+On Linux, a tip whose checks include the host stop controller's cases gets
+its worktree under `target/pre-push.d` of the checkout in place of the scratch
+directory, and every check of that tip runs there; the bullet on those cases
+below states that directory's rules. On another host that row is skipped and
+the tip keeps its worktree under the scratch directory. CI
 runs the selection and reconciliation checks on every PR; the model links check
 and its self-test run in the hook. The chaos contract check, the receipt
 replay, the judges' test and the game-day judge's self-test run in the hook
@@ -1524,20 +1622,104 @@ require:
   `scripts/tool.sh` builds into, so the dependencies' build outlasts the tip's
   worktree, with `CARGO_CACHE_RUSTC_INFO=0`, and with the checkout's
   `Cargo.lock` copied into a worktree that holds none. Its `cargo` is the
-  push's first `cargo` on `PATH`, not the launcher's pinned toolchain, and it
+  push's first `cargo` on `PATH`: the row builds with the pusher's toolchain,
+  where the launcher and the `workspace` job build with the workflow's pinned
+  one. It
   builds without `--target`, so its outputs stand in `target/tools/debug`
   beside the launcher's `target/tools/<host>/debug`. The package and its
   `tools` test executable compile again at each tip, whose worktree has a new
-  path and new file times. While the row's `cargo` runs it holds the
+  path and new file times. While the row's `cargo` builds it holds the
   directory's build lock, so a `scripts/tool.sh` call in the same checkout
-  waits for it, and two pushes of one checkout that run the row at once share
-  its build directory, so one can run the other's test executable: run such
-  pushes one at a time. The row runs the integration cases of `--test tools`
-  and leaves the modules' unit cases to the `workspace` job. Before `cargo`
-  starts, the row fails where another user owns or can write a directory
-  above the worktree, or a Cargo or rustup configuration entry there, since
-  Cargo and rustup search those directories for configuration; the default
-  `/tmp` is such a directory, so set `TMPDIR` to a directory only you control.
+  waits for it, with no bound of the row's. Where the push's configuration
+  names the host as the build target (`build.target` or `CARGO_BUILD_TARGET`),
+  the row's outputs stand at the launcher's path `target/tools/<host>/debug`,
+  and a launcher build of another call can replace the binary the row's cases
+  start. Every push of one checkout builds this row into the same
+  `target/tools`, and the row's cases start what the build left there, so a
+  tip with this row holds a lock of the checkout's own, the file
+  `target/pre-push.d/lock`, from before its worktree is added until its checks
+  have ended: one tip's checkout, its build and its cases run as one unit, and
+  every file of the worktree is newer than what an earlier tip's build left,
+  which is what Cargo compares. The tool takes
+  the lock with a nonblocking `flock` on a descriptor that closes on exec,
+  and the close releases it, also where the tool dies. A second push prints
+  `pre-push: TIP: waiting for the lock PATH, which another push of this checkout holds`,
+  tries again at most 50 ms apart, reads the signal record after each attempt,
+  and fails the row with `another push held the lock PATH for 600 seconds`
+  once 600 seconds have passed on the monotonic clock since its first attempt;
+  the tip's other checks then still run. The waiting line is written as every
+  line is, so a standard error that cannot take a write holds the wait until
+  it can or a signal is recorded. A lock file that stands from an earlier push
+  is used as it is, and the tool reads and writes none of its bytes. A link or
+  an entry that is no regular file at the lock's name fails the row with
+  `the lock PATH is a link` or `the lock PATH is no regular file`, and a file
+  that another user owns, or that its group or other users can open, fails it
+  with `the lock PATH is owned by another user` or
+  `the lock PATH is open to its group or to other users` and the advice to
+  remove it once no push holds it. The row runs the integration cases of
+  `--test tools`
+  and leaves the modules' unit cases to the `workspace` job. The worktree of a
+  tip with this row stands under `target/pre-push.d` of the checkout,
+  which Git ignores with `/target`, and every check of that tip runs there:
+  under the scratch directory the row would fail with the default `/tmp`,
+  since Cargo and rustup search each directory above their working directory
+  for configuration. The directory stands beside the row's build directory
+  `target/tools` and not inside it: Cargo records a source file that stands
+  inside its build directory by its path there, so an earlier tip's worktree
+  left inside it could make a later tip's build script count as built. No
+  Cargo run with `target` or `target/tools` as its target directory makes an
+  entry named `pre-push.d`: its entries there are `CACHEDIR.TAG`, `tmp`, `doc`,
+  `package`, a profile's directory, whose name holds letters, digits, `-` and
+  `_` alone, a target's directory, and names that start with a dot. The tool
+  makes the directory with mode 0700 where it is absent, after `target` where
+  that is absent, and uses a directory there that the pushing user owns and
+  that its group and other users cannot write. Any other entry there ends the
+  push with exit 2 and
+  `pre-push: the worktree directory PATH STATE; remove it, and the next push makes it`,
+  where STATE is `is a link`, `is no directory`, `is owned by another user`
+  or `is writable by its group or by other users`. The tool trusts the
+  checkout's top and the directories above it for that place, as the launcher
+  that built it does. Before `cargo`
+  starts, and with the lock held, the row fails where another user owns or can
+  write a directory above the worktree, the checkout's own lineage included,
+  or a Cargo or rustup configuration entry there, and the failure names the
+  paths. The check follows the physical path, so a `target` that is a link to
+  another volume is judged by the directories above the link's target. A
+  directory with a group write bit counts as one another user can write,
+  whoever is in its group, so a checkout made under a umask of 002 fails the
+  row until the group and other write bits of the named paths are cleared;
+  the failure says so. The row also fails where the tip holds no `Cargo.toml`
+  at its top, since Cargo would then build the workspace of the checkout above
+  the worktree, and where the tip's `Cargo.toml` is a link, to a file of the
+  tip included, since from the worktree a link can name the working copy's
+  manifest. Under
+  the checkout the row's build reads what a `cargo test` in the working copy
+  reads: the working copy's `.cargo/config.toml` beside the tip's (a key both
+  files hold takes the tip's value; a key the tip lacks and every array take
+  the working copy's too), a toolchain file of the working copy where the tip
+  tracks none, and a rustup directory override of the checkout, as the
+  launcher's own build of the tool does. It also reads a Cargo or rustup entry
+  that the pushing user keeps in `target` or `target/pre-push.d`. Before
+  `cargo` starts the row prints
+  `pre-push: TIP: the working copy's FILE differs from the tip's; the row's build reads the working copy's configuration beside the tip's`
+  for each of `.cargo/config.toml`, `.cargo/config`, `rust-toolchain` and
+  `rust-toolchain.toml` whose bytes differ between the checkout's top and the
+  tip's worktree, and then runs as it would. A file absent on both sides is
+  equal, and a file that cannot be read, is no regular file or is longer than
+  1 MiB counts as differing. That line does not show a rustup directory
+  override or an entry in `target`. `git worktree add` and
+  `git worktree remove` behave under the checkout as under the scratch
+  directory, a recorded signal included. A tool
+  that SIGKILL ends leaves the lock free and its worktree under
+  `target/pre-push.d`, registered, while its `cargo` can run on and can still
+  write the build directory a later push reads; no system cleaner removes that
+  worktree. `git worktree list` shows it, and
+  `git worktree remove --force --force PATH` removes it; with no push running
+  and no `cargo` of a killed push left, deleting `target/pre-push.d` or the
+  whole `target` and then running `git worktree prune` clears every such
+  worktree. `cargo clean`, or removing `target`, while a push runs this row
+  deletes that push's worktree, its build and the lock file, so that push
+  fails and a later push takes a new lock beside it.
   On a host other than Linux the row prints that the cases run on Linux alone
   and runs nothing. A change at or under
   `crates/kestrike-tools/src/host_stop/`,
@@ -1639,14 +1821,21 @@ passes; 1 is a failed check or a failed step of the tool's own (reading the
 scratch directory's status, where the working directory of a relative
 `TMPDIR` cannot be read or the `stat` fails for another reason than an absent
 path, reading
-standard input, making or removing the worktree's directory, starting or
-waiting for a check or for `git worktree add`, starting Git, or reading or
+standard input, making or removing the worktree's directory, making or
+reading the tool's directory under `target`, opening or locking the
+row's lock file, starting or
+waiting for a check or for `git worktree add`, starting Git where the start
+fails with a system error, or reading or
 writing the batch read's Git child), named by a `pre-push-checks: ` line or,
 for Git that cannot start for the worktree's removal, by the line that names
 the worktree; 2 is every other refusal before the checks, printed as
 `pre-push: ` and its text: a scratch directory that another user can reach
-by ownership, a write bit or a link, as stated above, a malformed ref
-line, a Git read that exits
+by ownership, a write bit, or a link or a directory on the way, as stated
+above, an entry in the place of `target/pre-push.d` that the tool
+refuses, a malformed ref
+line, a Git read whose start fails with an error that has no system error
+code, as the standard library gives for an argument it refuses, a Git read
+that exits
 nonzero where the read is not a presence test (Git's own text), Git output
 that is not UTF-8, a tree entry or a raw diff record of a form Git's manual
 does not give (the tool's
@@ -1667,7 +1856,7 @@ default disposition before it starts any child. It reads the record after
 reading the scratch directory's status, after
 reading standard input, after each Git read of a ref line's plan and of the
 guard, after each scan, after each line it prints, and while it waits for
-`git worktree add` or a check; once it reads a record it starts no further
+`git worktree add`, a check or the host stop row's lock; once it reads a record it starts no further
 Git read, scan or check. Each check,
 `git worktree add` and `git worktree remove` leads a process group of its own.
 On a record the tool sends SIGKILL to the group of the running check or add
@@ -1824,6 +2013,13 @@ pull request that cites a mutation report, follow
   cancelled lane step records exit 143 and its receipt completes as `timeout`.
   An earlier failure stays under the flaky-test policy until its reproduction
   is cited.
+- A lane writes into `EVIDENCE`, by default `evidence` under the directory it
+  starts in. `scripts/rust-lane.sh` anchors a relative value to that
+  directory and folds its leading `..` steps, so `EVIDENCE=../name` names a
+  sibling of the checkout. The judges and scans write through
+  `scripts/hit-gate.py`'s `write_receipt`, which refuses a path that holds a
+  `..` step and a directory that is a link: give an absolute `EVIDENCE`, and a
+  tool's own `--output` or `--evidence`, without `..`.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
   `scripts/verify-receipts.py admit` refuses a record with neither as
@@ -2170,7 +2366,9 @@ refuses every other mount configuration and umask.
 Each Linux VM has eight vCPUs, 32 GiB RAM, and a 256 GiB disk. Each of its two
 runner services uses a separate non-admin account and work directory, a
 four-CPU quota, and a 12 GiB memory maximum, with autostart enabled. Each job
-uses four Cargo workers and four Rust test threads. Miri runs single-threaded;
+uses four Cargo workers and four Rust test threads, except the qualified lanes
+of a libtest target, which `rust-lane.sh` runs on one test thread so libtest
+prints each case's start line. Miri runs single-threaded;
 Loom admits at most two matrix jobs at once; TLC and Quint's TLC runs declare
 eight workers and a 4 GiB Java heap within the same limits. Measure TLC,
 Quint, and Kani against their deadlines under these limits before activating

@@ -30,7 +30,7 @@ fn leaked() -> &'static Link {
 fn linked<'w>(link: &'w Link) -> Linked<'w> {
     Linked {
         link,
-        pid: PID,
+        run: crate::host::link::tests::run(PID),
         status_us: VIEW_US,
         recovery: Some(RecoveryStatus::NO_ATTEMPT),
     }

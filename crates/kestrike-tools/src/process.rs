@@ -839,4 +839,4 @@ pub(crate) fn captured(
 
 #[cfg(test)]
 #[path = "process_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -62,6 +62,9 @@ mod records_kani;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod records_tests;
 
+#[cfg(test)]
+mod scratch;
+
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod exact_child;
 

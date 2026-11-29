@@ -71,28 +71,110 @@ fn storage_held(arena: &BufferArena<TestPlatform>) -> (u32, u32) {
     (arena.report(READ).storage, arena.report(WRITE).storage)
 }
 
-#[test]
-fn a_report_only_timeout_retains_every_command_and_bounds_admission() {
+/// Polls a report-only run makes while the script completes nothing.
+const QUIET_POLLS: usize = 2;
+
+/// The scripted device's own account: the callbacks it ran so far and the accepted commands it still owes one.
+fn device_account() -> (usize, usize) {
+    SCRIPT.with_borrow(|script| (script.origins.len(), script.queued.len()))
+}
+
+/// The driver's staging counts: accepted records, staged terminals, certified terminals and stray callbacks.
+fn staging_counts(
+    table: &mut CommandTable<'_, SpdkDisk<'_, Scripted>>,
+) -> (usize, usize, usize, u64) {
+    let witness = table.driver_witness();
+    (
+        witness.accepted,
+        witness.staged,
+        witness.certified,
+        witness.strays,
+    )
+}
+
+/// Holds one accepted read and one accepted write on a depth-2 table, reports a timeout for command ID
+/// `report` when it names one, and polls [`QUIET_POLLS`] times while the script completes nothing. After
+/// each quiet poll both commands keep their evidence and their buffers, the driver holds two accepted
+/// records and no terminal, and the device ran no callback. A third submit refuses `TableFull` with nothing
+/// abandoned. The device then completes both commands: one poll delivers one successful `Read` and one
+/// successful `Written` from two device callbacks, dropping them returns both buffers, and a further poll
+/// delivers nothing. The driver's timeout record names `report` once from the report to the end, or stays
+/// empty with no report.
+fn quiet_polls_end_no_command(address: &str, report: Option<u16>) {
     let arena = arena();
-    let (mut table, tokens) = outstanding(&arena, "scripted:report-only-timeout");
+    let (mut table, tokens) = outstanding(&arena, address);
     let before = tokens.map(|token| table.evidence(token).unwrap());
+    let callbacks = device_account().0;
     assert_eq!(
         before.map(|evidence| (evidence.operation, evidence.accepted)),
-        [(Operation::Read, true), (Operation::Write, true)]
+        [(Operation::Read, true), (Operation::Write, true)],
+        "premise: the table holds one accepted read and one accepted write"
     );
-    SCRIPT.with_borrow_mut(|script| script.poll.extend([(0, false), (0, false)]));
-    table.driver().report_timeout(7);
-    let mut out = Vec::with_capacity(2);
-    assert_eq!(table.poll(&mut out).delivered, 0);
-    assert_eq!(table.poll(&mut out).delivered, 0);
-    let (reports, last) = table.driver().timeouts();
-    assert_eq!((reports, last.map(|(_, cid)| cid)), (1, Some(7)));
     assert_eq!(
-        tokens.map(|token| table.evidence(token)),
-        before.map(Some),
-        "a timeout report changes no command's custody"
+        storage_held(&arena),
+        (1, 1),
+        "premise: storage holds one buffer of each pool"
     );
-    assert_eq!(storage_held(&arena), (1, 1));
+    assert_eq!(
+        staging_counts(&mut table),
+        (2, 0, 0, 0),
+        "premise: the driver holds two accepted records and no terminal"
+    );
+    assert_eq!(
+        device_account().1,
+        2,
+        "premise: the scripted device owes two callbacks"
+    );
+    assert_eq!(
+        table.driver().timeouts(),
+        (0, None),
+        "premise: no timeout is recorded yet"
+    );
+
+    SCRIPT.with_borrow_mut(|script| script.poll.extend([(0, false); QUIET_POLLS]));
+    if let Some(cid) = report {
+        table.driver().report_timeout(cid);
+    }
+    let recorded = report.map_or((0, None), |cid| (1, Some(cid)));
+    let (reports, last) = table.driver().timeouts();
+    assert_eq!(
+        (reports, last.map(|(_, cid)| cid)),
+        recorded,
+        "the callback records the report: the count and the command ID it named"
+    );
+
+    let mut out = Vec::with_capacity(8);
+    for poll in 1..=QUIET_POLLS {
+        assert_eq!(
+            table.poll(&mut out).delivered,
+            0,
+            "quiet poll {poll}: the device completed nothing"
+        );
+        assert!(out.is_empty(), "quiet poll {poll}: {out:?}");
+        assert_eq!(
+            tokens.map(|token| table.evidence(token)),
+            before.map(Some),
+            "quiet poll {poll}: a timeout report changes no command's custody"
+        );
+        assert_eq!(
+            storage_held(&arena),
+            (1, 1),
+            "quiet poll {poll}: storage keeps one buffer of each pool"
+        );
+        assert_eq!(
+            staging_counts(&mut table),
+            (2, 0, 0, 0),
+            "quiet poll {poll}: the driver's (accepted, staged, certified, strays)"
+        );
+        assert_eq!(
+            device_account(),
+            (callbacks, 2),
+            "quiet poll {poll}: the device ran no callback and owes two"
+        );
+    }
+    let (reports, last) = table.driver().timeouts();
+    assert_eq!((reports, last.map(|(_, cid)| cid)), recorded);
+
     let refused = table
         .submit_read(
             arena.acquire(READ).unwrap(),
@@ -105,10 +187,61 @@ fn a_report_only_timeout_retains_every_command_and_bounds_admission() {
         "the retained commands bound admission; no DeviceGone is inferred"
     );
     drop(refused);
+
     assert_eq!(table.poll(&mut out).delivered, 2);
-    assert!(matches!(out[0], Terminal::Read { token, .. } if token == tokens[0]));
-    assert!(matches!(out[1], Terminal::Written { token, .. } if token == tokens[1]));
+    assert_eq!(out.len(), 2, "each terminal arrives once: {out:?}");
+    assert!(
+        matches!(out[0], Terminal::Read { token, status: DeviceStatus::Nvme(0), .. } if token == tokens[0]),
+        "{:?}",
+        out[0]
+    );
+    assert!(
+        matches!(out[1], Terminal::Written { token, status: DeviceStatus::Nvme(0), .. } if token == tokens[1]),
+        "{:?}",
+        out[1]
+    );
+    assert_eq!(
+        device_account(),
+        (callbacks + 2, 0),
+        "both terminals come from device callbacks, one for each command"
+    );
     assert_eq!(tokens.map(|token| table.evidence(token)), [None, None]);
+    out.clear();
+    assert_eq!(
+        storage_held(&arena),
+        (0, 0),
+        "the dropped terminals return both buffers"
+    );
+
+    assert_eq!(
+        table.poll(&mut out).delivered,
+        0,
+        "no terminal follows the two"
+    );
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(
+        staging_counts(&mut table),
+        (0, 0, 0, 0),
+        "at the end the driver holds no record, no terminal and no stray"
+    );
+    let (reports, last) = table.driver().timeouts();
+    assert_eq!(
+        (reports, last.map(|(_, cid)| cid)),
+        recorded,
+        "the timeout record at the end is the one the report left"
+    );
+}
+
+#[test]
+fn a_report_only_timeout_retains_every_command_and_bounds_admission() {
+    quiet_polls_end_no_command("scripted:report-only-timeout", Some(7));
+}
+
+/// Without a timeout report the same steps keep the same custody and record no report, so the report adds
+/// the record alone.
+#[test]
+fn quiet_polls_without_a_timeout_report_keep_every_command_and_record_no_report() {
+    quiet_polls_end_no_command("scripted:no-timeout-report", None);
 }
 
 #[test]

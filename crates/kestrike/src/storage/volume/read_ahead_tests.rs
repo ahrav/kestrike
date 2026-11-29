@@ -299,13 +299,13 @@ fn four_commands_held(
 
 /// One read event as the caller saw it: a chunk's payload range and bytes, or a Done's read and status.
 #[derive(Debug, PartialEq, Eq)]
-enum Seen {
+pub(super) enum Seen {
     Chunk(std::ops::Range<u64>, Vec<u8>),
     Done(ReadOp, ReadStatus),
 }
 
 /// Moves every event of `out` onto `trace`, in delivery order, copying each chunk's bytes before dropping the chunk returns its buffer.
-fn record_events(out: &mut Vec<ReadEvent<'_>>, trace: &mut Vec<Seen>) {
+pub(super) fn record_events(out: &mut Vec<ReadEvent<'_>>, trace: &mut Vec<Seen>) {
     trace.extend(out.drain(..).map(|event| match event {
         ReadEvent::Chunk { range, chunk, .. } => Seen::Chunk(range, chunk.bytes().to_vec()),
         ReadEvent::Done { op, status, .. } => Seen::Done(op, status),
