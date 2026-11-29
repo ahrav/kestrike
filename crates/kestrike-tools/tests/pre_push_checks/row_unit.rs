@@ -331,9 +331,11 @@ fn a_second_push_waits_until_the_first_push_s_worktree_is_removed() {
 fn a_signal_while_the_row_s_cargo_runs_ends_its_group_and_frees_the_lock() {
     let mut fx = Fixture::new();
     fx.set("STUB_HOLD", "1");
+    fx.set("STUB_LEAVE", "group");
     let (held, head) = row(&fx);
     let (tool, errors) = start(&fx, &fx.top, &Fixture::input(&[(&head, &held)]));
     let leader = process_id(&fx.logged(".leader"));
+    let member = process_id(&fx.logged(".left"));
     let probe = opened(&fx);
     assert!(
         !locked(&probe),
@@ -341,7 +343,13 @@ fn a_signal_while_the_row_s_cargo_runs_ends_its_group_and_frees_the_lock() {
     );
     signal(tool.id(), libc::SIGTERM);
     let run = finished(tool);
+    let stopped = waited(|| !running(member));
+    fs::write(fx.logged(".release"), "").expect("a member that still runs is released");
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", errors.text());
+    assert!(
+        stopped,
+        "a process that the row's cargo started in its group ends with the group"
+    );
     assert!(group_ended(leader), "the row's cargo ends");
     assert!(locked(&probe), "the lock is free once the tool has ended");
     assert_eq!(fx.worktrees(), 1);
@@ -582,7 +590,9 @@ fn a_configuration_entry_planted_while_the_push_waits_fails_the_row_once_it_hold
         errors.whole().contains(&format!(
             "failed: {HOST_STOP_RUN}: another user owns or can write {}, and so can configure Cargo \
              or rustup in the tip's worktree",
-            planted.display()
+            fs::canonicalize(&planted)
+                .expect("the planted entry resolves")
+                .display()
         )),
         "{}",
         errors.whole()

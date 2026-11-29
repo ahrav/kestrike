@@ -86,10 +86,19 @@ fn runs(fx: &Fixture, head: &str, held: &str) -> String {
     run.stderr
 }
 
+fn real(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => fs::canonicalize(parent)
+            .unwrap_or_else(|error| panic!("{}: {error}", parent.display()))
+            .join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
 fn foreign(paths: &[&Path]) -> String {
     let named: Vec<String> = paths
         .iter()
-        .map(|path| path.display().to_string())
+        .map(|path| real(path).display().to_string())
         .collect();
     format!(
         "another user owns or can write {}, and so can configure Cargo or rustup in the tip's \
@@ -103,8 +112,8 @@ fn wider(path: &Path, top: &Path) -> String {
     format!(
         "its group or other users can write {}, and the checkout's top {} gives them no such \
          access; clear the write bits that the top lacks from each named path",
-        path.display(),
-        top.display()
+        real(path).display(),
+        real(top).display()
     )
 }
 
@@ -590,8 +599,8 @@ fn a_target_of_another_group_than_the_top_s_fails_the_row() {
         let reason = format!(
             "another group than that of the checkout's top {} holds {}; give each named path the \
              top's group",
-            fx.top.display(),
-            at.display()
+            real(&fx.top).display(),
+            real(&at).display()
         );
         refused(&fx, &head, &held, &reason);
         std::os::unix::fs::chown(&at, None, Some(own)).expect("the group is set");
@@ -607,7 +616,7 @@ fn a_top_that_other_users_can_write_fails_the_row() {
         set_mode(&fx.top, wide);
         let reason = format!(
             "every user can write the checkout's top {}; clear its write bit for other users",
-            fx.top.display()
+            real(&fx.top).display()
         );
         refused(&fx, &head, &held, &reason);
     }
@@ -643,7 +652,7 @@ fn a_linked_target_is_judged_by_the_route_to_it_as_by_its_physical_lineage() {
     set_mode(&fx.top, 0o777);
     let reason = format!(
         "every user can write the checkout's top {}; clear its write bit for other users",
-        fx.top.display()
+        real(&fx.top).display()
     );
     refused(&fx, &head, &held, &reason);
     set_mode(&fx.top, 0o700);
@@ -672,7 +681,7 @@ fn a_worktree_inside_the_build_directory_fails_the_row() {
     let reason = format!(
         "stands inside the build directory {}, where Cargo records a source file by its path; \
          make {} a directory of its own beside pre-push.d\n",
-        target.display(),
+        real(&target).display(),
         target.join("tools").display()
     );
     assert!(stderr.ends_with(&reason), "{stderr}");
@@ -728,7 +737,7 @@ fn a_tip_whose_lockfile_is_a_link_fails_the_row_before_cargo_starts() {
 fn unallowed(paths: &[&Path], top: &Path) -> String {
     let named: Vec<String> = paths
         .iter()
-        .map(|path| path.display().to_string())
+        .map(|path| real(path).display().to_string())
         .collect();
     format!(
         "its group can write {}, and the row passes a group's write bit on a Cargo or rustup entry \
@@ -737,7 +746,7 @@ fn unallowed(paths: &[&Path], top: &Path) -> String {
          and no mount point, under a top that gives that group write and search access, is not \
          sticky and has no access list; clear the group write bit of each named path",
         named.join(", "),
-        top.display()
+        real(top).display()
     )
 }
 
@@ -746,7 +755,7 @@ fn barred(top: &Path) -> String {
         "the checkout's top {} gives its group write access and is sticky or gives that group no \
          search access; clear the sticky bit and give the group search access, or clear the \
          group's write bit",
-        top.display()
+        real(top).display()
     )
 }
 
