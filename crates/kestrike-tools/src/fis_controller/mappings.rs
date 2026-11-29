@@ -1,7 +1,7 @@
 //! [`mapped_volume`] reads the target volume from the mappings file `KESTRIKE_MAPPINGS` names.
 
 use std::ffi::OsStr;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -55,13 +55,14 @@ pub fn mapped_volume(mappings: Option<&OsStr>) -> Result<Text, Rejected> {
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, SystemError> {
-    read_closing(path, close)
+    read_closing(path, File::metadata, close)
 }
 
 /// `read_closing` opens `path`, reads it through the open descriptor and then hands the file to `close`.
 /// A failed close takes the place of the read's outcome, its error naming no file.
 fn read_closing(
     path: &Path,
+    metadata: impl FnMut(&File) -> io::Result<Metadata>,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<Vec<u8>, SystemError> {
     let mut file = OpenOptions::new()
@@ -69,18 +70,25 @@ fn read_closing(
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
         .map_err(|error| SystemError::of(&error, &[path]))?;
-    let read = contents(&mut file, path);
+    let read = contents(&mut file, path, metadata);
     close(file).map_err(|error| SystemError::of(&error, &[]))?;
     read
 }
 
 /// `contents` refuses a file that is no regular file by its open descriptor, then makes one read of up to
 /// [`MAPPINGS_BYTES`] plus one bytes.
-fn contents(file: &mut File, path: &Path) -> Result<Vec<u8>, SystemError> {
-    let regular = file
-        .metadata()
-        .map_err(|error| SystemError::of(&error, &[]))?
-        .is_file();
+fn contents(
+    file: &mut File,
+    path: &Path,
+    mut metadata: impl FnMut(&File) -> io::Result<Metadata>,
+) -> Result<Vec<u8>, SystemError> {
+    let regular = loop {
+        match metadata(file) {
+            Ok(metadata) => break metadata.is_file(),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(SystemError::of(&error, &[])),
+        }
+    };
     if !regular {
         return Err(SystemError::worded(
             Some(libc::EINVAL),
