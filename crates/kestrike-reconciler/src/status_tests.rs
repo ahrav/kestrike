@@ -110,6 +110,7 @@ fn status() -> ZoneStatus {
             store: true,
         },
         unnamed: None,
+        gate: None,
         tick: 5,
         started_us: 10,
     }
@@ -144,7 +145,7 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(
         rendered,
         json!({
-            "format": 2, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 3, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "directory_version": 7, "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
             "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1,
@@ -152,6 +153,7 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
             "verdicts": { "live": 1, "lost": 3, "conflict": 0, "unknown": 2 },
             "complete": { "reports": false, "instances": true, "volumes": false, "store": true },
             "unnamed_volumes": null,
+            "gate": null,
             "shards": [no_candidate, enrolling, replacing, directory, store, succession],
         })
     );
@@ -475,5 +477,52 @@ fn a_link_at_a_staged_name_keeps_its_target_bytes() {
             fs::read(scratch.path().join(SEALED)).unwrap(),
             sealed.as_bytes()
         );
+    }
+}
+
+/// The deploy gate renders its state and reason under their variant names, a gate with no reason writes `null` for
+/// the reason, and a tick with no gate writes `null`.
+#[test]
+fn the_gate_renders_its_state_and_reason_and_null_without_one() {
+    use kestrike::failover::rollout::{Reason, State};
+    let mut status = status();
+    for (gate, rendered) in [
+        (None, Value::Null),
+        (
+            Some((State::Idle, None)),
+            json!({ "state": "Idle", "reason": null }),
+        ),
+        (
+            Some((State::Halted, Some(Reason::ProgressUnverified))),
+            json!({ "state": "Halted", "reason": "ProgressUnverified" }),
+        ),
+    ] {
+        status.gate = gate;
+        let document = document(&status, &context(StoreAlarm::Clear));
+        assert_eq!(document["gate"], rendered, "{gate:?}");
+    }
+}
+
+/// The service's sources open no deploy phase and call no actuation step: the binary surveys only.
+#[test]
+fn the_service_opens_no_deploy_phase_and_calls_no_actuation() {
+    let sources = [
+        include_str!("main.rs"),
+        include_str!("run.rs"),
+        include_str!("lib.rs"),
+        include_str!("cli.rs"),
+        include_str!("sources.rs"),
+        include_str!("status.rs"),
+        include_str!("state.rs"),
+    ];
+    for source in sources {
+        for call in [
+            ".actuate(",
+            ".open_deploy(",
+            ".rebuild_deploy(",
+            ".command(",
+        ] {
+            assert!(!source.contains(call), "{call}");
+        }
     }
 }

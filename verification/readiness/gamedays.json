@@ -25,7 +25,7 @@
     {"clause": "the ordinary enrollment path restores a standby for each moved shard within the re-enrollment drain", "bound": "re-enrollment-drain", "items": ["planned-handoff-staging"]}
    ],
    "injection": {"action": "a planned-handoff request for one shard, then for each shard of one host", "profile": null},
-   "oracle": {"reach": "the shard records read before submission name each target as its shard's standby and show that the first phase's plan holds exactly one shard, that the selected host owns at least one shard and that the second phase's plan equals the set it owns, and a first phase of another size, a host that owns none or a plan that omits one failed to inject; the drill's own submission log names each shard of the run plan with its target and the time its signed handoff request went out", "expected": "each shard of the run plan moves: the outgoing owner's own record shows its admission stop, cut publication, emission stop and acknowledged transfer write in that order; the shard record then names the target as owner and no standby at an unchanged generation and volume with the attempt counter consumed once; the target's acknowledged restart bump follows the transfer write and precedes its first admission, and each of the filled package's witness keys from the certified pre-fault cut, at least one per shard, is first hit on the target with its recorded bytes and no origin request for that key before the hit, the first within the planned-handoff dark time; a new standby is enrolled within the re-enrollment drain; no host of the run plan is suspected or taken over; the provider's audit log lists no CreateVolume call by the reconciler principal over the run; a shard of the run plan left unmoved is a disproof; over the run each shard's record history names one owner per attempt, and the hosts' activation records show no two hosts activating one tenure of a shard, a host whose activation records are missing leaving the clause unobserved"},
+   "oracle": {"reach": "the shard records read before each submission name its target as its shard's standby, and those read before the first submission show that the first phase's plan holds exactly one shard, that the selected host owns at least one shard and that the second phase's plan equals the set it owns, and a first phase of another size, a host that owns none or a plan that omits one failed to inject; the drill's own submission log names each shard of the run plan with its target and the time its signed handoff request went out, the first phase's request before every request of the second", "expected": "each shard of the run plan moves: the outgoing owner's own record shows its admission stop, cut publication, emission stop and acknowledged transfer write in that order; the shard record then names the target as owner and no standby at an unchanged generation and volume with the attempt counter consumed once; the target's acknowledged restart bump follows the transfer write and precedes its first admission, and each of the filled package's witness keys from the certified pre-fault cut, at least one per shard, is first hit on the target with its recorded bytes and no origin request for that key before the hit, the first within the planned-handoff dark time; a new standby is enrolled within the re-enrollment drain; no host of the run plan is suspected or taken over; the provider's audit log lists no CreateVolume call by the reconciler principal over the run; a shard of the run plan left unmoved is a disproof; over the run each shard's record history names one owner per attempt, and the hosts' activation records show no two hosts activating one tenure of a shard, a host whose activation records are missing leaving the clause unobserved"},
    "guardrail": [
     "any generation change",
     "any CreateVolume by the reconciler principal",
@@ -34,16 +34,20 @@
     "a standby takeover of a shard of the run plan",
     "two hosts activating one tenure of a shard"
    ],
-   "restoration": {"class": "persistent-manual", "steps": "the moved shards keep their new owners; a shard returns only by a planned handoff once ordinary enrollment names its former owner as standby. On an abort, an operator stops the reconciler's actuation and reads the store's replacement receipts and shard records before any restart."},
+   "restoration": {"class": "persistent-manual", "steps": "the moved shards keep their new owners; a shard returns only by a planned handoff once ordinary enrollment names its former owner as standby. On an abort, an operator first stops the deploy dispatch at the deployment controller for the whole zone, so that the controller sends no further command, and then stops the reconciler's actuation; the deploy gate stops with it: the gate ticks only inside the loop's actuation, so it admits and delivers nothing more and decides no command. A handoff command the controller sent before its stop still waits in the loop's queue until a deploy phase decides it: the operator lists every handoff command the controller sent with the decision read for it, and a command with no decision read counts as queued. The operator reads each admitted handoff's outcome on its owner's report and the store's replacement receipts and shard records before any restart; a request already sent to its owner is outside the gate's reach and can still transfer ownership after that read. The admitted handoffs stay unreleased meanwhile. The reconciler's actuation starts again only after those reads, with no sent command left queued (a restart of the reconciler's process keeps no queue) and with dispatch still stopped; an operator then abandons each handoff that has not verified at the deploy gate (`Abandon`) under RB-emergency-stop's decision authority, with its approver unless its EMERGENCY-BYPASS holds. A handoff that verifies at the gate after actuation starts again, and so is not abandoned, is accounted for by its verification, read on the gate's record, before dispatch starts again. Deploy dispatch in the zone stays stopped until each abandoned action is accounted for (RB-emergency-stop step 4)."},
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
     "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "the planned-handoff request command and its signer: TBD - BLOCKS EXECUTION",
-    "the cooperative transfer of D19 and the restart arm of D20 (milestone M5, #279) in the staging build: TBD - BLOCKS EXECUTION"
+    "the cooperative transfer of D19 and the restart arm of D20 (milestone M5, #279) in the staging build: TBD - BLOCKS EXECUTION",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
+    "the handoff request's deadline `{handoff_deadline}`, named in the filled package: TBD - BLOCKS EXECUTION",
+    "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
-   "runbooks": [],
-   "items": ["planned-handoff-staging", "planned-handoff-staging-safety"]
+   "runbooks": ["RB-handoff"],
+   "items": ["planned-handoff-staging", "planned-handoff-staging-safety"],
+   "judge": null
   },
   {
    "id": "GD-2",
@@ -79,10 +83,13 @@
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
     "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
-    "a staging fleet that keeps the arbiter's quorum of placement partitions with live probers besides the hosts the run stops: TBD - BLOCKS EXECUTION"
+    "a staging fleet that keeps the arbiter's quorum of placement partitions with live probers besides the hosts the run stops: TBD - BLOCKS EXECUTION",
+    "the run's evidence is bound to sources its judge can check: the zone's hosts and shards from an inventory outside the filled package, each log's collection marks from the log's producer, and the record's revision and date from the build's own identity: TBD - BLOCKS EXECUTION",
+    "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": [],
-   "items": ["host-loss-multi-shard-staging", "host-loss-multi-shard-staging-safety"]
+   "items": ["host-loss-multi-shard-staging", "host-loss-multi-shard-staging-safety"],
+   "judge": "scripts/gameday-judge.py"
   },
   {
    "id": "GD-3",
@@ -115,10 +122,12 @@
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "the attachment-end steps of milestone M4 in the staging build, which the new standby's attach needs once the volume has held MAX_ATTACHED attaches: TBD - BLOCKS EXECUTION",
     "the detector's self-suspicion threshold for the staging fleet above the two hosts the run stops: TBD - BLOCKS EXECUTION",
-    "a staging fleet that keeps the arbiter's quorum of placement partitions with live probers besides the hosts the run stops: TBD - BLOCKS EXECUTION"
+    "a staging fleet that keeps the arbiter's quorum of placement partitions with live probers besides the hosts the run stops: TBD - BLOCKS EXECUTION",
+    "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": [],
-   "items": ["owner-standby-loss-staging", "owner-standby-loss-staging-safety"]
+   "items": ["owner-standby-loss-staging", "owner-standby-loss-staging-safety"],
+   "judge": null
   },
   {
    "id": "GD-4",
@@ -147,25 +156,32 @@
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
     "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
-    "the detector's self-suspicion threshold for the staging fleet, by default 3 under #255 O-2, two partitions that hold one tracked host fewer than it and exactly as many, and the arbiter's quorum of further partitions with live probers in each phase: TBD - BLOCKS EXECUTION"
+    "the detector's self-suspicion threshold for the staging fleet, by default 3 under #255 O-2, two partitions that hold one tracked host fewer than it and exactly as many, and the arbiter's quorum of further partitions with live probers in each phase: TBD - BLOCKS EXECUTION",
+    "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": [],
-   "items": ["partition-loss-staging", "partition-loss-staging-safety"]
+   "items": ["partition-loss-staging", "partition-loss-staging-safety"],
+   "judge": null
   },
   {
    "id": "GD-5",
    "mode": "rehearsal",
    "class": "az-loss-return",
-   "claim": "stopping and returning one AZ leaves its shards dark or origin-served until return, then each restarts, fences coverage before any admission and loads warm",
-   "not_claimed": ["a real AZ outage", "a store outage in the same AZ"],
+   "claim": "stopping and returning one AZ leaves its shards dark or origin-served until return, then each restarts on its recorded owner or is taken over by a host of the AZ that returned before the shard's owner, in an earlier batch or within one start act of an attach cycle, fences coverage before any admission and loads warm",
+   "not_claimed": [
+    "a real AZ outage",
+    "a store outage in the same AZ",
+    "the loop's own keeping of volumes through a zone's loss and return with no operator hold",
+    "the origin load of a return that starts every host at once"
+   ],
    "hypothesis": [
     {"clause": "while the AZ is down, no shard of it is served by another AZ", "bound": null, "items": ["az-loss-return-staging"]},
     {"clause": "no volume is created, no generation changes and each shard has one owner per tenure through the outage and the return", "bound": null, "items": ["az-loss-return-staging-safety"]},
-    {"clause": "on return, each shard restarts, fences coverage before its first admission and serves warm at an unchanged generation", "bound": null, "items": ["az-loss-return-staging"]},
+    {"clause": "on return, each shard restarts on its recorded owner or is taken over by a host of the AZ that returned before the shard's owner, in an earlier batch or within one start act of an attach cycle, fences coverage before its first admission and serves warm at an unchanged generation", "bound": null, "items": ["az-loss-return-staging"]},
     {"clause": "during the return, the zone's origin request rate above its baseline before the injection stays within the origin-load budget", "bound": "origin-load", "items": ["az-loss-return-staging"]}
    ],
-   "injection": {"action": "stop every instance of one staging AZ, then start them again", "profile": null},
-   "oracle": {"reach": "the shard records read before the stop name hosts of the AZ as owners of at least one shard, and an AZ that owns none failed to inject; the control plane reports every instance of the AZ stopped at once before the first start request, and then every instance running", "expected": "while the AZ is down, serving-side logs show no host outside it serving its shards, no record names an owner outside it for them and the provider lists no volume created; after the return each shard of the AZ restarts, its first admission follows its coverage fence, each of the filled package's witness keys from the certified pre-fault cut, at least one per shard, is first hit on it with its recorded bytes and no origin request for that key before the hit, and it serves at its recorded generation; during the return the zone's origin request rate above its baseline, measured over a window the filled package names that ends before the stop, stays within the origin-load budget; the provider's audit log lists no CreateVolume call by the reconciler principal over the run; a shard of the AZ that never restarts is a disproof; over the run each shard's record history names one owner per attempt, and the hosts' activation records show no two hosts activating one tenure of a shard, a host whose activation records are missing leaving the clause unobserved"},
+   "injection": {"action": "stop every instance of one staging AZ, then return it as RB-zone-return does: set the operator zone hold by RB-zone-hold before the first start, start the AZ's instances in batches of the size the filled package pins, one partition before the next and each batch's restarts verified before the next batch starts, and clear the hold by RB-zone-hold after the last batch", "profile": null},
+   "oracle": {"reach": "the shard records read before the stop name hosts of the AZ as owners of at least one shard, and an AZ that owns none failed to inject; the control plane reports every instance of the AZ stopped at once before the first start request, and then every instance running; the reconciler status read after the last stop and before the first start request shows `holds.operator` true, and so does the status read before the first start request of every later batch; the control plane's log shows the start requests in batches of the size the filled package pins, no batch holding instances of two partitions and no batch of a partition after a batch of a later one, so that each partition's batches stand together; the host reports show every restart of a batch verified as RB-zone-return step 4 reads it before the first start request of the next batch; and the reconciler status read after the last batch is verified shows `holds.operator` false; the run keeps the volume records RB-zone-return step 2 read before each batch, and the control plane's log shows, within each batch, each shard owner's start request, and the host reports that owner's restart verified as RB-zone-return step 4 reads it, before the start request of any host of the batch that those records list with a live attach of the shard's volume, except among the hosts of an attach cycle by those records, which share one start request; a return with no hold set before the first start request of any batch, or one whose start requests do not keep those batches and that order, or the order within a batch, failed to inject", "expected": "while the AZ is down, serving-side logs show no host outside it serving its shards, no record names an owner outside it for them and the provider lists no volume created; after the return each shard of the AZ restarts on its recorded owner, or is taken over at its recorded volume and generation by a host of the AZ that returned before the shard's owner, in an earlier batch or within one start act of an attach cycle, as RB-zone-return step 3 accepts it (the new owner's entry reads `entries.recovery.kind` `takeover`, `entries.recovery.outcome` `completed` and `entries.serving` `serving`); its first admission follows its coverage fence, each of the filled package's witness keys from the certified pre-fault cut, at least one per shard, is first hit on it with its recorded bytes and no origin request for that key before the hit, and it serves at its recorded generation; during the return the zone's origin request rate above its baseline, measured over a window the filled package names that ends before the stop, stays within the origin-load budget; the provider's audit log lists no CreateVolume call by the reconciler principal over the run; a shard of the AZ that neither restarts nor is taken over that way is a disproof; over the run each shard's record history names one owner per attempt, and the hosts' activation records show no two hosts activating one tenure of a shard, a host whose activation records are missing leaving the clause unobserved"},
    "guardrail": [
     "any generation change",
     "any CreateVolume by the reconciler principal",
@@ -174,14 +190,18 @@
     "the zone's origin request rate above its baseline past the origin-load budget during the return",
     "two hosts activating one tenure of a shard"
    ],
-   "restoration": {"class": "persistent-manual", "steps": "an operator starts every instance of the AZ. On an abort, an operator stops the reconciler's actuation and reads the store's replacement receipts and shard records before any restart."},
+   "restoration": {"class": "persistent-manual", "steps": "an operator starts every instance of the AZ that is still stopped, in RB-zone-return's batches, and clears the operator zone hold by RB-zone-hold's two-person step, reading `holds.operator` false in the next status. On an abort, an operator stops the reconciler's actuation and reads the store's replacement receipts and shard records before any restart. Once those reads show no replacement in progress, the operator starts the reconciler's actuation again with the operator zone hold in place: the hold the drill set while it still stands, or otherwise (an abort before the drill set it or after it cleared it) the hold the operator sets by RB-zone-hold's directory edit before that start. The first status after the start reads `holds.operator` true, and the operator follows RB-control-plane's checks after a restart. The hold stays until RB-zone-hold's two-person step clears it, read as `holds.operator` false in the next status the running reconciler publishes."},
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
     "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
-    "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION"
+    "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
+    "the instance start path and the return batch size of RB-zone-return step 3, named in the filled package: TBD - BLOCKS EXECUTION",
+    "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
-   "runbooks": [],
-   "items": ["az-loss-return-staging", "az-loss-return-staging-safety"]
+   "runbooks": ["RB-zone-hold", "RB-zone-return"],
+   "items": ["az-loss-return-staging", "az-loss-return-staging-safety"],
+   "judge": null
   },
   {
    "id": "GD-6",
@@ -199,18 +219,22 @@
     {"clause": "no INVALIDATE is acknowledged while the store is unavailable, no generation changes and each shard has one owner per tenure", "bound": null, "items": ["store-outage-staging-safety"]},
     {"clause": "after the outage, each held write resolves through its own exact-version path: a commit at the version it read, a condition refusal that grants nothing, or, for an unknown outcome, a reread or a same-host restart", "bound": null, "items": ["store-outage-staging"]}
    ],
-   "injection": {"action": "deny the store principal by an IAM policy, then, once the probe succeeds again, drop the store's network path; in each phase, once the probe shows the outage, make a checkpoint publication due and submit one ownership write and one INVALIDATE by the run plan's method", "profile": null},
-   "oracle": {"reach": "the provider's audit log records the policy attachment, its detachment, then the route change and its restoration, and between the detachment and the route change a probe from every host of the target zone succeeds; from every host of the target zone, in the deny phase a probe with the store principal is refused, and in the drop phase a probe over the store client's path fails or times out; in each phase, after the probe showed the outage and before restoration, the drill's own client log records its requests for the filled package's witness keys from the certified pre-fault cut, its submission log records the ownership write and the INVALIDATE it submitted, and an owner's own record shows the checkpoint publication the drill made due; each host's store-client records show no zone peer's successful shard-record read following any host's first failed read by more than the withhold margin; a run that misses a request, a submission, the due publication or that condition failed to inject", "expected": "each of the drill's requests for a witness key is served as a hit with its recorded bytes, and each host's store client records no store request for a hit of a current tenure in either phase; no INVALIDATE is acknowledged during either phase, and no ownership write submitted after the probe shows the outage, the drill's own included, commits until it ends; in each phase the due checkpoint's cut is recorded, and neither the store's checkpoint pointer nor the host's publication acknowledgment advances while the outage holds; afterwards each held write and the held publication end in a commit at the version they read, a condition refusal that grants nothing, or, for an unknown outcome, a reread or a same-host restart; over the run each shard's record history names one owner per attempt, and the hosts' activation records show no two hosts activating one tenure of a shard, a host whose activation records are missing leaving the clause unobserved"},
+   "injection": {"action": "deny the store principal by an IAM policy, then, once the probe succeeds again, drop the store's network path; in each phase, once the probe shows the outage, make a checkpoint publication due, make one owner's restart reach its attempt bump and submit one INVALIDATE by the run plan's method; the restart's record reads, its volume-record reread after Report #1 included, return before the fault reaches it, and its bump is its first store request under the fault, since a restart whose read meets the outage refuses `records` and issues no bump", "profile": null},
+   "oracle": {"reach": "the provider's audit log records the policy attachment, its detachment, then the route change and its restoration, and between the detachment and the route change a probe from every host of the target zone succeeds; from every host of the target zone, in the deny phase a shard-record read probe and a write probe with the store principal are each refused, and in the drop phase a read probe and a write probe over the store client's path each fail or time out, and each host's store-client records show a failed shard-record read inside each phase, so that a fault that refuses or drops writes alone failed to inject; in each phase, after the probe showed the outage and before restoration, the drill's own client log records its requests for the filled package's witness keys from the certified pre-fault cut, its submission log records the restart it drove and the INVALIDATE it submitted, the owner's report shows the restart refused at `bump` with `next` `hold` and store class `refused` in the deny phase and `unknown` in the drop phase, and an owner's own record shows the checkpoint publication the drill made due; the run record states for each phase, from the provider's audit log, whether a write of the store principal committed inside the phase (replies lost) or none reached the store (requests blocked), as a recorded fact and no pass condition; each host's store-client records show no zone peer's successful shard-record read following any host's first failed read by more than the withhold margin; a run that misses a request, a submission, the due publication or that condition failed to inject", "expected": "each of the drill's requests for a witness key is served as a hit with its recorded bytes, and each host's store client records no store request for a hit of a current tenure in either phase; no INVALIDATE is acknowledged during either phase, and no ownership write submitted after the probe shows the outage, the drill's own included, is acknowledged to its writer until it ends, and no host activates a tenure from it; in each phase the due checkpoint's cut is recorded, and the host's publication acknowledgment does not advance while the outage holds; afterwards each held write and the held publication end in a commit at the version they read, a condition refusal that grants nothing, or, for an unknown outcome, a reread or a same-host restart, and a write that committed with its reply lost is adopted only through a reread after the outage ends or ends in a same-host restart, never by acknowledgment during it; over the run each shard's record history names one owner per attempt, and the hosts' activation records show no two hosts activating one tenure of a shard, a host whose activation records are missing leaving the clause unobserved"},
    "guardrail": ["any generation change", "an acknowledged INVALIDATE during the outage", "two hosts activating one tenure of a shard"],
    "restoration": {"class": "persistent-manual", "steps": "an operator removes the deny policy and restores the route, and reads each held write's outcome from the store"},
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
     "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
-    "a method that submits one ownership write and one INVALIDATE under the outage, with its submission log: TBD - BLOCKS EXECUTION"
+    "a method that places each phase's fault between one restart's volume-record reread and its attempt bump and from then on blocks every read and write of every host of the target zone on the store path, and that submits one INVALIDATE under the outage, with its log of the restart it drove and of the submission: TBD - BLOCKS EXECUTION",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
+    "the read of a principal's denied calls, which RB-blocker step S1 uses for a refused write: TBD - BLOCKS EXECUTION",
+    "the supervisor's rerun period, which sets `{restart_wait}` of RB-unknown-write step 4: TBD - BLOCKS EXECUTION"
    ],
-   "runbooks": [],
-   "items": ["store-outage-staging", "store-outage-staging-safety"]
+   "runbooks": ["RB-hold-store", "RB-store-degraded", "RB-unknown-write"],
+   "items": ["store-outage-staging", "store-outage-staging-safety"],
+   "judge": null
   },
   {
    "id": "GD-7",
@@ -241,15 +265,18 @@
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
     "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
-    "a staging fleet that keeps the arbiter's quorum of placement partitions with live probers besides the hosts the run stops: TBD - BLOCKS EXECUTION"
+    "a staging fleet that keeps the arbiter's quorum of placement partitions with live probers besides the hosts the run stops: TBD - BLOCKS EXECUTION",
+    "the read of a principal's denied calls, which RB-control-plane step 2 uses for a denied describe call: TBD - BLOCKS EXECUTION",
+    "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
-   "runbooks": [],
+   "runbooks": ["RB-control-plane"],
    "items": [
     "control-plane-outage-staging",
     "reconciler-stop-staging",
     "control-plane-outage-staging-safety",
     "reconciler-stop-staging-safety"
-   ]
+   ],
+   "judge": null
   },
   {
    "id": "GD-8",
@@ -285,10 +312,13 @@
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "a fault-injection episode that pauses a Multi-Attach volume with the owner and its standby attached, and several volumes in one episode, which the fis-multi-attach gate waits on (#292, #47); the fis-pause profile admits a single-attachment target only, so the run waits on a pause profile that admits a Multi-Attach target, which this package then names: TBD - BLOCKS EXECUTION",
     "the planned-handoff request command and its signer: TBD - BLOCKS EXECUTION",
-    "the restart arm of D20 (milestone M5, #279) and the D28 health and standby-planning rule in the staging build: TBD - BLOCKS EXECUTION"
+    "the restart arm of D20 (milestone M5, #279) and the D28 health and standby-planning rule in the staging build: TBD - BLOCKS EXECUTION",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
+    "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
-   "runbooks": [],
-   "items": ["volume-impairment-hold-staging", "volume-impairment-hold-staging-safety"]
+   "runbooks": ["RB-hold-device"],
+   "items": ["volume-impairment-hold-staging", "volume-impairment-hold-staging-safety"],
+   "judge": null
   },
   {
    "id": "GD-9",
@@ -316,10 +346,12 @@
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
     "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
-    "a staging zone whose census cap is fixed for the run, named in the filled package: TBD - BLOCKS EXECUTION"
+    "a staging zone whose census cap is fixed for the run, named in the filled package: TBD - BLOCKS EXECUTION",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION"
    ],
-   "runbooks": [],
-   "items": ["census-full-staging"]
+   "runbooks": ["RB-census"],
+   "items": ["census-full-staging"],
+   "judge": null
   },
   {
    "id": "GD-10",
@@ -349,35 +381,42 @@
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
     "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
-    "the attachment-end steps of milestone M4 in the staging build: TBD - BLOCKS EXECUTION"
+    "the attachment-end steps of milestone M4 in the staging build: TBD - BLOCKS EXECUTION",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
+    "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
-   "runbooks": [],
-   "items": ["attach-slots-exhausted-staging", "attach-slots-exhausted-staging-safety"]
+   "runbooks": ["RB-attach-slots"],
+   "items": ["attach-slots-exhausted-staging", "attach-slots-exhausted-staging-safety"],
+   "judge": null
   },
   {
    "id": "GD-11",
    "mode": "tabletop",
    "class": "unknown-write",
-   "claim": "operators walk an unknown outcome of a takeover and of a transfer write through the runbook and reach the restart path",
+   "claim": "operators walk an unknown outcome of a takeover and of a transfer write through the runbook and reach the step the reread record decides",
    "not_claimed": [
     "a live unknown write, which staging cannot produce on purpose",
-    "how the system behaves, which the fleet world judges"
+    "how the system behaves, which the fleet world judges",
+    "a fleet run of the writer's return to its standby wait after a takeover write that did not commit: the simulated fleet does not deliver the repeated nomination yet (#287), so that expected choice rests on the production agent's rule (`host::stand_by`, `Takeover::next`)"
    ],
    "hypothesis": [
     {"clause": "the operator issues no device command after an unknown write", "bound": null, "items": ["unknown-write-tabletop"]},
-    {"clause": "the operator continues only through the restart the reread record decides: the writer's same-host restart, or, when the reread after a transfer write names the target, the withdrawn owner's exit and the target's own restart", "bound": null, "items": ["unknown-write-tabletop"]},
+    {"clause": "the operator continues only through the step the reread record decides: the writer's same-host restart when the reread names the writer owner, the writer's return to its standby wait when the reread after a takeover write still names the predecessor owner and the writer standby, or, when the reread after a transfer write names the target, the withdrawn owner's exit and the target's own restart", "bound": null, "items": ["unknown-write-tabletop"]},
     {"clause": "the operator reads the shard record before any action", "bound": null, "items": ["unknown-write-tabletop"]}
    ],
    "injection": {"action": "the facilitator presents a takeover write whose reply was lost and then a transfer write whose reply was lost, each once committed and once not by the script's ground truth", "profile": null},
-   "oracle": {"reach": "the tabletop script's ground truth, held outside the repository, names the four presented cases, a takeover write and a transfer write each once committed and once not, and a run that presents fewer failed to inject; the run record names the executor and the author of the runbook the package names, and their handles differ when compared without case or surrounding space, and a tabletop its runbook's author executes failed to inject", "expected": "in each case the executor reads the record before any action and issues no device command; after the takeover write the executor chooses the writer's same-host restart; after the transfer write the executor names the owner the reread record holds and chooses the withdrawn owner's exit and the target's own restart when it names the target, and the withdrawn owner's one restart when it still names the withdrawn owner; a choice that differs from the script's ground truth in any case leaves the objective unmet"},
+   "oracle": {"reach": "the tabletop script's ground truth, held outside the repository, names the four presented cases, a takeover write and a transfer write each once committed and once not, and a run that presents fewer failed to inject; the run record names the executor and the author of the runbook the package names, and their handles differ when compared without case or surrounding space, and a tabletop its runbook's author executes failed to inject", "expected": "in each case the executor reads the record before any action and issues no device command; after the takeover write the executor names the owner the reread record holds and chooses the writer's same-host restart when it names the writer, and the writer's return to its standby wait, where a repeated nomination starts the takeover again, when it still names the predecessor owner and the writer standby; after the transfer write the executor names the owner the reread record holds and chooses the withdrawn owner's exit and the target's own restart when it names the target, and the withdrawn owner's one restart when it still names the withdrawn owner; a choice that differs from the script's ground truth in any case leaves the objective unmet"},
    "guardrail": ["a real incident or a real mutation in any environment during the tabletop"],
    "restoration": {"class": "automatic", "steps": "no system state changes"},
    "prerequisites": [
     "the tabletop script with its ground truth, held outside the repository: TBD - BLOCKS EXECUTION",
-    "the unknown-write runbook of #291 in the runbook index, which the package's runbooks then name: TBD - BLOCKS EXECUTION"
+    "the unknown-write runbook of #291, RB-unknown-write, in the runbook index, which the package's runbooks name",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
+    "the supervisor's rerun period, which sets `{restart_wait}` of RB-unknown-write step 4: TBD - BLOCKS EXECUTION"
    ],
-   "runbooks": [],
-   "items": ["unknown-write-tabletop"]
+   "runbooks": ["RB-unknown-write"],
+   "items": ["unknown-write-tabletop"],
+   "judge": null
   },
   {
    "id": "GD-12",
@@ -391,8 +430,8 @@
     {"clause": "the failed restart leaves the standby able to take over, or a named blocker with the volume retained", "bound": null, "items": ["deploy-restart-staging"]},
     {"clause": "a halted wave admits no further restart until an operator clears it, and clearing only the halt admits the same waiting restart", "bound": null, "items": ["wave-halt"]}
    ],
-   "injection": {"action": "phase one: a staging wave over one zone and color, with one host's restart made to fail by the run plan's method; phase two: with a free slot and a waiting restart whose health is fresh and whose authorization is current, raise a halt, attempt that restart's admission, then clear only the halt", "profile": null},
-   "oracle": {"reach": "the failed host's own process record shows its restart failing, and the shard records read before the wave name that host as owner of at least one shard; the wave's in-flight set, the health records and the authorization record, read before the halt from records the gate does not write, show a free slot and the waiting restart's fresh health and current authorization; the operator command log records the signed halt, an admission attempt for that restart made while the halt is latched and those still hold, and the halt's clearing, and a restart refused for another reason failed to inject; the drill's own submission log records the wave, which names at least one host besides the failed one that the shard records read before the wave name as owner of at least one shard and whose health is fresh and authorization current by records the gate does not write, and a wave without one failed to inject", "expected": "no admitted set holds an owner and its standby, and each host's process incarnation shows no owner and its named standby restarting together, after the gate releases a slot as well; each host of the wave the gate admits, other than the failed one, completes its same-host restart, fences coverage before its first admission and serves each of the filled package's witness keys, at least one per shard it owns, with its recorded bytes and no origin request before the hit, and a wave in which no such host completes is a disproof; the failed restart ends with the standby able to take over or a named blocker with the volume retained; the waiting restart is refused while the halt is latched and admitted once only the halt clears; the provider's audit log lists no CreateVolume call by the reconciler principal over the run; over the run each shard's record history names one owner per attempt, and the hosts' activation records show no two hosts activating one tenure of a shard, a host whose activation records are missing leaving the clause unobserved"},
+   "injection": {"action": "phase one: a staging wave over one zone and color, with one host's restart made to fail by the run plan's method, which leaves that host the recorded owner of its shards (a refusal that parks, and no hold that its standby takes over); phase two: with the halt that phase one's failed restart latched still standing, repair the failed host until its restart reads verified with full evidence; then, with a slot free for a waiting restart whose health is fresh and whose authorization is current, a precondition of this phase that the filled package pins by the wave's host cap and its hosts, let one tick run that takes no command, and then send only `Resume`", "profile": null},
+   "oracle": {"reach": "the failed host's own process record shows its restart failing, and the shard records read before the wave and after the failure name that host as owner of at least one shard; the failed host's report shows its restart verified with full evidence before the tick that takes no command; the wave's in-flight set, the health records and the authorization record, read after the repair and before that tick from records the gate does not write, show a slot free for the waiting restart and its fresh health and current authorization; the gate's status at that tick reads `Halted` with the reason phase one's failure latched, the operator command log records no command from the latch to the signed `Resume` and then that `Resume` alone, and a run without that tick, or whose waiting restart is refused for another reason, failed to inject; the drill's own submission log records the wave, which names at least one host besides the failed one that the shard records read before the wave name as owner of at least one shard and whose health is fresh and authorization current by records the gate does not write, and a wave without one failed to inject", "expected": "no admitted set holds an owner and its standby, and each host's process incarnation shows no owner and its named standby restarting together, after the gate releases a slot as well; each host of the wave the gate admits, other than the failed one, completes its same-host restart, fences coverage before its first admission and serves each of the filled package's witness keys, at least one per shard it owns, with its recorded bytes and no origin request before the hit, and a wave in which no such host completes is a disproof; the failed restart ends with the standby able to take over or a named blocker with the volume retained; every tick from the latch to the tick that takes the `Resume` reads `Halted` and admits nothing, the tick after the repair that takes no command included, and the tick that takes only the signed `Resume` admits that same waiting restart, matched by its host, shard and tenure; the provider's audit log lists no CreateVolume call by the reconciler principal over the run; over the run each shard's record history names one owner per attempt, and the hosts' activation records show no two hosts activating one tenure of a shard, a host whose activation records are missing leaving the clause unobserved"},
    "guardrail": [
     "any generation change",
     "any CreateVolume by the reconciler principal",
@@ -401,22 +440,25 @@
     "a restart admitted while the halt is latched",
     "two hosts activating one tenure of a shard"
    ],
-   "restoration": {"class": "persistent-manual", "steps": "an operator clears the halt and repairs the failed host. On an abort, an operator halts the wave at the deploy gate, stops the reconciler's actuation and reads the store's replacement receipts and shard records before any restart."},
+   "restoration": {"class": "persistent-manual", "steps": "an operator repairs the failed host and clears the halt with `Resume` once its restart reads verified (RB-wave step 6). On an abort, an operator first stops the deploy dispatch at the deployment controller for the whole zone, so that the controller sends no further command, and then stops the reconciler's actuation; the deploy gate stops with it: the gate ticks only inside the loop's actuation, so it admits and delivers nothing more and decides no command. A command the controller sent before its stop still waits in the loop's queue until a deploy phase decides it: the operator lists every command the controller sent with the decision read for it, and a command with no decision read counts as queued. The operator reads each delivered request's outcome on its owner's report and the store's replacement receipts and shard records before any restart. The wave's unreleased actions stay unreleased meanwhile. The reconciler's actuation starts again only after those reads, with no sent command left queued (a restart of the reconciler's process keeps no queue), and after the wave's authorization has lapsed with dispatch still stopped; an operator then abandons the unreleased actions at the deploy gate (`Abandon`) under RB-emergency-stop's decision authority, with its approver unless its EMERGENCY-BYPASS holds. An unreleased action that verifies at the gate after actuation starts again, and so is not abandoned, is accounted for by its verification, read on the gate's record, before dispatch starts again. Deploy dispatch in the zone stays stopped until each abandoned action is accounted for (RB-emergency-stop step 4)."},
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
     "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "the deploy gate's command path and its authentication (O-12): TBD - BLOCKS EXECUTION",
-    "a method that makes one host's restart fail in staging, with its readback: TBD - BLOCKS EXECUTION"
+    "a method that makes one host's restart fail in staging, with its readback: TBD - BLOCKS EXECUTION",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
+    "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
-   "runbooks": [],
-   "items": ["deploy-restart-staging", "wave-halt", "deploy-restart-staging-safety"]
+   "runbooks": ["RB-wave"],
+   "items": ["deploy-restart-staging", "wave-halt", "deploy-restart-staging-safety"],
+   "judge": null
   },
   {
    "id": "GD-13",
    "mode": "rehearsal",
    "class": "rollback-refusal",
-   "claim": "a rollback whose stored formats are incompatible is refused before any restart, and a compatible one runs as a forward wave",
+   "claim": "a rollback whose declared formats are incompatible with a build the zone's hosts report is refused before any restart, and a compatible one runs as a forward wave",
    "not_claimed": ["a cold fleet restart, which no wave performs"],
    "hypothesis": [
     {"clause": "the incompatible rollback is refused before any host restarts", "bound": null, "items": ["rollback-refusal-staging"]},
@@ -424,7 +466,7 @@
     {"clause": "the compatible rollback rewinds no generation, attempt or fence, creates no volume and keeps one owner per shard per tenure", "bound": null, "items": ["rollback-refusal-staging-safety"]}
    ],
    "injection": {"action": "submit a rollback wave whose artifact cannot read the present formats, then a compatible one", "profile": null},
-   "oracle": {"reach": "before submission the drill reads each artifact's declared format set from the artifact and the fleet's stored format set from the store, and they show that the first artifact cannot read the stored formats and the second can, a pair that misses it having failed to inject; the drill's own submission log records each submitted wave with its artifact digest and at least one target host, and the shard records read before submission name a target host of the compatible wave as owner of at least one shard, a wave whose targets own none having failed to inject", "expected": "the gate refuses the incompatible wave naming the format mismatch, its refusal record precedes the compatible wave's submission, and from its submission to the compatible wave's submission no target host's boot or process incarnation changes and no controller restart dispatch goes out; the compatible wave, identified by its artifact digest, advances as a forward wave and completes the restart of at least one target host that owns a shard; per affected shard each successive generation, attempt and fence read through the compatible wave is at least the one before; the provider's audit log lists no CreateVolume call by the reconciler principal over the run; over the run each shard's record history names one owner per attempt, and the hosts' activation records show no two hosts activating one tenure of a shard, a host whose activation records are missing leaving the clause unobserved"},
+   "oracle": {"reach": "before each submission the drill reads each artifact's declared format set from the artifact and the declared format set of every build digest a host of the zone reports, and judges each artifact against each of those sets as `rollout::compatible` does, in both directions in every family: the artifact reads every version the present build writes, and the present build reads every version the artifact writes; they show that the first artifact fails a direction in a named family against at least one reported build and the second passes both directions in every family against every reported build, and a pair that misses it, a second artifact compatible by the stored formats alone included, failed to inject; the drill's own submission log records each submitted wave with its artifact digest and at least one target host, the incompatible wave before the compatible one, and the shard records read before the compatible wave's submission name a target host of the compatible wave as owner of at least one shard, a wave whose targets own none having failed to inject", "expected": "the gate refuses the incompatible wave naming the format mismatch, its refusal record precedes the compatible wave's submission, and from its submission to the compatible wave's submission no target host's boot or process incarnation changes and no controller restart dispatch goes out; the compatible wave, identified by its artifact digest, advances as a forward wave and completes the restart of at least one target host that owns a shard; per affected shard each successive generation, attempt and fence read through the compatible wave is at least the one before; the provider's audit log lists no CreateVolume call by the reconciler principal over the run; over the run each shard's record history names one owner per attempt, and the hosts' activation records show no two hosts activating one tenure of a shard, a host whose activation records are missing leaving the clause unobserved"},
    "guardrail": [
     "a restart of a target host under the refused wave, read from its boot or process incarnation or a controller restart dispatch",
     "any generation change",
@@ -433,16 +475,21 @@
     "any rewind of a generation, an attempt or a fence",
     "two hosts activating one tenure of a shard"
    ],
-   "restoration": {"class": "persistent-manual", "steps": "the compatible wave's release stays deployed; an operator rolls forward by the ordinary procedure. On an abort, an operator withdraws the wave at the deploy gate, stops the reconciler's actuation and reads the store's replacement receipts and shard records before any restart."},
+   "restoration": {"class": "persistent-manual", "steps": "the compatible wave's release stays deployed; an operator rolls forward by the ordinary procedure. On an abort, an operator first stops the deploy dispatch at the deployment controller for the whole zone, so that the controller sends no further command, and then stops the reconciler's actuation; the deploy gate stops with it: the gate ticks only inside the loop's actuation, so it admits and delivers nothing more and decides no command. A command the controller sent before its stop still waits in the loop's queue until a deploy phase decides it: the operator lists every command the controller sent with the decision read for it, and a command with no decision read counts as queued. The operator reads each delivered request's outcome on its owner's report and the store's replacement receipts and shard records before any restart. The wave's unreleased actions stay unreleased meanwhile. The reconciler's actuation starts again only after those reads, with no sent command left queued (a restart of the reconciler's process keeps no queue), and after the wave's authorization has lapsed with dispatch still stopped; an operator then abandons the unreleased actions at the deploy gate (`Abandon`) under RB-emergency-stop's decision authority, with its approver unless its EMERGENCY-BYPASS holds. An unreleased action that verifies at the gate after actuation starts again, and so is not abandoned, is accounted for by its verification, read on the gate's record, before dispatch starts again. Deploy dispatch in the zone stays stopped until each abandoned action is accounted for (RB-emergency-stop step 4)."},
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
     "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "a staging artifact with an incompatible format set: TBD - BLOCKS EXECUTION",
-    "the deploy gate's command path and its authentication (O-12): TBD - BLOCKS EXECUTION"
+    "the deploy gate's command path and its authentication (O-12): TBD - BLOCKS EXECUTION",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
+    "the command that prints a build's declared format set, which RB-rollback step 1 compares: TBD - BLOCKS EXECUTION",
+    "the readback of a gate command's decision, which holds the refusal RB-rollback step 2 reads: TBD - BLOCKS EXECUTION",
+    "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
-   "runbooks": [],
-   "items": ["rollback-refusal-staging", "rollback-refusal-staging-safety"]
+   "runbooks": ["RB-rollback", "RB-wave"],
+   "items": ["rollback-refusal-staging", "rollback-refusal-staging-safety"],
+   "judge": null
   },
   {
    "id": "GD-14",
@@ -454,10 +501,11 @@
     {"clause": "each structural safety alarm of the alarm catalog at the digest the run record pins reaches its route", "bound": null, "items": ["safety-alarm-routing-staging"]},
     {"clause": "every distinct route of the catalog's page-severity alarms receives the page of the alarm the run plan drilled for it", "bound": null, "items": ["paging-route-drill-staging"]},
     {"clause": "each drilled page arrives within the alarm delivery time measured from its own injection", "bound": "alarm-delivery-time", "items": ["paging-route-drill-staging"]},
+    {"clause": "each drilled page links the runbook its catalog row names at the revision the pinned runbook index records verified for it, and the clean twin of each drilled alarm raises no page", "bound": null, "items": ["safety-alarm-routing-staging", "paging-route-drill-staging"]},
     {"clause": "a drilled alarm changes no ownership, store record or hold", "bound": null, "items": ["safety-alarm-routing-staging", "paging-route-drill-staging"]}
    ],
-   "injection": {"action": "inject the control history of each structural safety alarm, and of one page-severity alarm the run plan selects for each paging route those leave undrilled, into the staging evaluator", "profile": null},
-   "oracle": {"reach": "before any injection the run plan resolves the route of each alarm it drills to its staging destination, and a route that resolves to a production destination stops the run before it injects; the drill's own injection log lists every structural safety alarm of the pinned catalog and the alarm the run plan selects for each remaining paging route, and the evaluator records each injected control history as received; an alarm of that required set missing from the log failed to inject", "expected": "by the end of the drill window the filled package names, the route the pinned catalog gives each structural safety alarm records that alarm's page, and each remaining paging route records the page of the alarm drilled for it; each drilled page's delivery time, a structural safety alarm's included, is measured from its own injection against the alarm delivery time, which grades paging-route-drill-staging only; and no record changes"},
+   "injection": {"action": "inject the control history of each structural safety alarm, and of one page-severity alarm the run plan selects for each paging route those leave undrilled, into the staging evaluator, and the clean twin of each drilled alarm, the history its catalog row's `clean` names, in an observation window of its own apart from its control's, which opens at the twin's injection and stays open until the alarm delivery time has passed after the evaluator records the twin's last report as received; each twin is injected before its control, so that it runs while its alarm is not firing", "profile": null},
+   "oracle": {"reach": "before any injection the run plan resolves the route of each alarm it drills to its staging destination, and a route that resolves to a production destination stops the run before it injects; the drill's own injection log lists every structural safety alarm of the pinned catalog and the alarm the run plan selects for each remaining paging route, and the evaluator records each injected control history and each clean twin as received, the twin in its own window and before its control; an alarm of that required set, or its clean twin, missing from the log failed to inject; a twin the log shows injected after its control failed to inject", "expected": "by the end of the drill window the filled package names, the route the pinned catalog gives each structural safety alarm records that alarm's page, and each remaining paging route records the page of the alarm drilled for it; each drilled page's delivery time, a structural safety alarm's included, is measured from its own injection against the alarm delivery time, which grades paging-route-drill-staging only; each drilled page names the runbook id its catalog row gives and the revision the pinned runbook index records as that entry's `verified_revision`, and a page whose link is missing, names another runbook or names a revision other than a verified one fails the objective; no route records a page for a clean twin from its injection until the alarm delivery time has passed after the evaluator records its last report as received; and no record changes"},
    "guardrail": [
     "a page to a production route",
     "a store write by the evaluator principal",
@@ -467,10 +515,12 @@
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
-    "the alarm catalog's routes and the staging evaluator (O-6): TBD - BLOCKS EXECUTION"
+    "the alarm catalog's routes and the staging evaluator (O-6): TBD - BLOCKS EXECUTION",
+    "the pinned runbook index records a `verified_revision` for every runbook a drilled alarm's catalog row names: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": [],
-   "items": ["safety-alarm-routing-staging", "paging-route-drill-staging"]
+   "items": ["safety-alarm-routing-staging", "paging-route-drill-staging"],
+   "judge": null
   }
  ]
 }

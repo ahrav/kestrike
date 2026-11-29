@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use super::{DEPTH, Done, Job, Lane, Mode, Monitors};
+use super::{DEPTH, Done, GONE, Job, Lane, Mode, Monitors};
 use crate::failover::records::{NamedCheckpoint, ShardRecord};
 use crate::failover::restart::tests::{volume_id, volume_record};
 use crate::failover::retire::Target;
@@ -18,6 +18,48 @@ use crate::storage::store_tests::{client, record, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{layout, storage};
 use crate::storage::{Bomb, CpuSet, Dropped, Storage};
+
+/// Returns once the lane thread of `lane` has sent the completion of every job outstanding, or its body ended, and
+/// adopts none: the next [`Lane::poll`] finds each, and the lane thread is between jobs until the next submit. An
+/// inline lane returns at once.
+///
+/// # Panics
+///
+/// When 60 s pass with a completion unsent.
+pub(crate) fn landed<S, L, P: crate::storage::Platform>(lane: &Lane<'_, S, L, P>) {
+    landed_or(lane, || false);
+}
+
+/// [`landed`], which also returns once `held` reads true: for a test whose store holds a job's request until the
+/// test releases it.
+///
+/// # Panics
+///
+/// When 60 s pass with a completion unsent and `held` false.
+pub(crate) fn landed_or<S, L, P: crate::storage::Platform>(
+    lane: &Lane<'_, S, L, P>,
+    held: impl Fn() -> bool,
+) {
+    let Mode::Thread {
+        waiting, adopted, ..
+    } = &lane.mode
+    else {
+        return;
+    };
+    let due = adopted + lane.outstanding.len() as u64;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let sent = waiting.landed.load(Ordering::Acquire);
+        if sent & GONE != 0 || sent >= due || held() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the lane thread sent no completion in 60 s"
+        );
+        std::thread::yield_now();
+    }
+}
 
 /// One store request as [`Locked`] saw it: the issuing thread's name and affinity mask, whether it wrote, and its key.
 #[derive(Debug, Clone, PartialEq)]
@@ -459,24 +501,68 @@ fn the_lane_thread_runs_on_its_cpu_set() {
     assert_eq!(cpus(), owner, "the owner thread's mask is unchanged");
 }
 
-/// A CPU set the kernel refuses ends the start with its error, and no store request runs.
-#[test]
-fn a_refused_placement_ends_the_start_with_no_request() {
-    let store = seeded();
+/// The acknowledgement a test hands the next lane thread whose placement is refused: that thread sends it after it
+/// sent the refusal, and then unwinds.
+static REFUSED_PLACEMENT: Mutex<Option<mpsc::Sender<()>>> = Mutex::new(None);
+
+/// Runs on a lane thread after it sent a refused placement. If a test armed [`REFUSED_PLACEMENT`], the thread
+/// acknowledges and unwinds with no panic message, so its result is an unwind that only a join of its handle takes.
+pub(super) fn refused_placement_sent() {
+    let armed = REFUSED_PLACEMENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(reached) = armed {
+        let _ = reached.send(());
+        std::panic::resume_unwind(Box::new(()));
+    }
+}
+
+/// Starts a lane on a CPU set the kernel refuses, in a scope of its own, and returns the count of references to the
+/// store read inside the scope after `start` returned its error.
+///
+/// # Panics
+///
+/// As [`std::thread::scope`] does, when the lane thread unwound and no join of its handle took the unwind.
+fn refused_start(store: &Locked) -> usize {
     let storage: Storage<TestPlatform> = storage(1);
-    let before = store.requests().len();
-    let refused = std::thread::scope(|scope| {
-        Lane::start(
+    std::thread::scope(|scope| {
+        let refused = Lane::start(
             &HostGate::qualified(),
             scope,
-            locked_client(&store),
+            locked_client(store),
             &storage,
             CpuSet::empty(),
         )
-        .err()
-    });
-    let error = refused.expect("an empty CPU set refuses the start");
-    assert_eq!(error.raw_os_error(), Some(libc::EINVAL));
+        .err();
+        let error = refused.expect("an empty CPU set refuses the start");
+        assert_eq!(error.raw_os_error(), Some(libc::EINVAL));
+        Arc::strong_count(&store.store)
+    })
+}
+
+/// A CPU set the kernel refuses ends the start with its error, no store request runs, and when `start` returned the
+/// test holds the one reference to the store. `start` joins the lane thread: in the second start that thread unwinds
+/// after it sent the refusal, and a scope panics at its end for a thread that unwound unless a join of its handle
+/// took the unwind, whichever of the two threads ended first. The second scope returns, so `start` joined.
+#[test]
+fn a_refused_placement_ends_the_start_with_no_request() {
+    let store = seeded();
+    let before = store.requests().len();
+    assert_eq!(
+        refused_start(&store),
+        1,
+        "start returned before the lane thread dropped its client"
+    );
+    let (reached, acknowledged) = mpsc::channel();
+    *REFUSED_PLACEMENT.lock().unwrap() = Some(reached);
+    let joined = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| refused_start(&store)));
+    assert_eq!(acknowledged.try_recv(), Ok(()), "the lane thread unwound");
+    assert_eq!(
+        joined.ok(),
+        Some(1),
+        "start returned without joining the lane thread that unwound"
+    );
     assert_eq!(store.requests().len(), before);
 }
 
@@ -623,7 +709,41 @@ fn a_poll_reports_the_thread_gone_only_once_its_queue_closed() {
     });
 }
 
-/// A wake of the lane thread after the queue lock was poisoned leaves the thread waiting, and it runs the next job.
+/// Returns the count of waits the lane thread of `waiting` has begun on an empty open queue, read under the queue
+/// lock, once it is above `past`: the thread is inside the wait the count names, and it began that wait after the
+/// read that gave `past`.
+///
+/// # Panics
+///
+/// When the lane thread ended, or 60 s pass, first.
+fn waits_past(waiting: &super::Waiting, past: u64) -> u64 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let queue = waiting.queue();
+        let waits = waiting.waits.load(Ordering::Relaxed);
+        drop(queue);
+        assert_eq!(
+            waiting.landed.load(Ordering::Acquire) & GONE,
+            0,
+            "the lane thread ended after {waits} waits, with a wait past {past} owed"
+        );
+        if waits > past {
+            return waits;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the lane thread began {waits} waits and none past {past}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// A wake of the lane thread on an empty queue leaves the thread waiting, with the queue lock sound and after it was
+/// poisoned, and the thread runs the next job. `Condvar::wait` may return with no notification, so the test counts
+/// no exact number of waits: it wakes the thread once with the lock sound and sees a later wait; a second thread
+/// then reads the count of waits under the queue lock and panics with it, so the lock is poisoned while the lane
+/// thread is inside that wait and every later return of a wait finds it poisoned; the test wakes the thread and
+/// sees a wait past that count before it submits the job.
 #[test]
 fn a_poisoned_wake_keeps_the_lane_thread_waiting() {
     let store = seeded();
@@ -632,15 +752,20 @@ fn a_poisoned_wake_keeps_the_lane_thread_waiting() {
             panic!("a threaded lane");
         };
         let waiting = Arc::clone(waiting);
+        let first = waits_past(&waiting, 0);
+        waiting.ready.notify_all();
+        waits_past(&waiting, first);
         let poisoner = Arc::clone(&waiting);
         let poisoned = std::thread::spawn(move || {
             let _queue = poisoner.queue.lock();
-            panic!("a panic while holding the queue lock");
+            std::panic::panic_any(poisoner.waits.load(Ordering::Relaxed));
         });
-        assert!(poisoned.join().is_err());
+        let payload = poisoned.join().expect_err("the poisoner panics");
+        let before = *(payload.downcast::<u64>()).expect("the count of waits at the poisoning");
+        assert!(before > first, "{before} waits at the poisoning");
         assert!(waiting.queue.is_poisoned());
         waiting.ready.notify_all();
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        waits_past(&waiting, before);
         lane.submit(view()).unwrap();
         assert!(matches!(lane.wait(), Some(Done::View { shard: Ok(_), .. })));
     });
@@ -924,7 +1049,7 @@ fn a_drop_queued_before_a_takeover_runs_after_it_and_leaves_the_shard_recoverabl
     };
     drop(lane.end());
     // The drop removed B's ended pair alone: C's pair, which C's tenure judges as its own, and A's pair, which C
-    // superseded, stay recorded, and the fence keeps C's lineage.
+    // superseded, stay recorded, and the fence is unchanged.
     let after = dropped.value();
     assert_eq!(after.enrolled(c_host()), Some(c_pair()));
     assert_eq!(after.pinned(b_host(), at), None);
@@ -934,7 +1059,7 @@ fn a_drop_queued_before_a_takeover_runs_after_it_and_leaves_the_shard_recoverabl
             .any(|pair| *pair == crate::failover::restart::tests::own())
     );
     assert_eq!(after.events, ended.events, "the entries are unchanged");
-    assert!(after.fence >= ended.fence);
+    assert_eq!(after.fence, ended.fence);
     // The shard stays recoverable: after A and C are lost, a fresh host takes it over from C's tenure.
     let d_record = designate_fresh_host(&shared);
     let mut d_card = Card::new(d_record.pair(), &reservation);

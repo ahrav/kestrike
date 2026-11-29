@@ -19,11 +19,11 @@ const BODY: &[u8] = include_bytes!("../src/storage/record/fixtures/body.rec");
 /// The record unit and the chunk length the fixture was written under.
 const UNIT: usize = 4096;
 
+#[path = "../src/scratch.rs"]
+mod scratch;
+
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("inspect-cli-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    scratch::own_dir(&std::env::temp_dir(), &format!("inspect-cli-{name}"), 0o777)
 }
 
 /// A one-record image: the fixture padded to a whole unit.

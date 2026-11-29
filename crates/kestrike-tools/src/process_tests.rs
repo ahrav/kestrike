@@ -1097,6 +1097,31 @@ fn a_wait_to_a_passed_cutoff_calls_its_step_once() {
     assert_eq!(calls.get(), 1);
 }
 
+/// SIGCHLD's action with `handler` and `flags`.
+fn sigchld_action(handler: libc::sighandler_t, flags: libc::c_int) -> libc::sigaction {
+    // SAFETY: all-zero bytes are a valid `sigaction`.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = handler;
+    action.sa_flags = flags;
+    action
+}
+
+#[test]
+fn a_sigchld_action_that_auto_reaps_children_is_refused() {
+    use super::{SIGCHLD_IGNORED, SIGCHLD_NOCLDWAIT, sigchld_refusal};
+    let ignored = sigchld_action(libc::SIG_IGN, 0);
+    assert_eq!(sigchld_refusal(&ignored), Err(SIGCHLD_IGNORED.to_owned()));
+    let nocldwait = sigchld_action(libc::SIG_DFL, libc::SA_NOCLDWAIT);
+    assert_eq!(
+        sigchld_refusal(&nocldwait),
+        Err(SIGCHLD_NOCLDWAIT.to_owned())
+    );
+    let both = sigchld_action(libc::SIG_IGN, libc::SA_NOCLDWAIT);
+    assert_eq!(sigchld_refusal(&both), Err(SIGCHLD_IGNORED.to_owned()));
+    let waitable = sigchld_action(libc::SIG_DFL, libc::SA_RESTART);
+    assert_eq!(sigchld_refusal(&waitable), Ok(()));
+}
+
 /// A read that returns the stat line of the command `name` in `state`, a child of process 1 in the
 /// process group `group` with `threads` threads.
 fn record(name: &[u8], state: &str, group: i64, threads: u32) -> std::io::Result<Vec<u8>> {

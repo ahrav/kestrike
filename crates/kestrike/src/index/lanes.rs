@@ -230,54 +230,114 @@ mod tests {
         ]
     }
 
+    /// A key of four seeded words.
+    fn seeded_key(rng: &mut SplitMix64) -> Key {
+        let mut key = [0u8; 32];
+        for chunk in key.chunks_mut(8) {
+            chunk.copy_from_slice(&rng.next_u64().to_le_bytes());
+        }
+        key
+    }
+
     /// Every mechanism this CPU runs gives each lane the scalar pass of its
-    /// own key: under several states, for random blocks, for blocks whose
-    /// keys differ in one byte at every position and lane, and for blocks of
-    /// one repeated key, so a lane that read another lane's word or a
-    /// transposition that swapped two words fails.
+    /// own key, at every group length 0 through 8: under several states,
+    /// for random blocks, for blocks whose keys differ in one byte at every
+    /// position and lane, on a zero base and on an `0xFF` base, and for
+    /// blocks of one repeated key, so a lane that read another lane's word
+    /// or a transposition that swapped two words fails. The keys of a
+    /// lane-distinct block differ pairwise, and so do their scalar words,
+    /// none of them the word an unwritten lane holds: a lane that held
+    /// another lane's word cannot hold its own. Every lane of a repeated-key
+    /// block has the same own word, so those blocks hold each lane to the
+    /// key's word whichever key of the group it hashed.
     #[test]
     fn every_mechanism_gives_each_lane_its_own_scalar_pass() {
         let mut rng = SplitMix64::new(0x5EED_1A9E);
+        let mut pair = SplitMix64::new(0x1A9E_2262);
         let states = [
             state(0, 0),
             state(0x0706050403020100, 0x0f0e0d0c0b0a0908),
             state(u64::MAX, u64::MAX),
             state(rng.next_u64(), rng.next_u64()),
+            state(pair.next_u64(), pair.next_u64()),
         ];
-        let mut blocks: Vec<[Key; LANES]> = (0..64)
-            .map(|_| {
-                std::array::from_fn(|_| {
-                    let mut key = [0u8; 32];
-                    for chunk in key.chunks_mut(8) {
-                        chunk.copy_from_slice(&rng.next_u64().to_le_bytes());
-                    }
-                    key
-                })
-            })
+        let mut distinct: Vec<[Key; LANES]> = (0..64)
+            .map(|_| std::array::from_fn(|_| seeded_key(&mut rng)))
             .collect();
+        let mut rng = SplitMix64::new(0x5EED_2262);
+        distinct.extend((0..48).map(|_| std::array::from_fn(|_| seeded_key(&mut rng))));
         for byte in 0..32 {
-            blocks.push(std::array::from_fn(|lane| {
+            distinct.push(std::array::from_fn(|lane| {
                 let mut key = [0u8; 32];
                 key[byte] = 1 + lane as u8;
                 key
             }));
+            distinct.push(std::array::from_fn(|lane| {
+                let mut key = [0xFFu8; 32];
+                key[byte] = lane as u8;
+                key
+            }));
         }
-        blocks.push([[0xA5; 32]; LANES]);
-        blocks.push([[0; 32]; LANES]);
+        let repeated = [
+            [0xA5; 32],
+            [0; 32],
+            seeded_key(&mut SplitMix64::new(0xC0DE_2262)),
+        ]
+        .map(|key| [key; LANES]);
         let mechanisms = Lanes::available();
         eprintln!("multi-key mechanisms on this CPU: {mechanisms:?}");
-        for lanes in mechanisms {
-            for initial in &states {
-                for block in &blocks {
+        assert!(
+            mechanisms.iter().any(|lanes| lanes.width() == 1),
+            "premise: the scalar mechanism is among those judged: {mechanisms:?}"
+        );
+        // Whether the keys of `block` differ pairwise, their scalar words differ pairwise and no
+        // scalar word is the one an unwritten lane holds.
+        let lane_distinct = |initial: &State, block: &[Key; LANES]| {
+            let words = block.map(|key| siphash13(*initial, &key));
+            (0..LANES).all(|a| {
+                words[a] != u64::MAX
+                    && (a + 1..LANES).all(|b| block[a] != block[b] && words[a] != words[b])
+            })
+        };
+        for (state, initial) in states.iter().enumerate() {
+            for (index, block) in distinct.iter().enumerate() {
+                assert!(
+                    lane_distinct(initial, block),
+                    "premise: the keys or scalar words of block {index} repeat under state {state}"
+                );
+            }
+            for (index, block) in repeated.iter().enumerate() {
+                assert!(
+                    !lane_distinct(initial, block),
+                    "premise: repeated-key block {index} has distinct keys under state {state}"
+                );
+            }
+        }
+        let blocks: Vec<[Key; LANES]> = distinct.into_iter().chain(repeated).collect();
+        let mut compared = 0;
+        for lanes in &mechanisms {
+            for (state, initial) in states.iter().enumerate() {
+                for (index, block) in blocks.iter().enumerate() {
                     let expected = block.map(|key| siphash13(*initial, &key));
                     for len in 0..=LANES {
                         let mut out = [u64::MAX; LANES];
                         lanes.siphash13(initial, &block[..len], &mut out);
-                        assert_eq!(out[..len], expected[..len], "{lanes:?} {len}");
+                        assert_eq!(
+                            out[..len],
+                            expected[..len],
+                            "{lanes:?}, state {state}, block {index}, {len} keys"
+                        );
+                        compared += len;
                     }
                 }
             }
         }
+        // Each mechanism, state and block is judged at 0 + 1 + ... + 8 = 36 lanes.
+        assert_eq!(
+            compared,
+            mechanisms.len() * states.len() * blocks.len() * (LANES * (LANES + 1) / 2),
+            "premise: every lane of every group was compared"
+        );
     }
 
     /// The pass runs on the keys it is given and no others: on every

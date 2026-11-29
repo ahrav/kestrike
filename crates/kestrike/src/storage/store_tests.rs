@@ -135,6 +135,18 @@ fn regresses<S: Store, L: WatermarkLog>(client: &mut Client<S, L>, key: Key) {
     withdrawn(client);
 }
 
+/// The `(g, owner, E)` of the shard record of `shard` that `store` holds now, read from the store directly, for a
+/// caller that reserves at the record's current target.
+pub(crate) fn target_now(store: &Shared, shard: Shard) -> crate::failover::retire::Target {
+    let item = store
+        .0
+        .borrow()
+        .current(&Key::Shard(shard))
+        .cloned()
+        .unwrap();
+    crate::failover::retire::Target::of(&ShardRecord::decode(&item.value).unwrap())
+}
+
 /// The shard record `store` holds now, read without consuming a scheduled arm.
 pub(crate) fn stored(store: &Shared) -> (Version, ShardRecord) {
     let item = store
@@ -156,20 +168,9 @@ pub(crate) fn page(store: &Shared, page: u16) -> CoveragePage {
     CoveragePage::decode(&item.value).unwrap()
 }
 
-/// Directory creation panics on a name collision. Mode `0o700` reserves entry creation for the owner.
+/// A directory of the caller's own under the temporary directory. Mode `0o700` reserves entry creation for the owner.
 pub(crate) fn fresh_directory(name: &str) -> std::path::PathBuf {
-    use std::os::unix::fs::DirBuilderExt;
-
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let directory = std::env::temp_dir().join(format!("{name}-{}-{nanos}", std::process::id()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&directory)
-        .unwrap();
-    directory
+    crate::scratch::own_dir(&std::env::temp_dir(), name, 0o700)
 }
 
 /// The re-read control: after an unknown bump, re-read and take the attempt the record shows consumed, `E - 1`.
@@ -1620,8 +1621,7 @@ fn watermark_round_trips_through_its_file_log() {
 fn file_log_raises_each_mark_in_place() {
     use super::store::{FileLog, Watermark, WatermarkLog};
 
-    let directory = std::env::temp_dir().join(format!("watermark-raise-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-raise", 0o777);
     let path = directory.join("mark");
     FileLog::new(path.clone())
         .unwrap()
@@ -1689,8 +1689,7 @@ fn file_log_crash_leaves_previous_or_new_slot() {
 
     use super::store::{FileLog, Watermark, WatermarkLog};
 
-    let directory = std::env::temp_dir().join(format!("watermark-crash-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-crash", 0o777);
     let path = directory.join("mark");
     FileLog::new(path.clone())
         .unwrap()
@@ -4058,6 +4057,54 @@ fn a_hooked_store_keeps_an_actors_arm_from_the_requests_its_hook_makes() {
         "B's write alone committed"
     );
     assert_eq!(faults.borrow().queued(1), 0);
+}
+
+/// A hook's step that schedules an arm on the shared store while a faulted actor's request runs leaves that arm
+/// queued: the actor's request takes its own arm, and the next request on the store takes the step's arm, at each
+/// hook point.
+#[test]
+fn a_hooks_step_keeps_the_arm_it_schedules_past_the_faulted_request() {
+    use super::store::sim::{ActorFaults, Faulted};
+    let key = Key::Shard(shard());
+    for point in [Point::AfterRead, Point::BeforeWrite, Point::AfterWrite] {
+        let store = seeded();
+        let faults = std::rc::Rc::new(std::cell::RefCell::new(ActorFaults::default()));
+        let other = store.clone();
+        let mut a = Faulted {
+            inner: hooked(&store, key, point, move || other.schedule(Arm::Unavailable)),
+            actor: 1,
+            faults: faults.clone(),
+        };
+        faults.borrow_mut().arm(1, Arm::Unavailable);
+        if point == Point::AfterRead {
+            assert_eq!(
+                a.read(&key),
+                Err(Unavailable),
+                "{point:?}: A's read takes its arm"
+            );
+        } else {
+            let item = store.0.borrow().current(&key).cloned().unwrap();
+            let write = Write::Exact {
+                expect: item.version,
+                value: item.value,
+            };
+            assert_eq!(
+                a.write(&key, &write),
+                Outcome::Unknown,
+                "{point:?}: A's write takes its arm"
+            );
+        }
+        assert_eq!(faults.borrow().queued(1), 0);
+        assert_eq!(
+            store.clone().read(&key),
+            Err(Unavailable),
+            "{point:?}: the next request takes the step's arm"
+        );
+        assert!(
+            store.clone().read(&key).is_ok(),
+            "{point:?}: the step scheduled one arm"
+        );
+    }
 }
 
 /// Each actor's arms reach only that actor's requests, and an outage window stops the actor's requests before the

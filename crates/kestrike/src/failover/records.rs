@@ -75,7 +75,8 @@
 //!   attach, ended or gone entry, and a fence that is zero or an activated session. The encoded shard record
 //!   occupies at most [`SHARD_MAX`] bytes and the encoded volume record at most [`VOLUME_MAX`] bytes.
 //! - PREFIX-FLOOR: a layout [`Layout::check_floor`] admits records at least [`MIN_SLOTS`] slots of exactly
-//!   `1 + ⌈N_max / q⌉` units and a prefix of at least `1 + K·S` units.
+//!   `1 + ⌈N_max / q⌉` units and a prefix of at least `9 + K·S` units: [`ROOT_UNITS`] for the root blocks, one for
+//!   the activation record, and the slots.
 
 use core::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 
@@ -484,7 +485,8 @@ pub enum Enrollment {
 }
 
 /// The volume's prefix layout: `M` metadata units, `K` checkpoint slots of `S` units, and the entry cap `N_max`.
-/// Unit 0 holds the activation record, units `1 + k·S` to `(k + 1)·S` hold slot `k`, and the payload follows the
+/// Units `0..8` ([`ROOT_UNITS`]) hold root slots A and B, unit 8 ([`ACTIVATION_UNIT`]) the activation record, units
+/// `9 + k·S` to `8 + (k + 1)·S` slot `k`, the rest of the `M` units the delta region, and the payload follows the
 /// `M` units. [`Layout::check_floor`] admits a layout whose prefix holds every slot at its entry cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
@@ -507,6 +509,21 @@ const _: () = assert!(UNIT_ENTRIES == 41);
 
 pub const MIN_SLOTS: u64 = 3;
 
+/// The widest persistence unit, in bytes, whose two root blocks fit the root area.
+pub const MAX_ROOT_UNIT: u64 = 16_384;
+
+/// The units at the prefix's start that hold root slots A and B: two blocks of [`MAX_ROOT_UNIT`] bytes. A device
+/// with a narrower unit leaves the rest of the area unwritten, so no other record shares a byte with a root block.
+pub const ROOT_UNITS: u64 = 2 * MAX_ROOT_UNIT / crate::storage::IO_UNIT as u64;
+
+const _: () = assert!(ROOT_UNITS == 8);
+
+/// The unit of the activation record, the first past the root area.
+pub const ACTIVATION_UNIT: u64 = ROOT_UNITS;
+
+/// The first unit of slot 0, past the root area and the activation record.
+pub const FIRST_SLOT_UNIT: u64 = ACTIVATION_UNIT + 1;
+
 /// Why [`Layout::check_floor`] refuses a recorded layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutRefusal {
@@ -514,7 +531,7 @@ pub enum LayoutRefusal {
     TooFewSlots { slots: u32 },
     /// `S` differs from the `1 + ⌈N_max / q⌉` units the entry cap requires.
     SlotUnits { recorded: u32, required: u64 },
-    /// `M` is below the floor `1 + K·S`.
+    /// `M` is below the floor `9 + K·S`.
     BelowFloor { units: u64, floor: u64 },
 }
 
@@ -523,32 +540,33 @@ pub fn slot_units(entries: u64) -> u64 {
     entries.div_ceil(UNIT_ENTRIES) + 1
 }
 
-/// The prefix floor `1 + K·S` of `slots` slots, each sized by [`slot_units`] for `entries`, or `None` when it
+/// The prefix floor `9 + K·S` of `slots` slots, each sized by [`slot_units`] for `entries`, or `None` when it
 /// exceeds `u64`. This is the arithmetic alone; [`Layout::check_floor`] also bounds `K` and requires `S` exactly.
 pub fn prefix_floor(slots: u64, entries: u64) -> Option<u64> {
     slotted(slots, slot_units(entries))
 }
 
-/// `1 + slots·units`, or `None` when it exceeds `u64`.
+/// `9 + slots·units`, or `None` when it exceeds `u64`.
 fn slotted(slots: u64, units: u64) -> Option<u64> {
-    slots.checked_mul(units)?.checked_add(1)
+    slots.checked_mul(units)?.checked_add(FIRST_SLOT_UNIT)
 }
 
-/// Counts prefix units available for delta blocks after unit 0 and the checkpoint slots. Returns zero when these
-/// reservations fill or exceed the prefix.
+/// Counts prefix units available for delta blocks after the root area, the activation record and the checkpoint
+/// slots. Returns zero when these reservations fill or exceed the prefix.
 pub fn delta_blocks(layout: &Layout) -> u64 {
     let slots = u64::from(layout.slots) * u64::from(layout.slot_units);
-    layout.units.saturating_sub(1 + slots)
+    layout.units.saturating_sub(FIRST_SLOT_UNIT + slots)
 }
 
 impl Layout {
-    /// The prefix unit `1 + slot·S + unit` of unit `unit` of slot `slot`; `None` past the slots or the slot's units.
+    /// The prefix unit `9 + slot·S + unit` of unit `unit` of slot `slot`; `None` past the slots or the slot's units.
     pub fn prefix_unit(&self, slot: u32, unit: u32) -> Option<u64> {
-        (slot < self.slots && unit < self.slot_units)
-            .then(|| 1 + u64::from(slot) * u64::from(self.slot_units) + u64::from(unit))
+        (slot < self.slots && unit < self.slot_units).then(|| {
+            FIRST_SLOT_UNIT + u64::from(slot) * u64::from(self.slot_units) + u64::from(unit)
+        })
     }
 
-    /// Admits the layout when `K >= MIN_SLOTS`, `S` equals [`slot_units`] of `N_max`, and `M >= 1 + K·S`.
+    /// Admits the layout when `K >= MIN_SLOTS`, `S` equals [`slot_units`] of `N_max`, and `M >= 9 + K·S`.
     ///
     /// # Errors
     ///
@@ -565,7 +583,7 @@ impl Layout {
             });
         }
         let floor = slotted(u64::from(self.slots), required)
-            .expect("K < 2^32 and S < 2^27 for u32 fields, so 1 + K·S < 2^59");
+            .expect("K < 2^32 and S < 2^27 for u32 fields, so 9 + K·S < 2^59");
         if self.units < floor {
             return Err(LayoutRefusal::BelowFloor {
                 units: self.units,
@@ -609,11 +627,11 @@ pub struct CoveragePage {
     pub entries: Vec<u8>,
 }
 
-const SHARD_VERSION: u16 = 2;
-const STANDBY_VERSION: u16 = 3;
-const VOLUME_VERSION: u16 = 2;
-const ENTRY_VERSION: u16 = 3;
-const PAGE_VERSION: u16 = 1;
+pub(crate) const SHARD_VERSION: u16 = 2;
+pub(crate) const STANDBY_VERSION: u16 = 3;
+pub(crate) const VOLUME_VERSION: u16 = 2;
+pub(crate) const ENTRY_VERSION: u16 = 3;
+pub(crate) const PAGE_VERSION: u16 = 1;
 const HEAD: usize = 6;
 pub(crate) const VOLUME: usize = 1 + MAX_VOLUME_LEN;
 /// A named checkpoint's bytes after its flag.
@@ -1280,12 +1298,6 @@ impl VolumeRecord {
         self.events.iter().find(|event| event.seq == seq)
     }
 
-    /// True if `seq` identifies a removed event in a record that requires format 3. In a format 2-compatible
-    /// record, a missing `seq` below `next` identifies a compacted leading event that could belong to any host.
-    pub(crate) fn removed(&self, seq: u32) -> bool {
-        seq < self.next && self.event(seq).is_none() && self.legacy_first().is_none()
-    }
-
     /// `legacy_first` returns `Some(first)` when the retained sequence numbers equal `first..next` in order and
     /// every event has `instance == None` and a kind in `KINDS`. An empty record yields `Some(next)`.
     fn legacy_first(&self) -> Option<u32> {
@@ -1675,6 +1687,14 @@ impl VolumeRecord {
     /// The pair recorded for `host`'s live attach.
     pub fn enrolled(&self, host: Host) -> Option<Pair> {
         self.pinned(host, self.live(host)?)
+    }
+
+    /// The number of the entry the record pins `pair` to for `host`, when the record holds that pair for `host`.
+    pub(crate) fn pinned_attach(&self, host: Host, pair: Pair) -> Option<u32> {
+        self.pairs
+            .iter()
+            .find(|recorded| recorded.pair == pair && recorded.host == host)
+            .map(|recorded| recorded.attach)
     }
 
     pub(crate) fn pinned(&self, host: Host, attach: u32) -> Option<Pair> {
@@ -5362,8 +5382,8 @@ mod tests {
 #[cfg(kani)]
 mod verification {
     use super::{
-        ANCESTRY, ATTEMPTS_MAX, CodecError, LSN_LIMIT, MAX_CHAIN, Reader, SUFFIX, Suffix,
-        UNIT_ENTRIES, prefix_floor, put_ancestry, slot_units, slotted,
+        ANCESTRY, ATTEMPTS_MAX, CodecError, FIRST_SLOT_UNIT, LSN_LIMIT, MAX_CHAIN, Reader, SUFFIX,
+        Suffix, UNIT_ENTRIES, prefix_floor, put_ancestry, slot_units, slotted,
     };
 
     /// The suffixes of a 129-byte ancestry field, parsed with `u64::from_be_bytes` at their fixed offsets.
@@ -5446,13 +5466,13 @@ mod verification {
 
     #[kani::proof]
     fn prefix_floor_formula() {
-        assert_eq!(prefix_floor(3, 1 << 25), Some(2_455_207));
+        assert_eq!(prefix_floor(3, 1 << 25), Some(2_455_215));
         let entries = u64::from(kani::any::<u32>());
         let ceiling = slot_units(entries) - 1;
         assert!(ceiling * UNIT_ENTRIES >= entries);
         assert!(ceiling == 0 || (ceiling - 1) * UNIT_ENTRIES < entries);
         let (slots, units) = (u64::from(kani::any::<u8>()), kani::any::<u64>());
-        let exact = 1 + u128::from(slots) * u128::from(units);
+        let exact = u128::from(FIRST_SLOT_UNIT) + u128::from(slots) * u128::from(units);
         kani::cover!(exact > u128::from(u64::MAX));
         kani::cover!(exact <= u128::from(u64::MAX) && slots > 0);
         match slotted(slots, units) {

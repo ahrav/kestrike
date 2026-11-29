@@ -13,6 +13,7 @@ import io
 import json
 import math
 import os
+import platform
 import subprocess
 import tempfile
 import unittest
@@ -121,6 +122,15 @@ OPEN = [
     "fill_latency declares no normalization", "fill_latency declares no smallest_effect",
     "25 budget rows hold no accepted budget and read unscored",
 ]
+
+
+
+def tracked_tree(root):
+    """Make the fixture tree at `root` a git checkout that tracks every file under it, and let the next read list
+    it again."""
+    for args in (("init", "--quiet"), ("add", "--all")):
+        subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=True)
+    mf.tracked.cache_clear()
 
 
 class Records(unittest.TestCase):
@@ -234,6 +244,7 @@ class Records(unittest.TestCase):
             git("add", "-A")
             git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base", "--no-verify")
             with mock.patch.object(mf, "ROOT", root):
+                tracked_tree(root)
                 self.assertEqual(mf.prior_log("HEAD"), LOG)
                 self.assertIsNone(mf.git_show("HEAD", "absent.json"))
                 with mock.patch.object(gate, "READ_LIMIT", 10), \
@@ -545,6 +556,7 @@ class Records(unittest.TestCase):
             (root / "scoped.rs").write_text("pub(super) fn moved() {}\npub(in crate::storage) fn placed() {}\n")
             (root / "Cargo.toml").write_text("")
             with mock.patch.object(mf, "ROOT", root):
+                tracked_tree(root)
                 problems = {name: mf.source_problem({"kind": "producer", "path": path, "symbol": "pub x"})
                             for name, path in (("outside", "../outside.rs"), ("loop", "loop/a.rs"),
                                                ("fifo", "pipe.rs"))}
@@ -626,6 +638,7 @@ pub fn real() {}
             (root / "item.rs").write_text(source)
             (root / "Cargo.toml").write_text("")
             with mock.patch.object(mf, "ROOT", root):
+                tracked_tree(root)
                 found = {symbol: mf.source_problem({"kind": "producer", "path": "item.rs", "symbol": symbol})
                          for symbol in ("pub fn only_in_tests", "fn nested", "pub scratch", "const TABLE",
                                         "fn second_conjunct", "fn last_conjunct", "fn production_only", "fn either",
@@ -680,6 +693,7 @@ pub fn real() {}
             (root / "Cargo.toml").write_text("")
             (root / "broken.rs").write_text("pub fn real( {\n")
             with mock.patch.object(mf, "ROOT", root):
+                tracked_tree(root)
                 found = {symbol: mf.source_problem({"kind": "producer", "path": "item.rs", "symbol": symbol})
                          for symbol in ("pub commented", "pub fn in_string", "pub fn in_macro",
                                         "pub fn in_test_module", "pub fn a_test", "pub fn any_test",
@@ -701,10 +715,13 @@ pub fn real() {}
 
     def test_a_producer_in_a_module_its_parent_gates_is_refused(self):
         files = {
-            "src/lib.rs": "#[cfg(test)]\nmod fixture;\npub mod live;\nmod deep;\nmod alt;\n"
+            "src/lib.rs": "#[cfg(test)]\nmod fixture;\npub mod live;\nmod deep;\nmod alt;\nmod r#type;\n"
+                          "#[cfg(test)]\npub(crate) mod r#match;\n"
                           "#[cfg(test)]\nmod gated_tree;\n#[cfg(test)]\nmod shared;\nmod broken;\n"
                           "#[cfg(test)]\nmod support;\npub mod client {\n    pub mod support {}\n}\n",
             "src/support.rs": "pub fn ghost() {}\n",
+            "src/type.rs": "pub fn real() {}\n",
+            "src/match.rs": "pub fn ghost() {}\n",
             "src/orphan.rs": "pub fn ghost() {}\n",
             "src/gone/stray.rs": "pub fn ghost() {}\n",
             "scratch/lib.rs": "pub fn ghost() {}\n",
@@ -736,15 +753,19 @@ pub fn real() {}
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text(content)
             with mock.patch.object(mf, "ROOT", root):
+                tracked_tree(root)
                 def problem(path, symbol, kind="producer"):
                     return mf.source_problem({"kind": kind, "path": path, "symbol": symbol,
                                               **({"computation": "c"} if kind == "campaign" else {})})
 
                 gated = {path: problem(path, "pub fn ghost") for path in (
                     "src/fixture.rs", "src/deep/inner.rs", "src/alt/child.rs", "src/gated_tree/leaf.rs",
-                    "src/bin_only.rs", "src/support.rs")}
+                    "src/bin_only.rs", "src/support.rs", "src/match.rs")}
                 live = [problem("src/live.rs", "pub fn real"), problem("src/deep/open.rs", "pub fn real"),
                         problem("src/fixture.rs", "pub fn ghost", "campaign"), problem("src/shared.rs", "pub fn real")]
+                # A module whose name is a keyword is declared with a raw identifier and lives in the file of the
+                # plain name.
+                raw = problem("src/type.rs", "pub fn real")
                 broken = problem("src/broken/leaf.rs", "pub fn real")
                 orphans = [problem("src/orphan.rs", "pub fn ghost"), problem("src/deep/stray.rs", "pub fn ghost"),
                            problem("src/gone/stray.rs", "pub fn ghost"),
@@ -756,6 +777,7 @@ pub fn real() {}
         for path, found in gated.items():
             self.assertEqual(found, f"producer {path} is test code")
         self.assertEqual(live, [None, None, None, None])
+        self.assertIsNone(raw)
         self.assertIn("source src/broken/leaf.rs: its parent module src/broken/mod.rs: source-anchors: the source "
                       "does not parse as Rust", broken)
         self.assertEqual(orphans, [
@@ -767,25 +789,413 @@ pub fn real() {}
             "source scratch/lib.rs: no `mod lib;` line in scratch/main.rs declares scratch/lib.rs",
             "source scratch/main.rs: no `mod main;` line in scratch/lib.rs declares scratch/main.rs"])
 
+    def test_a_module_declared_with_a_path_attribute_is_placed_by_the_line_that_declares_it(self):
+        files = {
+            "Cargo.toml": "",
+            "src/lib.rs": "mod duties;\n#[cfg(test)]\nmod checks;\n#[cfg(test)]\nmod twice;\n"
+                          '#[cfg_attr(not(test), path = "live.rs")]\nmod worker;\n'
+                          '#[cfg_attr(test, path = "worker_double.rs")]\nmod served;\n'
+                          '#[path = "moved.rs"]\nmod stay;\n'
+                          '#[path = "./dotted.rs"]\nmod here;\n#[path = "sub/../turned.rs"]\nmod back;\n'
+                          '#[cfg_attr(unix, path = "on_unix.rs")]\n#[cfg_attr(not(unix), path = "elsewhere.rs")]\n'
+                          'mod split;\n',
+            "src/on_unix.rs": "pub fn real() {}\n",
+            "src/elsewhere.rs": "pub fn real() {}\n",
+            "src/split.rs": "pub fn ghost() {}\n",
+            "src/live.rs": "pub fn real() {}\n",
+            "src/worker.rs": "pub fn ghost() {}\n",
+            "src/worker_double.rs": "pub fn ghost() {}\n",
+            "src/served.rs": "pub fn real() {}\n",
+            "src/moved.rs": "pub fn real() {}\n",
+            "src/dotted.rs": "pub fn real() {}\n",
+            "src/turned.rs": "pub fn real() {}\n",
+            "src/stay.rs": "pub fn ghost() {}\n",
+            "src/duties.rs": '#[path = "duties_capture.rs"]\nmod capture;\n#[path = "duties_raw.rs"]\nmod r#type;\n'
+                             '#[path = "twice.rs"]\nmod live;\n#[path = "escap\\x65d.rs"]\nmod escaped;\n'
+                             '#[cfg(test)]\n#[path = "duties_probe.rs"]\npub(crate) mod probe;\n'
+                             '#[path = "shared_part.rs"]\nmod shared;\n'
+                             '#/**/[path = "commented.rs"]\nmod commented;\n'
+                             '#[// a note\n path /* of the file */ = "spaced.rs"]\nmod spaced;\n'
+                             '#[path = "sub/deep.rs"]\nmod deep;\n'
+                             '// #[path = "duties_noted.rs"] mod noted;\n'
+                             'const NOTE: &str = "duties_noted.rs";\n'
+                             'mod inline {\n    #[path = "duties_inner.rs"]\n    mod inner;\n}\n',
+            "src/duties_capture.rs": "pub enum CaptureRefusal { Held }\n",
+            "src/duties_raw.rs": "pub fn real() {}\n",
+            "src/twice.rs": "pub fn real() {}\n",
+            "src/escaped.rs": "pub fn real() {}\n",
+            "src/duties_probe.rs": "pub fn ghost() {}\n",
+            "src/shared_part.rs": "pub fn real() {}\n",
+            "src/commented.rs": "pub fn real() {}\n",
+            "src/spaced.rs": "pub fn real() {}\n",
+            "src/alone.rs": '#[path = "shared_part.rs"]\nmod early;\n#[path = "lone_part.rs"]\nmod lone;\n',
+            "src/stray.rs": '#[path = "shared_part.rs"]\nmod late;\n',
+            "src/lone_part.rs": "pub fn ghost() {}\n",
+            "src/sub/deep.rs": "pub fn ghost() {}\n",
+            "src/duties_noted.rs": "pub fn ghost() {}\n",
+            "src/duties_inner.rs": "pub fn ghost() {}\n",
+            "src/checks.rs": '#[path = "checks_part.rs"]\nmod part;\n',
+            "src/checks_part.rs": "pub fn ghost() {}\n",
+            "src/ring_a.rs": '#[path = "ring_b.rs"]\nmod b;\n',
+            "src/ring_b.rs": '#[path = "ring_a.rs"]\nmod a;\npub fn ghost() {}\n',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for name, content in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(content)
+            with mock.patch.object(mf, "ROOT", root):
+                tracked_tree(root)
+                def problem(path, symbol):
+                    return mf.source_problem({"kind": "producer", "path": path, "symbol": symbol})
+
+                # A file of the declaring file's directory, named by a `#[path]` attribute on a `mod` line among
+                # that file's own items, is the module that line declares, in the build the line is in.
+                self.assertIsNone(problem("src/duties_capture.rs", "pub enum CaptureRefusal"))
+                self.assertIsNone(problem("src/duties_raw.rs", "pub fn real"))
+                # A file with a gated line of its own name and an ungated `#[path]` line is in production.
+                self.assertIsNone(problem("src/twice.rs", "pub fn real"))
+                # The attribute's literal is read as Rust reads it, whatever escape spells the name.
+                self.assertIsNone(problem("src/escaped.rs", "pub fn real"))
+                # A `path` under `cfg_attr` names the module's file where its predicate holds: in a build without
+                # `test` the module is `live.rs` under `not(test)`, and the file of its own name under `test`.
+                self.assertIsNone(problem("src/live.rs", "pub fn real"))
+                self.assertIsNone(problem("src/served.rs", "pub fn real"))
+                self.assertIsNone(problem("src/moved.rs", "pub fn real"))
+                # The attribute's file is read in any spelling that names a file of the declaring file's directory.
+                self.assertIsNone(problem("src/dotted.rs", "pub fn real"))
+                self.assertIsNone(problem("src/turned.rs", "pub fn real"))
+                self.assertEqual(problem("src/worker_double.rs", "pub fn ghost"),
+                                 "producer src/worker_double.rs is test code")
+                # One line in a build without `test` decides it, whichever file of the directory is read first:
+                # here a file no file declares names the module too, before and after the declaring file.
+                self.assertIsNone(problem("src/shared_part.rs", "pub fn real"))
+                # An attribute is read as Rust reads it, with a comment between its tokens.
+                self.assertIsNone(problem("src/commented.rs", "pub fn real"))
+                self.assertIsNone(problem("src/spaced.rs", "pub fn real"))
+                self.assertEqual(problem("src/duties_probe.rs", "pub fn ghost"),
+                                 "producer src/duties_probe.rs is test code")
+                self.assertEqual(problem("src/checks_part.rs", "pub fn ghost"),
+                                 "producer src/checks_part.rs is test code")
+                # A name in a comment or a literal, an attribute inside an inline module and a path with a
+                # directory declare nothing, and of two files that name each other neither is declared from above.
+                undeclared = [problem("src/duties_noted.rs", "pub fn ghost"),
+                              problem("src/duties_inner.rs", "pub fn ghost"),
+                              problem("src/sub/deep.rs", "pub fn ghost"), problem("src/ring_b.rs", "pub fn ghost"),
+                              problem("src/lone_part.rs", "pub fn ghost"),
+                              problem("src/worker.rs", "pub fn ghost"), problem("src/stay.rs", "pub fn ghost"),
+                              problem("src/split.rs", "pub fn ghost"), problem("src/on_unix.rs", "pub fn real"),
+                              problem("src/elsewhere.rs", "pub fn real")]
+        self.assertEqual(undeclared, [
+            "source src/duties_noted.rs: no `mod duties_noted;` line in src/lib.rs declares src/duties_noted.rs",
+            "source src/duties_inner.rs: no `mod duties_inner;` line in src/lib.rs declares src/duties_inner.rs",
+            "source src/sub/deep.rs: no file above src/sub/deep.rs declares it, and it is no crate root",
+            "source src/ring_b.rs: no `mod ring_a;` line in src/lib.rs declares src/ring_a.rs",
+            "source src/lone_part.rs: no `mod alone;` line in src/lib.rs declares src/alone.rs",
+            # A line whose `path` attribute holds in every build without `test` declares no file of its own name.
+            "source src/worker.rs: no `mod worker;` line in src/lib.rs declares src/worker.rs",
+            "source src/stay.rs: no `mod stay;` line in src/lib.rs declares src/stay.rs",
+            # A `path` whose predicate another option decides places no file, and neither does its line.
+            "source src/split.rs: no `mod split;` line in src/lib.rs declares src/split.rs",
+            "source src/on_unix.rs: no `mod on_unix;` line in src/lib.rs declares src/on_unix.rs",
+            "source src/elsewhere.rs: no `mod elsewhere;` line in src/lib.rs declares src/elsewhere.rs"])
+
+    def test_a_manifest_that_places_a_target_elsewhere_makes_no_root_of_the_default_file(self):
+        library = "source src/lib.rs: no `mod lib;` line in src/main.rs declares src/lib.rs"
+        binary = "source src/main.rs: no `mod main;` line in src/lib.rs declares src/main.rs"
+        # The manifest is parsed as TOML for the `path` of its `lib` table, for `autobins` of `package` and for the
+        # `path` of each table of the array `bin`. A manifest that names another library root leaves `src/lib.rs`
+        # no root; without `autobins`, `src/main.rs` is a root only where a `bin` table names it; and a manifest
+        # that is no TOML leaves neither.
+        for manifest, expected in (
+                ("[package]\nname = \"x\"\n", (None, None)),
+                ('[lib]\npath = "live.rs"\n', (library, None)),
+                ("[ lib ]\npath = 'live.rs'  # elsewhere\n", (library, None)),
+                ('[lib]\npath = "./src/lib.rs" # the default\n', (None, None)),
+                ('[lib]\nname = "x"\n\n[dependencies.y]\npath = "../y"\n', (None, None)),
+                ('[lib]\npath = """live.rs"""\n', (library, None)),
+                ('[lib]\npath = "li\\u0076e.rs"\n', (library, None)),
+                ('lib = { path = "live.rs" }\n', (library, None)),
+                ('lib.path = "live.rs"\n', (library, None)),
+                ("[package]\nautobins = false\n", (None, binary)),
+                ('[package]\nautobins = false\n\n[[bin]]\nname = "x"\npath = "src/main.rs"\n', (None, None)),
+                ('[package]\nautobins = false\n\n[[bin]]\nname = "x"\npath = "src/other.rs"\n', (None, binary)),
+                ('[package]\nautobins = false\nbin = [{ name = "x", path = "src/main.rs" }]\n', (None, binary)),
+                ('bin = [{ name = "x", path = "src/main.rs" }]\n[package]\nautobins = false\n', (None, None)),
+                ("[package]\nautobins = true\n", (None, None)),
+                # A `bin` table with the package's own name and no path names `src/main.rs`; another name does not.
+                ('[package]\nname = "x"\nautobins = false\n\n[[bin]]\nname = "x"\n', (None, None)),
+                ('[package]\nname = "x"\nautobins = false\n\n[[bin]]\nname = "y"\n', (None, binary)),
+                # A name written with an escape, a dotted key and an inline table read as the tables they spell.
+                ('[lib]\n"p\\u0061th" = "live.rs"\n', (library, None)),
+                ('["l\\u0069b"]\npath = "live.rs"\n', (library, None)),
+                ("package.autobins = false\n", (None, binary)),
+                ('package = { name = "x", autobins = false }\n', (None, binary)),
+                # A string that holds three quotes, and a comment that does, are text: the library keeps its root.
+                ('[package]\ndescription = """\\"""\n[lib]\npath = "live.rs"\n""" # """\n', (None, None)),
+                ('[package]\nname = "x" # """\n', (None, None)),
+                # A manifest that is no TOML, or whose tables have another type than Cargo reads, builds nothing.
+                ('[lib]\npath = live.rs\n', (library, binary)),
+                ('lib = "src/lib.rs"\n', (library, None)),
+                ('[lib]\npath = 7\n', (library, None))):
+            with self.subTest(manifest), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                (root / "src").mkdir()
+                (root / "Cargo.toml").write_text(manifest)
+                for name in ("src/lib.rs", "src/main.rs"):
+                    (root / name).write_text("pub fn real() {}\n")
+                with mock.patch.object(mf, "ROOT", root):
+                    tracked_tree(root)
+                    self.assertEqual(tuple(
+                        mf.source_problem({"kind": "producer", "path": path, "symbol": "pub fn real"})
+                        for path in ("src/lib.rs", "src/main.rs")), expected)
+
+    def test_a_file_under_src_bin_is_a_root_only_where_its_manifest_builds_it(self):
+        paths = ("src/bin/tool.rs", "src/bin/multi/main.rs")
+
+        def no(path):
+            return f"source {path}: no file above {path} declares it, and it is no crate root"
+
+        # Under `src/bin` Cargo builds each file by itself unless `autobins` is false, and then the files the
+        # `[[bin]]` tables name; with no tracked manifest above it such a file is in no crate.
+        for manifest, expected in (
+                ('[package]\nname = "x"\n', (None, None)),
+                ("[package]\nautobins = false\n", (no(paths[0]), no(paths[1]))),
+                ('[package]\nautobins = false\n\n[[bin]]\nname = "tool"\npath = "./src/bin/tool.rs"\n',
+                 (None, no(paths[1]))),
+                # A `[[bin]]` table with a name and no path names the file Cargo builds for that name.
+                ('[package]\nname = "x"\nautobins = false\n\n[[bin]]\nname = "tool"\n', (None, no(paths[1]))),
+                ('[package]\nname = "x"\nautobins = false\n\n[[bin]]\nname = "multi"\n', (no(paths[0]), None)),
+                ('[package]\nname = "x"\nautobins = false\n\n[[bin]]\nname = "other"\n',
+                 (no(paths[0]), no(paths[1]))),
+                ('[package]\nautobins = false\n\n[[bin]]\nname = "tool"\npath = concat\n',
+                 (no(paths[0]), no(paths[1]))),
+                # Only a `[[bin]]` table names a binary: a test or an example at that path is none.
+                ('[package]\nautobins = false\n\n[[test]]\nname = "tool"\npath = "src/bin/tool.rs"\n',
+                 (no(paths[0]), no(paths[1]))),
+                ('[package]\nautobins = false\n\n[[example]]\nname = "tool"\npath = "src/bin/tool.rs"\n',
+                 (no(paths[0]), no(paths[1]))),
+                # The text of a string that runs over lines is no table: a `[[bin]]` header and a `path` inside a
+                # description name no binary.
+                ('[package]\nautobins = false\ndescription = """\n[[bin]]\npath = "src/bin/tool.rs"\n"""\n',
+                 (no(paths[0]), no(paths[1]))),
+                ("[package]\nautobins = false\ndescription = '''\n[[bin]]\npath = \"src/bin/tool.rs\"\n'''\n",
+                 (no(paths[0]), no(paths[1]))),
+                ('[package]\ndescription = """\nA tool.\n"""\n', (None, None)),
+                # An escaped quote inside such a string closes nothing, and a comment behind its end opens nothing.
+                ('[package]\nautobins = false\ndescription = """\\"""\n[[bin]]\npath = "src/bin/tool.rs"\n""" # """\n',
+                 (no(paths[0]), no(paths[1]))),
+                ('[package]\nautobins = false # """\n\n[[bin]]\nname = "tool"\npath = "src/bin/tool.rs"\n',
+                 (None, no(paths[1]))),
+                ('[package]\nautobins = false\n\n[[bin]]\nname = "tool"\npath = 7\n', (no(paths[0]), no(paths[1]))),
+                # So is an element of an array that runs over lines, and a `path` behind the array is a key of the
+                # table the array stands in.
+                ('[package]\nautobins = false\n\n[package.metadata.x]\nmatrix = [\n  [["bin"]]\n]\n'
+                 'path = "src/bin/tool.rs"\n', (no(paths[0]), no(paths[1]))),
+                ('[package]\nautobins = false\nkeywords = [\n  "a", # ]\n  "[[bin]]",\n]\n\n[[bin]]\nname = "tool"\n'
+                 'path = "src/bin/tool.rs"\n', (None, no(paths[1]))),
+                # A binary is a table of the array `[[bin]]`: a `[bin]` table names none.
+                ('[package]\nautobins = false\n\n[bin]\nname = "tool"\npath = "src/bin/tool.rs"\n',
+                 (no(paths[0]), no(paths[1]))),
+                (None, (no(paths[0]), no(paths[1])))):
+            with self.subTest(manifest), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                for path in paths:
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    (root / path).write_text("pub fn real() {}\n")
+                if manifest is not None:
+                    (root / "Cargo.toml").write_text(manifest)
+                with mock.patch.object(mf, "ROOT", root):
+                    tracked_tree(root)
+                    self.assertEqual(tuple(
+                        mf.source_problem({"kind": "producer", "path": path, "symbol": "pub fn real"})
+                        for path in paths), expected)
+
+    def test_a_pathless_bin_is_a_root_only_where_one_tracked_file_gives_its_name(self):
+        def no(path, above=None):
+            return (f"source {path}: no `mod main;` line in {above} declares {path}" if above else
+                    f"source {path}: no file above {path} declares it, and it is no crate root")
+
+        # Cargo matches a `[[bin]]` name with no path against the files it finds: `src/bin/<name>.rs`,
+        # `src/bin/<name>/main.rs`, and `src/main.rs` for the package's own name. Two files for one name leave Cargo
+        # no single file to build, and a name with a directory in it is no file's name, so neither names a root.
+        # The match reads the package's name, and Cargo refuses a manifest whose package gives none, as it refuses
+        # one in which two `[[bin]]` tables give one name.
+        manifest = '[package]\n{}autobins = false\n\n[[bin]]\nname = "{}"\n'
+        for package, name, expected in (
+                ('name = "x"\n', "tool", {"src/bin/tool.rs": None}),
+                ('name = "x"\n', "tool", {"src/bin/tool.rs": no("src/bin/tool.rs"),
+                                          "src/bin/tool/main.rs": no("src/bin/tool/main.rs", "src/bin/tool.rs")}),
+                ('name = "x"\n', "x", {"src/main.rs": None, "src/bin/tool.rs": no("src/bin/tool.rs")}),
+                ('name = "x"\n', "x", {"src/main.rs": no("src/main.rs"), "src/bin/x.rs": no("src/bin/x.rs")}),
+                ('name = "x"\n', "x", {"src/main.rs": no("src/main.rs"),
+                                       "src/bin/x/main.rs": no("src/bin/x/main.rs")}),
+                ('name = "x"\n', "tool/main", {"src/bin/tool/main.rs": no("src/bin/tool/main.rs")}),
+                ("", "tool", {"src/bin/tool.rs": no("src/bin/tool.rs")}),
+                ('name = ""\n', "tool", {"src/bin/tool.rs": no("src/bin/tool.rs")}),
+                ("name = 7\n", "tool", {"src/bin/tool.rs": no("src/bin/tool.rs")}),
+                ('name = "x"\n', 'tool"\n\n[[bin]]\nname = "tool', {"src/bin/tool.rs": no("src/bin/tool.rs")}),
+                ('name = "x"\n', 'tool"\n\n[[bin]]\nname = "tool"\npath = "src/other.rs',
+                 {"src/bin/tool.rs": no("src/bin/tool.rs")})):
+            with self.subTest(package=package, name=name, files=sorted(expected)), \
+                    tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                for path in expected:
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    (root / path).write_text("pub fn real() {}\n")
+                (root / "Cargo.toml").write_text(manifest.format(package, name))
+                with mock.patch.object(mf, "ROOT", root):
+                    tracked_tree(root)
+                    found = {path: mf.source_problem({"kind": "producer", "path": path, "symbol": "pub fn real"})
+                             for path in expected}
+                self.assertEqual(found, expected)
+
+    def test_a_dot_named_file_under_src_bin_is_a_root_only_where_a_bin_names_its_path(self):
+        paths = ("src/bin/.tool.rs", "src/bin/.multi/main.rs")
+
+        def no(path):
+            return f"source {path}: no file above {path} declares it, and it is no crate root"
+
+        # Cargo's search of `src/bin` passes every entry whose name starts with a dot, so it builds such a file
+        # neither by itself nor for a `[[bin]]` name with no path; a `[[bin]]` table that names the path builds it.
+        named = '[[bin]]\nname = "tool"\npath = "src/bin/.tool.rs"\n'
+        for manifest, expected in (
+                ('[package]\nname = "x"\n', (no(paths[0]), no(paths[1]))),
+                ('[package]\nname = "x"\nautobins = false\n\n[[bin]]\nname = ".tool"\n', (no(paths[0]), no(paths[1]))),
+                ('[package]\nname = "x"\nautobins = false\n\n[[bin]]\nname = ".multi"\n',
+                 (no(paths[0]), no(paths[1]))),
+                (f'[package]\nname = "x"\nautobins = false\n\n{named}', (None, no(paths[1]))),
+                (f'[package]\nname = "x"\n\n{named}', (None, no(paths[1])))):
+            with self.subTest(manifest), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                for path in paths:
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    (root / path).write_text("pub fn real() {}\n")
+                (root / "Cargo.toml").write_text(manifest)
+                with mock.patch.object(mf, "ROOT", root):
+                    tracked_tree(root)
+                    self.assertEqual(tuple(
+                        mf.source_problem({"kind": "producer", "path": path, "symbol": "pub fn real"})
+                        for path in paths), expected)
+
+    def test_a_file_git_does_not_track_declares_no_module(self):
+        files = {"Cargo.toml": "", "src/main.rs": "fn main() {}\n", "src/orphan.rs": "pub fn real() {}\n",
+                 "src/child.rs": "pub fn real() {}\n", "tools/probe.rs": "pub fn real() {}\n",
+                 "pkg/src/lib.rs": "pub fn real() {}\n", ".crate/Cargo.toml": "",
+                 ".crate/src/lib.rs": 'mod part;\n#[path = "moved.rs"]\nmod other;\n',
+                 ".crate/src/part.rs": "pub fn real() {}\n", ".crate/src/moved.rs": "pub fn real() {}\n",
+                 "..up/Cargo.toml": "", "..up/src/main.rs": "mod part;\n", "..up/src/part.rs": "pub fn real() {}\n"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for name, content in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(content)
+            with mock.patch.object(mf, "ROOT", root):
+                tracked_tree(root)
+                # A tracked directory is looked up by its own name, a leading dot included.
+                hidden = [mf.source_problem({"kind": "producer", "path": path, "symbol": "pub fn real"})
+                          for path in (".crate/src/part.rs", ".crate/src/moved.rs", "..up/src/part.rs")]
+                # A tracked link declares nothing, since the file it leads to is outside the revision: here a
+                # link in `src` to a file that names a module by `#[path]` and by its own name.
+                (root.parent / f"{root.name}-outside.rs").write_text('#[path = "orphan.rs"]\nmod far;\nmod child;\n')
+                self.addCleanup((root.parent / f"{root.name}-outside.rs").unlink)
+                (root / "src/mod.rs").symlink_to(root.parent / f"{root.name}-outside.rs")
+                tracked_tree(root)
+                linked = [mf.source_problem({"kind": "producer", "path": path, "symbol": "pub fn real"})
+                          for path in ("src/orphan.rs", "src/child.rs")]
+                (root / "src/mod.rs").unlink()
+                tracked_tree(root)
+                # A file outside the revision places nothing: neither by a `mod` line of its own name nor by a
+                # `#[path]` attribute, here in a `lib.rs` that would be a crate root.
+                (root / "src/lib.rs").write_text('#[path = "orphan.rs"]\nmod hidden;\nmod child;\n')
+                # A manifest outside the revision makes no crate root of the file beside it or under its `src`.
+                (root / "tools/Cargo.toml").write_text("")
+                (root / "pkg/Cargo.toml").write_text("")
+                paths = ("src/orphan.rs", "src/child.rs", "tools/probe.rs", "pkg/src/lib.rs")
+                outside = [mf.source_problem({"kind": "producer", "path": path, "symbol": "pub fn real"})
+                           for path in paths]
+                tracked_tree(root)
+                inside = [mf.source_problem({"kind": "producer", "path": path, "symbol": "pub fn real"})
+                          for path in paths]
+        self.assertEqual(outside, [
+            "source src/orphan.rs: no `mod orphan;` line in src/main.rs declares src/orphan.rs",
+            "source src/child.rs: no `mod child;` line in src/main.rs declares src/child.rs",
+            "source tools/probe.rs: no file above tools/probe.rs declares it, and it is no crate root",
+            "source pkg/src/lib.rs: no file above pkg/src/lib.rs declares it, and it is no crate root"])
+        self.assertEqual(inside, [None, None, None, None])
+        self.assertEqual(linked, outside[:2])
+        self.assertEqual(hidden, [None, None, None])
+
     def test_a_source_that_is_neither_rust_nor_python_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             (root / "notes.md").write_text("class Producer\n")
             (root / "tool.sh").write_text("fn producer\n")
             with mock.patch.object(mf, "ROOT", root):
+                tracked_tree(root)
                 found = {path: mf.source_problem({"kind": "producer", "path": path, "symbol": symbol})
                          for path, symbol in (("notes.md", "class Producer"), ("tool.sh", "fn producer"))}
         for path, problem in found.items():
             self.assertEqual(problem, f"source {path} is neither Rust nor Python, the sources this check reads")
 
+    def test_the_lister_is_built_once_per_process_and_runs_once_per_distinct_source(self):
+        for cached in (mf.rust_declarations, getattr(mf, "source_anchors", None)):
+            if cached is not None:
+                cached.cache_clear()
+                self.addCleanup(cached.cache_clear)
+        run, commands = subprocess.run, []
+
+        def counted(command, *args, **kwargs):
+            commands.append(list(command))
+            return run(command, *args, **kwargs)
+
+        sources = ("pub fn one() {}\n", "pub struct Two;\n", "pub enum Three { A }\n")
+        with mock.patch.object(subprocess, "run", counted):
+            rows = [mf.rust_declarations(source) for source in (*sources, sources[0])]
+        self.assertEqual(rows[0], (("production", "item", "pub fn one"),))
+        self.assertEqual(rows[3], rows[0])
+        cargo = [command for command in commands if Path(command[0]).name == "cargo"]
+        self.assertEqual([command[1] for command in cargo], ["build"])
+        self.assertEqual(len(commands), 1 + len(sources))
+
+    def test_the_lister_is_a_host_executable_whatever_target_the_environment_names(self):
+        for cached in (mf.rust_declarations, mf.source_anchors):
+            cached.cache_clear()
+            self.addCleanup(cached.cache_clear)
+        # The lister reads source text on this machine, so it is built for the host. A build for the target the
+        # environment names would need that target's toolchain, and its executable a runner cargo alone applies.
+        foreign = "aarch64-unknown-linux-gnu" if platform.machine() == "x86_64" else "x86_64-unknown-linux-gnu"
+        with mock.patch.dict(os.environ, {"CARGO_BUILD_TARGET": foreign}):
+            rows = mf.rust_declarations("pub fn one() {}\n")
+        self.assertEqual(rows, (("production", "item", "pub fn one"),))
+
+    def test_the_lister_runs_by_itself_whatever_rustflags_the_environment_names(self):
+        # Under `-C prefer-dynamic` an executable loads a shared `std` that cargo puts on the library path of the
+        # binaries it runs itself. The lister is run directly, so its build takes no rustflags.
+        triple = f"{platform.machine()}_unknown_linux_gnu".upper()
+        for name, value in (("RUSTFLAGS", "-C prefer-dynamic"), ("CARGO_ENCODED_RUSTFLAGS", "-C\x1fprefer-dynamic"),
+                            ("CARGO_BUILD_RUSTFLAGS", "-C prefer-dynamic"),
+                            (f"CARGO_TARGET_{triple}_RUSTFLAGS", "-C prefer-dynamic")):
+            with self.subTest(name):
+                for cached in (mf.rust_declarations, mf.source_anchors):
+                    cached.cache_clear()
+                    self.addCleanup(cached.cache_clear)
+                with mock.patch.dict(os.environ, {name: value}):
+                    rows = mf.rust_declarations("pub fn one() {}\n")
+                    self.assertEqual(os.environ[name], value)
+                self.assertEqual(rows, (("production", "item", "pub fn one"),))
+
     def test_a_rust_source_is_refused_when_the_lister_does_not_run(self):
         mf.rust_declarations.cache_clear()
         self.addCleanup(mf.rust_declarations.cache_clear)
+        if hasattr(mf, "source_anchors"):
+            mf.source_anchors.cache_clear()
+            self.addCleanup(mf.source_anchors.cache_clear)
         anchor = {"kind": "producer", "path": "crates/kestrike/src/storage/volume/report.rs",
                   "symbol": "pub held_units"}
         with mock.patch.object(subprocess, "run", side_effect=FileNotFoundError("cargo")):
             problem = mf.source_problem(anchor)
-        self.assertIn("--package source-anchors` did not run", problem)
+        self.assertIn("--package source-anchors --target host-tuple` did not run", problem)
         self.assertIsNone(mf.source_problem(anchor))
 
     def test_an_over_limit_source_file_is_refused(self):

@@ -23,7 +23,7 @@ use super::super::super::recovery::capture_tests::drain;
 use super::super::super::recovery::checkpoint::Checkpoint;
 use super::super::super::recovery::delta::{Block, Cause, Record, decode};
 use super::super::super::recovery::delta_tests::fed;
-use super::super::super::recovery::suffix::SuffixLog;
+use super::super::super::recovery::suffix::{SuffixBacklog, SuffixLog};
 use super::super::super::recovery::suffix_tests::take;
 use super::super::super::store_tests::{client, shard};
 use super::super::super::test_platform::TestPlatform;
@@ -55,8 +55,8 @@ const LIMITS: SuffixLimits = SuffixLimits {
     uncertified: 16,
 };
 
-/// The first prefix unit of [`layout`]'s delta region: `1 + K·S`.
-const DELTA: u64 = 1 + 3 * 3;
+/// The first prefix unit of [`layout`]'s delta region: `9 + K·S`.
+const DELTA: u64 = crate::failover::records::FIRST_SLOT_UNIT + 3 * 3;
 
 /// A cold tenure of the predecessor's session over fresh media with its suffix open over `[0, end)`.
 fn tenure<'s, 'a>(
@@ -1409,6 +1409,66 @@ fn settle_poisoned(storage: &Storage<TestPlatform>, dev: &mut Device<'_, '_>) {
     panic!("the poisoned log drains");
 }
 
+/// The storage's suffix backlog reads the tenure's log under one try of the capture mutex. A log that never opened
+/// reads none; an open idle log reads its queue bound and an age of 0 with no clock sample; an open block ages from
+/// its first record to a sample taken under the guard; a held mutex and a poisoned one read none; closing the
+/// storage's admission leaves an open log reporting, and closing the log's own admission reads none.
+#[test]
+fn the_storage_suffix_backlog_reads_an_open_log_under_one_try_of_the_capture_mutex() {
+    let backlog = |blocks, age_ns| {
+        Some(SuffixBacklog {
+            blocks,
+            limit: LIMITS.queue_blocks as u64,
+            age_ns,
+        })
+    };
+    let unopened = storage(1);
+    let unopened_buffers = arena_with(4, 9);
+    let _cold = cold(&unopened, &unopened_buffers);
+    assert_eq!(unopened.suffix_backlog(), None, "a log that never opened");
+    let ended = storage(1);
+    let ended_buffers = arena_with(4, 9);
+    let _ended = tenure(&ended, &ended_buffers, 16);
+    assert_eq!(ended.suffix_backlog(), backlog(0, Some(0)));
+    ended.with_suffix(SuffixLog::close).unwrap();
+    assert_eq!(ended.suffix_backlog(), None, "the log's admission closed");
+
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let taken = storage.platform.samples_taken();
+    assert_eq!(storage.suffix_backlog(), backlog(0, Some(0)), "an idle log");
+    assert_eq!(
+        storage.platform.samples_taken(),
+        taken,
+        "an idle log takes no clock sample"
+    );
+    storage.platform.ticks(&[Some(10)]);
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+    storage.platform.ticks(&[Some(25)]);
+    assert_eq!(
+        storage.suffix_backlog(),
+        backlog(1, Some(15)),
+        "the open block ages from its first record"
+    );
+    let guard = storage.pool().capture_lock().unwrap();
+    assert_eq!(storage.suffix_backlog(), None, "a held mutex");
+    drop(guard);
+    storage.close();
+    assert!(storage.is_closed());
+    assert_eq!(
+        storage.suffix_backlog(),
+        backlog(1, Some(15)),
+        "closing the storage's admission leaves the open log reporting"
+    );
+    let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = storage.pool().capture_lock().unwrap();
+        panic!("a panic under the capture mutex");
+    }));
+    assert!(poisoned.is_err());
+    assert_eq!(storage.suffix_backlog(), None, "a poisoned mutex");
+}
+
 /// A suffix the tenure required before it opened refuses every fill and removal `History`, changing nothing, and
 /// an open with invalid limits keeps it required; once it opens, both are recorded.
 #[test]
@@ -2184,7 +2244,7 @@ fn a_delta_block_the_area_cannot_hold_ends_the_metadata_whatever_the_retries() {
     dev.volume.metadata.retries = u32::MAX;
     // A layout whose delta region starts past the test area's units.
     let beyond = Layout {
-        units: 1 + 1000 + 4,
+        units: crate::failover::records::FIRST_SLOT_UNIT + 1000 + 4,
         slots: 1,
         slot_units: 1000,
         ..layout()
