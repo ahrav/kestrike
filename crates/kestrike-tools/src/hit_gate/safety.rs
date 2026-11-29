@@ -8,6 +8,7 @@ use crate::text::{Text, text};
 
 static NULL: Value = Value::Null;
 
+#[must_use]
 pub fn safety_gaps(safety: &Value, campaign: &Value, bound: &BTreeSet<Text>) -> Vec<Text> {
     let Value::Object(safety) = safety else {
         return vec![Text::from("the campaign records no safety manifest")];
@@ -36,20 +37,21 @@ pub fn safety_gaps(safety: &Value, campaign: &Value, bound: &BTreeSet<Text>) -> 
         ));
         return gaps;
     };
-    let owner_key = Text::from("owner");
     for (id, resource) in &records.resources {
         let tags = match resource.get("tags") {
             Some(Value::Object(tags)) => Some(tags),
             _ => None,
         };
-        let tagged = |name: &Text| tags.and_then(|tags| tags.get_text(name)).unwrap_or(&NULL);
-        let guarded =
-            key.is_some_and(|key| equal(tagged(key), campaign) && equal(tagged(&owner_key), owner));
+        let guarded = key.is_some_and(|key| {
+            let tagged = tags.and_then(|tags| tags.get_text(key)).unwrap_or(&NULL);
+            let tag_owner = tags.and_then(|tags| tags.get("owner")).unwrap_or(&NULL);
+            equal(tagged, campaign) && equal(tag_owner, owner)
+        });
         if !guarded {
             gaps.push(text!(*id, " lacks the campaign tag or the ownership guard"));
         }
     }
-    gaps.extend(records.overlaps(bound).into_iter().map(Text::from));
+    records.overlaps(bound, &mut gaps);
     let residue = member(safety, "residue");
     if !equal(residue, &Value::Array(Vec::new())) {
         gaps.push(Text::from(format!(
@@ -109,8 +111,8 @@ impl<'a> Records<'a> {
         })
     }
 
-    fn overlaps(&self, bound: &BTreeSet<Text>) -> Vec<String> {
-        let mut gaps = Vec::new();
+    fn overlaps(&self, bound: &BTreeSet<Text>, gaps: &mut Vec<Text>) {
+        let mut push = |gap: String| gaps.push(Text::from(gap));
         let touched: Vec<&Text> = (self.preexisting.iter().copied())
             .filter(|id| {
                 self.created.contains(id)
@@ -120,7 +122,7 @@ impl<'a> Records<'a> {
             })
             .collect();
         if !touched.is_empty() {
-            gaps.push(format!(
+            push(format!(
                 "the campaign touched preexisting resources {}",
                 listed(touched)
             ));
@@ -129,7 +131,7 @@ impl<'a> Records<'a> {
             .filter(|id| self.created.contains(id) || self.teardown.contains(id))
             .collect();
         if !both.is_empty() {
-            gaps.push(format!(
+            push(format!(
                 "standing resources {} are also creates or torn down",
                 listed(both)
             ));
@@ -143,20 +145,19 @@ impl<'a> Records<'a> {
             })
             .collect();
         if !unlisted.is_empty() {
-            gaps.push(format!(
+            push(format!(
                 "the admitted runs bind {}, which the safety manifest lists neither as creates nor as \
                  standing",
                 listed(unlisted)
             ));
         }
         if self.teardown != self.created {
-            gaps.push(format!(
+            push(format!(
                 "teardown {} is not every create {}",
                 listed(self.teardown.iter().copied()),
                 listed(self.created.iter().copied())
             ));
         }
-        gaps
     }
 }
 
