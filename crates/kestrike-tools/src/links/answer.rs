@@ -1,0 +1,141 @@
+//! The values of the child's answers and the shape each answer must have.
+//!
+//! An answer is an object that holds the number `n` of its request and either `ok`, the request's value,
+//! or `failed`, the step that did not give one; an answer of `file` that failed also names its `step`.
+//! [`reply`] refuses every other member and every other type, so a value reaches its caller only in
+//! the shape its request reads.
+
+use crate::json::{Integer, Object, Value};
+use crate::text::Text;
+
+/// A call of the runner or the judge that gave no value the check reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failed {
+    /// The call raised an `Exception`: its class name and `str(error)`.
+    Exception { class: Text, text: Text },
+    /// The call raised a `SystemExit`, a class that `except Exception` does not catch: its class name
+    /// and `str(error)`.
+    Exit { class: Text, text: Text },
+    /// The call returned a value of another type than the check reads; `class` names that type.
+    Type { class: Text },
+}
+
+/// The runner's definitions of a model's text: every name in the runner's order, `Next` among them
+/// where the model defines it, and the body of `Next`, `None` where it is absent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Definitions {
+    pub names: Vec<Text>,
+    pub next: Option<Text>,
+}
+
+/// One case of the runner's `cases()`: its `coverage` where the case counts for the model, `None`
+/// where it does not.
+pub type Row = Option<Vec<Text>>;
+
+/// The step of a cited file that failed: the read of its comment-blanked text or the mask of its
+/// literals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Half {
+    Read,
+    Mask,
+}
+
+/// A cited Rust file as the judge gives it: its text with comments blanked, and that text with the
+/// contents of its string and character literals blanked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub code: Text,
+    pub masked: Text,
+}
+
+/// An answer whose number matched its request's: the value of `ok`, or the object of `failed` with the
+/// `step` member where the answer holds one.
+pub(super) enum Reply {
+    Ok(Value),
+    Failed(Object, Option<Text>),
+}
+
+/// Why an answer is refused.
+pub(super) enum Refused {
+    Shape,
+    Number,
+}
+
+/// `reply` reads the answer `value` to the request numbered `number`. The number is read first, so an
+/// answer of another request is refused as such whatever else it holds.
+pub(super) fn reply(value: Value, number: u64) -> Result<Reply, Refused> {
+    let Value::Object(mut object) = value else {
+        return Err(Refused::Shape);
+    };
+    match object.get("n") {
+        Some(Value::Integer(n)) if *n == Integer::from(number) => {}
+        Some(Value::Integer(_)) => return Err(Refused::Number),
+        _ => return Err(Refused::Shape),
+    }
+    let step = match (object.len(), object.remove("step")) {
+        (2, None) => None,
+        (3, Some(Value::String(step))) => Some(step),
+        _ => return Err(Refused::Shape),
+    };
+    match (object.remove("ok"), object.remove("failed")) {
+        (Some(value), None) if step.is_none() => Ok(Reply::Ok(value)),
+        (None, Some(Value::Object(failed))) => Ok(Reply::Failed(failed, step)),
+        _ => Err(Refused::Shape),
+    }
+}
+
+/// `raised` reads a failed step: its kind, its class and, for a raised error, its text.
+pub(super) fn raised(failed: &Object) -> Result<Failed, Refused> {
+    let text = |key| match failed.get(key) {
+        Some(Value::String(text)) => Ok(text.clone()),
+        _ => Err(Refused::Shape),
+    };
+    let kind = text("kind")?;
+    let class = text("class")?;
+    match (kind.to_str(), failed.len()) {
+        (Some("exception"), 3) => Ok(Failed::Exception {
+            class,
+            text: text("text")?,
+        }),
+        (Some("exit"), 3) => Ok(Failed::Exit {
+            class,
+            text: text("text")?,
+        }),
+        (Some("type"), 2) => Ok(Failed::Type { class }),
+        _ => Err(Refused::Shape),
+    }
+}
+
+/// `string` is the text `value` holds.
+pub(super) fn string(value: &Value) -> Option<Text> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// `strings` is the list of texts `value` holds.
+pub(super) fn strings(value: &Value) -> Option<Vec<Text>> {
+    match value {
+        Value::Array(items) => items.iter().map(string).collect(),
+        _ => None,
+    }
+}
+
+/// `members` is the values of `keys` in `value`, an object with those members and no other.
+pub(super) fn members<'a, const N: usize>(
+    value: &'a Value,
+    keys: [&str; N],
+) -> Option<[&'a Value; N]> {
+    let Value::Object(object) = value else {
+        return None;
+    };
+    if object.len() != N {
+        return None;
+    }
+    let mut found = Vec::with_capacity(N);
+    for key in keys {
+        found.push(object.get(key)?);
+    }
+    found.try_into().ok()
+}
