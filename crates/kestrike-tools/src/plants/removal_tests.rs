@@ -5,7 +5,7 @@ use std::fs;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{PermissionsExt, symlink};
 
-use super::{REMOVAL_DEPTH, remove, remove_with};
+use super::{REMOVAL_DEPTH, remove, remove_at, remove_with, status_at};
 use crate::paths::tests::Scratch;
 
 /// The removal goes past an entry it cannot remove, removes the rest, and leaves a link at its path.
@@ -103,7 +103,7 @@ fn a_root_substituted_after_its_status_read_stays() {
     fs::create_dir(&tree).expect("made");
     fs::write(tree.join("first"), "first").expect("written");
     remove_with(&tree, |name| {
-        assert_eq!(name, c"tree", "the substitute root is not walked");
+        assert_eq!(name, c"tree", "the seam runs for the root's name");
         fs::rename(&tree, &moved).expect("moved");
         fs::create_dir(&tree).expect("made again");
         fs::write(tree.join("marker"), "kept").expect("written");
@@ -149,91 +149,64 @@ fn a_link_at_an_ancestor_of_the_root_sends_the_removal_to_its_target() {
 
 /// A directory below the root that is put at its name between that name's status read and its open
 /// has another inode, so the removal leaves it and its entries as they are, and with it the levels
-/// above it; the directory the status named, moved aside, keeps its entry too.
+/// above it; the directory the status named, moved aside, keeps its entry too. The tree holds two
+/// directories and the case substitutes whichever the walk names first, so the other one, which the
+/// walk reaches after the mismatch in any listing order, shows that the walk went on: it is removed.
 #[test]
 fn a_nested_directory_substituted_after_its_status_read_stays() {
     let scratch = Scratch::new("remove-nested-swap");
-    let tree = scratch.0.join("tree");
-    let (inner, moved) = (tree.join("inner"), scratch.0.join("moved"));
-    fs::create_dir_all(&inner).expect("made");
-    fs::write(inner.join("first"), "first").expect("written");
-    fs::write(tree.join("sibling"), "gone").expect("written");
-    let mut swapped = 0;
+    let (tree, moved) = (scratch.0.join("tree"), scratch.0.join("moved"));
+    for name in ["one", "two"] {
+        fs::create_dir_all(tree.join(name)).expect("made");
+        fs::write(tree.join(name).join("first"), "first").expect("written");
+    }
+    let mut seen: Vec<std::ffi::CString> = Vec::new();
     remove_with(&tree, |name| {
-        if name == c"inner" {
-            swapped += 1;
+        if name != c"tree" && seen.is_empty() {
+            let inner = tree.join(name.to_str().expect("a name of the fixture"));
             fs::rename(&inner, &moved).expect("moved");
             fs::create_dir(&inner).expect("made again");
             fs::write(inner.join("marker"), "kept").expect("written");
         }
+        if name != c"tree" {
+            seen.push(name.to_owned());
+        }
     });
-    assert_eq!(swapped, 1, "the walk reached the nested directory once");
+    assert_eq!(seen.len(), 2, "the walk reached both directories: {seen:?}");
+    let name = |at: usize| tree.join(seen[at].to_str().expect("a name of the fixture"));
     assert_eq!(
-        fs::read_to_string(inner.join("marker")).expect("the substitute's marker reads"),
+        fs::read_to_string(name(0).join("marker")).expect("the substitute's marker reads"),
         "kept"
     );
     assert_eq!(
         fs::read_to_string(moved.join("first")).expect("reads"),
         "first"
     );
-    assert!(!tree.join("sibling").exists(), "the walk went on past it");
+    assert!(!name(1).exists(), "the walk went on past the substitute");
 }
 
-/// The walk goes [`REMOVAL_DEPTH`] levels below the root: the directory one level deeper stays with
-/// its entry, and with it the levels above it, while a file in the directory at the last level the
-/// walk opens is unlinked, which shows the walk reached that level.
+/// The walk goes 512 levels below the root. The case starts the walk at the root as level 511: the
+/// directory at level 512 is walked, so its file is unlinked, and the directory at level 513 stays
+/// with its file, and with it the levels above it.
 #[test]
 fn a_removal_leaves_what_lies_past_its_depth_bound() {
+    assert_eq!(REMOVAL_DEPTH, 512);
     let scratch = Scratch::new("remove-bound");
     let tree = scratch.0.join("tree");
-    fs::create_dir(&tree).expect("made");
-    let mut parent = fs::File::open(&tree).expect("opens");
-    for level in 0..=REMOVAL_DEPTH {
-        // SAFETY: `parent` is an open directory and the name a NUL-terminated literal.
-        let made = unsafe { libc::mkdirat(parent.as_raw_fd(), c"d".as_ptr(), 0o700) };
-        assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
-        // SAFETY: `parent` is an open directory and the name a NUL-terminated literal.
-        let next = unsafe {
-            libc::openat(
-                parent.as_raw_fd(),
-                c"d".as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-            )
-        };
-        assert!(next >= 0, "{}", std::io::Error::last_os_error());
-        // SAFETY: `next` is a new open descriptor that this loop alone owns.
-        parent = unsafe { fs::File::from_raw_fd(next) };
-        if level + 1 >= REMOVAL_DEPTH {
-            // SAFETY: `parent` is an open directory and the name a NUL-terminated literal.
-            let file = unsafe {
-                libc::openat(
-                    parent.as_raw_fd(),
-                    c"file".as_ptr(),
-                    libc::O_WRONLY | libc::O_CREAT | libc::O_CLOEXEC,
-                    0o600,
-                )
-            };
-            assert!(file >= 0, "{}", std::io::Error::last_os_error());
-            // SAFETY: `file` is a new open descriptor, closed here once.
-            unsafe { libc::close(file) };
-        }
-    }
-    drop(parent);
-    remove(&tree);
-    assert!(tree.join("d").exists(), "the levels above the bound stay");
-    let mut last = tree.clone();
-    for _ in 0..REMOVAL_DEPTH {
-        last.push("d");
-    }
-    let deepest = last.join("d");
-    assert!(deepest.exists(), "the level past the bound stays");
+    fs::create_dir_all(tree.join("d/d")).expect("made");
+    fs::write(tree.join("d/file"), "at 512").expect("written");
+    fs::write(tree.join("d/d/file"), "at 513").expect("written");
+    let parent = fs::File::open(&scratch.0).expect("opens");
+    let status = status_at(parent.as_raw_fd(), c"tree", libc::AT_SYMLINK_NOFOLLOW)
+        .expect("the root's status reads");
+    remove_at(&parent, c"tree", &status, 511, &mut |_| {});
     assert!(
-        deepest.join("file").exists(),
-        "an entry of the level past the bound stays"
-    );
-    assert!(
-        !last.join("file").exists(),
+        !tree.join("d/file").exists(),
         "a file in the last level the walk opens is unlinked"
+    );
+    assert_eq!(
+        fs::read_to_string(tree.join("d/d/file")).expect("the level past the bound stays"),
+        "at 513"
     );
 }
 

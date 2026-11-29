@@ -20,7 +20,11 @@ pub(super) const REMOVAL_DEPTH: usize = 512;
 /// and `unlinkat` call resolves a single name relative to a directory descriptor. Every directory,
 /// the root and each one below it, is walked only when the directory opened at its name has the
 /// device and inode that the status read of that name gave, with no link followed; a directory put
-/// in its place between the two stays as it is, with its entries. The walk goes at most
+/// in its place between the two stays as it is, with its entries. An empty directory put at a name
+/// after the directory opened there was walked is removed in its place, since the last `unlinkat`
+/// takes the name. The status read of `path` and the open of its parent resolve the path by name
+/// and follow a link at any ancestor of `path`, so the removal acts where those ancestors lead; the
+/// caller passes a path whose ancestors it trusts. The walk goes at most
 /// [`REMOVAL_DEPTH`] levels below the root.
 pub(crate) fn remove(path: &Path) {
     remove_with(path, |_| {});

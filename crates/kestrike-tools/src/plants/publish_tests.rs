@@ -124,13 +124,14 @@ fn a_file_published_with_a_creation_mode_takes_the_bits_of_a_file_created_beside
     );
 }
 
-/// The publishing thread holds a mask of its own that differs from the mask of the thread that starts
-/// it, so a score written under the starting thread's mask would take another mode.
+/// The publishing thread holds a mask of its own under which a score takes another mode than under
+/// the mask of the thread that starts it, whatever that mask is.
 #[test]
 fn a_score_takes_the_publishing_thread_s_mask() {
     let scratch = Scratch::new("publish");
     let target = scratch.0.join("score.json");
-    let own: u32 = if umask() == 0o077 { 0o027 } else { 0o077 };
+    let starting = 0o666 & !umask();
+    let own: u32 = if starting == 0o600 { 0o027 } else { 0o077 };
     let mode = std::thread::spawn(move || {
         // SAFETY: on success, `unshare(CLONE_FS)` gives the calling thread a private filesystem
         // context.
@@ -153,10 +154,31 @@ fn a_score_takes_the_publishing_thread_s_mask() {
     .expect("the thread ends");
     assert_eq!(mode, 0o666 & !own);
     assert_ne!(
-        mode,
-        0o666 & !umask(),
+        mode, starting,
         "the starting thread's mask gives another mode"
     );
+}
+
+/// A thread whose name ends in the first byte of a two-byte character has a status file that is no
+/// UTF-8, and the mask is read from it: the reader's value is the one the test's own byte reader
+/// gives. The case names a thread of its own and no thread of the test harness.
+#[test]
+fn the_umask_is_read_on_a_thread_whose_name_is_no_utf_8() {
+    std::thread::spawn(|| {
+        let name = b"kestrike-tool\xc3\0";
+        // SAFETY: `PR_SET_NAME` reads a NUL-terminated name of at most 16 bytes through the pointer,
+        // which refers to a live array, and names the calling thread alone.
+        let named = unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr()) };
+        assert_eq!(named, 0, "{}", std::io::Error::last_os_error());
+        let status = fs::read("/proc/thread-self/status").expect("the status reads");
+        assert!(
+            std::str::from_utf8(&status).is_err(),
+            "the status holds the name's bytes"
+        );
+        assert_eq!(read_umask().expect("the mask reads"), umask());
+    })
+    .join()
+    .expect("the thread ends");
 }
 
 /// A staging name that is taken, by a regular file or by a link, is left as it is, and the next name
