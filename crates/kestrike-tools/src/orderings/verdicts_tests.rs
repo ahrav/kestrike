@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::Path;
 
-use super::{LOOM_REBUILT, Outcome, Verdict, case_exit, genmc_result, loom_result};
+use super::{
+    LOOM_REBUILT, Outcome, Verdict, case_exit, checked_command, genmc_result, loom_result,
+};
 use crate::genmc::case::tests::{
     DEPARTURE, FREED, POSITIVE, POSITIVE_GRAPH, case_of, declaration, line_of, root, violation,
     violation_graph,
@@ -52,12 +54,18 @@ impl<'a> Lane<'a> {
     }
 
     pub(crate) fn write(&self, evidence: &Path, declared: &Value) {
-        self.write_under(evidence, declared, evidence);
+        self.write_under(evidence, declared, evidence, &root());
     }
 
     /// `write_under` writes the files into `evidence` with a recorded command whose graph option names
-    /// the directory `graph`.
-    pub(crate) fn write_under(&self, evidence: &Path, declared: &Value, graph: &Path) {
+    /// the directory `graph` and whose manifest stands under `checkout`.
+    pub(crate) fn write_under(
+        &self,
+        evidence: &Path,
+        declared: &Value,
+        graph: &Path,
+        checkout: &Path,
+    ) {
         let case = self.case;
         let file = |name: &str, text: &str| {
             fs::write(evidence.join(name), text).expect("the lane's file writes");
@@ -83,7 +91,7 @@ impl<'a> Lane<'a> {
         let argv = self
             .argv
             .clone()
-            .unwrap_or_else(|| argv_under(graph, declared, case));
+            .unwrap_or_else(|| argv_under(graph, declared, case, checkout));
         file(
             &format!("genmc-{case}.argv"),
             &format!("{}\n", argv.join("\n")),
@@ -99,18 +107,19 @@ impl<'a> Lane<'a> {
 }
 
 fn default_argv(evidence: &Path, declared: &Value) -> Vec<String> {
-    argv_under(evidence, declared, CASE)
+    argv_under(evidence, declared, CASE, &root())
 }
 
-/// The lane's command for `case`, its graph option in the directory `evidence`.
-fn argv_under(evidence: &Path, declared: &Value, case: &str) -> Vec<String> {
+/// The lane's command for `case`, its graph option in the directory `evidence` and its manifest under
+/// `checkout`.
+fn argv_under(evidence: &Path, declared: &Value, case: &str, checkout: &Path) -> Vec<String> {
     let Value::Object(declared) = declared else {
         panic!("the declaration is an object");
     };
     let Some(Value::Array(options)) = declared.get("options") else {
         panic!("the declaration holds options");
     };
-    let manifest = root().join(format!("verification/genmc/packages/run-{case}/Cargo.toml"));
+    let manifest = checkout.join(format!("verification/genmc/packages/run-{case}/Cargo.toml"));
     let mut argv = vec!["/genmc/build/bin/genmc".to_owned()];
     argv.extend(options.iter().map(|option| match option {
         Value::String(option) => option.to_string(),
@@ -863,6 +872,67 @@ fn a_genmc_command_check_quotes_its_key_and_value_errors() {
             ),
             wanted
         );
+    }
+}
+
+/// A row of the roots case: its name, the lane, the declaration, a file removed, whether the outcome
+/// carries roots, and the start of its reason.
+type RootsRow<'l, 'd> = (&'l str, Lane<'l>, &'d Value, Option<&'l str>, bool, &'l str);
+
+/// A case whose command check passed carries its command's roots whatever its outcome: a verdict, no
+/// rebuild, no exit code and the judge's reasons. A case whose command check refused it carries none,
+/// and neither does a case the lane left no output for; each of those differs from the first row in the
+/// one input it names.
+#[test]
+fn a_case_whose_command_check_passed_carries_its_roots_whatever_its_outcome() {
+    let declared = declaration();
+    let Value::Object(mut away) = declared.clone() else {
+        panic!("the declaration is an object");
+    };
+    away.insert("package", Value::String("/kernels/pkg".into()));
+    let away = Value::Object(away);
+    let violated = violation(1);
+    #[rustfmt::skip]
+    let rows: [RootsRow<'_, '_>; 7] = [
+        ("a verdict", Lane::new(POSITIVE, POSITIVE_GRAPH, "0"), &declared, None, true,
+         "judge_case accepts the positive declaration"),
+        ("no rebuild", Lane { check: false, ..Lane::new(POSITIVE, POSITIVE_GRAPH, "0") }, &declared, None, true,
+         "no evidence that the kernel rebuilt"),
+        ("no exit code", Lane::new(POSITIVE, POSITIVE_GRAPH, "x"), &declared, None, true, "no exit code"),
+        ("the judge's reasons", Lane::new(&violated, POSITIVE_GRAPH, "0"), &declared, None, true, "join-production "),
+        ("a refused command", Lane { argv: Some(vec!["/elsewhere/genmc".into(), "x".into()]), ..Lane::new(POSITIVE, POSITIVE_GRAPH, "0") },
+         &declared, None, false, "the lane's build or command is not the declared one: join-production ran "),
+        ("a package outside the checkout", Lane::new(POSITIVE, POSITIVE_GRAPH, "0"), &away, None, false,
+         "the lane's build or command is not the declared one: '/kernels/run-join-production/Cargo.toml' "),
+        ("no output", Lane::new(POSITIVE, POSITIVE_GRAPH, "0"), &declared, Some("genmc-join-production.txt"), false,
+         "the lane left no output"),
+    ];
+    for (row, lane, declared, removed, carries, reason) in rows {
+        let scratch = Scratch::new("genmc-roots");
+        lane.write(&scratch.0, declared);
+        if let Some(removed) = removed {
+            fs::remove_file(scratch.0.join(removed)).expect("the file is removed");
+        }
+        let code = case_exit(&scratch.0, CASE);
+        let outcome = genmc_result(
+            &root(),
+            declared,
+            CASE,
+            None,
+            &scratch.0,
+            true,
+            code.as_ref(),
+        )
+        .expect("the evidence is judged");
+        assert!(
+            outcome.reason().starts_with(reason),
+            "{row}: {}",
+            outcome.reason()
+        );
+        let wanted = carries.then(|| {
+            checked_command(&root(), declared, CASE, &scratch.0).expect("the command check passes")
+        });
+        assert_eq!(outcome.roots(), wanted.as_ref(), "{row}");
     }
 }
 

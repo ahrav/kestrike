@@ -30,7 +30,7 @@ use crate::genmc::{check_names, is_case_name, is_file, name_refusal, read_source
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::orderings::check::{CATALOG, GENMC, OUTSIDE, family_kernel, row_entries};
 use crate::orderings::sources::{diagnostic_sites, kernel_texts, module_file};
-use crate::orderings::verdicts::{LOOM_REBUILT, case_exit, genmc_result, loom_result};
+use crate::orderings::verdicts::{LOOM_REBUILT, Outcome, case_exit, genmc_result, loom_result};
 use crate::ownership::PathError;
 use crate::paths::single;
 use crate::process::{Interrupt, captured};
@@ -831,32 +831,30 @@ impl Runner<'_> {
                     ran.exit.as_ref(),
                 )
                 .map_err(Halt::failed)?;
-                let moved = outcome.roots().is_some_and(|roots| {
-                    first
-                        .entry(ran.evidence.clone())
-                        .or_insert_with(|| roots.clone())
-                        != roots
-                });
-                if moved {
-                    (
-                        "no verdict",
-                        format!(
-                            "the lane's build or command is not the declared one: {named} ran under \
-                             another evidence directory or checkout than the cases before it"
-                        ),
-                        Value::Null,
-                    )
+                // `first` holds the roots of the first case with roots of each evidence directory.
+                let moved = match outcome.roots() {
+                    Some(roots) => {
+                        let held = first
+                            .entry(ran.evidence.clone())
+                            .or_insert_with(|| roots.clone());
+                        held != roots
+                    }
+                    None => false,
+                };
+                let outcome = if moved {
+                    Outcome::moved(named)
                 } else {
-                    let executions = outcome
-                        .executions()
-                        .cloned()
-                        .map_or(Value::Null, Value::Integer);
-                    (
-                        outcome.verdict().name(),
-                        outcome.reason().to_owned(),
-                        executions,
-                    )
-                }
+                    outcome
+                };
+                let executions = outcome
+                    .executions()
+                    .cloned()
+                    .map_or(Value::Null, Value::Integer);
+                (
+                    outcome.verdict().name(),
+                    outcome.reason().to_owned(),
+                    executions,
+                )
             };
             let mut result = result_record("genmc", case, &ran.members, verdict, &reason);
             result.insert("executions", executions);

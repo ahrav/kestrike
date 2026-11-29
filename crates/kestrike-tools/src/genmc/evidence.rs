@@ -20,23 +20,14 @@ const OPTION: &str = "--dump-error-graph=";
 /// The directory a case's command dumped its graph into and the checkout its manifest lies in, as the
 /// command wrote them. `graph` is the parent of the graph option's path, and `checkout` the parts of the
 /// manifest argument with as many last parts removed as the declared manifest has under the checkout
-/// root; an absolute path's root, `/` or `//`, is its first part. Both are read from the text alone as
+/// root, and none where the manifest is the root itself; an absolute path's root, `/` or `//`, is its
+/// first part. Both are read from the text alone as
 /// pure POSIX paths, so a link, a `..` step, a `//` root or a relative spelling gives other roots than
 /// the plain path, while redundant slashes, `.` steps and a trailing slash give the same.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Roots {
     graph: String,
     checkout: Vec<String>,
-}
-
-impl Roots {
-    pub fn graph(&self) -> &str {
-        &self.graph
-    }
-
-    pub fn checkout(&self) -> &[String] {
-        &self.checkout
-    }
 }
 
 /// The components of `path` behind those of `root`, where both texts have the same root and `root`'s
@@ -212,7 +203,11 @@ fn ran_declared(
         .filter(|root| !root.is_empty())
         .chain(names)
         .collect();
-    let kept = written.len().saturating_sub(depth);
+    let kept = if depth == 0 {
+        0
+    } else {
+        written.len().saturating_sub(depth)
+    };
     Ok(Some(Roots {
         graph: parent(path),
         checkout: written[..kept]
@@ -230,7 +225,7 @@ fn ran_declared(
 /// The checkout root is resolved before the manifest's path is built from it, and the graph and manifest
 /// arguments are resolved before they are compared. Each comparison is of the resolved spellings, byte
 /// for byte, so a path with the root `//` differs from the same components under `/`. A declared command
-/// returns its [`Roots`], which every case of one lane run shares.
+/// returns its [`Roots`], which the caller compares across the cases of one lane run.
 ///
 /// # Errors
 ///
@@ -259,9 +254,11 @@ pub fn check_command(
     );
     let checkout = resolved(root)?;
     let (manifest, depth) = if tail.starts_with('/') {
-        let Some(under) = checkout
+        // The manifest is UTF-8 text, so it lies under no checkout root whose path is no UTF-8 text.
+        let Some(depth) = checkout
             .to_str()
             .and_then(|checkout| relative_to(&tail, checkout))
+            .map(|under| under.len())
         else {
             return Err(Error::Value(format!(
                 "{} is not in the subpath of {} OR one path is relative and the other is absolute.",
@@ -269,7 +266,6 @@ pub fn check_command(
                 Text::from_os(checkout.as_os_str()).repr()
             )));
         };
-        let depth = under.len();
         (PathBuf::from(tail), depth)
     } else {
         let depth = parts(&tail).1.len();

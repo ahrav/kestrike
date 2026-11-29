@@ -170,13 +170,30 @@ fn a_genmc_lane_past_its_deadline_gives_no_verdict_for_every_case() {
     );
 }
 
-thread_local! {
-    static LINKED: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+/// How the `spelled` stand-in writes a lane call's cases: the case whose graph option names the evidence
+/// directory through the link `here`, the case whose manifest names the checkout through the link
+/// `checkout`, the case whose exit file holds no number, and the case whose intrinsics are no UTF-8.
+#[derive(Clone, Copy)]
+struct Spelling {
+    graph: Option<&'static str>,
+    checkout: Option<&'static str>,
+    unexited: Option<&'static str>,
+    unread: Option<&'static str>,
 }
 
-/// The lane call's stand-in that leaves a positive run's evidence for each case its command names,
-/// with the graph option of the case `LINKED` holds naming the evidence directory through the link
-/// `here`, and reports the lane's exit 0.
+const PLAIN: Spelling = Spelling {
+    graph: None,
+    checkout: None,
+    unexited: None,
+    unread: None,
+};
+
+thread_local! {
+    static SPELLING: std::cell::Cell<Spelling> = const { std::cell::Cell::new(PLAIN) };
+}
+
+/// The lane call's stand-in that leaves a positive run's evidence for each case its command names, as
+/// `SPELLING` says, and reports the lane's exit 0.
 fn spelled(
     _: &Launch<'_>,
     argv: &[OsString],
@@ -191,93 +208,165 @@ fn spelled(
         .map(|(_, value)| PathBuf::from(value))
         .expect("the lane is given its evidence directory");
     std::os::unix::fs::symlink(".", evidence.join("here")).expect("the link is made");
-    let linked = LINKED.with(std::cell::Cell::get);
+    std::os::unix::fs::symlink(top(), evidence.join("checkout")).expect("the link is made");
+    let spelling = SPELLING.with(std::cell::Cell::get);
     for case in &argv[4..] {
         let case = case.to_str().expect("a case name is UTF-8");
-        let graph = if linked == Some(case) {
-            evidence.join("here")
-        } else {
-            evidence.clone()
+        let named = |which: Option<&str>, linked: &str, plain: PathBuf| {
+            if which == Some(case) {
+                evidence.join(linked)
+            } else {
+                plain
+            }
         };
-        Lane::new(POSITIVE, POSITIVE_GRAPH, "0")
+        let code = if spelling.unexited == Some(case) {
+            "x"
+        } else {
+            "0"
+        };
+        Lane::new(POSITIVE, POSITIVE_GRAPH, code)
             .of(case)
-            .write_under(&evidence, &declaration(), &graph);
+            .write_under(
+                &evidence,
+                &declaration(),
+                &named(spelling.graph, "here", evidence.clone()),
+                &named(spelling.checkout, "checkout", top()),
+            );
+        if spelling.unread == Some(case) {
+            std::fs::write(evidence.join(format!("genmc-{case}.intrinsics")), b"\xff")
+                .expect("the intrinsics write");
+        }
     }
     Ok((Some(0), 1.0))
 }
 
 /// The cases one call of `genmc` judges under one lane call's evidence directory are held to the roots
-/// of the first: a case whose graph option names the directory through a link gets no verdict and no
-/// executions, and the cases before and behind it keep their verdicts, as every case does where no case
-/// is linked. A later call of `genmc` holds no roots of an earlier one, so the linked case judged first
-/// gives the roots there; and a case of an earlier lane call is held to its own call's roots alone.
+/// of the first case with roots: a case whose graph option or manifest names its directory through a link
+/// gets no verdict and no executions, also where it has no exit code, and the cases before and behind it
+/// keep theirs, as every case does where no case is linked. A first case with no exit code gives the
+/// roots too. A later call of `genmc` holds no roots of an earlier one, and a case of an earlier lane call
+/// is held to its own call's roots alone. A case under other roots whose intrinsics are no UTF-8 halts
+/// the run with that read's error, as the same case does under the first roots.
 #[test]
 fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
-    let judged = |results: &[Value]| -> Vec<(String, Value)> {
-        results
-            .iter()
-            .map(|result| match result {
-                Value::Object(result) => (
-                    match result.get("result") {
-                        Some(Value::String(verdict)) => verdict.to_string(),
-                        other => panic!("a verdict, not {other:?}"),
-                    },
-                    result.get("executions").cloned().expect("a count"),
-                ),
-                _ => panic!("a result is an object"),
-            })
-            .collect()
-    };
-    let reason = |result: &Value| match result {
-        Value::Object(result) => result.get("reason").cloned().expect("a reason"),
+    let fields = |result: &Value| match result {
+        Value::Object(result) => (
+            match result.get("result") {
+                Some(Value::String(verdict)) => verdict.to_string(),
+                other => panic!("a verdict, not {other:?}"),
+            },
+            match result.get("reason") {
+                Some(Value::String(reason)) => reason.to_string(),
+                other => panic!("a reason, not {other:?}"),
+            },
+            result.get("executions").cloned().expect("a count"),
+        ),
         _ => panic!("a result is an object"),
     };
-    let survived = || ("survived".to_owned(), json::parse("3").expect("parses"));
-    let moved = || ("no verdict".to_owned(), Value::Null);
-    let away = |case: &str| {
-        Value::String(Text::from(
+    let survived = |_: &str| {
+        (
+            "survived".to_owned(),
+            "judge_case accepts the positive declaration".to_owned(),
+            json::parse("3").expect("parses"),
+        )
+    };
+    let moved = |case: &str| {
+        (
+            "no verdict".to_owned(),
             format!(
                 "the lane's build or command is not the declared one: {case} ran under another \
                  evidence directory or checkout than the cases before it"
-            )
-            .as_str(),
-        ))
+            ),
+            Value::Null,
+        )
     };
-    let cases = ["join-production", "credit-seq-empty", "terminal-own"].map(Text::from);
-    let row = Text::from("row00");
+    let unexited = |_: &str| {
+        (
+            "no verdict".to_owned(),
+            "no exit code".to_owned(),
+            Value::Null,
+        )
+    };
+    type Wanted = fn(&str) -> (String, String, Value);
     let interrupt = Interrupt::new();
     let launch = Launch::new(&interrupt);
-    LINKED.with(|linked| linked.set(None));
-    let control = Scratch::new("weaken-roots-plain");
-    let mut runner = standing(&control, &launch, spelled, |_| {});
-    let mut runs: Runs = BTreeMap::new();
-    let plain = runner
-        .genmc(&cases, &Value::Null, Some(&row), &mut runs)
-        .expect("the lane is judged");
-    assert_eq!(judged(&plain), vec![survived(), survived(), survived()]);
-    LINKED.with(|linked| linked.set(Some("credit-seq-empty")));
-    let scratch = Scratch::new("weaken-roots-linked");
+    let row = Text::from("row00");
+    let three = ["join-production", "credit-seq-empty", "terminal-own"];
+    let judged = |runner: &mut Runner<'_>, runs: &mut Runs, cases: &[&str], spelling: Spelling| {
+        SPELLING.with(|held| held.set(spelling));
+        let cases: Vec<Text> = cases.iter().map(|&case| Text::from(case)).collect();
+        runner.genmc(&cases, &Value::Null, Some(&row), runs)
+    };
+    let check = |label: &str, spelling: Spelling, wanted: [Wanted; 3]| {
+        let scratch = Scratch::new(label);
+        let mut runner = standing(&scratch, &launch, spelled, |_| {});
+        let mut runs: Runs = BTreeMap::new();
+        let results = judged(&mut runner, &mut runs, &three, spelling).expect("the lane is judged");
+        let got: Vec<_> = results.iter().map(fields).collect();
+        let wanted: Vec<_> = three
+            .iter()
+            .zip(wanted)
+            .map(|(case, wanted)| wanted(case))
+            .collect();
+        assert_eq!(got, wanted, "{label}");
+    };
+    let middle = Some("credit-seq-empty");
+    #[rustfmt::skip]
+    let rows: [(&str, Spelling, [Wanted; 3]); 6] = [
+        ("weaken-roots-plain", PLAIN, [survived, survived, survived]),
+        ("weaken-roots-graph", Spelling { graph: middle, ..PLAIN }, [survived, moved, survived]),
+        ("weaken-roots-checkout", Spelling { checkout: middle, ..PLAIN }, [survived, moved, survived]),
+        ("weaken-roots-unexited", Spelling { unexited: middle, ..PLAIN }, [survived, unexited, survived]),
+        ("weaken-roots-unexited-graph", Spelling { graph: middle, unexited: middle, ..PLAIN }, [survived, moved, survived]),
+        ("weaken-roots-first-unexited", Spelling { graph: middle, unexited: Some("join-production"), ..PLAIN },
+         [unexited, moved, survived]),
+    ];
+    for (label, spelling, wanted) in rows {
+        check(label, spelling, wanted);
+    }
+    let scratch = Scratch::new("weaken-roots-calls");
     let mut runner = standing(&scratch, &launch, spelled, |_| {});
     let mut runs: Runs = BTreeMap::new();
-    let first = runner
-        .genmc(&cases, &Value::Null, Some(&row), &mut runs)
-        .expect("the lane is judged");
-    assert_eq!(judged(&first), vec![survived(), moved(), survived()]);
-    assert_eq!(reason(&first[1]), away("credit-seq-empty"));
-    let again = runner
-        .genmc(&cases[1..], &Value::Null, Some(&row), &mut runs)
-        .expect("the lane's cases are judged again");
-    assert_eq!(judged(&again), vec![survived(), moved()]);
-    assert_eq!(reason(&again[1]), away("terminal-own"));
-    LINKED.with(|linked| linked.set(None));
-    let later = [
-        Text::from("credit-seq-empty"),
-        Text::from("credit-seq-pool1"),
-    ];
-    let other = runner
-        .genmc(&later, &Value::Null, Some(&row), &mut runs)
-        .expect("the second lane call is judged");
-    assert_eq!(judged(&other), vec![survived(), survived()]);
+    let graph = Spelling {
+        graph: middle,
+        ..PLAIN
+    };
+    judged(&mut runner, &mut runs, &three, graph).expect("the lane is judged");
+    let again = judged(&mut runner, &mut runs, &three[1..], PLAIN).expect("the cases are judged");
+    let got: Vec<_> = again.iter().map(fields).collect();
+    assert_eq!(
+        got,
+        vec![survived(""), moved("terminal-own")],
+        "a later call"
+    );
+    let later = ["join-production", "credit-seq-pool1", "credit-seq-empty"];
+    let other = judged(&mut runner, &mut runs, &later, PLAIN).expect("the second lane is judged");
+    let got: Vec<_> = other.iter().map(fields).collect();
+    #[rustfmt::skip]
+    assert_eq!(got, vec![survived(""), survived(""), moved("credit-seq-empty")], "two lane calls");
+    let scratch = Scratch::new("weaken-roots-unread");
+    let mut runner = standing(&scratch, &launch, spelled, |_| {});
+    let mut runs: Runs = BTreeMap::new();
+    let unread = Spelling {
+        graph: middle,
+        unread: middle,
+        ..PLAIN
+    };
+    assert!(
+        judged(&mut runner, &mut runs, &three, unread).is_err(),
+        "unread intrinsics"
+    );
+    let scratch = Scratch::new("weaken-roots-unread-plain");
+    let mut runner = standing(&scratch, &launch, spelled, |_| {});
+    let mut runs: Runs = BTreeMap::new();
+    let plain = Spelling {
+        unread: middle,
+        ..PLAIN
+    };
+    assert!(
+        judged(&mut runner, &mut runs, &three, plain).is_err(),
+        "unread intrinsics alone"
+    );
 }
 
 static PROFILE: std::sync::Mutex<Vec<OsString>> = std::sync::Mutex::new(Vec::new());

@@ -203,6 +203,16 @@ impl Outcome {
         }
     }
 
+    /// The outcome of case `case` of a lane call whose roots differ from those of the call's cases before
+    /// it: no verdict and no executions.
+    pub fn moved(case: &str) -> Self {
+        Self::none(format!(
+            "the lane's build or command is not the declared one: {case} ran under another evidence \
+             directory or checkout than the cases before it"
+        ))
+    }
+
+    /// The roots of the case's command, where its command check passed.
     pub fn roots(&self) -> Option<&Roots> {
         self.roots.as_ref()
     }

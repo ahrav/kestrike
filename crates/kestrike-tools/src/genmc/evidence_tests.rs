@@ -99,7 +99,7 @@ fn command(evidence: &Path) -> Command {
 type Pair = (String, Vec<String>);
 
 fn pair(roots: &Roots) -> Pair {
-    (roots.graph().to_owned(), roots.checkout().to_vec())
+    (roots.graph.clone(), roots.checkout.clone())
 }
 
 /// The parts of `path` as Python's `PurePosixPath.parts` gives them: the root `/`, then each component.
@@ -332,6 +332,15 @@ fn a_command_path_counts_by_its_resolved_form() {
     linked.push("checkout".to_owned());
     let mut doubled = parts_of(&root());
     doubled[0] = "//".to_owned();
+    let cwd = std::env::current_dir().expect("the working directory reads");
+    let steps = cwd.components().count() - 1;
+    let relative = format!(
+        "{}{}/{run}",
+        "../".repeat(steps),
+        top.trim_start_matches('/')
+    );
+    let mut upward = vec!["..".to_owned(); steps];
+    upward.extend(parts_of(&root()).into_iter().skip(1));
     #[rustfmt::skip]
     let rows: [(&str, String, String, Pair); 9] = [
         ("the lane's spelling", plain.clone(), manifest.clone(), lane.clone()),
@@ -342,7 +351,7 @@ fn a_command_path_counts_by_its_resolved_form() {
         ("a manifest under `//`", plain.clone(), format!("/{manifest}"), under(ev.clone(), doubled)),
         ("redundant slashes", format!("{ev}//{dot}"), format!("{top}//verification///genmc/packages/run-join-production/Cargo.toml"), lane.clone()),
         ("`.` steps and a trailing slash", format!("{ev}/./{dot}/"), format!("{top}/./{run}/"), lane.clone()),
-        ("a relative manifest", plain, format!("../../{run}"), under(ev, vec!["..".to_owned(), "..".to_owned()])),
+        ("a relative manifest", plain, relative.clone(), under(ev, upward)),
     ];
     for (row, graph, manifest, wanted) in rows {
         let mut spelled = command(evidence);
@@ -475,9 +484,10 @@ fn the_admitted_target_table_admits_nothing_beside_it() {
 
 /// The manifest is built on the resolved root, so a root named through a link admits the case's own
 /// command with the checkout's own roots, and so does an absolute package under the root. An absolute
-/// package outside the root, under `/` or `//`, is a value error with the manifest and the resolved root,
-/// ahead of the argument count, the declared options and a NUL in an argument, each of which the lane's
-/// own package reaches.
+/// package outside the root, under `/` or `//`, is a value error with the manifest in its normal form and
+/// the resolved root, behind a link loop at the root and ahead of the argument count, the declared
+/// options and a NUL in an argument, each of which the lane's own package reaches. A root that is the
+/// manifest itself leaves no part of the checkout.
 #[test]
 fn the_manifest_stands_under_the_resolved_root_with_the_packages_own_root() {
     let scratch = Scratch::new("check-command-root");
@@ -517,6 +527,51 @@ fn the_manifest_stands_under_the_resolved_root_with_the_packages_own_root() {
         roots(check(&root(), &packaged(&under), &good.argv)),
         lane_roots(evidence)
     );
+    assert_eq!(
+        roots(check(&link, &packaged(&under), &good.argv)),
+        lane_roots(evidence)
+    );
+    let mut through = good.argv.clone();
+    through[4] = format!(
+        "{}/verification/genmc/packages/run-join-production/Cargo.toml",
+        link.display()
+    );
+    let linked = format!("{}/verification/genmc/packages/kernels", link.display());
+    assert_eq!(
+        valued(check(&link, &packaged(&linked), &through)),
+        outside(&through[4])
+    );
+    let looped = evidence.join("looped");
+    std::os::unix::fs::symlink(&looped, &looped).expect("the link is made");
+    assert!(matches!(
+        check(&looped, &packaged("/kernels/pkg"), &good.argv),
+        Err(Error::Runtime(_))
+    ));
+    let manifest = evidence.join("run-join-production/Cargo.toml");
+    let mut itself = good.argv.clone();
+    itself[4] = manifest.display().to_string();
+    let own = format!("{}/pkg", evidence.display());
+    assert_eq!(
+        roots(check(&manifest, &packaged(&own), &itself)),
+        (evidence.display().to_string(), Vec::new())
+    );
+    #[rustfmt::skip]
+    let spelled = [
+        ("///kernels/pkg", outside("/kernels/run-join-production/Cargo.toml")),
+        ("/kernels/./x//pkg", outside("/kernels/x/run-join-production/Cargo.toml")),
+        ("/ker'nels/pkg", format!(
+            "\"/ker'nels/run-join-production/Cargo.toml\" is not in the subpath of '{}' OR one path is \
+             relative and the other is absolute.",
+            root().display()
+        )),
+    ];
+    for (package, wanted) in spelled {
+        assert_eq!(
+            valued(check(&root(), &packaged(package), &good.argv)),
+            wanted,
+            "{package}"
+        );
+    }
     let mut one = good.argv.clone();
     one[4] = "/kernels/run-join-production/Cargo.toml".to_owned();
     assert_eq!(
