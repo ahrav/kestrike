@@ -5,8 +5,8 @@
 use std::sync::LazyLock;
 
 use super::{
-    Arm, Run, Sample, Stratum, arm_stats, grow, lag_us, latency_us, microseconds, ms, quantile,
-    room, wait_us,
+    Arm, GRANTS, Run, Sample, Stratum, arm_stats, grow, hit_latencies, lag_us, latency_us,
+    microseconds, ms, quantile, room, wait_us,
 };
 use crate::decimal::Decimal;
 use crate::hit_gate::{Kind, QUANTILES};
@@ -136,13 +136,14 @@ pub(crate) fn relabeled(runs: &[Run]) -> Vec<Run> {
         )
         .expect("the times stand as they were")
     };
-    runs.iter()
-        .map(|run| Run {
-            samples: run.samples.iter().map(exchanged).collect(),
-            source: 1 - run.source,
-            ..run.clone()
-        })
-        .collect()
+    let mut out = runs.to_vec();
+    for run in &mut out {
+        run.source = 1 - run.source;
+        for sample in &mut run.samples {
+            *sample = exchanged(sample);
+        }
+    }
+    out
 }
 
 pub(crate) fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
@@ -498,6 +499,9 @@ fn the_quantile_of_no_value_is_none() {
         assert_eq!(quantile::<u64>(&[], q), None, "{name}");
         assert_eq!(quantile(&[7_u64], q), Some(7), "{name}");
     }
+    assert_eq!(quantile(&[7_u64], (1, 0)), None, "a denominator of zero");
+    assert_eq!(quantile(&[7_u64], (2, 1)), None, "a rank past the list");
+    assert_eq!(quantile(&[7_u64, 8], (1, 1)), Some(8), "the last rank");
     assert_eq!(
         *raises("the_quantile_of_no_value_is_none"),
         Value::String(Text::from("IndexError"))
@@ -592,14 +596,16 @@ fn a_stratum_is_named_by_its_text() {
 
 /// A reservation no allocator grants is a fault that names what did not fit, from the exact
 /// reservation and from the growing one, and leaves the list as it was. The same reservation of four
-/// members succeeds.
+/// members succeeds on a list of its own for each.
 #[test]
 fn a_reservation_the_allocator_refuses_is_a_fault_that_names_the_list() {
-    let mut values: Vec<u64> = vec![7];
     for (name, reserve) in [
         ("exact", room as fn(&mut Vec<u64>, usize, &str) -> _),
         ("growing", grow),
     ] {
+        let mut values: Vec<u64> = vec![7];
+        values.shrink_to_fit();
+        assert_eq!(values.capacity(), 1, "{name}");
         let refusal = reserve(&mut values, usize::MAX / 2, "an arm's lags").expect_err(name);
         assert_eq!(refusal.kind(), Kind::Fault, "{name}");
         assert_eq!(
@@ -614,4 +620,182 @@ fn a_reservation_the_allocator_refuses_is_a_fault_that_names_the_list() {
         );
         assert!(values.capacity() >= 5, "{name}");
     }
+}
+
+/// A sample at `t` us, first attempted `lag` us later, admitted `wait` us after that and ended
+/// `latency` us after `t`.
+fn sample(t: u64, timing: [u64; 3], record: u64, stratum: Stratum, source: u64) -> Sample {
+    let [lag, wait, latency] = timing;
+    Sample::new(
+        t,
+        t + lag,
+        t + lag + wait,
+        t + latency,
+        record,
+        stratum,
+        source,
+    )
+    .expect("a case's latency covers its lag and wait")
+}
+
+/// A miss and a refusal among hits of two sources, in no order of latency: the hits of both sources
+/// stand in input order.
+#[test]
+fn hit_latencies_take_each_hit_of_every_source_in_input_order() {
+    let values = [
+        sample(0, [0, 0, 300], 0, Stratum::Hit, 0),
+        sample(10, [0, 0, 100], 1, Stratum::Miss, 0),
+        sample(20, [0, 0, 200], 2, Stratum::Hit, 1),
+        sample(30, [0, 0, 50], 3, Stratum::Hit, 0),
+        sample(40, [0, 0, 400], 0, Stratum::Refused, 1),
+        sample(50, [0, 0, 250], 1, Stratum::Hit, 0),
+    ];
+    let found: Vec<u64> = hit_latencies(&values).collect();
+    assert_eq!(found, [300, 200, 50, 250]);
+    let name = "hit_latencies_take_each_hit_of_every_source_in_input_order";
+    assert_eq!(found, numbers(recorded(name)));
+}
+
+/// 1,000 routed hits in descending order of lag and wait, sample `i` lagging `999 - i` us and waiting
+/// twice that, beside ten hits of another source that lag and wait longer than any routed one. Each
+/// figure takes its rank over the routed samples alone: the p99 and the largest of 1,000 values stand
+/// apart, and so do the p999 and the largest.
+#[test]
+fn lag_and_wait_figures_take_their_ranks_over_the_routed_samples_alone() {
+    let mut values: Vec<Sample> = (0..1_000)
+        .map(|i| {
+            sample(
+                10 * i,
+                [999 - i, 2 * (999 - i), 5_000],
+                i % 4,
+                Stratum::Hit,
+                0,
+            )
+        })
+        .collect();
+    values
+        .extend((0..10).map(|i| sample(10 * i, [10_000, 20_000, 40_000], i % 4, Stratum::Hit, 1)));
+    let (stats, _) = stats(&[run(0, 0, Arm::B, values, false)], &sizes());
+    assert_eq!(
+        [
+            "pooled_lag_p99",
+            "lag_max",
+            "pooled_wait_p99",
+            "wait_max",
+            "residual_p99"
+        ]
+        .map(|key| figure(&stats, key)),
+        [0.989, 0.999, 1.978, 1.998, 40.0]
+    );
+    let name = "lag_and_wait_figures_take_their_ranks_over_the_routed_samples_alone";
+    assert!(same(&stats, recorded(name)), "{stats:?}");
+}
+
+/// A routed miss names record 2, which is null, and a hit of another source names record 7, past the
+/// four records: neither is read, and the routed hits of records 0 and 1 pool by their sizes.
+#[test]
+fn a_record_is_read_only_for_a_routed_hit() {
+    let values = vec![
+        sample(0, [0, 0, 100], 0, Stratum::Hit, 0),
+        sample(10, [0, 0, 100], 1, Stratum::Hit, 0),
+        sample(20, [0, 0, 100], 2, Stratum::Miss, 0),
+        sample(30, [0, 0, 100], 7, Stratum::Hit, 1),
+    ];
+    let records = parsed("[[1, 0], [2, 0], null, [1, 0]]");
+    let (stats, _) = stats(&[run(0, 0, Arm::B, values, false)], items(&records));
+    let name = "a_record_is_read_only_for_a_routed_hit";
+    assert!(same(&stats, recorded(name)), "{stats:?}");
+    assert_eq!(
+        *member(&stats, "sizes"),
+        parsed(
+            r#"{"1": {"hits": 1, "p90": 0.1, "p99": 0.1}, "2": {"hits": 1, "p90": 0.1, "p99": 0.1}}"#
+        )
+    );
+}
+
+/// Record 0's size is a list that holds a text of U+0378, which Unicode 13.0 does not assign, and
+/// record 1's is the text that the gate writes for that list, `['\u0378']` with a backslash. The gate
+/// writes the escape for the list and pools both records under one key; the library writes U+0378 as
+/// it is and keys them apart. The figures of record 2 and 3's size agree.
+#[test]
+fn a_nested_text_of_a_size_is_written_as_it_is() {
+    let mut records = items(&parsed(r#"[[0, 0], ["['\\u0378']", 0], [1, 0], [1, 0]]"#)).to_vec();
+    records[0] = Value::Array(vec![
+        Value::Array(vec![Value::String(Text::from("\u{378}"))]),
+        Value::Integer(Integer::from(0_u64)),
+    ]);
+    let (stats, _) = stats(&[run(0, 0, Arm::B, samples(4, 100), false)], &records);
+    let Value::Object(sizes) = member(&stats, "sizes") else {
+        panic!("the sizes are an object");
+    };
+    let keys: Vec<&Text> = sizes.iter().map(|(key, _)| key).collect();
+    assert_eq!(
+        keys,
+        ["1", "['\\u0378']", "['\u{378}']"]
+            .map(Text::from)
+            .iter()
+            .collect::<Vec<_>>()
+    );
+    let hits = |sizes: &Value, key: &str| member(member(sizes, key), "hits").clone();
+    let found = member(&stats, "sizes");
+    assert_eq!(hits(found, "['\u{378}']"), parsed("1"));
+    assert_eq!(hits(found, "['\\u0378']"), parsed("1"));
+    let recorded = recorded("a_nested_text_of_a_size_is_written_as_it_is");
+    let Value::Object(gate) = member(recorded, "sizes") else {
+        panic!("the recorded sizes are an object");
+    };
+    assert_eq!(gate.len(), 2);
+    assert_eq!(hits(member(recorded, "sizes"), "['\\u0378']"), parsed("2"));
+    assert!(same(
+        member(found, "1"),
+        member(member(recorded, "sizes"), "1")
+    ));
+    for key in ["hits", "p50", "p90", "p99", "p999"] {
+        assert!(same(member(&stats, key), member(recorded, key)), "{key}");
+    }
+}
+
+/// Runs `call` with `grants` reservations granted on this thread and every later one refused.
+pub(crate) fn granting<R>(grants: usize, call: impl FnOnce() -> R) -> R {
+    GRANTS.with(|cell| cell.set(Some(grants)));
+    let result = call();
+    GRANTS.with(|cell| cell.set(None));
+    result
+}
+
+/// Each sample-sized list of an arm's statistics that the allocator refuses ends the pooling in a fault
+/// that names that list, in the order the pooling reserves them; with every reservation granted the
+/// same runs give the gate's statistics.
+#[test]
+fn a_refused_reservation_of_an_arms_statistics_is_a_fault_that_names_the_list() {
+    let other = Shape { source: 1, ..HIT };
+    let mut values = samples(8, 100);
+    values.extend(shaped(4, spread(9_000), other));
+    let runs = [run(0, 0, Arm::B, values, false)];
+    let members: Vec<&Run> = runs.iter().collect();
+    let lists = [
+        "an arm's residual samples",
+        "an arm's residual hit latencies",
+        "an arm's routed samples",
+        "an arm's hit latencies",
+        "an arm's lags",
+        "an arm's waits",
+        "a workload's records",
+        "an arm's sizes",
+        "a size's hit latencies",
+    ];
+    for (grants, what) in lists.iter().enumerate() {
+        let refusal =
+            granting(grants, || arm_stats(&members, &sizes())).expect_err("a refused reservation");
+        assert_eq!(refusal.kind(), Kind::Fault, "{what}");
+        assert_eq!(
+            refusal.sentence().to_str(),
+            Some(&*format!("{what} do not fit in memory")),
+            "{grants}"
+        );
+    }
+    let (stats, _) = self::stats(&runs, &sizes());
+    let control =
+        granting(usize::MAX, || arm_stats(&members, &sizes())).expect("every reservation granted");
+    assert!(same(&Value::Object(control.0), &stats));
 }

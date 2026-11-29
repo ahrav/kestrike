@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use super::statistics::{
-    Arm, Run, Stratum, fault, grow, lag_us, latency_us, ms, pool, quantile, rank, routed, shown,
+    Arm, Run, fault, hit_latencies, lag_us, ms, pool, quantile, rank, room, routed, shown,
 };
 use super::{GATED, Refusal};
 use crate::decimal::{Decimal, nearest_double};
@@ -103,6 +103,9 @@ fn written_ms(declared: &Decimal, key: &str, path: &str) -> Result<f64, Refusal>
 
 /// The runs of each position of one block, keyed by the position's slot and arm.
 type Positions<'a> = BTreeMap<(u64, Arm), Vec<&'a Run>>;
+
+/// Each position of one complete block: its arm and its sorted routed hit latencies.
+type Block = Vec<(Arm, Vec<u64>)>;
 
 /// The declared counts of null blocks and of candidate blocks.
 struct BlockCounts {
@@ -202,7 +205,8 @@ fn contrast(pooled: &[(Arm, Vec<u64>)], q: (u64, u64), block: u64) -> Result<i12
     Ok(contrast)
 }
 
-/// `verdict` is one comparison's verdict, with `counts` the declared counts of blocks and `twice` twice the tolerance in microseconds. It is inconclusive while a block is missing, the null
+/// `verdict` is one comparison's verdict, with `counts` the declared counts of blocks and `twice`
+/// twice the tolerance in microseconds. It is inconclusive while a block is missing, the null
 /// contrasts are not `null_blocks`, the candidate contrasts are not `blocks`, there is no band or the
 /// band `K` exceeds the tolerance (`K > 2T`). It then passes when every candidate contrast `k` has
 /// `k + K <= 2T`, fails when every one has `k - K > 2T`, and is inconclusive otherwise.
@@ -241,6 +245,46 @@ fn verdict(
     }
 }
 
+/// One quantile of [`GATED`] while the blocks are read: its name, its rank and the contrasts of the
+/// null and of the candidate blocks in block order.
+struct Contrasts {
+    name: &'static str,
+    q: (u64, u64),
+    null: Vec<i128>,
+    candidate: Vec<i128>,
+}
+
+/// `pooled` is each position's arm and sorted routed hit latencies, the repeats of a position pooled,
+/// or `None` where the block is missing: it holds other than four positions, or a position whose
+/// routed hits are fewer than `position_hits`. The counts decide before any latency is collected.
+fn pooled(slots: &Positions, position_hits: u64) -> Result<Option<Block>, Refusal> {
+    if slots.len() != 4 {
+        return Ok(None);
+    }
+    let mut counts = Vec::with_capacity(4);
+    for group in slots.values() {
+        let count: usize = group
+            .iter()
+            .map(|run| hit_latencies(routed(run)).count())
+            .sum();
+        if u64::try_from(count).expect("a count fits a u64") < position_hits {
+            return Ok(None);
+        }
+        counts.push(count);
+    }
+    let mut out = Vec::with_capacity(4);
+    for (((_, arm), group), count) in slots.iter().zip(counts) {
+        let mut values = Vec::new();
+        room(&mut values, count, "a block position's hit latencies")?;
+        for run in group {
+            values.extend(hit_latencies(routed(run)));
+        }
+        values.sort_unstable();
+        out.push((*arm, values));
+    }
+    Ok(Some(out))
+}
+
 /// `comparisons` groups `runs` by null kind and block, the candidate blocks first and each kind in block
 /// order, and inside a block by slot and arm. A block with other than four positions, or with a
 /// position whose pooled routed hits are fewer than `position_hits`, is missing and gives no contrast.
@@ -261,55 +305,38 @@ fn comparisons(runs: &[Run], protocol: &Object) -> Result<Vec<Comparison>, Refus
             .or_default()
             .push(run);
     }
-    let ranks = GATED.map(rank);
-    let mut contrasts: [(Vec<i128>, Vec<i128>); GATED.len()] = Default::default();
+    let mut rows = GATED.map(|name| Contrasts {
+        name,
+        q: rank(name),
+        null: Vec::new(),
+        candidate: Vec::new(),
+    });
     let mut missing = Vec::new();
     for ((null, block), slots) in positions {
-        let mut pooled: Vec<(Arm, Vec<u64>)> = Vec::with_capacity(slots.len());
-        for ((_, arm), group) in &slots {
-            let mut values = Vec::new();
-            for run in group {
-                let hits = || routed(run).filter(|sample| sample.stratum() == Stratum::Hit);
-                grow(
-                    &mut values,
-                    hits().count(),
-                    "a block position's hit latencies",
-                )?;
-                values.extend(hits().map(latency_us));
-            }
-            pooled.push((*arm, values));
-        }
-        if pooled.len() != 4
-            || pooled
-                .iter()
-                .any(|(_, values)| length(values) < position_hits)
-        {
+        let Some(pooled) = pooled(&slots, position_hits)? else {
             missing.push(block);
             continue;
-        }
-        for (_, values) in &mut pooled {
-            values.sort_unstable();
-        }
-        for ((null_side, candidate_side), q) in contrasts.iter_mut().zip(ranks) {
-            let contrast = contrast(&pooled, q, block)?;
+        };
+        for row in &mut rows {
+            let contrast = contrast(&pooled, row.q, block)?;
             if null {
-                null_side.push(contrast);
+                row.null.push(contrast);
             } else {
-                candidate_side.push(contrast);
+                row.candidate.push(contrast);
             }
         }
     }
     let mut out = Vec::with_capacity(GATED.len());
-    for (name, (null, candidate)) in GATED.into_iter().zip(contrasts) {
-        let tolerance = declared(tolerances, name, TOLERANCES)?;
+    for row in rows {
+        let tolerance = declared(tolerances, row.name, TOLERANCES)?;
         let twice = &tolerance * 2000;
-        let band = null.iter().map(|contrast| contrast.abs()).max();
+        let band = row.null.iter().map(|contrast| contrast.abs()).max();
         out.push(Comparison {
-            name,
-            verdict: verdict(&null, &candidate, &missing, &counts, band, &twice),
-            tolerance: written_ms(&tolerance, name, TOLERANCES)?,
-            null,
-            candidate,
+            name: row.name,
+            verdict: verdict(&row.null, &row.candidate, &missing, &counts, band, &twice),
+            tolerance: written_ms(&tolerance, row.name, TOLERANCES)?,
+            null: row.null,
+            candidate: row.candidate,
             band,
             missing: missing.clone(),
         });
@@ -318,12 +345,14 @@ fn comparisons(runs: &[Run], protocol: &Object) -> Result<Vec<Comparison>, Refus
 }
 
 /// `compare` is the comparison of each quantile of [`GATED`] as a decoded object, keyed by its name.
-/// `protocol` is the protocol of a qualification that the gate's check passed, which declares at least
-/// two null blocks, at least two candidate blocks and a `position_hits` of at least 1. `compare` reads
-/// the counts as declared and does not check them again: with no candidate block declared and none
-/// run, every rule over the candidate contrasts holds of none and the comparison passes. `runs` are
-/// runs the admission passed, which bounds a cell's samples at
-/// [`MAX_CELL_SAMPLES`](super::MAX_CELL_SAMPLES); `compare` checks no such bound itself.
+/// Each contrast, band and tolerance in it is a millisecond double. `protocol` is the protocol of a
+/// qualification that the gate's check passed with every protocol value declared, which declares at
+/// least two null blocks, at least two candidate blocks and a `position_hits` of at least 1.
+/// `compare` reads the counts as declared and does not check them again: with no candidate block
+/// declared and none run, the rules over the candidate contrasts hold of none, and the comparison
+/// passes where no block is missing, the null contrasts are `null_blocks` and their band is within
+/// the tolerance. `runs` are runs the admission passed; admission enforces the per-cell limit of
+/// [`MAX_CELL_SAMPLES`](super::MAX_CELL_SAMPLES) samples.
 ///
 /// # Errors
 ///
@@ -383,11 +412,63 @@ fn inputs<'a>(q: &'a Value, workload: &Text) -> Result<Inputs<'a>, Refusal> {
     })
 }
 
+/// One arm's pooled hits and routed non-hit samples.
+struct Tally {
+    arm: Arm,
+    hits: u64,
+    non_hits: u64,
+}
+
+/// `limited` is the generator limit's reason where the largest lag of a run passes `max_lag`, with
+/// the ids of those runs in run order.
+fn limited(runs: &[Run], max_lag: u64) -> Result<Option<String>, Refusal> {
+    let mut ids = Vec::new();
+    for run in runs {
+        let lag = run
+            .samples
+            .iter()
+            .map(lag_us)
+            .max()
+            .ok_or_else(|| fault(format!("run {} holds no sample", run.id.repr())))?;
+        if lag > max_lag {
+            ids.push(Value::String(run.id.clone()));
+        }
+    }
+    Ok((!ids.is_empty()).then(|| {
+        format!(
+            "generator-limited: a request's first attempt lags its intended send by more than \
+             {max_lag} us in {}",
+            python::repr(&Value::Array(ids))
+        )
+    }))
+}
+
+/// `ceilings` appends a reason for each quantile of [`GATED`] at which the candidate's sorted hit
+/// latencies `hits` stand at or above the workload's ceiling, and holds where one does.
+fn ceilings(inputs: &Inputs, hits: &[u64], reasons: &mut Vec<String>) -> Result<bool, Refusal> {
+    let mut breached = false;
+    for name in GATED {
+        let key = format!("{name}_ms");
+        let ceiling = declared(inputs.spec, &key, &inputs.path)?;
+        let value = quantile(hits, rank(name))
+            .ok_or_else(|| fault(format!("arm B pools no hit to take its {name} of")))?;
+        if decimal(i128::from(value)) >= &ceiling * 1000 {
+            breached = true;
+            reasons.push(format!(
+                "candidate {name} {} ms is not below the absolute {} ms",
+                repr_float(ms(value)),
+                repr_float(written_ms(&ceiling, &key, &inputs.path)?)
+            ));
+        }
+    }
+    Ok(breached)
+}
+
 /// `judge_cell` is one gated cell's `arms`, `comparison`, `reasons` and `verdict` from its admitted
 /// `runs`, judged under the qualification `q` for `workload`. The runs of the null blocks count for the
-/// generator limit and not for the arms. `q` is a qualification that the gate's check passed, and
-/// `runs` are runs the admission passed, which bounds a cell's samples at
-/// [`MAX_CELL_SAMPLES`](super::MAX_CELL_SAMPLES); `judge_cell` checks no such bound itself.
+/// generator limit and not for the arms. `q` is a qualification that the gate's check passed with
+/// every protocol value declared, and `runs` are runs the admission passed; admission enforces the
+/// per-cell limit of [`MAX_CELL_SAMPLES`](super::MAX_CELL_SAMPLES) samples.
 ///
 /// The verdict takes the first rule that holds: a generator-limited run makes the cell inconclusive; a
 /// candidate arm past `max_non_hits` or a breached candidate ceiling fails it; an arm short of
@@ -403,33 +484,16 @@ fn inputs<'a>(q: &'a Value, workload: &Text) -> Result<Inputs<'a>, Refusal> {
 /// # Errors
 ///
 /// A fault that names the input: a value of `q` the judgment reads that is missing or of another kind,
-/// a run with no sample, a record that [`arm_stats`](super::arm_stats) cannot read, a tolerance with no
-/// double, a breached ceiling with no double, and each fault of [`compare`]. With a `min_hits` of 0,
-/// which a checked qualification excludes, a candidate arm that pools no hit is a fault.
+/// a run with no sample, a tolerance with no double and a breached ceiling with no double. Each fault
+/// of [`arm_stats`](super::arm_stats) for either arm, the faults for the arm's lists the allocator
+/// refuses among them, and each fault of [`compare`]. With a `min_hits` of 0, which a checked
+/// qualification excludes, a candidate arm that pools no hit is a fault.
 pub fn judge_cell(q: &Value, workload: &Text, runs: &[Run]) -> Result<Value, Refusal> {
     let inputs = inputs(q, workload)?;
     let mut reasons = Vec::new();
-    let mut limited = Vec::new();
-    for run in runs {
-        let lag = run
-            .samples
-            .iter()
-            .map(lag_us)
-            .max()
-            .ok_or_else(|| fault(format!("run {} holds no sample", run.id.repr())))?;
-        if lag > inputs.max_lag {
-            limited.push(Value::String(run.id.clone()));
-        }
-    }
-    let is_limited = !limited.is_empty();
-    if is_limited {
-        reasons.push(format!(
-            "generator-limited: a request's first attempt lags its intended send by more than \
-             {} us in {}",
-            inputs.max_lag,
-            python::repr(&Value::Array(limited))
-        ));
-    }
+    let limited = limited(runs, inputs.max_lag)?;
+    let is_limited = limited.is_some();
+    reasons.extend(limited);
     let mut arms = Object::new();
     let mut tallies = Vec::new();
     let mut candidate_hits = Vec::new();
@@ -440,51 +504,45 @@ pub fn judge_cell(q: &Value, workload: &Text, runs: &[Run]) -> Result<Value, Ref
             .collect();
         let pooled = pool(&members, inputs.records)?;
         let hits = length(&pooled.hits);
-        tallies.push((arm, hits, pooled.samples - hits));
+        tallies.push(Tally {
+            arm,
+            hits,
+            non_hits: pooled.samples - hits,
+        });
         arms.insert(arm.name(), Value::Object(pooled.stats));
         if arm == Arm::B {
             candidate_hits = pooled.hits;
         }
     }
     let mut short = Vec::new();
-    for &(arm, hits, _) in &tallies {
-        if hits < inputs.min_hits {
-            short.push(arm);
+    for tally in &tallies {
+        if tally.hits < inputs.min_hits {
+            short.push(tally.arm);
             reasons.push(format!(
-                "arm {} pooled {hits} hits, under {}",
-                arm.name(),
+                "arm {} pooled {} hits, under {}",
+                tally.arm.name(),
+                tally.hits,
                 inputs.min_hits
             ));
         }
     }
     let mut excess = Vec::new();
-    for &(arm, _, non_hits) in &tallies {
-        if non_hits > inputs.max_non_hits {
-            excess.push(arm);
+    for tally in &tallies {
+        if tally.non_hits > inputs.max_non_hits {
+            excess.push(tally.arm);
             reasons.push(format!(
-                "arm {} pooled {non_hits} routed non-hit samples, over {}",
-                arm.name(),
+                "arm {} pooled {} routed non-hit samples, over {}",
+                tally.arm.name(),
+                tally.non_hits,
                 inputs.max_non_hits
             ));
         }
     }
     let mut breached = excess.contains(&Arm::B);
     if !short.contains(&Arm::B) {
-        for name in GATED {
-            let key = format!("{name}_ms");
-            let ceiling = declared(inputs.spec, &key, &inputs.path)?;
-            let value = quantile(&candidate_hits, rank(name))
-                .ok_or_else(|| fault(format!("arm B pools no hit to take its {name} of")))?;
-            if decimal(i128::from(value)) >= &ceiling * 1000 {
-                breached = true;
-                reasons.push(format!(
-                    "candidate {name} {} ms is not below the absolute {} ms",
-                    repr_float(ms(value)),
-                    repr_float(written_ms(&ceiling, &key, &inputs.path)?)
-                ));
-            }
-        }
+        breached |= ceilings(&inputs, &candidate_hits, &mut reasons)?;
     }
+    drop(candidate_hits);
     let comparison = comparisons(runs, inputs.protocol)?;
     for c in &comparison {
         let name = c.name;

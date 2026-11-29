@@ -149,8 +149,17 @@ pub fn microseconds(value: &Value) -> Option<Decimal> {
 /// # Panics
 ///
 /// A debug build panics when `values` is unsorted.
+#[track_caller]
 pub fn quantile<T: Copy + Ord>(values: &[T], q: (u64, u64)) -> Option<T> {
-    debug_assert!(values.is_sorted(), "quantile takes sorted values");
+    debug_assert!(
+        values.is_sorted(),
+        "quantile takes sorted values; of {} values, value {} is below the one before it",
+        values.len(),
+        values
+            .windows(2)
+            .position(|pair| pair[1] < pair[0])
+            .map_or(0, |at| at + 1)
+    );
     let (numerator, denominator) = q;
     if denominator == 0 {
         return None;
@@ -184,14 +193,18 @@ pub fn routed(run: &Run) -> impl Iterator<Item = &Sample> {
         .filter(move |sample| sample.source == run.source)
 }
 
-/// `hit_latencies` collects the latency of each hit among `samples`, of any source, in input order. The
-/// result is unsorted, and [`quantile`] takes it once it is sorted.
-pub fn hit_latencies<'a>(samples: impl IntoIterator<Item = &'a Sample>) -> Vec<u64> {
+/// `hit_latencies` preserves input order across sources.
+pub fn hit_latencies<'a>(
+    samples: impl IntoIterator<Item = &'a Sample>,
+) -> impl Iterator<Item = u64> {
     samples
         .into_iter()
-        .filter(|sample| sample.stratum == Stratum::Hit)
+        .filter(|sample| is_hit(sample))
         .map(latency_us)
-        .collect()
+}
+
+fn is_hit(sample: &Sample) -> bool {
+    sample.stratum == Stratum::Hit
 }
 
 /// `ms` returns the nearest `f64` to the exact quotient `count / 1000`, rounding once with ties to even.
@@ -212,9 +225,6 @@ pub(crate) fn fault(sentence: String) -> Refusal {
     Refusal::fault(Text::from(sentence))
 }
 
-/// `shown` writes a value a fault rejects: a null, a boolean or a number as Python writes it, and a
-/// text, a list or an object by the name of its type alone (`str`, `list`, `dict`), so a fault's
-/// sentence stays short whatever the value holds.
 pub(crate) fn shown(value: &Value) -> String {
     match value {
         Value::String(_) | Value::Array(_) | Value::Object(_) => {
@@ -267,106 +277,174 @@ pub(crate) struct Pooled {
     pub(crate) samples: u64,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// In the module's tests, the count of reservations [`room`] and [`grow`] grant on this thread
+    /// before they refuse each later one. `None` leaves each reservation to the allocator.
+    pub(crate) static GRANTS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// `granted` holds outside the module's tests, and in them while [`GRANTS`] admits one more
+/// reservation on this thread.
+fn granted() -> bool {
+    #[cfg(test)]
+    return GRANTS.with(|grants| match grants.get() {
+        Some(0) => false,
+        Some(left) => {
+            grants.set(Some(left - 1));
+            true
+        }
+        None => true,
+    });
+    #[cfg(not(test))]
+    true
+}
+
+fn reserved(granted: bool, what: &str) -> Result<(), Refusal> {
+    if granted {
+        Ok(())
+    } else {
+        Err(fault(format!("{what} do not fit in memory")))
+    }
+}
+
 /// `room` reserves space in `values` for exactly `count` more members, and `grow` for at least that
-/// many. Each returns a fault that names `what` where the allocator grants no such space, so a cell
-/// too large for memory ends in a fault its caller reads.
+/// many. Where the allocator refuses the reservation, each returns a fault that names the list
+/// `what`.
 pub(crate) fn room<T>(values: &mut Vec<T>, count: usize, what: &str) -> Result<(), Refusal> {
-    values
-        .try_reserve_exact(count)
-        .map_err(|_| fault(format!("{what} do not fit in memory")))
+    reserved(granted() && values.try_reserve_exact(count).is_ok(), what)
 }
 
 pub(crate) fn grow<T>(values: &mut Vec<T>, count: usize, what: &str) -> Result<(), Refusal> {
-    values
-        .try_reserve(count)
-        .map_err(|_| fault(format!("{what} do not fit in memory")))
+    reserved(granted() && values.try_reserve(count).is_ok(), what)
 }
 
-/// `filled` collects `values`, `count` of them, into space reserved for all of them, and sorts them.
-fn filled(
-    values: impl Iterator<Item = u64>,
-    count: usize,
+/// `gathered` collects what `items` yields into space reserved for exactly that many, counted by a
+/// first pass of the same iterator.
+pub(crate) fn gathered<T, I: Iterator<Item = T>>(
+    items: impl Fn() -> I,
+    what: &str,
+) -> Result<Vec<T>, Refusal> {
+    let mut out = Vec::new();
+    room(&mut out, items().count(), what)?;
+    out.extend(items());
+    Ok(out)
+}
+
+pub(crate) fn sorted<I: Iterator<Item = u64>>(
+    items: impl Fn() -> I,
     what: &str,
 ) -> Result<Vec<u64>, Refusal> {
-    let mut out = Vec::new();
-    room(&mut out, count, what)?;
-    out.extend(values);
+    let mut out = gathered(items, what)?;
     out.sort_unstable();
     Ok(out)
 }
 
-fn is_hit(sample: &&&Sample) -> bool {
-    sample.stratum == Stratum::Hit
+/// The p99 and the largest of sorted `values`.
+fn tail(values: &[u64]) -> (Value, Value) {
+    (
+        written(quantile(values, rank("p99"))),
+        written(values.last().copied()),
+    )
 }
 
-/// `pool` computes what [`arm_stats`] returns, with the count of the routed samples beside it.
-pub(crate) fn pool(runs: &[&Run], records: &[Value]) -> Result<Pooled, Refusal> {
-    let routed_count: usize = runs.iter().map(|run| routed(run).count()).sum();
-    let residual_count = runs.iter().map(|run| run.samples.len()).sum::<usize>() - routed_count;
-    let mut serving: Vec<&Sample> = Vec::new();
-    room(&mut serving, routed_count, "an arm's routed samples")?;
-    serving.extend(runs.iter().flat_map(|run| routed(run)));
-    let mut residual: Vec<&Sample> = Vec::new();
-    room(&mut residual, residual_count, "an arm's residual samples")?;
-    residual.extend(runs.iter().flat_map(|run| {
-        run.samples
-            .iter()
-            .filter(move |sample| sample.source != run.source)
-    }));
-    let mut hits = Vec::new();
-    let hit_count = serving.iter().filter(is_hit).count();
-    room(&mut hits, hit_count, "an arm's hit latencies")?;
-    let mut sizes: BTreeMap<Text, Vec<u64>> = BTreeMap::new();
-    for sample in serving.iter().filter(is_hit) {
-        let latency = latency_us(sample);
-        hits.push(latency);
-        let bucket = sizes.entry(size(records, sample.record)?).or_default();
-        grow(bucket, 1, "a size's hit latencies")?;
-        bucket.push(latency);
+/// `by_size` pools the latencies of the hits among `serving` by the text of their record's size, in
+/// that text's order. A record's size is written once, at its first hit, which also gives the fault
+/// for an unreadable record; later hits of the record find its bucket by the record's index.
+fn by_size(serving: &[&Sample], records: &[Value]) -> Result<Object, Refusal> {
+    let mut bucket_of: Vec<Option<usize>> = Vec::new();
+    room(&mut bucket_of, records.len(), "a workload's records")?;
+    bucket_of.resize(records.len(), None);
+    let mut keys: BTreeMap<Text, usize> = BTreeMap::new();
+    let mut buckets: Vec<Vec<u64>> = Vec::new();
+    for sample in serving.iter().filter(|sample| is_hit(sample)) {
+        let slot = usize::try_from(sample.record)
+            .ok()
+            .filter(|&at| at < records.len());
+        let bucket = match slot.and_then(|at| bucket_of[at]) {
+            Some(bucket) => bucket,
+            None => {
+                let key = size(records, sample.record)?;
+                let fresh = buckets.len();
+                let bucket = *keys.entry(key).or_insert(fresh);
+                if bucket == fresh {
+                    grow(&mut buckets, 1, "an arm's sizes")?;
+                    buckets.push(Vec::new());
+                }
+                bucket_of[slot.expect("size reads a record inside the records")] = Some(bucket);
+                bucket
+            }
+        };
+        grow(&mut buckets[bucket], 1, "a size's hit latencies")?;
+        buckets[bucket].push(latency_us(sample));
     }
-    hits.sort_unstable();
-    let residual_hits = filled(
-        residual
-            .iter()
-            .filter(is_hit)
-            .map(|sample| latency_us(sample)),
-        residual.iter().filter(is_hit).count(),
-        "an arm's residual hit latencies",
-    )?;
-    let lags = filled(
-        serving.iter().map(|sample| lag_us(sample)),
-        serving.len(),
-        "an arm's lags",
-    )?;
-    let waits = filled(
-        serving.iter().map(|sample| wait_us(sample)),
-        serving.len(),
-        "an arm's waits",
-    )?;
-    let p99 = rank("p99");
-    let mut stats = Object::new();
-    stats.insert("hits", tally(hits.len()));
-    stats.insert("samples", tally(serving.len()));
-    stats.insert("strata", strata(&serving));
-    stats.insert("residual", strata(&residual));
-    stats.insert("residual_p99", written(quantile(&residual_hits, p99)));
-    stats.insert("pooled_lag_p99", written(quantile(&lags, p99)));
-    stats.insert("lag_max", written(lags.last().copied()));
-    stats.insert("pooled_wait_p99", written(quantile(&waits, p99)));
-    stats.insert("wait_max", written(waits.last().copied()));
-    for (name, q) in QUANTILES {
-        stats.insert(name, written(quantile(&hits, q)));
-    }
-    let mut by_size = Object::new();
-    for (size, mut values) in sizes {
+    let mut out = Object::new();
+    for (size, bucket) in keys {
+        let mut values = std::mem::take(&mut buckets[bucket]);
         values.sort_unstable();
         let mut figures = Object::new();
         figures.insert("hits", tally(values.len()));
         figures.insert("p90", written(quantile(&values, rank("p90"))));
-        figures.insert("p99", written(quantile(&values, p99)));
-        by_size.insert(size, Value::Object(figures));
+        figures.insert("p99", written(quantile(&values, rank("p99"))));
+        out.insert(size, Value::Object(figures));
     }
-    stats.insert("sizes", Value::Object(by_size));
+    Ok(out)
+}
+
+/// `pool` computes what [`arm_stats`] returns, with the count of the routed samples beside it. Each
+/// sample-sized list stands only while a figure reads it.
+pub(crate) fn pool(runs: &[&Run], records: &[Value]) -> Result<Pooled, Refusal> {
+    runs.iter()
+        .try_fold(0_usize, |total, run| total.checked_add(run.samples.len()))
+        .ok_or_else(|| fault("an arm's samples do not fit in memory".to_owned()))?;
+    let residual = gathered(
+        || {
+            runs.iter().flat_map(|run| {
+                run.samples
+                    .iter()
+                    .filter(move |sample| sample.source != run.source)
+            })
+        },
+        "an arm's residual samples",
+    )?;
+    let residual_strata = strata(&residual);
+    let residual_hits = sorted(
+        || hit_latencies(residual.iter().copied()),
+        "an arm's residual hit latencies",
+    )?;
+    drop(residual);
+    let residual_p99 = written(quantile(&residual_hits, rank("p99")));
+    drop(residual_hits);
+    let serving = gathered(
+        || runs.iter().flat_map(|run| routed(run)),
+        "an arm's routed samples",
+    )?;
+    let hits = sorted(
+        || hit_latencies(serving.iter().copied()),
+        "an arm's hit latencies",
+    )?;
+    let (lag_p99, lag_max) = tail(&sorted(
+        || serving.iter().map(|sample| lag_us(sample)),
+        "an arm's lags",
+    )?);
+    let (wait_p99, wait_max) = tail(&sorted(
+        || serving.iter().map(|sample| wait_us(sample)),
+        "an arm's waits",
+    )?);
+    let mut stats = Object::new();
+    stats.insert("hits", tally(hits.len()));
+    stats.insert("samples", tally(serving.len()));
+    stats.insert("strata", strata(&serving));
+    stats.insert("residual", residual_strata);
+    stats.insert("residual_p99", residual_p99);
+    stats.insert("pooled_lag_p99", lag_p99);
+    stats.insert("lag_max", lag_max);
+    stats.insert("pooled_wait_p99", wait_p99);
+    stats.insert("wait_max", wait_max);
+    for (name, q) in QUANTILES {
+        stats.insert(name, written(quantile(&hits, q)));
+    }
+    stats.insert("sizes", Value::Object(by_size(&serving, records)?));
     let samples = u64::try_from(serving.len()).expect("a count fits a u64");
     Ok(Pooled {
         stats,
@@ -375,20 +453,24 @@ pub(crate) fn pool(runs: &[&Run], records: &[Value]) -> Result<Pooled, Refusal> 
     })
 }
 
-/// `arm_stats` pools one arm's figures over `runs` and returns them with the arm's sorted hit latencies
-/// in microseconds. Routed samples give the counts, strata, lag and wait figures, and hit quantiles.
-/// For other samples, `arm_stats` reports counts by stratum and p99 hit latency. Hits also pool by
-/// record size text, sorted by that text. A figure over no sample is `None`. `runs` are runs the
-/// admission passed, which bounds a cell's samples at [`MAX_CELL_SAMPLES`](super::MAX_CELL_SAMPLES);
-/// `arm_stats` checks no such bound itself.
+/// `arm_stats` pools one arm's figures across all of `runs` and returns them with the arm's sorted
+/// hit latencies in whole microseconds. It selects no run: the cell judge passes the runs of one letter
+/// of the candidate blocks. Each figure of the object is a millisecond double, and a figure over no
+/// sample is `Value::Null`. Routed samples give the counts, strata, lag and wait figures, and hit
+/// quantiles. For other samples, `arm_stats` reports counts by stratum and p99 hit latency. Hits also
+/// pool by record size text, sorted by that text. A text nested in a size that is a list or an object
+/// is written as [`Text::repr`] writes it, which leaves a code point that Unicode 13.0 does not assign
+/// as it is. `runs` are runs the admission passed; admission enforces the per-cell limit of
+/// [`MAX_CELL_SAMPLES`](super::MAX_CELL_SAMPLES) samples.
 ///
 /// # Errors
 ///
 /// A fault where a routed hit names a record that lies past `records`, or one that is no list holding
 /// at least its size. Where several routed hits name such records, the fault names the first hit's.
-/// A fault where the allocator grants no space for one of the arm's sample-sized lists: the routed and
-/// the residual samples, the hit latencies, the lags, the waits and the hits of a size.
-/// The maps, the figures and the sentences allocate as any value does.
+/// A fault, `<what> do not fit in memory`, where the runs' sample counts sum past a `usize`, and for
+/// each of the arm's sample-sized lists the allocator refuses: the residual and the routed samples,
+/// the residual hit latencies, the hit latencies, the lags, the waits, the records' buckets and the
+/// hits of a size. The maps, the figures and the sentences allocate as any value does.
 pub fn arm_stats(runs: &[&Run], records: &[Value]) -> Result<(Object, Vec<u64>), Refusal> {
     pool(runs, records).map(|pooled| (pooled.stats, pooled.hits))
 }
