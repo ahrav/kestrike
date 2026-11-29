@@ -4,10 +4,9 @@
 use std::collections::BTreeSet;
 
 use super::{
-    Verdict, changes_hands_once, no_generation_change, one_owner_per_tenure, others_keep_owner,
-    takeover,
+    changes_hands_once, no_generation_change, one_owner_per_tenure, others_keep_owner, takeover,
 };
-use crate::gameday::facts::{Facts, Observed, Word};
+use crate::gameday::facts::{Facts, Observed, Verdict, Word};
 use crate::gameday::reading;
 use crate::gameday::test_support::{Edit, Fixture, budgets};
 use crate::gameday::version_controls::controls;
@@ -82,10 +81,6 @@ fn mismatches(label: &str, got: &[Verdict], want: &[&str]) -> Vec<String> {
 #[test]
 fn the_held_fixture_holds_each_rule_with_its_sentence() {
     let got = verdicts("the held fixture", &[]);
-    assert!(
-        got.iter().all(|(word, _, _)| *word == Word::Held),
-        "{got:?}"
-    );
     let wrong = mismatches("the held fixture", &got, &HELD);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -851,7 +846,7 @@ const STATES: &[State] = &[
         ],
     },
     State {
-        label: "another owner after two references whose standbys differ, the first naming the target",
+        label: "another owner after two references whose standbys differ, the last naming the target",
         edits: &[
             Edit::Set("package.json", "clock_error_seconds", "15"),
             Edit::Set("injection/roles.json", "time", "115"),
@@ -1056,6 +1051,333 @@ const STATES: &[State] = &[
         said: &[(
             "one-owner-per-tenure",
             "('unobserved', ['host h4 has no activation records'], False)",
+        )],
+    },
+    State {
+        label: "an unowned activation, with another shard's records collected short",
+        edits: &[
+            Edit::Set("coverage.json", "records/s1.jsonl:to", "300"),
+            Edit::Insert(
+                "activations.jsonl",
+                "3:activations",
+                0,
+                r#"{"shard": "s5", "generation": 5, "attempt": 4, "time": 200}"#,
+            ),
+        ],
+        said: &[(
+            "one-owner-per-tenure",
+            "('disproven', ['h4 activates s5 at generation 5 epoch 4, but no version names it owner at attempts 2'], False)",
+        )],
+    },
+    State {
+        label: "an activation within the clock error below the run window's end whose owning version is past it",
+        edits: &[
+            Edit::Set("package.json", "clock_error_seconds", "15"),
+            Edit::Insert(
+                "records/s1.jsonl",
+                "",
+                3,
+                r#"{"time": 405, "owner": "h3", "standby": "h4", "generation": 7, "volume": "vol-s1", "attempts": 3}"#,
+            ),
+            Edit::Set("coverage.json", "records/s1.jsonl:to", "405"),
+            Edit::Insert(
+                "activations.jsonl",
+                "2:activations",
+                2,
+                r#"{"shard": "s1", "generation": 7, "attempt": 6, "time": 395}"#,
+            ),
+        ],
+        said: &[(
+            "one-owner-per-tenure",
+            "('disproven', ['h3 activates s1 at generation 7 epoch 6, but no version names it owner at attempts 3'], False)",
+        )],
+    },
+    State {
+        label: "an activation of one shard by the owner of the same tenure on another shard",
+        edits: &[Edit::Insert(
+            "activations.jsonl",
+            "1:activations",
+            3,
+            r#"{"shard": "s5", "generation": 3, "attempt": 2, "time": 200}"#,
+        )],
+        said: &[(
+            "one-owner-per-tenure",
+            "('disproven', ['h2 activates s5 at generation 3 epoch 2, but no version names it owner at attempts 1'], False)",
+        )],
+    },
+    State {
+        label: "two shards at one generation and attempts under different owners, each activated once",
+        edits: &[
+            Edit::Set("injection/roles.json", "shards:s4:generation", "5"),
+            Edit::Set("records/s4.jsonl", "0:generation", "5"),
+            Edit::Set("records/s4.jsonl", "1:generation", "5"),
+            Edit::Remove("activations.jsonl", "1:activations:0"),
+            Edit::Insert(
+                "activations.jsonl",
+                "1:activations",
+                2,
+                r#"{"shard": "s4", "generation": 5, "attempt": 2, "time": 200}"#,
+            ),
+        ],
+        said: &[],
+    },
+    State {
+        label: "a two-host tenure with no activation after the reference, beside an odd epoch",
+        edits: &[
+            Edit::Set("package.json", "clock_error_seconds", "15"),
+            Edit::Insert(
+                "activations.jsonl",
+                "3:activations",
+                0,
+                r#"{"shard": "s4", "generation": 3, "attempt": 2, "time": 110}"#,
+            ),
+            Edit::Set("activations.jsonl", "1:activations:1:attempt", "3"),
+        ],
+        said: &[(
+            "one-owner-per-tenure",
+            "('disproven', ['h2 activates s1 at generation 7 with epoch 3, which no attempt counter doubles to'], False)",
+        )],
+    },
+    State {
+        label: "two tenures activated twice whose keys arrive out of sorted order",
+        edits: &[
+            Edit::Insert(
+                "activations.jsonl",
+                "3:activations",
+                0,
+                r#"{"shard": "s4", "generation": 3, "attempt": 2, "time": 200}"#,
+            ),
+            Edit::Insert(
+                "activations.jsonl",
+                "3:activations",
+                1,
+                r#"{"shard": "s1", "generation": 7, "attempt": 4, "time": 201}"#,
+            ),
+        ],
+        said: &[(
+            "one-owner-per-tenure",
+            r#"('disproven', ['h4 activates s4 at generation 3 epoch 2, but no version names it owner at attempts 1', 'h4 activates s1 at generation 7 epoch 4, but no version names it owner at attempts 2', "s1 is activated 2 times at generation 7 epoch 4, by ['h2', 'h4']", "s4 is activated 2 times at generation 3 epoch 2, by ['h2', 'h4']"], True)"#,
+        )],
+    },
+    State {
+        label: "two tenures activated twice within the clock error, their keys out of sorted order",
+        edits: &[
+            Edit::Set("package.json", "clock_error_seconds", "15"),
+            Edit::Insert(
+                "activations.jsonl",
+                "3:activations",
+                0,
+                r#"{"shard": "s4", "generation": 3, "attempt": 2, "time": 110}"#,
+            ),
+            Edit::Insert(
+                "activations.jsonl",
+                "3:activations",
+                1,
+                r#"{"shard": "s1", "generation": 7, "attempt": 2, "time": 111}"#,
+            ),
+        ],
+        said: &[(
+            "one-owner-per-tenure",
+            "('unobserved', ['h4 activates s4 at generation 3 epoch 2, but no version names it owner at attempts 1: within the clock error of the reference or past the versions read', 'h4 activates s1 at generation 7 epoch 2, but no version names it owner at attempts 1: within the clock error of the reference or past the versions read', 's1 is activated 2 times at generation 7 epoch 2: within the clock error of the reference or past the versions read', 's4 is activated 2 times at generation 3 epoch 2: within the clock error of the reference or past the versions read'], False)",
+        )],
+    },
+    State {
+        label: "a tenure whose owners arrive out of sorted order",
+        edits: &[Edit::Insert(
+            "records/s5.jsonl",
+            "",
+            1,
+            r#"{"time": 200, "owner": "h2", "standby": "h4", "generation": 5, "volume": "vol-s5", "attempts": 1}"#,
+        )],
+        said: &[
+            (
+                "others-keep-owner",
+                "('disproven', ['s5 names owner h2 at 200, not h3'], True)",
+            ),
+            (
+                "one-owner-per-tenure",
+                r#"('disproven', ["s5 names owners ['h2', 'h3'] at generation 5 attempts 1"], False)"#,
+            ),
+        ],
+    },
+    State {
+        label: "two-owner tenures of one shard at generations 10 and 9",
+        edits: &[
+            Edit::Insert(
+                "records/s5.jsonl",
+                "",
+                1,
+                r#"{"time": 200, "owner": "h4", "standby": "h3", "generation": 10, "volume": "vol-s5", "attempts": 1}"#,
+            ),
+            Edit::Insert(
+                "records/s5.jsonl",
+                "",
+                2,
+                r#"{"time": 210, "owner": "h3", "standby": "h4", "generation": 10, "volume": "vol-s5", "attempts": 1}"#,
+            ),
+            Edit::Insert(
+                "records/s5.jsonl",
+                "",
+                3,
+                r#"{"time": 220, "owner": "h4", "standby": "h3", "generation": 9, "volume": "vol-s5", "attempts": 1}"#,
+            ),
+            Edit::Insert(
+                "records/s5.jsonl",
+                "",
+                4,
+                r#"{"time": 230, "owner": "h3", "standby": "h4", "generation": 9, "volume": "vol-s5", "attempts": 1}"#,
+            ),
+        ],
+        said: &[
+            (
+                "others-keep-owner",
+                "('disproven', ['s5 names owner h4 at 200, not h3', 's5 names owner h4 at 220, not h3'], True)",
+            ),
+            (
+                "no-generation-change",
+                "('disproven', ['s5 reads generation 10 at 200, not 5', 's5 reads generation 10 at 210, not 5', 's5 reads generation 9 at 220, not 5', 's5 reads generation 9 at 230, not 5'], True)",
+            ),
+            (
+                "one-owner-per-tenure",
+                r#"('disproven', ["s5 names owners ['h3', 'h4'] at generation 9 attempts 1", "s5 names owners ['h3', 'h4'] at generation 10 attempts 1"], False)"#,
+            ),
+            (
+                "changes-hands-once",
+                "('disproven', ['s5 changes hands 4 times'], True)",
+            ),
+        ],
+    },
+    State {
+        label: "an owned shard with a version of another owner at the run window's end",
+        edits: &[Edit::Insert(
+            "records/s1.jsonl",
+            "",
+            3,
+            r#"{"time": 400, "owner": "h3", "standby": "h4", "generation": 7, "volume": "vol-s1", "attempts": 2}"#,
+        )],
+        said: &[],
+    },
+    State {
+        label: "an owned shard that ends on another owner at a fractional time, its standby's version at the end",
+        edits: &[
+            Edit::Set("records/s1.jsonl", "2:time", "150.25"),
+            Edit::Set("records/s1.jsonl", "2:owner", r#""h4""#),
+            Edit::Insert(
+                "records/s1.jsonl",
+                "",
+                3,
+                r#"{"time": 400, "owner": "h2", "standby": "h4", "generation": 7, "volume": "vol-s1", "attempts": 2}"#,
+            ),
+        ],
+        said: &[
+            (
+                "takeover",
+                r#"('disproven', ["s1 ends the run window as {'time': 150.25, 'owner': 'h4', 'standby': 'h4', 'generation': 7, 'volume': 'vol-s1', 'attempts': 2}, not owned by h2 at generation 7 and volume vol-s1"], False)"#,
+            ),
+            (
+                "one-owner-per-tenure",
+                r#"('disproven', ["s1 names owners ['h2', 'h4'] at generation 7 attempts 2"], False)"#,
+            ),
+            (
+                "changes-hands-once",
+                "('disproven', ['s1 changes hands 2 times'], True)",
+            ),
+        ],
+    },
+    State {
+        label: "an owned shard whose standby is null, ending on a version whose standby is null",
+        edits: &[
+            Edit::Set("injection/roles.json", "shards:s1:standby", "null"),
+            Edit::Set("records/s1.jsonl", "0:standby", "null"),
+            Edit::Remove("records/s1.jsonl", "2"),
+        ],
+        said: &[(
+            "takeover",
+            r#"('disproven', ["s1 ends the run window as {'time': 125, 'owner': 'h2', 'standby': None, 'generation': 7, 'volume': 'vol-s1', 'attempts': 2}, not owned by None at generation 7 and volume vol-s1"], False)"#,
+        )],
+    },
+    State {
+        label: "an owned shard ending on a version whose members stand out of the schema's order",
+        edits: &[Edit::Set(
+            "records/s1.jsonl",
+            "2",
+            r#"{"volume": "vol-s1", "owner": "h4", "time": 150, "standby": "h4", "generation": 7, "attempts": 2}"#,
+        )],
+        said: &[
+            (
+                "takeover",
+                r#"('disproven', ["s1 ends the run window as {'volume': 'vol-s1', 'owner': 'h4', 'time': 150, 'standby': 'h4', 'generation': 7, 'attempts': 2}, not owned by h2 at generation 7 and volume vol-s1"], False)"#,
+            ),
+            (
+                "one-owner-per-tenure",
+                r#"('disproven', ["s1 names owners ['h2', 'h4'] at generation 7 attempts 2"], False)"#,
+            ),
+            (
+                "changes-hands-once",
+                "('disproven', ['s1 changes hands 2 times'], True)",
+            ),
+        ],
+    },
+    State {
+        label: "a later reference naming the target as owner, before a version of the first reference's owner",
+        edits: &[
+            Edit::Set("package.json", "clock_error_seconds", "15"),
+            Edit::Set("injection/roles.json", "time", "115"),
+            Edit::Insert(
+                "records/s4.jsonl",
+                "",
+                1,
+                r#"{"time": 120, "owner": "h1", "standby": "h2", "generation": 3, "volume": "vol-s4", "attempts": 1}"#,
+            ),
+        ],
+        said: &[
+            (
+                "one-owner-per-tenure",
+                r#"('disproven', ["s4 names owners ['h1', 'h2'] at generation 3 attempts 1"], False)"#,
+            ),
+            (
+                "changes-hands-once",
+                "('unobserved', ['s4 changes hands 2 times, if the stop precedes each version of s4 within the clock error of it'], False)",
+            ),
+        ],
+    },
+    State {
+        label: "an owner change at a reference version within the clock error of the stop, with no later version",
+        edits: &[
+            Edit::Set("package.json", "clock_error_seconds", "15"),
+            Edit::Set("injection/roles.json", "time", "115"),
+            Edit::Insert(
+                "records/s4.jsonl",
+                "",
+                1,
+                r#"{"time": 120, "owner": "h3", "standby": "h1", "generation": 3, "volume": "vol-s4", "attempts": 1}"#,
+            ),
+            Edit::Remove("records/s4.jsonl", "2"),
+        ],
+        said: &[(
+            "one-owner-per-tenure",
+            r#"('unobserved', ["s4 names owners ['h2', 'h3'] at generation 3 attempts 1: within the clock error of the reference or past the versions read"], False)"#,
+        )],
+    },
+    State {
+        label: "both controls of others-keep-owner at once",
+        edits: &[
+            Edit::Insert(
+                "records/s5.jsonl",
+                "",
+                1,
+                r#"{"time": 200, "owner": "h4", "standby": "h3", "generation": 5, "volume": "vol-s5", "attempts": 2}"#,
+            ),
+            Edit::Insert(
+                "records/s4.jsonl",
+                "",
+                2,
+                r#"{"time": 200, "owner": "h3", "standby": "h2", "generation": 3, "volume": "vol-s4", "attempts": 2}"#,
+            ),
+        ],
+        said: &[(
+            "others-keep-owner",
+            "('disproven', ['s4 names owner h3 at 200, not h2', 's5 names owner h4 at 200, not h3'], True)",
         )],
     },
 ];
