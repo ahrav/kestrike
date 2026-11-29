@@ -29,7 +29,7 @@ use super::super::geometry::FRAGMENT_LEN;
 use super::super::observe::Failure;
 use super::super::owner_tests::{collect, key, payload};
 use super::super::requests::{PeerCensus, RequestId};
-use super::super::upload::UploadOutcome;
+use super::super::upload::{SupplyRefused, UploadOutcome};
 use super::{Mixed, Plan, QUIET, Step, budget, fill, ticks};
 
 mod cancelled_reads;
@@ -198,7 +198,9 @@ pub(super) struct State<'s, 'm> {
     pool: Vec<crate::storage::Buffer<'m>>,
     /// Fill reservations a history holds to exhaust the storage's space.
     reserved: Vec<WritableFill<'s, 'm, TestPlatform>>,
-    /// Owner polls applied when the history closed or stopped the owner.
+    /// Owner polls applied when the history closed or stopped the owner, or
+    /// when a displaced GET's history counted the displacement and began
+    /// its watch of the displaced peer's census.
     polls_at_close: u64,
     /// The oracle rows a relaunch opened with its Restart row, which the
     /// relaunched owner's recovered lookup is judged against.
@@ -709,8 +711,14 @@ fn fresh_exact_b(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     fresh_exact_of(world, &version_b())
 }
 
+/// The judged mark of the two histories that read every ready upload's
+/// held count against its lane ring after the take turn and after the
+/// next.
+const I10_HELD_COUNT_READ: &str =
+    "every ready upload's held count equalled its lane ring's entries at both reads";
+
 /// The obligation each check's mark judges.
-const CHECKS: [(&str, Obligation); 54] = [
+const CHECKS: [(&str, Obligation); 56] = [
     ("old right returned its version", Obligation::Bytes),
     (INCOMPLETE_OVER_PREFIX, Obligation::Contain),
     ("fresh GET missed", Obligation::History),
@@ -839,9 +847,14 @@ const CHECKS: [(&str, Obligation); 54] = [
         Obligation::Progress,
     ),
     ("the owner's next turn returned", Obligation::Contain),
+    (I10_HELD_COUNT_READ, Obligation::Contain),
     (
         "the upload whose write unwound ended unpublished",
         Obligation::History,
+    ),
+    (
+        "the cancelled upload refused fragment 1",
+        Obligation::Custody,
     ),
 ];
 
@@ -1096,6 +1109,138 @@ fn judge_cancelled(world: &mut Mixed<'_, '_, '_>, outcome: Option<UploadOutcome>
     let _ = world.scene.clients[0].abandon(id);
     let _ = world.scene.clients[0].retire(id);
     mark(world, "the cancelled upload's outcome matched its phase")
+}
+
+/// Fragment `index` of the uploaded object.
+fn fragment_of(object: &[u8], index: usize) -> &[u8] {
+    let len = FRAGMENT_LEN as usize;
+    &object[index * len..object.len().min((index + 1) * len)]
+}
+
+fn long_put_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    put_begin_with(world, CacheVersion(0), long_b(), LABEL_B, now)
+}
+
+/// Source slots of the uploading client that hold a fragment.
+fn sources_held(world: &Mixed<'_, '_, '_>) -> usize {
+    world.scene.clients[0]
+        .sources()
+        .iter()
+        .filter(|slot| slot.piece().is_some())
+        .count()
+}
+
+fn put_undecided(world: &Mixed<'_, '_, '_>, id: RequestId) -> bool {
+    world.scene.clients[0].put_outcome(id).is_none()
+}
+
+/// Supplies fragment 0 once the upload takes DATA, cancels the upload when
+/// `cancel` is set, and at once supplies fragment 1, with no turn of the
+/// world between. The cancel is not decided yet: the upload's frames
+/// reached the transport and the client awaits the owner's answer to its
+/// CANCEL. The premises are read from the client before and after the
+/// cancel, and the judgment from the second supply's answer and from the
+/// slots that hold a fragment after it: the cancelled upload refuses
+/// fragment 1 `NotReady` and takes no slot for it. The live upload's taking
+/// of fragment 1 into one slot is a premise of the pair and judges nothing.
+/// A control passes `planted`, the answer its judgment reads in place of the
+/// client's; the supplies, the cancel and the premises are the client's own.
+fn supply_two(
+    world: &mut Mixed<'_, '_, '_>,
+    cancel: bool,
+    planted: Option<Result<(), SupplyRefused>>,
+) -> u64 {
+    let first_held = "fragment 0 held by the undecided upload";
+    let id = world.history.put.expect("a PUT");
+    let object = long_b();
+    match world.scene.clients[0].supply(id, 0, fragment_of(&object, 0)) {
+        Ok(_) => {}
+        Err(SupplyRefused::NotReady) => return STAY,
+        Err(_) => return premised(world, false, first_held),
+    }
+    let held = put_undecided(world, id) && sources_held(world) == 1;
+    if premised(world, held, first_held) == 0 {
+        return 0;
+    }
+    if cancel {
+        world.scene.clients[0].cancel(id);
+    }
+    let awaited = put_undecided(world, id);
+    let state = if cancel {
+        "upload cancelled, its outcome awaited"
+    } else {
+        "upload left uncancelled"
+    };
+    if premised(world, awaited, state) == 0 {
+        return 0;
+    }
+    let before = sources_held(world);
+    let answer = world.scene.clients[0]
+        .supply(id, 1, fragment_of(&object, 1))
+        .map(|_| ());
+    let after = sources_held(world);
+    match (cancel, planted.unwrap_or(answer)) {
+        (true, Ok(())) => fail(
+            world,
+            Obligation::Custody,
+            "a source slot was taken after the attempt's result or cancel",
+        ),
+        (true, Err(SupplyRefused::NotReady)) if after > before => fail(
+            world,
+            Obligation::Custody,
+            "a source slot was taken after the attempt's result or cancel",
+        ),
+        (true, Err(SupplyRefused::NotReady)) => {
+            mark(world, "the cancelled upload refused fragment 1")
+        }
+        (false, Ok(())) if after == before + 1 => mark(world, "the live upload took fragment 1"),
+        _ => premised(world, false, "fragment 1 answered by the upload's state"),
+    }
+}
+
+fn cancel_and_supply(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    supply_two(world, true, None)
+}
+
+/// A control: the cancelled upload's answer to fragment 1 is read as an
+/// acceptance, as a client that takes DATA after its cancel would answer.
+fn cancel_and_supply_accepted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    supply_two(world, true, Some(Ok(())))
+}
+
+fn supply_uncancelled(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    supply_two(world, false, None)
+}
+
+/// The uncancelled upload's last fragment, which waits for a free slot.
+fn supply_last(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let object = long_b();
+    match world.scene.clients[0].supply(id, 2, fragment_of(&object, 2)) {
+        Ok(_) => mark(world, "fragment 2 supplied"),
+        Err(_) => STAY,
+    }
+}
+
+/// Collects the cancelled upload's outcome, whichever it is.
+fn cancelled_decided(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    match world.collect_put(id) {
+        Some(_) => mark(world, "the cancelled upload was decided"),
+        None => STAY,
+    }
+}
+
+/// Retires the cancelled upload once its CANCEL left and no device reads a
+/// slot of it.
+fn retire_cancelled(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let _ = world.scene.clients[0].abandon(id);
+    if world.scene.clients[0].retire(id) {
+        mark(world, "the cancelled upload retired")
+    } else {
+        STAY
+    }
 }
 
 /// The successor upload takes a wire identity the cancelled one never had:
@@ -2288,6 +2433,44 @@ const H2_PUT_NO_EFFECT: [Step; 20] = replaced(
     step("cancelled-no-effect", put_decided, cancelled_no_effect),
 );
 
+/// H2 for PUT, a supply after the cancel: a three-fragment upload is
+/// cancelled between its first two fragments' supplies, while its outcome
+/// is still awaited. The cancelled upload refuses the second fragment and
+/// takes no source slot for it, is then decided and retires. A fragment the
+/// cancelled upload accepts, or one more slot holding a fragment after the
+/// supply, fails the oracle's rule "a source slot was taken after the
+/// attempt's result or cancel" (`oracle::attempts`). The worlds record no
+/// source-slot rows, so the history judges through the rule's text from
+/// what the client answers to a supply.
+const H2_PUT_SUPPLY: [Step; 6] = [
+    step("put-begin", active_put, long_put_begin),
+    step("put-prepare", always, incidents::long_prepare),
+    step("cancel-supply", always, cancel_and_supply),
+    step("cancelled-outcome", put_decided, cancelled_decided),
+    step("cancelled-retired", always, retire_cancelled),
+    JUDGE,
+];
+
+/// The control of the supply after the cancel: the same steps, with the
+/// cancelled upload's answer to the second fragment judged as an
+/// acceptance.
+const H2_PUT_SUPPLY_ACCEPTED: [Step; 6] = replaced(
+    H2_PUT_SUPPLY,
+    "cancel-supply",
+    step("cancel-supply-accepted", always, cancel_and_supply_accepted),
+);
+
+/// The same supplies with no cancel: the upload takes the second fragment
+/// into a slot, takes the third, and publishes.
+const H2_PUT_SUPPLY_UNCANCELLED: [Step; 6] = [
+    step("put-begin", active_put, long_put_begin),
+    step("put-prepare", always, incidents::long_prepare),
+    step("supply", always, supply_uncancelled),
+    step("supply-last", always, supply_last),
+    step("published", put_decided, put_published),
+    JUDGE,
+];
+
 /// H3 for GET: a three-fragment GET with its first DATA accepted and its
 /// references held, its later reads held, then a close before any suffix
 /// retry; the close keeps every reference and sends nothing more, and each
@@ -2937,6 +3120,34 @@ const H2_PUT_WITNESSES: &[&str] = &[
     "each custody domain released after its proof",
     "qualified exact read",
 ];
+const H2_PUT_SUPPLY_WITNESSES: &[&str] = &[
+    "upload begun",
+    "upload prepared",
+    "fragment 0 held by the undecided upload",
+    "upload cancelled, its outcome awaited",
+    "the cancelled upload refused fragment 1",
+    "the cancelled upload was decided",
+    "the cancelled upload retired",
+];
+const H2_PUT_SUPPLY_PREMISE: &[&str] = &[
+    "upload prepared",
+    "fragment 0 held by the undecided upload",
+    "upload cancelled, its outcome awaited",
+];
+const H2_PUT_UNCANCELLED_WITNESSES: &[&str] = &[
+    "upload begun",
+    "upload prepared",
+    "fragment 0 held by the undecided upload",
+    "upload left uncancelled",
+    "the live upload took fragment 1",
+    "fragment 2 supplied",
+    "upload published",
+];
+const H2_PUT_UNCANCELLED_PREMISE: &[&str] = &[
+    "upload prepared",
+    "fragment 0 held by the undecided upload",
+    "upload left uncancelled",
+];
 const H3_WITNESSES: &[&str] = &[
     "replacement published",
     "owner closed with DATA in flight",
@@ -3184,7 +3395,7 @@ impl History {
     }
 }
 
-pub(crate) const HISTORIES: [History; 57] = [
+pub(crate) const HISTORIES: [History; 60] = [
     history("h1-get", &H1_GET, H1_WITNESSES, H1, Expect::Pass),
     control(
         history(
@@ -3363,6 +3574,48 @@ pub(crate) const HISTORIES: [History; 57] = [
             "upload cancelled with its DATA accepted",
             "cancel kept custody",
         ],
+    ),
+    control(
+        uploading(
+            history(
+                "h2-put-cancelled-takes-no-fragment",
+                &H2_PUT_SUPPLY,
+                H2_PUT_SUPPLY_WITNESSES,
+                CUSTODY,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        H2_PUT_SUPPLY_PREMISE,
+    ),
+    control(
+        uploading(
+            history(
+                "h2-put-uncancelled-takes-each-fragment",
+                &H2_PUT_SUPPLY_UNCANCELLED,
+                H2_PUT_UNCANCELLED_WITNESSES,
+                &[Obligation::History],
+                Expect::Pass,
+            ),
+            1,
+        ),
+        H2_PUT_UNCANCELLED_PREMISE,
+    ),
+    control(
+        uploading(
+            history(
+                "h2-put-cancelled-judged-accepted",
+                &H2_PUT_SUPPLY_ACCEPTED,
+                H2_PUT_SUPPLY_WITNESSES,
+                CUSTODY,
+                Expect::Violation(
+                    Obligation::Custody,
+                    "a source slot was taken after the attempt's result or cancel",
+                ),
+            ),
+            1,
+        ),
+        H2_PUT_SUPPLY_PREMISE,
     ),
     history(
         "h3-get",
@@ -4266,6 +4519,43 @@ mod tests {
         }
     }
 
+    /// The supply after a cancel and its uncancelled sibling end as declared
+    /// and replay equal under three pinned roots. Passing requires
+    /// completion: a run that a refused supply or retire holds at its step
+    /// until a limit records no failure.
+    #[test]
+    fn a_supply_after_a_cancel_and_its_sibling_pass_under_pinned_roots() {
+        for name in [
+            "h2-put-cancelled-takes-no-fragment",
+            "h2-put-uncancelled-takes-each-fragment",
+        ] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(history.expect, Expect::Pass, "{name}");
+            for root in [1, 250, 500] {
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// The control of the supply after a cancel ends in its violation and
+    /// replays equal under the same three roots.
+    #[test]
+    fn a_supply_after_a_cancel_judged_accepted_fails_custody_under_pinned_roots() {
+        let name = "h2-put-cancelled-judged-accepted";
+        let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+        assert_eq!(
+            history.expect,
+            Expect::Violation(
+                crate::oracle::Obligation::Custody,
+                "a source slot was taken after the attempt's result or cancel",
+            ),
+            "{name}"
+        );
+        for root in [1, 250, 500] {
+            ends_as_declared_at(history, root);
+        }
+    }
+
     /// The duplicated-charge control fails through its rule under roots
     /// whose owner had sent the saturating peer no frame when the other
     /// peer's read was judged: its planted charge counts the datagrams the
@@ -4408,6 +4698,11 @@ mod tests {
                 "h2-put-no-effect",
                 History,
                 "a cancelled upload whose DATA was accepted claimed no effect",
+            ),
+            (
+                "h2-put-cancelled-judged-accepted",
+                Custody,
+                "a source slot was taken after the attempt's result or cancel",
             ),
             (
                 "h3-get-releasing",

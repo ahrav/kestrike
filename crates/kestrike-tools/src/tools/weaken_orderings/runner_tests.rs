@@ -170,6 +170,266 @@ fn a_genmc_lane_past_its_deadline_gives_no_verdict_for_every_case() {
     );
 }
 
+/// How the `spelled` stand-in writes a lane call's cases: the cases whose graph option names the evidence
+/// directory through the link `here`, the cases whose manifest names the checkout through the link
+/// `checkout`, the case whose graph option names the evidence directory under the root `//`, the case
+/// whose exit file holds no number, the case whose intrinsics are no UTF-8, the case whose output counts
+/// its executions past the digit limit, and the case whose output file the lane leaves out.
+#[derive(Clone, Copy)]
+struct Spelling {
+    graph: &'static [&'static str],
+    checkout: &'static [&'static str],
+    doubled: Option<&'static str>,
+    unexited: Option<&'static str>,
+    unread: Option<&'static str>,
+    overflow: Option<&'static str>,
+    absent: Option<&'static str>,
+}
+
+const PLAIN: Spelling = Spelling {
+    graph: &[],
+    checkout: &[],
+    doubled: None,
+    unexited: None,
+    unread: None,
+    overflow: None,
+    absent: None,
+};
+
+thread_local! {
+    static SPELLING: std::cell::Cell<Spelling> = const { std::cell::Cell::new(PLAIN) };
+}
+
+/// The lane call's stand-in that leaves a positive run's evidence for each case its command names, as
+/// `SPELLING` says, and reports the lane's exit 0.
+fn spelled(
+    _: &Launch<'_>,
+    argv: &[OsString],
+    _: &Path,
+    env: Option<&[(OsString, OsString)]>,
+    _: Duration,
+    output: &Path,
+) -> Result<(Option<i32>, f64), Halt> {
+    std::fs::write(output, "").expect("the lane's output writes");
+    let evidence = env
+        .and_then(|env| env.iter().find(|(name, _)| name == "EVIDENCE"))
+        .map(|(_, value)| PathBuf::from(value))
+        .expect("the lane is given its evidence directory");
+    std::os::unix::fs::symlink(".", evidence.join("here")).expect("the link is made");
+    std::os::unix::fs::symlink(top(), evidence.join("checkout")).expect("the link is made");
+    let spelling = SPELLING.with(std::cell::Cell::get);
+    for case in &argv[4..] {
+        let case = case.to_str().expect("a case name is UTF-8");
+        let named = |which: &[&str], linked: &str, plain: PathBuf| {
+            if which.contains(&case) {
+                evidence.join(linked)
+            } else {
+                plain
+            }
+        };
+        let graph = if spelling.doubled == Some(case) {
+            PathBuf::from(format!("/{}", evidence.display()))
+        } else {
+            named(spelling.graph, "here", evidence.clone())
+        };
+        let code = if spelling.unexited == Some(case) {
+            "x"
+        } else {
+            "0"
+        };
+        Lane::new(POSITIVE, POSITIVE_GRAPH, code)
+            .of(case)
+            .write_under(
+                &evidence,
+                &declaration(),
+                &graph,
+                &named(spelling.checkout, "checkout", top()),
+            );
+        if spelling.unread == Some(case) {
+            std::fs::write(evidence.join(format!("genmc-{case}.intrinsics")), b"\xff")
+                .expect("the intrinsics write");
+        }
+        if spelling.overflow == Some(case) {
+            let count = format!(
+                "Number of complete executions explored: {}",
+                "9".repeat(5000)
+            );
+            let text = POSITIVE.replace("Number of complete executions explored: 3", &count);
+            std::fs::write(evidence.join(format!("genmc-{case}.txt")), text)
+                .expect("the output writes");
+        }
+        if spelling.absent == Some(case) {
+            std::fs::remove_file(evidence.join(format!("genmc-{case}.txt")))
+                .expect("the output is removed");
+        }
+    }
+    Ok((Some(0), 1.0))
+}
+
+/// The cases one call of `genmc` judges under one lane call's evidence directory are held to the roots
+/// of the first case with roots: a case whose graph option or manifest names its directory through a link
+/// gets no verdict and no executions, also where it has no exit code, and the cases before and behind it
+/// keep theirs, as every case does where no case is linked. A graph directory under `//` is another
+/// directory than the same one under `/`. Two later cases under other roots, the same or each its own,
+/// both get no verdict. A first case with no exit code gives the roots too, and a case the lane left no
+/// output for gives none and keeps its own reason, first or between two cases with roots. A later call
+/// of `genmc` holds no roots of an earlier one, and a case of an earlier lane call is held to its own
+/// call's roots alone.
+///
+/// The roots' refusal comes ahead of a case's judgment: a linked case whose intrinsics file is no UTF-8,
+/// or whose output counts its executions past the digit limit, gets the roots' refusal between two
+/// cases that keep their verdicts, while the same case under the first roots halts the run with the
+/// judgment's error.
+#[test]
+fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
+    let fields = |result: &Value| match result {
+        Value::Object(result) => (
+            match result.get("result") {
+                Some(Value::String(verdict)) => verdict.to_string(),
+                other => panic!("a verdict, not {other:?}"),
+            },
+            match result.get("reason") {
+                Some(Value::String(reason)) => reason.to_string(),
+                other => panic!("a reason, not {other:?}"),
+            },
+            result.get("executions").cloned().expect("a count"),
+        ),
+        _ => panic!("a result is an object"),
+    };
+    let survived = |_: &str| {
+        (
+            "survived".to_owned(),
+            "judge_case accepts the positive declaration".to_owned(),
+            json::parse("3").expect("parses"),
+        )
+    };
+    let moved = |case: &str| {
+        (
+            "no verdict".to_owned(),
+            format!(
+                "the lane's build or command is not the declared one: {case} ran under another \
+                 evidence directory or checkout than the cases before it"
+            ),
+            Value::Null,
+        )
+    };
+    let unexited = |_: &str| {
+        (
+            "no verdict".to_owned(),
+            "no exit code".to_owned(),
+            Value::Null,
+        )
+    };
+    let absent = |_: &str| {
+        (
+            "no verdict".to_owned(),
+            "the lane left no output".to_owned(),
+            Value::Null,
+        )
+    };
+    type Wanted = fn(&str) -> (String, String, Value);
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let row = Text::from("row00");
+    let three = ["join-production", "credit-seq-empty", "terminal-own"];
+    let judged = |runner: &mut Runner<'_>, runs: &mut Runs, cases: &[&str], spelling: Spelling| {
+        SPELLING.with(|held| held.set(spelling));
+        let cases: Vec<Text> = cases.iter().map(|&case| Text::from(case)).collect();
+        runner.genmc(&cases, &Value::Null, Some(&row), runs)
+    };
+    let check = |label: &str, spelling: Spelling, wanted: [Wanted; 3]| {
+        let scratch = Scratch::new(label);
+        let mut runner = standing(&scratch, &launch, spelled, |_| {});
+        let mut runs: Runs = BTreeMap::new();
+        let results = judged(&mut runner, &mut runs, &three, spelling).expect("the lane is judged");
+        let got: Vec<_> = results.iter().map(fields).collect();
+        let wanted: Vec<_> = three
+            .iter()
+            .zip(wanted)
+            .map(|(case, wanted)| wanted(case))
+            .collect();
+        assert_eq!(got, wanted, "{label}");
+    };
+    let middle = Some("credit-seq-empty");
+    let linked: &[&str] = &["credit-seq-empty"];
+    let last: &[&str] = &["terminal-own"];
+    let both: &[&str] = &["credit-seq-empty", "terminal-own"];
+    #[rustfmt::skip]
+    let rows: [(&str, Spelling, [Wanted; 3]); 11] = [
+        ("weaken-roots-plain", PLAIN, [survived, survived, survived]),
+        ("weaken-roots-graph", Spelling { graph: linked, ..PLAIN }, [survived, moved, survived]),
+        ("weaken-roots-checkout", Spelling { checkout: linked, ..PLAIN }, [survived, moved, survived]),
+        ("weaken-roots-doubled", Spelling { doubled: middle, ..PLAIN }, [survived, moved, survived]),
+        ("weaken-roots-twice", Spelling { graph: both, ..PLAIN }, [survived, moved, moved]),
+        ("weaken-roots-two-others", Spelling { graph: linked, checkout: last, ..PLAIN }, [survived, moved, moved]),
+        ("weaken-roots-unexited", Spelling { unexited: middle, ..PLAIN }, [survived, unexited, survived]),
+        ("weaken-roots-unexited-graph", Spelling { graph: linked, unexited: middle, ..PLAIN }, [survived, moved, survived]),
+        ("weaken-roots-first-unexited", Spelling { graph: linked, unexited: Some("join-production"), ..PLAIN },
+         [unexited, moved, survived]),
+        ("weaken-roots-first-absent", Spelling { graph: linked, absent: Some("join-production"), ..PLAIN },
+         [absent, survived, moved]),
+        ("weaken-roots-middle-absent", Spelling { graph: last, absent: middle, ..PLAIN }, [survived, absent, moved]),
+    ];
+    for (label, spelling, wanted) in rows {
+        check(label, spelling, wanted);
+    }
+    let scratch = Scratch::new("weaken-roots-calls");
+    let mut runner = standing(&scratch, &launch, spelled, |_| {});
+    let mut runs: Runs = BTreeMap::new();
+    let graph = Spelling {
+        graph: linked,
+        ..PLAIN
+    };
+    judged(&mut runner, &mut runs, &three, graph).expect("the lane is judged");
+    let again = judged(&mut runner, &mut runs, &three[1..], PLAIN).expect("the cases are judged");
+    let got: Vec<_> = again.iter().map(fields).collect();
+    assert_eq!(
+        got,
+        vec![survived(""), moved("terminal-own")],
+        "a later call"
+    );
+    let later = ["join-production", "credit-seq-pool1", "credit-seq-empty"];
+    let other = judged(&mut runner, &mut runs, &later, PLAIN).expect("the second lane is judged");
+    let got: Vec<_> = other.iter().map(fields).collect();
+    #[rustfmt::skip]
+    assert_eq!(got, vec![survived(""), survived(""), moved("credit-seq-empty")], "two lane calls");
+    #[rustfmt::skip]
+    let failing: [(&str, Spelling, [Wanted; 3]); 2] = [
+        ("weaken-roots-unread", Spelling { graph: linked, unread: middle, ..PLAIN }, [survived, moved, survived]),
+        ("weaken-roots-overflow", Spelling { graph: linked, overflow: middle, ..PLAIN }, [survived, moved, survived]),
+    ];
+    for (label, spelling, wanted) in failing {
+        check(label, spelling, wanted);
+    }
+    let halted = |label: &str, spelling: Spelling| {
+        let scratch = Scratch::new(label);
+        let mut runner = standing(&scratch, &launch, spelled, |_| {});
+        let mut runs: Runs = BTreeMap::new();
+        match judged(&mut runner, &mut runs, &three, spelling) {
+            Err(Halt::Failed(message)) => message,
+            other => panic!("{label}: a failed step, not {other:?}"),
+        }
+    };
+    assert_eq!(
+        halted(
+            "weaken-roots-unread-plain",
+            Spelling {
+                unread: middle,
+                ..PLAIN
+            }
+        ),
+        "invalid utf-8 sequence of 1 bytes from index 0"
+    );
+    let overflowed = halted(
+        "weaken-roots-overflow-plain",
+        Spelling {
+            overflow: middle,
+            ..PLAIN
+        },
+    );
+    assert!(overflowed.contains("digits"), "{overflowed}");
+}
+
 static PROFILE: std::sync::Mutex<Vec<OsString>> = std::sync::Mutex::new(Vec::new());
 
 /// The lane call's stand-in that records its command line and reports the deadline.

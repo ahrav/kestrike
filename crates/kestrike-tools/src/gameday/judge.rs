@@ -767,6 +767,10 @@ pub fn encode(record: &Value) -> Result<Vec<u8>, Surrogate> {
 }
 
 #[cfg(test)]
+#[path = "coverage_tests.rs"]
+mod coverage_tests;
+
+#[cfg(test)]
 #[path = "held_tests.rs"]
 mod held_tests;
 

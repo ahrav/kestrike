@@ -51,18 +51,21 @@ fn owner() -> Wire<'static> {
     Wire::new(OWNER, &[OTHER, CLIENT], &mut EngineBudget::unlimited()).unwrap()
 }
 
-/// A frame from any of a peer's configured source ports maps to its one peer, with exactly the UDP payload accepted.
+/// A frame from any of a peer's configured source ports maps to its one peer, with exactly the UDP payload accepted, for a filled payload and an empty one.
 #[test]
 fn a_valid_frame_yields_its_peer_and_exact_payload() {
-    for port in [9000, 9003, 9007] {
-        let (meta, bytes) = frame(port, b"v1 frame bytes");
-        let (peer, range) = owner().accept(&meta, &bytes).unwrap();
-        assert_eq!(peer, PeerId(1), "port {port}");
-        assert_eq!(&bytes[range], b"v1 frame bytes");
+    for port in CLIENT.port..CLIENT.port + CLIENT.ports {
+        for payload in [b"v1 frame bytes".as_slice(), b""] {
+            let (meta, bytes) = frame(port, payload);
+            let (peer, range) = owner().accept(&meta, &bytes).unwrap();
+            assert_eq!(peer, PeerId(1), "port {port}");
+            assert_eq!(range, FRAME_OVERHEAD..bytes.len(), "port {port}");
+            assert_eq!(&bytes[range], payload, "port {port}");
+        }
     }
 }
 
-/// A source maps to the peer whose address matches and whose range holds its port, wherever that peer sits in the configured order; a source in a gap between ranges, below every range or past every range maps to no peer.
+/// A source maps to the peer whose address matches and whose range holds its port, wherever that peer sits in the configured order, a peer whose range ends at port 65535 included; a source in a gap between ranges, below every range or past every range maps to no peer.
 #[test]
 fn a_source_maps_to_the_one_peer_whose_range_holds_its_port() {
     let at = |ip: u8, port: u16, ports: u16| Station {
@@ -77,14 +80,16 @@ fn a_source_maps_to_the_one_peer_whose_range_holds_its_port() {
         at(2, 9000, 8),
         at(4, 9000, 1),
         at(2, 9010, 2),
+        at(5, 65534, 2),
     ];
     let wire = Wire::new(OWNER, &peers, &mut EngineBudget::unlimited()).unwrap();
-    for ip in [2, 3, 4, 9, 10] {
-        for port in 8990..9110 {
+    for ip in [2, 3, 4, 5, 9, 10] {
+        for port in (8990..9110).chain(65530..=65535) {
             let (meta, bytes) = frame_from(at(ip, 1, 1), port, b"x");
-            let owner = peers
-                .iter()
-                .position(|p| p.ip[3] == ip && (p.port..p.port + p.ports).contains(&port));
+            let owner = peers.iter().position(|p| {
+                let first = u32::from(p.port);
+                p.ip[3] == ip && (first..first + u32::from(p.ports)).contains(&u32::from(port))
+            });
             let expected = owner.map(|at| PeerId(at as u16)).ok_or(Refused::Source);
             let got = wire.accept(&meta, &bytes).map(|(peer, _)| peer);
             assert_eq!(got, expected, "source 10.0.0.{ip}:{port}");
@@ -107,8 +112,20 @@ fn each_invalid_frame_is_refused_with_its_reason() {
         Some(Refused::Segments)
     );
     assert_eq!(
+        refused(&|meta, _| meta.nb_segs = 0),
+        Some(Refused::Segments)
+    );
+    assert_eq!(
         refused(&|meta, _| meta.pkt_len += 1),
         Some(Refused::Segments)
+    );
+    assert_eq!(
+        refused(&|meta, _| {
+            meta.pkt_len += 1;
+            meta.data_len += 1;
+        }),
+        Some(Refused::Segments),
+        "a data length past the frame"
     );
     assert_eq!(
         refused(&|meta, _| meta.packet_type = sys::RTE_PTYPE_L3_IPV4 | sys::RTE_PTYPE_L4_TCP),
@@ -122,6 +139,20 @@ fn each_invalid_frame_is_refused_with_its_reason() {
         refused(&|meta, _| meta.packet_type |= sys::RTE_PTYPE_TUNNEL_VXLAN),
         Some(Refused::PacketType)
     );
+    for (name, packet_type) in [
+        ("IPv6", sys::RTE_PTYPE_L3_IPV6 | sys::RTE_PTYPE_L4_UDP),
+        (
+            "a fragment",
+            sys::RTE_PTYPE_L3_IPV4 | sys::RTE_PTYPE_L4_FRAG,
+        ),
+        ("no L4", sys::RTE_PTYPE_L3_IPV4),
+    ] {
+        assert_eq!(
+            refused(&|meta, _| meta.packet_type = sys::RTE_PTYPE_L2_ETHER | packet_type),
+            Some(Refused::PacketType),
+            "{name} in the packet type"
+        );
+    }
     for ip in [
         0,
         sys::RTE_MBUF_F_RX_IP_CKSUM_BAD,
@@ -158,6 +189,11 @@ fn each_invalid_frame_is_refused_with_its_reason() {
         Some(Refused::Header),
         "IPv4 options"
     );
+    assert_eq!(
+        refused(&set(14, 0x65)),
+        Some(Refused::Header),
+        "IP version 6"
+    );
     assert_eq!(refused(&set(23, 6)), Some(Refused::Header), "not UDP");
     let trailing = |meta: &mut RxMeta, bytes: &mut Vec<u8>| {
         bytes.push(0);
@@ -174,6 +210,18 @@ fn each_invalid_frame_is_refused_with_its_reason() {
         Some(Refused::Length),
         "a UDP length that disagrees"
     );
+    for (name, at) in [("IPv4", 17), ("UDP", 39)] {
+        for (side, change) in [("past", 1), ("short of", -1)] {
+            let off_by_one = |_: &mut RxMeta, bytes: &mut Vec<u8>| {
+                bytes[at] = bytes[at].wrapping_add_signed(change)
+            };
+            assert_eq!(
+                refused(&off_by_one),
+                Some(Refused::Length),
+                "{name} length one {side} the frame"
+            );
+        }
+    }
     assert_eq!(
         refused(&set(20, 0x60)),
         Some(Refused::Fragment),
@@ -200,6 +248,11 @@ fn each_invalid_frame_is_refused_with_its_reason() {
         "another port"
     );
     assert_eq!(
+        refused(&set(37, 0x57)),
+        Some(Refused::Destination),
+        "the port below the base port"
+    );
+    assert_eq!(
         refused(&set(29, 9)),
         Some(Refused::Source),
         "an unconfigured address"
@@ -209,6 +262,50 @@ fn each_invalid_frame_is_refused_with_its_reason() {
         wire.accept(&meta, &bytes).err(),
         Some(Refused::Source),
         "a port past the peer's range"
+    );
+}
+
+/// The checks run in the documented order: a frame that departs in one respect per check is refused with the reason of the earliest check, and taking the departures away from the first check on changes the reason to the next check's, until the frame with none left is accepted.
+#[test]
+fn the_first_failing_check_in_the_documented_order_names_the_refusal() {
+    type Departure = fn(&mut RxMeta, &mut Vec<u8>);
+    let order: [(Refused, Departure); 9] = [
+        (Refused::Segments, |meta, _| meta.nb_segs = 2),
+        (Refused::PacketType, |meta, _| {
+            meta.packet_type =
+                sys::RTE_PTYPE_L2_ETHER | sys::RTE_PTYPE_L3_IPV4 | sys::RTE_PTYPE_L4_TCP;
+        }),
+        (Refused::IpChecksum, |meta, _| {
+            meta.ol_flags &= !u64::from(sys::RTE_MBUF_F_RX_IP_CKSUM_MASK)
+        }),
+        (Refused::L4Checksum, |meta, _| {
+            meta.ol_flags &= !u64::from(sys::RTE_MBUF_F_RX_L4_CKSUM_MASK)
+        }),
+        (Refused::Header, |_, bytes| bytes[23] = 6),
+        (Refused::Length, |_, bytes| bytes[39] += 1),
+        (Refused::Fragment, |_, bytes| bytes[20] |= 0x20),
+        (Refused::Destination, |_, bytes| bytes[33] ^= 1),
+        (Refused::Source, |_, bytes| {
+            bytes[34..36].copy_from_slice(&(CLIENT.port + CLIENT.ports).to_be_bytes());
+        }),
+    ];
+    let wire = owner();
+    let (valid_meta, valid_bytes) = frame(CLIENT.port, b"v1 frame bytes");
+    for first in 0..order.len() {
+        let (mut meta, mut bytes) = (valid_meta, valid_bytes.clone());
+        for (_, depart) in &order[first..] {
+            depart(&mut meta, &mut bytes);
+        }
+        assert_eq!(
+            wire.accept(&meta, &bytes),
+            Err(order[first].0),
+            "departures from check {first} on"
+        );
+    }
+    assert_eq!(
+        wire.accept(&valid_meta, &valid_bytes),
+        Ok((PeerId(1), FRAME_OVERHEAD..valid_bytes.len())),
+        "no departure"
     );
 }
 
@@ -354,28 +451,40 @@ fn headers_refuse_a_payload_past_the_ipv4_length() {
     assert_eq!(untouched, [0xee; FRAME_OVERHEAD]);
 }
 
-/// A frame to one of this host's own source ports past its base port is refused as `Destination`: peers address the base port only.
+/// A frame to any port but this host's base port is refused as `Destination`, by `accept` and by the frame checks alone, from either peer: the other ports of this host's own range, the port just past the range and the port just below the base. Peers address the base port only.
 #[test]
 fn only_the_base_port_receives() {
     let local = Station { ports: 8, ..OWNER };
-    let wire = Wire::new(local, &[CLIENT], &mut EngineBudget::unlimited()).unwrap();
+    let wire = Wire::new(local, &[CLIENT, OTHER], &mut EngineBudget::unlimited()).unwrap();
     let owners = [local];
-    let client = Wire::new(CLIENT, &owners, &mut EngineBudget::unlimited()).unwrap();
-    for (dst, accepted) in [(7000, true), (7001, false), (7007, false)] {
-        let mut headers = [0; FRAME_OVERHEAD];
-        client.encode(&mut headers, &local, 9000, dst, 4);
-        let bytes = [headers.as_slice(), b"data"].concat();
-        let meta = RxMeta {
-            ol_flags: GOOD,
-            packet_type: PTYPE,
-            nb_segs: 1,
-            pkt_len: bytes.len() as u32,
-            data_len: bytes.len() as u16,
-        };
-        let outcome = wire.accept(&meta, &bytes);
-        assert_eq!(outcome.is_ok(), accepted, "port {dst}");
-        if !accepted {
-            assert_eq!(outcome.err(), Some(Refused::Destination));
+    for (id, source) in [(0, CLIENT), (1, OTHER)] {
+        let sender = Wire::new(source, &owners, &mut EngineBudget::unlimited()).unwrap();
+        for dst in local.port - 1..=local.port + local.ports {
+            let mut headers = [0; FRAME_OVERHEAD];
+            sender.encode(&mut headers, &local, source.port + 1, dst, 4);
+            let bytes = [headers.as_slice(), b"data"].concat();
+            let meta = RxMeta {
+                ol_flags: GOOD,
+                packet_type: PTYPE,
+                nb_segs: 1,
+                pkt_len: bytes.len() as u32,
+                data_len: bytes.len() as u16,
+            };
+            let expected = if dst == local.port {
+                Ok((PeerId(id), FRAME_OVERHEAD..bytes.len()))
+            } else {
+                Err(Refused::Destination)
+            };
+            assert_eq!(
+                wire.accept(&meta, &bytes),
+                expected,
+                "port {dst} from peer {id}"
+            );
+            assert_eq!(
+                wire.accept_frame(&bytes),
+                expected,
+                "port {dst} from peer {id}, by the frame checks alone"
+            );
         }
     }
 }

@@ -1629,10 +1629,12 @@ fn negative_control_replies_first_after_a_poll_replies_fill_starves_a_due_get() 
 /// START and that fragment, lane 0's fresh GET is ready beside it, and the
 /// other peer's two refusals fill every replies-first poll, so lane 1's
 /// second fragment stages at poll [`PRESSED_BOUND`], and the first poll is
-/// one the refusals fill while both GETs are due. With replies staged
-/// first at every poll neither GET stages, and the monitor names lane 0,
-/// the first due lane it checks. A poll without refusals fills no batch
-/// with replies.
+/// one the refusals fill while both GETs are due. Up to the bound no two
+/// polls in a row are ones the refusals fill, which is what gives the
+/// bound. With replies staged first at every poll neither GET stages, and
+/// the monitor names lane 0, the first due lane it checks. Without
+/// refusals no poll's batch is filled with replies, and each GET's due
+/// fragment stages within the bound's three requests-first polls.
 #[test]
 fn a_duplicated_get_under_reply_pressure_stages_its_due_fragment_at_the_bound() {
     let script = [
@@ -1664,16 +1666,37 @@ fn a_duplicated_get_under_reply_pressure_stages_its_due_fragment_at_the_bound() 
         filled.world.last_poll
     );
     let mut quiet = fixed.clone();
-    apply(&mut quiet, Action::Poll, owned);
-    assert!(
-        !saturated(&fixed, &quiet, PRESSED_BATCH),
-        "{:?}",
-        quiet.world.last_poll
-    );
+    for poll in 1..=PRESSED_BOUND / 2 {
+        let before = quiet.clone();
+        apply(&mut quiet, Action::Poll, owned);
+        assert!(
+            !saturated(&before, &quiet, PRESSED_BATCH),
+            "quiet poll {poll}: {:?}",
+            quiet.world.last_poll
+        );
+    }
+    for lane in [0, 1] {
+        let at = staged_at(&fixed, lane, owned, Staging::Quiet, PRESSED_BOUND / 2);
+        assert!(at.is_some(), "lane {lane} without refusals");
+    }
     assert_eq!(fixed.world.live[1].map(|live| live.sent), Some(1));
     let at = staged_at(&fixed, 1, owned, Staging::Pressed, 4 * PRESSED_BOUND);
     assert_eq!(at, Some(PRESSED_BOUND));
     assert_eq!(monitor(&fixed, owned, Staging::Pressed), None);
+    let mut polled = fixed.clone();
+    let mut refused = false;
+    for poll in 1..=PRESSED_BOUND {
+        press(&mut polled, admitted(1).peer, owned);
+        let before = polled.clone();
+        apply(&mut polled, Action::Poll, owned);
+        let refusals = saturated(&before, &polled, PRESSED_BATCH);
+        assert!(
+            !(refused && refusals),
+            "refusals filled poll {poll} and the poll before it: {:?}",
+            polled.world.last_poll
+        );
+        refused = refusals;
+    }
     let planted = state(Plant::RepliesFirst);
     let at = staged_at(&planted, 1, owned, Staging::Pressed, 4 * PRESSED_BOUND);
     assert_eq!(at, None);
