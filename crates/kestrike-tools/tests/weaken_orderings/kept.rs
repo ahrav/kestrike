@@ -21,8 +21,7 @@ fn the_fixture_replaces_a_tracked_link_and_its_target_keeps_its_bytes() {
     fs::write(&catalog, &outside_catalog).expect("written");
     let fixture = Fixture::prepared("kept-links", |repo| {
         for (name, target) in [("scripts/rust-lane.sh", &lane), (CATALOG, &catalog)] {
-            fs::remove_file(repo.join(name)).expect("removed");
-            symlink(target, repo.join(name)).expect("linked");
+            link_entry(repo, name, target);
         }
         git(repo, &["add", "-A"]);
         git(repo, &["commit", "-qm", "links"]);
@@ -77,6 +76,48 @@ fn the_fixture_refuses_a_linked_parent_before_any_write_outside_the_clone() {
     );
 }
 
+#[test]
+fn a_case_s_link_fails_at_a_tracked_directory_link_and_the_file_it_reaches_stays() {
+    let outside = super::Scratch::new("kept-outside-tracked");
+    let moved = outside.0.join("scripts");
+    let lane = moved.join("rust-lane.sh");
+    let elsewhere = outside.0.join("elsewhere");
+    fs::write(&elsewhere, "#!/bin/sh\nexit 0\n").expect("written");
+    let mut observed = None;
+    let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Fixture::prepared("kept-tracked-parent", |repo| {
+            fs::rename(repo.join("scripts"), &moved).expect("moved out");
+            symlink(&moved, repo.join("scripts")).expect("linked");
+            git(repo, &["add", "-A"]);
+            git(repo, &["commit", "-qm", "a linked scripts directory"]);
+            assert!(
+                git(repo, &["ls-tree", "HEAD", "--", "scripts"]).starts_with("120000 "),
+                "HEAD tracks scripts as a link"
+            );
+            let status = fs::symlink_metadata(&lane).expect("stats");
+            assert!(status.is_file());
+            let before = (fs::read(&lane).expect("reads"), status.permissions().mode());
+            let refused = std::panic::catch_unwind(|| {
+                link_entry(repo, "scripts/rust-lane.sh", &elsewhere);
+            });
+            let refusal = refused
+                .err()
+                .and_then(|refused| refused.downcast_ref::<String>().cloned());
+            let wanted = format!("{} is no directory", repo.join("scripts").display());
+            observed = Some((refusal, wanted, before));
+        })
+    }));
+    assert!(built.is_err(), "the fixture refuses the linked parent too");
+    let (refusal, wanted, before) = observed.expect("the prepare step reached the link");
+    assert_eq!(refusal, Some(wanted), "the link fails at the linked parent");
+    let status = fs::symlink_metadata(&lane).expect("stats");
+    assert!(status.is_file(), "the lane script stays a regular file");
+    assert_eq!(
+        (fs::read(&lane).expect("reads"), status.permissions().mode()),
+        before
+    );
+}
+
 /// An existing empty work directory that every user may write is taken as the run's scratch.
 #[test]
 fn an_empty_work_directory_others_may_write_is_taken() {
@@ -107,9 +148,7 @@ fn a_catalog_committed_as_a_link_is_read_through_it() {
     fixture.commit();
     let outside = fixture.base.join("catalog.json");
     fs::copy(fixture.repo.join(CATALOG), &outside).expect("copied");
-    checked_parents(&fixture.repo, CATALOG);
-    fs::remove_file(fixture.repo.join(CATALOG)).expect("removed");
-    symlink(&outside, fixture.repo.join(CATALOG)).expect("linked");
+    link_entry(&fixture.repo, CATALOG, &outside);
     git(&fixture.repo, &["add", "-A"]);
     git(&fixture.repo, &["commit", "-qm", "a linked catalog"]);
     let ran = fixture.run_rows(&[RUN_FENCE]);

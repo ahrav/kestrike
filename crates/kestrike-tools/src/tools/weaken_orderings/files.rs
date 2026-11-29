@@ -43,7 +43,8 @@ pub(super) fn fresh_write(path: &Path, text: &str, previous: Option<&Metadata>) 
     let staging = Staging::new(Creation::Exact(previous.mode() & 0o7777))
         .suffix(SUFFIX)
         .modified(later);
-    publish_staged(path, text.as_bytes(), staging).map_err(PathError::into_error)
+    publish_staged(path, text.as_bytes(), staging)
+        .map_err(|error| PathError::from(error).into_error())
 }
 
 /// `regular_digest` is the SHA-256 of `path` when it names a regular file, no symbolic link, that can be
@@ -107,7 +108,15 @@ fn save_in(path: &Path, data: &Value, gate: Option<Gate<'_>>) -> io::Result<()> 
     if let Some(gate) = gate {
         staging = staging.gate(gate);
     }
-    publish_staged(path, written.as_bytes(), staging).map_err(PathError::into_error)
+    publish_staged(path, written.as_bytes(), staging).map_err(|error| {
+        let renamed = error.renamed();
+        let error = PathError::from(error).into_error();
+        if renamed {
+            io::Error::other(format!("{error}, after the file took its place"))
+        } else {
+            error
+        }
+    })
 }
 
 #[cfg(test)]

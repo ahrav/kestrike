@@ -5,7 +5,8 @@
 //! a close after SIGTERM, unless an earlier end stands, and SIGKILL ends it with `-9` after its
 //! delay, unless an earlier end stands, which no later end changes. Once SIGKILL is sent, no setter
 //! and no SIGTERM changes the case's end. A kill waits for that end with no bound; a wait the record
-//! interrupts leaves the end scheduled. A case that runs may write to the log its start was given, as
+//! interrupts leaves the end scheduled. A case the test loses at a time, as one the kernel reaped,
+//! fails each look from then with `ECHILD` and is sent no signal. A case that runs may write to the log its start was given, as
 //! a child writes to its standard output; a case that ended writes nothing.
 
 use std::cell::{Cell, RefCell};
@@ -26,6 +27,7 @@ struct State {
     closes: Cell<Option<(u64, i32)>>,
     killed_after: Cell<u64>,
     killed: Cell<bool>,
+    lost_at: Cell<Option<u64>>,
     signals: RefCell<Vec<&'static str>>,
     log: RefCell<Option<File>>,
 }
@@ -40,6 +42,12 @@ impl State {
             self.code.set(Some(code));
         }
         self.code.get()
+    }
+
+    /// Whether the case is lost: it had not ended when the clock reached the time the test set for
+    /// its loss.
+    fn lost(&self) -> bool {
+        self.settled().is_none() && self.lost_at.get().is_some_and(|at| at <= self.clock.now())
     }
 
     /// Whether a setter may change the case's end: it has not ended and SIGKILL has not reached it.
@@ -74,6 +82,7 @@ impl Case {
             closes: Cell::new(None),
             killed_after: Cell::new(0),
             killed: Cell::new(false),
+            lost_at: Cell::new(None),
             signals: RefCell::new(Vec::new()),
             log: RefCell::new(None),
         });
@@ -101,6 +110,9 @@ impl Case {
         bound: Option<Duration>,
     ) -> Result<Option<i32>, Failure> {
         record.read()?;
+        if self.state.lost() {
+            return Err(echild());
+        }
         if let Some(code) = self.state.settled() {
             return Ok(Some(code));
         }
@@ -117,8 +129,19 @@ impl Case {
             (None, None) => panic!("a wait with no bound needs an end the case will reach"),
         };
         self.state.clock.pass(record, span)?;
+        if self.state.lost() {
+            return Err(echild());
+        }
         Ok(self.state.settled())
     }
+}
+
+/// The error a look at a lost case gives, as a step's failure.
+fn echild() -> Failure {
+    Failure::System(fis_controller::SystemError::of(
+        &io::Error::from_raw_os_error(libc::ECHILD),
+        &[],
+    ))
 }
 
 impl Handle {
@@ -140,6 +163,15 @@ impl Handle {
     pub(crate) fn close_on_sigterm(&self, seconds: f64, code: i32) {
         if self.0.open() {
             self.0.closes.set(Some((nanoseconds(seconds), code)));
+        }
+    }
+
+    /// Loses the case once the clock reaches `seconds`, as one the kernel reaped: each later look
+    /// fails with `ECHILD`, a wait and a kill return that error behind the record's read, and no
+    /// signal is sent.
+    pub(crate) fn lose_at(&self, seconds: f64) {
+        if self.0.open() {
+            self.0.lost_at.set(Some(nanoseconds(seconds)));
         }
     }
 
@@ -172,6 +204,9 @@ impl Handle {
 
 impl fis_controller::Case for Case {
     fn ended(&mut self) -> io::Result<Option<i32>> {
+        if self.state.lost() {
+            return Err(io::Error::from_raw_os_error(libc::ECHILD));
+        }
         Ok(self.state.settled())
     }
 
@@ -180,7 +215,7 @@ impl fis_controller::Case for Case {
     }
 
     fn terminate(&mut self) -> io::Result<()> {
-        if self.state.settled().is_none() {
+        if self.state.settled().is_none() && !self.state.lost() {
             self.state.signals.borrow_mut().push("SIGTERM");
             if !self.state.killed.get()
                 && let Some((delay, code)) = self.state.closes.take()
@@ -193,7 +228,7 @@ impl fis_controller::Case for Case {
     }
 
     fn kill(&mut self, record: &mut Record<'_>) -> Result<i32, Failure> {
-        if self.state.settled().is_none() {
+        if self.state.settled().is_none() && !self.state.lost() {
             self.state.signals.borrow_mut().push("SIGKILL");
             self.state.killed.set(true);
             let at = self
