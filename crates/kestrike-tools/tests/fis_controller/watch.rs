@@ -927,3 +927,140 @@ fn a_falsy_stop_reply_is_refused_and_a_stop_behind_the_end_is_refused() {
         assert_eq!(fis.sent("stop-experiment", "--id"), ["EXP1"], "{reply}");
     }
 }
+
+/// Whether the case's lane logged an observation `name`.
+fn observed(events: &[Value], name: &str) -> bool {
+    events.iter().any(
+        |event| matches!(event, Value::Object(fields) if fields.get("name") == Some(&string(name))),
+    )
+}
+
+/// A timeout the case appends behind the fault-start mark in the same turn as the experiment's end
+/// is the first timeout: the reading that first finds it in the log is terminal, so the terminal
+/// branch records it, ends the window behind its ordinal and writes both marks with no stop, while a
+/// timeout from before the mark counts for nothing. The control arm appends no timeout behind the
+/// mark: the experiment ended before the case observed one.
+#[test]
+fn a_timeout_found_at_the_terminal_reading_is_the_first_timeout() {
+    for behind in [true, false] {
+        let mut scene = Scene::new("watch-timeout-at-end", "fis-read-latency");
+        let plan = Plan {
+            gets: vec![("running", "running"), ("completed", "completed")],
+            ..Plan::default()
+        };
+        let lane = LanePlan {
+            pre_observe: vec!["timeout"],
+            observe: if behind {
+                vec!["timeout", "restored"]
+            } else {
+                vec!["restored"]
+            },
+            ..LanePlan::default()
+        };
+        let mut fis = scene.fis(plan, lane);
+        let watched = scene.watch(&mut fis);
+        assert_eq!(watched.watched, Ok(()), "{behind}");
+        assert!(!fis.calls().contains(&STOP.to_owned()), "{behind}: no stop");
+        let (verdict, status, reason) = watched.outcome();
+        if behind {
+            assert_eq!((verdict.as_str(), status.as_str()), ("HELD", "COMPLETED"));
+            let timeout = watched.get("first_timeout").expect("the first timeout");
+            let ordinal = crate::fis_support::member(timeout, &["ordinal"]).clone();
+            let window = watched.get("effect_window").expect("the window");
+            let start = crate::fis_support::member(window, &["start_ordinal"]).clone();
+            assert!(
+                matches!((&ordinal, &start), (Value::Integer(at), Value::Integer(mark)) if at > mark)
+            );
+            assert_eq!(
+                crate::fis_support::member(window, &["end_after_ordinal"]),
+                &ordinal
+            );
+            assert!(watched.started.is_some() && watched.ended.is_some());
+        } else {
+            assert_eq!(
+                (verdict.as_str(), status.as_str(), reason.as_str()),
+                (
+                    "INCONCLUSIVE",
+                    "COMPLETED",
+                    "the experiment ended completed before the case observed a timeout"
+                )
+            );
+            assert!(watched.get("first_timeout").is_none());
+            assert!(watched.ended.is_none(), "no fault-end mark");
+        }
+    }
+}
+
+/// A running experiment whose fault action is still pending writes no fault-start mark and takes no
+/// timeout, although the case logged one in the window: the window passes and the experiment is
+/// stopped. The control arm's action runs, so the mark is written and the timeout behind it is the
+/// first timeout.
+#[test]
+fn a_pending_fault_action_gets_no_fault_start_mark() {
+    for action in ["pending", "running"] {
+        let mut scene = Scene::new("watch-pending", "fis-read-latency");
+        let plan = Plan {
+            gets: vec![("running", action)],
+            ..Plan::default()
+        };
+        let lane = LanePlan {
+            observe: vec!["timeout"],
+            observe_on_started: true,
+            ..LanePlan::default()
+        };
+        let mut fis = scene.fis(plan, lane);
+        let watched = scene.watch(&mut fis);
+        assert!(
+            observed(&scene.events(), "timeout"),
+            "{action}: the case logged a timeout"
+        );
+        if action == "pending" {
+            assert!(watched.started.is_none(), "no fault-start mark");
+            assert!(watched.get("effect_window").is_none());
+            assert!(watched.get("first_timeout").is_none());
+            let (_, status, reason) = watched.outcome();
+            assert_eq!(
+                (status.as_str(), reason.as_str()),
+                ("HALTED", "the experiment ran without an observed timeout")
+            );
+            assert!(fis.calls().contains(&STOP.to_owned()));
+        } else {
+            assert!(watched.started.is_some(), "the fault-start mark");
+            assert!(
+                watched.get("first_timeout").is_some(),
+                "{:?}",
+                watched.section
+            );
+        }
+    }
+}
+
+/// A case's `stop` at or before its first timeout earns no credit, whether it stands in the log
+/// before the run or between the fault-start mark and the timeout: the terminal window searches past
+/// the first timeout alone, so the watch records the timeout, sends no stop and records no
+/// `stop_under_fault`, and the experiment completes.
+#[test]
+fn a_stop_at_or_before_the_first_timeout_earns_no_credit() {
+    let arms = [
+        ("before the run", vec!["stop"], vec!["timeout"]),
+        ("before the timeout", Vec::new(), vec!["stop", "timeout"]),
+    ];
+    for (name, pre_observe, observe) in arms {
+        let mut scene = Scene::new("watch-early-stop", "fis-family-stop");
+        scene.profile_set("duration_seconds", "10");
+        let lane = LanePlan {
+            pre_observe,
+            observe,
+            seconds: 1.0,
+            ..LanePlan::default()
+        };
+        let mut fis = scene.fis(Plan::default(), lane);
+        let watched = scene.watch(&mut fis);
+        assert_eq!(watched.watched, Ok(()), "{name}");
+        assert!(observed(&scene.events(), "stop"), "{name}");
+        assert!(watched.get("first_timeout").is_some(), "{name}");
+        assert!(watched.get("stop_under_fault").is_none(), "{name}");
+        assert!(!fis.calls().contains(&STOP.to_owned()), "{name}: no stop");
+        assert_eq!(watched.outcome().1, "COMPLETED", "{name}");
+    }
+}

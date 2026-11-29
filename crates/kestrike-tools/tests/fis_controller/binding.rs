@@ -221,3 +221,37 @@ fn a_restoration_call_behind_an_unbound_watch_keeps_the_end_unconfirmed() {
     );
     assert!(section.get("unbound_targets").is_some());
 }
+
+/// The binding comes before every state's branch: an experiment whose first reading already ended,
+/// `completed` or `failed`, and that names other targets is `INVALID` and stopped, its targets
+/// recorded and its end unconfirmed, although the contract's volume reads `ok`.
+#[test]
+fn an_unbound_experiment_seen_first_ended_is_stopped_and_unconfirmed() {
+    for state in ["completed", "failed"] {
+        let mut scene = Scene::new("binding-ended", "fis-read-latency");
+        let plan = Plan {
+            gets: vec![(state, "completed")],
+            mutated: vec![("resourceArns", value(&format!(r#"["{OTHER}"]"#)))],
+            ..Plan::default()
+        };
+        let mut fis = scene.fis(plan, LanePlan::default());
+        let watched = scene.watch(&mut fis);
+        let (verdict, status, reason) = watched.outcome();
+        assert_eq!(
+            (verdict.as_str(), status.as_str(), reason.as_str()),
+            (
+                "INVALID",
+                "HALTED",
+                "the experiment differs from the template the controller created"
+            ),
+            "{state}"
+        );
+        assert_eq!(
+            watched.get("unbound_targets"),
+            Some(&value(&format!(r#"["{OTHER}"]"#))),
+            "{state}"
+        );
+        assert_eq!(fis.sent("stop-experiment", "--id"), ["EXP1"], "{state}");
+        assert!(watched.unconfirmed(), "{state}");
+    }
+}
