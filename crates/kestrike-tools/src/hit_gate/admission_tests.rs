@@ -187,85 +187,85 @@ fn each_refusal_of_the_admission_fires_alone() {
     let no_text = inputs("owner", integer_value(7));
     let rows: [(&str, Setup<'_>); 13] = [
         (
-            "741 uncredited",
+            "uncredited",
             Setup {
                 written: CANDIDATE,
                 ..SETUP
             },
         ),
-        ("744 another episode", Setup { id: "r1", ..SETUP }),
+        ("another episode", Setup { id: "r1", ..SETUP }),
         (
-            "748 another build environment",
+            "another build environment",
             Setup {
                 edit: &build,
                 ..SETUP
             },
         ),
         (
-            "753 no host instance",
+            "no host instance",
             Setup {
                 edit: &host,
                 ..SETUP
             },
         ),
         (
-            "757 a malformed volume",
+            "a malformed volume",
             Setup {
                 edit: &volume,
                 ..SETUP
             },
         ),
         (
-            "761 another mappings digest at the end",
+            "another mappings digest at the end",
             Setup {
                 edit: &after,
                 ..SETUP
             },
         ),
         (
-            "765 no ENI address",
+            "no ENI address",
             Setup {
                 edit: &no_address,
                 ..SETUP
             },
         ),
         (
-            "771 no bound volume",
+            "no bound volume",
             Setup {
                 edit: &unbound,
                 ..SETUP
             },
         ),
         (
-            "775 a shared host",
+            "a shared host",
             Setup {
                 edit: &shared_host,
                 ..SETUP
             },
         ),
         (
-            "775 a shared ENI address",
+            "a shared ENI address",
             Setup {
                 edit: &shared_address,
                 ..SETUP
             },
         ),
         (
-            "779 a client routed elsewhere",
+            "a client routed elsewhere",
             Setup {
                 edit: &routed,
                 ..SETUP
             },
         ),
         (
-            "784 an owner listing two peers",
+            "an owner listing two peers",
             Setup {
                 edit: &two,
                 ..SETUP
             },
         ),
         (
-            "784 a peer that is no text",
+            "a peer that is no text",
             Setup {
                 edit: &no_text,
                 ..SETUP
@@ -1287,4 +1287,137 @@ fn a_role_named_toolchain_takes_the_toolchains_entry() {
         .identity_of(&text("toolchain"))
         .expect("the identity holds the key");
     assert_eq!(*at(entry, "instance"), text("i-owner"));
+}
+
+#[test]
+fn each_arm_of_a_roles_hardware_rules_is_read() {
+    let digest = "run r0 role owner's mappings file has another digest at its case's end than before it, or none";
+    let number = mapping("owner", "volume", integer_value(7));
+    let none = role("owner", |hardware| {
+        first_case(hardware).remove("mappings");
+    });
+    let null = role("owner", |hardware| {
+        first_case(hardware).insert("mappings", Value::Null)
+    });
+    let rows: [(&str, Arrange<'_>, &str); 3] = [
+        (
+            "a volume that is a number",
+            &number,
+            "run r0 role owner records a malformed volume [7]",
+        ),
+        ("no mappings", &none, digest),
+        ("mappings that are null", &null, digest),
+    ];
+    for (name, edit, sentence) in rows {
+        refused_as(
+            &format!("each_arm_of_a_roles_hardware_rules_is_read/{name}"),
+            &Setup { edit, ..SETUP },
+            sentence,
+        );
+    }
+}
+
+#[test]
+fn a_truthy_member_that_is_no_object_is_a_fault() {
+    let host = set("owner", "host", text("x"));
+    let mappings = role("owner", |hardware| {
+        first_case(hardware).insert("mappings", parsed("[1]"))
+    });
+    let inputs = role("owner", |hardware| {
+        first_case(hardware).insert("inputs", text("x"))
+    });
+    let rows: [(&str, Arrange<'_>, &str); 3] = [
+        ("host", &host, "receipt 0.hardware.host is no object: str"),
+        (
+            "mappings",
+            &mappings,
+            "receipt 0.hardware.cases[0].mappings is no object: list",
+        ),
+        (
+            "inputs",
+            &inputs,
+            "receipt 0.hardware.cases[0].inputs is no object: str",
+        ),
+    ];
+    for (name, edit, sentence) in rows {
+        let name = format!("a_truthy_member_that_is_no_object_is_a_fault/{name}");
+        let fault = check(&name, &Setup { edit, ..SETUP }).expect_err(&name);
+        assert_eq!(fault.sentence().to_string(), sentence, "{name}");
+    }
+}
+
+#[test]
+fn a_digest_predecessor_is_admitted() {
+    let digest = text(&"ab".repeat(32));
+    let samples = |run: &Arranged| run.samples_text(200, digest.clone(), None, &[]);
+    let admitted = check(
+        "a_digest_predecessor_is_admitted",
+        &Setup {
+            text: Some(&samples),
+            ..SETUP
+        },
+    )
+    .expect("the run is admitted");
+    assert_eq!(*admitted.previous(), digest);
+}
+
+#[test]
+fn a_build_environment_is_compared_as_python_compares_objects() {
+    let two = r#"{"CARGO_PROFILE_DEV_OPT_LEVEL": "3", "RUSTFLAGS": "-C debuginfo=0"}"#;
+    let turned = r#"{"RUSTFLAGS": "-C debuginfo=0", "CARGO_PROFILE_DEV_OPT_LEVEL": "3"}"#;
+    let declared =
+        |run: &mut Arranged| as_object_mut(run.q_mut()).insert("build_environment", parsed(two));
+    let reordered = set("client", "build_environment", parsed(turned));
+    let edits = [&declared as Arrange<'_>, &reordered];
+    let edit = both(&edits);
+    check(
+        "a_build_environment_is_compared_as_python_compares_objects/the same members in another order",
+        &Setup {
+            edit: &edit,
+            ..SETUP
+        },
+    )
+    .expect("the order of the members is no difference");
+    let more = set("client", "build_environment", parsed(two));
+    refused_as(
+        "a_build_environment_is_compared_as_python_compares_objects/a member more",
+        &Setup {
+            edit: &more,
+            ..SETUP
+        },
+        "run r0 built under another environment than the qualification declares",
+    );
+}
+
+#[test]
+fn the_stand_in_lane_sorts_the_revisions_it_names() {
+    let case = "the_stand_in_lane_sorts_the_revisions_it_names";
+    let two = set("owner", "revision", text(CANDIDATE));
+    refused_as(
+        &format!("{case}/two revisions"),
+        &Setup {
+            edit: &two,
+            ..SETUP
+        },
+        &format!("run r0 is uncredited: receipts name ['{MAIN}', '{CANDIDATE}']"),
+    );
+    let list = set("owner", "revision", parsed("[1]"));
+    let number = set("owner", "revision", integer_value(1));
+    let rows: [(&str, Arrange<'_>, &str); 2] = [
+        (
+            "a revision that is no key",
+            &list,
+            "a receipt's revision is no key",
+        ),
+        (
+            "revisions that do not sort",
+            &number,
+            "the receipts' revisions do not sort",
+        ),
+    ];
+    for (name, edit, sentence) in rows {
+        let name = format!("{case}/{name}");
+        let fault = check(&name, &Setup { edit, ..SETUP }).expect_err(&name);
+        assert_eq!(fault.sentence().to_string(), sentence, "{name}");
+    }
 }

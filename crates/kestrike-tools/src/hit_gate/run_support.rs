@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::campaign::tests::numbers;
 use super::draw;
 use super::test_support::{BUILD, CELL, MAIN, RATE, REQUESTS, SEED, document, filled};
 use crate::json::{self, Integer, Object, Value};
@@ -8,6 +9,7 @@ use crate::paths::tests::Scratch;
 use crate::python;
 use crate::text::Text;
 
+pub(crate) use super::campaign::tests::text as as_text;
 pub(crate) use super::statistics::tests::member as at;
 
 pub(crate) const ADDRESS: [(&str, &str); 2] = [("owner", "10.0.1.5"), ("client", "10.0.1.7")];
@@ -59,24 +61,51 @@ pub(crate) fn as_object_mut(value: &mut Value) -> &mut Object {
     }
 }
 
-pub(crate) fn as_text(value: &Value) -> &str {
-    match value {
-        Value::String(text) => text.to_str().expect("a case's text is UTF-8"),
-        other => panic!("a text, not {other:?}"),
-    }
+pub(crate) fn weights(q: &Value) -> Vec<u64> {
+    numbers(at(at(at(q, "workloads"), CELL.0), "weights"))
 }
 
-pub(crate) fn weights(q: &Value) -> Vec<u64> {
-    let Value::Array(weights) = at(at(at(q, "workloads"), CELL.0), "weights") else {
-        panic!("the workload's weights are a list");
+pub(crate) const OWN: &str = "[3, 1, 0, 2]";
+
+pub(crate) fn own_plan(q: &mut Value) {
+    as_object_mut(q).insert("offered_rate", integer_value(3));
+    as_object_mut(at_mut(q, "protocol")).insert("requests", integer_value(5));
+    let workload = at_mut(at_mut(q, "workloads"), CELL.0);
+    assert_ne!(
+        *at(workload, "weights"),
+        parsed(OWN),
+        "the row needs weights other than the manifest's"
+    );
+    as_object_mut(workload).insert("weights", parsed(OWN));
+}
+
+pub(crate) fn recorded_records(samples: &Value) -> Vec<u64> {
+    let Value::Array(rows) = at(samples, "samples") else {
+        panic!("the recorded samples are listed");
     };
-    weights
-        .iter()
-        .map(|weight| match weight {
-            Value::Integer(weight) => weight.to_string().parse().expect("a weight fits a u64"),
-            other => panic!("a weight, not {other:?}"),
+    rows.iter()
+        .map(|row| match row {
+            Value::Array(fields) => numbers(&Value::Array(vec![fields[4].clone()]))[0],
+            other => panic!("a recorded sample is a list, not {other:?}"),
         })
         .collect()
+}
+
+pub(crate) fn strata(samples: &str) -> String {
+    let mut lines: Vec<String> = samples.lines().map(str::to_owned).collect();
+    for (at, name) in [(2, "miss"), (3, "refused"), (4, "error")] {
+        lines[at] = lines[at].replace("\"hit\"", &format!("\"{name}\""));
+    }
+    format!("{}\n", lines.join("\n"))
+}
+
+pub(crate) fn printed_hits(observed: &mut Object, count: u64) {
+    let detail = as_text(observed.get("detail").expect("the line holds its detail")).replacen(
+        &format!("hits {REQUESTS} "),
+        &format!("hits {count} "),
+        1,
+    );
+    observed.insert("detail", text(&detail));
 }
 
 pub(crate) fn body(weights: &[u64], latency: u64, shift: u64) -> String {
@@ -97,10 +126,36 @@ pub(crate) struct Arranged {
 
 impl Arranged {
     pub(crate) fn new() -> Self {
+        let scratch = Scratch::new("hit-gate-run");
+        let path = scratch.0.to_str().expect("the scratch path is UTF-8");
+        assert_eq!(
+            Text::from(path).repr().to_string(),
+            format!("'{path}'"),
+            "the recorded sentences quote the scratch path as it stands"
+        );
         Self {
-            scratch: Scratch::new("hit-gate-run"),
+            scratch,
             document: filled(),
         }
+    }
+
+    pub(crate) fn own_samples(&self, records: &[u64]) -> String {
+        let rows: String = (0_u64..)
+            .zip(records)
+            .map(|(i, record)| {
+                let t = 1000 + i * 1_000_000 / 3;
+                format!("[{t},{},{},{},{record},\"hit\",9]\n", t + 1, t + 2, t + 200)
+            })
+            .collect();
+        let header = [
+            ("rate", integer_value(3)),
+            ("requests", integer_value(5)),
+            ("weights", parsed(OWN)),
+            ("slots", integer_value(7)),
+            ("source", integer_value(3)),
+            ("started_unix_ms", integer_value(11)),
+        ];
+        self.samples_text(200, text("none"), Some(&rows), &header)
     }
 
     pub(crate) fn dir(&self) -> &Path {

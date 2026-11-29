@@ -4,7 +4,8 @@ use std::sync::LazyLock;
 use super::{Bound, bound_samples};
 use crate::hit_gate::run_support::{
     Arranged, EPISODE, as_object, as_object_mut, as_text, assert_prefix, assert_refusal,
-    assert_samples, at, at_mut, body, integer_value, parsed, text, weights,
+    assert_samples, at, at_mut, body, integer_value, own_plan, parsed, printed_hits,
+    recorded_records, strata, text, weights,
 };
 use crate::hit_gate::statistics::tests::granting;
 use crate::hit_gate::test_support::{RATE, REQUESTS, SEED, document};
@@ -68,6 +69,15 @@ fn assert_bound(bound: &Bound, recorded: &Value, name: &str) {
         "{name}"
     );
     assert_eq!(bound.lines(), as_text(at(recorded, "lines")), "{name}");
+    let header = at(recorded, "header");
+    assert_eq!(
+        (at(header, "slots"), at(header, "source")),
+        (
+            &integer_value(bound.slots()),
+            &integer_value(bound.source())
+        ),
+        "{name}"
+    );
 }
 
 fn check(name: &str, setup: &Setup<'_>) -> Result<Bound, Refusal> {
@@ -1346,4 +1356,81 @@ fn records_nested_past_100_levels_compare_on_a_thread_of_a_named_stack() {
         .join()
         .expect("the comparisons return");
     assert_eq!(outcomes, [Ok(25_000), Err(WORKLOAD.to_owned())]);
+}
+
+#[test]
+fn a_digest_predecessor_binds() {
+    let digest = text(&"ab".repeat(32));
+    let samples = |run: &Arranged| run.samples_text(200, digest.clone(), None, &[]);
+    let setup = Setup {
+        text: &samples,
+        ..SETUP
+    };
+    let bound = check("a_digest_predecessor_binds", &setup).expect("the header passes");
+    assert_eq!(bound.header().get("previous"), Some(&digest));
+}
+
+#[test]
+fn samples_of_every_stratum_bind() {
+    let mixed = |run: &Arranged| strata(&standard(run));
+    let three =
+        |section: &mut Object, _: &Arranged| printed_hits(first_observed(section), REQUESTS - 3);
+    let setup = Setup {
+        text: &mixed,
+        section: &three,
+        ..SETUP
+    };
+    let bound = check(
+        "samples_of_every_stratum_bind/three that are no hit",
+        &setup,
+    )
+    .expect("each stratum binds");
+    let found: Vec<&str> = bound.samples()[..4]
+        .iter()
+        .map(|sample| sample.stratum().name())
+        .collect();
+    assert_eq!(found, ["hit", "miss", "refused", "error"]);
+    let none = |section: &mut Object, _: &Arranged| printed_hits(first_observed(section), 0);
+    let setup = Setup {
+        section: &none,
+        ..SETUP
+    };
+    check(
+        "samples_of_every_stratum_bind/a printed hit count of zero",
+        &setup,
+    )
+    .expect("the printed hit count is held to its digits alone");
+}
+
+#[test]
+fn a_plan_of_unequal_weights_and_its_own_slots_binds() {
+    let case = "a_plan_of_unequal_weights_and_its_own_slots_binds";
+    let name = format!("{case}/the weighted draw");
+    let records = recorded_records(at(recorded(&name), "samples"));
+    let weighted = |run: &Arranged| run.own_samples(&records);
+    let setup = Setup {
+        q: &own_plan,
+        text: &weighted,
+        count: 5,
+        ..SETUP
+    };
+    let bound = check(&name, &setup).expect("the weighted draw binds");
+    assert_eq!((bound.slots(), bound.source()), (7, 3));
+    let weights = manifest_weights();
+    let drawn: Vec<u64> = (0..5)
+        .map(|i| draw(SEED, i, &weights).expect("the manifest's weights draw") as u64)
+        .collect();
+    let nominal = |run: &Arranged| run.own_samples(&drawn);
+    let setup = Setup {
+        q: &own_plan,
+        text: &nominal,
+        count: 5,
+        ..SETUP
+    };
+    let name = format!("{case}/the nominal draw");
+    let refusal = check(&name, &setup).expect_err(&name);
+    assert_eq!(
+        refusal.sentence().to_string(),
+        "sample 1's record is not the seeded draw"
+    );
 }
