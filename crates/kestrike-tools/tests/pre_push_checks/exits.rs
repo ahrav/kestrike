@@ -1013,12 +1013,13 @@ fn a_scratch_path_whose_parent_steps_cancel_through_a_chain_of_relative_links_ru
         .mode(0o700)
         .create(fx.temp.join("p"))
         .expect("the directory is made");
-    symlink("p/../second", fx.temp.join("first")).expect("the link is made");
+    let steps = "p/../".repeat(100);
+    symlink(format!("{steps}second"), fx.temp.join("first")).expect("the link is made");
     let name = fx
         .tmp
         .file_name()
         .expect("the scratch directory has a name");
-    symlink(Path::new("p/..").join(name), fx.temp.join("second")).expect("the link is made");
+    symlink(Path::new(&steps).join(name), fx.temp.join("second")).expect("the link is made");
     assert_eq!(fx.tmp.parent(), Some(fx.temp.as_path()));
     let chained = fx.temp.join(format!("{}first", "p/../".repeat(780)));
     let room = usize::try_from(libc::PATH_MAX).expect("the limit is positive") - 64;

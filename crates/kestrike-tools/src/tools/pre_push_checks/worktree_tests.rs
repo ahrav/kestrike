@@ -2902,8 +2902,9 @@ fn a_parent_step_drops_the_last_name_of_the_path_the_walk_holds() {
         std::fs::set_permissions(at(directory), std::fs::Permissions::from_mode(0o700))
             .expect("the mode is set");
     }
-    symlink("p/../second", at("first")).expect("the link is made");
-    symlink("p/../p/../private", at("second")).expect("the link is made");
+    let steps = "p/../".repeat(100);
+    symlink(format!("{steps}second"), at("first")).expect("the link is made");
+    symlink(format!("{steps}private"), at("second")).expect("the link is made");
     symlink("../private", at("closed/aside")).expect("the link is made");
     let me = crate::ownership::real_uid();
     let mounts = listing(&scratch.0);
