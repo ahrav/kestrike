@@ -373,14 +373,11 @@ enum Expect {
     Same,
     Refused(usize, Reason),
     Class(Member, usize, Reason),
-    Accepted(&'static [&'static str], usize, Reason),
     Compiled(&'static [&'static str]),
 }
 
-use Expect::{Accepted, Class, Compiled, Refused, Same};
-use Reason::{
-    BasedFloat, EmptyExponent, Frontmatter, Gap, GuardedPrefix, Lex, LifetimeBeforeString, Prefix,
-};
+use Expect::{Class, Compiled, Refused, Same};
+use Reason::{BasedFloat, EmptyExponent, Frontmatter, Gap, GuardedPrefix, Lex, Prefix};
 
 #[rustfmt::skip]
 const ROWS: &[(&str, Expect)] = &[
@@ -508,13 +505,19 @@ const ROWS: &[(&str, Expect)] = &[
         "pub fn f<'\u{2139}>(x: &'\u{2139} u8) -> &'\u{2139} u8 { x }",
         Compiled(&["pub", "fn", "f", "<", "'\u{2139}", ">", "(", "x", ":", "&", "'\u{2139}", "u8", ")", "-", ">", "&", "'\u{2139}", "u8", "{", "x", "}"]),
     ),
-    ("'b\"x\"", Accepted(&["'b", "\"x\""], 1, LifetimeBeforeString)),
-    ("'r\"x\"", Accepted(&["'r", "\"x\""], 1, LifetimeBeforeString)),
-    ("'c\"x\"", Accepted(&["'c", "\"x\""], 1, LifetimeBeforeString)),
-    ("'br\"x\"", Accepted(&["'br", "\"x\""], 1, LifetimeBeforeString)),
-    ("'cr\"x\"", Accepted(&["'cr", "\"x\""], 1, LifetimeBeforeString)),
-    ("'b\"\u{e9}\"", Accepted(&["'b", "\"\u{e9}\""], 1, Lex)),
-    ("'r\"a\\\"b\"", Accepted(&["'r", "\"a\\\"b\""], 1, Lex)),
+    ("'b\"x\"", Compiled(&["'b", "\"x\""])),
+    ("'r\"x\"", Compiled(&["'r", "\"x\""])),
+    ("'c\"x\"", Compiled(&["'c", "\"x\""])),
+    ("'br\"x\"", Compiled(&["'br", "\"x\""])),
+    ("'cr\"x\"", Compiled(&["'cr", "\"x\""])),
+    ("'b\"\u{e9}\"", Compiled(&["'b", "\"\u{e9}\""])),
+    ("'r\"a\\\"b\"", Compiled(&["'r", "\"a\\\"b\""])),
+    ("'a'b\"x\"", Same),
+    ("b'x'b\"y\"", Same),
+    ("m!('b\"x\" r#\"'c\"\"#)", Same),
+    ("m!('r\"a\\\"//\" 'b\"\u{e9}\" b\"tail\"\n)", Same),
+    ("r#\"'b\"x\"#", Same),
+    ("\"x'b\"", Same),
 ];
 
 #[test]
@@ -528,11 +531,6 @@ fn every_row_reads_as_it_expects() {
                 refusal.line() == line && refusal.reason() == reason
             }
             (Outcome::Same, Compiled(compiled)) => lexed_texts(text) == compiled,
-            (Outcome::ReaderRefuses(refusal), Accepted(compiled, line, reason)) => {
-                lexed_texts(text) == compiled
-                    && refusal.line() == line
-                    && refusal.reason() == reason
-            }
             _ => false,
         };
         assert!(
@@ -714,11 +712,10 @@ fn each_refusal_names_its_line_beside_an_accepted_text_one_character_apart() {
         ("x\n#\"s\"", "x\n!\"s\"", GuardedPrefix),
         ("x\n1e;", "x\n1e3", EmptyExponent),
         ("x\n0x1.5", "x\n0x1_5", BasedFloat),
-        ("x\n'b\"s\"", "x\n'b \"s\"", LifetimeBeforeString),
     ];
     for (refused, accepted, reason) in pairs {
         let refusal = read(refused).expect_err(refused);
-        let lexer_flags = !matches!(reason, BasedFloat | LifetimeBeforeString);
+        let lexer_flags = reason != BasedFloat;
         assert_eq!(lexed(refused).is_err(), lexer_flags, "{refused:?}");
         assert_eq!(
             (refusal.line(), refusal.reason()),
@@ -907,15 +904,10 @@ fn compiler_rejects_or_ruled(text: &str) -> bool {
                 ["r#_", "r#crate", "r#self", "r#super", "r#Self"].contains(&token)
             }
             Leaf::Lifetime => {
-                let before_string = ["'b", "'r", "'c", "'br", "'cr"].contains(&token)
-                    && next.is_some_and(|next| {
-                        next.starts_with('"') && range.end == leaves[at + 1].0.start
-                    });
-                let raw_before_quote = token.starts_with("'r#")
+                token.starts_with("'r#")
                     && next.is_some_and(|next| {
                         next.starts_with('\'') && range.end == leaves[at + 1].0.start
-                    });
-                before_string || raw_before_quote
+                    })
             }
             _ => false,
         }

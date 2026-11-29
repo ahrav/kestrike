@@ -149,7 +149,6 @@ pub enum Reason {
     GuardedPrefix,
     EmptyExponent,
     BasedFloat,
-    LifetimeBeforeString,
     TooLong,
 }
 
@@ -167,9 +166,6 @@ impl fmt::Display for Reason {
             Reason::BasedFloat => {
                 "a number with a base prefix stands directly before a fraction's `.` or an exponent's `e`"
             },
-            Reason::LifetimeBeforeString => {
-                "a lifetime named b, r, c, br or cr stands directly before a double quote, which the compiler accepts; rename the lifetime or put a space behind it"
-            }
             Reason::TooLong => "the text holds 2^32 - 1 bytes or more",
         })
     }
@@ -204,7 +200,7 @@ pub fn read(text: &str) -> Result<Tokens, Refusal> {
         return Err(lines.refusal(first, Reason::Frontmatter));
     }
     let stream: TokenStream =
-        continued(&text[start..])
+        view(&text[start..])
             .parse()
             .map_err(|error: proc_macro2::LexError| {
                 lines.refusal(start + error.span().byte_range().start, Reason::Lex)
@@ -388,7 +384,7 @@ impl Walk<'_> {
                 return;
             }
         }
-        self.leaf(range, Check::Refuse(Reason::LifetimeBeforeString));
+        self.leaf(range, Check::Refuse(Reason::Lex));
     }
 
     fn signs(&mut self, frame: &mut Frame, first: char, start: usize) {
@@ -636,9 +632,38 @@ fn shebang_end(text: &str) -> usize {
     }
 }
 
-fn continued(text: &str) -> Cow<'_, str> {
+fn view(text: &str) -> Cow<'_, str> {
     let bytes = text.as_bytes();
     let mut copy: Option<Vec<u8>> = None;
+    lifetimes(bytes, &mut copy);
+    continued(bytes, &mut copy);
+    match copy {
+        Some(copy) => Cow::Owned(
+            String::from_utf8(copy).expect("an ASCII byte in place of an ASCII byte keeps UTF-8"),
+        ),
+        None => Cow::Borrowed(text),
+    }
+}
+
+/// The crate reads `'b"x"` as a quote sign and a byte string, where the compiler reads the
+/// lifetime `'b` and the plain string `"x"`; with `a` as the name's first letter the crate reads
+/// a lifetime and a plain string of the same widths. A match behind a quote that closes a character
+/// or byte literal is that literal's suffix, and a match inside a string, a raw string or a comment
+/// keeps that token's end.
+fn lifetimes(bytes: &[u8], copy: &mut Option<Vec<u8>>) {
+    for at in 0..bytes.len() {
+        if bytes[at] == b'\''
+            && matches!(
+                &bytes[at + 1..],
+                [b'b' | b'r' | b'c', b'"', ..] | [b'b' | b'c', b'r', b'"', ..]
+            )
+        {
+            copy.get_or_insert_with(|| bytes.to_vec())[at + 1] = b'a';
+        }
+    }
+}
+
+fn continued(bytes: &[u8], copy: &mut Option<Vec<u8>>) {
     let mut at = 0;
     while at < bytes.len() {
         if bytes[at] != b'\\' {
@@ -670,12 +695,6 @@ fn continued(text: &str) -> Cow<'_, str> {
             }
             at += 1;
         }
-    }
-    match copy {
-        Some(copy) => Cow::Owned(
-            String::from_utf8(copy).expect("a space in place of a carriage return keeps UTF-8"),
-        ),
-        None => Cow::Borrowed(text),
     }
 }
 
