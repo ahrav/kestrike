@@ -20,9 +20,9 @@ use super::session::{
 };
 
 pub(super) const ENDPOINT: u32 = 0x00E1_0001;
-const CLIENT: u32 = 0x0000_0C11;
+pub(super) const CLIENT: u32 = 0x0000_0C11;
 const OTHER: u32 = 0x0000_0C22;
-const KEY: [u8; 32] = [0x11; 32];
+pub(super) const KEY: [u8; 32] = [0x11; 32];
 const OTHER_KEY: [u8; 32] = [0x22; 32];
 pub(super) const OWNER_NONCE: [u8; 16] = [0x0A; 16];
 pub(super) const CLIENT_NONCE: [u8; 16] = [0x0C; 16];
@@ -149,7 +149,7 @@ pub(super) fn sealed(
 
 /// Bootstrap step `step` from [`CLIENT`] carrying its [`bootstrap_body`](super::frame_tests::bootstrap_body), tagged
 /// as `direction` sends it under `ring`'s key for `peer`.
-fn bootstrap_datagram(
+pub(super) fn bootstrap_datagram(
     ring: &KeyRing,
     peer: PeerId,
     step: &Bootstrap,
