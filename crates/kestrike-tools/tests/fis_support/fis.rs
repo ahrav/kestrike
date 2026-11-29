@@ -638,10 +638,20 @@ impl Seam for Stage<'_> {
         fis.lane.tick(&mut self.plane.clock, fis.started);
         let answer = match verb.as_str() {
             "get-experiment" | "stop-experiment" | "describe-volume-status" => {
+                let seen =
+                    self.plane
+                        .calls
+                        .watched
+                        .as_ref()
+                        .and_then(|path| match std::fs::read(path) {
+                            Ok(bytes) => Some(bytes),
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                            Err(error) => panic!("the watched {} reads: {error}", path.display()),
+                        });
                 self.plane.calls.log.push(Called {
                     words: words.to_vec(),
                     limit,
-                    seen: None,
+                    seen,
                     at: now,
                 });
                 record.read()?;
@@ -683,7 +693,7 @@ impl Seam for Stage<'_> {
     }
 
     fn start(&mut self, launch: &Launch<'_>) -> io::Result<Case> {
-        self.plane.starts.start(launch)
+        Seam::start(&mut *self.plane, launch)
     }
 }
 
