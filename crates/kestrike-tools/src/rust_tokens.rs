@@ -5,6 +5,7 @@
 //! the text as given, a leading U+FEFF counted, the index of the group that holds it and its place there.
 //! `read` clears the calling thread's source map of `proc-macro2` on every return.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 
@@ -18,6 +19,29 @@ pub struct Tokens {
 impl Tokens {
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    pub fn direct_entries(
+        &self,
+        group: Option<usize>,
+    ) -> Option<impl Iterator<Item = (usize, &Entry)>> {
+        let (from, end) = match group {
+            None => (0, usize::MAX),
+            Some(index) => match self.entries.get(index) {
+                Some(entry) if matches!(entry.kind, Kind::Group { .. }) => {
+                    (index + 1, entry.range.end)
+                }
+                _ => return None,
+            },
+        };
+        Some(
+            self.entries[from..]
+                .iter()
+                .enumerate()
+                .take_while(move |(_, entry)| entry.range.start < end)
+                .filter(move |(_, entry)| entry.group == group)
+                .map(move |(offset, entry)| (from + offset, entry)),
+        )
     }
 }
 
@@ -179,11 +203,12 @@ pub fn read(text: &str) -> Result<Tokens, Refusal> {
     if text[first..].starts_with("---") {
         return Err(lines.refusal(first, Reason::Frontmatter));
     }
-    let stream: TokenStream = text[start..]
-        .parse()
-        .map_err(|error: proc_macro2::LexError| {
-            lines.refusal(start + error.span().byte_range().start, Reason::Lex)
-        })?;
+    let stream: TokenStream =
+        continued(&text[start..])
+            .parse()
+            .map_err(|error: proc_macro2::LexError| {
+                lines.refusal(start + error.span().byte_range().start, Reason::Lex)
+            })?;
     let mut walk = Walk {
         text,
         base: start,
@@ -608,6 +633,49 @@ fn shebang_end(text: &str) -> usize {
             bom + rest.find('\n').unwrap_or(rest.len())
         }
         _ => bom,
+    }
+}
+
+fn continued(text: &str) -> Cow<'_, str> {
+    let bytes = text.as_bytes();
+    let mut copy: Option<Vec<u8>> = None;
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'\\' {
+            at += 1;
+            continue;
+        }
+        let run = bytes[at..]
+            .iter()
+            .take_while(|&&byte| byte == b'\\')
+            .count();
+        at += run;
+        let feed = match &bytes[at..] {
+            [b'\n', ..] => 1,
+            [b'\r', b'\n', ..] => 2,
+            _ => 0,
+        };
+        if run % 2 == 0 || feed == 0 {
+            continue;
+        }
+        at += feed;
+        while let Some(&byte) = bytes.get(at) {
+            match byte {
+                b' ' | b'\t' | b'\n' => {}
+                b'\r' if bytes.get(at + 1) != Some(&b'\n') => {
+                    copy.get_or_insert_with(|| bytes.to_vec())[at] = b' ';
+                }
+                b'\r' => {}
+                _ => break,
+            }
+            at += 1;
+        }
+    }
+    match copy {
+        Some(copy) => Cow::Owned(
+            String::from_utf8(copy).expect("a space in place of a carriage return keeps UTF-8"),
+        ),
+        None => Cow::Borrowed(text),
     }
 }
 
