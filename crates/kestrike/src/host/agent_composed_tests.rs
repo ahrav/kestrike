@@ -16,6 +16,7 @@ use super::fencer_tests::fencer_of;
 use super::inputs_tests::inputs_of;
 use super::lane::Lane;
 use super::lane::tests::bounds as suffix_bounds;
+use super::link::tests::run;
 use super::link::{Inbound, Link, Status};
 use super::recover::{Role, Signals, role, stand_by};
 use super::serve::loop_tests::{
@@ -160,7 +161,7 @@ impl Standby {
         self.now.set(now);
         let statuses: Vec<Status> = match self.waiting.get() {
             true => self.link.status.take().into_iter().collect(),
-            false => vec![Status::idle(shard(), volume_id(), 3, Phase::Standby)],
+            false => vec![Status::idle(shard(), volume_id(), run(3), Phase::Standby)],
         };
         let beats = self.inbound.take();
         let beats: Vec<&[u8]> = beats.iter().map(Vec::as_slice).collect();
@@ -211,7 +212,7 @@ fn linked_duties<'w>(
     )
     .linked(Linked {
         link,
-        pid: 1,
+        run: crate::host::link::tests::run(1),
         status_us: H,
         recovery: Some(RecoveryStatus::NO_ATTEMPT),
     })
@@ -297,7 +298,7 @@ fn succeed_beside(
                     nominations: || standby.borrow().link.inbox.nomination(),
                     now: || standby.borrow().now.get(),
                     status: &link.status,
-                    pid: 3,
+                    run: crate::host::link::tests::run(3),
                     window_us: H,
                 },
             );
@@ -419,7 +420,7 @@ fn a_lost_owners_standby_takes_over_and_serves_the_retained_set() {
 /// The status A's agent turns over once A's process has stopped: a process of A's shard and volume that reports
 /// `Held`.
 fn held_status() -> Status {
-    Status::idle(shard(), volume_id(), 2, Phase::Held)
+    Status::idle(shard(), volume_id(), run(2), Phase::Held)
 }
 
 /// One turn of A's agent over the held status at `now`, its heartbeats to C delivered; returns A's health bit.
@@ -767,7 +768,7 @@ fn held_restart(store: &Shared, registry: &Control, commit: bool, owner: &Owner)
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
     attempts.start(crate::failover::report::RecoveryKind::Restart, 0);
     let status = super::recover::held_status(
-        (&holder_of(a_host()), shard(), 2),
+        (&holder_of(a_host()), shard(), run(2)),
         (&ended.exit, ended.refusal),
         attempts,
         1,

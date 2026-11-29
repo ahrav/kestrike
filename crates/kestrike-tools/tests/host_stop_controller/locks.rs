@@ -8,13 +8,13 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use kestrike_tools::host_stop::{Disk, Lock, Signal, lock};
+use kestrike_tools::host_stop::{Disk, Lock, Signal};
 
 use super::plane::{CALLER, STATUS};
 use super::sealed::taken_now;
 use super::sealing::{copy_tree, window_end};
 use super::steps::{Step, errno, links};
-use super::{CHILD, COPY, Case, child, listing};
+use super::{CHILD, COPY, Case, child, listing, started_again};
 use crate::host_stop_support::free_lock;
 
 const LEFT: &str = " is left as it stands, since this run never held its lock: remove it before \
@@ -40,10 +40,19 @@ fn removals(case: &Case) -> Rc<Cell<usize>> {
     count
 }
 
-/// In `taken` and `unopened`, the run leaves `injection/` in place because it never acquired the
-/// lock.
+/// Each arm fails a run before `roles.json` stands, with exit 2 after the caller and status calls
+/// and nothing on standard output. In `taken` another command's lock is taken at the run's lock
+/// step, in `unopened` the open of the directory the run made fails with `EMFILE`, and in
+/// `panicked` the lock step panics: the run never held the lock, so it calls no `rmdir`, leaves
+/// `injection/` beside the package's copy, and names the failure and the directory it left on
+/// standard error. In `taken` the other command's lock still gives the directory at the name and
+/// still reads as taken. Once the case has taken the lock within the bounded wait and dropped it,
+/// a second run refuses the standing `injection/`, and a run after the directory's removal exits
+/// 0. In `held`, the control arm, the run took the lock before the evidence directory's sync
+/// fails with `EIO`: it calls `rmdir` once, leaves the package's copy alone and says that
+/// `injection/` is removed.
 #[test]
-fn a_run_that_never_held_the_lock_leaves_injection_and_the_holders_lock() {
+fn a_run_removes_injection_only_where_it_took_its_lock_and_leaves_another_holders_lock() {
     for arm in ["taken", "unopened", "panicked", "held"] {
         let mut case = Case::new("lock-lost");
         let injection = case.evidence.join("injection");
@@ -54,10 +63,9 @@ fn a_run_that_never_held_the_lock_leaves_injection_and_the_holders_lock() {
             let (held, at) = (Rc::clone(&holder), injection.clone());
             let mut locked = false;
             case.plant(Box::new(move |_, step| {
-                if matches!(step, Step::TryLock) && !locked {
+                if matches!(step, Step::TryLock(_)) && !locked {
                     locked = true;
-                    let other = lock(&Disk, &at).expect("the other command locks first");
-                    *held.borrow_mut() = Some(other);
+                    *held.borrow_mut() = Some(free_lock(&at));
                 }
                 None
             }));
@@ -71,7 +79,7 @@ fn a_run_that_never_held_the_lock_leaves_injection_and_the_holders_lock() {
         } else if arm == "panicked" {
             let mut locking = false;
             case.plant(Box::new(move |_, step| {
-                if matches!(step, Step::TryLock) && !locking {
+                if matches!(step, Step::TryLock(_)) && !locking {
                     locking = true;
                     panic!("a planted lock fault");
                 }
@@ -157,10 +165,14 @@ fn probed(place: &Path, path: &Path) -> &'static str {
 }
 
 /// A lock freed before `rmdir` lets another command lock a directory that is about to lose its
-/// name.
+/// name. Three processes, each started for one probe, try the lock once: the first reads `free`
+/// at the run's lock step, before the run's `flock`, the second `taken` at the `rmdir`, and the
+/// third `taken` at the evidence directory's sync behind the removal, through a descriptor of the
+/// directory that has lost its name. The run exits 2 and says that `injection/` is removed, and
+/// once it has returned the case takes the lock within the bounded wait.
 #[test]
 fn a_run_that_holds_the_lock_keeps_it_through_the_removal_and_the_sync() {
-    if std::env::var_os(CHILD).is_some() {
+    if started_again(CHILD).is_some() {
         probe_in_this_process();
         return;
     }
@@ -175,7 +187,7 @@ fn a_run_that_holds_the_lock_keeps_it_through_the_removal_and_the_sync() {
     let mut locking = false;
     case.plant(Box::new(move |_, step| {
         match step {
-            Step::TryLock if !locking => {
+            Step::TryLock(_) if !locking => {
                 locking = true;
                 seen.borrow_mut().push(("lock", probed(&place, &injection)));
             }
@@ -257,7 +269,7 @@ fn swap_at_the_lock(case: &Case, injection: &Path, aside: &Path, remade: bool) {
     let (at, aside) = (injection.to_path_buf(), aside.to_path_buf());
     let mut swapped = false;
     case.plant(Box::new(move |_, step| {
-        if matches!(step, Step::TryLock) && !swapped {
+        if matches!(step, Step::TryLock(_)) && !swapped {
             swapped = true;
             fs::rename(&at, &aside).expect("the opened directory leaves the name");
             if remade {
@@ -274,7 +286,7 @@ fn at_the_lookup_behind_the_lock(case: &Case, injection: &Path, signal: bool, fa
     let (at, delivered) = (injection.to_path_buf(), case.delivered);
     let (mut locked, mut looked) = (false, false);
     case.plant(Box::new(move |_, step| {
-        locked |= matches!(step, Step::TryLock);
+        locked |= matches!(step, Step::TryLock(_));
         if !locked || looked || !matches!(step, Step::Lstat(path) if *path == at) {
             return None;
         }
@@ -323,7 +335,7 @@ fn arrange(case: &Case, arm: &str, signal: bool, injection: &Path, aside: &Path)
             if signal {
                 case.delivered.deliver(Signal::Terminate);
             }
-            return Some(lock(&Disk, injection).expect("another descriptor takes the lock"));
+            return Some(free_lock(injection));
         }
         _ => {}
     }

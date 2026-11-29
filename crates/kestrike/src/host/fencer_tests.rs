@@ -6,11 +6,12 @@ use super::HostGate;
 use super::fencer::{Connected, Fencer, Release};
 use crate::failover::evidence::{NotSole, Pair, RESERVATION_CONFLICT, Registrant};
 use crate::failover::fresh::tests::registrant;
+use crate::failover::record::LocalRecord;
 use crate::failover::records::VolumeRecord;
 use crate::failover::restart::tests::{
     self as restart_tests, own, sample, shard_now, shard_record, store as records,
 };
-use crate::failover::restart::{Check, Driver, Failed, Refused, Restarted};
+use crate::failover::restart::{Check, Driver, Failed, Lineage, Refused, Restarted};
 use crate::failover::retire::Target;
 use crate::failover::takeover;
 use crate::failover::takeover::tests::{
@@ -438,6 +439,366 @@ fn the_takeover_rows_agree_between_the_card_and_the_fencer() {
             );
         }
     }
+}
+
+/// The reservation table of `takeover_tests::a_holds_beside_ended_registrants` at `N_reg` rows, shared by the host
+/// doubles, with its volume record in a store beside the takeover fixture's shard record.
+fn a_full_table() -> (Shared, Control, usize) {
+    let n_reg = limits().registrants() as usize;
+    let (volume, reservation) =
+        takeover_tests::a_holds_beside_ended_registrants(u8::try_from(n_reg).unwrap() - 1);
+    let registry = shared_table(reservation.borrow().entries.clone());
+    assert_eq!(registry.borrow().entries.len(), n_reg);
+    (
+        records(takeover_tests::shard_record(), volume),
+        registry,
+        n_reg,
+    )
+}
+
+/// The same-host restart of `host`, whose stored local record is `local`, through a fencer of its own over
+/// `registry`: the restart, and the reservation commands it issued.
+fn restarts(
+    store: &Shared,
+    registry: &Control,
+    host_id: crate::failover::records::Host,
+    local: &LocalRecord,
+) -> (Result<Restarted, Refused>, Vec<&'static str>) {
+    let before = commands(registry).len();
+    let (disk, _control) = host(registry, local.pair(), 9);
+    let arena = reserving_arena();
+    let clock = Ticking::default();
+    let mut fencer = fencer_of(disk, local.pair(), &arena, &clock);
+    let restarted = restart_tests::restart_of(
+        crate::storage::store_tests::shard(),
+        takeover_tests::holder_of(host_id),
+    )
+    .run(
+        &mut client(store),
+        &restart_tests::Stored(Ok(local.clone())),
+        &mut fencer,
+    );
+    assert!(matches!(fencer.release(), Release::Driver(_)));
+    (restarted, commands(registry)[before..].to_vec())
+}
+
+/// C's takeover through a fencer over `registry`, whose device fails the takeover's preempt after its Report #1 and
+/// its Register: the refusal, with the table left at one registrant more.
+fn c_registers_and_fails_its_preempt(store: &Shared, registry: &Control) -> takeover::Refused {
+    let rows = registry.borrow().entries.len();
+    registry.borrow_mut().fail_after = Some((2, conflict()));
+    let (disk, _control) = host(registry, c_pair(), 9);
+    let arena = reserving_arena();
+    let clock = Ticking::default();
+    let mut fencer = fencer_of(disk, c_pair(), &arena, &clock);
+    let path = takeover_of(store, c_host());
+    let refused = path
+        .run(&mut client(store), &stored_c(), &mut fencer)
+        .unwrap_err();
+    let committed = takeover_tests::taken(&takeover_tests::shard_record(), c_host());
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (
+            takeover::Check::Preempt(Failed(Some(conflict()))),
+            Some(Target::of(&committed))
+        )
+    );
+    assert_eq!(commands(registry), ["report", "register", "lineage"]);
+    assert_eq!(
+        registry.borrow().entries.len(),
+        rows + 1,
+        "the Register stands beside A's holding"
+    );
+    assert!(matches!(path.next(&refused), takeover::Next::Restart(_)));
+    assert!(matches!(fencer.release(), Release::Driver(_)));
+    refused
+}
+
+/// A takeover's Register into a full table through the fencer. A holds beside `N_reg - 1` registrations under ended
+/// attaches' keys. C's takeover commits its CAS, reads Report #1 at `N_reg`, registers, and the device fails its
+/// preempt, so the table stands at `N_reg + 1` and the takeover names C's restart. The driver's identity check
+/// refuses that restart's Report #1 for its count, the restart reads the refused bytes, takes the lineage arm with
+/// no second Register, preempts A after its own bump and reaches its fencing boundary with C the one holder at
+/// `N_reg` registrants.
+#[test]
+fn a_takeover_into_a_full_table_that_fails_its_preempt_completes_on_its_restart_through_the_fencer()
+{
+    let (store, registry, n_reg) = a_full_table();
+    c_registers_and_fails_its_preempt(&store, &registry);
+    let committed = takeover_tests::taken(&takeover_tests::shard_record(), c_host());
+
+    let (restarted, issued) = restarts(&store, &registry, c_host(), &takeover_tests::c_record());
+    let restarted = restarted.unwrap_or_else(|refused| panic!("C's restart refused: {refused:?}"));
+    assert!(restarted.lineage(), "the restart took the lineage arm");
+    assert_eq!(
+        issued,
+        ["report", "lineage", "report"],
+        "no second Register"
+    );
+    let entries = registry.borrow().entries.clone();
+    assert_eq!(entries.len(), n_reg, "A's registration is gone");
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.holder == (entry.pair == c_pair())),
+        "C alone holds"
+    );
+    assert_eq!(
+        Target::of(&shard_now(&store)),
+        Target {
+            attempts: committed.attempts + 1,
+            ..Target::of(&committed)
+        },
+        "the restart bumped C's tenure once"
+    );
+}
+
+/// A takeover whose Report #1 counts `N_reg + 1` with its own registration, holding nothing, beside the full table.
+/// The takeover's Report #1 keeps the `N_reg` rule: through the scripted card its parse refuses `Unparsed(Excess)`,
+/// and through the fencer the driver's identity check withholds the Report and it refuses
+/// `FirstReport(Failed(None))`. Either way Report #1 is its last reservation command, the table is unchanged and the
+/// refusal names C's committed tenure, whose same-host restart through the fencer reads the refused bytes and
+/// completes through its lineage arm.
+#[test]
+fn a_takeover_over_its_own_register_beside_a_full_table_refuses_at_report_1_and_its_restart_completes()
+ {
+    let (scripted, table, n_reg) = a_full_table();
+    let mut rows = table.borrow().entries.clone();
+    rows.push(registrant(c_pair(), 2, false));
+    let committed = takeover_tests::taken(&takeover_tests::shard_record(), c_host());
+
+    let reservation = Rc::new(RefCell::new(Reservation {
+        entries: rows.clone(),
+        rtype: 2,
+        ..Reservation::default()
+    }));
+    let mut card = takeover_tests::card_after_cas(&scripted, c_pair(), c_host(), &reservation);
+    let by_card = takeover_of(&scripted, c_host())
+        .run(&mut client(&scripted), &stored_c(), &mut card)
+        .map(|restarted| restarted.session().target())
+        .expect_err("the takeover's parse keeps the bound");
+    assert_eq!(
+        (by_card.check, by_card.recovery),
+        (
+            takeover::Check::Unparsed(NotSole::Excess),
+            Some(Target::of(&committed))
+        )
+    );
+    assert_eq!(card.log, ["start", "ready", "host", "report"]);
+    assert_eq!(reservation.borrow().entries, rows);
+
+    let (fenced, _, _) = a_full_table();
+    let registry = shared_table(rows.clone());
+    let (disk, _control) = host(&registry, c_pair(), 9);
+    let arena = reserving_arena();
+    let clock = Ticking::default();
+    let mut fencer = fencer_of(disk, c_pair(), &arena, &clock);
+    let path = takeover_of(&fenced, c_host());
+    let by_fencer = path
+        .run(&mut client(&fenced), &stored_c(), &mut fencer)
+        .map(|restarted| restarted.session().target())
+        .expect_err("the driver withholds a Report above the bound");
+    assert_eq!(
+        (by_fencer.check.clone(), by_fencer.recovery),
+        (
+            takeover::Check::FirstReport(Failed(None)),
+            Some(Target::of(&committed))
+        )
+    );
+    assert_eq!(commands(&registry), ["report"]);
+    assert_eq!(registry.borrow().entries, rows);
+    assert_eq!(shard_now(&fenced), committed);
+    assert!(matches!(path.next(&by_fencer), takeover::Next::Restart(_)));
+    assert!(matches!(fencer.release(), Release::Driver(_)));
+
+    let (restarted, issued) = restarts(&fenced, &registry, c_host(), &takeover_tests::c_record());
+    let restarted = restarted.unwrap_or_else(|refused| panic!("C's restart refused: {refused:?}"));
+    assert!(restarted.lineage(), "the restart took the lineage arm");
+    assert_eq!(issued, ["report", "lineage", "report"], "no Register");
+    let entries = registry.borrow().entries.clone();
+    assert_eq!(entries.len(), n_reg, "A's registration is gone");
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.holder == (entry.pair == c_pair())),
+        "C alone holds"
+    );
+}
+
+/// FULL-ABOVE-HOLDS at a table a stopped successor left at `N_reg + 1`, through the fencer: C registered into
+/// a full table and its preempt failed, C's host is lost, and the reconciler designates the fresh host D over C's
+/// tenure. D's CAS commits, the driver's identity check withholds D's Report #1 for its count, and D's takeover
+/// refuses `FirstReport(Failed(None))` with Report #1 its one reservation command and names D's restart. That
+/// restart reads the refused bytes, which hold no row of D's pair and whose every row the volume record admits,
+/// and refuses `Lineage(Full)` before its bump with no flip request and D's tenure as the recovery hint, on each
+/// of two runs, with the table and the shard record as they stood. With C's stale registration and one ended
+/// registration gone from the table, D's rerun registers, preempts A after its own bump and ends as the one
+/// holder.
+#[test]
+fn a_fresh_host_over_a_table_above_the_bound_refuses_at_report_1_and_its_restart_holds_with_no_flip()
+ {
+    let (store, registry, _) = a_full_table();
+    c_registers_and_fails_its_preempt(&store, &registry);
+    let left = registry.borrow().entries.clone();
+
+    takeover_tests::fence_page_zero(&store);
+    let d_record = takeover_tests::designate_fresh_host(&store);
+    let d_target = Target::of(&takeover_tests::taken(&shard_now(&store), d_host()));
+    let before = commands(&registry).len();
+    let (disk, _control) = host(&registry, d_record.pair(), 11);
+    let arena = reserving_arena();
+    let clock = Ticking::default();
+    let mut fencer = fencer_of(disk, d_record.pair(), &arena, &clock);
+    let path = takeover_of(&store, d_host());
+    let refused = path
+        .run(
+            &mut client(&store),
+            &restart_tests::Stored(Ok(d_record.clone())),
+            &mut fencer,
+        )
+        .unwrap_err();
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (takeover::Check::FirstReport(Failed(None)), Some(d_target)),
+        "D's CAS committed and the driver withheld its Report #1"
+    );
+    assert_eq!(commands(&registry)[before..], ["report"]);
+    assert!(matches!(path.next(&refused), takeover::Next::Restart(_)));
+    assert!(matches!(fencer.release(), Release::Driver(_)));
+
+    let committed = shard_now(&store);
+    for run in 0..2 {
+        let (restarted, issued) = restarts(&store, &registry, d_host(), &d_record);
+        let held = restarted.unwrap_err();
+        assert_eq!(
+            (held.check, held.flip, held.recovery),
+            (Check::Lineage(Lineage::Full), None, Some(d_target)),
+            "run {run}: D holds with no flip request"
+        );
+        assert_eq!(
+            issued,
+            ["report"],
+            "run {run}: Report #1 is the last command"
+        );
+        assert_eq!(registry.borrow().entries, left, "run {run}: A still holds");
+        assert_eq!(shard_now(&store), committed, "run {run}: no bump");
+    }
+
+    let ended = left
+        .iter()
+        .find(|entry| !entry.holder && entry.pair != c_pair())
+        .unwrap()
+        .pair;
+    registry
+        .borrow_mut()
+        .entries
+        .retain(|entry| entry.pair != c_pair() && entry.pair != ended);
+    let (restarted, issued) = restarts(&store, &registry, d_host(), &d_record);
+    let restarted = restarted.unwrap_or_else(|refused| panic!("D's rerun refused: {refused:?}"));
+    assert!(restarted.lineage(), "the rerun took the lineage arm");
+    assert_eq!(issued, ["report", "register", "lineage", "report"]);
+    assert!(
+        registry
+            .borrow()
+            .entries
+            .iter()
+            .all(|entry| entry.holder == (entry.pair == d_record.pair())),
+        "D alone holds"
+    );
+    assert_eq!(
+        Target::of(&shard_now(&store)),
+        Target {
+            attempts: d_target.attempts + 1,
+            ..d_target
+        },
+        "the rerun bumped D's tenure once"
+    );
+}
+
+/// FULL-ABOVE-HOLDS for the predecessor whose own pair still holds, through the fencer: C registered into a full table
+/// and its preempt failed, C's host is lost, and A, live with its attach and enrollment, is designated over C's
+/// tenure. A's CAS commits, the driver's identity check withholds A's Report #1 for its count, and A's takeover
+/// refuses `FirstReport(Failed(None))` with Report #1 its one reservation command and names A's restart. That
+/// restart reads the refused bytes, A's own pair holding beside C's recorded registration and the ended attaches'
+/// registrations, and refuses `Unobserved` before its bump with no flip request and A's tenure as the recovery hint,
+/// on each of two runs, with the table and the shard record as they stood. With C's stale registration gone from
+/// the table, A's rerun takes the self preempt after its own bump and ends as the one holder at `N_reg`.
+#[test]
+fn the_predecessor_over_a_table_above_the_bound_holds_unobserved_and_serves_once_a_registration_leaves()
+ {
+    let (store, registry, n_reg) = a_full_table();
+    c_registers_and_fails_its_preempt(&store, &registry);
+    let left = registry.borrow().entries.clone();
+    assert!(
+        left.iter()
+            .all(|entry| entry.holder == (entry.pair == own())),
+        "A still holds"
+    );
+
+    let a_host = restart_tests::host();
+    let a_record = crate::failover::assignment_tests::record();
+    takeover_tests::designate(&store, Some(a_host));
+    let a_target = Target::of(&takeover_tests::taken(&shard_now(&store), a_host));
+    let before = commands(&registry).len();
+    let (disk, _control) = host(&registry, own(), 11);
+    let arena = reserving_arena();
+    let clock = Ticking::default();
+    let mut fencer = fencer_of(disk, own(), &arena, &clock);
+    let path = takeover_of(&store, a_host);
+    let refused = path
+        .run(&mut client(&store), &sample(), &mut fencer)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (takeover::Check::FirstReport(Failed(None)), Some(a_target)),
+        "A's CAS committed and the driver withheld its Report #1"
+    );
+    assert_eq!(commands(&registry)[before..], ["report"]);
+    assert!(matches!(path.next(&refused), takeover::Next::Restart(_)));
+    assert!(matches!(fencer.release(), Release::Driver(_)));
+
+    let committed = shard_now(&store);
+    for run in 0..2 {
+        let (restarted, issued) = restarts(&store, &registry, a_host, &a_record);
+        let held = restarted.unwrap_err();
+        assert_eq!(
+            (held.check, held.flip, held.recovery),
+            (Check::Unobserved, None, Some(a_target)),
+            "run {run}: A holds with no flip request"
+        );
+        assert_eq!(
+            issued,
+            ["report"],
+            "run {run}: Report #1 is the last command"
+        );
+        assert_eq!(registry.borrow().entries, left, "run {run}: A still holds");
+        assert_eq!(shard_now(&store), committed, "run {run}: no bump");
+    }
+
+    registry
+        .borrow_mut()
+        .entries
+        .retain(|entry| entry.pair != c_pair());
+    let (restarted, issued) = restarts(&store, &registry, a_host, &a_record);
+    let restarted = restarted.unwrap_or_else(|refused| panic!("A's rerun refused: {refused:?}"));
+    assert!(!restarted.lineage(), "the rerun took the self preempt");
+    assert_eq!(issued, ["report", "preempt", "report"]);
+    let entries = registry.borrow().entries.clone();
+    assert_eq!(entries.len(), n_reg);
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.holder == (entry.pair == own())),
+        "A alone holds"
+    );
+    assert_eq!(
+        Target::of(&shard_now(&store)),
+        Target {
+            attempts: a_target.attempts + 1,
+            ..a_target
+        },
+        "the rerun bumped A's tenure once"
+    );
 }
 
 /// Two host doubles on one volume's table: C's takeover registers and preempts A's key, after which C holds, A's
@@ -932,11 +1293,12 @@ fn a_kernel_result_classifies_against_the_command_s_transfer_length() {
     }
 }
 
-/// The fresh path's `write` and `read` require a `Fenced` value for the connected pair and unit 0 before the medium
-/// admission. On a pair or unit mismatch both return `Err(Failed(None))`, `registry.admissions` stays empty,
+/// The fresh path's `write` and `read` require a `Fenced` value for the connected pair and the activation unit
+/// before the medium admission. A value for another pair at the activation unit, and the connected pair's value at
+/// unit 0 or the unit past the activation unit, each return `Err(Failed(None))`; `registry.admissions` stays empty,
 /// `registry.medium` stays at 0, and `release` returns the driver.
 #[test]
-fn a_unit_zero_command_for_another_pair_or_unit_refuses_before_its_admission() {
+fn an_activation_command_for_another_pair_or_unit_refuses_before_its_admission() {
     use crate::failover::fresh::Device as _;
     use crate::storage::Fenced;
     let registry = shared_table(Vec::new());
@@ -957,10 +1319,13 @@ fn a_unit_zero_command_for_another_pair_or_unit_refuses_before_its_admission() {
         key: foreign().key,
     });
     let own_gate = Fenced::assumed_for(own());
-    assert_eq!(fencer.write(&other, 0, &record), Err(Failed(None)));
-    assert_eq!(fencer.read(&other, 0), Err(Failed(None)));
-    assert_eq!(fencer.write(&own_gate, 1, &record), Err(Failed(None)));
-    assert_eq!(fencer.read(&own_gate, 1), Err(Failed(None)));
+    let unit = crate::storage::activation::UNIT;
+    assert_eq!(fencer.write(&other, unit, &record), Err(Failed(None)));
+    assert_eq!(fencer.read(&other, unit), Err(Failed(None)));
+    for foreign in [0, unit + 1] {
+        assert_eq!(fencer.write(&own_gate, foreign, &record), Err(Failed(None)));
+        assert_eq!(fencer.read(&own_gate, foreign), Err(Failed(None)));
+    }
     let registry = registry.borrow();
     assert!(registry.admissions.is_empty());
     assert_eq!(registry.medium, 0);
@@ -968,10 +1333,10 @@ fn a_unit_zero_command_for_another_pair_or_unit_refuses_before_its_admission() {
     assert!(matches!(fencer.release(), Release::Driver(_)));
 }
 
-/// A unit-0 write and a unit-0 read that never complete each wait through their `report_timeout`, end at the first
+/// An activation-unit write and an activation-unit read that never complete each wait through their `report_timeout`, end at the first
 /// clock reading past it, and keep their command pending in a table closed to every later submit.
 #[test]
-fn a_unit_zero_command_that_never_completes_waits_the_report_timeout() {
+fn an_activation_command_that_never_completes_waits_the_report_timeout() {
     use crate::failover::fresh::Device as _;
     use crate::storage::Fenced;
     let record = [0; crate::storage::activation::RECORD_LEN];
@@ -990,18 +1355,26 @@ fn a_unit_zero_command_that_never_completes_waits_the_report_timeout() {
         crate::failover::fresh::Device::set_host_id(&mut fencer, own().exhid).unwrap();
         let gate = Fenced::assumed_for(own());
         if write {
-            assert_eq!(fencer.write(&gate, 0, &record), Err(Failed(None)));
+            assert_eq!(
+                fencer.write(&gate, crate::storage::activation::UNIT, &record),
+                Err(Failed(None))
+            );
         } else {
-            assert_eq!(fencer.read(&gate, 0), Err(Failed(None)));
+            assert_eq!(
+                fencer.read(&gate, crate::storage::activation::UNIT),
+                Err(Failed(None))
+            );
         }
         assert_eq!(
             clock.0.get(),
             102,
-            "write {write}: the unit-0 command waits its report_timeout of 100"
+            "write {write}: the activation-unit command waits its report_timeout of 100"
         );
         assert_eq!(registry.borrow().medium, 1, "write {write}");
         let Release::Outstanding(table) = fencer.release() else {
-            panic!("write {write}: a pending unit-0 command keeps its table until a proven stop");
+            panic!(
+                "write {write}: a pending activation-unit command keeps its table until a proven stop"
+            );
         };
         assert_eq!(custody(&table), (1, 0, Admission::Closed), "write {write}");
         stop(table, &control);
@@ -1457,10 +1830,10 @@ fn a_write_of_unknown_outcome_is_followed_by_no_connect_and_no_fencing_command()
 /// that fails its transport, and that connected with another host ID, each refused at the host-ID step before any
 /// reservation command; an Acquire that a foreign holder refuses; a Register the driver refuses; a Report that never
 /// completes; a Report the driver's identity check refuses for a second record under the own host ID, whose bytes
-/// the sequence still reads; a unit-0 write that fails with a status that ends the tenure, one that fails with
+/// the sequence still reads; an activation-unit write that fails with a status that ends the tenure, one that fails with
 /// another status, and one that never completes; and a read-back that fails once and passes on its retry. On the
 /// activation the connect runs only after the acknowledged `E: 0 -> 1` bump, Register, Acquire and Report precede the
-/// medium admission, and the unit-0 write and read follow it.
+/// medium admission, and the activation-unit write and read follow it.
 #[test]
 fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
     use crate::failover::fresh::tests::{self as fresh_tests, records as fresh_records};
@@ -1622,7 +1995,7 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
                 assert_eq!(
                     medium,
                     1 + reads,
-                    "{row}: one unit-0 write and its read-backs"
+                    "{row}: one activation-unit write and its read-backs"
                 );
                 assert!(matches!(fencer.release(), Release::Driver(_)), "{row}");
             }

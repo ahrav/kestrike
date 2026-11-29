@@ -8,9 +8,9 @@
 //!
 //! - Status, [`STATUS_LEN`] bytes: the phase label at 3, a presence byte at 4 (bit 0 tenure, bit 1 target, bit 2
 //!   Report age, bit 3 read age, bit 4 entry), the exit label at 5 (0 none), the shard `u32` at 6, the pid `u32`
-//!   at 10, the volume field at 14, the tenure's `g` `u64` and `a` `u32`, the target's `g` `u64`, owner `u64` and
-//!   `E` `u32`, the Report age, the read age, `io`, `completions` and `pending`, `u64` each, and the report entry in
-//!   [`VolumeEntry::encode`]'s form.
+//!   at 10, the [`Incarnation`] `u64` at 14, the volume field at 22, the tenure's `g` `u64` and `a` `u32`, the
+//!   target's `g` `u64`, owner `u64` and `E` `u32`, the Report age, the read age, `io`, `completions` and
+//!   `pending`, `u64` each, and the report entry in [`VolumeEntry::encode`]'s form.
 //! - Nominate, [`NOMINATE_LEN`] bytes: the shard `u32` at 3, the target's `g` `u64`, owner `u64` and `E` `u32`, and
 //!   `until_us` `u64`.
 //! - Peer, [`PEER_LEN`] bytes: a presence byte at 3 and `read_at` `u64` at 4.
@@ -46,6 +46,7 @@
 //!   sequences and the serving table.
 
 use std::collections::VecDeque;
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
@@ -56,10 +57,11 @@ use crate::failover::report::{ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry}
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
-/// The link layout version. Version 1 carries a schema-3 report entry of `ENTRY_LEN` bytes, so a change to the
-/// report schema or the entry width changes this version.
-pub const VERSION: u16 = 1;
-const _: () = assert!(crate::failover::report::SCHEMA == 3 && ENTRY_LEN == 509 && VERSION == 1);
+/// The link layout version. Version 2 carries each status's [`Incarnation`] and a schema-3 report entry of
+/// `ENTRY_LEN` bytes, so a change to the report schema or the entry width changes this version. A reader of another
+/// version refuses every message of this one with [`LinkError::Version`] before it reads a field.
+pub const VERSION: u16 = 2;
+const _: () = assert!(crate::failover::report::SCHEMA == 3 && ENTRY_LEN == 509 && VERSION == 2);
 pub const REQUEST_MAX: usize = 128;
 pub const INBOX: usize = 8;
 
@@ -72,7 +74,7 @@ const ENTRY: u8 = 1 << 4;
 const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY;
 
 const TARGET_LEN: usize = 8 + 8 + 4;
-pub const STATUS_LEN: usize = HEADER + 3 + 4 + 4 + VOLUME + 12 + TARGET_LEN + 5 * 8 + ENTRY_LEN;
+pub const STATUS_LEN: usize = HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 5 * 8 + ENTRY_LEN;
 pub const NOMINATE_LEN: usize = HEADER + 4 + TARGET_LEN + 8;
 pub const PEER_LEN: usize = HEADER + 1 + 8;
 
@@ -166,11 +168,49 @@ impl From<&Exit> for Ended {
     }
 }
 
+/// The ordered identity of one run of a volume's owner process. The starter of owner processes assigns each run of
+/// a volume an incarnation greater than every earlier one of that volume in the host's boot ([`Incarnation::next`]),
+/// and every status the run publishes carries it, so the host agent orders a volume's statuses by incarnation
+/// whatever their process ids and their arrival order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Incarnation(NonZeroU64);
+
+impl Incarnation {
+    /// The incarnation `value`, and `None` for zero, which names none.
+    pub const fn new(value: u64) -> Option<Self> {
+        match NonZeroU64::new(value) {
+            Some(value) => Some(Self(value)),
+            None => None,
+        }
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0.get()
+    }
+
+    /// The incarnation the starter assigns to the next run of a volume whose last run it assigned `last`, at `now`
+    /// microseconds of the host's `CLOCK_BOOTTIME`: `now`, or `last + 1` when that is greater, and `None` when
+    /// neither is a valid incarnation (`now` zero with no `last`, or `last` at `u64::MAX`). The value exceeds `last`
+    /// and every incarnation assigned at an earlier clock reading in the boot that did not exceed its own reading, so
+    /// a starter that restarts with no `last` still orders its runs after its predecessor's, since one volume's
+    /// starts lie more than a microsecond apart; the link admits statuses of the current boot alone.
+    pub fn next(last: Option<Self>, now: u64) -> Option<Self> {
+        let after = match last {
+            Some(last) => last.get().checked_add(1)?,
+            None => 0,
+        };
+        Self::new(now.max(after))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Status {
     pub shard: Shard,
     pub volume: VolumeId,
+    /// `pid` is the process id of the run, for an operator to act on.
     pub pid: u32,
+    /// `incarnation` orders this status's run among the volume's runs.
+    pub incarnation: Incarnation,
     pub phase: Phase,
     pub tenure: Option<(ShardGeneration, ActivatedEpoch)>,
     /// `target` is the `(g, owner, E)` of the last shard record the process read.
@@ -191,12 +231,20 @@ pub struct Status {
     pub ended: Option<Ended>,
 }
 
+/// A run's process id and incarnation, as its starter gives them.
+pub type Run = (u32, Incarnation);
+
 impl Status {
-    pub fn idle(shard: Shard, volume: VolumeId, pid: u32, phase: Phase) -> Self {
+    pub fn run(&self) -> Run {
+        (self.pid, self.incarnation)
+    }
+
+    pub fn idle(shard: Shard, volume: VolumeId, (pid, incarnation): Run, phase: Phase) -> Self {
         Self {
             shard,
             volume,
             pid,
+            incarnation,
             phase,
             tenure: None,
             target: None,
@@ -216,7 +264,7 @@ impl Status {
             target: self.target,
             entry: self.entry,
             ended: Some(Ended::from(exit)),
-            ..Self::idle(self.shard, self.volume, self.pid, Phase::Parked)
+            ..Self::idle(self.shard, self.volume, self.run(), Phase::Parked)
         }
     }
 }
@@ -375,6 +423,7 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
     out.put(&[phase_code(status.phase), presence, ended_code(status.ended)]);
     out.put(&status.shard.get().to_be_bytes());
     out.put(&status.pid.to_be_bytes());
+    out.put(&status.incarnation.get().to_be_bytes());
     out.put(&status.volume.field());
     let (g, a) = status.tenure.map_or((0, 0), |(g, a)| (g.get(), a.get()));
     out.put(&g.to_be_bytes());
@@ -515,6 +564,7 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
     };
     let shard = Shard::new(body.u32()).ok_or(LinkError::Field)?;
     let pid = body.u32();
+    let incarnation = Incarnation::new(body.u64()).ok_or(LinkError::Field)?;
     let volume = VolumeId::from_field(&body.take()).ok_or(LinkError::Field)?;
     let (g, a) = (body.u64(), body.u32());
     let tenure = match presence & TENURE != 0 {
@@ -539,6 +589,7 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
         shard,
         volume,
         pid,
+        incarnation,
         phase,
         tenure,
         target,

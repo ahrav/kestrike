@@ -66,6 +66,7 @@ fn drive(
                 next = step.written();
             }
             Action::Submit(command @ Command::Read { unit: at }) => {
+                assert!(reads < 8, "the step keeps asking for read-backs");
                 submitted.push(command);
                 let bytes = read(reads, unit(device, at));
                 reads += 1;
@@ -109,15 +110,35 @@ fn activation_step_writes_once_and_reads_back() {
         assert_eq!(ended, Action::Activated, "{name}");
         assert_eq!(
             submitted,
-            [Command::Write { unit: 0 }, Command::Read { unit: 0 }]
+            [
+                Command::Write {
+                    unit: super::activation::UNIT
+                },
+                Command::Read {
+                    unit: super::activation::UNIT
+                }
+            ]
         );
-        let record = unit(&device, 0);
+        let record = unit(&device, super::activation::UNIT);
         assert_eq!(
             Activation::decode(crc, &record),
             Ok(Activation::of(id, &session)),
             "{name}"
         );
-        assert!(device.borrow()[RECORD_LEN..].iter().all(|&byte| byte == 0));
+        assert_eq!(
+            record,
+            encoded(Activation::of(id, &session)),
+            "{name}: the step writes the record of its own activation"
+        );
+        let at = super::activation::UNIT as usize * RECORD_LEN;
+        let media = device.borrow();
+        assert!(
+            media[..at]
+                .iter()
+                .chain(&media[at + RECORD_LEN..])
+                .all(|&byte| byte == 0)
+        );
+        drop(media);
         assert_eq!(&record[..8], b"IMGCACT1");
         assert_eq!(record[8..10], 1u16.to_le_bytes());
         assert_eq!(usize::from(record[10]), name.len());
@@ -131,52 +152,125 @@ fn activation_step_writes_once_and_reads_back() {
     }
 }
 
+/// The kinds of torn read-back: the unit with its second half overwritten, the unit with its last byte changed,
+/// a read that returned no bytes, the unit one byte short and the unit one byte long.
+const TORN: [&str; 5] = ["flipped", "tail", "lost", "short", "long"];
+
+/// The read-back the torn kind `damage` makes of the unit `bytes`, or `None` for a read that returned no bytes.
+fn torn(damage: &str, mut bytes: Vec<u8>) -> Option<Vec<u8>> {
+    match damage {
+        "flipped" => bytes[RECORD_LEN / 2..].fill(0xA5),
+        "tail" => bytes[RECORD_LEN - 1] ^= 0x01,
+        "short" => bytes.truncate(RECORD_LEN - 1),
+        "long" => bytes.push(0),
+        _ => return None,
+    }
+    Some(bytes)
+}
+
+/// A torn or empty read-back triggers one retry. The written unit at the retry activates; a second torn or empty
+/// read-back of any kind ends the step `Refused(Damaged(Torn))` with no third read, though a third read would
+/// return the written unit; a whole record of another tenure or volume at the retry ends it `Refused(Foreign(..))`,
+/// and a whole record that violates the format ends it `Refused(Damaged(Invalid))`.
 #[test]
 fn torn_readback_retries_once_then_refuses() {
-    let foreign = Activation::of(volume(), &session_at(7, 3));
-    let landed = encoded(foreign);
-    for (failed, ended) in [
-        (1, Action::Activated),
-        (2, Action::Refused(Fault::Damaged(Damage::Torn))),
-    ] {
-        for damage in ["flipped", "lost", "short", "long"] {
+    let crc = Crc32c::detect();
+    let written = encoded(own());
+    for damage in TORN {
+        if let Some(bytes) = torn(damage, written.clone()) {
+            assert_ne!(
+                bytes, written,
+                "premise, {damage} differs from the written unit"
+            );
+            assert_eq!(
+                Activation::decode(crc, &bytes),
+                Err(Damage::Torn),
+                "premise, {damage} decodes as torn"
+            );
+        }
+    }
+    let retried = [
+        Command::Write {
+            unit: super::activation::UNIT,
+        },
+        Command::Read {
+            unit: super::activation::UNIT,
+        },
+        Command::Read {
+            unit: super::activation::UNIT,
+        },
+    ];
+    for first in TORN {
+        let device = media(CAPACITY);
+        let (step, submitted) = drive(
+            &mut ActivationStep::new(volume(), &session_at(7, 2)),
+            &device,
+            |n, bytes| {
+                if n == 0 {
+                    torn(first, bytes)
+                } else {
+                    Some(bytes)
+                }
+            },
+        );
+        assert_eq!(step, Action::Activated, "{first}, then the written unit");
+        assert_eq!(submitted, retried, "{first}, then the written unit");
+        for second in TORN {
             let device = media(CAPACITY);
             let (step, submitted) = drive(
                 &mut ActivationStep::new(volume(), &session_at(7, 2)),
                 &device,
-                |n, mut bytes| {
-                    if n >= failed {
-                        return Some(bytes);
-                    }
-                    match damage {
-                        "flipped" => bytes[RECORD_LEN / 2..].fill(0xA5),
-                        "short" => bytes.truncate(RECORD_LEN - 1),
-                        "long" => bytes.push(0),
-                        _ => return None,
-                    }
-                    Some(bytes)
+                |n, bytes| match n {
+                    0 => torn(first, bytes),
+                    1 => torn(second, bytes),
+                    _ => Some(bytes),
                 },
             );
-            assert_eq!(step, ended, "{failed} failed, {damage}");
             assert_eq!(
-                submitted,
-                [
-                    Command::Write { unit: 0 },
-                    Command::Read { unit: 0 },
-                    Command::Read { unit: 0 }
-                ],
-                "{failed} failed, {damage}"
+                step,
+                Action::Refused(Fault::Damaged(Damage::Torn)),
+                "{first}, then {second}"
+            );
+            assert_eq!(submitted, retried, "{first}, then {second}");
+        }
+    }
+    let other = VolumeId::new("vol-0fedcba9876543210").unwrap();
+    for foreign in [
+        Activation::of(volume(), &session_at(7, 3)),
+        Activation::of(volume(), &session_at(8, 2)),
+        Activation::of(other, &session_at(7, 2)),
+    ] {
+        let landed = encoded(foreign);
+        assert_ne!(foreign, own(), "premise, the record is another's");
+        assert_eq!(
+            Activation::decode(crc, &landed),
+            Ok(foreign),
+            "premise, the foreign record is whole"
+        );
+        for first in TORN {
+            let device = media(CAPACITY);
+            let (step, submitted) = drive(
+                &mut ActivationStep::new(volume(), &session_at(7, 2)),
+                &device,
+                |n, bytes| {
+                    if n == 0 {
+                        torn(first, bytes)
+                    } else {
+                        Some(landed.clone())
+                    }
+                },
+            );
+            assert_eq!(
+                step,
+                Action::Refused(Fault::Foreign(foreign)),
+                "{first}, then the record of {foreign:?}"
+            );
+            assert_eq!(
+                submitted, retried,
+                "{first}, then the record of {foreign:?}"
             );
         }
     }
-    let device = media(CAPACITY);
-    let (step, submitted) = drive(
-        &mut ActivationStep::new(volume(), &session_at(7, 2)),
-        &device,
-        |n, _| (n > 0).then(|| landed.clone()),
-    );
-    assert_eq!(step, Action::Refused(Fault::Foreign(foreign)));
-    assert_eq!(submitted.len(), 3);
     let mut magic = encoded(own());
     magic[0] = b'X';
     let invalid = resealed(magic);
@@ -273,7 +367,14 @@ fn activation_record_refuses_torn_and_invalid_records() {
         );
         assert_eq!(
             submitted,
-            [Command::Write { unit: 0 }, Command::Read { unit: 0 }],
+            [
+                Command::Write {
+                    unit: super::activation::UNIT
+                },
+                Command::Read {
+                    unit: super::activation::UNIT
+                }
+            ],
             "{name}"
         );
     }
@@ -327,7 +428,14 @@ fn foreign_records_refuse<S: Step>(new: impl Fn() -> S) {
         assert_eq!(step, Action::Refused(Fault::Foreign(foreign)));
         assert_eq!(
             submitted,
-            [Command::Write { unit: 0 }, Command::Read { unit: 0 }]
+            [
+                Command::Write {
+                    unit: super::activation::UNIT
+                },
+                Command::Read {
+                    unit: super::activation::UNIT
+                }
+            ]
         );
     }
 }

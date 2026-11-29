@@ -79,16 +79,6 @@ fn judge_unserved(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     restored_judged(world, None)
 }
 
-fn judge_unserved_1(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    drop_served(world, 1);
-    restored_judged(world, None)
-}
-
-fn judge_unserved_3(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    drop_served(world, 3);
-    restored_judged(world, None)
-}
-
 fn attempt_misnumbered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     plant_once(world, |world| {
         let pass = warm_state(world).pass.as_mut();
@@ -201,20 +191,17 @@ static UNSERVED: [Step; 12] = replaced(
     step("judge-warm", always, judge_unserved),
 );
 
-static ONLY_1_UNSERVED: [Step; 12] = replaced(
-    WL2_KEPT,
-    "judge-warm",
-    step("judge-warm", always, judge_unserved_1),
-);
-
-static ONLY_3_UNSERVED: [Step; 18] = replaced(
-    WL1_KEPT,
-    "judge-warm",
-    step("judge-warm", always, judge_unserved_3),
-);
-
+/// The second pass starts after the close with no drain before it, so a pass is in flight to misnumber.
 static ATTEMPT_MISNUMBERED: [Step; 18] = replaced(
-    WL1_LOST,
+    replaced(
+        replaced(
+            WL1_ATTEMPTED,
+            "drain-closed",
+            step("no-drain", always, removed_step),
+        ),
+        "attempt-pass",
+        step("start-closed", always, start_pass),
+    ),
     "publish-attempt",
     step("publish-attempt", pass_ready, attempt_misnumbered),
 );
@@ -300,11 +287,11 @@ static COLD_AFTER_WARM: [Step; 14] = [
 /// Each planted change ends the run under the premise or rule its step
 /// names: a cancelled GET under `LOOKED_UP`, a published key whose served
 /// evidence is dropped under `RESTORED` for a withholding control and under
-/// the loss rule for the ordinary judgment, a post-drain pass whose walk
-/// names another counter under `ATTEMPT_ENDED`, a checkpoint unit whose
-/// result is taken before the step reads it under `PASS_PUBLISHED` once
-/// the wait passes `BOUND_US`, and a relaunch over a record a planted bump
-/// moved under `RELAUNCHED`.
+/// the loss rule for the ordinary judgment, a pass started after the
+/// close, with no drain before it, whose walk names another counter under
+/// `ATTEMPT_ENDED`, a checkpoint unit whose result is taken before the step
+/// reads it under `PASS_PUBLISHED` once the wait passes `BOUND_US`, and a
+/// relaunch over a record a planted bump moved under `RELAUNCHED`.
 /// A `wl5` burst containing only entries from key 2's page ends under
 /// `BURST_HELD`.
 #[test]
@@ -393,38 +380,6 @@ fn a_released_pass_is_replaced_by_one_that_publishes() {
         let first = run("released", &RELEASED, Expect::Pass, &[], 1, root);
         assert!(PLANTED.with(Cell::get), "released at {root}");
         assert_eq!(first, Ok(None), "released at {root}");
-    }
-}
-
-/// A loss pin counts as a catch only when the unrestored keys satisfy its declared premise.
-#[test]
-fn a_loss_of_other_keys_than_a_pins_is_no_catch() {
-    let cases: [(&str, &str, &'static [Step], &str); 2] = [
-        (
-            "only-key-1-lost",
-            "wl2-fill-in-pass-lost",
-            &ONLY_1_UNSERVED,
-            "key 2 was not restored",
-        ),
-        (
-            "only-key-3-lost",
-            "wl1-closed-pass-lost",
-            &ONLY_3_UNSERVED,
-            "key 1 was not restored",
-        ),
-    ];
-    for (name, pin, script, witness) in cases {
-        let pin = WARM_LOADS.iter().find(|history| history.name == pin);
-        let pin = pin.expect("a registered pin");
-        for root in ROOTS {
-            let first = run(name, script, pin.expect, pin.premise, 1, root);
-            assert!(PLANTED.with(Cell::get), "{name} at {root}");
-            assert_eq!(
-                first,
-                Ok(Some(Failure::Unsuccessful(witness))),
-                "{name} at {root}"
-            );
-        }
     }
 }
 

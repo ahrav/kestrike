@@ -67,8 +67,10 @@ excluded classes.
   lanes        [{job, module, evidence}]: a lane's evidence directory with its `receipt.json`, credited by
                `scripts/verify-receipts.py credit --receipt --read-only`, which re-derives the receipt from the
                evidence where the lane recorded it and judges it at the revision against the committed catalog,
-               within LANE_TIMEOUT seconds, writing nothing. An evidence directory holding, at any depth, a symbolic
-               link, an entry that is neither a regular file nor a directory or a directory that cannot be listed, a
+               within LANE_TIMEOUT seconds, writing nothing. An evidence path that is itself a symbolic link, an
+               evidence directory holding, at any depth, a symbolic link, an entry that is neither a regular file nor
+               a directory, a regular file over hit-gate.py's READ_LIMIT bytes, a directory that cannot be listed,
+               more than its TREE_ENTRIES entries or a directory deeper than its TREE_DEPTH levels, a
                receipt naming an input by an absolute or `..` path, a receipt, catalog or `verify-receipts.py` that
                changes while the child runs, a run naming another catalog or Quint manifest, and a child that prints
                no report each credit no lane; the reason names the child's exit status and last stderr line. A lane's
@@ -641,17 +643,8 @@ class Judges:
         if lane_pins() != pinned:
             raise Refusal("the lane judge credits against the committed catalog and Quint manifest, not the ones "
                           "this run names")
+        gate.plain_tree(evidence, f"lane evidence {evidence!r}")
         root = Path(evidence).resolve()
-        if not root.is_dir():
-            raise Refusal(f"lane evidence {evidence!r} is no directory")
-        def unlisted(error):
-            raise Refusal(f"lane evidence {evidence!r} holds a directory that cannot be listed: {error}") from error
-
-        for directory, folders, files in os.walk(root, onerror=unlisted):
-            for entry in (Path(directory, name) for name in (*folders, *files)):
-                if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
-                    raise Refusal(f"lane evidence {evidence!r} holds {str(entry.relative_to(root))!r}, a symbolic "
-                                  "link or special file")
         data = gate.read_file(root / "receipt.json", f"lane receipt of {evidence!r}")
         receipt = gate.parse(data, f"lane receipt of {evidence!r}")
         names = receipt.get("inputs") if isinstance(receipt, dict) else None

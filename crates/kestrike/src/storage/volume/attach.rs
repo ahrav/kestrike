@@ -33,7 +33,7 @@ use super::read::{
     MAX_READ_AHEAD, RawRead, ReadOp, ReadRecord, ReadRefusal, ReadRefused, ReadSpan, ReadStatus,
     Sequence, Stage, ValidatedChunk,
 };
-use super::ready::SlotSet;
+use super::ready::{SlotSet, WaitingSet};
 use super::tick::{Submission, Unsubmitted};
 use super::write::WriteRecord;
 use crate::index::Key;
@@ -281,8 +281,9 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// The ready set contains read slots whose operations have tick work.
     /// A submit whose driver call unwound loses the volume; a tick that unwinds may leave its slot's bit set until the next tick, which visits every live record of the lost volume and clears it, and the unwound record ends at its deadline or at the first tick after the proven stop.
     pub(super) ready: SlotSet,
-    /// The read slots of an open volume whose operation holds a kept grant and whose last submit was [`Submission::Busy`]: a `Stage::Next` read, outside the ready set with its deadline under `next_deadline`, or a read whose command ahead found no room, which may also be in the ready set while it verifies.
-    pub(super) waiting: SlotSet,
+    /// The read slots of an open volume whose operation holds a kept grant and whose last submit was [`Submission::Busy`] or [`Submission::Deferred`], or which a tick left waiting with no submit: a `Stage::Next` read, outside the ready set with its deadline under `next_deadline`, or a read whose command ahead found no room, which may also be in the ready set while it verifies.
+    /// The set marks the members that wait for a command of the read share, and a read's first submit and a grant's submit wait behind the marked members alone; a member whose last submit found the share with room and waits for its sequence locator, a response buffer, the table or the device queue carries no mark until a tick finds every command of the share held.
+    pub(super) waiting: WaitingSet,
     /// Each read slot's copy of its header's chunk table, `max_chunks` entries per slot.
     pub(super) crcs: Box<[u32]>,
     /// Each read-response buffer's row of the verified checksums of the windows its chunk spans, `read_windows` entries per buffer, written when the chunk is handed off and read through [`chunk_crcs`](Self::chunk_crcs) while the chunk lives.
@@ -316,6 +317,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) minted_overflow: bool,
     /// A scan starts at `cursor`; each tick that serves, one with at least two spare output slots, a live read and work to do, advances `cursor` by one to rotate access to the budget, and every other tick leaves it.
     pub(super) cursor: u32,
+    /// The tick's waiting pass starts at `waiting_cursor`, which moves to the slot after each read the pass submits and stays on every other call, so the pass reaches every member of the waiting set within one round of it.
+    pub(super) waiting_cursor: u32,
     /// A lower bound on the deadlines of the records outside the ready set: every `Stage::Reading` record, every read waiting for a grant, every member of the waiting set and every record whose submit unwound; a tick at or past it visits every live record.
     pub(super) next_deadline: u64,
     /// Dropping the volume is a use of its storage and arena borrows.
@@ -327,10 +330,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// Attach derives the persistence profile from the driver's [`Disk::attach_facts`] and tiles the storage's metadata prefix in blocks of the profile's unit, every block qualifying. After a [`Storage::withdraw`](super::super::Storage::withdraw) the volume attaches `Withheld`, which suspends bootstrap command submission and keeps [`metadata_outcome`](Self::metadata_outcome) at `Bootstrapping`.
     /// The ticks authorized by the serving machine run the bootstrap ([`metadata_outcome`](Self::metadata_outcome)). It opens with the attach gate, which passes at once on the restart's fencing-boundary value an authority from [`ServingAuthority::restarted`](super::authority::ServingAuthority::restarted) carries, and otherwise, under a serving machine that holds a token, runs Register, type-2 Acquire and Report, the only commands before it, while the readiness stays `Detached`; the gate pass admits the driver's medium commands ([`Disk::admit_medium`]); a gate refusal ends the bootstrap `Unfenced` and closes admission, and a driver without reservation commands refuses `Unsupported`. After the gate passes the readiness moves to `Loading` and the ticks read root slot A, then B, and RESET both slots under the authority's [`Session`](super::super::Session), the slot without the highest root first, refusing typed when a slot is unreadable, unsupported or foreign, the slots disagree, or a valid root holds a generation at or above the session; with both slots invalid the volume waits for [`format`](Self::format).
-    /// An authority carrying a [`WarmSource`](super::warm::WarmSource) runs the warm bootstrap in place of the probes:
-    /// after the gate the ticks read the named slot and its suffix blocks through the metadata cells, install the load
-    /// and commit readiness with no root write, and attach charges the source's warm envelope to
-    /// `budget` beside the arrays.
+    /// An authority carrying a [`WarmSource`](super::warm::WarmSource) runs the warm bootstrap in place of the RESET:
+    /// after the gate the ticks probe root slot A, then B, and refuse `ForeignFormat` over a root pair of another
+    /// encoding version; over every other pair they read the named slot and its suffix blocks through the metadata
+    /// cells, install the load and commit readiness with no root write, and attach charges the source's warm
+    /// envelope to `budget` beside the arrays.
     /// Receives refuse `Bootstrapping` until the volume opens: both RESET roots are persisted, or the warm bootstrap committed allocation readiness with no root write. Fill reservations and builder promises refuse `Bootstrapping` until the readiness reaches `Live`, which a matching [`begin_replay`](Self::begin_replay) reaches over no restored binding and [`complete_replay`](Self::complete_replay) reaches after one. Every record a fill then writes carries the session in its header, which every read checks before exposing payload bytes (IDENTITY-BEFORE-BYTES).
     ///
     /// The volume's arrays and command table's metadata share one charge. Attach allocates bounded Report scratch after validation and chooses the crc32c mechanism once.
@@ -455,7 +459,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             write_held: 0,
             write_ends: 0,
             ready: SlotSet::new(read_ops),
-            waiting: SlotSet::new(read_ops),
+            waiting: WaitingSet::new(read_ops),
             crcs: vec![0; read_ops as usize * max_chunks as usize].into_boxed_slice(),
             window_crcs: vec![
                 0;
@@ -482,6 +486,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             #[cfg(test)]
             minted_overflow: false,
             cursor: 0,
+            waiting_cursor: 0,
             next_deadline: u64::MAX,
             _borrows: (BorrowUntilDrop::new(), BorrowUntilDrop::new()),
         })
@@ -641,7 +646,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // Saturating, so a sum past `usize` meets the envelope check, which refuses it.
         let arrays = [
             Records::<ReadRecord<'a>>::metadata_bytes(read_ops),
-            2usize.saturating_mul(SlotSet::metadata_bytes(read_ops)),
+            SlotSet::metadata_bytes(read_ops).saturating_add(WaitingSet::metadata_bytes(read_ops)),
             (read_ops as usize)
                 .saturating_mul(max_chunks as usize)
                 .saturating_mul(size_of::<u32>()),
@@ -811,12 +816,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(area)
     }
 
-    /// Begins a read of the object `lease` names and submits its first command, or keeps it waiting under a kept grant when the read share, the table or the device queue is full; the command reads whole windows from the record's first byte, ending early at the record's last device block, and carries its header.
+    /// Begins a read of the object `lease` names and submits its first command, or keeps it waiting under a kept grant when the read share, the table or the device queue is full or another read waits for a command of the read share; the command reads whole windows from the record's first byte, ending early at the record's last device block, and carries its header.
     /// Each later command waits for its own [`grant_read`](Self::grant_read), which submits it.
     ///
     /// The read consumes the lease: the layout check, the response buffer and a free operation record come first, then the lease ends into the operation, whose record takes over the lease's right on the slot while the lease's credit returns, then the record is stored and its first command submitted.
     /// A refusal before that hand-over returns the lease whole in [`ReadRefused::lease`].
-    /// A first submit refused because reads hold all `read_commands` slots, the table is full or the device queue is full returns the buffer to its pool and keeps the read waiting under a kept grant, with no buffer and no table slot, for a later [`poll_storage`](Self::poll_storage) to submit; any other refused first submit frees the record, returns the buffer to its pool and releases the right.
+    /// A first submit refused because reads hold all `read_commands` slots, another read waits for a command of the read share, the table is full or the device queue is full returns the buffer to its pool and keeps the read waiting under a kept grant, with no buffer and no table slot, for a later [`poll_storage`](Self::poll_storage) to submit in slot order from the waiting pass's cursor with every read that already waits; any other refused first submit frees the record, returns the buffer to its pool and releases the right.
     /// The key comes from the lease, which copied the key it was taken for, and the allocation, slot and incarnation from the lease's identity, fixed while a right is counted; the session is the slot's record generation, which `bind` sets to the volume's session and the restored install to the record's own, and the cache version is the slot's; the read predicate checks them and the header's session against the volume's session. The lengths and checksums come from the verified header.
     /// RAM matched the object by its fingerprint, so a first extent's header naming another key ends the read `Done { HeaderMismatch(Key) }` with no byte exposed and counts in [`VolumeReport::lookup_false_positives`].
     /// The operation's right keeps the object's extents and, for a sequence, its block, and is released on this thread once the operation's last command reached its terminal.
@@ -827,7 +832,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// In this order, each with the lease returned: `Lost`, `Closed` for a closed volume, one that has not passed its attach gate or an authority refusal, `ForeignLease`, `Closed` once the storage left its live phase, `Layout`, `PoolExhausted`, `OpsExhausted`; then a refusal of the first command other than a full read share, table or device queue, with the lease ended: `Lost` when it lost the volume, else `Submit` with the table's refusal.
+    /// In this order, each with the lease returned: `Lost`, `Closed` for a closed volume, one that has not passed its attach gate or an authority refusal, `ForeignLease`, `Closed` once the storage left its live phase, `Layout`, `PoolExhausted`, `OpsExhausted`; then a refusal of the first command other than a full read share, table or device queue or a read waiting for a command of the read share, with the lease ended: `Lost` when it lost the volume, else `Submit` with the table's refusal.
     pub fn read(
         &mut self,
         lease: ExtentLease<'s, P>,
@@ -863,11 +868,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Looks `key` up through `registration` and begins a read of the object it finds, as [`read`](Self::read) of the lookup's lease would, with the lookup's right handed straight to the read's record.
     /// The lookup reserves only the right, under `Credit::Read`: the read's operation record, one of the volume's `read_ops`, bounds the right in place of `L`.
-    /// The registration check runs first; then the lookup, with [`Registration::lookup`]'s order, charges and pinned interval, which ends before the read's checks; then [`read`](Self::read)'s checks in its order, `ForeignLease` aside, each refusal releasing the right; then the first command, which waits under a kept grant when the read share, the table or the device queue is full; any other refusal of it frees the record and releases the right.
+    /// The registration check runs first; then the lookup, with [`Registration::lookup`]'s order, charges and pinned interval, which ends before the read's checks; then [`read`](Self::read)'s checks in its order, `ForeignLease` aside, each refusal releasing the right; then the first command, which waits under a kept grant when the read share, the table or the device queue is full or another read waits for a command of the read share; any other refusal of it frees the record and releases the right.
     ///
     /// # Errors
     ///
-    /// `ForeignRegistration` before any step when `registration` is another storage's; `Lookup` with the lookup's refusal, never `LeaseLimit`; then `Read` with `Lost`, `Closed`, `Layout`, `PoolExhausted` or `OpsExhausted`, then the first command's `Lost` or `Submit` for a refusal other than a full read share, table or device queue, which leaves the read waiting as under [`read`](Self::read).
+    /// `ForeignRegistration` before any step when `registration` is another storage's; `Lookup` with the lookup's refusal, never `LeaseLimit`; then `Read` with `Lost`, `Closed`, `Layout`, `PoolExhausted` or `OpsExhausted`, then the first command's `Lost` or `Submit` for a refusal other than a full read share, table or device queue or a read waiting for a command of the read share, which leaves the read waiting as under [`read`](Self::read).
     pub fn read_key(
         &mut self,
         registration: &mut Registration<'s, P>,
@@ -1100,7 +1105,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// Stores the record of a read `admit` accepted, holding `right`, in the free slot `admit` confirmed, then submits its first command into `buffer`.
-    /// On a live volume, a full read share, table or device queue keeps the record in the waiting set with its grant retained and its deadline covered by `next_deadline`; any other refusal frees the record and its right, and a refusal that lost the volume returns `Lost`. A driver call that unwinds loses the volume and leaves the record stored, `unmapped`, and outside the ready set until a tick reaches its deadline or the first tick after a proven stop ends the record.
+    /// On a live volume, a full read share, table or device queue, or another read waiting for a command of the read share, keeps the record in the waiting set with its grant retained and its deadline covered by `next_deadline`; any other refusal frees the record and its right, and a refusal that lost the volume returns `Lost`. A driver call that unwinds loses the volume and leaves the record stored, `unmapped`, and outside the ready set until a tick reaches its deadline or the first tick after a proven stop ends the record.
     fn begin(
         &mut self,
         request: &RawRead,
@@ -1167,7 +1172,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if let Some((_, record)) = self.reads.slot_mut(slot) {
             record.expected.identity.key = request.key;
         }
-        match self.submit_read(slot, buffer) {
+        match self.submit_command(slot, buffer, false, true) {
             Ok(()) => {}
             Err(unsubmitted) if !self.is_lost() && unsubmitted.waits() => {
                 // The read waits for room outside the ready set, so its deadline joins the bound.
@@ -1175,7 +1180,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     record.granted = true;
                     self.next_deadline = self.next_deadline.min(record.deadline);
                 }
-                self.waiting.set(slot, true);
+                let share = matches!(unsubmitted, Unsubmitted::Behind) || self.share_full();
+                self.waiting.wait(slot, share);
                 self.report.reads_waited += 1;
             }
             Err(unsubmitted) => {
@@ -1230,7 +1236,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// An accepted command moves the record to `Reading` with the command, its token and its end as `next_chunk`.
     /// `next_deadline` is lowered to the record's deadline before the driver call, so a call that unwinds leaves the record `unmapped` and reachable by the tick at its deadline, which ends it `TimedOut`, or by the first tick after the proven stop.
     pub(super) fn submit_read(&mut self, slot: u32, buffer: Buffer<'a>) -> Result<(), Unsubmitted> {
-        self.submit_command(slot, buffer, false)
+        self.submit_command(slot, buffer, false, false)
     }
 
     /// Submits the next command of the read in `slot` into `buffer` ahead of its current command, which stays outstanding or verifying; the command waits in the record's `ahead` until the current one hands off.
@@ -1240,7 +1246,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         slot: u32,
         buffer: Buffer<'a>,
     ) -> Result<(), Unsubmitted> {
-        self.submit_command(slot, buffer, true)
+        self.submit_command(slot, buffer, true, false)
     }
 
     /// Whether the read in `slot` may submit a command ahead now: the volume reads ahead and is neither lost nor closed, the current command is outstanding or verifying with no submit of it unwinding, fewer than `read_ahead` commands are already ahead, and the record holds more to read.
@@ -1261,11 +1267,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 })
     }
 
+    /// Submits the read in `slot`'s next command into `buffer`, ahead of its current one when `ahead`; while a read waits for a command of the read share, a `first` command submits nothing here and joins the waiting set, whose members the tick's waiting pass submits in slot order from its own cursor.
     fn submit_command(
         &mut self,
         slot: u32,
         buffer: Buffer<'a>,
         ahead: bool,
+        first: bool,
     ) -> Result<(), Unsubmitted> {
         let authority = self
             .reads
@@ -1283,6 +1291,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 abandoned: self.table.report().abandoned,
             }
             .into());
+        }
+        if first && self.waiting.share() {
+            return Err(Unsubmitted::Behind);
         }
         let Some((_, record)) = self.reads.slot_mut(slot) else {
             return Err(Refusal::Closed.into());
@@ -1371,7 +1382,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(())
     }
 
-    /// Permits the live read `op` one more command: a read waiting for its grant submits that command in this call, as [`read`](Self::read) submits the first; on a volume that reads ahead, a read with its current command outstanding or being verified, more to read in its current or next extent and fewer than `read_ahead` commands ahead submits the next command ahead in this call, before or after its header verified; any other read keeps the grant for the tick that verifies and hands off its current command's chunks, within that tick's submit burst.
+    /// Permits the live read `op` one more command: a read waiting for its grant submits that command in this call, as [`read`](Self::read) submits the first; on a volume that reads ahead, a read with its current command outstanding or being verified, more to read in its current or next extent and fewer than `read_ahead` commands ahead submits the next command ahead in this call, before or after its header verified; either submit waits in the waiting set, as one refused as full does, while another read waits there for a command of the read share; a read whose own submit found the share with room, and which waits for its locator, a buffer, the table or the device queue, delays no grant; any other read keeps the grant for the tick that verifies and hands off its current command's chunks, within that tick's submit burst, where the command joins the waiting set while another read waits for a command of the read share.
     ///
     /// [`read`](Self::read) submits a read's first command, which carries its header, or keeps it waiting under a kept grant, and every later command needs its own grant; a read waiting for one holds no buffer and no table slot and stays outside the tick's work, so the caller bounds how many response buffers each read holds.
     /// A kept grant admits one command however many grants kept it, and a cancel or the delivery of the operation's `Done` clears it, so an ended operation submits nothing more.
@@ -1393,24 +1404,46 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let deadline = record.deadline;
         let kept = record.granted;
         record.granted = true;
-        if matches!(record.stage, Stage::Next) && !record.unmapped && !lost {
-            match self.submit_next(op.slot) {
+        let next = matches!(record.stage, Stage::Next) && !record.unmapped;
+        // While another read waits for a command of the read share, this grant's submit joins the waiting set for the tick's waiting pass.
+        let behind = self.waiting.share_other(op.slot);
+        if next && !lost {
+            let submission = if behind {
+                Submission::Busy
+            } else {
+                self.submit_next(op.slot)
+            };
+            match submission {
                 Submission::Submitted => self.waiting.set(op.slot, false),
                 // The read waits for room outside the ready set, so its deadline joins the bound.
-                Submission::Busy | Submission::Deferred => {
+                Submission::Busy => {
                     self.next_deadline = self.next_deadline.min(deadline);
-                    self.waiting.set(op.slot, true);
+                    self.waiting.wait(op.slot, behind || self.share_full());
+                }
+                Submission::Deferred => {
+                    self.next_deadline = self.next_deadline.min(deadline);
+                    self.waiting.wait(op.slot, false);
                 }
                 Submission::Ended => {
                     self.waiting.set(op.slot, false);
                     self.ready.set(op.slot, true);
                 }
             }
-        } else if !lost
-            && self.can_read_ahead(op.slot)
-            && let Submission::Busy | Submission::Deferred = self.submit_next_ahead(op.slot)
-        {
-            self.waiting.set(op.slot, true);
+        } else if !lost && self.can_read_ahead(op.slot) {
+            let submission = if behind {
+                Submission::Busy
+            } else {
+                self.submit_next_ahead(op.slot)
+            };
+            match submission {
+                Submission::Busy => self.waiting.wait(op.slot, behind || self.share_full()),
+                Submission::Deferred => self.waiting.wait(op.slot, false),
+                // The emptiness check runs here, so a grant on a volume with no waiting read makes no call to the set.
+                Submission::Submitted if self.waiting.any() => self.waiting.set(op.slot, false),
+                // The refusal reports no full share, so the read keeps its grant in the set outside the share subset.
+                Submission::Ended => self.waiting.unshare(op.slot),
+                Submission::Submitted => {}
+            }
         }
         Ok(if kept { Grant::Merged } else { Grant::Added })
     }

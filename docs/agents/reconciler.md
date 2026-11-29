@@ -39,12 +39,13 @@ kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
   leaves that tick's shards `Unobserved` and names the failed check on
   standard error. The loop admits a reread directory when it repeats the
   one it last admitted, with the same listing (hosts, shards, `zone_hold`
-  and `host_roles_max`) and the same report keys at the same `version`, or
-  its successor: a higher `version` that keeps every host it listed, with
-  its instance and zone, and every retired host retired. A report key edit
-  at the same `version` is therefore refused like a listing edit; at a
-  higher `version` it is admitted, and the loop forgets the report state of
-  each host whose key changed. Otherwise the tick reads `Unobserved` with
+  and `host_roles_max`) and the same report and request keys at the same
+  `version`, or its successor: a higher `version` that keeps every host it
+  listed, with its instance and zone, and every retired host retired. A
+  report or request key edit at the same `version` is therefore refused like
+  a listing edit; at a higher `version` it is admitted, and the loop forgets
+  the report state of each host whose report key changed. A request key
+  change alone keeps the host's report state. Otherwise the tick reads `Unobserved` with
   source `Succession`, reads no store record, and names the refusal on
   standard error by its check, and its host where it has one, as
   `refused by succession (Version)` or
@@ -134,12 +135,14 @@ that cap, and the status's `cap_below` reports a shard count above it.
 
 ## Directory file
 
-One JSON object, `"format": 1`, private to the service's user (owner-only
+One JSON object, `"format": 2`, private to the service's user (owner-only
 permissions), since it holds keys. It lists `version`, `zone`, `zone_hold`,
 `host_roles_max`, `hosts` (`host`, `instance`, `zone`, `partition`,
 `color`, `state` as `active`, `draining` or `retired`), `shards` (`shard`,
-`layout`) and `report_keys` (`host`, `key` as 64 lowercase hexadecimal
-digits): the report key of every listed host and no other kind of key. Its
+`layout`), `report_keys` and `request_keys` (each `host`, `key` as 64
+lowercase hexadecimal digits): the report key and the planned-request key of
+every listed host, and no other kind of key. A file of format 1, which holds
+report keys alone, is refused by its format. Its
 `zone` must be the configuration's. The directory checks of
 `zone_loop::directory` apply. An error about the file quotes none of its
 text: a parse error names the line and column, and for a missing or repeated
@@ -232,7 +235,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 2`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 3`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -246,7 +249,10 @@ The files:
   host verdicts), `complete`, `unnamed_volumes` (the count of listed
   volumes that read impaired or lost, hold a record short of retired and
   are named by no shard the tick read, `null` when the tick holds no
-  count), and `client` with `store_alarm`. Per shard:
+  count), `gate` (the deploy gate's `state` and `reason` under their
+  variant names in `crates/kestrike/src/failover/rollout/gate.rs`,
+  `null` while the loop's deploy phase is not open, which this service never
+  opens), and `client` with `store_alarm`. Per shard:
   `shard`, `state` with its fields (`need`, `phase`, `host` for
   `Enrolling`; `phase` and `volume` for `Replacing`; `source` and `error`
   for `Unobserved`), `blocker`, `closed` (for a shard that reads `Closed`
@@ -289,21 +295,41 @@ document with no shard rows; once a directory is admitted, a refused
 reread marks its shards `Unobserved`.
 
 For the store source the warm-up hold waits for a tick on which the store
-answered every read, and stored bytes that do not decode count as an
+answered every read the plan uses. A volume-record read of the
+unnamed-volume count (`unnamed_volumes`) that the store leaves unanswered
+clears the store flag and reads the count null, and the hold can still end
+on that tick. An absent record of a shard's active, spare or
+later-generation replacement volume counts as an answer and leaves that
+shard `Unobserved` with source `Store`, an `Absent` error and the blocker
+`StoreUnavailable`, and stored bytes that do not decode count as an
 answer. A shard record, or a shard's own volume record or replacement
 receipt, whose stored bytes do not decode leaves that shard `Unobserved`
 with source `Store`, a `Codec` error and the blocker `StoreUnavailable`;
-`complete` omits `store` on that tick, and the hold still ends. A
+`complete` omits `store` on that tick, and the read meets the store's part
+of the warm-up rule, while the settle time and the other sources still
+apply. A shard record is the exception at or below the version the store
+client's watermark holds for it, such as an older version a stale read
+returns, and the mark outlasts a restart, since `run` reloads the
+watermark: bytes there that do not decode are a
+regression (WATERMARK in `crates/kestrike/src/storage/store/client.rs`).
+That shard's error reads `Regression(Value(...))`, the client withdraws,
+every later read returns `Withdrawn`, and the run exits 3 after the tick.
+Volume records, receipts and the census hold no mark and read `Codec`. A
 looked-up volume record, or the reread receipt of a shard the directory
 omits, that does not decode leaves every shard read and `store` in
 `complete`. The volume whose record does not decode counts nothing beside
 a loss, and no lost active volume earns a new decision while the record
 or receipt stays undecodable. An undecided loss reads `LossUnconfirmed`.
-A loss confirmed on an earlier tick reads `ReplacementHeld`
+On a shard with no retirement request and no receipt of a later
+generation, a loss confirmed on an earlier tick reads `ReplacementHeld`
 (`ReplacementExhausted` when no later generation remains) while the tick
 still counts another impaired volume, and `LossUnconfirmed` on a tick
-that counts none. A read the store did not answer, a withdrawn store
-client and a census that does not decode keep the hold.
+that counts none. A retirement request reads `RetirementRequested` first,
+and a receipt of a later generation reads `ReplacementHeld` while it is
+held and `Replacing` while it is not, whatever the tick counts. A read the
+store did not answer, a withdrawn store client and a census that does not
+decode count as no answer: they hold warm-up until a tick on which the
+store answers, and after such a tick they do not restore the hold.
 
 The stock `status-absent` alarm of
 `crates/kestrike/src/failover/report/alarms.json` reads a zone's status

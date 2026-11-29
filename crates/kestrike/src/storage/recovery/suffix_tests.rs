@@ -2,15 +2,22 @@
 //! is encoded from its retained payload to the same bytes on every attempt, the tenure's capacity follows the
 //! settled floor, and a chain of tenures replays each suffix in ancestry order under seeded schedules of fills,
 //! replacements, evictions, publishes, lost writes, crashes, stale landings and block damage.
+//!
+//! The reuse rule over the log's positions and durable prefix: `reusable` returns a retired slot only when its word
+//! counts no right and, while admission is open, only once the block naming its record lies inside the durable
+//! prefix, also for a position a retirement left through `JournalHold::retire` and judged against the journal's
+//! prefix word.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::capture::CaptureEntry;
 use super::delta::{Cause, Identity, Record, UNIT_LEN, decode, identity_of, room};
 use super::delta_replay::{PLANT, Plant, SuffixLoad, replay};
 use super::delta_tests::{SESSION, block, remove, shard, wide};
-use super::durable::{LSN_LIMIT, position, reusable};
+use super::durable::{LSN_LIMIT, NO_RECORD, UNSTAGED, position, reusable};
 use super::suffix::*;
+use super::{JournalHold, JournalWords, PARKED_EPOCH};
 use crate::failover::records::{Layout, Suffix};
 use crate::storage::extent::ExtentLocator;
 use crate::storage::record::Crc32c;
@@ -34,7 +41,7 @@ pub(crate) fn take(log: &mut SuffixLog) -> Option<(u64, Box<[u8; UNIT_LEN]>)> {
 /// A layout whose delta region holds `blocks` blocks.
 fn layout(blocks: u64) -> Layout {
     Layout {
-        units: 1 + blocks,
+        units: crate::failover::records::FIRST_SLOT_UNIT + blocks,
         slots: 0,
         slot_units: 0,
         entries: 0,
@@ -401,35 +408,287 @@ fn a_successor_of_an_exhausted_predecessor_admits_mutations_after_its_first_sett
     assert_eq!(log.reserved(), 16);
 }
 
+/// A log with admission open over a 20-block region whose tenure starts at LSN `start` and is reserved to
+/// `reserved`, with nothing durable past the start.
+fn open_at(start: u64, reserved: u64) -> SuffixLog {
+    let log = open(start, reserved, 20);
+    assert!(log.is_open(), "premise: the log opens at {start}");
+    assert_eq!(
+        log.durable(),
+        start,
+        "premise: the prefix starts at the tenure's first LSN"
+    );
+    log
+}
+
+/// Appends the eviction of the resident of `slot` and returns the position the removed slot waits for.
+fn removal(log: &mut SuffixLog, slot: usize) -> u64 {
+    let resident = wide(slot, slot as u64, 1);
+    log.append(0, &remove(&resident, Cause::Evict))
+        .expect("premise: the log admits the removal")
+}
+
+/// While admission is open, a removed slot with no right left is refused while its block is appended, sealed and
+/// submitted, and admitted once the block is written and the prefix has passed it. Two records of one block wait for
+/// the same write, and so does a word that names the highest record index in that block. A REPLACE spanning blocks
+/// holds its slot until its last block is durable. Each holds for a tenure starting at LSN 0 and at LSN 7, reserved
+/// to the tenure's capacity, and at LSN 7 also reserved below it.
 #[test]
 fn a_removed_slot_returns_its_units_only_after_its_last_block_is_durable() {
-    let mut log = open(7, 20, 20);
-    let x = wide(0, 0, 1);
-    let held = log.append(0, &remove(&x, Cause::Evict)).unwrap();
-    assert_eq!(held, position(7, 0));
-    assert!(!reusable(0, held, log.durable(), false));
-    log.seal_cut();
-    let (lsn, _) = take(&mut log).unwrap();
-    assert!(
-        !reusable(0, held, log.durable(), false),
-        "an outstanding write holds"
+    for (start, reserved) in [(0, 20), (7, 20), (7, 27)] {
+        let mut log = open_at(start, reserved);
+        let first = removal(&mut log, 0);
+        let second = removal(&mut log, 1);
+        assert_eq!(
+            (first, second),
+            (position(start, 0), position(start, 0)),
+            "premise: both removals wait for the tenure's first block"
+        );
+        let held = |log: &SuffixLog| {
+            [first, second, position(start, u32::MAX)]
+                .map(|at| reusable(0, at, log.durable(), false))
+        };
+        assert_eq!(
+            held(&log),
+            [false; 3],
+            "start {start}: an appended record's slot returned"
+        );
+        log.seal_cut();
+        assert_eq!(
+            held(&log),
+            [false; 3],
+            "start {start}: a sealed block's slot returned"
+        );
+        let (lsn, _) = take(&mut log).expect("premise: the sealed block is handed to its writer");
+        assert_eq!(
+            lsn, start,
+            "premise: the block submitted is the removals' block"
+        );
+        assert_eq!(
+            held(&log),
+            [false; 3],
+            "start {start}: a slot returned while its block's write was outstanding"
+        );
+        let before = log.durable();
+        log.written(lsn);
+        assert_eq!(
+            (before, log.durable()),
+            (start, start + 1),
+            "premise: the write moves the prefix past the block"
+        );
+        assert_eq!(
+            held(&log),
+            [true; 3],
+            "start {start}: a slot stayed held after its block was written"
+        );
+        // A REPLACE spanning blocks holds its slot until its last block is durable.
+        let replace = Record::Replace {
+            old: identity_of(&wide(0, 0, 1)),
+            cause: Cause::Evict,
+            new: wide(1, 8, 700),
+        };
+        let last = log.append(0, &replace).unwrap();
+        assert!(
+            last >> 32 > start + 1,
+            "the record ends past its first block"
+        );
+        log.seal_cut();
+        while let Some((lsn, _)) = take(&mut log) {
+            assert!(!reusable(0, last, log.durable(), false));
+            log.written(lsn);
+        }
+        assert!(reusable(0, last, log.durable(), false));
+    }
+}
+
+/// With three removals in three consecutive blocks, at every prefix the writer reaches a slot is admitted exactly
+/// when its block's LSN lies below the prefix: refused with the prefix below its block and at its block, admitted
+/// with the prefix past it.
+#[test]
+fn a_slot_is_admitted_exactly_when_its_block_lies_below_the_prefix() {
+    let start = 7;
+    let mut log = open_at(start, start + 20);
+    let waits: Vec<u64> = (0..3)
+        .map(|slot| {
+            let at = removal(&mut log, slot);
+            log.seal_cut();
+            at
+        })
+        .collect();
+    let blocks: Vec<u64> = waits.iter().map(|at| at >> 32).collect();
+    assert_eq!(
+        blocks,
+        [start, start + 1, start + 2],
+        "premise: one removal per block"
     );
-    log.written(lsn);
-    assert!(reusable(0, held, log.durable(), false));
-    // A REPLACE spanning blocks holds its slot until its last block is durable.
-    let replace = Record::Replace {
-        old: identity_of(&x),
-        cause: Cause::Evict,
-        new: wide(1, 8, 700),
-    };
-    let last = log.append(0, &replace).unwrap();
-    assert!(last >> 32 > 8, "the record ends past its first block");
-    log.seal_cut();
-    while let Some((lsn, _)) = take(&mut log) {
-        assert!(!reusable(0, last, log.durable(), false));
+
+    let mut seen = Vec::new();
+    loop {
+        let prefix = log.durable();
+        let admitted: Vec<bool> = waits
+            .iter()
+            .map(|&at| reusable(0, at, prefix, false))
+            .collect();
+        seen.push((prefix, admitted));
+        let Some((lsn, _)) = take(&mut log) else {
+            break;
+        };
         log.written(lsn);
     }
-    assert!(reusable(0, last, log.durable(), false));
+
+    let expected: Vec<(u64, Vec<bool>)> = (start..=start + 3)
+        .map(|prefix| (prefix, blocks.iter().map(|&lsn| lsn < prefix).collect()))
+        .collect();
+    assert_eq!(
+        seen, expected,
+        "(prefix, admitted per slot) at each prefix the writer reached"
+    );
+}
+
+/// A returned slot holds no right: a positive count refuses whatever the position, the prefix and admission say.
+#[test]
+fn any_right_left_refuses_the_return() {
+    let mut log = open_at(7, 27);
+    let durable = removal(&mut log, 0);
+    log.seal_cut();
+    let (lsn, _) = take(&mut log).expect("premise: the sealed block is handed to its writer");
+    log.written(lsn);
+    let waiting = removal(&mut log, 1);
+    let prefix = log.durable();
+    assert!(
+        reusable(0, durable, prefix, false),
+        "premise: at no right the durable removal's slot returns"
+    );
+
+    let mut returned = Vec::new();
+    for refs in [1, 2, u64::MAX] {
+        for at in [NO_RECORD, durable, waiting] {
+            for closed in [false, true] {
+                for prefix in [0, prefix, u64::MAX] {
+                    if reusable(refs, at, prefix, closed) {
+                        returned.push((refs, at, prefix, closed));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        returned.is_empty(),
+        "(refs, position, prefix, closed) of each return with a right left: {returned:?}"
+    );
+}
+
+/// At no right, a slot that waits on no block returns at any prefix, and once admission is closed every position
+/// returns: one whose block is not written, the highest position, the reserved word and the parked markers. While
+/// admission is open the reserved word and the parked markers are refused at every prefix a log can reach, the
+/// highest being one past `LSN_LIMIT`.
+#[test]
+fn no_record_and_closed_admission_admit_and_reserved_words_wait_while_open() {
+    let mut log = open_at(7, 27);
+    let waiting = removal(&mut log, 0);
+    let prefix = log.durable();
+    assert!(
+        !reusable(0, waiting, prefix, false),
+        "premise: the removal's block is not durable"
+    );
+    let prefixes = [0, prefix, u64::MAX];
+
+    let no_record: Vec<bool> = prefixes
+        .iter()
+        .map(|&prefix| reusable(0, NO_RECORD, prefix, false))
+        .collect();
+    assert_eq!(no_record, [true; 3], "a slot waiting on no block was held");
+
+    let reserved = [UNSTAGED, PARKED_EPOCH[0], PARKED_EPOCH[1]];
+    let last = position(LSN_LIMIT, u32::MAX);
+    let mut held_closed = Vec::new();
+    for at in [waiting, last, NO_RECORD].into_iter().chain(reserved) {
+        for prefix in prefixes {
+            if !reusable(0, at, prefix, true) {
+                held_closed.push((at, prefix));
+            }
+        }
+    }
+    assert!(
+        held_closed.is_empty(),
+        "(position, prefix) of each slot held after admission closed: {held_closed:?}"
+    );
+
+    let mut returned_open = Vec::new();
+    for at in reserved {
+        for prefix in [0, prefix, LSN_LIMIT, LSN_LIMIT + 1] {
+            if reusable(0, at, prefix, false) {
+                returned_open.push((at, prefix));
+            }
+        }
+    }
+    assert!(
+        returned_open.is_empty(),
+        "(position, prefix) of each reserved word returned while admission was open: {returned_open:?}"
+    );
+}
+
+/// A retirement recorded through `JournalHold::retire` leaves the suffix position in the slot's word, or `NO_RECORD`
+/// when it waits on no block, whatever the word held before. Service then judges those words against the journal's
+/// prefix word, which starts at zero and which the volume's tick raises to the log's durable prefix: the slot that
+/// waits on no block returns at once, and the removed slot returns only after its block is written and the prefix
+/// is published.
+#[test]
+fn a_retirement_leaves_its_position_in_the_slots_word_and_service_judges_it_against_the_prefix_word()
+ {
+    for start in [0, 7] {
+        let mut log = open_at(start, start + 20);
+        let waiting = removal(&mut log, 0);
+        let positions = [0x55, 0x55].map(AtomicU64::new);
+        let words = JournalWords::default();
+        let mut hold = JournalHold {
+            positions: &positions,
+            words: &words,
+        };
+        hold.retire(0, Some(waiting), None);
+        hold.retire(1, None, None);
+        assert_eq!(
+            (hold.position(0), hold.position(1)),
+            (waiting, NO_RECORD),
+            "start {start}: the words a retirement leaves"
+        );
+        let service = |hold: &JournalHold<'_>| {
+            let prefix = words.prefix.load(Ordering::Acquire);
+            [0, 1].map(|slot| reusable(0, hold.position(slot), prefix, false))
+        };
+
+        assert_eq!(
+            service(&hold),
+            [false, true],
+            "start {start}: at the prefix word's initial zero"
+        );
+        words.prefix.store(log.durable(), Ordering::Release);
+        assert_eq!(
+            service(&hold),
+            [false, true],
+            "start {start}: at the prefix published before the block's write"
+        );
+        log.seal_cut();
+        let (lsn, _) = take(&mut log).expect("premise: the sealed block is handed to its writer");
+        log.written(lsn);
+        assert_eq!(
+            service(&hold),
+            [false, true],
+            "start {start}: before the tick published the written block"
+        );
+        words.prefix.store(log.durable(), Ordering::Release);
+        assert_eq!(
+            service(&hold),
+            [true, true],
+            "start {start}: at the prefix published after the block's write"
+        );
+        hold.release(0);
+        assert_eq!(
+            hold.position(0),
+            NO_RECORD,
+            "start {start}: a returned slot's word"
+        );
+    }
 }
 
 /// A log in steady state allocates nothing for records whose extents lie in ascending order: a written block's
@@ -992,8 +1251,8 @@ fn a_b_c_chain_replays_each_tenures_suffix_in_ancestry_order_under_random_schedu
 
 /// An append whose last block would lie `uncertified` blocks past the certified end refuses before its
 /// acknowledgment with nothing changed, after the reserved end and before the queue; a certify raises the end only
-/// up to the durable prefix, so the write and the store's certify together clear it, and a durable prefix alone
-/// does not.
+/// up to the durable prefix, so a certify before the write certifies nothing, the write and the store's certify
+/// after it together clear the backlog, and a durable prefix alone does not.
 #[test]
 fn the_uncertified_backlog_refuses_before_acknowledgment_and_a_certify_clears_it() {
     let limits = SuffixLimits {
@@ -1008,9 +1267,15 @@ fn the_uncertified_backlog_refuses_before_acknowledgment_and_a_certify_clears_it
         log.seal_cut();
     }
     refused(&mut log, 0, &insert(0, 6), SuffixRefusal::Uncertified);
+    log.certified(6);
     let (lsn, _) = take(&mut log).unwrap();
     log.written(lsn);
     assert_eq!(log.durable(), 5);
+    assert_eq!(
+        log.recorded().certified,
+        4,
+        "a certify before the write and a durable prefix alone certify nothing"
+    );
     refused(&mut log, 0, &insert(0, 6), SuffixRefusal::Uncertified);
     log.certified(9);
     assert_eq!(
@@ -1019,7 +1284,7 @@ fn the_uncertified_backlog_refuses_before_acknowledgment_and_a_certify_clears_it
         "a certified end never passes the durable prefix"
     );
     assert_eq!(log.append(0, &insert(0, 6)), Ok(position(6, 0)));
-    log.seal_cut();
+    assert_eq!(log.seal_cut(), 7);
     refused(&mut log, 0, &insert(0, 7), SuffixRefusal::Uncertified);
     // Reserved precedes the uncertified bound: at the reserved end the reserved refusal names the cure.
     let mut tight = opened((limits, 20), (4, 6), 4);
@@ -1041,6 +1306,102 @@ fn the_uncertified_backlog_refuses_before_acknowledgment_and_a_certify_clears_it
         4,
     );
     assert!(!closed.is_open());
+}
+
+/// The first LSN of the tenure the certify tests open.
+const BACKLOG_START: u64 = 4;
+
+/// An open log of a 20-block region with an uncertified bound of two blocks, whose blocks `BACKLOG_START` and
+/// `BACKLOG_START + 1` each hold one record and are sealed and unwritten: the durable prefix and the certified end
+/// stand at `BACKLOG_START` and the head two blocks above them, so the next append is refused `Uncertified`.
+fn backlogged() -> SuffixLog {
+    let limits = SuffixLimits {
+        uncertified: 2,
+        queue_blocks: 8,
+        ..LIMITS
+    };
+    let mut log = opened((limits, 20), (BACKLOG_START, 20), BACKLOG_START);
+    for lsn in BACKLOG_START..BACKLOG_START + 2 {
+        assert_eq!(log.append(0, &insert(0, lsn)), Ok(position(lsn, 0)));
+        assert_eq!(log.seal_cut(), lsn + 1);
+    }
+    assert_eq!(
+        (log.durable(), log.recorded().certified, log.head()),
+        (BACKLOG_START, BACKLOG_START, BACKLOG_START + 2)
+    );
+    log
+}
+
+/// Appends a record at the head and asserts that the uncertified bound refuses it with the whole log unchanged.
+fn refused_uncertified(log: &mut SuffixLog) {
+    let head = log.head();
+    refused(log, 0, &insert(0, head), SuffixRefusal::Uncertified);
+}
+
+/// Hands the next waiting block to its writer and takes its persisted write.
+fn write_next(log: &mut SuffixLog) -> u64 {
+    let (lsn, _) = take(log).expect("a sealed block waits");
+    log.written(lsn);
+    lsn
+}
+
+/// With no block written, a certify at the head, at one block above the durable prefix and at `u64::MAX` each
+/// leave the certified end at the durable prefix, and the refused append stays refused.
+#[test]
+fn a_certify_above_the_durable_prefix_stops_at_the_durable_prefix() {
+    let mut log = backlogged();
+    refused_uncertified(&mut log);
+    for end in [log.head(), BACKLOG_START + 1, u64::MAX] {
+        log.certified(end);
+        assert_eq!(
+            log.recorded().certified,
+            BACKLOG_START,
+            "a certify at {end} stops at the durable prefix {BACKLOG_START}"
+        );
+        assert_eq!(log.durable(), BACKLOG_START);
+        refused_uncertified(&mut log);
+    }
+}
+
+/// Once the certified end stands at the durable prefix, a certify at or below it leaves the whole log unchanged.
+#[test]
+fn a_certify_with_a_lower_end_changes_nothing() {
+    let mut log = backlogged();
+    assert_eq!(write_next(&mut log), BACKLOG_START);
+    log.certified(u64::MAX);
+    assert_eq!(log.recorded().certified, BACKLOG_START + 1);
+    let before = format!("{log:?}");
+    for end in [BACKLOG_START + 1, BACKLOG_START, 0] {
+        log.certified(end);
+        assert_eq!(
+            format!("{log:?}"),
+            before,
+            "a certify at {end} changes nothing"
+        );
+    }
+}
+
+/// With both waiting blocks written the durable prefix is `BACKLOG_START + 2`, and a certify at
+/// `BACKLOG_START + 1` raises the certified end to `BACKLOG_START + 1`, which admits exactly one more block.
+#[test]
+fn a_certify_below_the_durable_prefix_stops_at_its_end() {
+    let mut log = backlogged();
+    let head = log.head();
+    assert_eq!(write_next(&mut log), BACKLOG_START);
+    assert_eq!(write_next(&mut log), BACKLOG_START + 1);
+    assert_eq!(log.durable(), BACKLOG_START + 2);
+    log.certified(BACKLOG_START + 1);
+    assert_eq!(
+        log.recorded().certified,
+        BACKLOG_START + 1,
+        "a certify at {} stops there, below the durable prefix {}",
+        BACKLOG_START + 1,
+        BACKLOG_START + 2
+    );
+    // The bound of two blocks above the certified end admits exactly one more block.
+    assert_eq!(log.append(0, &insert(0, head)), Ok(position(head, 0)));
+    assert_eq!(log.seal_cut(), head + 1);
+    refused_uncertified(&mut log);
 }
 
 /// The handoff is due once the head lies within the margin of the tenure's `start + J`, the bound only a new
@@ -1075,7 +1436,7 @@ fn handoff_is_due_within_margin_of_start_plus_j() {
 }
 
 /// The writer's view: a sealed block is pending until taken, idle holds only with no record, and LSN `L` lies at
-/// prefix unit `1 + K·S + L mod J`; a never-opened log names no unit.
+/// prefix unit `9 + K·S + L mod J`; a never-opened log names no unit.
 #[test]
 fn a_sealed_block_is_pending_until_taken_at_its_prefix_unit() {
     let mut log = open(3, 20, 5);
@@ -1089,8 +1450,13 @@ fn a_sealed_block_is_pending_until_taken_at_its_prefix_unit() {
     assert!(log.pending());
     let (lsn, _) = take(&mut log).unwrap();
     assert!(!log.pending() && !log.idle(), "the write is outstanding");
-    assert_eq!(log.unit(lsn), Some(1 + 3));
-    assert_eq!(log.unit(7), Some(1 + 2), "LSN 7 reuses the unit of LSN 2");
+    let first = crate::failover::records::FIRST_SLOT_UNIT;
+    assert_eq!(log.unit(lsn), Some(first + 3));
+    assert_eq!(
+        log.unit(7),
+        Some(first + 2),
+        "LSN 7 reuses the unit of LSN 2"
+    );
     log.written(lsn);
     assert!(log.idle());
     assert_eq!(SuffixLog::default().unit(0), None);

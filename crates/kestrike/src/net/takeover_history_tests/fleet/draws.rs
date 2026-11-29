@@ -58,8 +58,15 @@ pub(crate) const ACTORS: Site = Site {
     site: 8,
 };
 
-const SITES: [Site; 8] = [
-    OWNER, STANDBY, NEXT, NEIGHBOUR, ROUND, OBJECT, RECONCILER, ACTORS,
+/// The kind and the target of each fault round of a drawn script (`cycles::draw`).
+pub(crate) const EPISODE: Site = Site {
+    domain: Domain::Workload,
+    actor: SCHEDULE,
+    site: 9,
+};
+
+const SITES: [Site; 9] = [
+    OWNER, STANDBY, NEXT, NEIGHBOUR, ROUND, OBJECT, RECONCILER, ACTORS, EPISODE,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +77,7 @@ pub(crate) enum Tag {
     Round = 3,
     Object = 4,
     Actor = 5,
+    Kind = 6,
 }
 
 pub(crate) fn candidate(tag: Tag, value: u64) -> Candidate {

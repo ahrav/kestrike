@@ -26,7 +26,7 @@ use super::predicate::accepts;
 pub(super) const HEADER_MAGIC: u64 = u64::from_le_bytes(*b"IMGCREC1");
 
 /// The only header version this code writes or accepts.
-pub(super) const HEADER_VERSION: u32 = 3;
+pub(crate) const HEADER_VERSION: u32 = 3;
 
 /// The crc32c register after [`HEADER_VERSION`]'s bytes from the initial register, where the context crc starts: [`seal_header`] writes that version, and `claimed_layout` accepts a header only at that version.
 const VERSION_REGISTER: u32 = register_after(!0, &HEADER_VERSION.to_le_bytes());

@@ -27,7 +27,9 @@ pub enum ReservationLimitsError {
 
 impl ReservationLimits {
     /// Validates `N_reg` in `1..=65535`, `N_resv >= 2`, and positive owner-clock deadlines.
-    /// Each table retains `N_resv` buffers and slots. Report storage is `64 + 64 * N_reg` bytes.
+    /// Each table retains `N_resv` buffers and slots. Report storage is `64 + 64 * (N_reg + 1)` bytes: the header,
+    /// `N_reg` rows and one row above the bound, which holds the own Register beside a full table or another host's
+    /// registration above it ([`parse_above_bound`]).
     ///
     /// # Errors
     ///
@@ -48,8 +50,8 @@ impl ReservationLimits {
             return Err(ReservationLimitsError::Deadline);
         }
         let bytes = registrants
-            .checked_mul(64)
-            .and_then(|entries| entries.checked_add(64))
+            .checked_add(2)
+            .and_then(|rows| rows.checked_mul(64))
             .ok_or(ReservationLimitsError::Registrants)?;
         Ok(Self {
             registrants,
@@ -514,7 +516,8 @@ pub enum ReportError {
     DuplicateOwnHostId { records: u32 },
     /// The record with the own host ID carries a key other than the volume's.
     OwnHostIdKey,
-    /// A reservation type other than None (0) or Exclusive Access (2).
+    /// A reservation type other than None (0) or Exclusive Access (2): a type NVMe defines (1, 3 to 6) or a value it
+    /// reserves (7 to 255).
     ReservationType(u8),
     /// The header exceeds the configured registrant bound; entries establish nothing.
     Inconclusive { regctl: u32 },
@@ -531,10 +534,13 @@ impl ReportError {
     /// [`NotSole::ForeignRegistrant`]. A header count above the registrant bound, which is at least one, counts a
     /// second registrant: [`NotSole::Excess`]. A second record with the own host ID, or the own host ID under another
     /// key, is an alias of the own attachment: [`NotSole::DuplicateOwnRecord`]. A length, width or validation refusal
-    /// is [`NotSole::Unreadable`].
+    /// is [`NotSole::Unreadable`]. A reservation type NVMe defines other than Exclusive Access shows the reservation
+    /// held under that type: [`NotSole::ReservationType`]. A reserved type value is no observation of the
+    /// reservation: [`NotSole::Unreadable`].
     pub fn refusal(self) -> NotSole {
         match self {
-            Self::ReservationType(_) => NotSole::ReservationType,
+            Self::ReservationType(1..=6) => NotSole::ReservationType,
+            Self::ReservationType(_) => NotSole::Unreadable,
             Self::DuplicateOwnHostId { .. } | Self::OwnHostIdKey => NotSole::DuplicateOwnRecord,
             Self::DuplicateKey | Self::Identity(_) => NotSole::ForeignRegistrant,
             Self::Inconclusive { .. } => NotSole::Excess,
@@ -639,11 +645,87 @@ pub fn parse_extended_report<'a>(
     submitted_at: u64,
     entries: &'a mut [Registrant],
 ) -> Result<Report<'a>, ReportError> {
+    parse_rows(bytes, limits.registrants(), submitted_at, entries)
+}
+
+/// A Report whose header counts `limits.registrants() + 1` rows, one above the bound, every row decoded and checked
+/// as [`parse_extended_report`] checks it, in one of two states.
+pub(crate) enum AboveBound<'a> {
+    /// Exactly one row carries the own host ID, and that row carries the own key and holds nothing: the own Register
+    /// beside a full table. The Report lists the other `limits.registrants()` rows, in the order
+    /// [`parse_extended_report`] gives, under that count: the table as it stood before the own Register. Under
+    /// Exclusive Access the own registration that holds nothing grants no access.
+    Beside(Report<'a>),
+    /// No row carries the own host ID, or the one row that does carries the own key and holds the reservation: a
+    /// table above the bound with no own Register beside it. The Report lists every row under the header's count.
+    Full(Report<'a>),
+}
+
+/// The Report one row above the bound for `own` ([`AboveBound`]).
+///
+/// # Errors
+///
+/// `Truncated` when `bytes` lacks the 64-byte header, and `Inconclusive` with the header's count whenever the bytes
+/// are neither state, a row that fails decoding included, so such a Report refuses as [`parse_extended_report`]
+/// refuses it.
+pub(crate) fn parse_above_bound<'a>(
+    bytes: &[u8],
+    limits: ReservationLimits,
+    own: Pair,
+    entries: &'a mut [Registrant],
+) -> Result<AboveBound<'a>, ReportError> {
+    let bound = limits.registrants();
+    let refused = |regctl| Err(ReportError::Inconclusive { regctl });
+    let header = bytes.get(..64).ok_or(ReportError::Truncated)?;
+    let regctl = u32::from(u16::from_le_bytes([header[5], header[6]]));
+    if regctl != bound + 1 {
+        return refused(regctl);
+    }
+    let Ok(report) = parse_rows(bytes, regctl, 0, entries) else {
+        return refused(regctl);
+    };
+    let (rtype, submitted_at) = (report.rtype, report.submitted_at);
+    let mut own_rows = report
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.pair.exhid == own.exhid);
+    let at = match (own_rows.next(), own_rows.next()) {
+        (None, _) => None,
+        (Some((_, entry)), None) if entry.pair.key == own.key && entry.holder => None,
+        (Some((at, entry)), None) if entry.pair.key == own.key => Some(at),
+        _ => return refused(regctl),
+    };
+    let entries = &mut entries[..regctl as usize];
+    let Some(at) = at else {
+        return Ok(AboveBound::Full(Report {
+            submitted_at,
+            rtype,
+            regctl,
+            entries,
+        }));
+    };
+    entries[at..].rotate_left(1);
+    Ok(AboveBound::Beside(Report {
+        submitted_at,
+        rtype,
+        regctl: bound,
+        entries: &entries[..bound as usize],
+    }))
+}
+
+/// [`parse_extended_report`] with `bound` the most rows the header may count.
+fn parse_rows<'a>(
+    bytes: &[u8],
+    bound: u32,
+    submitted_at: u64,
+    entries: &'a mut [Registrant],
+) -> Result<Report<'a>, ReportError> {
     if bytes.len() < 64 {
         return Err(ReportError::Truncated);
     }
     let regctl = u32::from(u16::from_le_bytes([bytes[5], bytes[6]]));
-    if regctl > limits.registrants() {
+    if regctl > bound {
         return Err(ReportError::Inconclusive { regctl });
     }
     let count = regctl as usize;

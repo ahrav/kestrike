@@ -132,13 +132,16 @@
 //! placed, closes the owner, then places both extents and takes the shard
 //! hold, and the closed owner must refuse the placement or the hold
 //! `Closed`. The owner's close closes its volume's readiness and leaves the
-//! storage's cutoff open, and the hold reads only the cutoff, so the hold
-//! grants the fill and the history ends in the violation it declares. The
-//! oracle's rule judges a fill row invoked after an acknowledged close;
-//! K9's check judges the grant, which comes after the close.
-//! `k9-placement-across-storage-close` runs the pin's steps with the
-//! storage's own close: the shard hold reads that cutoff, the closed
-//! storage refuses the kept placement `Closed`, and the history passes.
+//! storage's cutoff open; each placement reads the readiness word under the
+//! pool gate, so the closed owner refuses the placement `Closed` with no
+//! extent placed, and the history passes. The oracle's rule judges a fill
+//! row invoked after an acknowledged close; K9's check judges the answer to
+//! the placement, which comes after the close.
+//! `k9-placement-across-storage-close` runs the first history's steps with the
+//! storage's own close, which leaves the readiness word `Live`: the
+//! placement places both extents, the shard hold reads the cutoff, the
+//! closed storage refuses the kept placement `Closed`, and the history
+//! passes.
 //! The hold reads the cutoff before it claims the key's index place
 //! (`storage::writable` module documentation: the claims follow the record
 //! check), so the check also requires the storage's additional-key claims
@@ -155,9 +158,6 @@
 //! `k9-promise-judged-open` is a control of `k9-promise-after-close`'s
 //! check: it skips the close, the open owner keeps the promise, and the
 //! check fails it through the rule.
-//! The `storage::readiness` invariant ALLOCATION-READY reads the other way
-//! for the first history: "Fills and builders admitted earlier keep their
-//! reservations or escrowed extents in every state."
 //!
 //! Each control runs its history's check where the fault never formed, so
 //! the outcome the check forbids happens and the check fails it through its
@@ -2318,14 +2318,11 @@ pub(super) const KEYOPS: [History; 46] = [
         EVICTED_WITNESSES,
         Expect::Unsuccessful("fresh GET missed"),
     ),
-    sequenced(control(
-        keyed(
-            "k9-placement-across-close",
-            &K9_ACROSS,
-            ACROSS_WITNESSES,
-            Expect::Violation(Obligation::History, ADMITTED_CLOSED),
-        ),
-        &[PLACEMENT_PROMISED, OWNER_CLOSED],
+    sequenced(keyed(
+        "k9-placement-across-close",
+        &K9_ACROSS,
+        ACROSS_WITNESSES,
+        Expect::Pass,
     )),
     sequenced(keyed(
         "k9-placement-across-storage-close",
@@ -2520,11 +2517,6 @@ mod tests {
                 "a hit after a recorded removal of its label in the same tenure",
             ),
             (
-                "k9-placement-across-close",
-                History,
-                "a fill admitted after the cache closed",
-            ),
-            (
                 "k9-placement-judged-open",
                 History,
                 "a fill admitted after the cache closed",
@@ -2638,8 +2630,8 @@ mod tests {
     }
 
     /// Under three pinned roots, each history of the placement family
-    /// records the first failure it declares: the pin and the controls
-    /// their rule, the falsifiers their unformed premise, the siblings
+    /// records the first failure it declares: the controls their rule,
+    /// the falsifiers their unformed premise, the pin and the siblings
     /// none. Each recorded bundle ends as declared and replays equal.
     #[test]
     fn the_placement_family_ends_as_declared_under_pinned_roots() {

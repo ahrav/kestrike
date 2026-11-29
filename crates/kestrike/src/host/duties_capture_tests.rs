@@ -11,7 +11,7 @@ pub(super) use crate::failover::fresh::tests::shard_now as shard_record;
 use crate::failover::records::{Host, NamedCheckpoint, Suffix, VolumeRecord};
 use crate::failover::report::Gauge;
 use crate::host::duties::tests::TEST_VIEW_US as VIEW_US;
-use crate::host::lane::tests::{Locked, bounds, locked_client};
+use crate::host::lane::tests::{Locked, bounds, landed, locked_client};
 use crate::host::lane::{Lane, Plane};
 use crate::host::recover_tests::own_holds;
 use crate::host::serve::loop_tests::{
@@ -316,6 +316,10 @@ enum Lands {
     /// In the cut: the FILL goes out once the open reached `Opened`, and the tenure runs until two passes published
     /// after it. The second pass started after the first's Publish, so its cut follows the FILL.
     Cut,
+    /// As `Cut`, in a cold tenure, whose record names no checkpoint: the FILL can commit unrecorded while the first
+    /// pass is in flight, which releases that pass, so one pass may end abandoned before the cut that holds the FILL
+    /// publishes.
+    ColdCut,
     /// In the certified suffix over the tenure's own checkpoint: the FILL goes out after the tenure's first
     /// Publish, and the tenure stops once the suffix is idle with no Publish after the FILL.
     Suffix,
@@ -356,7 +360,7 @@ fn fill_then_publish(
             let exit = duties.turn(owner, now);
             let opened = matches!(
                 lands,
-                Lands::Cut | Lands::SuffixOverLoaded | Lands::Unpublished
+                Lands::Cut | Lands::ColdCut | Lands::SuffixOverLoaded | Lands::Unpublished
             );
             let due = opened || published(&duties) >= 1;
             if duties.open == Open::Opened && due && fill.is_none() && !written {
@@ -384,7 +388,7 @@ fn fill_then_publish(
             let pass_idle = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
             let after = published(&duties) - published_at;
             let done = match lands {
-                Lands::Cut => after >= 2 && pass_idle,
+                Lands::Cut | Lands::ColdCut => after >= 2 && pass_idle,
                 Lands::Suffix | Lands::SuffixOverLoaded => true,
                 Lands::SuffixThenRemoval => removed.is_some(),
                 Lands::Unpublished => written,
@@ -400,7 +404,17 @@ fn fill_then_publish(
         "the INVALIDATE removed the FILL's object"
     );
     let capture = duties.capture.as_ref().unwrap();
-    assert_eq!((capture.refused, capture.abandoned), (0, 0));
+    // A FILL that commits while the cold tenure's pass is in flight releases the pass, which ends abandoned, and a
+    // later pass publishes the cut that holds it. The abandoned pass's slot stays quarantined after its unit writes,
+    // so one later start can find no free slot and wait a view period. A warm tenure records the FILL in its suffix,
+    // so no pass of it ends abandoned.
+    let raced = u64::from(lands == Lands::ColdCut);
+    assert!(
+        capture.abandoned <= raced && capture.refused <= capture.abandoned,
+        "{} passes ended abandoned and {} starts were refused",
+        capture.abandoned,
+        capture.refused
+    );
     let units = (removed.is_none() && (fill == Some(Ok(())) || written))
         .then(|| held_units(storage, id.expect("the FILL reserved")));
     Filled {
@@ -811,7 +825,12 @@ fn a_fill_past_one_extent_refuses_and_the_capturing_tenure_restarts_warm() {
             "{:?}",
             refused.err()
         );
-        fill_then_publish(&mut stage, (9, &content(9, 9), false), policy(), Lands::Cut)
+        fill_then_publish(
+            &mut stage,
+            (9, &content(9, 9), false),
+            policy(),
+            Lands::ColdCut,
+        )
     });
     assert_eq!(filled.fill, Some(Ok(())));
     let served = served_after_restart_on(filled.volume, filled.registry, wide_storage, &[9, 8]);
@@ -843,7 +862,7 @@ fn a_planted_arena_publishes_a_cut_of_two_extents_its_own_restart_refuses() {
     for payload in [content(9, 9), large] {
         let two = payload.len() - 4 > EXTENT_PAYLOAD as usize;
         let filled = staged_fresh_on(fresh_store(), sequence_storage, |mut stage| {
-            fill_then_publish(&mut stage, (9, &payload, false), policy(), Lands::Cut)
+            fill_then_publish(&mut stage, (9, &payload, false), policy(), Lands::ColdCut)
         });
         assert_eq!(filled.fill, Some(Ok(())), "two extents {two}");
         if !two {
@@ -899,6 +918,9 @@ fn the_encode_runs_on_a_helper_and_the_publish_on_the_lane_thread() {
                 },
                 |owner, now| {
                     let exit = duties.turn(owner, now);
+                    // The turn ends once the lane thread has landed every job it holds, so the stage's turn bound
+                    // counts the steps of the open and the capture.
+                    landed(&duties.lane);
                     let capture = duties.capture.as_ref().unwrap();
                     done.set(capture.published == 1 && matches!(capture.pass, Pass::Idle));
                     exit
@@ -1411,8 +1433,8 @@ fn a_first_publish_that_commits_with_a_lost_reply_still_opens_the_suffix() {
         );
         assert_eq!(
             opened_after,
-            Some((0, proved)),
-            "the suffix opened over the lost reply's checkpoint before any acknowledged Publish"
+            Some((1, proved)),
+            "the suffix opened over the lost reply's checkpoint, which the Confirm counted as published"
         );
         assert_eq!(
             filled,
@@ -2518,4 +2540,143 @@ fn a_newer_view_naming_a_foreign_checkpoint_stops_the_open_before_a_unit_write()
         assert!(!exposed, "no unit write followed the foreign view");
         assert_eq!(published(&duties), 0);
     });
+}
+
+/// How the capture mutex stands when the reopen's placement takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AtPlacement {
+    /// Another holder has the mutex.
+    Busy,
+    /// A holder unwound with the mutex held.
+    Poisoned,
+    /// The owner closed.
+    Closed,
+}
+
+/// What a capture start owed with the log reopen still due did, read directly after its turn: whether it refused every
+/// later start, whether it released the kept unit buffers, and what the planned pass it served was told.
+#[derive(Debug, PartialEq, Eq)]
+struct Placed {
+    refused_later: bool,
+    released: bool,
+    planned: Option<crate::failover::planned::Published>,
+    asked: bool,
+}
+
+/// Serves a capturing tenure to its first Publish, which leaves it kept unit buffers. Once the pass is idle, the
+/// duties owe the log reopen, a publication and a planned capture start, and the capture's turn runs with the mutex
+/// as `at` says. Returns what that turn did.
+fn placement_under(at: AtPlacement) -> Placed {
+    use super::roll::Asked;
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = capture_duties(&stage).rolling(super::roll_tests::deadline());
+        let storage = stage.storage;
+        let placed = std::cell::RefCell::new(None);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if placed.borrow().is_some() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                if placed.borrow().is_some() {
+                    return None;
+                }
+                let capture = duties.capture.as_ref().unwrap();
+                let ready = capture.published == 1
+                    && matches!(capture.pass, Pass::Idle)
+                    && !capture.kept.is_empty()
+                    && duties.open == Open::Opened
+                    && duties.read.is_some()
+                    && duties.set_here()
+                    && !duties.writing;
+                if !ready {
+                    return duties.turn(owner, now);
+                }
+                duties.open_again = true;
+                let capture = duties.capture.as_mut().unwrap();
+                (capture.publish_due, capture.start_at) = (true, 0);
+                duties.rolling.as_mut().unwrap().capture = Some(Asked::Start);
+                match at {
+                    AtPlacement::Busy => {
+                        let exit = storage.with_suffix(|_| duties.capture(owner, now));
+                        assert_eq!(exit, Ok(None));
+                    }
+                    AtPlacement::Poisoned => {
+                        let unwound =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                storage.with_suffix(|_| {
+                                    panic!("a holder unwinds with the capture mutex held")
+                                })
+                            }));
+                        assert!(unwound.is_err());
+                        assert_eq!(duties.capture(owner, now), None);
+                    }
+                    AtPlacement::Closed => {
+                        owner.close(now);
+                        assert_eq!(duties.capture(owner, now), None);
+                    }
+                }
+                let capture = duties.capture.as_ref().unwrap();
+                assert!(matches!(capture.pass, Pass::Idle), "{at:?}: a pass started");
+                let roll = duties.rolling.as_ref().unwrap();
+                *placed.borrow_mut() = Some(Placed {
+                    refused_later: capture.start_at == u64::MAX,
+                    released: capture.kept.is_empty(),
+                    planned: roll.published,
+                    asked: roll.capture == Some(Asked::Start),
+                });
+                None
+            },
+        );
+        let _ = served;
+        placed
+            .into_inner()
+            .expect("the tenure published once and its pass went idle")
+    })
+}
+
+/// Terminal: the reopen's placement under a poisoned capture mutex refuses every later start, releases the kept
+/// unit buffers and tells the planned pass `Refused`, as the capture start does.
+#[test]
+fn a_poisoned_capture_at_the_reopen_s_placement_refuses_every_later_start() {
+    assert_eq!(
+        placement_under(AtPlacement::Poisoned),
+        Placed {
+            refused_later: true,
+            released: true,
+            planned: Some(crate::failover::planned::Published::Refused),
+            asked: false,
+        }
+    );
+}
+
+/// A closed owner halts the tenure before the placement: the start refuses every later start, releases the kept
+/// unit buffers and tells the planned pass `Refused`.
+#[test]
+fn a_closed_owner_at_the_reopen_s_placement_refuses_every_later_start() {
+    assert_eq!(
+        placement_under(AtPlacement::Closed),
+        Placed {
+            refused_later: true,
+            released: true,
+            planned: Some(crate::failover::planned::Published::Refused),
+            asked: false,
+        }
+    );
+}
+
+/// Retryable: the reopen's placement that finds the capture mutex held keeps the start owed, the kept unit buffers
+/// and the planned pass's request for a later turn.
+#[test]
+fn a_busy_capture_at_the_reopen_s_placement_keeps_the_start_owed() {
+    assert_eq!(
+        placement_under(AtPlacement::Busy),
+        Placed {
+            refused_later: false,
+            released: false,
+            planned: None,
+            asked: true,
+        }
+    );
 }

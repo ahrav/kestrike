@@ -2045,7 +2045,7 @@ fn one_retired_beside(wide: bool) -> (Storage<TestPlatform>, u64, usize, u64) {
     .largest_geometry()
     .total_units();
     let marks = VolumeWatermarks {
-        low_units: 1 + cmax,
+        low_units: crate::failover::records::FIRST_SLOT_UNIT + cmax,
         min_free_slots: 1,
         retired_units: cmax,
     };
