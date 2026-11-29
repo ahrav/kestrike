@@ -121,7 +121,6 @@ pub(crate) enum How {
     Finish {
         abandon: bool,
     },
-    /// [`Episode::complete`], which must return `Ok`, then [`Episode::finish`] once more.
     Again,
     Twice,
 }
