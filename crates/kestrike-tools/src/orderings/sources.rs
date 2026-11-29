@@ -40,11 +40,13 @@
 //! refuses a path outside the checkout gives the error of [`Outside::into_error`], which no function
 //! here reads as a missing file.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::io;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -622,6 +624,40 @@ fn declaration_at(
     })
 }
 
+/// Each thread caches at most `KEPT` results of [`declarations`].
+const KEPT: usize = 16;
+
+type Kept = (String, bool, Result<Rc<Declarations>, rust_tokens::Refusal>);
+
+thread_local! {
+    static KEPT_READINGS: RefCell<VecDeque<Kept>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// Returns the cached reading of `source` with the same `live`, or runs `read`, caches its result and
+/// evicts the oldest reading past [`KEPT`]. A cache hit equals a fresh result where `source` and
+/// `live` determine the result of `read`.
+fn kept_declarations(
+    source: &str,
+    live: bool,
+    read: impl FnOnce() -> Result<Declarations, rust_tokens::Refusal>,
+) -> Result<Rc<Declarations>, rust_tokens::Refusal> {
+    KEPT_READINGS.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if let Some((_, _, found)) = kept
+            .iter()
+            .find(|(text, read_live, _)| *read_live == live && text == source)
+        {
+            return found.clone();
+        }
+        let found = read().map(Rc::new);
+        if kept.len() == KEPT {
+            kept.pop_front();
+        }
+        kept.push_back((source.to_owned(), live, found.clone()));
+        found
+    })
+}
+
 fn declarations(
     source: &str,
     production: Option<&str>,
@@ -737,7 +773,9 @@ fn modules(
     } else {
         (source.to_owned(), code(source))
     };
-    let read = declarations(source, live.then_some(text.as_str()))?;
+    let read = kept_declarations(source, live, || {
+        declarations(source, live.then_some(text.as_str()))
+    })?;
     let mut found = Modules {
         moved: read.inner.contains(&None),
         ..Modules::default()
@@ -888,111 +926,111 @@ pub fn module_file(
     let mut names = names.as_slice();
     let mut home = CRATE.to_owned();
     let mut path = under(&home, "mod.rs");
-    let mut text = text_at(&path)?;
-    let mut prefix: Vec<&str> = Vec::new();
-    let mut pathed = false;
-    let mut found: Option<Modules> = None;
-    while let (Some(current), Some((&first, rest))) = (&text, names.split_first()) {
-        let declared = match found.take() {
-            Some(declared) => declared,
-            None => {
-                let declared = modules(root, &path, &home, current, false, true)
-                    .map_err(|refusal| no_rust(&path, &refusal))?;
-                pathed = declared.moved;
-                declared
-            }
+    loop {
+        let Some(text) = text_at(&path)? else {
+            return Ok(None);
         };
-        let first = first.strip_prefix("r#").unwrap_or(first);
-        if first.contains('/') {
-            return Ok(None);
+        if names.is_empty() {
+            return Ok(Some((path, text)));
         }
-        let mut within = prefix.clone();
-        within.push(first);
-        let key = within.join("::");
-        let head = prefix
-            .iter()
-            .map(|name| format!("{name}::"))
-            .collect::<String>();
-        let spelled_otherwise = declared
-            .names
-            .iter()
-            .filter_map(|name| name.strip_prefix(&head))
-            .any(|name| !name.contains("::") && !name.is_ascii() && name != first);
-        if !first.is_ascii() && spelled_otherwise {
-            return Ok(None);
-        }
-        let spellings = declared
-            .loads
-            .written
-            .get(&key)
-            .map_or(&[][..], Vec::as_slice);
-        let inline = declared.inline.get(&key).copied();
-        if pathed && inline.is_none() && !spellings.is_empty() {
-            for (recorded, place) in spellings {
-                if let Err(outside) = place
-                    && recorded.starts_with('/')
-                {
-                    return Err(Unread::Outside(outside.clone()));
+        let declared = modules(root, &path, &home, &text, false, true)
+            .map_err(|refusal| no_rust(&path, &refusal))?;
+        let mut pathed = declared.moved;
+        let mut prefix: Vec<&str> = Vec::new();
+        let (chosen, next) = loop {
+            let Some((&first, rest)) = names.split_first() else {
+                return Ok(Some((path, text)));
+            };
+            let first = first.strip_prefix("r#").unwrap_or(first);
+            if first.contains('/') {
+                return Ok(None);
+            }
+            let mut within = prefix.clone();
+            within.push(first);
+            let key = within.join("::");
+            let head = prefix
+                .iter()
+                .map(|name| format!("{name}::"))
+                .collect::<String>();
+            let spelled_otherwise = declared
+                .names
+                .iter()
+                .filter_map(|name| name.strip_prefix(&head))
+                .any(|name| !name.contains("::") && !name.is_ascii() && name != first);
+            if !first.is_ascii() && spelled_otherwise {
+                return Ok(None);
+            }
+            let spellings = declared
+                .loads
+                .written
+                .get(&key)
+                .map_or(&[][..], Vec::as_slice);
+            let inline = declared.inline.get(&key).copied();
+            if pathed && inline.is_none() && !spellings.is_empty() {
+                for (recorded, place) in spellings {
+                    if let Err(outside) = place
+                        && recorded.starts_with('/')
+                    {
+                        return Err(Unread::Outside(outside.clone()));
+                    }
+                }
+                return Ok(None);
+            }
+            let mut places = BTreeSet::new();
+            for (_, place) in spellings {
+                places.insert(place.clone().map_err(Unread::Outside)?);
+            }
+            if declared.undecided.contains(&key) {
+                return Ok(None);
+            }
+            let bare = declared.loads.bare.contains(&joined(
+                &joined(&home, &prefix.join("/")),
+                &format!("{first}.rs"),
+            ));
+            match places.len() + usize::from(bare) + usize::from(inline.is_some()) {
+                0 if !prefix.is_empty() => return Ok(Some((path, text))),
+                1 => {}
+                _ => return Ok(None),
+            }
+            names = rest;
+            if let Some(on) = inline {
+                pathed |= on;
+                prefix = within;
+                continue;
+            }
+            if pathed {
+                return Ok(None);
+            }
+            let base = if prefix.is_empty() {
+                home.clone()
+            } else {
+                under(&home, &prefix.join("/"))
+            };
+            let files: Vec<String> = match spellings.first() {
+                None => vec![
+                    under(&base, &format!("{first}.rs")),
+                    under(&base, &format!("{first}/mod.rs")),
+                ],
+                Some((recorded, _)) => vec![recorded.clone()],
+            };
+            let mut chosen = None;
+            for file in &files {
+                if text_at(file)?.is_some() {
+                    chosen = Some(file.clone());
+                    break;
                 }
             }
-            return Ok(None);
-        }
-        let mut places = BTreeSet::new();
-        for (_, place) in spellings {
-            places.insert(place.clone().map_err(Unread::Outside)?);
-        }
-        if declared.undecided.contains(&key) {
-            return Ok(None);
-        }
-        let bare = declared.loads.bare.contains(&joined(
-            &joined(&home, &prefix.join("/")),
-            &format!("{first}.rs"),
-        ));
-        match places.len() + usize::from(bare) + usize::from(inline.is_some()) {
-            0 if !prefix.is_empty() => break,
-            1 => {}
-            _ => return Ok(None),
-        }
-        names = rest;
-        if let Some(on) = inline {
-            pathed |= on;
-            prefix = within;
-            found = Some(declared);
-            continue;
-        }
-        if pathed {
-            return Ok(None);
-        }
-        let base = if prefix.is_empty() {
-            home.clone()
-        } else {
-            under(&home, &prefix.join("/"))
+            let chosen = chosen.unwrap_or_else(|| files[0].clone());
+            let next = if spellings.is_empty() && chosen == files[0] {
+                under(&base, first)
+            } else {
+                directory(&chosen)
+            };
+            break (chosen, next);
         };
-        let files: Vec<String> = match spellings.first() {
-            None => vec![
-                under(&base, &format!("{first}.rs")),
-                under(&base, &format!("{first}/mod.rs")),
-            ],
-            Some((recorded, _)) => vec![recorded.clone()],
-        };
-        let mut chosen = None;
-        for file in &files {
-            if text_at(file)?.is_some() {
-                chosen = Some(file.clone());
-                break;
-            }
-        }
-        let chosen = chosen.unwrap_or_else(|| files[0].clone());
-        home = if spellings.is_empty() && chosen == files[0] {
-            under(&base, first)
-        } else {
-            directory(&chosen)
-        };
-        text = text_at(&chosen)?;
+        home = next;
         path = chosen;
-        prefix.clear();
     }
-    Ok(text.map(|text| (path, text)))
 }
 
 /// The text of the model source [`module_file`] finds for loom test `test`.
