@@ -90,15 +90,14 @@ pub(super) fn replay_within(
     };
     let judged = judged(root, &top, &scratch, environ, interrupt, limit);
     let shown = Text::from_os(scratch.as_os_str());
-    let removed = match fs::symlink_metadata(&scratch) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("the scratch tree {shown} cannot be read: {error}")),
-        Ok(_) if top.ours() => removed(&scratch)
-            .map_err(|error| format!("the scratch tree {shown} cannot be removed: {error}")),
-        Ok(_) => Err(format!(
-            "the scratch tree {shown} holds another entry than the directory the replay made"
-        )),
-    };
+    let removed = top.found().and_then(|found| {
+        if found {
+            removed(&scratch)
+                .map_err(|error| format!("the scratch tree {shown} cannot be removed: {error}"))
+        } else {
+            Ok(())
+        }
+    });
     let lines = match judged.and_then(|lines| {
         interrupt
             .check()

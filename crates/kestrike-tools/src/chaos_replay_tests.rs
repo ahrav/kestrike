@@ -1446,11 +1446,27 @@ fn a_judge_that_removes_its_own_scratch_tree_leaves_the_lines_and_the_runs() {
 
 const REMOVER: &str = "/usr/bin/stat -c '%a %u' . >> \"$REPLAY_LOG.tops\"\n\
 if [ ! -e \"$REPLAY_LOG.removed\" ]; then\n\
-  : > \"$REPLAY_LOG.removed\"; top=$PWD; cd /; /bin/rm -rf \"$top\"\n\
-  if [ -n \"${PLANT-}\" ]; then /bin/mkdir -m \"$PLANT\" \"$top\" && printf '%s\\n' \"$top\" > \"$REPLAY_LOG.planted\"; fi\n\
+  : > \"$REPLAY_LOG.removed\"; top=$PWD; was=$(/usr/bin/stat -c %i .); cd /; /bin/rm -rf \"$top\"\n\
+  if [ -n \"${PLANT-}\" ]; then\n\
+    /bin/mkdir -m \"$PLANT\" \"$top\" && printf '%s\\n' \"$top\" > \"$REPLAY_LOG.planted\"\n\
+    printf '%s %s\\n' \"$was\" \"$(/usr/bin/stat -c %i \"$top\")\" > \"$REPLAY_LOG.inodes\"\n\
+  fi\n\
   exit 0\n\
 fi\n\
 /bin/cp \"$STORED\" \"$5\"\n";
+
+fn planted_apart(tree: &Tree) {
+    let inodes =
+        fs::read_to_string(tree.path("log.inodes")).expect("the stand-in read both inodes");
+    let (made, planted) = inodes
+        .trim_end()
+        .split_once(' ')
+        .expect("two inode numbers");
+    assert_ne!(
+        made, planted,
+        "the planted directory has another inode number than the top the replay made"
+    );
+}
 
 fn removed_then(tree: &Tree, plant: Option<&str>) -> Result<Vec<String>, Stopped> {
     tree.stored(&held());
@@ -1508,6 +1524,7 @@ fn a_scratch_top_name_that_holds_another_directory_stops_the_replay_and_stays() 
     let planted =
         fs::read_to_string(tree.path("log.planted")).expect("the stand-in planted a directory");
     let planted = PathBuf::from(planted.trim_end());
+    planted_apart(&tree);
     assert_eq!(
         stopped,
         Err(Stopped::Scratch(format!(
@@ -1532,7 +1549,9 @@ fn a_scratch_top_name_that_holds_another_directory_stops_the_replay_and_stays() 
 /// `$5` is the path the replay passes after `--receipt`.
 const REPLACER: &str = "top=$PWD\n\
 if [ -n \"${PLANT-}\" ]; then\n\
+  was=$(/usr/bin/stat -c %i .)\n\
   cd / && /bin/rm -rf \"$top\" && /bin/mkdir -m \"$PLANT\" \"$top\" || exit 3\n\
+  printf '%s %s\\n' \"$was\" \"$(/usr/bin/stat -c %i \"$top\")\" > \"$REPLAY_LOG.inodes\"\n\
 fi\n\
 /bin/mkdir -p \"$top/${5%/*}\" && /bin/cp \"$STORED\" \"$top/$5\"\n";
 
@@ -1591,6 +1610,7 @@ fn a_receipt_under_a_scratch_name_that_holds_another_directory_is_not_read() {
     );
     fs::remove_dir_all(&kept).expect("the top is removed");
     let (planted, result) = judged_under(&tree, Some("755"));
+    planted_apart(&tree);
     assert_eq!(
         result,
         format!(

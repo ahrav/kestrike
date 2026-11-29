@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read};
@@ -129,43 +129,47 @@ pub(super) enum Failed {
     Scratch(String),
 }
 
-/// `Top` identifies the replay-created scratch directory by device and inode. A judge can remove the
-/// top, and in a sticky shared parent another user can then take the freed name, so `Top::stands` makes
-/// the top again only by an exclusive `mkdir`, and `Top::found` accepts the name only while it holds the
-/// recorded directory or no entry.
+/// `Top` holds the scratch directory the replay made open, which keeps that directory's device and
+/// inode pair from a later entry while `Top::held` retains the handle. A judge can remove the top, and
+/// in a sticky shared parent another user can then take the freed name, so `Top::stands` makes the top
+/// again only by an exclusive `mkdir`, and `Top::found` accepts the name only while it holds the open
+/// directory or no entry.
 pub(super) struct Top {
     path: PathBuf,
-    made: Cell<(u64, u64)>,
+    held: RefCell<File>,
+}
+
+fn directory(path: &Path) -> io::Result<File> {
+    File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
 }
 
 impl Top {
     pub(super) fn made(path: &Path) -> io::Result<Self> {
-        let status = fs::symlink_metadata(path)?;
         Ok(Self {
             path: path.to_path_buf(),
-            made: Cell::new((status.dev(), status.ino())),
+            held: RefCell::new(directory(path)?),
         })
     }
 
-    /// `Top::ours` checks the identity of the directory entry itself; a symlink to the recorded
-    /// directory yields `false`.
-    pub(super) fn ours(&self) -> bool {
-        fs::symlink_metadata(&self.path)
-            .is_ok_and(|status| status.is_dir() && (status.dev(), status.ino()) == self.made.get())
-    }
-
-    /// `Top::found` treats a symlink to the recorded directory as a different entry.
+    /// `Top::found` treats a symlink to the open directory as a different entry.
     pub(super) fn found(&self) -> Result<bool, String> {
         let shown = Text::from_os(self.path.as_os_str());
-        match fs::symlink_metadata(&self.path) {
-            Ok(status) if status.is_dir() && (status.dev(), status.ino()) == self.made.get() => {
-                Ok(true)
-            }
-            Ok(_) => Err(format!(
+        let unread = |error: io::Error| format!("the scratch tree {shown} cannot be read: {error}");
+        let named = match fs::symlink_metadata(&self.path) {
+            Ok(named) => named,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(unread(error)),
+        };
+        let held = self.held.borrow().metadata().map_err(unread)?;
+        if named.is_dir() && (named.dev(), named.ino()) == (held.dev(), held.ino()) {
+            Ok(true)
+        } else {
+            Err(format!(
                 "the scratch tree {shown} holds another entry than the directory the replay made"
-            )),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(format!("the scratch tree {shown} cannot be read: {error}")),
+            ))
         }
     }
 
@@ -182,8 +186,8 @@ impl Top {
         DirBuilder::new()
             .mode(0o700)
             .create(&self.path)
-            .and_then(|()| fs::symlink_metadata(&self.path))
-            .map(|status| self.made.set((status.dev(), status.ino())))
+            .and_then(|()| directory(&self.path))
+            .map(|made| drop(self.held.replace(made)))
             .map_err(|error| format!("the scratch tree {shown} cannot be made again: {error}"))
     }
 }
