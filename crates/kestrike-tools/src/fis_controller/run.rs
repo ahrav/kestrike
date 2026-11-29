@@ -215,11 +215,7 @@ impl<C: Case> Episode<'_, C> {
             if is_symlink(files, mark)? {
                 return Err(linked("the mark ", mark));
             }
-            if let Err(error) = fs::remove_file(mark)
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                return Err(SystemError::of(&error, &[mark]).into());
-            }
+            remove_mark(mark)?;
         }
         let argv = case_words(&invocation, &lane_profile, &lane_role)?;
         let mappings = environ::get(invocation.environ, "KESTRIKE_MAPPINGS")
@@ -594,6 +590,20 @@ impl<C: Case> Episode<'_, C> {
 fn behind_close<C>(started: Result<C, Failure>, closed: io::Result<()>) -> Result<C, Failure> {
     closed.map_err(|error| Failure::System(SystemError::of(&error, &[])))?;
     started
+}
+
+/// Removes the mark at `mark` by its name. A mark that stands nowhere passes.
+///
+/// # Errors
+///
+/// Any other error of the removal, as a [`SystemError`] that names `mark`.
+pub(super) fn remove_mark(mark: &Path) -> Result<(), SystemError> {
+    match fs::remove_file(mark) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            Err(SystemError::of(&error, &[mark]))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// A bound of the run: a profile member the bound cannot read is a step's failure, and a whole

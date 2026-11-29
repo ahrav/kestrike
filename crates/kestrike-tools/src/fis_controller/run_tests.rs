@@ -1,6 +1,7 @@
+use std::fs;
 use std::io;
 
-use super::behind_close;
+use super::{behind_close, remove_mark};
 use crate::fis_controller::{Failure, SystemError};
 use crate::text::Text;
 
@@ -18,4 +19,24 @@ fn a_failed_close_of_the_case_log_takes_the_place_of_the_started_case() {
     assert_eq!(behind_close::<&str>(Err(refused()), eio()), Err(failed));
     assert_eq!(behind_close(Ok("the case"), Ok(())), Ok("the case"));
     assert_eq!(behind_close::<&str>(Err(refused()), Ok(())), Err(refused()));
+}
+
+/// A mark that stands as a file is removed and one that stands nowhere passes; a directory at the
+/// mark's name is the removal's error, which names the mark, and stays where it is.
+#[test]
+fn a_mark_is_removed_a_missing_one_passes_and_any_other_error_names_it() {
+    let scratch = crate::paths::tests::Scratch::new("remove-mark");
+    let file = scratch.0.join("started");
+    fs::write(&file, "").expect("the stale mark is written");
+    assert_eq!(remove_mark(&file), Ok(()));
+    assert!(fs::symlink_metadata(&file).is_err(), "the mark is gone");
+    assert_eq!(remove_mark(&file), Ok(()), "a missing mark passes");
+    let directory = scratch.0.join("abandoned");
+    fs::create_dir(&directory).expect("a directory stands at the name");
+    let Err(error) = remove_mark(&directory) else {
+        panic!("a directory is no mark the removal takes");
+    };
+    assert_eq!(error.errno(), Some(libc::EISDIR));
+    assert!(error.to_string().contains("abandoned"), "{error}");
+    assert!(directory.is_dir(), "the directory stays");
 }
