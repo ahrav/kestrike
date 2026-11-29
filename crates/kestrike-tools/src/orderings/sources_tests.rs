@@ -1962,6 +1962,8 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
     for (source, message) in [
         ("debug_assert!(s == \"x\", \"m\");\n", "m"),
         ("assert!\u{1f}(s == \"x\", \"m\");\n", "m"),
+        ("assert!\u{200e}(s == \"x\", \"m\");\n", "m"),
+        ("assert!\u{200f} (s == \"x\", \"m\");\n", "m"),
         ("debug_assert_ne!(\"w\", \"x\", \"m\");\n", "m"),
         ("assert_ne!(s, \"x\", \"m\");\n", "m"),
         ("debug_assert_eq!(\"x\", s, \"m\", \"y\");\n", "m"),
@@ -1974,6 +1976,10 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
             "{source}"
         );
     }
+    assert_eq!(
+        diagnostic_sites("assert!(s == \"x\", \"m\");\nassert!\u{200e}(s == \"x\", \"m\");\n"),
+        [("m".to_owned(), 1), ("m".to_owned(), 2)]
+    );
     let padded = format!("my_assert!{}(x, \"m\");\n", " ".repeat(33));
     assert_eq!(diagnostic_sites(&padded), [("m".to_owned(), 1)]);
     let checked = format!("xcheck!{}(x, c\"n\");\n", " ".repeat(34));

@@ -39,7 +39,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::sites::{MACRO, call_end, line_of, opener};
+use super::sites::{GAP, MACRO, call_end, line_of, opener};
 use crate::classes::{SPACE, WORD, bounded_iter, captures_bounded, compiled, is_word};
 use crate::genmc::{INCLUDED, is_file, no_nul, read_text, under_target, walk};
 use crate::json::{Text, Value};
@@ -165,7 +165,7 @@ pub(super) static INCLUDE: LazyLock<Regex> = LazyLock::new(|| compiled("include"
 /// An assertion, a panic or an `expect` named at the end of a window before its bracket.
 static DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?:(?:assert|assert_eq|assert_ne|debug_assert|debug_assert_eq|debug_assert_ne|panic|unreachable)!|\.{SPACE}*expect){SPACE}*\z"
+        r"(?:(?:assert|assert_eq|assert_ne|debug_assert|debug_assert_eq|debug_assert_ne|panic|unreachable)!|\.{GAP}*expect){GAP}*\z"
     ))
 });
 
@@ -464,7 +464,9 @@ pub fn diagnostics(text: &str) -> Vec<String> {
 /// 0 for `panic!`, `unreachable!` and `expect` (Rust standard library, the macros' and
 /// `Option::expect`'s documentation).
 fn message_commas(name: &str) -> usize {
-    match name.trim_end_matches(|c: char| c == '!' || is_space(u32::from(c))) {
+    match name.trim_end_matches(|c: char| {
+        matches!(c, '!' | '\u{200e}' | '\u{200f}') || is_space(u32::from(c))
+    }) {
         "assert" | "debug_assert" => 1,
         "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => 2,
         _ => 0,

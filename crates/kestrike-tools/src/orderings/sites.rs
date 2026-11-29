@@ -201,8 +201,8 @@ static VARIANT: LazyLock<Regex> = LazyLock::new(|| compiled("(?:SeqCst|AcqRel|Ac
 
 static FENCE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\$?{WORD}*fence{WORD}*")));
 
-/// A gap between the tokens of a fence path: a character of [`SPACE`], or U+200E or U+200F, which
-/// Rust's lexer also reads as white space.
+/// A gap between two tokens: a character of [`SPACE`], or U+200E or U+200F, which Rust's lexer also
+/// reads as white space.
 pub(super) const GAP: &str = r"[\s\x1c-\x1f\x{200e}\x{200f}]";
 
 /// The path before a fence name, at the end of a window. [`fence_path`] also tries the window without a
