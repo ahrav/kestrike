@@ -883,6 +883,75 @@ pub(crate) fn captured(
     }
 }
 
+/// `captured_within` drains the child's stdout and stderr while polling for child exit and completion of
+/// both reader threads, against a deadline `limit` after entry on the monotonic clock, or none where that
+/// sum overflows. On expiry or a signal recorded in `interrupt`, it sends SIGKILL to the unreaped child's
+/// PID and, if the kill succeeds, waits with no bound to reap it. Once a poll has reaped the child, expiry
+/// or the signal detaches the unfinished readers. `None` is expiry. The kill by PID is sound only while
+/// the caller retains exclusive reaping rights for `child`, and SIGCHLD uses the default disposition or a
+/// handler, with `SA_NOCLDWAIT` clear.
+///
+/// # Errors
+///
+/// The outer `Err` reports a recorded signal. The inner `Err` reports a failed start of a reader thread,
+/// read, join, kill or wait; a kill or wait failure takes precedence over a recorded signal. If a reader
+/// thread cannot start, `captured_within` calls `killed` and returns its error in preference to the
+/// start's. After a failed poll the child's state is unknown, and the function returns at once.
+pub(crate) fn captured_within(
+    mut child: Child,
+    limit: Duration,
+    interrupt: &Interrupt,
+) -> Result<io::Result<Option<Output>>, Interrupted> {
+    let cutoff = Instant::now().checked_add(limit);
+    let readers = drain(child.stdout.take()).and_then(|out| Ok((out, drain(child.stderr.take())?)));
+    let (out, err) = match readers {
+        Ok(readers) => readers,
+        Err(error) => return Ok(killed(&mut child).and(Err(error))),
+    };
+    let mut status = None;
+    let mut pause = FIRST_PAUSE;
+    loop {
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(exited) => status = exited,
+                Err(error) => return Ok(Err(error)),
+            }
+        }
+        if let Some(status) = status
+            && out.is_finished()
+            && err.is_finished()
+        {
+            let output = joined(out).and_then(|stdout| Ok((stdout, joined(err)?)));
+            return Ok(output.map(|(stdout, stderr)| {
+                Some(Output {
+                    status,
+                    stdout,
+                    stderr,
+                })
+            }));
+        }
+        let stop = interrupt.check();
+        let left = cutoff.map(|cutoff| cutoff.saturating_duration_since(Instant::now()));
+        if stop.is_err() || left == Some(Duration::ZERO) {
+            if status.is_none()
+                && let Err(error) = killed(&mut child)
+            {
+                return Ok(Err(error));
+            }
+            return stop.map(|()| Ok(None));
+        }
+        thread::sleep(left.map_or(pause, |left| pause.min(left)));
+        pause = (pause * 2).min(POLL);
+    }
+}
+
+/// `killed` sends SIGKILL to the unreaped `child` and waits for it with no bound; until that wait reaps
+/// it, its process id names this child alone.
+fn killed(child: &mut Child) -> io::Result<()> {
+    child.kill()?;
+    child.wait().map(drop)
+}
+
 #[cfg(test)]
 #[path = "process_tests.rs"]
 pub(crate) mod tests;

@@ -1392,3 +1392,118 @@ fn a_worker_that_outlives_a_signal_is_reported_and_one_sigkill_ended_is_gone() {
     );
     assert!(matches!(late, Err(Stays::Late(_))), "{late:?}");
 }
+
+/// `script` receives `marker` as `$1`, since `sh` stands as `$0`.
+fn bounded(
+    script: &str,
+    marker: &Path,
+    limit: Duration,
+    interrupt: &Interrupt,
+) -> Result<std::io::Result<Option<std::process::Output>>, Interrupted> {
+    use std::process::Stdio;
+    let child = Command::new("/bin/sh")
+        .args(["-c", script, "sh"])
+        .arg(marker)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the child starts");
+    super::captured_within(child, limit, interrupt)
+}
+
+fn pid_in(marker: &Path) -> String {
+    std::fs::read_to_string(marker)
+        .expect("the marker holds a pid")
+        .trim()
+        .to_owned()
+}
+
+#[test]
+fn a_bounded_capture_returns_the_output_of_an_exit_within_its_limit() {
+    let scratch = crate::paths::tests::Scratch::new("bounded-exit");
+    let output = bounded(
+        "printf out; printf err >&2; exit 3",
+        &scratch.0.join("marker"),
+        Duration::from_secs(30),
+        &Interrupt::new(),
+    )
+    .expect("no signal")
+    .expect("the capture reads")
+    .expect("the child exits within the limit");
+    assert_eq!(
+        (
+            output.status.code(),
+            output.stdout.as_slice(),
+            output.stderr.as_slice()
+        ),
+        (Some(3), &b"out"[..], &b"err"[..])
+    );
+}
+
+#[test]
+fn a_bounded_capture_kills_and_reaps_a_running_child_at_its_limit_and_leaves_a_descendant() {
+    for running in [true, false] {
+        let scratch = crate::paths::tests::Scratch::new("bounded-limit");
+        let marker = scratch.0.join("marker");
+        let tail = if running {
+            "exec /bin/sleep 600"
+        } else {
+            "exit 0"
+        };
+        let script = format!(
+            "/bin/sleep 3 & echo \"$$ $!\" > \"$1.tmp\" && /bin/mv \"$1.tmp\" \"$1\"; {tail}"
+        );
+        let begun = Instant::now();
+        let captured = bounded(
+            &script,
+            &marker,
+            Duration::from_millis(300),
+            &Interrupt::new(),
+        );
+        assert!(matches!(captured, Ok(Ok(None))), "{captured:?}");
+        assert!(
+            begun.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            begun.elapsed()
+        );
+        let ids = pid_in(&marker);
+        let (child, descendant) = ids.split_once(' ').expect("two ids");
+        assert!(
+            !Path::new(&format!("/proc/{child}")).exists(),
+            "the child {child} is reaped before the return"
+        );
+        assert!(
+            Path::new(&format!("/proc/{descendant}")).exists(),
+            "the descendant {descendant} that holds the pipes runs on"
+        );
+    }
+}
+
+#[test]
+fn a_signal_recorded_during_a_bounded_capture_kills_and_reaps_the_child() {
+    let interrupt = Interrupt::new();
+    let scratch = crate::paths::tests::Scratch::new("bounded-signal");
+    let marker = scratch.0.join("marker");
+    let stop = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let begun = Instant::now();
+            while !marker.exists() && begun.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            interrupt.record(libc::SIGHUP);
+        });
+        bounded(
+            "echo $$ > \"$1.tmp\" && /bin/mv \"$1.tmp\" \"$1\"; exec /bin/sleep 600",
+            &marker,
+            Duration::from_secs(600),
+            &interrupt,
+        )
+    });
+    assert_eq!(stop.map(|_| ()), Err(Interrupted(libc::SIGHUP)));
+    let pid = pid_in(&marker);
+    assert!(
+        !Path::new(&format!("/proc/{pid}")).exists(),
+        "the child {pid} is reaped"
+    );
+}
