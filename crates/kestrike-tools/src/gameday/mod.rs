@@ -16,6 +16,8 @@
 
 mod catalog;
 mod constants;
+#[cfg(test)]
+mod coverage_tests;
 mod evidence;
 mod exact;
 mod facts;
