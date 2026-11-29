@@ -157,11 +157,6 @@ impl<'a> Item<'a> {
         }
     }
 
-    /// `get` is `item.get(key)`.
-    pub(super) fn get(self, key: &str) -> Result<Option<&'a Value>, Fault> {
-        self.object().map(|object| object.get(key))
-    }
-
     /// `starts_with` is `item.startswith(prefix)`.
     pub(super) fn starts_with(self, prefix: &str) -> Result<bool, Fault> {
         match self {
@@ -190,24 +185,31 @@ pub(super) fn keys(object: &Object) -> Members<'_> {
     Members(Iterable::Keys(object))
 }
 
-/// `members` is `set(value)`: an object's keys, an array's items and a string's code points. It reads an
-/// array to its end, and the first item that is an array or an object is the fault.
+/// `members` is `set(value)`: an object's keys, an array's items and a string's code points. A number, a
+/// boolean or null is the fault [`Fault::Iterated`]. An array is read to its end, and its first item that
+/// is an array or an object is the fault [`Fault::Hashed`]; a key and a code point are strings, which a
+/// set holds.
 pub(super) fn members(value: &Value) -> Result<Members<'_>, Fault> {
     let read = Iterable::of(value)?;
-    let unhashable = read.iter().find_map(|item| match item {
-        Item::Entry(entry @ (Value::Array(_) | Value::Object(_))) => Some(kind(entry)),
-        _ => None,
-    });
-    match unhashable {
-        Some(kind) => Err(Fault::Hashed(kind)),
-        None => Ok(Members(read)),
+    if let Iterable::Entries(entries) = read {
+        let unhashable = entries
+            .iter()
+            .find(|entry| matches!(entry, Value::Array(_) | Value::Object(_)));
+        if let Some(entry) = unhashable {
+            return Err(Fault::Hashed(kind(entry)));
+        }
     }
+    Ok(Members(read))
 }
 
 impl Members<'_> {
-    /// Whether `name` is a member.
+    /// Whether `name` is a member. A string is read only for a name of one code point, since no other
+    /// name is a member of it.
     pub(super) fn holds(self, name: &str) -> bool {
-        self.0.iter().any(|item| item.is(name))
+        match self.0 {
+            Iterable::CodePoints(_) if sole(name).is_none() => false,
+            read => read.iter().any(|item| item.is(name)),
+        }
     }
 
     /// Whether every name is a member.

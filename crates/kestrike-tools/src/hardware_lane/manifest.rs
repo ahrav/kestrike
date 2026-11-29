@@ -479,7 +479,7 @@ fn check_role<'a>(
 /// Whether a case's `closes_on_sigterm` is true, read in order up to the first that is.
 fn closes_on_sigterm(cases: &Value) -> Result<bool, Fault> {
     for case in items(cases)? {
-        if case.get("closes_on_sigterm")?.is_some_and(truthy) {
+        if case.object()?.get("closes_on_sigterm").is_some_and(truthy) {
             return Ok(true);
         }
     }

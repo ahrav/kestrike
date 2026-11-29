@@ -74,26 +74,38 @@ fn a_set_is_refused_for_the_first_item_it_cannot_hold_and_for_a_value_it_cannot_
     }
 }
 
-/// An iteration gives an object's keys, an array's items and a string's code points in their order, none
-/// for an empty value, and a fault for a number or null.
+/// An iteration gives an object's keys, an array's items and a string's code points in the order the
+/// value holds them, with each repeat: keys in document order where that differs from sorted order, an
+/// array's equal items side by side, and a string's code points out of ascending order. An empty value
+/// gives none, and a number or null is a fault.
 #[test]
 fn an_iteration_gives_keys_items_and_code_points_in_order() {
     fn listed(value: &Value) -> Result<Vec<Item<'_>>, Fault> {
         items(value).map(Iterator::collect)
     }
-    let (a, b) = (Text::from("a"), Text::from("b"));
+    let (a, b, c) = (Text::from("a"), Text::from("b"), Text::from("c"));
     assert_eq!(
-        listed(&value(r#"{"a": 1, "b": 2}"#)),
-        Ok(vec![Item::Key(&a), Item::Key(&b)])
+        listed(&value(r#"{"b": 1, "c": 2, "a": 3}"#)),
+        Ok(vec![Item::Key(&b), Item::Key(&c), Item::Key(&a)])
     );
-    let entries = [value("1"), value(r#""a""#), value("[2]")];
+    let entries = [
+        value(r#""b""#),
+        value(r#""b""#),
+        value("1"),
+        value(r#""a""#),
+        value("[2]"),
+        value("1"),
+    ];
     assert_eq!(
-        listed(&value(r#"[1, "a", [2]]"#)),
+        listed(&value(r#"["b", "b", 1, "a", [2], 1]"#)),
         Ok(entries.iter().map(Item::Entry).collect())
     );
     assert_eq!(
-        listed(&value(r#""d\u00e9""#)),
-        Ok(vec![Item::CodePoint(0x64), Item::CodePoint(0xe9)])
+        listed(&value(r#""\u00e9dd\u00e9a""#)),
+        Ok([0xe9, 0x64, 0x64, 0xe9, 0x61]
+            .into_iter()
+            .map(Item::CodePoint)
+            .collect())
     );
     for empty in [r#""""#, "[]", "{}"] {
         assert_eq!(listed(&value(empty)), Ok(Vec::new()), "{empty}");
@@ -111,16 +123,12 @@ fn an_item_is_read_by_key_where_it_is_an_object() {
         unreachable!()
     };
     assert_eq!(Item::Entry(&entry).object(), Ok(object));
-    assert_eq!(Item::Entry(&entry).get("a"), Ok(Some(&value("1"))));
-    assert_eq!(Item::Entry(&entry).get("b"), Ok(None));
     let string = Fault::Keyed("a string");
     assert_eq!(Item::Key(&key).object(), Err(string.clone()));
-    assert_eq!(Item::Key(&key).get("a"), Err(string.clone()));
     assert_eq!(Item::CodePoint(0x61).object(), Err(string.clone()));
-    assert_eq!(Item::CodePoint(0x61).get("a"), Err(string.clone()));
-    assert_eq!(Item::Entry(&value(r#""a""#)).get("a"), Err(string));
+    assert_eq!(Item::Entry(&value(r#""a""#)).object(), Err(string));
     assert_eq!(
-        Item::Entry(&value("[]")).get("a"),
+        Item::Entry(&value("[]")).object(),
         Err(Fault::Keyed("an array"))
     );
     assert_eq!(
@@ -129,12 +137,17 @@ fn an_item_is_read_by_key_where_it_is_an_object() {
     );
 }
 
-/// A prefix starts a key and an array's string by their code points, and a code point where the prefix is
-/// empty or is that code point. An array's item that is no string is a fault of its kind.
+/// A prefix starts a key and an array's string by their code points, a lone surrogate after the prefix
+/// included, and a code point where the prefix is empty or is that code point. An array's item that is no
+/// string is a fault of its kind.
 #[test]
 fn a_prefix_starts_a_string_item_and_a_code_point_that_equals_it() {
     let text = |text: &str| Text::from(text);
     let string = |text: &str| Value::String(Text::from(text));
+    let surrogate = value(r#""KE\ud800""#);
+    let Value::String(lone) = &surrogate else {
+        unreachable!()
+    };
     let rows = [
         (Item::CodePoint(0x4b), "K", Ok(true)),
         (Item::CodePoint(0x4b), "KE", Ok(false)),
@@ -145,6 +158,9 @@ fn a_prefix_starts_a_string_item_and_a_code_point_that_equals_it() {
         (Item::Key(&text("KEY")), "KE", Ok(true)),
         (Item::Key(&text("key")), "KE", Ok(false)),
         (Item::Key(&text("")), "K", Ok(false)),
+        (Item::Key(lone), "KE", Ok(true)),
+        (Item::Entry(&surrogate), "KE", Ok(true)),
+        (Item::Key(lone), "KEY", Ok(false)),
         (Item::Entry(&string("KE")), "K", Ok(true)),
         (Item::Entry(&string("KEY")), "KE", Ok(true)),
         (Item::Entry(&string("key")), "KE", Ok(false)),
