@@ -1,10 +1,10 @@
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::receipt::{self, Failed, Judging, LIMITS, Ledger, Top, Unheld};
+use super::receipt::{self, Failed, Judging, LIMITS, Ledger, Top, Unheld, owned_by};
 use super::replay::{replay_within, unopened};
 use super::{JUDGE_WAIT, Stopped, replay};
 use crate::json;
@@ -1594,7 +1594,6 @@ fn judged_under(tree: &Tree, plant: Option<&str>) -> (PathBuf, String) {
     }
     let interrupt = Interrupt::new();
     let judging = Judging {
-        scratch: &scratch,
         top: &top,
         environ: &environ,
         interrupt: &interrupt,
@@ -1659,7 +1658,9 @@ fn a_scratch_tree_whose_open_fails_is_removed_and_a_recorded_signal_decides_ahea
         let error = std::io::Error::from_raw_os_error(libc::EMFILE);
         let sentence = if foreign {
             format!(
-                "the scratch tree {} holds another entry than the directory the replay made",
+                "the scratch tree {} has an owner or a mode that is not the replaying user's as its \
+                 file system reports them; name a TMPDIR on a file system that reports the user's \
+                 own files as the user's",
                 scratch.display()
             )
         } else {
@@ -1692,7 +1693,7 @@ fn a_scratch_tree_whose_open_fails_is_removed_and_a_recorded_signal_decides_ahea
 }
 
 #[test]
-fn a_scratch_top_of_another_owner_is_refused_and_one_of_the_caller_is_held() {
+fn a_scratch_top_with_a_group_bit_is_refused_and_left_and_one_of_the_caller_is_held() {
     let tree = Tree::new("replay-top-owner");
     let (scratch, top) = held_top(&tree);
     assert_eq!(top.found(), Ok(true), "the caller's own directory is held");
@@ -1707,16 +1708,6 @@ fn a_scratch_top_of_another_owner_is_refused_and_one_of_the_caller_is_held() {
     assert!(
         scratch.is_dir(),
         "a directory whose mode is not the replay's is not removed by its name"
-    );
-    if rooted() {
-        eprintln!(
-            "the top of another owner is passed over: root owns the directory the case names"
-        );
-        return;
-    }
-    assert!(
-        matches!(Top::made(Path::new("/")), Err(Unheld::Foreign)),
-        "a directory of another owner is refused"
     );
 }
 
@@ -1900,6 +1891,61 @@ fn a_receipt_s_directories_are_made_beneath_the_held_top_and_never_at_its_name()
 }
 
 #[test]
+fn a_judge_s_receipt_is_read_in_the_held_top_where_another_directory_took_its_name() {
+    let tree = Tree::new("replay-top-read-held");
+    let (scratch, top) = held_top(&tree);
+    let receipt = PathBuf::from(path_of(""));
+    let write = |directory: &Path, text: &str| {
+        let path = directory.join(&receipt);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("the parent is made");
+        fs::write(path, text).expect("the receipt is written");
+    };
+    write(&scratch, r#"{"wrote": "the judge"}"#);
+    let own = json::parse(r#"{"wrote": "the judge"}"#).expect("parses");
+    let other = json::parse(r#"{"wrote": "another"}"#).expect("parses");
+    assert_eq!(top.written(&receipt), Ok(own.clone()));
+    let away = taken(&tree, &scratch);
+    write(&scratch, r#"{"wrote": "another"}"#);
+    assert_eq!(
+        receipt::read_json(&scratch.join(&receipt)),
+        Ok(other),
+        "the name gives the other directory's receipt"
+    );
+    assert_eq!(
+        top.written(&receipt),
+        Ok(own),
+        "the held top gives the receipt its judge wrote"
+    );
+    assert_eq!(
+        top.written(Path::new("../top").join(&receipt).as_path()),
+        Err("invalid input parameter".to_owned()),
+        "a path that leaves the held top is refused"
+    );
+    fs::remove_dir_all(&away).expect("the top is removed");
+    assert_eq!(
+        top.written(&receipt),
+        Err("No such file or directory (os error 2)".to_owned()),
+        "a removed top has no receipt, whatever stands under its name"
+    );
+}
+
+#[test]
+fn a_directory_is_the_replay_s_own_for_its_owner_alone_and_with_no_group_or_other_bit() {
+    let tree = Tree::new("replay-top-own");
+    let (scratch, _) = held_top(&tree);
+    let status = fs::symlink_metadata(&scratch).expect("the top's status");
+    let user = status.uid();
+    assert!(owned_by(&status, user), "the caller's own top at mode 0700");
+    assert!(
+        !owned_by(&status, user.wrapping_add(1)),
+        "the same directory is another user's for another id"
+    );
+    fs::set_permissions(&scratch, fs::Permissions::from_mode(0o710)).expect("set to 0710");
+    let status = fs::symlink_metadata(&scratch).expect("the top's status");
+    assert!(!owned_by(&status, user), "a group bit is refused");
+}
+
+#[test]
 fn a_judge_starts_in_the_held_top_where_another_directory_took_its_name() {
     for replaced in [false, true] {
         let tree = Tree::new("replay-top-start");
@@ -1915,7 +1961,6 @@ fn a_judge_starts_in_the_held_top_where_another_directory_took_its_name() {
         let environ = tree.environ();
         let interrupt = Interrupt::new();
         let judging = Judging {
-            scratch: &scratch,
             top: &top,
             environ: &environ,
             interrupt: &interrupt,
@@ -1989,6 +2034,7 @@ fn the_repair_behind_a_denied_removal_leaves_a_link_at_the_scratch_tree_s_name_a
     let stopped = tree.replay();
     fs::set_permissions(tree.under(), fs::Permissions::from_mode(0o700)).expect("opened again");
     if rooted() {
+        eprintln!("the link's repair is passed over: root removes under a locked parent");
         return;
     }
     let links: Vec<PathBuf> = tree

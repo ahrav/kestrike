@@ -1739,7 +1739,11 @@ require:
   neither. It refuses a scratch parent that does not resolve or that resolves
   to the tree's `chaos/` or below it, with one line on standard error and exit
   1, and makes a scratch tree a judge removed again only by an exclusive
-  `mkdir` of mode 0700, stopping where the name holds another entry. The hook starts the image
+  `mkdir` of mode 0700, stopping where the name holds another entry. It holds
+  the scratch tree it made open and requires it to be the starting user's
+  directory with no group or other bit; in a scratch parent that another user
+  can write and that has no sticky bit, it trusts that parent as its starter
+  named it. The hook starts the image
   it runs itself, through `/proc/self/exe`, with the worktree as the binary's
   top, so the pushing checkout's build judges the tip's tree, whose receipts,
   runs, ledger and judge files stay the tip's. The row passes `TMPDIR` as the

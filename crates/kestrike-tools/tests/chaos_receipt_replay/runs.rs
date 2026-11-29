@@ -1,9 +1,10 @@
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 
-use super::{COPY, Run, Tree, finished, receipt};
+use super::{COPY, Run, Tree, finished, receipt, waited};
 
 fn place(tree: &Tree) -> PathBuf {
     let written = fs::read_to_string(tree.marked(".where")).expect("the judge wrote its place");
@@ -36,7 +37,15 @@ fn an_accepted_tree_prints_no_line_exits_0_and_removes_the_scratch_tree_its_judg
 
 #[test]
 fn a_umask_that_withholds_the_owner_s_read_bit_leaves_an_accepted_tree_at_exit_0() {
-    let tree = Tree::new(&format!("umask 022\n{COPY}"));
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("the umask case is passed over: root opens a directory without its read bit");
+        return;
+    }
+    let tree = Tree::new(&format!(
+        "umask 022\n: > \"$MARK.held\"\n\
+         while [ ! -e \"$MARK.go\" ]; do /bin/sleep 0.05; done\n{COPY}"
+    ));
     let mut command = tree.command();
     // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `umask`, which takes
     // one integer and always succeeds.
@@ -46,7 +55,37 @@ fn a_umask_that_withholds_the_owner_s_read_bit_leaves_an_accepted_tree_at_exit_0
             Ok(())
         });
     }
-    let run = finished(command.spawn().expect("the tool starts"));
+    let child = command.spawn().expect("the tool starts");
+    assert!(waited(|| tree.marked(".held").exists()), "the judge runs");
+    let tops = tree.left();
+    assert_eq!(tops.len(), 1, "{tops:?}");
+    let status = fs::symlink_metadata(&tops[0]).expect("the top's status");
+    assert_eq!(status.permissions().mode() & 0o7777, 0o300);
+    let top = fs::canonicalize(&tops[0]).expect("the top resolves");
+    let held: Vec<u32> = fs::read_dir(format!("/proc/{}/fd", child.id()))
+        .expect("the tool's descriptors list")
+        .filter_map(|entry| {
+            let entry = entry.expect("an entry");
+            (fs::read_link(entry.path()).ok()? == top).then(|| {
+                let number = entry.file_name().to_string_lossy().into_owned();
+                let info = fs::read_to_string(format!("/proc/{}/fdinfo/{number}", child.id()))
+                    .expect("the descriptor's record reads");
+                let flags = info
+                    .lines()
+                    .find_map(|line| line.strip_prefix("flags:"))
+                    .expect("a record holds its flags");
+                u32::from_str_radix(flags.trim(), 8).expect("octal flags")
+            })
+        })
+        .collect();
+    assert!(!held.is_empty(), "the tool holds its top open");
+    let path = u32::try_from(libc::O_PATH).expect("a flag fits u32");
+    assert!(
+        held.iter().all(|flags| flags & path != 0),
+        "each descriptor of the top is opened with O_PATH: {held:?}"
+    );
+    fs::write(tree.marked(".go"), "").expect("the judge is released");
+    let run = finished(child);
     assert_eq!(
         (run.code, run.stdout.as_str(), run.stderr.as_str()),
         (Some(0), "", "")

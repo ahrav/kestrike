@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -111,7 +111,6 @@ fn get<'a>(value: &'a Value, name: &str) -> Result<Option<&'a Value>, Text> {
 }
 
 pub(super) struct Judging<'a> {
-    pub(super) scratch: &'a Path,
     pub(super) top: &'a Top,
     pub(super) environ: &'a [(OsString, OsString)],
     pub(super) interrupt: &'a Interrupt,
@@ -158,9 +157,21 @@ pub(super) fn taken(path: &Path) -> String {
     )
 }
 
+pub(super) fn foreign(path: &Path) -> String {
+    format!(
+        "the scratch tree {} has an owner or a mode that is not the replaying user's as its file \
+         system reports them; name a TMPDIR on a file system that reports the user's own files as \
+         the user's",
+        Text::from_os(path.as_os_str())
+    )
+}
+
 pub(super) fn own(status: &fs::Metadata) -> bool {
     // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
-    let user = unsafe { libc::geteuid() };
+    owned_by(status, unsafe { libc::geteuid() })
+}
+
+pub(super) fn owned_by(status: &fs::Metadata, user: u32) -> bool {
     status.is_dir() && status.uid() == user && status.mode() & 0o077 == 0
 }
 
@@ -223,7 +234,7 @@ impl Top {
                 Unheld::Unopened(error) => {
                     format!("the scratch tree {shown} cannot be made again: {error}")
                 }
-                Unheld::Foreign => taken(&self.path),
+                Unheld::Foreign => foreign(&self.path),
             })
     }
 
@@ -251,6 +262,23 @@ impl Top {
         }
         Ok(())
     }
+
+    /// `Top::written` starts `receipt` lookup at the held directory descriptor.
+    pub(super) fn written(&self, receipt: &Path) -> Result<Value, String> {
+        let plain = receipt
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)));
+        let opened = CString::new(receipt.as_os_str().as_bytes())
+            .map_err(io::Error::from)
+            .and_then(|path| {
+                if !plain {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY;
+                opened_at(self.held.borrow().as_fd(), &path, flags)
+            });
+        parsed(opened.map(File::from).and_then(record))
+    }
 }
 
 /// `O_NOFOLLOW` refuses a link at `name`, so the walk stays in the directories below `parent`.
@@ -263,10 +291,15 @@ fn entered(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<OwnedFd> {
             return Err(error);
         }
     }
-    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    // SAFETY: `name` is NUL-terminated and outlives the call, and `parent` is open for its borrow.
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    opened_at(parent, name.as_c_str(), flags)
+}
+
+fn opened_at(parent: BorrowedFd<'_>, path: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
+    let flags = flags | libc::O_CLOEXEC;
+    // SAFETY: `path` is NUL-terminated and outlives the call, and `parent` is open for its borrow.
     // The flags open an existing entry, so `openat` takes only `dirfd`, `path` and `flags`.
-    let opened = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
+    let opened = unsafe { libc::openat(parent.as_raw_fd(), path.as_ptr(), flags) };
     if opened < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -358,7 +391,7 @@ pub(super) fn replay(
     let stderr = decoded(output.stderr, "standard error")?;
     let mut lines = build(&where_, key)?;
     judging.top.found().map_err(Failed::Scratch)?;
-    let written = match read_json(&judging.scratch.join(receipt)) {
+    let written = match judging.top.written(receipt) {
         Ok(written) => written,
         Err(reason) => {
             lines.push(text!(
@@ -474,7 +507,11 @@ fn tail(text: &Text, count: usize) -> Text {
 ///
 /// `read_json` returns the reason the read, the UTF-8 decoding or the parse fails.
 pub(super) fn read_json(path: &Path) -> Result<Value, String> {
-    let bytes = read_record(path).map_err(|error| error.to_string())?;
+    parsed(read_record(path))
+}
+
+fn parsed(bytes: io::Result<Vec<u8>>) -> Result<Value, String> {
+    let bytes = bytes.map_err(|error| error.to_string())?;
     let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
     json::parse(&text).map_err(|error| error.to_string())
 }
@@ -485,10 +522,15 @@ pub(super) fn read_json(path: &Path) -> Result<Value, String> {
 ///
 /// `read_record` returns the open, status or read error, and refuses a FIFO, a socket or a device.
 pub(super) fn read_record(path: &Path) -> io::Result<Vec<u8>> {
-    let mut file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)?;
+    record(
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(path)?,
+    )
+}
+
+fn record(mut file: File) -> io::Result<Vec<u8>> {
     let kind = file.metadata()?.file_type();
     if kind.is_fifo() || kind.is_socket() || kind.is_block_device() || kind.is_char_device() {
         return Err(io::Error::new(

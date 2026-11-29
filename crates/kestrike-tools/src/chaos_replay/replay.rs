@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::copy::copy;
 use super::listing::{self, run_of};
-use super::receipt::{self, Failed, Judging, Ledger, Top, Unheld, own, read_json, taken};
+use super::receipt::{self, Failed, Judging, Ledger, Top, Unheld, foreign, own, read_json};
 use crate::process::{Interrupt, Interrupted};
 use crate::temp_dir::make_temp_dir;
 use crate::text::{Text, is_space, newlines, text};
@@ -121,7 +121,7 @@ pub(super) fn unopened(scratch: &Path, unheld: &Unheld, interrupt: &Interrupt) -
                 Text::from_os(scratch.as_os_str())
             )
         }
-        Unheld::Foreign => taken(scratch),
+        Unheld::Foreign => foreign(scratch),
     };
     interrupt
         .check()
@@ -173,7 +173,6 @@ fn judged(
         Err(error) => return Ok(Err(unlisted(&error))),
     };
     let judging = Judging {
-        scratch,
         top,
         environ,
         interrupt,

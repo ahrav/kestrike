@@ -85,12 +85,13 @@ mod replayed {
         true
     }
 
-    /// The separate file description keeps `O_NONBLOCK` local to the reopened pipe. A packet-mode
-    /// pipe keeps the inherited description to preserve `O_DIRECT` packet semantics.
+    /// The separate file description keeps `O_NONBLOCK` local to the reopened pipe. Where the
+    /// inherited description holds `O_DIRECT`, the reopened one gets it too, so its writes are
+    /// packets.
     fn reopened(stream: BorrowedFd<'_>) -> Option<File> {
         // SAFETY: `fcntl` with `F_GETFL` takes a descriptor and touches no memory of the caller.
         let flags = unsafe { libc::fcntl(stream.as_raw_fd(), libc::F_GETFL) };
-        if flags < 0 || flags & libc::O_ACCMODE == libc::O_RDONLY || flags & libc::O_DIRECT != 0 {
+        if flags < 0 || flags & libc::O_ACCMODE == libc::O_RDONLY {
             return None;
         }
         let named = File::from(stream.try_clone_to_owned().ok()?)
@@ -101,11 +102,23 @@ mod replayed {
         }
         let pipe = File::options()
             .write(true)
-            .custom_flags(libc::O_NONBLOCK)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
             .open(format!("/proc/self/fd/{}", stream.as_raw_fd()))
             .ok()?;
         let opened = pipe.metadata().ok()?;
-        ((opened.dev(), opened.ino()) == (named.dev(), named.ino())).then_some(pipe)
+        if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
+            return None;
+        }
+        if flags & libc::O_DIRECT != 0 {
+            let packets = libc::O_NONBLOCK | libc::O_DIRECT;
+            // SAFETY: `fcntl` with `F_SETFL` takes a descriptor and an integer and touches no memory
+            // of the caller. `pipe` is the file description this function opened, so the flags of
+            // `stream` stay as they are.
+            if unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, packets) } != 0 {
+                return None;
+            }
+        }
+        Some(pipe)
     }
 
     /// One nonblocking write of the whole remainder lets the kernel pack the bytes into the pipe's

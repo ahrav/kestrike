@@ -8,20 +8,28 @@ use std::time::Duration;
 use super::{COPY, Run, Tree, defaulted, finished, waited};
 
 fn refused_runs(tree: &Tree, count: usize) {
+    named_runs(tree, count, 3);
+}
+
+fn refusals(count: usize) -> String {
+    named_refusals(count, 3)
+}
+
+fn named_runs(tree: &Tree, count: usize, digits: usize) {
     for at in 0..count {
         tree.write(
-            &format!("chaos/runs/r{at:03}/run.json"),
+            &format!("chaos/runs/r{at:0digits$}/run.json"),
             "{\"system_build\": \"x\"}\n",
         );
     }
 }
 
-fn refusals(count: usize) -> String {
+fn named_refusals(count: usize, digits: usize) -> String {
     (0..count)
         .map(|at| {
             format!(
-                "chaos-receipt-replay: chaos/runs/r{at:03}/run.json has system_build 'x', not 64 \
-                 lowercase hexadecimal digits\n"
+                "chaos-receipt-replay: chaos/runs/r{at:0digits$}/run.json has system_build 'x', not \
+                 64 lowercase hexadecimal digits\n"
             )
         })
         .collect()
@@ -167,14 +175,25 @@ fn a_refusal_behind_queued_bytes_fits_a_pipe_of_one_page_whose_reader_waits_for_
 #[test]
 fn refusals_behind_queued_bytes_fill_a_pipe_of_two_pages_whose_reader_waits_for_the_exit() {
     let tree = Tree::new(COPY);
-    refused_runs(&tree, 75);
-    let (read, write, capacity) = pipe_of(2 * page());
-    assert_eq!(capacity, 2 * page(), "the pipe holds two pages");
+    let page = page();
+    let (read, write, capacity) = pipe_of(2 * page);
+    assert_eq!(capacity, 2 * page, "the pipe holds two pages");
+    let line = 102 + 6;
+    let count = (2 * page - 100) / line;
+    let bytes = count * line;
+    assert!(
+        bytes > 2 * page - 512 && bytes % page <= page - 100,
+        "{bytes} bytes fill both pages behind 100 queued bytes, and slices of 512 bytes stop short"
+    );
+    named_runs(&tree, count, 6);
     fill(&write, 100);
-    let (run, bytes) = read_after_the_exit(&tree, read, write);
+    let (run, read) = read_after_the_exit(&tree, read, write);
     assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
-    assert_eq!(refusals(75).len(), 7_875);
-    assert_eq!(bytes, format!("{}{}", ".".repeat(100), refusals(75)));
+    assert_eq!(named_refusals(count, 6).len(), bytes);
+    assert_eq!(
+        read,
+        format!("{}{}", ".".repeat(100), named_refusals(count, 6))
+    );
 }
 
 #[test]
@@ -190,19 +209,14 @@ fn refusals_near_a_pipe_s_capacity_fit_it_where_the_reader_waits_for_the_exit() 
     assert_eq!(bytes, refusals(count));
 }
 
-#[test]
-fn a_packet_mode_pipe_takes_each_slice_of_the_tool_as_one_packet() {
-    let tree = Tree::new(COPY);
-    refused_runs(&tree, 10);
-    let (read, write, _) = pipe_with(65_536, libc::O_DIRECT);
+fn packets_after_the_exit(tree: &Tree, read: OwnedFd, write: OwnedFd) -> (Run, Vec<Vec<u8>>) {
     let mut command = tree.command();
     command.stdout(Stdio::from(write));
     let child = command.spawn().expect("the tool starts");
     drop(command);
     let run = finished(child);
-    assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
     let mut reader = File::from(read);
-    let mut buffer = vec![0; 65_536];
+    let mut buffer = vec![0; 4 * page()];
     let mut packets = Vec::new();
     loop {
         let count = reader.read(&mut buffer).expect("the pipe reads");
@@ -211,12 +225,49 @@ fn a_packet_mode_pipe_takes_each_slice_of_the_tool_as_one_packet() {
         }
         packets.push(buffer[..count].to_vec());
     }
+    (run, packets)
+}
+
+#[test]
+fn a_packet_mode_pipe_takes_the_tool_s_text_in_packets_of_a_page_where_the_reader_waits() {
+    let tree = Tree::new(COPY);
+    let page = page();
+    let (read, write, capacity) = pipe_with(4 * page, libc::O_DIRECT);
+    assert_eq!(capacity, 4 * page, "the pipe holds four packets");
+    let line = 102 + 6;
+    let count = (3 * page + page / 2) / line;
+    let bytes = count * line;
+    named_runs(&tree, count, 6);
+    let (run, packets) = packets_after_the_exit(&tree, read, write);
+    assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
     assert_eq!(
         packets.iter().map(Vec::len).collect::<Vec<_>>(),
-        [512, 512, 26],
-        "each read takes one packet of the tool"
+        [page, page, page, bytes - 3 * page],
+        "the kernel cuts one write into packets of a page"
     );
-    assert_eq!(packets.concat(), refusals(10).into_bytes());
+    assert_eq!(packets.concat(), named_refusals(count, 6).into_bytes());
+}
+
+#[test]
+fn a_pipe_set_to_packet_mode_behind_queued_bytes_takes_a_refusal_into_its_one_page() {
+    let tree = Tree::new(COPY);
+    refused_runs(&tree, 1);
+    let (read, write, capacity) = pipe_of(page());
+    assert_eq!(capacity, page(), "the pipe holds one page");
+    fill(&write, 100);
+    // SAFETY: `fcntl` with `F_GETFL` takes the pipe's descriptor alone, and with `F_SETFL` the
+    // descriptor and an integer.
+    let set = unsafe {
+        let flags = libc::fcntl(write.as_raw_fd(), libc::F_GETFL);
+        libc::fcntl(write.as_raw_fd(), libc::F_SETFL, flags | libc::O_DIRECT)
+    };
+    assert_eq!(set, 0, "the write end is set to packet mode");
+    let (run, packets) = packets_after_the_exit(&tree, read, write);
+    assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
+    assert_eq!(
+        packets.concat(),
+        format!("{}{}", ".".repeat(100), refusals(1)).into_bytes()
+    );
 }
 
 fn limited(command: &mut Command, bytes: libc::rlim_t) {
