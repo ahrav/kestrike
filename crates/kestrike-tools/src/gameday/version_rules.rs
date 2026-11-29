@@ -1,9 +1,20 @@
-//! GD-2 rules evaluate shard versions and host activations. Each takes the evidence cut at the end
-//! of observation and the facts from [`reading`]. Each rule evaluates only rows retained by the cut.
+//! GD-2 rules evaluate shard versions and host activations. Each takes a cut of the evidence and the
+//! facts, both from one [`reading`] of one evidence. `takeover` and `one_owner_per_tenure` join the cut's
+//! rows, roles mark and activations with the facts' writes, histories and clock reference; the other
+//! three rules read the facts alone. A rule trusts that pairing: handed a cut and facts from two
+//! readings of evidence with the same shard names, it grades the one against the other and returns a word
+//! neither evidence supports.
+//!
+//! Each rule evaluates only the rows the cut retained and reads the cut's `end` and `restored` as it is
+//! handed them. Where a collection a rule reads ends before the end of observation, the caller hands the
+//! rule the same cut with the earliest such end and `restored` set: `takeover` then leaves the end state
+//! unread, and `one_owner_per_tenure` grades an activation with no owning version at or past that end as
+//! an unknown. A finding from the collected rows stands under either end.
+//!
 //! A finding outranks an unknown, as [`found_or_held`] decides. Each rule returns a [`RuleResult`] and
-//! refuses nothing; its word covers only the rows it is handed. The reach and the coverage of the files a
-//! rule reads are the caller's to grade, so a rule's `Held` alone does not show that the evidence it needs
-//! was collected.
+//! refuses nothing; its word covers only the rows it is handed. The reach and the coverage of the files
+//! a rule reads are the caller's to grade, so a rule's `Held` alone does not show that the evidence it
+//! needs was collected.
 //!
 //! Details use Python's `str` for numbers and Python's `repr` for versions, in their lines' member
 //! order, and for lists of names.
@@ -13,6 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::facts::{Facts, Observed, RuleResult, found_or_held, placed, records, role, roles};
+use super::order::time;
 use super::package::number;
 use super::refusal::said;
 use super::schema::{
@@ -22,9 +34,9 @@ use crate::json::{Integer, Value};
 use crate::python::{repr, str_of};
 use crate::text::Text;
 
-type Tenure = (Text, Integer, Integer);
+type Tenure<'v> = (&'v Text, &'v Integer, &'v Integer);
 
-type Activation = (Text, Integer, Integer);
+type Activation<'v> = (&'v Text, &'v Integer, &'v Integer);
 
 fn records_rel(shard: &Text) -> Text {
     said!("records/", shard, ".jsonl")
@@ -40,12 +52,13 @@ fn count(value: &Value) -> &Integer {
 /// `takeover` checks each shard the target owned at the roles read. Where `restored` is unset, the
 /// shard's last cut version must be owned by the roles mark's standby at the mark's generation and volume;
 /// where it is set, the last version goes unread. Each version from the shard's takeover write on must
-/// name the mark's generation and volume. The guardrail is never met.
+/// name the mark's generation and volume. The guardrail is never met. A `Held` covers the versions the
+/// cut retained; the caller grades the coverage of the records files.
 ///
 /// # Panics
 ///
-/// When `facts` holds no takeover write for a shard it names owned, which [`reading`] gives for each,
-/// or when the evidence is off the layout.
+/// When the roles mark or the records of `observed` lack a shard that `facts` names owned, which a cut
+/// and facts from one [`reading`] exclude, or when the evidence is off the layout.
 ///
 /// [`reading`]: super::reading
 pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
@@ -108,7 +121,9 @@ pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
 /// version names the owner of the last reference version. A shard has several reference versions only
 /// under a roles read at or after the stop; an owner change among them reads neither a finding nor an
 /// unknown, since the later versions compare with the last reference alone. The guardrail is met where a
-/// changed shard names the target as standby in none of its reference versions.
+/// changed shard names the target as standby in none of its reference versions. The rule reads `facts`
+/// alone. Several reference versions mean the roles read was at or after the stop, which the caller
+/// grades through the reach.
 pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let target = Value::String(facts.target().clone());
     let mut changed = Vec::new();
@@ -142,7 +157,7 @@ pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> RuleResult 
 
 /// `no_generation_change` checks that each version [`placed`] gives after a shard's reference version
 /// names the reference's generation; its unknowns are those [`placed`] gives. Any finding meets the
-/// guardrail.
+/// guardrail. The rule reads `facts` alone.
 pub fn no_generation_change(_observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let (found, unsure) = placed(facts, |s, base, later| {
         let generation = checked_field(base, "generation");
@@ -168,6 +183,8 @@ pub fn no_generation_change(_observed: &Observed<'_>, facts: &Facts) -> RuleResu
 
 /// `changes_hands_once` counts a shard's changes of owner over its reference version and the versions
 /// [`placed`] gives after it; more than one change is a finding, and any finding meets the guardrail.
+/// Its unknowns are those [`placed`] gives, where several reference versions lie within the clock error
+/// of the stop. The rule reads `facts` alone.
 pub fn changes_hands_once(_observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let (found, unsure) = placed(facts, |s, base, later| {
         let owners: Vec<&Value> = std::iter::once(base)
@@ -189,18 +206,27 @@ pub fn changes_hands_once(_observed: &Observed<'_>, facts: &Facts) -> RuleResult
 /// tenure that a version surely after the reference holds has one owner, and two owners of a tenure that
 /// only a reference version after the first holds are an unknown. The roles mark's entry counts among a
 /// tenure's owners when the roles read precedes the run window's end, also where a restoration ends
-/// observation earlier. Each activation after the reference has an even epoch of at least 2, made by an
-/// owner of the tenure at half that epoch. An activation that no version names owner is a finding only
-/// where observation is uncut, the shard's records file is collected to the end and the activation
-/// precedes the end of observation; otherwise it is an unknown. A tenure activated more than once, one
-/// activation surely after the reference, is a finding; a package host with no line in
-/// `activations.jsonl` is an unknown. The guardrail is met where two hosts activate one tenure and one
-/// activation is surely after the reference.
+/// observation earlier.
+///
+/// [`Facts::after_ref`] orders each activation against the reference. One surely before it is checked
+/// for nothing else and counts toward its key's repeats. Any other has an even epoch of at least 2 and
+/// is made by an owner of the tenure at half that epoch. A bad epoch is a finding where the activation is
+/// surely after the reference and an unknown where it lies within the clock error. An activation that no
+/// version names owner is a finding where it is surely after the reference, observation is uncut, the
+/// shard's records file is collected to the end and the activation precedes the end of observation, and
+/// an unknown in every other case.
+///
+/// Repeats count activations per shard, generation and epoch, an epoch no attempt counter doubles to
+/// included. A key activated more than once is a finding where one of its activations is surely after
+/// the reference, and an unknown where none is and one lies within the clock error. A package host with
+/// no line in `activations.jsonl` is an unknown. The guardrail is met where two hosts share a repeated key
+/// one of whose activations is surely after the reference. A `Held` covers the rows the cut retained; the
+/// caller grades the coverage of `activations.jsonl` and the records files.
 ///
 /// # Panics
 ///
-/// When `facts` holds no history for a shard of the roles mark, which [`reading`] gives for each, or
-/// when the evidence is off the layout.
+/// When `observed` or `facts` lacks a shard of the roles mark, which a cut and facts from one
+/// [`reading`] exclude, or when the evidence is off the layout.
 ///
 /// [`reading`]: super::reading
 pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
@@ -209,18 +235,17 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
     let run_end = checked_field(checked_member(p, "run"), "end");
     // The mark's entry counts where the roles read precedes the run window's end, even where
     // observation ends earlier.
-    let read_before_run_end = number(checked_field(roles, "time")) < number(run_end);
+    let read_before_run_end = time(roles) < number(run_end);
 
     // The owners of each tenure, and whether a version surely after the reference holds it.
-    let mut owners: BTreeMap<Tenure, BTreeSet<Text>> = BTreeMap::new();
-    let mut scored: BTreeMap<Tenure, bool> = BTreeMap::new();
+    let mut owners: BTreeMap<Tenure<'_>, BTreeSet<&Text>> = BTreeMap::new();
+    let mut scored: BTreeMap<Tenure<'_>, bool> = BTreeMap::new();
     for (s, pinned) in checked_object(checked_field(roles, "shards")).iter() {
-        let tenure = |v: &Value| {
-            let generation = count(checked_field(v, "generation")).clone();
+        let tenure = |v| {
             (
-                s.clone(),
-                generation,
-                count(checked_field(v, "attempts")).clone(),
+                s,
+                count(checked_field(v, "generation")),
+                count(checked_field(v, "attempts")),
             )
         };
         let history = facts
@@ -234,7 +259,7 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
         }
         let pinned = read_before_run_end.then_some(pinned);
         for v in pinned.into_iter().chain(records(observed, s)) {
-            let owner = checked_text(checked_field(v, "owner")).clone();
+            let owner = checked_text(checked_field(v, "owner"));
             owners.entry(tenure(v)).or_default().insert(owner);
         }
     }
@@ -250,7 +275,7 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
         let detail = said!(
             s,
             " names owners ",
-            sorted(names.iter().cloned()),
+            sorted(names.iter().map(|name| (*name).clone())),
             " at generation ",
             g,
             " attempts ",
@@ -259,12 +284,12 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
         if sure { &mut found } else { &mut unsure }.push(detail);
     }
 
-    // Each activation, recorded for the repeat count before an activation before the reference is
-    // skipped.
+    // Each activation, recorded under its shard, generation and epoch for the repeat count before an
+    // activation before the reference is skipped.
     let activations = observed
         .file("activations.jsonl")
         .expect("the layout requires the activations");
-    let mut made: BTreeMap<Activation, Vec<(&Text, Option<bool>)>> = BTreeMap::new();
+    let mut made: BTreeMap<Activation<'_>, Vec<(&Text, Option<bool>)>> = BTreeMap::new();
     for row in checked_list(activations) {
         let host = checked_text(checked_field(row, "host"));
         for a in checked_list(checked_field(row, "activations")) {
@@ -274,8 +299,9 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
             );
             let epoch = count(checked_field(a, "attempt"));
             let now = facts.after_ref(checked_field(a, "time"));
-            let key = (shard.clone(), generation.clone(), epoch.clone());
-            made.entry(key).or_default().push((host, now));
+            made.entry((shard, generation, epoch))
+                .or_default()
+                .push((host, now));
             if now == Some(false) {
                 continue;
             }
@@ -299,15 +325,14 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
                 continue;
             }
             let attempts = Integer::from(doubled / 2);
-            let tenure = (shard.clone(), generation.clone(), attempts.clone());
             if owners
-                .get(&tenure)
+                .get(&(shard, generation, &attempts))
                 .is_some_and(|names| names.contains(host))
             {
                 continue;
             }
             let read = !observed.cut() && observed.short().get_text(&records_rel(shard)).is_none();
-            let before_observation_end = number(checked_field(a, "time")) < *observed.end();
+            let before_observation_end = time(a) < *observed.end();
             let detail = said!(
                 host,
                 " activates ",
@@ -328,8 +353,8 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
         }
     }
 
-    // The tenures activated more than once.
-    let counted: BTreeMap<&Activation, BTreeSet<&Text>> = made
+    // The keys of shard, generation and epoch activated more than once.
+    let counted: BTreeMap<&Activation<'_>, BTreeSet<&Text>> = made
         .iter()
         .filter(|(_, m)| m.iter().any(|(_, now)| *now == Some(true)))
         .map(|(key, m)| (key, m.iter().map(|(host, _)| *host).collect()))
