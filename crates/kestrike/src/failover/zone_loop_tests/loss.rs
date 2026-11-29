@@ -155,6 +155,14 @@ fn a_loss_beside_an_unread_shard_s_impaired_volume_holds() {
             Some(Blocker::StoreUnavailable),
         );
         assert_eq!(state(&survey, 1), unobserved);
+        let status = &survey.status;
+        let row = status.shards[0];
+        assert_eq!(
+            (row.state, row.blocker, row.target),
+            (unobserved.0, unobserved.1, None)
+        );
+        assert_eq!((status.census, status.inflight), (Some(0), Some(0)));
+        assert!(!status.complete.store);
         assert_eq!(state(&survey, 2), expected, "{neighbor:?}");
         assert_eq!(judgement(&survey, 2).streak, 0);
         let breach = provisions_beside_impairment(&survey, &fixture.world, &fixture.store);
@@ -1286,15 +1294,64 @@ fn an_unresolved_create_counts_after_its_issuer_leaves_the_directory() {
             "the same token names the same volume"
         );
         reconciler.retire(id(1), made).unwrap();
-        let states: Vec<_> = (18..22)
-            .map(|step| state(&surveyed(&mut fixture, START + step * 10 * S), 2))
-            .collect();
-        assert_eq!(states.last(), Some(&replacing()), "{phase:?}: {states:?}");
+        let (mut states, mut rereads) = (Vec::new(), Vec::new());
+        for step in 18..22 {
+            fixture.world.log.borrow_mut().clear();
+            let survey = surveyed(&mut fixture, START + step * 10 * S);
+            states.push(state(&survey, 2));
+            let receipt = |key: &&Key| **key == Key::Replacement(id(1));
+            rereads.push(reads(&fixture.world).iter().filter(receipt).count());
+        }
+        assert_eq!(
+            rereads,
+            [1, 0, 0, 0],
+            "{phase:?}: the reread that finds the receipt created is the last"
+        );
+        assert!(!fixture.zone.issuers.contains(&id(1)), "{phase:?}");
+        let settled = [unconfirmed(), replacing(), replacing(), replacing()];
+        assert_eq!(states, settled, "{phase:?}: one complete view, then two");
     }
 
     let (_, _, _, _, listed, omitted) = history(None);
     assert_eq!(listed, replacing(), "a volume of another workload, listed");
-    assert_eq!(omitted.last(), Some(&replacing()), "{omitted:?}");
+    assert_eq!(omitted, [replacing(); 6]);
+}
+
+/// A listed issuer whose own read finds its receipt created leaves `issuers` on that read, so once the directory
+/// omits the shard the loop reads its receipt no more.
+#[test]
+fn an_issuer_whose_receipt_reads_created_while_listed_is_not_reread_once_omitted() {
+    let mut fixture = roomy_fixture(6, 2);
+    let mut reconciler = reconciler(&fixture.store);
+    let gate = StandbyGate::qualified();
+    let evidence = (volume(1), Health::Lost);
+    reconciler
+        .replacement(&gate, id(1), evidence, 0, layout())
+        .unwrap();
+    fixture.world.volume(volume(2), error());
+    warmed(&mut fixture);
+    assert!(fixture.zone.issuers.contains(&id(1)), "an open receipt");
+    let created = reconciler.create_replacement(&gate, id(1), 0, &mut Provisioner::default());
+    assert!(created.is_ok(), "{created:?}");
+    surveyed(&mut fixture, START + 100 * S);
+    assert!(!fixture.zone.issuers.contains(&id(1)), "a created receipt");
+    let mut reduced = fixture.listing.clone().unwrap();
+    reduced.shards.retain(|entry| entry.shard == id(2));
+    reduced.version += 1;
+    fixture.listing = Some(reduced);
+    let mut states = Vec::new();
+    for step in 11..14 {
+        fixture.world.log.borrow_mut().clear();
+        let survey = surveyed(&mut fixture, START + step * 10 * S);
+        assert_eq!(survey.observation.zone.as_ref().unwrap().shards.len(), 1);
+        let read = reads(&fixture.world);
+        assert!(
+            !read.contains(&Key::Replacement(id(1))),
+            "step {step}: {read:?}"
+        );
+        states.push(state(&survey, 2));
+    }
+    assert_eq!(states, [unconfirmed(), replacing(), replacing()]);
 }
 
 /// The count of unnamed volumes: a listed volume that reads impaired or lost, holds a record short of retired and is
@@ -1424,6 +1481,60 @@ fn the_unnamed_count_reads_impaired_cache_volumes_no_shard_names() {
     );
 }
 
+/// A failed volume listing leaves the retired volumes the count already read in place: after the listing returns,
+/// a volume whose record read retired before the outage costs no further read while the listing keeps it.
+#[test]
+fn a_failed_listing_keeps_the_count_s_retired_volumes() {
+    let mut fixture = roomy_fixture(6, 2);
+    let unnamed = |survey: &Survey| survey.observation.zone.as_ref().unwrap().unnamed;
+    let mut at = START + 90 * S;
+    let next = |fixture: &mut Fixture, at: &mut u64| {
+        *at += 10 * S;
+        surveyed(fixture, *at)
+    };
+    warmed(&mut fixture);
+    provision(&fixture.store, orphan());
+    fixture.world.volume(orphan(), impaired());
+    assert_eq!(unnamed(&next(&mut fixture, &mut at)), Some(1));
+    retire_record(&fixture.store, orphan());
+    assert_eq!(unnamed(&next(&mut fixture, &mut at)), Some(0));
+    fixture.world.faults.volumes = true;
+    assert_eq!(unnamed(&next(&mut fixture, &mut at)), None);
+    fixture.world.faults.volumes = false;
+    let before = reads(&fixture.world).len();
+    for _ in 0..3 {
+        assert_eq!(unnamed(&next(&mut fixture, &mut at)), Some(0));
+    }
+    let read = &reads(&fixture.world)[before..];
+    let lookups = read.iter().filter(|key| **key == Key::Volume(orphan()));
+    assert_eq!(lookups.count(), 0, "the retired volume stays counted out");
+}
+
+/// A zone whose directory lists no shard and whose census read fails reads no volume record for the count: the
+/// tick's store source is incomplete, so its count is not published.
+#[test]
+fn an_empty_directory_with_a_failed_census_reads_no_volume_for_the_count() {
+    let mut fixture = roomy_fixture(6, 0);
+    let mut at = START + 90 * S;
+    warmed(&mut fixture);
+    provision(&fixture.store, orphan());
+    fixture.world.volume(orphan(), impaired());
+    at += 10 * S;
+    let counted = surveyed(&mut fixture, at);
+    assert_eq!(counted.observation.zone.as_ref().unwrap().unnamed, Some(1));
+    fixture.store.schedule(Arm::Unavailable);
+    let before = reads(&fixture.world).len();
+    at += 10 * S;
+    let failed = surveyed(&mut fixture, at);
+    let zone = failed.observation.zone.as_ref().unwrap();
+    assert!(zone.census.is_err(), "the census read failed");
+    assert_eq!(zone.unnamed, None);
+    assert!(!failed.observation.complete.store);
+    let read = &reads(&fixture.world)[before..];
+    let lookups = read.iter().filter(|key| **key == Key::Volume(orphan()));
+    assert_eq!(lookups.count(), 0, "no volume read beside a failed census");
+}
+
 /// The count follows a volume's current record: a listed volume in `error` with no record counts nothing, and once
 /// a record short of retired is written for it the next call counts it, on a call that skips the lookups and on
 /// the call after one that ran them, for the three statuses the `volume-unnamed` row needs.
@@ -1500,13 +1611,205 @@ fn an_impaired_run_confirms_no_loss_at_the_first_lost_reading() {
         let next = surveyed(&mut fixture, START + 120 * S);
         (first, state(&survey, 2), state(&next, 2))
     };
-    let (first, at_first, _) = history(true);
+    let (first, at_first, at_second) = history(true);
     assert!(!first.confirmed, "{first:?}");
-    assert_eq!(at_first, unconfirmed());
+    assert_eq!(
+        (at_first, at_second),
+        (unconfirmed(), unconfirmed()),
+        "the unvalued neighbor keeps both lost readings incomplete"
+    );
     let (first, at_first, at_second) = history(false);
     assert!(
         first.confirmed,
         "a complete view of a full run confirms: {first:?}"
     );
     assert_eq!((at_first, at_second), (held(), held()));
+}
+
+/// WATERMARK beside ANSWERED-STORE: shard 2's record holds a version whose bytes do not decode between two that
+/// do. The loop reads the newest and holds its mark. When the store then returns the undecodable version, a read
+/// at or below the mark, shard 2 reads the regression in place of a `Codec` error, the client withdraws, and on
+/// every later tick each shard reads withdrawn and the store reads unanswered.
+#[test]
+fn an_undecodable_shard_record_below_its_mark_is_a_regression_that_withdraws_the_client() {
+    let mut fixture = roomy_fixture(6, 2);
+    let mut twin = roomy_fixture(6, 2);
+    let key = Key::Shard(id(2));
+    for store in [&fixture.store, &twin.store] {
+        let good = store.0.borrow().current(&key).unwrap().value.clone();
+        garble(store, key);
+        let expect = store.0.borrow().current(&key).unwrap().version;
+        let write = Write::Exact {
+            expect,
+            value: good,
+        };
+        let committed = store.clone().write(&key, &write);
+        assert!(matches!(committed, Outcome::Committed(_)));
+    }
+    twin.world.log.borrow_mut().clear();
+    surveyed(&mut twin, START);
+    let index = reads(&twin.world).iter().position(|seen| *seen == key);
+    let survey = surveyed(&mut fixture, START);
+    assert_eq!(unobserved(&survey, 2), None);
+    for _ in 0..index.unwrap() {
+        fixture.store.schedule(Arm::Pass);
+    }
+    fixture.store.schedule(Arm::StaleCurrentRead);
+    let survey = surveyed(&mut fixture, START + 10 * S);
+    let regressed = StoreError::Regression(crate::storage::store::Regression::Value(key));
+    assert_eq!(unobserved(&survey, 2), Some(regressed));
+    for step in 2..5 {
+        let survey = surveyed(&mut fixture, START + step * 10 * S);
+        assert!(!survey.observation.answered, "step {step}");
+        for number in 1..=2 {
+            let error = unobserved(&survey, number);
+            assert_eq!(error, Some(StoreError::Withdrawn), "step {step}");
+        }
+    }
+}
+
+/// Adds shard 3 to the directory with a shard record whose active volume `volume(3)` the store holds no record of.
+/// With `recorded`, the volume's record, its attach and its listing row exist as for the other shards.
+fn third_shard(fixture: &mut Fixture, recorded: bool) {
+    let mut listing = super::directory::listing(6, 3);
+    listing.hosts = fixture.listing.as_ref().unwrap().hosts.clone();
+    fixture.listing = Some(listing);
+    let third = ShardRecord {
+        shard: id(3),
+        active: volume(3),
+        owner: owner_of(3, 6),
+        spare: None,
+        ..crate::storage::store_tests::record()
+    };
+    let open = Client::open(AsProvisioner(fixture.store.clone()), MemLog::default());
+    Reconciler::new(open.unwrap()).create_shard(third).unwrap();
+    if recorded {
+        provision(&fixture.store, volume(3));
+        let attached = reconciler(&fixture.store).record_attach(volume(3), third.owner, ERA);
+        attached.unwrap();
+        fixture.world.volume(volume(3), in_use());
+    }
+}
+
+/// A shard record whose active volume has no record in the store: the store answered the read with an absence, so
+/// a loop that starts beside that shard leaves warm-up on the tick a loop whose volume record exists does. The
+/// shard stays unread with the store blocker, and the tick's store flag stays clear.
+#[test]
+fn warm_up_ends_beside_a_shard_whose_active_volume_has_no_record() {
+    let mut fixture = roomy_fixture(6, 2);
+    let mut control = roomy_fixture(6, 2);
+    third_shard(&mut fixture, false);
+    third_shard(&mut control, true);
+    let mut warm = 0;
+    for step in 0..30 {
+        let now_us = START + step * 10 * S;
+        let survey = surveyed(&mut fixture, now_us);
+        let expected = surveyed(&mut control, now_us);
+        let warming = survey.plan.holds.warm_up;
+        assert_eq!(warming, expected.plan.holds.warm_up, "step {step}");
+        warm += u64::from(warming);
+        let answered = survey.observation.answered;
+        assert!(
+            answered,
+            "step {step}: the store answered the volume read with an absence"
+        );
+        assert!(!survey.observation.complete.store, "step {step}");
+        let error = unobserved(&survey, 3);
+        assert_eq!(error, Some(StoreError::Absent), "step {step}");
+    }
+    assert!((1..10).contains(&warm), "{warm} ticks in warm-up");
+}
+
+/// A call whose directory admission fails takes its numbered tick, so a complete retry at the same instant shares
+/// that tick and earns no credit for it: at a loop's first call, and on the first call of a new tick of a warmed
+/// loop. The run then needs two more complete views before the loss provisions.
+#[test]
+fn a_retry_at_the_instant_of_a_failed_directory_read_earns_no_credit() {
+    let mut fixture = roomy_fixture(6, 2);
+    fixture.world.volume(volume(2), error());
+    let refused = (fixture.zone).survey(Err(Unreachable), &mut fixture.world, START);
+    assert!(refused.observation.zone.is_err());
+    let survey = surveyed(&mut fixture, START);
+    assert_eq!(judgement(&survey, 2).streak, 0, "a retry at the first call");
+    let survey = surveyed(&mut fixture, START + 10 * S);
+    assert_eq!(judgement(&survey, 2).streak, 1, "the next tick");
+
+    let mut fixture = roomy_fixture(6, 2);
+    fixture.world.volume(volume(2), error());
+    warmed(&mut fixture);
+    let refused = (fixture.zone).survey(Err(Unreachable), &mut fixture.world, START + 100 * S);
+    assert!(refused.observation.zone.is_err());
+    let survey = surveyed(&mut fixture, START + 100 * S);
+    assert_eq!(
+        judgement(&survey, 2).streak,
+        0,
+        "a retry at the failed call's instant"
+    );
+    let survey = surveyed(&mut fixture, START + 110 * S);
+    assert_eq!(judgement(&survey, 2).streak, 1);
+    assert_eq!(state(&survey, 2), unconfirmed(), "one complete view");
+    let survey = surveyed(&mut fixture, START + 120 * S);
+    assert_eq!(state(&survey, 2), replacing(), "two complete views");
+}
+
+/// A listed shard in `issuers` whose own read fails keeps its membership, and the call reads its receipt no second
+/// time beside a shard that needs the lookups. The read fails at the active volume, before the receipt, or at the
+/// created replacement, after it; meanwhile the receipt has reached `Created`.
+#[test]
+fn a_listed_issuer_whose_read_fails_keeps_its_membership_unread() {
+    for (passes, receipt_reads) in [(2, 0), (4, 1)] {
+        let mut fixture = roomy_fixture(6, 2);
+        let mut reconciler = reconciler(&fixture.store);
+        let gate = StandbyGate::qualified();
+        let evidence = (volume(1), Health::Lost);
+        reconciler
+            .replacement(&gate, id(1), evidence, 0, layout())
+            .unwrap();
+        fixture.world.volume(volume(2), error());
+        warmed(&mut fixture);
+        assert!(fixture.zone.issuers.contains(&id(1)));
+        let created = reconciler.create_replacement(&gate, id(1), 0, &mut Provisioner::default());
+        assert!(created.is_ok(), "{created:?}");
+        for _ in 0..passes {
+            fixture.store.schedule(Arm::Pass);
+        }
+        fixture.store.schedule(Arm::Unavailable);
+        fixture.world.log.borrow_mut().clear();
+        let survey = surveyed(&mut fixture, START + 100 * S);
+        let shards = &survey.observation.zone.as_ref().unwrap().shards;
+        assert!(shards[0].records.is_err(), "shard 1 is unread");
+        let read = reads(&fixture.world);
+        let receipts = read.iter().filter(|key| **key == Key::Replacement(id(1)));
+        let count = receipts.count();
+        let case = format!("{passes} passes: receipt reads of the listed issuer {read:?}");
+        assert_eq!(count, receipt_reads, "{case}");
+        let kept = fixture.zone.issuers.contains(&id(1));
+        assert!(
+            kept,
+            "{passes} passes: the unread shard keeps its membership"
+        );
+    }
+}
+
+/// On a call that skips the lookups, no judgement reads complete beside an unnamed cache volume the judgement does
+/// not count: one that reads impaired, which the status's count carries, and one that reads unvalued.
+#[test]
+fn a_call_without_lookups_judges_no_view_complete_beside_an_unnamed_volume() {
+    for (listed, counted) in [(impaired(), Some(1)), (unvalued(), Some(0))] {
+        let mut fixture = roomy_fixture(6, 2);
+        provision(&fixture.store, orphan());
+        fixture.world.volume(orphan(), listed);
+        let survey = warmed(&mut fixture);
+        let view = survey.observation.zone.as_ref().unwrap();
+        assert_eq!(view.unnamed, counted, "{listed:?}");
+        for number in [1, 2] {
+            let judged = judgement(&survey, number);
+            let whole = match counted {
+                Some(1) => !judged.complete || judged.others == 1,
+                _ => !judged.complete,
+            };
+            let case = format!("{listed:?}, shard {number}: {judged:?}");
+            assert!(whole, "complete beside an uncounted volume, {case}");
+        }
+    }
 }

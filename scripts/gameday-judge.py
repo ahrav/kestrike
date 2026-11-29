@@ -8,7 +8,9 @@ Usage:
 The judge reads DIR in the layout `docs/agents/ci.md` states, GD-2 from `verification/readiness/gamedays.json`,
 `scripts/fis-profiles.json` and the two Rust files that declare FLEET_BOUNDS, all of its own tree, and nothing else;
 it makes no git or network call. It writes FILE once and replaces no entry. Exit 0 delivers a HELD record, 1 any
-other record, 2 no record of this run. The layout
+other record, 2 no record of this run. A HELD record states that DIR as it stands, under the seal it holds, meets
+GD-2's oracle, and establishes no origin of DIR: a writer of DIR can seal changed files again, and only the
+`seal_sha256` that the inputs of `scripts/readiness.py judge` pin outside DIR tells that seal from the first. The layout
 (each file, its writer and its keys), the texts, the reach, the eleven rules, the record and every refusal are stated
 once, in the subsection "The evidence layout, the rules and the record" of `docs/agents/ci.md`; its capitalized names
 are this script's constants.
@@ -18,12 +20,15 @@ import argparse
 import contextlib
 import datetime
 import decimal
+import errno
+import fcntl
 import fractions
 import functools
 import hashlib
 import importlib.util
 import json
 import math
+import mmap
 import os
 import re
 import stat
@@ -36,6 +41,8 @@ CATALOG = HERE.parent / "verification/readiness/gamedays.json"
 PROFILES = HERE / "fis-profiles.json"
 PACKAGE = "GD-2"
 FILE_LIMIT = 64 << 20
+# The length of the buffer a direct read fills, a whole number of pages at every page size Linux runs with.
+DIRECT_BLOCK = 1 << 20
 MIN_OWNED, MIN_STOOD, ATTEMPTS_MAX = 2, 1, (1 << 31) - 2
 MAX_INTERVALS = 10 ** 6
 OBSERVATION_FILES = {"origin": "origin.jsonl", "provider": "provider.jsonl", "re-enrollment": "blockers.jsonl"}
@@ -153,8 +160,9 @@ def read_bytes(path, what, dir_fd=None):
 def read_file(path, what, dir_fd=None, *, sync=False):
     """The bytes of the regular file at `path` (relative to `dir_fd`), at most FILE_LIMIT, opened with no link and
     without blocking; a file of another type, or one whose size passes FILE_LIMIT, is refused before its bytes are
-    read, and one that grows past it while read is refused before any sync. With `sync` the file is synced once read.
-    Every refusal names `what`, and the descriptor is closed on every path."""
+    read, and one that grows past it while read is refused before any sync. With `sync` the file is synced once read
+    and read again past the page cache, and the bytes are returned only when `stored` returns the same bytes. Every
+    refusal names `what`, and the descriptor is closed on every path."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
     except OSError as error:
@@ -176,9 +184,34 @@ def read_file(path, what, dir_fd=None, *, sync=False):
             need(len(data) <= info.st_size and len(data) <= FILE_LIMIT, f"{what} grew while it was read")
             if sync:
                 os.fsync(handle.fileno())
+                need(stored(handle.fileno(), data), f"{what} reads back other bytes after its sync, so storage may "
+                     "not hold the bytes written: write it again from its source before another seal")
         except OSError as error:
-            raise Refusal(f"{what} cannot be read{' and synced' if sync else ''}: {error.strerror}") from error
+            if not sync:
+                raise Refusal(f"{what} cannot be read: {error.strerror}") from error
+            # A regular file's sync and reads report EINVAL for the direct read alone: the flag or its alignment.
+            remedy = ("its file system serves no read past the page cache (O_DIRECT), so seal the evidence on one "
+                      "that does" if error.errno == errno.EINVAL else
+                      "storage may not hold its bytes, so write it again from its source before another seal")
+            raise Refusal(f"{what} cannot be read and synced: {error.strerror}; {remedy}") from error
     return data
+
+
+def stored(fd, data):
+    """Whether the regular file open at `fd` holds `data` in a read that passes the page cache: the descriptor is set
+    to O_DIRECT and read from its start through a page-aligned buffer of DIRECT_BLOCK bytes, each read at a page's
+    offset, until one ends inside a page or at the end of the file. A page that stays cached after its writeback
+    failed takes no part in this read, whoever maps it."""
+    fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) | os.O_DIRECT)
+    with mmap.mmap(-1, DIRECT_BLOCK) as block:
+        total = 0
+        while True:
+            count = os.preadv(fd, [block], total)
+            if block[:count] != data[total:total + count]:
+                return False
+            total += count
+            if count == 0 or count % mmap.PAGESIZE:
+                return total == len(data)
 
 
 def parsed(data, rel):

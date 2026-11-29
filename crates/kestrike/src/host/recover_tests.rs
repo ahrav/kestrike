@@ -641,6 +641,204 @@ fn a_recorded_holder_of_another_host_is_preempted_through_the_fencer() {
     );
 }
 
+/// The own Register beside a full table through the host fencer, whose Report buffer has room for one row above
+/// `N_reg`: the table lists C's recorded pair holding, `N_reg - 1` registrations under ended attaches' keys and the
+/// own pair's registration, holding nothing, `N_reg + 1` rows in all. The restart reads Report #1 as the own
+/// Register beside the full table, takes the lineage arm with no Register, preempts C after its own bump and returns
+/// a tenure at the bumped `E` with the own pair the one holder.
+#[test]
+fn the_own_register_beside_a_full_table_is_read_through_the_fencer_and_the_arm_completes() {
+    use crate::failover::records::{AttachmentEvent, ERA, EventKind, Host};
+    let n_reg = limits().registrants();
+    let mut volume = with_c();
+    let mut rows = vec![registrant(own(), 1, false), registrant(c_pair(), 2, true)];
+    for at in 0..u8::try_from(n_reg - 1).unwrap() {
+        let seq = volume.next;
+        volume.next += 1;
+        let host = Host::new(owner_host().get() + 7 + u64::from(at)).unwrap();
+        volume.events.push(AttachmentEvent {
+            seq,
+            kind: EventKind::Ended,
+            host,
+            era: ERA,
+            instance: Some(crate::failover::sim::instance_of_host(host)),
+        });
+        rows.push(registrant(
+            crate::failover::evidence::Pair {
+                exhid: crate::failover::identity::Exhid::new([0x70 + at; 16]).unwrap(),
+                key: crate::failover::records::attachment_key(seq).unwrap(),
+            },
+            3 + u16::from(at),
+            false,
+        ));
+    }
+    assert_eq!(rows.len(), n_reg as usize + 1);
+    let store = store(shard_record(4), volume);
+    let registry = shared_table(rows);
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let tenure = tenure(recovered(
+        Role::Restart,
+        &store,
+        driver(&registry).0,
+        &arena,
+        &clock,
+    ));
+    assert_eq!(commands(&registry), ["report", "lineage", "report"]);
+    assert!(tenure.lineage());
+    let entries = registry.borrow().entries.clone();
+    assert_eq!(
+        entries.len(),
+        n_reg as usize,
+        "the preempt removed C's registration"
+    );
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.holder == (entry.pair == own())),
+        "the own pair alone holds"
+    );
+    assert_eq!(shard_now(&store), shard_record(5));
+}
+
+/// FULL-ABOVE-HOLDS through the host fencer, whose restart reads the Report bytes the driver's identity check
+/// refused for their count. The shard record names this host owner after its takeover over an earlier successor, and
+/// the table lists C's recorded pair holding, `N_reg - 1` registrations under ended attaches' keys and B's recorded
+/// pair registered and holding nothing, the registration an interrupted takeover leaves: `N_reg + 1` rows in all and
+/// none of this host's. Each row ends before the bump with Report #1 as the one command and the table unchanged.
+/// Every row admitted refuses `Lineage(Full)`: the host ends `Held` at the step-1 target and the status reads the
+/// recorded-holder check with the next step hold. This host's own pair holding beside admitted rows refuses
+/// `Unobserved` and ends `Held` as well. Nobody holding parks on `Unheld`. An unknown registrant, an
+/// unrecorded holder, an own-host row under another key and a count two above the bound request the flip.
+#[test]
+fn a_table_one_above_the_bound_is_judged_through_the_fencer_and_holds_only_over_admitted_rows() {
+    use crate::failover::evidence::{Pair, Registrant};
+    use crate::failover::records::{AttachmentEvent, ERA, EventKind, Host};
+    let n_reg = limits().registrants();
+    let read = Target::of(&shard_record(4));
+    let ended_key = |seq| crate::failover::records::attachment_key(seq).unwrap();
+    let (flip, hold) = (RecoveryNext::Flip, RecoveryNext::Hold);
+    type Row = (
+        &'static str,
+        u32,
+        fn(&mut Vec<Registrant>),
+        (Exit, Option<Class>),
+    );
+    let rows: [Row; 7] = [
+        (
+            "every row admitted",
+            n_reg - 1,
+            |_| {},
+            (
+                Exit::Held { recovery: read },
+                Some((RecoveryCheck::RecordedHolder, hold)),
+            ),
+        ),
+        (
+            "the own pair holding",
+            n_reg - 1,
+            |rows| {
+                rows.iter_mut().for_each(|entry| entry.holder = false);
+                let last = rows.last_mut().unwrap();
+                (last.pair, last.holder) = (own(), true);
+            },
+            (
+                Exit::Held { recovery: read },
+                Some((RecoveryCheck::Unobserved, hold)),
+            ),
+        ),
+        (
+            "nobody holding",
+            n_reg - 1,
+            |rows| rows.iter_mut().for_each(|entry| entry.holder = false),
+            (
+                Exit::Refused(Refusal::Restart(Check::Unheld)),
+                Some((RecoveryCheck::Unheld, hold)),
+            ),
+        ),
+        (
+            "an unknown registrant",
+            n_reg - 1,
+            |rows| rows.last_mut().unwrap().pair = foreign(),
+            (Exit::Retire(read), Some((RecoveryCheck::NotHolding, flip))),
+        ),
+        (
+            "an unrecorded holder",
+            n_reg - 1,
+            |rows| rows.iter_mut().find(|entry| entry.holder).unwrap().pair = foreign(),
+            (Exit::Retire(read), Some((RecoveryCheck::NotHolding, flip))),
+        ),
+        (
+            "an own-host row under another key",
+            n_reg - 1,
+            |rows| {
+                let last = rows.last_mut().unwrap();
+                last.pair = Pair {
+                    key: last.pair.key,
+                    ..own()
+                };
+            },
+            (Exit::Retire(read), Some((RecoveryCheck::NotHolding, flip))),
+        ),
+        (
+            "two above the bound",
+            n_reg,
+            |_| {},
+            (Exit::Retire(read), Some((RecoveryCheck::NotHolding, flip))),
+        ),
+    ];
+    for (row, ended, change, (expected, class)) in rows {
+        let mut volume = with_c_and_b();
+        let mut entries = vec![
+            registrant(b_pair(), 1, false),
+            registrant(c_pair(), 2, true),
+        ];
+        for at in 0..u8::try_from(ended).unwrap() {
+            let seq = volume.next;
+            volume.next += 1;
+            let host = Host::new(owner_host().get() + 7 + u64::from(at)).unwrap();
+            volume.events.push(AttachmentEvent {
+                seq,
+                kind: EventKind::Ended,
+                host,
+                era: ERA,
+                instance: Some(crate::failover::sim::instance_of_host(host)),
+            });
+            entries.push(registrant(
+                Pair {
+                    exhid: crate::failover::identity::Exhid::new([0x70 + at; 16]).unwrap(),
+                    key: ended_key(seq),
+                },
+                3 + u16::from(at),
+                false,
+            ));
+        }
+        change(&mut entries);
+        assert_eq!(entries.len(), ended as usize + 2, "{row}: the table's rows");
+        let store = store(shard_record(4), volume);
+        let registry = shared_table(entries.clone());
+        let arena = arena_with(16, 9);
+        let clock = Ticking::default();
+        let (exit, device, next) = ended_with_class(recovered(
+            Role::Restart,
+            &store,
+            driver(&registry).0,
+            &arena,
+            &clock,
+        ));
+        assert_eq!(exit, expected, "{row}");
+        assert_eq!(next, class, "{row}: the refusal's class");
+        assert!(matches!(device, Release::Driver(_)), "{row}");
+        assert_eq!(commands(&registry), ["report"], "{row}");
+        assert_eq!(
+            registry.borrow().entries,
+            entries,
+            "{row}: the table is unchanged"
+        );
+        assert_eq!(shard_now(&store), shard_record(4), "{row}: no bump");
+    }
+}
+
 /// `recover` of `role` through `fencer`, with the host-local records `local`, the peers `peers` and the refusal
 /// tally `refusals`, over a client that traces `store`: the recovery and every store request in issue order.
 pub(super) fn traced_recovery<'a, C, R>(
@@ -920,6 +1118,44 @@ fn unwound_restart(bomb: Option<Dropped>) {
     };
     drop(stop(table, &control));
     assert_eq!(shard_now(&store).attempts, 4);
+}
+
+/// The fresh arm's own unwind boundary: a fresh path whose clock unwinds after it submitted Register, with the
+/// Register outstanding, ends `Rerun(Unwound)` after its acknowledged bump with no refusal, and returns the fencer's
+/// table, which still owns the Register, for the proven stop.
+#[test]
+fn a_fresh_sequence_that_unwinds_returns_the_table_that_owns_its_register() {
+    let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let registry = shared_table(Vec::new());
+    registry.borrow_mut().budget = Some(0);
+    let (disk, control) = fresh_driver(&registry);
+    let arena = arena_with(16, 9);
+    let clock = UnwindsAfterSubmit::over(&registry, None);
+    let log = fresh_tests::Log::default();
+    let fencer = fencer_of(disk, fresh_tests::own(), &arena, &clock);
+    let (recovery, _) = traced_recovery(
+        Role::Fresh,
+        &store,
+        fencer,
+        (
+            &mut fresh_tests::records(&log),
+            &[],
+            &mut Refusals::default(),
+        ),
+    );
+    let (exit, device, next) = ended_with_class(recovery);
+    assert_eq!(exit, Exit::Rerun(Rerun::Unwound));
+    assert_eq!(next, None, "an unwound sequence made no refusal");
+    assert_eq!(commands(&registry), ["register"]);
+    let Release::Outstanding(table) = device else {
+        panic!("the pending Register keeps its table");
+    };
+    drop(stop(table, &control));
+    assert_eq!(
+        fresh_tests::shard_now(&store).attempts,
+        1,
+        "the bump committed"
+    );
 }
 
 /// Each seeded coverage page ends both sequences through `recover` in one exit: entries past the interval bound, a

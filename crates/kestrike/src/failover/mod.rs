@@ -51,6 +51,10 @@ pub mod restart;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod retire;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod rollout;
+#[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
+mod rollout_kani;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod route;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod route_kani;

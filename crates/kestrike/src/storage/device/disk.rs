@@ -312,7 +312,7 @@ pub unsafe trait Disk {
     /// A gate value exists once Register, type-2 Acquire and Report have shown the own pair as the one holder and the
     /// one registrant, or the restart Report #2 an authority carries has shown it as the one holder with every other
     /// registrant a recorded pair. The volume passes its value at its gate, and before the volume exists the fresh
-    /// first acquisition's fencer passes its value before each unit-0 write and read, so a driver receives the call
+    /// first acquisition's fencer passes its value before each write and read of the activation unit, so a driver receives the call
     /// more than once. A driver that enabled reservations installs the reservation gate's range as its data range
     /// here; one whose attach authority withholds reads and writes also opens them; a repeated value changes nothing
     /// further; the default ignores the call.

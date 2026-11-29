@@ -3,9 +3,10 @@
 //!
 //! - `status.json` (format [`FORMAT`]) renders the tick's `ZoneStatus`: per shard its state, blocker, closed
 //!   cause, census target, exposure and overdue flag, and per zone the census length and cap, the cap below the
-//!   shard count, in-flight count, holds, verdict counts, source completeness, count of unnamed volumes, tick and
-//!   start time. The census length, the cap below the shard count, the in-flight count, the verdict counts and the
-//!   count of unnamed volumes are `null` on a tick whose `ZoneStatus` holds `None` for them, and a shard's closed
+//!   shard count, in-flight count, holds, verdict counts, source completeness, count of unnamed volumes, deploy gate
+//!   state and reason, tick and start time. The census length, the cap below the shard count, the in-flight count,
+//!   the verdict counts, the count of unnamed volumes and the gate are `null` on a tick whose `ZoneStatus` holds
+//!   `None` for them, and a shard's closed
 //!   cause is `null` when its `ShardStatus` holds none. Its states, blockers and closed causes are `ZoneStatus`'s
 //!   own values under their variant names; this module adds no classification. Beside them it names the zone, the tick's start and end on the loop's clock
 //!   and whether the tick ran longer than `tick_us`, the tick's wall-clock time, the directory version the tick
@@ -28,7 +29,7 @@ use serde_json::{Map, Value, json};
 
 use crate::state::within;
 
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
 
@@ -219,6 +220,12 @@ pub fn document(status: &ZoneStatus, context: &Context) -> Value {
             "store": complete.store,
         },
         "unnamed_volumes": status.unnamed,
+        "gate": status.gate.map(|(state, reason)| {
+            json!({
+                "state": format!("{state:?}"),
+                "reason": reason.map(|reason| format!("{reason:?}")),
+            })
+        }),
         "shards": status.shards.iter().map(shard).collect::<Vec<_>>(),
     })
 }

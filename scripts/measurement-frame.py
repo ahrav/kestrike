@@ -52,10 +52,30 @@ file is also a module in such a build: the `mod name;` line that declares it in 
 ungated, up to a crate root where Cargo's default layout puts one: `src/lib.rs` or `src/main.rs` beside a `Cargo.toml`,
 a file in `src/bin` or the `main.rs` of a directory there, or a file with no file above it whose module directory holds
 `Cargo.toml`. A file that no file above it declares, and that is no such root, is refused, a target that `Cargo.toml`
-places elsewhere included. Outside this check's sight: a module file declared with a `#[path]` attribute or from inside
-an inline module (each refused as undeclared), a declaration only a macro expansion produces, and a `cfg` predicate that
-no build satisfies for a reason other than `test`. Resolving a Rust source runs `cargo run --package source-anchors`, so
-every command needs the Rust toolchain.
+places elsewhere included. The manifest is parsed as TOML for three members: a `lib` table whose `path` names another
+file makes `src/lib.rs` no root, `autobins = false` in `package` makes `src/main.rs` and each file of `src/bin` a root
+only where a table of the array `bin` names it by its `path`, or gives a name and no `path` that Cargo matches to that
+tracked file alone, a file of `src/bin` whose name starts with a dot is a root only by such a `path`, and a manifest
+that is no TOML, or whose `lib` or `bin` has another type than Cargo reads, makes the file no root. The placement is
+of a manifest Cargo accepts: a part of it that Cargo would refuse leaves its own roots unnamed where this reading
+meets it, and the workspace build, which runs on every head, refuses a member's manifest; a manifest of a workspace of
+its own that no per-head lane builds (`verification/reach/tool/`, `verification/genmc/packages/kernels/` and its
+`ops/`) is outside this check's sight. The parser is the first this interpreter can import of `tomllib`, `tomli` and
+the `tomli` pip vendors; an interpreter with none refuses the file. The reading does not cover the rest of Cargo's
+discovery: workspace inheritance,
+`autolib`, a `[[bin]]` that takes the package's name with another path, and which file beside a manifest Cargo builds,
+so the last rule above is wider than Cargo's. A module file that a file of its own directory declares with a `#[path =
+"name"]` attribute on a `mod` line is placed by that line, the attribute written directly or under a `cfg_attr` whose
+predicate is true or false in every build without `test`. Only files git tracks declare a module or make a crate root,
+so a file above or beside the target that is not yet staged places nothing, and the check needs a git checkout; a
+tracked symbolic link declares nothing either, since the file it leads to is outside the revision. Outside this check's
+sight: a module file declared with a `#[path]` attribute that names a directory or stands under a `cfg_attr` whose
+predicate another option decides, a `mod.rs` that a `#[path]` attribute names, or a file declared from inside an inline
+module (each refused as undeclared, a `mod.rs` at a crate's root apart, which the root rule places), a declaration only
+a macro expansion produces, and a `cfg` predicate that no build satisfies for a reason other than `test`. Resolving a
+Rust source builds `crates/source-anchors` for the host once per process (`cargo build --release --package
+source-anchors --target host-tuple`, with no rustflags) and runs the built lister once per distinct source, so every
+command needs the Rust toolchain.
 
 `floors` prints the floor kind of each reported quantile for a stratum of N requests: with e = N * (1 - q)
 expected exceedances, e >= 10 reports the quantile, 1 <= e < 10 reports a Wilson rate marked `edge`, and e < 1 is
@@ -227,9 +247,12 @@ import ast
 import copy
 import functools
 import hashlib
+import importlib
 import importlib.util
 import json
 import math
+import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -357,6 +380,7 @@ SNAKE = re.compile(r"[a-z][a-z0-9]*(_[a-z0-9]+)*")
 KEYWORD = r"(fn|struct|enum|const|static|type|trait|mod|def|class)"
 DECLARATION = re.compile(rf"(pub(\([a-z]+\))? )?{KEYWORD} \w+|pub(\([a-z]+\))? (?!{KEYWORD}\b)\w+")
 VARIANT = re.compile(r"[A-Z]\w*")
+PATHED = re.compile(rb"\bpath[\s\x80-\xff]*[=/]")
 
 
 def gate_module():
@@ -540,18 +564,54 @@ def summarize(values, z, limits=None):
     return out
 
 
+@functools.cache
+def source_anchors():
+    """The path of the `crates/source-anchors` executable, built once per process with the toolchain and target
+    directory cargo selects here, in the release profile, which parses a source in a sixth of the time of a build
+    without optimization: the path is the one cargo's compiler-artifact message names, so CARGO_TARGET_DIR is
+    honored. The build names the host as its target (`--target host-tuple`), over any
+    `build.target` or CARGO_BUILD_TARGET, since the lister reads source text on this machine and is run directly.
+    The build takes no rustflags: CARGO_ENCODED_RUSTFLAGS, set empty for the build alone, stands over RUSTFLAGS,
+    `build.rustflags` and `target.*.rustflags`. The lister then links `std` statically under a setting such as
+    `-C prefer-dynamic`, so it starts without the library path cargo gives the binaries it runs itself, and one
+    cached build serves every such setting. A Refusal when the build does not run, fails, or names no executable."""
+    command = ["cargo", "build", "--quiet", "--release", "--message-format=json-render-diagnostics", "--package",
+               "source-anchors", "--target", "host-tuple"]
+    try:
+        done = subprocess.run(command, cwd=HERE.parent, capture_output=True, check=False, timeout=600,
+                              env={**os.environ, "CARGO_ENCODED_RUSTFLAGS": ""})
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Refusal(f"`{' '.join(command)}` did not run: {error}") from error
+    if done.returncode != 0:
+        raise Refusal((done.stderr.decode(errors="replace").strip().splitlines() or ["source-anchors failed"])[-1])
+    found = []
+    for line in done.stdout.decode(errors="replace").splitlines():
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(message, dict) and message.get("reason") == "compiler-artifact"
+                and message.get("target", {}).get("name") == "source-anchors" and message.get("executable")):
+            found.append(message["executable"])
+    if len(found) != 1:
+        raise Refusal(f"`{' '.join(command)}` named {len(found)} source-anchors executables, not one")
+    return found[0]
+
+
 @functools.lru_cache(maxsize=64)
 def rust_declarations(content):
     """The declarations of the Rust source `content` as (build, kind, text) rows, as `crates/source-anchors` lists
     them: build is `production` or `gated`, kind is `item`, `field`, `variant`, `module` for a `mod name;` line
-    among the file's own items, or `value` for a `const`'s text, ` = ` and its integer-arithmetic initializer. A
-    Refusal when the lister does not run or the source does not parse."""
-    command = ["cargo", "run", "--quiet", "--package", "source-anchors"]
+    among the file's own items, `path` for that line's text, ` = ` and the file its `#[path]` attribute names, or
+    `value` for a `const`'s text, ` = ` and its integer-arithmetic initializer. The
+    lister is built once per process (`source_anchors`) and run once per distinct source. A Refusal when the lister
+    does not build or run or the source does not parse."""
+    command = [source_anchors()]
     try:
         done = subprocess.run(command, cwd=HERE.parent, input=content.encode(), capture_output=True, check=False,
                               timeout=600)
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise Refusal(f"`{' '.join(command)}` did not run: {error}") from error
+        raise Refusal(f"`{command[0]}` did not run: {error}") from error
     if done.returncode != 0:
         raise Refusal((done.stderr.decode(errors="replace").strip().splitlines() or ["source-anchors failed"])[-1])
     return tuple(tuple(line.split("\t")) for line in done.stdout.decode().splitlines())
@@ -587,46 +647,182 @@ def repository_path(path):
     return None, target
 
 
-def parent_gates(target):
+@functools.lru_cache(maxsize=2)
+def tracked(root):
+    """The files git tracks in the checkout at `root`, as the set of file names of each directory by its
+    repository-relative path ("" for the root), so that a file outside the revision places no module and names no
+    source. The listing names no pathspec, so the caller's pathspec mode changes nothing; one listing serves a
+    process. A Refusal when git cannot list the checkout."""
+    command = ["git", "--no-optional-locks", "-C", str(root), "ls-files", "-z"]
+    try:
+        done = subprocess.run(command, capture_output=True, check=False)
+    except OSError as error:
+        raise Refusal(f"the tracked files cannot be listed: {error}") from error
+    if done.returncode != 0:
+        raise Refusal(f"the tracked files cannot be listed: git ls-files exited {done.returncode}: "
+                      f"{done.stderr.decode(errors='replace').strip()}")
+    found = {}
+    for path in done.stdout.decode(errors="surrogateescape").split("\0"):
+        if path:
+            folder, _, name = path.rpartition("/")
+            found.setdefault(folder, set()).add(name)
+    return found
+
+
+def toml_parser():
+    """The first TOML parser this interpreter can import: `tomllib` (Python 3.11 and later), `tomli`, or the `tomli`
+    that pip vendors, the order `scripts/judge-kani.py` takes for the manifests it reads. None where it has none."""
+    for name in ("tomllib", "tomli", "pip._vendor.tomli"):
+        try:
+            return importlib.import_module(name)
+        except ImportError:
+            continue
+    return None
+
+
+def manifest_roots(manifest):
+    """What the Cargo manifest text `manifest` says of the roots of its library and binaries, as (library, binaries,
+    named, inferred): whether `src/lib.rs` beside it stays the library's root, whether Cargo finds binaries by itself
+    (`autobins`), the paths its binaries name, each normalized, and for each binary that gives a name and no path the
+    files Cargo matches that name against. The manifest is parsed as TOML (`toml_parser`),
+    so a header or a key inside a string, a comment or an array is text, and a name written with an escape, dotted or
+    inline is the table it spells. `src/lib.rs` stays the root unless the table `lib` names another `path`; Cargo
+    finds binaries unless `autobins` of `package` is false; and a binary is a table of the array `bin` with a `path`,
+    or with a `name` and no `path`, which Cargo matches against `src/bin/<name>.rs` and `src/bin/<name>/main.rs`, and
+    against `src/main.rs` for the package's own name, and builds where it finds one of them alone. A test, a bench or
+    an example at a path is no binary. The roots are those of a manifest Cargo accepts: the workspace build, which
+    runs on every head, refuses a member's manifest, and a manifest of a workspace of its own that no per-head lane
+    builds is outside this check's sight. A part Cargo would refuse leaves its own roots unnamed where it is read: one
+    that is no TOML gives (False, False, no path, no name); a `lib` that is no table, or whose `path` is no string,
+    leaves `src/lib.rs` no root; a `bin` that is no array of tables, or a `path` in it that is no string, leaves no
+    path named and no name matched; a name that holds a `/` is no file's name and matches none; a name that two
+    tables of `bin` give matches none; and a package with no name of its own, which the match reads, leaves no name
+    matched. A Refusal where the interpreter has no TOML parser."""
+    parser = toml_parser()
+    if parser is None:
+        raise Refusal("no TOML parser (tomllib, tomli or pip's vendored tomli) can read it")
+    try:
+        data = parser.loads(manifest)
+    except ValueError:
+        return False, False, frozenset(), frozenset()
+    lib, package, bins = data.get("lib", {}), data.get("package", {}), data.get("bin", [])
+    library = isinstance(lib, dict) and (
+        "path" not in lib or isinstance(lib["path"], str) and posixpath.normpath(lib["path"]) == "src/lib.rs")
+    auto = not (isinstance(package, dict) and package.get("autobins", True) is not True)
+    named, inferred = set(), set()
+    if isinstance(bins, list) and all(isinstance(table, dict) and isinstance(table.get("path", ""), str)
+                                      for table in bins):
+        named = {posixpath.normpath(table["path"]) for table in bins if "path" in table}
+        own, given = package.get("name") if isinstance(package, dict) else None, [t.get("name") for t in bins]
+        inferred = {(f"src/bin/{name}.rs", f"src/bin/{name}/main.rs", *(("src/main.rs",) if name == own else ()))
+                    for name in (table.get("name") for table in bins if "path" not in table)
+                    if isinstance(name, str) and "/" not in name and given.count(name) == 1
+                    } if isinstance(own, str) and own else set()
+    return library, auto, frozenset(named), frozenset(inferred)
+
+
+def parent_gates(target, below=()):
     """Whether the Rust file `target` is a module that every `mod` line declaring it gates out of a build without
     `test`, on that line or on an ancestor module's. The files above it are the `mod.rs`, `lib.rs` and `main.rs` of
-    its directory and the file named for that directory, inside the repository, and a declaring line is a
-    `mod name;` among such a file's own items. A crate root reads as ungated, where Cargo's default layout puts
-    one: `src/lib.rs` and `src/main.rs` beside a `Cargo.toml`, a file in `src/bin`, a `main.rs` in a directory of
-    `src/bin`, and a file with no file above it whose module directory holds `Cargo.toml`. A Refusal for any other
-    file that no file above it declares."""
-    folder = target.parent
-    if (folder.parts[-2:] == ("src", "bin") or target.name == "main.rs" and folder.parent.parts[-2:] == ("src", "bin")
-            or target.name in ("lib.rs", "main.rs") and folder.name == "src"
-            and (folder.parent / "Cargo.toml").is_file()):
-        return False
+    its directory and the file named for that directory, inside the repository, tracked by git (`tracked`) and no
+    symbolic link, and a declaring line is a `mod name;` among such a file's own items, the name plain or a raw
+    identifier (`mod r#type;` for `type.rs`). A file of its own directory also declares it by a `mod` line among that
+    file's own items with the attribute `#[path = "name"]`, where `name` is the target's file name in any spelling of
+    it (`./name`); a target named `mod.rs` is placed by no such line. Those lines are read where no `mod name;` line
+    puts the file in a build without `test`, and the first such line found decides the answer, whatever the other
+    files of the directory hold. A file is read for them when its text holds the word `path` before a `=` or a comment
+    (PATHED), as every such attribute does; `below` holds the files a walk came through, which declare nothing above
+    themselves. A crate root reads as ungated, where Cargo's default layout puts one: `src/lib.rs` and `src/main.rs`
+    beside a `Cargo.toml` that leaves each its default root (`manifest_roots`), a file in `src/bin`, a `main.rs` in a
+    directory of `src/bin`, and a file with no file above it whose module directory holds `Cargo.toml`, each manifest
+    a file git tracks. A binary its manifest names with no path has its root where git tracks one file alone of those
+    the name matches, and Cargo's search of `src/bin` passes an entry whose name starts with a dot, which is a root
+    only where a binary names its path. A Refusal for any other file that no file above it declares, and for a file
+    that no line puts in a build without `test` while a file naming it by `#[path]` is unreadable or is itself
+    declared by no file."""
+    folder, listed = target.parent, tracked(ROOT)
+
+    def names(directory):
+        """The names of the tracked files of `directory`, which lies in the repository or is its root."""
+        return listed.get("" if directory == ROOT else directory.relative_to(ROOT).as_posix(), ())
+
+    def held(path):
+        return (ROOT in path.parents and not path.is_symlink() and path.is_file()
+                and path.name in names(path.parent))
+
+    def roots(crate):
+        """`manifest_roots` of the tracked manifest of the directory `crate`, or None where it holds none."""
+        if not held(crate / "Cargo.toml"):
+            return None
+        try:
+            return manifest_roots(gate.read_file(crate / "Cargo.toml", "manifest").decode(errors="replace"))
+        except Refusal as error:
+            raise Refusal(f"its manifest {(crate / 'Cargo.toml').relative_to(ROOT)}: {error}") from error
+
+    for crate in (folder.parent, folder.parent.parent, folder.parent.parent.parent):
+        inner = target.relative_to(crate).as_posix() if crate in target.parents else ""
+        if inner in ("src/lib.rs", "src/main.rs") or re.fullmatch(r"src/bin/[^/]+(\.rs|/main\.rs)", inner):
+            library, auto, named, inferred = roots(crate) or (False, False, (), ())
+            if library if inner == "src/lib.rs" else inner in named or not inner.startswith("src/bin/.") and (
+                    auto or any(
+                        inner in places and sum(Path(place).name in names((crate / place).parent)
+                                                for place in places) == 1 for places in inferred)):
+                return False
     name, directory = (folder.name, folder.parent) if target.name == "mod.rs" else (target.stem, folder)
-    line, gates = re.compile(rf"(pub(\([^)]*\))? )?mod {re.escape(name)}"), []
+    line, gates = re.compile(rf"(pub(\([^)]*\))? )?mod (r#)?{re.escape(name)}"), []
     parents = [parent for parent in (directory / "mod.rs", directory / "lib.rs", directory / "main.rs",
-                                     directory.parent / f"{directory.name}.rs")
-               if parent != target and ROOT in parent.parents and parent.is_file()]
+                                     directory.parent / f"{directory.name}.rs") if parent != target and held(parent)]
     for parent in parents:
         try:
             rows = rust_declarations(gate.read_file(parent, "source").decode(errors="replace"))
         except Refusal as error:
             raise Refusal(f"its parent module {parent.relative_to(ROOT)}: {error}") from error
-        gates += [build == "gated" or parent_gates(parent) for build, kind, name in rows
+        gates += [build == "gated" or parent_gates(parent, (*below, target)) for build, kind, name in rows
                   if kind == "module" and line.fullmatch(name)]
+    named, unplaced = re.compile(r"(?:pub(?:\([^)]*\))? )?mod (?:r#)?\w+ = (.*)", re.S), None
+
+    def declares(text):
+        file = named.fullmatch(text)
+        return file is not None and posixpath.normpath(file.group(1)) == target.name
+
+    siblings = names(folder) if ROOT in target.parents else ()
+    for beside in sorted(folder / name for name in siblings if name.endswith(".rs")) if (
+            all(gates) and target.name != "mod.rs") else ():
+        if beside == target or beside in below or not held(beside):
+            continue
+        try:
+            data = gate.read_file(beside, "source")
+            rows = rust_declarations(data.decode(errors="replace")) if PATHED.search(data) else ()
+        except Refusal as error:
+            unplaced = unplaced or Refusal(f"its parent module {beside.relative_to(ROOT)}: {error}")
+            continue
+        try:
+            gates += [build == "gated" or parent_gates(beside, (*below, target)) for build, kind, name in rows
+                      if kind == "path" and declares(name)]
+        except Refusal as error:
+            unplaced = unplaced or error
+        if not all(gates):
+            return False
+    if unplaced:
+        raise unplaced
     if parents and not gates:
         raise Refusal(f"no `mod {name};` line in {' or '.join(str(p.relative_to(ROOT)) for p in parents)} declares "
                       f"{target.relative_to(ROOT)}")
-    if not parents and not (directory / "Cargo.toml").is_file():
+    if not parents and not held(directory / "Cargo.toml"):
         raise Refusal(f"no file above {target.relative_to(ROOT)} declares it, and it is no crate root")
     return bool(gates) and all(gates)
 
 
-def resolve(source, producer):
+def resolve(source, producer, content=None, target=None):
     """Why a repository anchor `{path, symbol}` fails to resolve, or None: the path resolves to a regular Rust or
     Python file inside the repository whose syntax tree declares the symbol, any visibility scope standing for the
     symbol's own. The symbol is a declaration led by a keyword or by `pub`, or a bare enum variant. In a Rust file it
     is an item, a named field or, for a bare name, a variant that `rust_declarations` lists; in a Python file it is
     one of `python_declarations`. A producer's path has no test component, its Rust declaration is in a build
-    without `test`, and so is the module its file holds (`parent_gates`)."""
+    without `test`, and so is the module its file holds (`parent_gates`). `content`, when given, is the bytes of the
+    source the caller read, which the symbol is judged in; otherwise the source is read here. `target`, when given,
+    is the file the caller resolved the path to and read `content` from; the path is then resolved no second time,
+    so the suffix, the test placement and the parent modules are those of the file whose bytes are judged."""
     path, symbol = source.get("path"), source.get("symbol")
     if not (text(path) and text(symbol)):
         return "names no path and symbol"
@@ -634,17 +830,18 @@ def resolve(source, producer):
     scoped = re.fullmatch(r"pub(\([a-z]+\))? (.*)", symbol)
     if not (DECLARATION.fullmatch(symbol) or variant):
         return f"symbol {symbol!r} is no declaration or enum variant"
-    problem, target = repository_path(path)
     if target is None:
-        return problem
+        problem, target = repository_path(path)
+        if target is None:
+            return problem
     if target.suffix not in (".rs", ".py"):
         return f"source {path} is neither Rust nor Python, the sources this check reads"
-    parts = target.relative_to(ROOT).parts
-    if producer and (any(p in ("tests", "tests.rs") or p.endswith(("_tests", "_tests.rs")) for p in parts)
-                     or parts[-1].startswith("test-")):
+    if producer and test_code(target.relative_to(ROOT).parts):
         return f"producer {path} is test code"
     try:
-        content = gate.read_file(target, f"source {path}").decode(errors="replace")
+        if content is None:
+            content = gate.read_file(target, f"source {path}")
+        content = content.decode(errors="replace")
     except Refusal as error:
         return str(error)
     try:
@@ -659,6 +856,13 @@ def resolve(source, producer):
     except Refusal as error:
         return f"source {path}: {error}" if target.suffix == ".rs" else f"source {path} {error}"
     return None if found else f"{path} declares no {symbol!r} outside docstrings and test items"
+
+
+def test_code(parts):
+    """Whether the components `parts` of a repository-relative path place a file in test code: a component `tests`
+    or `tests.rs`, a component that ends in `_tests` or `_tests.rs`, or a file name that begins with `test-`."""
+    return (any(p in ("tests", "tests.rs") or p.endswith(("_tests", "_tests.rs")) for p in parts)
+            or parts[-1].startswith("test-"))
 
 
 def source_problem(source):

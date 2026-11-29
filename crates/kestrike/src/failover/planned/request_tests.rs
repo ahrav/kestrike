@@ -108,6 +108,24 @@ fn at(request: PlannedRequest, counter: u32) -> PlannedRequest {
     }
 }
 
+/// Admits a request bound to the ledger's tenure and requires the ledger to change only as the request's class
+/// allows: the mark rises to a higher sequence, and an accepted request becomes the running operation.
+#[track_caller]
+fn classed(ledger: &mut Ledger, request: PlannedRequest, state: State) -> Binding {
+    let before = ledger.clone();
+    let binding = ledger.admit(&authenticated(request), state);
+    let mut expected = Ledger {
+        seen: before.seen.max(Some(request.sequence)),
+        ..before
+    };
+    if binding == Binding::Accept {
+        expected.accepted.push(request.operation);
+        expected.running = true;
+    }
+    assert_eq!(*ledger, expected, "{binding:?} in {state:?}");
+    binding
+}
+
 const STATES: [State; 5] = [
     State::PreBoundary,
     State::Recovering,
@@ -450,9 +468,19 @@ fn an_authenticated_request_outside_the_encoding_refuses() {
             RequestError::Kind,
         ),
     ];
-    for (name, body, expected) in cases {
+    let own = encode(&request, &key());
+    for (name, mut body, expected) in cases {
         let bytes = sealed(&body, &key(), request.owner);
         assert_eq!(decoded(&bytes, request.owner), Err(expected), "{name}");
+        if body[OWNER_AT..][..8] == own[OWNER_AT..][..8] {
+            put(&mut body, OWNER_AT, &other_owner);
+            let bytes = sealed(&body, &key(), request.owner);
+            assert_eq!(
+                decoded(&bytes, request.owner),
+                Err(expected),
+                "{name} and an owner other than the addressee"
+            );
+        }
         let forged = flipped(bytes);
         assert_eq!(
             decoded(&forged, request.owner),
@@ -874,35 +902,63 @@ fn an_earlier_operation_of_the_tenure_is_consumed_at_any_sequence() {
     let session = tenure();
     let first = bound(transfer(), &session);
     let second = bound(restart(), &session);
-    let mut ledger = Ledger::new(&session);
-    assert_eq!(
-        ledger.admit(&authenticated(first), State::Serving),
-        Binding::Accept
-    );
-    ledger.resumed(first.operation);
-    assert_eq!(
-        ledger.admit(&authenticated(second), State::Serving),
-        Binding::Accept
-    );
-    ledger.resumed(second.operation);
-    for state in STATES {
-        let mut probe = ledger.clone();
-        let binding = probe.admit(&authenticated(at(first, 50)), state);
-        assert_eq!(binding, Binding::Consumed, "{state:?}");
-        assert_eq!(probe.running(), None, "{state:?}");
-    }
-    let binding = ledger.admit(&authenticated(at(first, 50)), State::Serving);
-    assert_eq!(binding, Binding::Consumed);
-    let binding = ledger.admit(&authenticated(at(first, 9)), State::Serving);
-    assert_eq!(binding, Binding::Consumed, "below the mark of 50");
-    let binding = ledger.admit(&authenticated(at(second, 49)), State::Serving);
-    assert_eq!(binding, Binding::Repeat);
     let third = PlannedRequest {
         operation: operation(33),
-        ..at(first, 51)
+        ..at(first, 50)
     };
+    let mut ledger = Ledger::new(&session);
+    assert_eq!(classed(&mut ledger, first, State::Serving), Binding::Accept);
+    ledger.resumed(first.operation);
     assert_eq!(
-        ledger.admit(&authenticated(third), State::Serving),
+        classed(&mut ledger, second, State::Serving),
+        Binding::Accept
+    );
+    let running = ledger.clone();
+    ledger.resumed(second.operation);
+    let mut rolling = ledger.clone();
+    assert!(rolling.start_roll());
+    for (work, held) in [
+        ("running", &running),
+        ("rolling", &rolling),
+        ("idle", &ledger),
+    ] {
+        for state in STATES {
+            let mut probe = held.clone();
+            for (name, request, expected) in [
+                ("above the mark", at(first, 50), Binding::Consumed),
+                (
+                    "another operation at the raised mark",
+                    third,
+                    Binding::LowSequence,
+                ),
+                ("at the mark", at(first, 50), Binding::Consumed),
+                ("below the mark", at(first, 9), Binding::Consumed),
+            ] {
+                let binding = classed(&mut probe, request, state);
+                assert_eq!(binding, expected, "{work} {state:?}: {name}");
+            }
+        }
+    }
+    let mut ledger = running;
+    let binding = classed(&mut ledger, at(first, 50), State::Serving);
+    assert_eq!(
+        binding,
+        Binding::Consumed,
+        "while the second operation runs"
+    );
+    let binding = classed(&mut ledger, at(first, 9), State::Serving);
+    assert_eq!(binding, Binding::Consumed, "below the mark of 50");
+    ledger.resumed(second.operation);
+    let binding = classed(&mut ledger, third, State::Serving);
+    assert_eq!(
+        binding,
+        Binding::LowSequence,
+        "the consumed request raised the mark to 50"
+    );
+    let binding = classed(&mut ledger, at(second, 49), State::Serving);
+    assert_eq!(binding, Binding::Repeat);
+    assert_eq!(
+        classed(&mut ledger, at(third, 51), State::Serving),
         Binding::Accept
     );
 }
@@ -915,33 +971,63 @@ fn a_tenure_refuses_operations_past_its_limit() {
         operation: ExitOperation::new((n as u128 + 1).to_be_bytes()).unwrap(),
         ..at(bound(transfer(), &session), n as u32 + 1)
     };
-    for n in 0..OPERATIONS_MAX {
+    for n in 0..OPERATIONS_MAX - 1 {
         let next = request(n);
         assert_eq!(
-            ledger.admit(&authenticated(next), State::Serving),
+            classed(&mut ledger, next, State::Serving),
             Binding::Accept,
             "{n}"
         );
         ledger.resumed(next.operation);
     }
+    let latest = request(OPERATIONS_MAX - 1);
+    assert_eq!(
+        classed(&mut ledger, latest, State::Serving),
+        Binding::Accept
+    );
+    let mut running = ledger.clone();
+    ledger.resumed(latest.operation);
     let past = request(OPERATIONS_MAX);
-    let mut outside = ledger.clone();
-    let binding = outside.admit(&authenticated(past), State::Withdrawn);
+    for state in STATES {
+        if state == State::Serving {
+            continue;
+        }
+        let mut outside = ledger.clone();
+        let binding = classed(&mut outside, past, state);
+        assert_eq!(binding, Binding::NotServing, "a full tenure in {state:?}");
+    }
+    let binding = classed(&mut running, past, State::Serving);
     assert_eq!(
         binding,
-        Binding::NotServing,
-        "a full tenure outside Serving"
+        Binding::Busy,
+        "a full tenure while its latest operation runs"
     );
     let mut rolling = ledger.clone();
     assert!(rolling.start_roll());
-    let binding = rolling.admit(&authenticated(past), State::Serving);
+    let binding = classed(&mut rolling, past, State::Serving);
     assert_eq!(binding, Binding::Busy, "a full tenure during a roll");
-    let binding = ledger.admit(&authenticated(past), State::Serving);
+    let binding = classed(&mut ledger, past, State::Serving);
     assert_eq!(binding, Binding::Full);
-    assert_eq!(ledger.running(), None);
-    let latest = request(OPERATIONS_MAX - 1);
-    let binding = ledger.admit(&authenticated(at(latest, 900)), State::Serving);
+    let another = request(OPERATIONS_MAX + 1);
+    for low in [past, at(another, 64), at(another, 1)] {
+        let binding = classed(&mut ledger, low, State::Serving);
+        assert_eq!(
+            binding,
+            Binding::LowSequence,
+            "the full refusal raised the mark to its sequence of 65: {:?}",
+            low.sequence
+        );
+    }
+    let binding = classed(&mut ledger, at(past, 66), State::Serving);
+    assert_eq!(binding, Binding::Full, "a sequence above the mark");
+    let binding = classed(&mut ledger, at(latest, 900), State::Serving);
     assert_eq!(binding, Binding::Repeat);
+    let binding = classed(&mut ledger, at(request(0), 901), State::Serving);
+    assert_eq!(
+        binding,
+        Binding::Consumed,
+        "an earlier operation of a full tenure"
+    );
 }
 
 #[test]
@@ -950,31 +1036,38 @@ fn a_request_while_a_roll_runs_refuses_busy_and_raises_the_mark() {
     let first = bound(transfer(), &session);
     let other = bound(restart(), &session);
     let mut ledger = Ledger::new(&session);
-    assert_eq!(
-        ledger.admit(&authenticated(first), State::Serving),
-        Binding::Accept
-    );
+    assert_eq!(classed(&mut ledger, first, State::Serving), Binding::Accept);
+    let held = ledger.clone();
     assert!(
         !ledger.start_roll(),
         "a roll waits for the running operation"
     );
-    let binding = ledger.admit(&authenticated(at(first, 8)), State::Serving);
+    assert_eq!(ledger, held);
+    let binding = classed(&mut ledger, at(first, 8), State::Serving);
     assert_eq!(binding, Binding::Repeat);
     ledger.resumed(first.operation);
     assert!(ledger.start_roll());
+    let held = ledger.clone();
     assert!(!ledger.start_roll(), "one roll at a time");
-    let binding = ledger.admit(&authenticated(at(other, 20)), State::Serving);
+    assert_eq!(ledger, held);
+    let binding = classed(&mut ledger, at(other, 20), State::Serving);
     assert_eq!(binding, Binding::Busy);
-    assert_eq!(ledger.running(), None);
-    let binding = ledger.admit(&authenticated(at(first, 21)), State::Serving);
+    let mut repeat = ledger.clone();
+    let binding = classed(&mut repeat, at(first, 21), State::Serving);
     assert_eq!(
         binding,
         Binding::Repeat,
         "the roll is not the latest requested operation"
     );
     ledger.roll_resumed();
-    let binding = ledger.admit(&authenticated(at(other, 15)), State::Serving);
-    assert_eq!(binding, Binding::LowSequence);
-    let binding = ledger.admit(&authenticated(at(other, 22)), State::Serving);
+    for low in [15, 20] {
+        let binding = classed(&mut ledger, at(other, low), State::Serving);
+        assert_eq!(
+            binding,
+            Binding::LowSequence,
+            "the roll's busy refusal raised the mark to 20: {low}"
+        );
+    }
+    let binding = classed(&mut ledger, at(other, 21), State::Serving);
     assert_eq!(binding, Binding::Accept);
 }

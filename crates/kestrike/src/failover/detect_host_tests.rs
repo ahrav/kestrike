@@ -584,6 +584,43 @@ fn an_alive_reading_rests_on_a_recent_heartbeat_of_the_current_generation() {
         tick(&mut w, t + 5);
     }
     assert!(alive(&w) && !w.hears(host(11), 40), "three stalled windows");
+
+    // The newest admitted heartbeat decides: an unhealthy one withdraws the evidence at once, a refused one leaves it,
+    // and the next healthy one restores it from its own receipt.
+    let unhealthy = |sequence| {
+        let header = Header {
+            healthy: false,
+            ..header(11, 7, sequence)
+        };
+        sealed(&header, &[], OWN)
+    };
+    let mut w = watch(&[record(1, 11, 2)]);
+    w.heartbeat(&beat(11, 7, 1, &[]), key, 10).unwrap();
+    w.heartbeat(&unhealthy(2), key, 10).unwrap();
+    assert!(alive(&w) && !w.hears(host(11), 10), "unhealthy");
+    // The healthy heartbeat's receipt at 6 precedes the receipts at 10, and h + jitter = 15 counts from 6.
+    w.heartbeat(&beat(11, 7, 3, &[]), key, 6).unwrap();
+    assert!(w.hears(host(11), 21) && !w.hears(host(11), 22));
+    assert_eq!(
+        w.heartbeat(&unhealthy(2), key, 7),
+        Err(WatchRefusal::Replay)
+    );
+    assert!(
+        w.hears(host(11), 21),
+        "a refused heartbeat leaves the evidence"
+    );
+    // At 38, the healthy heartbeat's age is 14, within the freshness limit of 15.
+    let mut w = watch(&[record(1, 11, 2)]);
+    for t in [10, 20] {
+        tick(&mut w, t);
+    }
+    w.heartbeat(&beat(11, 7, 1, &[]), key, 24).unwrap();
+    tick(&mut w, 30);
+    w.heartbeat(&unhealthy(2), key, 34).unwrap();
+    assert!(
+        alive(&w) && !w.hears(host(11), 38),
+        "the newest heartbeat reports the peer unhealthy"
+    );
 }
 
 #[test]
@@ -2422,6 +2459,57 @@ fn declarations_that_age_out_count_toward_self_suspicion_again() {
             until: 60
         }),
         "aged declarations count"
+    );
+}
+
+/// A pause over three fresh declarations at a threshold of 3: the late close reads each declaration gray, and the
+/// unhealthy heartbeats the gap admitted keep the three out of the self-suspicion count, so the observer raises no
+/// repair demand.
+#[test]
+fn a_pause_over_fresh_declarations_reads_them_gray_and_raises_no_repair_demand() {
+    let records = [record(1, 11, 2), record(2, 12, 2), record(3, 23, 2)];
+    let mut w = watch(&records);
+    let three = |n: u64| vec![held(11, n), held(12, n), held(23, n)];
+    let (_, repair) = run_one_class(&mut w, 3, &three, &|_| SILENT);
+    assert_eq!(repair, None, "fresh declarations");
+    for bytes in three(4) {
+        w.heartbeat(&bytes, key, 35).unwrap();
+    }
+    assert_eq!(tick(&mut w, 60), None, "the unobserved close at 60");
+    assert_eq!(w.census().suspected, 0);
+    assert!(
+        matches!(w.liveness(host(11)), Some(Liveness::Dead(s)) if s.failure == Failure::Gray),
+        "{:?}",
+        w.liveness(host(11))
+    );
+}
+
+/// The declared count reads the health bit of each admitted heartbeat in sequence order. Unhealthy heartbeats that
+/// acknowledge no observer heartbeat, delivered one a window, read declared at the onset count; the first newer
+/// healthy heartbeat reads the declaration gray, and the sequence floor then refuses the older unhealthy one that
+/// arrives after it.
+#[test]
+fn late_unhealthy_heartbeats_declare_until_a_newer_healthy_one_is_admitted() {
+    let mut w = watch(&[record(1, 11, 2)]);
+    for n in 1..=3 {
+        w.heartbeat(&held(11, n), key, n * H - 5).unwrap();
+        tick(&mut w, n * H);
+    }
+    let reads = |w: &Watch| match w.liveness(host(11)) {
+        Some(Liveness::Dead(s)) => Some(s.failure),
+        _ => None,
+    };
+    assert_eq!(reads(&w), Some(Failure::Declared));
+    w.heartbeat(&beat(11, 7, 5, &[]), key, 32).unwrap();
+    assert_eq!(
+        reads(&w),
+        Some(Failure::Gray),
+        "the newer healthy heartbeat"
+    );
+    assert_eq!(
+        w.heartbeat(&held(11, 4), key, 33),
+        Err(WatchRefusal::Replay),
+        "the older unhealthy heartbeat"
     );
 }
 
