@@ -518,6 +518,19 @@ const ROWS: &[(&str, Expect)] = &[
     ("m!('r\"a\\\"//\" 'b\"\u{e9}\" b\"tail\"\n)", Same),
     ("r#\"'b\"x\"#", Same),
     ("\"x'b\"", Same),
+    ("'x'b\"y\"", Same),
+    ("b'x'r\"y\"", Same),
+    ("\"a'b\"", Same),
+    ("r#\"'r\"#", Same),
+    ("// 'b\"\n", Same),
+    ("/* 'c\" */", Same),
+    ("'r#b\"x\"", Same),
+    ("m!('b\"x\", 'r\"a\\\"b\")", Same),
+    ("m!('c\"a\\0b\")", Same),
+    ("m!('b\"\u{e9}\")", Same),
+    ("'r#\"x\"#", Refused(1, Lex)),
+    ("'br#\"x\"#", Refused(1, Lex)),
+    ("'b\"", Refused(1, Lex)),
 ];
 
 #[test]
