@@ -979,7 +979,8 @@ impl Agent {
 
     /// The host health bit at `now` under HOST-HEALTH. A process holds while its status shows `Held`, or shows the
     /// `Held` exit of its last incarnation and no serving tenure, and it is silent once its last status, other than
-    /// a parked or closing one, is older than [`RESTART_GRACE_US`].
+    /// a parked or closing one, is older than the restart grace the agent holds, [`RESTART_GRACE_US`] unless a test
+    /// set another.
     pub fn healthy(&self, now: u64) -> bool {
         let grace = self.grace();
         // A process that died before its first status reached the agent leaves its role unreported.
@@ -1006,6 +1007,14 @@ impl Agent {
         self.grace_us
     }
 
+    /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status
+    /// whose role the records no longer list and whose volume holds no latch while its receipt is at most the grace
+    /// old. [`Agent::healthy`] reads a process silent once the receipt of its last status, other than a parked or
+    /// closing one, is older than the grace, and counts a standby-named role with no status once the first sync in the
+    /// role's current run of consecutive mentions is that old. A smaller grace therefore counts a status or a run
+    /// already older than it at the next `healthy` call, and the next accepted sync evicts a status already older than
+    /// it that only the grace kept. [`STALE_US`] keeps its value, so under a grace below it a sync evicts such a status
+    /// while it is still fresh.
     #[cfg(test)]
     pub(crate) fn set_restart_grace(&mut self, grace_us: u64) {
         self.grace_us = grace_us;

@@ -3417,6 +3417,21 @@ fn the_restart_grace_is_the_constant_unless_a_test_sets_it_and_the_set_value_mov
             !scaled,
             "the parked row is evicted past the set grace, scaled {scaled}"
         );
+        // The syncs list the shard for other hosts and the row received at 0 holds no latch, so its age alone
+        // decides: the sync at the grace keeps it and the sync one microsecond later drops it.
+        let bound = if scaled { grace } else { RESTART_GRACE_US };
+        let mut kept = make(&[status(1, Phase::Parked)]);
+        sync_at(&mut kept, bound, &moved, &[]);
+        assert_eq!(
+            kept.statuses.len(),
+            1,
+            "an unlisted row stays at the grace, scaled {scaled}"
+        );
+        sync_at(&mut kept, bound + 1, &moved, &[]);
+        assert!(
+            kept.statuses.is_empty(),
+            "an unlisted row leaves one microsecond past the grace, scaled {scaled}"
+        );
     }
 }
 
