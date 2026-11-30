@@ -223,7 +223,7 @@ fn the_lock_entry_opens_in_the_checked_directory_where_its_joined_path_exceeds_p
 
 const LOCK_SOURCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/bind/lock.rs");
 
-const ENTRY_PATH: &str = r#"format!("/proc/self/fd/{}/{bdf}.lock", held.as_raw_fd())"#;
+const ENTRY_PATH: &str = r#"format!("/proc/thread-self/fd/{}/{bdf}.lock", held.as_raw_fd())"#;
 
 const BY_DESCRIPTOR: [&str; 15] = [
     "let",

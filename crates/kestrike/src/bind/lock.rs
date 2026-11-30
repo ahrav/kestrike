@@ -7,15 +7,13 @@
 //! the same lock directory for host-wide device exclusion. Each acquisition
 //! opens the lock directory once and checks through that descriptor that it
 //! is a directory, that its mode has all group and other permission bits
-//! cleared, and that its owner matches the owner of `/proc/self`. procfs
-//! reports the thread-group leader's effective user ID as the owner of the
-//! target of `/proc/self`, so the check compares against the caller's
-//! effective user ID when all threads of the process hold the same
-//! credentials. Each acquisition opens the lock entry through the
-//! descriptor's `/proc/self/fd` path, which binds the lookup to the checked
-//! directory when procfs is mounted at `/proc` and the calling thread
-//! shares the thread-group leader's descriptor table: the path resolves the
-//! descriptor's number in the leader's table.
+//! cleared, and that its owner matches the owner of `/proc/thread-self`.
+//! procfs reports the calling thread's effective user ID as that owner, so
+//! the check compares against the caller's effective user. Each acquisition
+//! opens the lock entry through the descriptor's `/proc/thread-self/fd`
+//! path, which resolves the descriptor's number in the calling thread's
+//! descriptor table and binds the lookup to the checked directory when
+//! procfs is mounted at `/proc`.
 //! With those bits clear, a process adds, removes or
 //! replaces an entry there only as the directory's owner or with a
 //! capability that overrides file permissions.
@@ -25,13 +23,13 @@
 //! takes while it is held. The caller must protect the lock directory's
 //! ancestors against replacement: a user who can replace an ancestor can
 //! redirect the lock path to another directory, which passes the check only
-//! when its owner matches the owner of `/proc/self` and its group and other
-//! permission bits are clear. `acquire` creates a missing lock directory as
+//! when its owner matches the owner of `/proc/thread-self` and its group and
+//! other permission bits are clear. `acquire` creates a missing lock directory as
 //! its caller, so a user who can rename an entry of an ancestor can also move
 //! a held lock's directory aside, and the next acquisition of the same
 //! address then takes its lock in a new directory while the first holder
 //! keeps its own. A binder and a driver share a lock directory
-//! only when its owner matches each process's `/proc/self` owner. Each
+//! only when its owner matches each caller's `/proc/thread-self` owner. Each
 //! process must satisfy the owner check even when a capability grants it
 //! access to the lock entry.
 
@@ -138,11 +136,11 @@ pub struct DeviceLock {
 
 impl DeviceLock {
     /// Acquires `bdf`'s lock in `dir` if `dir` passes the permission checks and its owner matches the owner of
-    /// `/proc/self`.
+    /// `/proc/thread-self`.
     ///
     /// If the first directory open fails, `acquire` requests recursive creation with mode `0o700` and retries the
     /// open after successful creation. The lookup of `<bdf>.lock` starts at the checked directory's descriptor,
-    /// through its `/proc/self/fd` path; `bdf` must be one path component, as a PCI address is.
+    /// through its `/proc/thread-self/fd` path; `bdf` must be one path component, as a PCI address is.
     ///
     /// Every holder of an address's lock must name the same `dir`. `acquire` checks `dir` alone, so the caller keeps
     /// `dir` and each directory above it from replacement by another user while any guard of that directory is
@@ -150,13 +148,14 @@ impl DeviceLock {
     ///
     /// # Errors
     ///
-    /// - The metadata read of `/proc/self` runs before `dir` is touched, and its error propagates, as on a host
-    ///   with no procfs mounted at `/proc`.
+    /// - The metadata read of `/proc/thread-self` runs before `dir` is touched, and its error propagates, as on a
+    ///   host with no procfs mounted at `/proc` or a kernel older than Linux 3.17.
     /// - Creation errors propagate: an existing regular file, a dangling symlink or a symlink to a non-directory at
     ///   `dir` yields `AlreadyExists`.
     /// - `PermissionDenied`, before any lock entry is opened or made, when the open after creation finds a
     ///   symlink to a directory as the final component of `dir`, or when the descriptor's metadata shows a
-    ///   non-directory, any group or other permission bit, or an owner other than the owner of `/proc/self`. The
+    ///   non-directory, any group or other permission bit, or an owner other than the owner of `/proc/thread-self`.
+    ///   The
     ///   owner refusal's message names `dir`, its owner and the expected owner. A trailing `/` or `/.` after a
     ///   symlink makes it a traversed component, which the open follows, and the checks then judge its target.
     ///   Other errors of the open after creation, and metadata errors, propagate.
@@ -164,7 +163,7 @@ impl DeviceLock {
     ///   such as a FIFO with a reader, `ENXIO` for a FIFO without a reader and `ELOOP` for a symlink lock entry;
     ///   other open and locking errors propagate.
     pub fn acquire(dir: &Path, bdf: &str) -> io::Result<Self> {
-        let owner = fs::metadata("/proc/self")?.uid();
+        let owner = fs::metadata("/proc/thread-self")?.uid();
         Self::acquire_for_owner(dir, bdf, owner)
     }
 
@@ -196,7 +195,7 @@ impl DeviceLock {
                 ),
             ));
         }
-        let path = format!("/proc/self/fd/{}/{bdf}.lock", held.as_raw_fd());
+        let path = format!("/proc/thread-self/fd/{}/{bdf}.lock", held.as_raw_fd());
         let file = lock_file(Path::new(&path), 0o600)?;
         Ok(Self { _file: file })
     }

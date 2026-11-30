@@ -92,19 +92,20 @@
 //!   other owners' records, and holds it through the record's publication
 //!   and the driver move, and each restore holds it too, so two binds naming
 //!   one device move it at most once. The device lock directory must be
-//!   owned by the owner of `/proc/self`, with all group and other permission
-//!   bits cleared. A bind refuses a device
+//!   owned by the owner of `/proc/thread-self`, which [`DeviceLock::acquire`]
+//!   reads as the calling thread's effective user, with all group and other
+//!   permission bits cleared. A bind refuses a device
 //!   that another owner's directory, when given, records. A release takes
 //!   every recorded device's lock, then refuses when a given other owner's
 //!   directory records one of those devices, before it restores anything.
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
-//!   or entries at the covered path. The device lock makes two reads using
-//!   the fixed `/proc/self` path, the owner of `/proc/self` and the lock
-//!   entry under `/proc/self/fd`, and `Host::netdev_on` reads `<attribute>`
-//!   and `device` through `/proc/self/fd/<n>`, where `<n>` is the device
-//!   directory's file descriptor, and [`Host::in_initial_pid_namespace`]
+//!   or entries at the covered path. [`DeviceLock::acquire`] reads the owner
+//!   of the fixed path `/proc/thread-self` and opens its lock entry under
+//!   `/proc/thread-self/fd`, and `Host::netdev_on` reads
+//!   `<attribute>` and `device` through `/proc/self/fd/<n>`, where `<n>` is
+//!   the device directory's file descriptor, and [`Host::in_initial_pid_namespace`]
 //!   reads the metadata of `self/ns/pid` under the host's `proc` root. A
 //!   mount over `/proc` determines what the fixed-path reads see. It also
 //!   determines what the namespace check sees when the host's `proc` root is
