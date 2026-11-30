@@ -360,17 +360,12 @@ impl Tally {
         let span_s = u128::from(workload.restart_span_s());
         let within = |row: &Row| u128::from(row.end_us()) <= span_end;
         let population = workload.population_objects();
-        let candidates = hits(restart)
-            .filter(|hit| within(hit) && hit.key() < population)
-            .count();
         let fetched = restart
             .rows()
             .iter()
             .filter(|row| row.op() == Op::Fill && within(row))
             .count();
-        if candidates as u64 <= self.cap {
-            self.counted("origin-load", fetched)?;
-        }
+        self.counted("origin-load", fetched)?;
         let filled = acknowledged(restart, span_end, population);
         let recovered = || {
             hits(restart)
@@ -392,7 +387,6 @@ impl Tally {
                 span_s * MICROS
             }
         };
-        self.counted("origin-load", fetched)?;
         let inside = restart.rows().iter().filter(|row| within(row)).count();
         let load = fetched as u128;
         let name = "first-recovered-hit";
