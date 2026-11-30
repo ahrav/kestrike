@@ -44,7 +44,9 @@ pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) ->
         return Grade::Inconclusive;
     };
     #[cfg(test)]
-    if super::tests::planted(super::tests::Plant::UnrestartedIsHealthy) {
+    if super::tests::replaces(super::tests::Plant::UnrestartedIsHealthy, || {
+        grade(action, observation, bounds) != Grade::Healthy { full: true }
+    }) {
         return Grade::Healthy { full: true };
     }
     #[cfg(test)]

@@ -964,16 +964,13 @@ fn a_transfer_whose_lane_refuses_its_submit_issues_no_write_and_restarts_once() 
 
 /// The entries of every status a linked tenure of the warm volume published, in order, after it received `request`
 /// and the transfer write met `answer`: those the link took on each turn, then the exit turn's status from the
-/// link. Nothing in this harness holds the link's cell, so every turn's publication reaches it.
+/// link. Nothing in this harness holds the link's cell, so every turn's publication reaches it. A status before the
+/// owner observed a shard view carries no entry and is left out, and every status after the first entry carries one.
 fn published(request: Request, answer: Answer) -> Vec<crate::failover::report::VolumeEntry> {
     use crate::host::link::Link;
     let link: &'static Link = Box::leak(Box::default());
-    let entries = std::cell::RefCell::new(Vec::new());
-    let take = |status: Option<crate::host::link::Status>| {
-        entries
-            .borrow_mut()
-            .extend(status.and_then(|status| status.entry));
-    };
+    let statuses = std::cell::RefCell::new(Vec::new());
+    let take = || statuses.borrow_mut().extend(link.status.take());
     requested_with(
         (warm(), request, at_open),
         answer,
@@ -988,10 +985,20 @@ fn published(request: Request, answer: Answer) -> Vec<crate::failover::report::V
             });
             *slot = Some(duties);
         },
-        |_| take(link.status.take()),
+        |_| take(),
     );
-    take(link.status.take());
-    entries.into_inner()
+    take();
+    // The serving loop ends a tenure whose duty unwinds as `Rerun(Unwound)`, so the statuses are judged here, after
+    // the tenure, where a failed assertion fails the test.
+    let mut entries = Vec::new();
+    for status in statuses.into_inner() {
+        assert!(
+            status.entry.is_some() || entries.is_empty(),
+            "a status after the first entry carries one"
+        );
+        entries.extend(status.entry);
+    }
+    entries
 }
 
 /// `exit-restarting`, its planned-exit labels: the statuses a tenure publishes after a transfer the store refuses,

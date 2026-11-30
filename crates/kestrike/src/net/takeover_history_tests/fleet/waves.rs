@@ -231,7 +231,12 @@ pub(crate) struct WaveLog {
     /// Each admitted restart that came before the checkpoint of a new tenure it waits for: the round, the zone, the
     /// admitted shard and the earlier admitted shard whose record, read from the store at the admission, kept the
     /// attempt count of its own admission or named no checkpoint of its tenure. The earlier shards read are the
-    /// zone's first admitted restart and every admitted restart of a host of an earlier color.
+    /// zone's first admitted restart and every admitted restart of a host of an earlier color. The wait for an
+    /// earlier restart ends once a tick of its zone's loop after its admission ends with the shard's record showing
+    /// the attempt count above the admission's and a checkpoint of the session of the tenure the record names, or
+    /// showing another owner than the admitted host. An ended wait stays ended through each later restart of that
+    /// shard, such as the one [`WaveCase::Apart`](super::hosts::WaveCase::Apart) runs outside the gate, while the
+    /// tenure that restart opened has yet to name a checkpoint.
     pub(crate) early: Vec<(u64, u16, u32, u32)>,
     /// The duty store's answer to each write that met a step of the cell's fault, and the rounds in which the armed
     /// cell's duty store was down.
@@ -294,6 +299,9 @@ pub(crate) struct Sink {
     log: Rc<RefCell<WaveLog>>,
     /// Under [`Plant::RequestDropped`](super::Plant::RequestDropped) the sink answers `Delivered` and hands nothing.
     dropped: bool,
+    /// Whether the sink withheld a request under `dropped`: one that decoded under the addressed host's key, which
+    /// the unplanted sink logs and hands to a tenure that takes it.
+    pub(super) withheld: bool,
     /// In the refused fault cell the sink reseals each request one attempt below the tenure it names.
     stale: bool,
 }
@@ -312,6 +320,7 @@ impl RequestSink for Sink {
         let at = (self.cells.iter()).position(|&(of, holder)| of == shard && holder == host);
         let link = at.and_then(|at| self.links.borrow().get(&at).copied());
         if self.dropped {
+            self.withheld = true;
             return Delivery::Delivered;
         }
         let resealed;
@@ -443,6 +452,7 @@ impl<'c> Fleet<'c> {
             round: self.round - self.host_start,
             log: self.waves.log.clone(),
             dropped,
+            withheld: false,
             stale: self.config.scenario.handoff_fault()
                 == Some(super::handoff_faults::HandoffFault::Refused)
                 && !self.config.planted(super::Plant::FaultUnarmed),
@@ -1224,10 +1234,11 @@ pub(crate) fn handoff_witnesses(report: &super::Report) -> Vec<(bool, &'static s
     ]
 }
 
-/// The ended form's witnesses after the transfer: the target's restart refused `Local(Ended)` and parked with no
-/// device command until a view period of its park read its role again, the loop designated a host other than the
-/// target for the shard's fresh need, and that host took the shard over after a nomination and served every object
-/// its sweep asked for. They reuse the scripted ended handoff's witness names.
+/// The ended form's witnesses after the transfer: the target's restart refused `Local(Ended)` with no device
+/// command and parked until a view period of its park read its role again, the loop designated a host other than
+/// the target for the shard's fresh need, and that host took the shard over after a nomination and served every
+/// object its sweep asked for. A command inside a view period of the park fails `hosts::PARKED_PERIOD` ahead of
+/// these witnesses. They reuse the scripted ended handoff's witness names.
 fn ended_witnesses(report: &super::Report, shard: u32, to: u64) -> Vec<(bool, &'static str)> {
     use super::hosts::{DESIGNATED_RECOVERED, FRESH_DESIGNATED, HANDOFF_ADMITTED, TARGET_PARKED};
     use crate::failover::standbys::Need;
@@ -1270,12 +1281,27 @@ fn ended_witnesses(report: &super::Report, shard: u32, to: u64) -> Vec<(bool, &'
     ]
 }
 
+/// A restart request of `shard` at generation 1 and attempt count 1, owned by host `to` and sealed under its key.
+fn sealed(to: Host, shard: Shard) -> [u8; crate::failover::planned::REQUEST_LEN] {
+    use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
+    let request = PlannedRequest {
+        kind: Kind::Restart,
+        operation: crate::failover::report::ExitOperation::new([7; 16]).unwrap(),
+        sequence: Sequence::of(1, 1),
+        shard,
+        generation: crate::net::ownership::ShardGeneration::new(1).unwrap(),
+        attempts: 1,
+        owner: to,
+        deadline_us: NonZeroU32::new(DEADLINE_US).unwrap(),
+    };
+    encode(&request, &RequestKey::derive(&super::hosts::host_key(to)))
+}
+
 /// ONE-ROUTE: the sink hands a request to the tenure that serves its shard on the host it is addressed to, and
 /// answers an unknown delivery, with nothing handed, for a request addressed to another host, for a shard the
 /// addressed host does not serve, and for bytes that do not decode under the addressed host's key.
 #[test]
 fn the_sink_hands_a_request_only_to_the_tenure_that_serves_its_shard_on_the_addressed_host() {
-    use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
     use crate::failover::sim::host;
     let (shard, other) = (Shard::new(1).unwrap(), Shard::new(2).unwrap());
     let (serving, beside) = (host(1001), host(1002));
@@ -1286,20 +1312,8 @@ fn the_sink_hands_a_request_only_to_the_tenure_that_serves_its_shard_on_the_addr
         round: 7,
         log: Rc::default(),
         dropped: false,
+        withheld: false,
         stale: false,
-    };
-    let sealed = |to: Host, shard: Shard| {
-        let request = PlannedRequest {
-            kind: Kind::Restart,
-            operation: crate::failover::report::ExitOperation::new([7; 16]).unwrap(),
-            sequence: Sequence::of(1, 1),
-            shard,
-            generation: crate::net::ownership::ShardGeneration::new(1).unwrap(),
-            attempts: 1,
-            owner: to,
-            deadline_us: NonZeroU32::new(DEADLINE_US).unwrap(),
-        };
-        encode(&request, &RequestKey::derive(&super::hosts::host_key(to)))
     };
     let delivered = |link: &Link| {
         let mut count = 0;
@@ -1332,6 +1346,39 @@ fn the_sink_hands_a_request_only_to_the_tenure_that_serves_its_shard_on_the_addr
         [(1002, 1, false), (1001, 2, false), (1001, 1, true)],
         "a request that does not decode is not logged"
     );
+}
+
+/// Under `Plant::RequestDropped` the sink answers `Delivered` for a request that decodes under the addressed host's
+/// key, hands and logs nothing, and notes that it withheld one. Bytes that do not decode under that key get the
+/// unplanted sink's answer, and the sink notes nothing for them.
+#[test]
+fn a_dropping_sink_notes_the_requests_it_withholds_and_no_undecoded_bytes() {
+    use crate::failover::sim::host;
+    let shard = Shard::new(1).unwrap();
+    let (serving, beside) = (host(1001), host(1002));
+    let link: &'static Link = Box::leak(Box::default());
+    let mut sink = Sink {
+        links: Rc::new(RefCell::new(BTreeMap::from([(0, link)]))),
+        cells: vec![(shard, serving)],
+        round: 7,
+        log: Rc::default(),
+        dropped: true,
+        withheld: false,
+        stale: false,
+    };
+    assert_eq!(
+        sink.deliver(beside, &sealed(serving, shard)),
+        Delivery::Unknown
+    );
+    assert!(!sink.withheld, "the bytes decode under no key of H1002");
+    assert_eq!(
+        sink.deliver(serving, &sealed(serving, shard)),
+        Delivery::Delivered
+    );
+    assert!(sink.withheld);
+    let mut handed = 0;
+    link.inbox.drain(|_| handed += 1);
+    assert_eq!((handed, sink.log.borrow().handed.len()), (0, 0));
 }
 
 /// The reason a cell stopped before the withdrawal resumes its tenure for; `None` for every other cell.
