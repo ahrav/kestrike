@@ -142,14 +142,54 @@ passes the enclosing-item check; its file and call are still checked. The
 binding guard of the GenMC judge holds that call to its scope.
 
 A loom test's model source is the module file its path reaches from
-`crates/kestrike/src/mod.rs`: each module the path names is loaded by
-its parent's declaration, a `#[path]` one or a bare `mod name;`, read as
-the scope rule below reads declarations, and the last file reached
-declares the remaining module inline. A module that its parent declares
-more than once, inline, by two files or by path attributes that reach two
-places, has no model source. A path attribute's target is followed from
-its module file's directory as the compiler opens it, each link before
-the `..` after it, and the module's children load beside that path. The
+`crates/kestrike/src/mod.rs`, its declarations read as the scope rule
+below reads them. Each module the path names, compared without `r#`, is
+counted among the module items of the file the walk stands in, under the
+inline modules the walk has entered: the places its path attributes
+reach, its bare file and its inline module, which counts once however
+often it is declared. The lookup counts the declarations among a
+module's items: the file's top and the bodies of the inline modules that
+stand there. An inline module keeps the walk in its file, and its children
+load from the directory its name adds; a file ends the inline prefix. A
+module that nothing declares directly inside an entered inline module
+ends the walk in the file it stands in, unless the tokens of a macro
+declare it as a file. The tokens of a macro invocation that stands among
+the items of the same inline modules, and of a `macro_rules!` definition
+in this file that such an invocation names, name each module they hold
+behind `mod`, and
+declare it as a file where a `;` follows its name or where the brace
+group behind its name holds a `mod` and a name ahead of a `;`. A
+definition that holds `mod $` in that form declares so every name that
+nothing declares under its invocation's inline modules. A name the
+tokens hold stands for a module of that name, of a name equal to it once
+U+212A reads as `K`, and of any name outside ASCII where it is one. A
+macro defined in another file, and an invocation inside a function body
+or another block of code, name none. The lookup gives no model source
+for a module sought in a module file that defines a `macro_rules!` whose
+tokens hold `mod`,
+for a module counted other than once, for one whose path attribute holds
+an escape, for one with a direct path attribute whose value is other than
+one unsuffixed string literal, for one whose first direct path attribute
+follows a `cfg_attr` path to another target, for one whose declarations
+spell their first direct path attributes two ways, for one counted once
+that the tokens of a macro name, for one nothing declares that they
+declare as a file,
+for a name holding `/`, for a name outside ASCII where the file declares
+another such name beside it or one equal to it once U+212A reads as `K`,
+and for a file below an inline module that a path attribute names or
+below a module file that a bare declaration loads and whose top holds an
+inner path attribute. The lookup reads the declarations of each module
+file in which a module of the path remains to be found, the model source
+included where the test stands in its inline modules: one that the token
+reader refuses ends the lookup with its line and the token reader's
+reason, which `check` lists as a `scope file` refusal and `run` prints as
+it exits 2. A file reached with no module of the path left is the model
+source, returned with its declarations unread. A path attribute's target
+is followed from the module file's own directory at the file's top, and
+inside inline modules from the directory a bare child of the innermost
+one loads from. Each link is followed before
+the `..` after it, as the compiler opens the path, and the module's
+children load beside that path. The
 model source is named as the compiler records it and a panic prints it:
 the directory joined with the target as written, each `..` kept. A GenMC
 case's kernel file is the one file of the kernel package named
@@ -174,11 +214,36 @@ file excludes, and an excluded module file excludes. A path attribute
 counts in a root, in a module file whose bare declarations load from the
 included file's directory, and nowhere else: a declaration from another
 crate source is refused. The crate sources searched for path attributes
-are those whose committed text holds one. The file is production when a
+are those whose committed text holds one. A module file of the
+directory that the token reader refuses names no file to search; a path
+holder is read by the token reader where one of its names leads to a
+file the classification reads or to one outside the checkout, and a
+holder it refuses there names nothing. The file is production when a
 chain of live declarations from a root loads it, and excluded when every
-chain that loads it passes a test-only item. Among the tokens of a macro,
-a `macro_rules!` definition or an invocation, a path attribute or a `mod`
-keyword loads nothing. A module name may be a raw identifier.
+chain that loads it passes a test-only item. Declarations are read from
+a module file's tokens as the compiler's lexer yields them: outer
+attributes and doc comments in any order, an optional `pub` followed by
+an optional parenthesis group, `mod`, a name and `;` or a brace group,
+among the direct entries of one group; the classification reads them
+inside blocks of code as well, and never among an attribute's arguments.
+A path attribute of a `mod name;` is `path = "..."` with a cooked or raw
+string literal that carries no suffix, or such an item behind the first
+comma of `cfg_attr`, at any depth of `cfg_attr`; `path` and `cfg_attr`
+may be raw identifiers. A cooked target with a backslash is refused as an
+escape. A `mod name;` that a direct
+path attribute names loads no bare file; one whose path attributes all
+stand under `cfg_attr` loads its bare file as well. For the
+classification, a file loads from a path attribute where the first direct
+cooked one pairs with its declaration by the pattern of the scope rule,
+other outer attributes and a visibility between them; the module file is
+refused once where it holds any other path attribute. The lookup above
+holds every path attribute of a declaration to the checkout but one with
+an escape. Among
+the tokens of a macro, the group behind a name and `!` or behind
+`macro_rules`, `!` and a name, a path attribute or a `mod` keyword loads
+nothing. A module name may be a raw identifier. A module file is refused
+where it declares a module whose name, or the name of an inline module
+around it, holds a character outside letters, numbers and `_`, or U+212A.
 
 `check` refuses, each by name:
 
@@ -209,8 +274,11 @@ keyword loads nothing. A module name may be a raw identifier.
   includes from outside the repository, an included file that no module
   file declares through declarations that reach the crate root or that
   only a path attribute outside its module files and the crate root
-  declares, a module file that cannot be read, a module file holding
-  a path attribute the scope rule cannot read, or a path attribute or a
+  declares, a module file that cannot be read, a module file that the
+  token reader refuses, a module file holding
+  a path attribute the scope rule cannot read, a module file declaring a
+  module whose name or inline module holds a character outside letters,
+  numbers and `_`, or U+212A, or a path attribute or a
   `mod` keyword among a macro's tokens, a live path attribute of a
   package source that the shared include scanner misses or a match of
   that scanner outside live code, an include path holding an escape, an
@@ -229,7 +297,10 @@ keyword loads nothing. A module name may be a raw identifier.
   `positive` whose `file` is no source the token comparison reads, or
   names a file whose name another compared source shares; the
   report lists the files declared only in test-only items under
-  `excluded`;
+  `excluded`; a module file on a loom test's path that the token reader
+  refuses is listed once, the comparison of the entry's `failure` with
+  message literals waits for the run after the file reads, and the
+  entry's other refusals show in the same run;
 - `reference`: a `binding` absent from `verification/genmc/expected.json`,
   bound in another file, holding no call or scope or a call that is empty
   once comments and white space are normalized, or whose call the row's
@@ -345,7 +416,10 @@ whose path, each link followed before the `..` after it, leaves the
 checkout or reaches a directory no repository path names, and declares a
 module on the path of a loom test whose model source `check` reads, a
 test of a `kill` or an `unrun` entry; each such attribute of a module
-declared more than once is held. Build state under a `target`
+declared more than once is held. A module gives no model source, with its
+attribute unheld, where the attribute stands on an inline module, holds
+an escape, or names a target other than an absolute one below an inline
+module or a module file that a path attribute moves. Build state under a `target`
 component of the kernel package is set aside: it is neither read nor held
 to the checkout. The catalog and the three declarations are read where a
 link at their paths leads. A case name, under the declaration's `cases`
@@ -419,8 +493,18 @@ repository's own objects, with replace entries off.
 It refuses a copy whose
 catalog `check` refuses, with the crate sources walked in the copy, or
 whose workflow names no `STABLE`, `NIGHTLY` or `LOOM` pin, bare or in
-matched quotes. It refuses a planted file whose bytes a text restore cannot
-reproduce, such as CR LF line endings. It reads the merged Cargo
+matched quotes. From that check on, the catalog, the GenMC declaration
+the run keeps, each scoped file's text and digest and the model source of
+each loom test of a `kill` or an `unrun` entry are those `check` read in
+the copy, each from the one read of its path: a file that changes in the
+copy behind the check changes none of them. The run still reads the copy
+by name where it compares each scoped file with that digest, lists the
+kernel package, looks up the model of a loom test `check` held to none,
+and judges a GenMC case, whose judge reads the declaration's package, the
+kernel file and the declared files in the copy. It refuses scoped files
+whose bytes differ from the bytes `check` read, and a planted file whose
+bytes a text restore cannot reproduce, such as CR LF line endings. It
+reads the merged Cargo
 configuration with `cargo +NIGHTLY config get` in the copy, and in the
 kernel package when a GenMC case is selected, and refuses an entry the
 GenMC judge's `check_config` refuses, a `LOOM_*` environment entry when a
