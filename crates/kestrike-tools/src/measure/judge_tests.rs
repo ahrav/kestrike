@@ -430,17 +430,6 @@ fn a_hit_counts_as_recovered_inside_the_span_before_any_fill_of_its_key() {
     made.rows(3)
         .push(row(7_000_100, 7_299_999, "fill", 3, LARGE, "acked"));
     assert_eq!(first_recovered(&made), expect("0.399950"));
-    let mut early = super::tests::made();
-    early
-        .rows(3)
-        .push(row(7_000_000, 7_000_040, "get", 6, LARGE, "hit"));
-    early
-        .rows(3)
-        .push(row(7_000_000, 7_000_049, "fill", 11, LARGE, "acked"));
-    assert_eq!(first_recovered(&early), expect("0.299950"));
-    let verdict = early.verdict().expect("judged");
-    let load = r#"MEASURE {"target": "made.origin-load", "value": 2, "low": 2, "high": 2}"#;
-    assert!(rendered(&verdict).contains(&load.to_owned()));
 }
 
 #[test]
@@ -462,4 +451,48 @@ fn a_span_of_fewer_microseconds_than_parts_keeps_its_bounds_around_its_value() {
         (line.value(), line.low(), line.high()),
         (3_000_000, 0, 7_000_000)
     );
+}
+
+fn origin_load(made: &Made) -> String {
+    let verdict = made.verdict().expect("judged");
+    let line = verdict
+        .lines()
+        .iter()
+        .find(|line| line.name() == "origin-load");
+    line.expect("the line stands").render("made")
+}
+
+#[test]
+fn origin_load_counts_every_fill_row_of_the_span_whatever_its_outcome() {
+    let count = |n: u32| {
+        format!(
+            r#"MEASURE {{"target": "made.origin-load", "value": {n}, "low": {n}, "high": {n}}}"#
+        )
+    };
+    let mut made = made();
+    assert_eq!(origin_load(&made), count(2));
+    made.rows(3)
+        .push(row(7_000_100, 8_000_000, "fill", 12, LARGE, "refused"));
+    made.rows(3)
+        .push(row(7_000_100, 10_000_050, "fill", 13, LARGE, "error"));
+    assert_eq!(origin_load(&made), count(4));
+    made.rows(3)
+        .push(row(7_000_100, 10_000_051, "fill", 14, LARGE, "refused"));
+    assert_eq!(origin_load(&made), count(4));
+    let verdict = made.verdict().expect("judged");
+    assert!(noted(
+        &verdict,
+        "phase restart: 2 refused and 1 error rows count for no measure"
+    ));
+    let first = verdict
+        .lines()
+        .iter()
+        .find(|line| line.name() == "first-recovered-hit");
+    assert_eq!(first.map(|line| line.value()), Some(299_950));
+    let mut refused = super::tests::made();
+    refused.rows(3).retain(|row| !row.contains("\"fill\""));
+    refused
+        .rows(3)
+        .push(row(7_000_100, 7_150_000, "fill", 2, LARGE, "refused"));
+    assert_eq!(origin_load(&refused), count(1));
 }

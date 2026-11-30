@@ -5,10 +5,17 @@
 //! Line 1 is the header `{"form":1,"kind":K,"seed":S,"workload_sha256":H,"run":RUN}`. The phases
 //! follow in the order of [`PHASES`], each opened by `{"phase":NAME,"begin_us":N}` (with
 //! `"command_us":N` for `restart` and `refill`) and closed by `{"phase":NAME,"end_us":N}`. Between
-//! the two stand rows `[intended_us,start_us,end_us,op,key,bytes,outcome]`. A read file holds each
-//! phase at most once and closed. Every row it holds satisfies
-//! `intended_us <= start_us <= end_us <= phase.end_us`. A valid file may end after any phase
-//! closes.
+//! the two stand rows `[intended_us,start_us,end_us,op,key,bytes,outcome]`. Each JSON value starts
+//! at the first byte of its line and ends immediately before the line feed. The reader accepts
+//! JSON white space between tokens.
+//!
+//! All timestamps use the same monotonic clock. Each phase present in an accepted file appears
+//! once and closes with `previous.end_us <= begin_us <= end_us`. A commanded phase satisfies
+//! `previous.end_us <= command_us <= end_us`. Its `command_us` may precede, equal, or follow
+//! `begin_us`. Each row in a phase satisfies `intended_us <= start_us <= end_us` and
+//! `begin_us <= end_us <= phase.end_us`. A row's `intended_us` and `start_us` may precede
+//! `begin_us`, since a fill carries its missed request's `intended_us`. A valid file may end after
+//! any phase closes, and a header alone is a valid file.
 
 use std::fmt;
 
@@ -82,9 +89,22 @@ pub enum Problem {
     Row,
     TimeOrder,
     PastEnd,
+    BeforeBegin,
+    BeforeCommand,
     EndBeforeBegin,
+    BeforePrevious,
+    CommandAfterEnd,
     NoLineFeed,
     Space,
+}
+
+impl Problem {
+    fn at(self, line: usize) -> Refusal {
+        Refusal {
+            line,
+            problem: self,
+        }
+    }
 }
 
 /// A refused file: the problem and the 1-based number of the line that holds it.
@@ -109,11 +129,20 @@ impl fmt::Display for Refusal {
             Problem::LeftOpen => write!(f, "opens a phase the file leaves open"),
             Problem::NotOpen => write!(f, "closes a phase that is not open"),
             Problem::RowOutside => write!(f, "holds a row outside a phase"),
-            Problem::Shape => write!(f, "is neither a phase line nor a row"),
+            Problem::Shape => write!(f, "is not a row or a phase line of the samples form"),
             Problem::Row => write!(f, "is not a row of seven known values"),
             Problem::TimeOrder => write!(f, "has intended_us > start_us or start_us > end_us"),
             Problem::PastEnd => write!(f, "ends after its phase's end_us"),
+            Problem::BeforeBegin => write!(f, "ends before its phase's begin_us"),
+            Problem::BeforeCommand => write!(f, "is intended before its phase's command_us"),
             Problem::EndBeforeBegin => write!(f, "closes its phase before its begin_us"),
+            Problem::BeforePrevious => {
+                write!(
+                    f,
+                    "holds a begin_us or command_us before the previous end_us"
+                )
+            }
+            Problem::CommandAfterEnd => write!(f, "holds a command_us after its phase's end_us"),
             Problem::NoLineFeed => write!(f, "ends with no line feed"),
             Problem::Space => write!(f, "holds white space around its value"),
         }
@@ -193,28 +222,17 @@ impl Samples {
         self.phases.iter().find(|phase| phase.name == name)
     }
 
+    /// A read file holds a prefix of [`PHASES`] and a well-formed header; the caller compares the
+    /// header with its workload and decides what a missing phase means.
     pub fn read(bytes: &[u8]) -> Result<Samples, Refusal> {
         let mut lines = bytes.split_inclusive(|&byte| byte == b'\n');
-        let header = match lines.next() {
-            Some(line) => header_line(&value(line, 1)?).ok_or(Refusal {
-                line: 1,
-                problem: Problem::Header,
-            })?,
-            None => {
-                return Err(Refusal {
-                    line: 1,
-                    problem: Problem::Header,
-                });
-            }
-        };
+        let first = lines.next().ok_or(Problem::Header.at(1))?;
+        let header = header_line(&value(first, 1)?).ok_or(Problem::Header.at(1))?;
         let mut phases: Vec<Phase> = Vec::new();
         let mut open: Option<Open> = None;
         for (at, line) in lines.enumerate() {
             let number = at + 2;
-            let refuse = |problem| Refusal {
-                line: number,
-                problem,
-            };
+            let refuse = |problem: Problem| problem.at(number);
             match value(line, number)? {
                 Value::Array(items) => {
                     let Some(current) = open.as_mut() else {
@@ -223,6 +241,16 @@ impl Samples {
                     let row = row(&items).ok_or(refuse(Problem::Row))?;
                     if row.intended_us > row.start_us || row.start_us > row.end_us {
                         return Err(refuse(Problem::TimeOrder));
+                    }
+                    if row.end_us < current.phase.begin_us {
+                        return Err(refuse(Problem::BeforeBegin));
+                    }
+                    if current
+                        .phase
+                        .command_us
+                        .is_some_and(|command| row.intended_us < command)
+                    {
+                        return Err(refuse(Problem::BeforeCommand));
                     }
                     current.phase.rows.push(row);
                 }
@@ -235,6 +263,10 @@ impl Samples {
                             }
                             if PHASES.get(phases.len()) != Some(&name) {
                                 return Err(refuse(Problem::PhaseOrder));
+                            }
+                            let earliest = begin_us.min(command_us.unwrap_or(begin_us));
+                            if phases.last().is_some_and(|last| earliest < last.end_us) {
+                                return Err(refuse(Problem::BeforePrevious));
                             }
                             let phase = Phase {
                                 name,
@@ -256,13 +288,17 @@ impl Samples {
                             };
                             let rows = &current.phase.rows;
                             if let Some(at) = rows.iter().position(|row| row.end_us > end_us) {
-                                return Err(Refusal {
-                                    line: current.line + 1 + at,
-                                    problem: Problem::PastEnd,
-                                });
+                                return Err(Problem::PastEnd.at(current.line + 1 + at));
                             }
                             if end_us < current.phase.begin_us {
                                 return Err(refuse(Problem::EndBeforeBegin));
+                            }
+                            if current
+                                .phase
+                                .command_us
+                                .is_some_and(|command| command > end_us)
+                            {
+                                return Err(Problem::CommandAfterEnd.at(current.line));
                             }
                             current.phase.end_us = end_us;
                             phases.push(current.phase);
@@ -273,10 +309,7 @@ impl Samples {
             }
         }
         if let Some(current) = open {
-            return Err(Refusal {
-                line: current.line,
-                problem: Problem::LeftOpen,
-            });
+            return Err(Problem::LeftOpen.at(current.line));
         }
         Ok(Samples { header, phases })
     }
@@ -288,10 +321,7 @@ enum PhaseLine {
 }
 
 fn value(line: &[u8], number: usize) -> Result<Value, Refusal> {
-    let refuse = |problem| Refusal {
-        line: number,
-        problem,
-    };
+    let refuse = |problem: Problem| problem.at(number);
     let body = line
         .strip_suffix(b"\n")
         .ok_or(refuse(Problem::NoLineFeed))?;

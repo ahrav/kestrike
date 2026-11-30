@@ -305,8 +305,7 @@ impl Tally {
             .expect("a restart phase holds command_us");
         let span_s = u128::from(workload.restart_span_s());
         let span_end = u128::from(command) + span_s * MICROS;
-        let within =
-            |row: &Row| (u128::from(command)..=span_end).contains(&u128::from(row.end_us()));
+        let within = |row: &Row| u128::from(row.end_us()) <= span_end;
         let fills: Vec<&Row> = acked(restart).collect();
         let mut filled: HashMap<u64, u64> = HashMap::new();
         for fill in &fills {
@@ -327,7 +326,7 @@ impl Tally {
             .map(|hit| hit.end_us())
             .min();
         let value = match first {
-            Some(end) => u128::from(end - command),
+            Some(end) => u128::from(end.saturating_sub(command)),
             None => {
                 self.notes.push(format!(
                     "first-recovered-hit: phase restart holds no recovered hit within {span_s} s of \
@@ -336,8 +335,13 @@ impl Tally {
                 span_s * MICROS
             }
         };
-        self.counted("origin-load", fills.len())?;
-        let load = fills.iter().filter(|fill| within(fill)).count() as u128;
+        let fetches: Vec<&Row> = restart
+            .rows()
+            .iter()
+            .filter(|row| row.op() == Op::Fill)
+            .collect();
+        self.counted("origin-load", fetches.len())?;
+        let load = fetches.iter().filter(|fill| within(fill)).count() as u128;
         let name = "first-recovered-hit";
         self.lines.push(Line::clamped(
             name,
