@@ -152,6 +152,8 @@ mod host_tests;
 #[cfg(test)]
 mod owner_tests;
 #[cfg(test)]
+mod park_tests;
+#[cfg(test)]
 mod planned_handoff_tests;
 #[cfg(test)]
 mod repair_tests;
@@ -237,7 +239,7 @@ pub(crate) enum Plant {
     UnchargedRead,
     /// Every recovery charge of the run fits its share window: storage's limiter bypass (`recovery::io_share`'s
     /// `IGNORE`, every charge fits) is armed on the run's thread. The plant applies to the whole run and ignores the
-    /// profile's index.
+    /// profile's index. It changes a run from the first charge the bypass admits above its room.
     IgnoredShare,
     /// A second loop under the census cap plus one runs beside the first. The plant applies to the whole run and
     /// ignores the profile's index.
@@ -299,7 +301,7 @@ pub(crate) enum Plant {
     /// In a host scenario every tenure of the host at the index publishes flat device and completion counters with
     /// one command pending, while the host stays healthy: the flat-progress gray owner.
     FlatProgress,
-    /// The host agents' detectors send each nomination once, at its publication, and re-send no kept nomination
+    /// The host agents send each nomination once, at its publication, and re-send no kept nomination
     /// (`host::agent`'s `published-only` mutant of NAMED-STANDBY). The plant ignores the profile's index.
     EmitOnce,
     /// The host agents' health rule reads a held or silent process unhealthy whether or not its shard names a
@@ -491,10 +493,15 @@ pub(crate) enum Plant {
     /// does not carry, on each turn until its report writer has refused one due report over it
     /// (`SealError::Field`). The host's next turn seals the report.
     SampleOverLimit,
+    /// Once the shard at the index carries `VolumeImpaired` or `CorrelatedHold`, `Fleet::plant_kept_blocker` writes
+    /// that blocker and its state over the shard's row of each later survey that names another or none and removes
+    /// the shard's steps from that survey's plan: a loop that never clears a volume-side blocker and repairs
+    /// nothing under it.
+    BlockerKept,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 86] = [
+    pub(crate) const ALL: [Self; 87] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -581,6 +588,7 @@ impl Plant {
         Self::UnreadBump,
         Self::DamagedRoot,
         Self::SampleOverLimit,
+        Self::BlockerKept,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -672,6 +680,7 @@ impl Plant {
             Self::UnreadBump => 88,
             Self::DamagedRoot => 89,
             Self::SampleOverLimit => 106,
+            Self::BlockerKept => 90,
         }
     }
 }
@@ -1427,7 +1436,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v69-rises-one-pass";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v73-impaired-spans";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1523,6 +1532,22 @@ pub(crate) struct Verdicts {
 }
 
 impl Verdicts {
+    /// The verdicts of a report no judgment has read, each `Unrun`: `Fleet::report` holds them while it builds the
+    /// report, which [`Report::judged`] then judges whole.
+    fn unjudged() -> Self {
+        let unrun = || Verdict::Unrun("the report was not judged");
+        Self {
+            one_owner: unrun(),
+            keeps_volume: unrun(),
+            retained: unrun(),
+            settles: unrun(),
+            within_share: unrun(),
+            untouched: unrun(),
+            census: None,
+            fenced: None,
+        }
+    }
+
     pub(crate) fn named(&self) -> Vec<(&'static str, &Verdict)> {
         let mut named = vec![
             ("one owner per tenure", &self.one_owner),
@@ -1701,9 +1726,18 @@ pub(crate) struct Evidence {
 }
 
 impl Report {
-    /// The verdicts of this report's evidence, judged again as the run judged them ([`judge`]).
+    /// The verdicts of this report's evidence and logs ([`judge`]). `Fleet::report` judges the report it built
+    /// here, and a control judges its altered copy here again.
     pub(crate) fn judged(&self) -> Verdicts {
-        judge(&self.config, self.crashes, &self.evidence, &self.recon)
+        let (config, evidence) = (&self.config, &self.evidence);
+        let faults = (&self.volumes, &self.end_faults());
+        judge(config, self.crashes, evidence, &self.recon, faults)
+    }
+
+    /// The volume-side faults in force when the run ended, as the script of the report's configuration, the firing
+    /// rounds its logs and triggers bear out and the shards' receipts give them (`oracles::EndFaults::of`).
+    pub(crate) fn end_faults(&self) -> oracles::EndFaults {
+        oracles::EndFaults::of(self)
     }
 
     /// The alarm oracle's verdict over the run's sealed reports and statuses (`alarms::verdict`), evaluated at the
@@ -2107,12 +2141,18 @@ impl From<Refusal> for Stopped {
     }
 }
 
-/// The run's verdicts over its evidence, its reconcilers' log, its configuration and its crash count, as
-/// `Fleet::report` judges them: the settle verdict by F5 when reconcilers ran, by the withdrawn rule alone in a host
-/// scenario with none, and by the restart bound otherwise, the census verdict when reconcilers ran, and the fence
-/// verdict on a zoned layout. A control that alters a report's evidence judges the copy again here
-/// ([`Report::judged`]).
-fn judge(config: &Config, crashes: u32, evidence: &Evidence, recon: &ReconLog) -> Verdicts {
+/// The run's verdicts over its evidence, its reconcilers' log, its volume faults, its configuration and its crash
+/// count, as [`Report::judged`] judges them: the settle verdict by F5 when reconcilers ran, which reads `faults`,
+/// the volume log beside the faults the script and the receipts hold in force at the run's end
+/// ([`Report::end_faults`]), by the withdrawn rule alone in a host scenario with none, and by the restart bound
+/// otherwise, the census verdict when reconcilers ran, and the fence verdict on a zoned layout.
+fn judge(
+    config: &Config,
+    crashes: u32,
+    evidence: &Evidence,
+    recon: &ReconLog,
+    faults: (&volumes::VolumeLog, &oracles::EndFaults),
+) -> Verdicts {
     let repairs = !recon.incarnations.is_empty();
     let cap = usize::from(config.shape.cap);
     Verdicts {
@@ -2125,7 +2165,7 @@ fn judge(config: &Config, crashes: u32, evidence: &Evidence, recon: &ReconLog) -
         ),
         retained: oracles::retained(&evidence.retention),
         settles: match (config.scenario.hosted(), repairs) {
-            (_, true) => oracles::settled(&evidence.settled, recon),
+            (_, true) => oracles::settled(&evidence.settled, recon, faults),
             (true, false) => oracles::unsettled(&evidence.settle),
             (false, false) => oracles::settles(&evidence.settle, SETTLE_ROUNDS, crashes),
         },
@@ -2199,7 +2239,23 @@ pub(crate) fn replay(config: &Config, recording: &Recording) -> Result<Report, S
         let recorded = recording.identity.clone();
         return Err(Stopped::Identity { recorded, replayed });
     }
+    #[cfg(test)]
+    REPLAYS.with(|count| count.set(count.get() + 1));
     play(config, || Draws::replay(recording.tape.clone()))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The calls of [`replay`] on this thread that ran a configuration from its recording's tape; a call refused
+    /// for the recording's identity counts none.
+    static REPLAYS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The calling thread's count of [`replay`] calls that ran a tape. A test reads it before and after a check that
+/// states a replay, so the check fails when it replays nothing.
+#[cfg(test)]
+pub(crate) fn replays() -> u64 {
+    REPLAYS.with(std::cell::Cell::get)
 }
 
 fn play(config: &Config, draws: impl FnOnce() -> Draws) -> Result<Report, Stopped> {
@@ -2369,12 +2425,14 @@ impl Drop for LostProbersCounted {
 }
 
 /// Arms storage's limiter bypass (every recovery charge fits) on the calling thread for the life of the value when
-/// `on`, and disarms it when dropped, an unwound run included.
+/// `on`, and disarms it when dropped, an unwound run included. Arming clears the thread's record of a bypassed
+/// charge (`recovery::io_share`'s `BYPASSED`), so the run's report reads the charges of its own run.
 struct IgnoredShare(bool);
 
 impl IgnoredShare {
     fn set(on: bool) -> Self {
         if on {
+            crate::storage::BYPASSED_SHARE.with(|bypassed| bypassed.set(false));
             crate::storage::IGNORE_SHARE.with(|ignore| ignore.set(true));
         }
         Self(on)
@@ -3341,9 +3399,9 @@ struct Fleet<'c> {
     /// The round `Fleet::retake` last recorded each cell's wait. `Fleet::unsent` reads it for the cells of
     /// [`Fleet::retakes`] alone.
     retaken: std::collections::BTreeMap<usize, u64>,
-    /// The round an agent last addressed each standby process a witness for each target, by the process's member
-    /// and its shard. `Fleet::unsent` reads the record's present target against [`Fleet::retaken`] at the host
-    /// loop's horizon.
+    /// The round the member's running agent last addressed each standby process a witness for each target, by the
+    /// process's member and its shard; a boot of the member's host drops its entries. `Fleet::unsent` reads the
+    /// record's present target against [`Fleet::retaken`] at the host loop's horizon.
     witnessed:
         std::collections::BTreeMap<(usize, u32), Vec<(crate::failover::retire::Target, u64)>>,
     /// Whether the host loop runs a due rerun of [`Fleet::refused`] ahead of a queued takeover in the same pass: the
@@ -3374,7 +3432,10 @@ struct Fleet<'c> {
     park_unpublished: bool,
     /// The held witness: the entry the standby's period read out of its inbox, and the round of that read. The
     /// inbox holds no entry for its member and volume from then on, so `Fleet::deliver` queues a later witness
-    /// behind it and replaces nothing.
+    /// behind it and replaces nothing. The witness stays held until its period ends (`Fleet::run_hosts`). The host
+    /// loop stays open while a witness is held, the stalled process runs no other period, and a crash of its host
+    /// drops the witness unread and ends the hold. While its host is paused the held period does not end and the
+    /// host loop does not wait for it; it ends once the host runs.
     held_witness: Option<(
         (
             usize,
@@ -3395,7 +3456,8 @@ struct Fleet<'c> {
     /// tenure's last status as `Parked`; the slot of its torn-down tenure stays taken, and the park frees no slot when
     /// it ends.
     parks: Vec<handoff::Parked>,
-    /// The tenure slots of parks that ended since the host loop last ran, which it frees before its next step.
+    /// The tenure slots of parks that ended since the host loop last freed them ([`Fleet::free_unparked`]), which it
+    /// does before it next reads or takes a slot.
     unparked: Vec<usize>,
     /// The restart grace the ended-target handoff set on every agent, which an agent built later takes too.
     grace_us: Option<u64>,
@@ -3735,10 +3797,12 @@ impl<'c> Fleet<'c> {
         fleet.plant_records();
         fleet.plant_admission();
         // A tenure whose exit still awaits its teardown, on a host that stayed paused, closes uncounted: its exit
-        // judges it.
-        for (cell, serving) in fleet.cells.iter_mut().zip(&live) {
+        // judges it. A tenure whose bring-up is in progress has not served, so its close counts no withdrawal.
+        let rising: Vec<usize> = fleet.rises.iter().map(|rise| rise.at).collect();
+        for (at, (cell, serving)) in fleet.cells.iter_mut().zip(&live).enumerate() {
             if let Some(serving) = serving {
-                cell.close(serving, !awaits_teardown(serving));
+                let counted = !rising.contains(&at) && !awaits_teardown(serving);
+                cell.close(serving, counted);
             }
         }
         let slots = live.iter().skip(fleet.cells.len());
@@ -5311,11 +5375,11 @@ impl<'c> Fleet<'c> {
                 .collect();
             recon
         };
-        let verdicts = judge(self.config, self.crashes, &evidence, &recon);
-        Report {
+        // F5 reads the firings the whole report bears out, so the report is built first and judged once whole.
+        let mut report = Report {
             identity: self.config.identity(),
             config: *self.config,
-            verdicts,
+            verdicts: Verdicts::unjudged(),
             takeovers: (evidence.histories.iter())
                 .map(|(_, history)| owner_changes(history))
                 .sum(),
@@ -5347,14 +5411,17 @@ impl<'c> Fleet<'c> {
             crashes: self.crashes,
             rounds: self.round,
             reconciled: self.reconciled,
-            // `AckOnUnknown` counts as planted from the first unknown reply to a duty coverage write, and an agent
-            // mutant from the first agent decision its hook changed.
+            // `AckOnUnknown` counts as planted from the first unknown reply to a duty coverage write, an agent
+            // mutant from the first agent decision its hook changed, and `IgnoredShare` from the first charge the
+            // armed bypass admitted above its room.
             planted: self.planted
                 || self.uncommitted.get()
                 || self.config.planted(Plant::LostProbersCounted)
                 || (self.config.planted(Plant::AckOnUnknown)
                     && (self.duty_unknowns.borrow().iter())
                         .any(|(key, _)| matches!(key, Key::Page(..))))
+                || (self.config.planted(Plant::IgnoredShare)
+                    && crate::storage::BYPASSED_SHARE.with(std::cell::Cell::get))
                 || AgentPlant::fired(self.config),
             decisions,
             actor_turns: self.actor_turns,
@@ -5417,7 +5484,9 @@ impl<'c> Fleet<'c> {
             cycles: self.cycles.clone(),
             waves: self.waves.log(),
             alarm_log: self.alarms.clone(),
-        }
+        };
+        report.verdicts = report.judged();
+        report
     }
 
     fn requests(&self) -> Vec<(crate::net::ownership::Shard, Vec<(String, usize)>)> {

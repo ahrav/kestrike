@@ -250,6 +250,13 @@ pub(crate) struct VolumeLog {
     pub(crate) held_since: Option<u64>,
     /// The round of the injector's last loss or impairment of a volume.
     pub(crate) faulted_at: Option<u64>,
+    /// Each span of rounds from the injector's impairment of a shard's volume to its heal, in the order the spans
+    /// opened: the shard, the round the impairment fired, from which a zone double lists the volume `impaired`, and,
+    /// once the heal listed it `ok` again, the round of that heal, each counted from the first host round, as an
+    /// episode's firing is. A span with no heal is in force when the run ends. An impairment that fires on a shard
+    /// whose span is open joins that span, and the first heal closes it, as the double's one listing of the volume
+    /// reads.
+    pub(crate) impaired: Vec<(u32, u64, Option<u64>)>,
     /// The round of the injector's last loss of a volume.
     pub(crate) lost_at: Option<u64>,
     /// The device commands a window of device errors failed.
@@ -387,6 +394,8 @@ impl Fleet<'_> {
         let (pair, local) = self.cells[at]
             .local_of(member)
             .expect("the holder's local record");
+        // A park that ended in a turn of the drains above frees its slot before this incarnation takes one.
+        self.free_unparked(slots);
         let ground = slots.take(member);
         let mut client = self.client(member);
         let mut local = super::owners::OwnerLocal(local);
@@ -444,6 +453,9 @@ impl Fleet<'_> {
         self.restarts.push_back(at);
     }
 
+    /// The injector's impairment of cell `at`'s volume when `on`, and its heal otherwise: the zone double lists the
+    /// volume `impaired`, or `ok` again, and the volume log opens or closes the shard's span
+    /// ([`VolumeLog::impaired`]).
     pub(super) fn impair(&mut self, at: usize, on: bool) {
         let status = match on {
             true => VolumeStatus::Impaired,
@@ -451,6 +463,17 @@ impl Fleet<'_> {
         };
         if on {
             self.volumes.faulted_at = Some(self.round);
+        }
+        let (shard, round) = (
+            self.cells[at].placement.shard.get(),
+            self.round - self.host_start,
+        );
+        let spans = &mut self.volumes.impaired;
+        let open = (spans.iter_mut()).rfind(|(of, _, healed)| *of == shard && healed.is_none());
+        match (on, open) {
+            (true, None) => spans.push((shard, round, None)),
+            (false, Some((.., healed))) => *healed = Some(round),
+            _ => {}
         }
         self.set_condition(at, condition(ListedVolumeState::InUse, status));
     }
@@ -675,6 +698,13 @@ impl Fleet<'_> {
         slots: &mut Slots<'w>,
         (at, member, after_loss): (usize, usize, bool),
     ) -> Result<(), Stopped> {
+        // The host loop freed the slot of every park that ended before this call, so a park's own rerun finds the
+        // slot its park held.
+        assert!(
+            self.unparked.is_empty(),
+            "a rerun reads its host's slots with an ended park's slot still taken: {:?}",
+            self.unparked
+        );
         let returning = self.returning.remove(&(at, member));
         let ended = self.rerun_starts.remove(&(at, member));
         self.recurred.remove(&(at, member));
@@ -766,6 +796,12 @@ impl Fleet<'_> {
         let (pair, local) = cell.local_of(member).expect("the owner's local record");
         let mut before = self.record_now(at);
         let from = self.cells[at].world.reservation.borrow().log.len();
+        // No turn runs between the host loop's last freeing of ended parks' slots and this take.
+        assert!(
+            self.unparked.is_empty(),
+            "a restart takes a slot with an ended park's slot still taken: {:?}",
+            self.unparked
+        );
         let ground = slots.take(member);
         let start = self.restart_start((at, member), false);
         let mut client = self.owner_client(member, at);
@@ -1138,6 +1174,9 @@ impl Fleet<'_> {
         let mut refusals = Refusals::default();
         let mut client = self.client(member);
         let zone = self.cells[at].placement.zone;
+        // The host loop calls this activation only once it read a free slot of the record's owner, and no turn of
+        // the drain above takes a slot, so the take finds that slot whether or not a park of the owner ended in the
+        // drain. The loop frees an ended park's slot at its next pass (`Fleet::free_unparked`).
         let ground = slots.take(member);
         let incarnation = {
             let double = (self.zones.iter_mut()).find(|double| double.zone == zone);

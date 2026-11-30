@@ -208,6 +208,15 @@ impl<P: Platform, D> Tenure<'_, P, D> {
     pub(crate) fn target(&self) -> Target {
         self.authority.session().target()
     }
+
+    /// The warm source the tenure's authority carries to the attach, as the restart or takeover built it
+    /// ([`Restarted::warm`]).
+    ///
+    /// [`Restarted::warm`]: crate::failover::restart::Restarted::warm
+    #[cfg(test)]
+    pub(crate) fn warm(&self) -> Option<&crate::storage::WarmSource> {
+        self.authority.warm()
+    }
 }
 
 /// An incarnation that returned no usable [`Tenure`], and the fencer's driver, table or

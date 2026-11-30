@@ -593,11 +593,12 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
     assert!(line.contains("run on Linux alone"), "{line}");
     assert!(line.contains("the workspace job runs them"), "{line}");
     let line = unrunnable(Check::Gameday, false).expect("the row is skipped off Linux");
-    assert!(
-        line.starts_with("the game-day judge's cases run on Linux alone"),
-        "{line}"
+    assert_eq!(
+        line,
+        "the game-day judge's cases run on Linux alone, so this host runs none of them; the workspace job \
+         runs them with every case of the crate once its workflow is enabled, and no CI job runs them \
+         until then"
     );
-    assert!(line.contains("the workspace job runs them"), "{line}");
     let line = unrunnable(Check::Replay, false).expect("the row is skipped off Linux");
     assert_eq!(
         line,

@@ -2677,6 +2677,28 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(list(blocked), ["long-run-gate"], report)
         self.assertIn("missing witness '^long-run: mixed witnesses", blocked["long-run-gate"][0])
 
+    def test_a_short_pinned_count_or_a_skipped_pinned_run_blocks_only_fleet_replay(self):
+        """The witness of `fleet-replay` fixes the count of pinned digests, and each pinned run is a member: a count one
+        short, or a run left out, blocks that row alone, by the witness or by the member's name."""
+        rows = INVENTORY["qualified"]["campaigns"]["rows"]
+        others = [line for row in rows if row["id"] != "fleet-replay" for line in ROW_LINES[row["id"]]]
+        pinned = ROW_LINES["fleet-replay"]
+        self.assertEqual(len(pinned), 12)
+        witness, = next(row for row in rows if row["id"] == "fleet-replay")["witnesses"]
+        code, report, blocked = self.blocked("campaigns", lines=others + pinned)
+        self.assertEqual((code, blocked), (0, {}), report)
+        for name, lines, reason in (
+            ("a short count", [line.replace("11 pinned digests", "10 pinned digests") for line in pinned], f"missing witness {witness!r}"),
+            ("a skipped wave", [line for line in pinned if " pinned wave root 2:" not in line], "skipped members ['wave root 2']"),
+            ("a skipped handoff", [line for line in pinned if " pinned planned-handoff root 2:" not in line],
+             "skipped members ['planned-handoff root 2']"),
+        ):
+            with self.subTest(edit=name):
+                self.assertEqual(len(lines), 12 if name == "a short count" else 11)
+                self.assertNotEqual(lines, pinned)
+                code, report, blocked = self.blocked("campaigns", lines=others + lines)
+                self.assertEqual((code, blocked), (4, {"fleet-replay": [reason]}), report)
+
     def test_an_unreached_or_feature_short_kernel_leaves_its_isa_row_uncredited(self):
         """A kernel that did not run, ran on a host short of one feature of its predicate, or printed its line twice
         leaves its row blocked while the scalar result checks pass and every other row credits."""
