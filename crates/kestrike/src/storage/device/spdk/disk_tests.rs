@@ -206,7 +206,7 @@ impl Script {
         assert_eq!(
             Some(ns.addr()),
             self.looked_up,
-            "{accessor} reads through the handle of the last successful namespace lookup"
+            "`{accessor}` takes the handle of the last successful namespace lookup"
         );
     }
 }
@@ -538,7 +538,7 @@ unsafe impl Native for Scripted {
     unsafe fn namespace_data(ns: *mut sys::spdk_nvme_ns) -> *const sys::spdk_nvme_ns_data {
         record(Call::NamespaceData, ns.addr());
         SCRIPT.with_borrow(|script| {
-            script.names_looked_up(ns, "the namespace data");
+            script.names_looked_up(ns, "namespace_data");
             script
                 .namespace_data
                 .as_deref()
@@ -553,7 +553,7 @@ unsafe impl Native for Scripted {
     ) -> NamespaceFacts {
         record(Call::NamespaceFacts, ctrlr.addr());
         let facts = SCRIPT.with_borrow_mut(|script| {
-            script.names_looked_up(ns, "the namespace facts");
+            script.names_looked_up(ns, "namespace_facts");
             let facts = script.facts.expect("scripted namespace facts");
             script.attached_sector = Some(usize::try_from(facts.sector_size).unwrap());
             facts
