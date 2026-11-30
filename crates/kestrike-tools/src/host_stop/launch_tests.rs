@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::{self, PipeReader, PipeWriter};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     Call, CallFailed, Cancel, EXIT_PAUSE, Ended, Finished, READERS, Reader, TAIL, Waited, block,
-    finish, joined, read_all, run, tail, wait, whole_seconds,
+    decoded, finish, read_all, readable, run, tail, wait, whole_seconds,
 };
 use crate::host_stop::{Delivered, Interrupted, Record, SLICE, Signal};
 
@@ -68,15 +68,15 @@ fn spawned(program: &str, args: &[&str], stdin: Stdio) -> Child {
 
 /// The child with a reader of its standard output and a reader of `stderr`.
 fn read_by(mut child: Child, stderr: impl io::Read + AsFd + Send + 'static) -> Watched {
-    let (cancel, cancelled) = Cancel::pipe().expect("the cancel pipe opens");
+    let cancel = Cancel::pipe().expect("the cancel pipe opens");
     let finished = Arc::new(Finished::default());
     let out = read_all(
         child.stdout.take().expect("piped"),
-        Arc::clone(&cancelled),
+        cancel.reader(),
         Arc::clone(&finished),
     )
     .expect("a reader starts");
-    let err = read_all(stderr, cancelled, Arc::clone(&finished)).expect("a reader starts");
+    let err = read_all(stderr, cancel.reader(), Arc::clone(&finished)).expect("a reader starts");
     Watched {
         child,
         out,
@@ -212,7 +212,7 @@ fn an_answer_seen_at_or_after_the_cut_is_a_cut() {
     );
     assert!(matches!(waited, Err(Waited::Cut(Ok(())))));
     assert!(gone(child));
-    assert!(cancel.0.is_none(), "the cancel pipe is closed");
+    assert!(cancel.write.is_none(), "the cancel pipe is closed");
 }
 
 #[test]
@@ -300,7 +300,7 @@ fn completed_in_the_last_interval(
     });
     assert!(gone(child), "the wait reaps the child");
     assert_eq!(finished.count(), READERS);
-    assert_eq!(cancel.0.is_none(), waited.is_err());
+    assert_eq!(cancel.write.is_none(), waited.is_err());
     waited.map(|status| status.code())
 }
 
@@ -376,7 +376,7 @@ fn a_reply_seen_just_before_the_end_is_an_answer() {
         Err(_) => panic!("a reply seen 1 ns before the end is no answer"),
     }
     assert_eq!(readings, 1);
-    assert!(cancel.0.is_some(), "the cancel pipe stays open");
+    assert!(cancel.write.is_some(), "the cancel pipe stays open");
     assert!(gone(child));
 }
 
@@ -416,7 +416,7 @@ fn a_reply_whose_last_reader_finishes_at_the_end_is_a_cut() {
     assert!(matches!(waited, Err(Waited::Cut(Ok(())))));
     assert_eq!(finished.count(), READERS, "both readers had finished");
     assert!(gone(child));
-    assert!(cancel.0.is_none(), "the cancel pipe is closed");
+    assert!(cancel.write.is_none(), "the cancel pipe is closed");
 }
 
 /// A reply whose last event, the child's exit, comes at the end is a cut, though the clock read before
@@ -454,7 +454,7 @@ fn a_reply_whose_exit_comes_at_the_end_is_a_cut() {
     assert!(matches!(waited, Err(Waited::Cut(Ok(())))));
     assert_eq!(readings, 2);
     assert!(gone(child));
-    assert!(cancel.0.is_none(), "the cancel pipe is closed");
+    assert!(cancel.write.is_none(), "the cancel pipe is closed");
     let status = child.try_wait().expect("cached").expect("reaped");
     assert_eq!((status.code(), status.signal()), (Some(7), None));
 }
@@ -488,7 +488,7 @@ fn an_exit_alone_and_two_closed_outputs_alone_are_no_answer() {
         );
         assert_eq!(turns, 3, "killed {killed}: each turn reads the clock once");
         assert!(gone(child), "killed {killed}");
-        assert!(cancel.0.is_none(), "the cancel pipe is closed");
+        assert!(cancel.write.is_none(), "the cancel pipe is closed");
         let status = child.try_wait().expect("cached").expect("reaped");
         let signal = killed.then_some(libc::SIGKILL);
         assert_eq!(status.signal(), signal, "killed {killed}");
@@ -569,12 +569,12 @@ fn a_reader_that_fails_or_panics_counts_as_finished() {
         (None, "a reader of the child's output panicked"),
     ] {
         let finished = Arc::new(Finished::default());
-        let (_cancel, cancelled) = Cancel::pipe().expect("the cancel pipe opens");
-        let reader = read_all(Broken::new(broken), cancelled, Arc::clone(&finished))
+        let cancel = Cancel::pipe().expect("the cancel pipe opens");
+        let reader = read_all(Broken::new(broken), cancel.reader(), Arc::clone(&finished))
             .expect("a reader starts");
         closed(&[&reader]);
         assert_eq!(finished.count(), 1, "{broken:?}");
-        let error = joined(reader).expect_err("the reader failed");
+        let error = decoded(reader.join()).expect_err("the reader failed");
         assert_eq!(error.to_string(), message, "{broken:?}");
     }
 }
@@ -587,9 +587,9 @@ fn a_reader_that_fails_or_panics_counts_as_finished() {
 fn a_reader_leaves_at_the_closed_cancel_pipe_while_its_stream_stays_open() {
     use std::io::Write;
     let (stream, mut held) = io::pipe().expect("a pipe opens");
-    let (mut cancel, cancelled) = Cancel::pipe().expect("the cancel pipe opens");
+    let mut cancel = Cancel::pipe().expect("the cancel pipe opens");
     let finished = Arc::new(Finished::default());
-    let reader = read_all(stream, cancelled, Arc::clone(&finished)).expect("a reader starts");
+    let reader = read_all(stream, cancel.reader(), Arc::clone(&finished)).expect("a reader starts");
     held.write_all(b"early")
         .expect("the open stream takes bytes");
     thread::sleep(Duration::from_millis(200));
@@ -600,15 +600,101 @@ fn a_reader_leaves_at_the_closed_cancel_pipe_while_its_stream_stays_open() {
     cancel.close();
     closed(&[&reader]);
     assert_eq!(finished.count(), 1);
-    assert_eq!(joined(reader).expect("the reader returns"), "");
+    assert_eq!(decoded(reader.join()).expect("the reader returns"), "");
     let start = Instant::now();
-    let refused = loop {
-        match held.write_all(b"l") {
-            Err(refused) => break refused,
-            Ok(()) => within_limit(start, "the stream has no reader"),
+    loop {
+        let mut polled = libc::pollfd {
+            fd: held.as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
+        unsafe { libc::poll(&mut polled, 1, 0) };
+        if polled.revents & libc::POLLERR != 0 {
+            break;
         }
-    };
+        within_limit(start, "the stream has no reader");
+    }
+    let refused = held
+        .write_all(b"late")
+        .expect_err("the stream has no reader");
     assert_eq!(refused.kind(), io::ErrorKind::BrokenPipe);
+}
+
+/// A duplicate of the cancel pipe's write end stays open across the cancel, as a copy does in a
+/// child that another thread forked. The reader leaves at the cancel's byte while its stream stays
+/// open and silent.
+#[test]
+fn a_cancel_reaches_a_reader_while_a_copy_of_the_cancel_s_write_end_stays_open() {
+    let (stream, held) = io::pipe().expect("a pipe opens");
+    let mut cancel = Cancel::pipe().expect("the cancel pipe opens");
+    let write = cancel.write.as_ref().expect("the write end is open");
+    let copy = write.try_clone().expect("the write end is duplicated");
+    let finished = Arc::new(Finished::default());
+    let reader = read_all(stream, cancel.reader(), Arc::clone(&finished)).expect("a reader starts");
+    cancel.close();
+    closed(&[&reader]);
+    assert_eq!(decoded(reader.join()).expect("the reader returns"), "");
+    drop((copy, held));
+}
+
+#[test]
+fn a_cancel_comes_ahead_of_a_ready_stream() {
+    use std::io::Write;
+    let (stream, mut held) = io::pipe().expect("a pipe opens");
+    held.write_all(b"x").expect("the stream takes a byte");
+    let mut cancel = Cancel::pipe().expect("the cancel pipe opens");
+    let ready = |cancel: &Cancel| readable(stream.as_fd(), cancel.read.as_fd()).ok();
+    assert_eq!(ready(&cancel), Some(true));
+    cancel.close();
+    assert_eq!(ready(&cancel), Some(false));
+}
+
+/// A stream whose descriptor polls ready while each read of it would block, as a non-blocking pipe
+/// does whose poll reports bytes that the read does not find.
+struct Spurious {
+    ready: PipeReader,
+    reads: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl AsFd for Spurious {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.ready.as_fd()
+    }
+}
+
+impl io::Read for Spurious {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(io::ErrorKind::WouldBlock.into())
+    }
+}
+
+#[test]
+fn a_read_that_would_block_leads_back_to_the_poll_and_the_cancel_ends_the_reader() {
+    use std::io::Write;
+    use std::sync::atomic::Ordering;
+    let (ready, mut held) = io::pipe().expect("a pipe opens");
+    held.write_all(b"x").expect("the stream takes a byte");
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let stream = Spurious {
+        ready,
+        reads: Arc::clone(&reads),
+    };
+    let mut cancel = Cancel::pipe().expect("the cancel pipe opens");
+    let finished = Arc::new(Finished::default());
+    let reader = read_all(stream, cancel.reader(), Arc::clone(&finished)).expect("a reader starts");
+    let start = Instant::now();
+    while reads.load(Ordering::SeqCst) < 2 {
+        within_limit(
+            start,
+            "the reader reads again behind a read that would block",
+        );
+    }
+    assert!(!reader.is_finished(), "the reader stays until the cancel");
+    cancel.close();
+    closed(&[&reader]);
+    assert_eq!(decoded(reader.join()).expect("the reader returns"), "");
 }
 
 #[test]
@@ -644,7 +730,7 @@ fn the_cut_and_a_raise_each_end_a_child_that_ignores_term_with_sigkill() {
             (_, _) => panic!("raise {raise}: the wait ended otherwise"),
         }
         assert!(gone(child), "raise {raise}: reaped before the test waits");
-        assert!(cancel.0.is_none(), "the cancel pipe is closed");
+        assert!(cancel.write.is_none(), "the cancel pipe is closed");
         let status = child.try_wait().expect("cached").expect("reaped");
         assert_eq!(status.signal(), Some(libc::SIGKILL), "raise {raise}");
     }
@@ -683,7 +769,7 @@ fn a_failed_wait_abandons_the_readers_and_fails() {
         Err(Waited::Failed(error)) => assert_eq!(error.raw_os_error(), Some(libc::ECHILD)),
         _ => panic!("the wait fails"),
     }
-    assert!(cancel.0.is_none(), "the cancel pipe is closed");
+    assert!(cancel.write.is_none(), "the cancel pipe is closed");
     closed(&[&*out, &*err]);
     drop(held);
 }

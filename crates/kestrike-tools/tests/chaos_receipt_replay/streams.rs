@@ -107,6 +107,28 @@ fn reopened(pid: u32, stream: u32) -> bool {
     })
 }
 
+/// `sleeps_and_wakes` samples the tool's state and its count of voluntary context switches twice,
+/// 40 ms apart, and holds where both samples read the state `S` and the count grew between them. A
+/// tool in its 20 ms poll loop can produce that pattern, which `/proc/{pid}/stat` and
+/// `/proc/{pid}/status` expose even when ptrace access is restricted.
+fn sleeps_and_wakes(pid: u32) -> bool {
+    let sample = || {
+        let id = libc::pid_t::try_from(pid).ok()?;
+        let state = crate::process_support::Stat::read(id).ok()??.state;
+        let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        let switches = status
+            .lines()
+            .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))?;
+        Some((state, switches.trim().parse::<u64>().ok()?))
+    };
+    let first = sample();
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    matches!(
+        (first, sample()),
+        (Some((b'S', before)), Some((b'S', after))) if after > before
+    )
+}
+
 /// `POLLS` identifies the system calls libc can use while blocked in `poll`.
 #[cfg(target_arch = "x86_64")]
 const POLLS: Option<&[libc::c_long]> = Some(&[libc::SYS_poll, libc::SYS_ppoll]);
@@ -191,6 +213,10 @@ fn a_sigterm_while_an_output_stream_is_full_exits_143() {
             ),
             Err(reason) => {
                 eprintln!("{stream}: the look at the tool's system call is passed over: {reason}");
+                assert!(
+                    waited(|| sleeps_and_wakes(child.id())),
+                    "{stream}: the tool sleeps and wakes, as its wait for room in the pipe does"
+                );
             }
         }
         assert!(!probe.ended(), "{stream}: the tool waits on its full pipe");

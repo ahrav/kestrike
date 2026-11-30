@@ -829,7 +829,7 @@ fn paired(value: &Value) -> bool {
 
 /// `nonblocking` sets `O_NONBLOCK` on the open file description of `fd`, the module's end of a pipe.
 /// The child's end is another description and stays blocking.
-fn nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
+pub(crate) fn nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
     let fd = fd.as_raw_fd();
     // SAFETY: `fcntl` with `F_GETFL` takes a descriptor its caller owns and touches no memory.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };

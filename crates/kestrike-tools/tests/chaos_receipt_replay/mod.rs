@@ -39,16 +39,46 @@ pwd > \"$MARK.where\"\n/bin/cp chaos/stored.json \"$5\"\n";
 pub const WAIT: &str = "read -r stat < /proc/$$/stat\n\
 printf '%s\\n' \"$stat\" > \"$MARK.tmp\" && /bin/mv \"$MARK.tmp\" \"$MARK\" && exec /bin/sleep 600\n";
 
-/// The stand-in publishes its process record at `$MARK`, then waits for `$MARK.ask` for up to ten
-/// million iterations. If `$MARK.ask` exists after the loop, the stand-in creates or truncates
-/// `$MARK.answer`. In either case, it then replaces itself with `/bin/sleep 600`. Shell builtins keep
-/// the wait in the stand-in's own process, so killing that process stops the entire wait.
+/// The stand-in publishes its process record at `$MARK` and reads one line from the FIFO `$MARK.gate`,
+/// which the case's [`Gate`] holds. On the line `go` it creates or truncates `$MARK.answer` and
+/// replaces itself with `/bin/sleep 600`. A failed `read` or a value other than `go` after `read`
+/// trims `IFS` whitespace makes the stand-in exit 9. The read is a shell builtin, so the wait stays
+/// in the stand-in's own process.
 pub const ANSWER: &str = "read -r stat < /proc/$$/stat\n\
 printf '%s\\n' \"$stat\" > \"$MARK.tmp\" && /bin/mv \"$MARK.tmp\" \"$MARK\"\n\
-i=0\n\
-while [ ! -e \"$MARK.ask\" ] && [ $i -lt 10000000 ]; do i=$((i + 1)); done\n\
-[ -e \"$MARK.ask\" ] && : > \"$MARK.answer\"\n\
+read -r line < \"$MARK.gate\" && [ \"$line\" = go ] || exit 9\n\
+: > \"$MARK.answer\"\n\
 exec /bin/sleep 600\n";
+
+/// A [`Gate`] holds the case's FIFO open for reading and writing. A stand-in's read of a line from it
+/// returns once [`Gate::release`] writes the line `go`. When the FIFO is empty and its last writer
+/// closes, that read returns the end of the stream.
+pub struct Gate(fs::File);
+
+impl Gate {
+    pub fn at(path: &Path) -> Self {
+        use std::os::unix::ffi::OsStrExt;
+        let named = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("a path");
+        // SAFETY: `mkfifo` reads the NUL-terminated `named`, which outlives the call.
+        let made = unsafe { libc::mkfifo(named.as_ptr(), 0o600) };
+        assert_eq!(
+            made,
+            0,
+            "{}: {}",
+            path.display(),
+            io::Error::last_os_error()
+        );
+        let held = fs::OpenOptions::new().read(true).write(true).open(path);
+        Self(held.expect("the gate opens"))
+    }
+
+    pub fn release(&self) {
+        use std::io::Write;
+        (&self.0)
+            .write_all(b"go\n")
+            .expect("the gate takes its line");
+    }
+}
 
 pub const BUILD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -209,6 +239,19 @@ pub fn defaulted(command: &mut Command, signals: &'static [libc::c_int]) {
     }
 }
 
+/// `collected` reaps the pinned process if it has exited and is this process's child, and returns
+/// whether it did. An orphan that this process adopted as a subreaper is such a child.
+pub fn collected(pinned: &Pinned) -> bool {
+    let id = libc::id_t::try_from(pinned.as_fd().as_raw_fd()).expect("a descriptor is positive");
+    // SAFETY: all-zero bytes are a valid `siginfo_t`, and `waitid` writes into `info`, which
+    // outlives the call. `si_pid` reads the field that a return of 0 with `WEXITED` fills.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        libc::waitid(libc::P_PIDFD, id, &mut info, libc::WEXITED | libc::WNOHANG) == 0
+            && info.si_pid() == pinned.pid
+    }
+}
+
 /// A judge the stand-in published at a marker, pinned by the token `MARK`, which the fixture gives the
 /// tool and the tool's judges inherit. On drop, `Judge` attempts to send `SIGKILL` to the pinned
 /// process. A judge made with [`Judge::published`] polls for reaping if the `SIGKILL` call returns
@@ -258,18 +301,8 @@ impl Judge {
         waited(|| self.held.ended())
     }
 
-    /// `collected` reaps the judge if it has exited and is this process's child, and returns whether it
-    /// did. An orphaned judge that this process adopted as a subreaper is such a child.
     pub fn collected(&self) -> bool {
-        let id =
-            libc::id_t::try_from(self.held.as_fd().as_raw_fd()).expect("a descriptor is positive");
-        // SAFETY: all-zero bytes are a valid `siginfo_t`, and `waitid` writes into `info`, which
-        // outlives the call. `si_pid` reads the field that a return of 0 with `WEXITED` fills.
-        unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            libc::waitid(libc::P_PIDFD, id, &mut info, libc::WEXITED | libc::WNOHANG) == 0
-                && info.si_pid() == self.pid
-        }
+        collected(&self.held)
     }
 }
 

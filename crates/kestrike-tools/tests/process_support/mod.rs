@@ -16,10 +16,14 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::Child;
+use std::time::{Duration, Instant};
 
 /// [`marker`] accepts at most `MARKER_BOUND` bytes and reads up to one extra byte to detect oversized
 /// markers.
 const MARKER_BOUND: u64 = 64 * 1024;
+
+/// How long [`Pinned::carrying`] reads a living process's environment again while its token is absent.
+const TOKEN_WAIT: Duration = Duration::from_secs(2);
 
 /// One `/proc/<pid>/stat` record: the id, the state letter, the parent, the process group and the start
 /// time in clock ticks since boot.
@@ -33,12 +37,14 @@ pub(crate) struct Stat {
 }
 
 impl Stat {
-    /// `parsed` reads one record. The command name ends at the last `)`, since a name can hold spaces
-    /// and parentheses.
+    /// The id ends at the first space and the command name at the last `)`, since a name can hold
+    /// spaces, parentheses and bytes outside UTF-8. The fields behind the name are ASCII.
     pub(crate) fn parsed(record: &[u8]) -> Option<Self> {
-        let text = std::str::from_utf8(record).ok()?;
-        let pid = text.split(' ').next()?.parse().ok()?;
-        let fields: Vec<&str> = text[text.rfind(')')? + 1..].split_whitespace().collect();
+        let space = record.iter().position(|&byte| byte == b' ')?;
+        let close = record.iter().rposition(|&byte| byte == b')')?;
+        let pid = std::str::from_utf8(&record[..space]).ok()?.parse().ok()?;
+        let fields = std::str::from_utf8(&record[close + 1..]).ok()?;
+        let fields: Vec<&str> = fields.split_whitespace().collect();
         let [state] = fields.first()?.as_bytes() else {
             return None;
         };
@@ -55,16 +61,21 @@ impl Stat {
     ///
     /// # Errors
     ///
-    /// The read fails other than for an absent process, or the record does not parse.
+    /// The read fails other than for an absent process, the record does not parse, or it names
+    /// another id than `pid`.
     pub(crate) fn read(pid: libc::pid_t) -> io::Result<Option<Self>> {
         let path = format!("/proc/{pid}/stat");
+        let refused = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{path} holds no stat record of {pid}"),
+            )
+        };
         match fs::read(&path) {
-            Ok(record) => Self::parsed(&record).map(Some).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("{path} holds no stat record"),
-                )
-            }),
+            Ok(record) => match Self::parsed(&record) {
+                Some(stat) if stat.pid == pid => Ok(Some(stat)),
+                _ => Err(refused()),
+            },
             Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {
                 Ok(None)
             }
@@ -166,27 +177,51 @@ impl Pinned {
         }
     }
 
-    /// `carrying` opens a pidfd for `pid`, reads `/proc/<pid>/environ`, and returns the `Pinned` handle
-    /// if an entry equals `name=value` and the pidfd then shows a process that has not exited. A
-    /// process that lived across the read kept its id, so the environment read was its own.
+    /// `carrying` opens a pidfd for `pid` and requires that `/proc/self/fdinfo` shows `pid` for it, so
+    /// the pidfd and `/proc/<pid>` name one process. It then reads `/proc/<pid>/environ` and returns
+    /// the `Pinned` handle if an entry equals `name=value` and the pidfd then shows a process that has
+    /// not exited. A process that lived across the read kept its id, so the environment read was its
+    /// own. A living process inside `execve` shows an empty environment, so `carrying` reads again for
+    /// up to [`TOKEN_WAIT`] while the entry is absent.
     ///
     /// # Errors
     ///
-    /// `carrying` propagates pidfd-open and environment-read errors. It returns `InvalidData` if the
-    /// environment lacks `name=value` or the process has exited. On refusal, `carrying` drops only the
-    /// `OwnedFd`. Only a successful `carrying` call returns a `Pinned` whose destructor sends `SIGKILL`.
+    /// `carrying` propagates pidfd-open and fdinfo-read errors. It returns `InvalidData` if the fdinfo
+    /// shows another id, the process has exited, or the environment lacks `name=value` at the bound.
+    /// On refusal, `carrying` drops only the `OwnedFd`. Only a successful `carrying` call returns a
+    /// `Pinned` whose destructor sends `SIGKILL`.
     pub(crate) fn carrying(pid: libc::pid_t, name: &str, value: &OsStr) -> io::Result<Self> {
         let held = opened(pid)?;
-        let environ = fs::read(format!("/proc/{pid}/environ"))?;
-        let token = [name.as_bytes(), b"=", value.as_bytes()].concat();
-        let carried = environ.split(|&byte| byte == 0).any(|entry| entry == token);
-        if carried && !exited(&held) {
-            return Ok(Self { pid, held });
+        let refused = |what: &str| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the process {pid} {what}"),
+            )
+        };
+        let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd()))?;
+        let shown = info
+            .lines()
+            .find_map(|line| line.strip_prefix("Pid:"))
+            .and_then(|id| id.trim().parse::<libc::pid_t>().ok());
+        if shown != Some(pid) {
+            return Err(refused("is not the process /proc shows under that id"));
         }
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("the process {pid} is no living process that carries {name} of this case"),
-        ))
+        let token = [name.as_bytes(), b"=", value.as_bytes()].concat();
+        let begun = Instant::now();
+        loop {
+            let environ = fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+            let carried = environ.split(|&byte| byte == 0).any(|entry| entry == token);
+            if exited(&held) {
+                return Err(refused("has exited"));
+            }
+            if carried {
+                return Ok(Self { pid, held });
+            }
+            if begun.elapsed() >= TOKEN_WAIT {
+                return Err(refused("is no process of this case: it carries no token"));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Whether the process has exited, reaped or not.
@@ -262,7 +297,7 @@ fn a_marker_is_read_from_a_regular_file_within_its_bound_and_refused_otherwise()
             Err(error) => panic!("{}: {error}", path.display()),
         }
     };
-    let record = "7 (a b) c) S 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 0 0\n";
+    let record = b"7 (a b) \xff) S 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 0 0\n";
     let (file, fifo, link, long) = (
         scratch.join("file"),
         scratch.join("fifo"),
@@ -284,8 +319,19 @@ fn a_marker_is_read_from_a_regular_file_within_its_bound_and_refused_otherwise()
         start: 99,
     };
     let (refusal, refused) = std::sync::mpsc::channel();
-    std::thread::spawn(move || refusal.send(marker(&fifo).map_err(|error| error.to_string())));
-    let blocked = refused.recv_timeout(std::time::Duration::from_secs(10));
+    let probed = fifo.clone();
+    let worker = std::thread::spawn(move || {
+        refusal.send(marker(&probed).map_err(|error| error.to_string()))
+    });
+    let blocked = refused.recv_timeout(Duration::from_secs(10));
+    if blocked.is_err() {
+        // A writer's open ends a blocked read-only open of the FIFO, so the worker returns.
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo);
+    }
+    let _ = worker.join();
     let (read, linked, oversized) = (records(&file), marker(&link), marker(&long));
     fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
     assert_eq!(read.expect("a regular file reads"), [stat, stat]);

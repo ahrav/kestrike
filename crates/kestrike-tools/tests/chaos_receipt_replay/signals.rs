@@ -5,7 +5,9 @@
 
 use std::os::unix::process::CommandExt;
 
-use super::{ANSWER, Judge, Tree, WAIT, Watch, adopting, defaulted, finished, started, waited};
+use super::{
+    ANSWER, Gate, Judge, Tree, WAIT, Watch, adopting, defaulted, finished, started, waited,
+};
 use crate::pre_push_checks::push::signal as send;
 
 #[test]
@@ -17,10 +19,12 @@ fn a_sigterm_while_a_judge_runs_exits_143_with_the_judge_reaped_and_the_scratch_
         } else {
             WAIT
         });
+        let gate = Gate::at(&tree.marked(".gate"));
         let mut command = tree.command();
         defaulted(&mut command, &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
+        let judge;
         let tool = started(&mut command);
-        let judge = Judge::published(&tree.mark);
+        judge = Judge::published(&tree.mark);
         assert_eq!(tree.left().len(), 1, "{:?}", tree.left());
         send(tool.id(), signal);
         let run = finished(tool);
@@ -34,7 +38,7 @@ fn a_sigterm_while_a_judge_runs_exits_143_with_the_judge_reaped_and_the_scratch_
             assert!(tree.left().is_empty(), "{:?}", tree.left());
         } else {
             assert_eq!(run.code, None);
-            std::fs::write(tree.marked(".ask"), "").expect("the judge is asked");
+            gate.release();
             assert!(
                 waited(|| tree.marked(".answer").exists()),
                 "the judge {} answers a request made behind the killed tool's reap",

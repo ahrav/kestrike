@@ -24,6 +24,7 @@ mod registry;
 
 pub use answer::{Definitions, Failed, Half, Row, Source};
 pub use check::{Outcome, check};
+pub(crate) use child::nonblocking;
 pub use child::{ENDING, Failure, Links, Started, start};
 
 #[cfg(test)]

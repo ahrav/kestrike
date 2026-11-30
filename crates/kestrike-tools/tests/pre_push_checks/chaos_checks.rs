@@ -598,8 +598,9 @@ fn a_sigterm_to_the_hook_while_a_replay_judge_runs_exits_143_and_leaves_no_judge
         ("chaos/judges/wait.sh", WAIT),
         ("chaos/receipts/run-a/row-a.json", &receipt("d")),
     ]);
+    let judge;
     let tool = fx.start(&Fixture::input(&[(&head, &base)]));
-    let judge = Judge::published(&fx.logged(".judge"));
+    judge = Judge::published(&fx.logged(".judge"));
     let pid = judge.pid;
     let record = |of: libc::pid_t| {
         crate::process_support::Stat::read(of)

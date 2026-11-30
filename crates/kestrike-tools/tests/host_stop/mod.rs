@@ -338,7 +338,7 @@ fn window() -> Option<(String, PathBuf)> {
     Some((window, place))
 }
 
-const PARENTS: [(&str, usize); 12] = [
+const PARENTS: [(&str, usize); 13] = [
     (
         "host_stop::evidence::a_second_holder_is_refused_and_the_lock_frees_on_drop",
         1,
@@ -358,6 +358,10 @@ const PARENTS: [(&str, usize); 12] = [
     (
         "host_stop::launch::a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end",
         2,
+    ),
+    (
+        "host_stop::launch::a_cut_behind_two_closed_streams_returns_where_sigpipe_has_its_default_action",
+        1,
     ),
     (
         "host_stop::marks::a_kill_before_the_link_leaves_no_entry_and_after_it_the_mark_stands",
