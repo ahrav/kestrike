@@ -378,6 +378,8 @@ fn each_state_of_the_kept_events_gives_its_reasons() {
             ("map: neither after nor the kind observed", &[]),
             ("frontier: after removed", &[CONTRADICTS]),
             ("map: a ready event", &[]),
+            ("map: a falsy killed event", &[]),
+            ("map: a falsy ready event", &[]),
             ("map: no conjunction", &[]),
             ("map: an empty conjunction", &[]),
             (
@@ -406,6 +408,10 @@ fn each_part_of_a_frontier_gives_its_reason() {
                 "frontier: a value naming an event of another role",
                 &[CONTRADICTS],
             ),
+            (
+                "frontier: a value naming an event of another role beside a held frontier",
+                &[CONTRADICTS],
+            ),
             ("frontier: a value of a role that holds no event", &[]),
             ("frontier: a value true", &[]),
             ("frontier: a value that is a string", &[CONTRADICTS]),
@@ -414,7 +420,7 @@ fn each_part_of_a_frontier_gives_its_reason() {
             ("frontier: after an array", &[CONTRADICTS]),
             ("frontier: an observed event without after", &[CONTRADICTS]),
             (
-                "frontier: an earlier event of the same role",
+                "frontier: an ordinal zero at its own frontier",
                 &["event 0 names a frontier its observer order contradicts"],
             ),
             (
@@ -436,6 +442,11 @@ fn each_part_of_a_chain_gives_its_reason() {
         &[
             ("base: conjunction", &[]),
             ("chain: an event before the position", &[LACKS_X]),
+            ("chain: one event for two entries", &[LACKS_X]),
+            (
+                "chain: the lower of two matching ordinals, listed second",
+                &[],
+            ),
             ("chain: a name taken from kind", &[]),
             (
                 "chain: a falsy name read by kind alone",
@@ -500,6 +511,7 @@ fn the_formatter_writes_each_field_and_names_the_first_that_ends_the_chain() {
         "chain: a doubled closing brace",
         "chain: a field whose name holds a space",
         "chain: a plain field of digits and a letter",
+        "format: a bracket closed inside a name",
     ] {
         assert!(reasons(id, O).is_empty(), "{id}");
     }
@@ -520,6 +532,25 @@ fn the_formatter_writes_each_field_and_names_the_first_that_ends_the_chain() {
             "format: a numbered field of another script, recorded",
             "a:go {\u{663}}",
             "a numbered field",
+        ),
+        (
+            "format: a field of many digits",
+            "a:go {999999999999999999999999999999}",
+            "a numbered field",
+        ),
+        ("format: an unclosed field {X!", "a:go {X!", "a lone brace"),
+        ("format: an unclosed field {X:", "a:go {X:", "a lone brace"),
+        ("format: an unclosed field {X[", "a:go {X[", "a lone brace"),
+        ("format: an unclosed field {X.", "a:go {X.", "a lone brace"),
+        (
+            "format: an unclosed field {X!r",
+            "a:go {X!r",
+            "a lone brace",
+        ),
+        (
+            "format: an unclosed field {X[0]",
+            "a:go {X[0]",
+            "a lone brace",
         ),
         ("format: a lone closing brace", "a:go v}", "a lone brace"),
         ("format: a lone opening brace", "a:go v{", "a lone brace"),
@@ -592,6 +623,18 @@ fn a_field_with_a_conversion_a_specification_an_index_or_an_attribute_is_a_fault
         ("{.x}", "an attribute"),
         ("{0.x}", "an attribute"),
     ];
+    let named = [
+        ("format: an unclosed field {X[}", "{X[}", "an index"),
+        (
+            "format: an attribute ahead of a conversion",
+            "{X.y!r}",
+            "an attribute",
+        ),
+    ];
+    for (id, field, part) in named {
+        let fault = format!("the conjunction entry a:go {field} formats a field with {part}");
+        assert_eq!(judged_row(id, O), Err(fault), "{id}");
+    }
     for (field, part) in table {
         assert_eq!(
             judged_row(&format!("format: a field {field}"), O),
@@ -604,178 +647,322 @@ fn a_field_with_a_conversion_a_specification_an_index_or_an_attribute_is_a_fault
 }
 
 /// Each member that names a readiness or an acknowledgement, changed alone, leaves the dependent role's
-/// acknowledgement unmatched; a role with no case, or two sections of either role, gives no reason.
+/// acknowledgement unmatched. A role that the judgment passes over gives no reason beside an
+/// acknowledgement that fails alone.
 #[test]
 fn each_part_of_an_acknowledgement_gives_its_reason() {
     let passing = [
         "ack: acknowledges 1 at readiness 1",
+        "ack: ack ordinal 1, in order",
+        "ack: dep start ordinal 1, in order",
         "ack: a dependent section with no entry",
         "ack: a dependent section with no cases",
+        "ack: the readiness of a second owner case",
+    ];
+    let passed_over = [
         "ack: an after role with two sections",
         "ack: a dependent role with two sections",
         "ack: after null",
         "ack: after absent",
         "ack: after a role with no section",
-        "ack: the readiness of a second owner case",
     ];
     let named = [
         ("ack: after true found by a role 1", "the True role"),
         ("ack: a role after itself", "the dep role"),
+    ];
+    let dep2 = "role dep2 acknowledges no readiness the owner role recorded before its start";
+    let several: [(&str, &[&str]); 2] = [
+        ("ack: two dependent roles", &[dep2]),
+        (
+            "ack: roles declared in another order than their sections",
+            &[ACKNOWLEDGES, dep2],
+        ),
     ];
     let unmatched = rows()
         .iter()
         .map(object)
         .filter_map(|row| row.get("id").map(text))
         .map(Text::to_string)
-        .filter(|id| id.starts_with("ack: ") && id != "ack: two dependent roles")
+        .filter(|id| id.starts_with("ack: "))
         .filter(|id| !passing.contains(&id.as_str()) && !named.iter().any(|(at, _)| at == id))
+        .filter(|id| !several.iter().any(|(at, _)| at == id))
+        .filter(|id| !passed_over.iter().any(|at| id.starts_with(at)))
         .collect::<Vec<_>>();
-    assert_eq!(unmatched.len(), 53);
+    assert_eq!(unmatched.len(), 59);
     for id in &unmatched {
         assert_eq!(reasons(id, A), [ACKNOWLEDGES], "{id}");
     }
     for id in passing {
         assert!(reasons(id, A).is_empty(), "{id}");
     }
+    assert_eq!(
+        reasons("1800: an acknowledgement of no readiness", A),
+        [ACKNOWLEDGES]
+    );
+    for id in passed_over {
+        assert!(reasons(id, A).is_empty(), "{id}");
+        let failing = format!("{id}, beside a failing acknowledgement");
+        assert!(reasons(&failing, A).is_empty(), "{failing}");
+    }
     for (id, after) in named {
         let reason =
             format!("role dep acknowledges no readiness {after} recorded before its start");
         assert_eq!(reasons(id, A), [reason], "{id}");
     }
-    assert_eq!(
-        reasons("ack: two dependent roles", A),
-        ["role dep2 acknowledges no readiness the owner role recorded before its start"]
-    );
+    expect(&several, A);
 }
 
-/// Every row of a fault site returns a fault, and every row that reads the same member without the
-/// script raising returns reasons. A kind fault names the member and the kind of its value; an absent
-/// member's fault names the member.
+/// A fault site: the prefix of its rows' ids, the function, the member its faults name, the words of its
+/// statement, and each shape's suffix of the id with the kind the fault names.
+type Site = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+
+const KEYED: &str = "an object is read by key";
+const ITEMS: &str = "items are read";
+const HASHED: &str = "a key or a set member is read";
+const NUMBERS: &[(&str, &str)] = &[("5", "an integer"), ("None", "null"), ("True", "a boolean")];
+const CASES: &[(&str, &str)] = &[("5", "an integer"), ("None", "null")];
+const ITEMS_OF_CASES: &[(&str, &str)] = &[
+    ("'x'", "a string"),
+    ("[5]", "an integer"),
+    ("{'k': 1}", "a string"),
+];
+const CONTAINERS: &[(&str, &str)] = &[("['owner']", "an array"), ("{'owner': 1}", "an object")];
+
+const SITES: &[Site] = &[
+    (
+        "cases ",
+        O,
+        "the section of role a's `cases`",
+        ITEMS,
+        NUMBERS,
+    ),
+    (
+        "cases ",
+        O,
+        "a case of the section of role a",
+        KEYED,
+        &[("'x'", "a string"), ("{'k': 1}", "a string")],
+    ),
+    (
+        "a case ",
+        O,
+        "a case of the section of role a",
+        KEYED,
+        &[("5", "an integer"), ("[]", "an array"), ("None", "null")],
+    ),
+    (
+        "a section's role ",
+        O,
+        "the `role` of a section",
+        HASHED,
+        &[("['a']", "an array"), ("{'a': 1}", "an object")],
+    ),
+    (
+        "observed ",
+        O,
+        "the `observed` of a case of role a",
+        ITEMS,
+        &[
+            ("None", "null"),
+            ("5", "an integer"),
+            ("True", "a boolean"),
+            ("1.5", "a float"),
+        ],
+    ),
+    (
+        "inputs ",
+        O,
+        "the `inputs` of a case of role a",
+        KEYED,
+        &[
+            ("['ab']", "an array"),
+            ("[['X', 'w']]", "an array"),
+            ("'ab'", "a string"),
+            ("5", "an integer"),
+            ("True", "a boolean"),
+            ("[1]", "an array"),
+        ],
+    ),
+    (
+        "a detail ",
+        O,
+        "the `detail` of observed event 1",
+        ITEMS,
+        NUMBERS,
+    ),
+    (
+        "conjunction ",
+        O,
+        "the profile's `conjunction`",
+        ITEMS,
+        NUMBERS,
+    ),
+    (
+        "a chain ",
+        O,
+        "a chain of the profile's `conjunction`",
+        ITEMS,
+        &[
+            ("5", "an integer"),
+            ("None", "null"),
+            ("False", "a boolean"),
+        ],
+    ),
+    (
+        "an entry ",
+        O,
+        "an entry of a chain of the profile's `conjunction`",
+        "a string is read",
+        &[
+            ("5", "an integer"),
+            ("None", "null"),
+            ("['a:go']", "an array"),
+            ("{'a': 1}", "an object"),
+        ],
+    ),
+    (
+        "roles ",
+        A,
+        "the profile's `roles`",
+        KEYED,
+        &[
+            ("[]", "an array"),
+            ("'x'", "a string"),
+            ("5", "an integer"),
+            ("None", "null"),
+        ],
+    ),
+    (
+        "a declared role ",
+        A,
+        "role dep",
+        KEYED,
+        &[
+            ("'x'", "a string"),
+            ("[]", "an array"),
+            ("None", "null"),
+            ("5", "an integer"),
+        ],
+    ),
+    ("after ", A, "the `after` of role dep", HASHED, CONTAINERS),
+    (
+        "the owner's cases ",
+        A,
+        "the section of role owner's `cases`",
+        ITEMS,
+        CASES,
+    ),
+    (
+        "the dependent's cases ",
+        A,
+        "the section of role dep's `cases`",
+        ITEMS,
+        CASES,
+    ),
+    (
+        "the owner's cases ",
+        A,
+        "a case of the section of role owner",
+        KEYED,
+        ITEMS_OF_CASES,
+    ),
+    (
+        "the dependent's cases ",
+        A,
+        "a case of the section of role dep",
+        KEYED,
+        ITEMS_OF_CASES,
+    ),
+    (
+        "acknowledges ",
+        A,
+        "the `acknowledges` of an `ack` of role dep",
+        HASHED,
+        &[("[2]", "an array"), ("{'2': 1}", "an object")],
+    ),
+];
+
+const ABSENT: [(&str, &str, &str); 5] = [
+    (
+        "an event with neither after nor kind",
+        O,
+        "observed event 2 holds no `kind`",
+    ),
+    (
+        "a kept event without role beside another",
+        O,
+        "observed event 2 holds no `role`",
+    ),
+    (
+        "an event without role behind a chain's position",
+        O,
+        "observed event 3 holds no `role`",
+    ),
+    (
+        "a falsy name and no kind",
+        O,
+        "observed event 3 holds no `kind`",
+    ),
+    ("roles absent", A, "the profile holds no `roles`"),
+];
+
+/// Every row of a fault site returns the fault that names the site's member and the kind of the row's
+/// shape, and every row that reads the same member without the script raising returns reasons. The sites
+/// and the absent members cover each `fault: ` row once.
 #[test]
-fn each_fault_site_faults_beside_a_read_of_the_same_member() {
-    let (mut faults, mut reads) = (0, 0);
-    for row in rows().iter().map(object) {
-        let id = text(row.get("id").expect("a row names itself")).to_string();
-        if id.starts_with("fault: ") {
-            assert!(judged(row).is_err(), "{id}");
+fn each_fault_site_names_its_member_and_kind_beside_a_read_of_the_same_member() {
+    let mut faults = 0;
+    for (prefix, function, member, statement, shapes) in SITES {
+        for (shape, kind) in *shapes {
+            let id = format!("fault: {prefix}{shape}");
+            let fault = format!("{member}: {kind} stands where {statement}");
+            assert_eq!(judged_row(&id, function), Err(fault), "{id}");
             faults += 1;
-        } else if id.starts_with("read: ") {
-            assert!(judged(row).is_ok(), "{id}");
-            reads += 1;
         }
     }
-    assert_eq!((faults, reads), (60, 31));
-    let table = [
-        (
-            "fault: cases 5",
-            O,
-            "a section's `cases`: an integer stands where items are read",
-        ),
-        (
-            "fault: cases 'x'",
-            O,
-            "a case of a section's `cases`: a string stands where an object is read by key",
-        ),
-        (
-            "fault: a case None",
-            O,
-            "a case of a section's `cases`: null stands where an object is read by key",
-        ),
-        (
-            "fault: a section's role ['a']",
-            O,
-            "a section's `role`: an array stands where a key or a set member is read",
-        ),
-        (
-            "fault: observed None",
-            O,
-            "a case's `observed`: null stands where items are read",
-        ),
-        (
-            "fault: inputs ['ab']",
-            O,
-            "a case's `inputs`: an array stands where an object is read by key",
-        ),
-        (
-            "fault: inputs True",
-            O,
-            "a case's `inputs`: a boolean stands where an object is read by key",
-        ),
-        (
-            "fault: an event with neither after nor kind",
-            O,
-            "observed event 2 holds no `kind`",
-        ),
-        (
-            "fault: a kept event without role beside another",
-            O,
-            "observed event 2 holds no `role`",
-        ),
-        (
-            "fault: an event without role behind a chain's position",
-            O,
-            "observed event 3 holds no `role`",
-        ),
-        (
-            "fault: a falsy name and no kind",
-            O,
-            "observed event 3 holds no `kind`",
-        ),
-        (
-            "fault: a detail 5",
-            O,
-            "the `detail` of observed event 1: an integer stands where items are read",
-        ),
-        (
-            "fault: conjunction None",
-            O,
-            "the profile's `conjunction`: null stands where items are read",
-        ),
-        (
-            "fault: a chain False",
-            O,
-            "a chain of the profile's `conjunction`: a boolean stands where items are read",
-        ),
-        (
-            "fault: an entry ['a:go']",
-            O,
-            "an entry of a chain of the profile's `conjunction`: an array stands where a string is read",
-        ),
-        ("fault: roles absent", A, "the profile holds no `roles`"),
-        (
-            "fault: roles []",
-            A,
-            "the profile's `roles`: an array stands where an object is read by key",
-        ),
-        (
-            "fault: a declared role 'x'",
-            A,
-            "role dep: a string stands where an object is read by key",
-        ),
-        (
-            "fault: after ['owner']",
-            A,
-            "the `after` of role dep: an array stands where a key or a set member is read",
-        ),
-        (
-            "fault: the owner's cases 5",
-            A,
-            "the section of role owner's `cases`: an integer stands where items are read",
-        ),
-        (
-            "fault: the dependent's cases [5]",
-            A,
-            "a case of the section of role dep: an integer stands where an object is read by key",
-        ),
-        (
-            "fault: acknowledges {'2': 1}",
-            A,
-            "the `acknowledges` of an `ack` of role dep: an object stands where a key or a set member is read",
-        ),
-    ];
-    for (id, function, fault) in table {
-        assert_eq!(judged_row(id, function), Err(fault.to_owned()), "{id}");
+    for (id, function, fault) in ABSENT {
+        let id = format!("fault: {id}");
+        assert_eq!(judged_row(&id, function), Err(fault.to_owned()), "{id}");
+        faults += 1;
     }
+    let ids = |prefix: &str| {
+        rows()
+            .iter()
+            .map(object)
+            .filter(|row| {
+                text(row.get("id").expect("a row names itself"))
+                    .to_string()
+                    .starts_with(prefix)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(faults, ids("fault: ").len());
+    let reads = ids("read: ");
+    assert_eq!(reads.len(), 31);
+    for row in reads {
+        assert!(judged(row).is_ok(), "{row:?}");
+    }
+}
+
+#[test]
+fn a_failing_case_ends_the_role_ahead_of_a_later_case_that_is_no_object() {
+    assert_eq!(
+        reasons("ack: a failing case ahead of a case that is no object", A),
+        [ACKNOWLEDGES]
+    );
+    assert_eq!(
+        judged_row("fault: the dependent's cases [5]", A),
+        Err(
+            "a case of the section of role dep: an integer stands where an object is read by key"
+                .to_owned()
+        )
+    );
 }
 
 /// The reasons of each kind stand in the order of the sections, cases and events, then the frontiers in

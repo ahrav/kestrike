@@ -62,13 +62,27 @@ fn counted(value: &Value) -> Option<Integer> {
 fn items_of<'a>(
     object: &'a Object,
     key: &str,
-    at: impl FnOnce() -> Text,
-) -> Result<impl Iterator<Item = Item<'a>>, Text> {
+    at: &Text,
+) -> Result<impl Iterator<Item = Item<'a>> + use<'a>, Text> {
     let items = object.get(key).map(shape::items).transpose();
     Ok(items
-        .map_err(|fault| shaped(&at(), &fault))?
+        .map_err(|fault| shaped(at, &fault))?
         .into_iter()
         .flatten())
+}
+
+/// `cases_of` reads the `cases` of the section of `role` one item at a time: each item is the case, or the
+/// fault of an item that is no object, which a caller reads when it reaches that item.
+fn cases_of<'a>(
+    section: &'a Object,
+    role: &Value,
+) -> Result<impl Iterator<Item = Result<&'a Object, Text>>, Text> {
+    let at = text!("the section of role ", str_of(role));
+    let items = items_of(section, "cases", &text!(at, "'s `cases`"))?;
+    Ok(items.map(move |item| {
+        item.object()
+            .map_err(|fault| shaped(&text!("a case of ", at), &fault))
+    }))
 }
 
 /// An event kept under its ordinal: the first of the events of that ordinal.
@@ -136,7 +150,7 @@ type Inputs<'a> = Vec<(&'a Value, Object)>;
 fn recorded<'a, 'b>(inputs: &'b mut Inputs<'a>, role: &'a Value) -> Result<&'b mut Object, Text> {
     if matches!(role, Value::Array(_) | Value::Object(_)) {
         return Err(shaped(
-            &text!("a section's `role`"),
+            &text!("the `role` of a section"),
             &Fault::Hashed(kind(role)),
         ));
     }
@@ -151,12 +165,16 @@ fn recorded<'a, 'b>(inputs: &'b mut Inputs<'a>, role: &'a Value) -> Result<&'b m
 }
 
 /// `recorded.update(inputs or {})`. A truthy `inputs` of any kind but an object is a fault.
-fn merge(recorded: &mut Object, inputs: Option<&Value>) -> Result<(), Text> {
+fn merge(recorded: &mut Object, inputs: Option<&Value>, role: &Value) -> Result<(), Text> {
     let Some(inputs) = inputs.filter(|inputs| truthy(inputs)) else {
         return Ok(());
     };
-    let inputs =
-        shape::object(inputs).map_err(|fault| shaped(&text!("a case's `inputs`"), &fault))?;
+    let inputs = shape::object(inputs).map_err(|fault| {
+        shaped(
+            &text!("the `inputs` of a case of role ", str_of(role)),
+            &fault,
+        )
+    })?;
     for (name, value) in inputs.iter() {
         recorded.insert(name.clone(), value.clone());
     }
@@ -165,8 +183,9 @@ fn merge(recorded: &mut Object, inputs: Option<&Value>) -> Result<(), Text> {
 
 /// A case's events: its `observed` items, then its `killed` and its `ready` where each is truthy. A
 /// string's code point and an object's key stand as `None`, the place of an item that holds no members.
-fn events_of(case: &Object) -> Result<Vec<Option<&Value>>, Text> {
-    let observed = items_of(case, "observed", || text!("a case's `observed`"))?;
+fn events_of<'a>(case: &'a Object, role: &Value) -> Result<Vec<Option<&'a Value>>, Text> {
+    let at = text!("the `observed` of a case of role ", str_of(role));
+    let observed = items_of(case, "observed", &at)?;
     let mut events: Vec<Option<&Value>> = observed
         .map(|item| match item {
             Item::Entry(event) => Some(event),
@@ -233,6 +252,7 @@ fn contradicts(
     after: &Object,
     earlier: &[&Kept<'_>],
 ) -> Result<bool, Text> {
+    let mut bounds = Vec::new();
     for (role, value) in after.iter() {
         let Some(at) = counted(value) else {
             return Ok(true);
@@ -245,34 +265,22 @@ fn contradicts(
         {
             return Ok(true);
         }
+        bounds.push((role, at));
     }
+    let zero = Integer::from(0_u64);
     for other in earlier {
-        let bound = match other.held("role")? {
-            Value::String(role) => after.get_text(role),
-            role @ (Value::Array(_) | Value::Object(_)) => {
-                return Err(shaped(
-                    &text!("the `role` of observed event ", str_of(other.written)),
-                    &Fault::Hashed(kind(role)),
-                ));
-            }
-            _ => None,
-        };
-        let bound = match bound {
-            Some(value) => counted(value)
-                .expect("the first test returned for a value of `after` that is no ordinal"),
-            None => Integer::from(0_u64),
-        };
-        if bound < other.ordinal {
+        let role = other.held("role")?;
+        let bound = bounds.iter().find(|(key, _)| is_text(role, key));
+        if *bound.map_or(&zero, |(_, at)| at) < other.ordinal {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// `frontiers` returns a reason for each kept event whose frontier `contradicts` rejects, in the order its
-/// ordinal first appeared. It checks an event that holds `after` or whose `kind` is `observed`; an
-/// `after` of another kind than an object stands as one member from the empty text to the event's own
-/// ordinal.
+/// `frontiers` returns a reason for each kept event whose frontier contradicts its observer order, in the
+/// order its ordinal first appeared. It checks an event that holds `after` or whose `kind` is `observed`.
+/// A checked event yields a reason when `after` is missing or has a non-object value.
 fn frontiers(events: &Events<'_>) -> Result<Vec<Text>, Text> {
     let mut reasons = Vec::new();
     for kept in &events.kept {
@@ -280,23 +288,17 @@ fn frontiers(events: &Events<'_>) -> Result<Vec<Text>, Text> {
         if named.is_none() && !is_str(kept.held("kind")?, "observed") {
             continue;
         }
-        let own;
-        let after = match named {
-            Some(Value::Object(after)) => after,
-            _ => {
-                let mut single = Object::new();
-                single.insert("", kept.written.clone());
-                own = single;
-                &own
-            }
-        };
         let mut earlier = Vec::new();
         for other in &events.kept {
             if other.ordinal < kept.ordinal && !equal(other.held("role")?, kept.held("role")?) {
                 earlier.push(other);
             }
         }
-        if contradicts(events, kept, after, &earlier)? {
+        let contradicted = match named {
+            Some(Value::Object(after)) => contradicts(events, kept, after, &earlier)?,
+            _ => true,
+        };
+        if contradicted {
             reasons.push(text!(
                 "event ",
                 str_of(kept.written),
@@ -344,9 +346,28 @@ fn field_fault(entry: &Text, part: u32) -> Text {
     text!("the conjunction entry ", entry, " formats ", words)
 }
 
+/// `field` reads a field to its closing brace and returns its name, or `None` where the detail ends or
+/// another field opens first. For a closed field containing `!`, `:`, `[` or `.`, `field` returns the
+/// fault of the first of them.
+fn field(entry: &Text, codes: &mut impl Iterator<Item = u32>) -> Result<Option<Text>, Text> {
+    let mut name = Text::new();
+    loop {
+        match codes.next() {
+            None | Some(OPEN) => return Ok(None),
+            Some(CLOSE) => break,
+            Some(code) => name.push_code_point(code).expect("a code point of a text"),
+        }
+    }
+    let part = |code: &u32| matches!(char::from_u32(*code), Some('!' | ':' | '[' | '.'));
+    let found = name.code_points().find(part);
+    match found {
+        Some(part) => Err(field_fault(entry, part)),
+        None => Ok(Some(name)),
+    }
+}
+
 /// `formatted` scans `detail` from left to right and returns `Unrecorded` at the first field or brace that
-/// ends the chain. It returns a fault for a `!`, a `:` or a `[` met while it scans a field's name, and for
-/// a `.` in the name.
+/// ends the chain, or the fault of the first field that `field` refuses.
 fn formatted(entry: &Text, detail: &Text, inputs: Option<&Object>) -> Result<Formatted, Text> {
     let unrecorded = |words: &str| Ok(Formatted::Unrecorded(Text::from(words)));
     let mut out = Text::new();
@@ -359,20 +380,9 @@ fn formatted(entry: &Text, detail: &Text, inputs: Option<&Object>) -> Result<For
         match code {
             CLOSE => return unrecorded("a lone brace"),
             OPEN => {
-                let mut name = Text::new();
-                loop {
-                    match codes.next() {
-                        None | Some(OPEN) => return unrecorded("a lone brace"),
-                        Some(CLOSE) => break,
-                        Some(part) if matches!(char::from_u32(part), Some('!' | ':' | '[')) => {
-                            return Err(field_fault(entry, part));
-                        }
-                        Some(code) => name.push_code_point(code).expect("a code point of a text"),
-                    }
-                }
-                if let Some(dot) = name.code_points().find(|&code| code == u32::from('.')) {
-                    return Err(field_fault(entry, dot));
-                }
+                let Some(name) = field(entry, &mut codes)? else {
+                    return unrecorded("a lone brace");
+                };
                 if name.is_empty() {
                     return unrecorded("an empty field");
                 }
@@ -381,7 +391,7 @@ fn formatted(entry: &Text, detail: &Text, inputs: Option<&Object>) -> Result<For
                 }
                 match inputs.and_then(|inputs| inputs.get_text(&name)) {
                     Some(value) => out.push_text(&str_of(value)),
-                    None => return Ok(Formatted::Unrecorded(Text::from(name.repr()))),
+                    None => return unrecorded(&name.repr()),
                 }
             }
             _ => out.push_code_point(code).expect("a code point of a text"),
@@ -436,6 +446,10 @@ fn found(
     Ok(None)
 }
 
+fn iterated_at<'v>(value: &'v Value, at: &str) -> Result<Cow<'v, [Value]>, Text> {
+    iterated(value).ok_or_else(|| shaped(&Text::from(at), &Fault::Iterated(kind(value))))
+}
+
 /// `chains` returns at most one reason per conjunction chain. For each entry of the form `ROLE:NAME
 /// DETAIL`, `found` selects the first kept event past the chain's position that matches the role, the
 /// name and the formatted detail.
@@ -444,9 +458,6 @@ fn chains(profile: &Object, events: &Events<'_>, inputs: &Inputs<'_>) -> Result<
     let Some(conjunction) = profile.get("conjunction") else {
         return Ok(reasons);
     };
-    fn iterated_at<'v>(value: &'v Value, at: &str) -> Result<Cow<'v, [Value]>, Text> {
-        iterated(value).ok_or_else(|| shaped(&Text::from(at), &Fault::Iterated(kind(value))))
-    }
     for chain in iterated_at(conjunction, "the profile's `conjunction`")?.iter() {
         let mut position = Integer::from(0_u64);
         for entry in iterated_at(chain, "a chain of the profile's `conjunction`")?.iter() {
@@ -492,8 +503,8 @@ fn chains(profile: &Object, events: &Events<'_>, inputs: &Inputs<'_>) -> Result<
 }
 
 /// `judge_order` returns the reasons the observed events of `sections` fail observer order, the frontier
-/// each observation names or a conjunction chain of `profile`, in that order. `sections` contains the
-/// sections of the roles with one receipt, in the caller's order.
+/// each observation names or a conjunction chain of `profile`, in that order. It reads `sections` in the
+/// order given; its caller passes the sections of the roles with one receipt.
 ///
 /// A case's events are its `observed` items, then its `killed` and its `ready` where each is truthy. The
 /// first reasons name each event that is no object or holds no integer `ordinal`, each event whose
@@ -515,13 +526,11 @@ pub fn judge_order(profile: &Object, sections: &[&Object]) -> Result<Vec<Text>, 
     let mut inputs: Inputs<'_> = Vec::new();
     for section in sections {
         let role = member(section, "role");
-        for item in items_of(section, "cases", || text!("a section's `cases`"))? {
+        for case in cases_of(section, role)? {
             let recorded = recorded(&mut inputs, role)?;
-            let case = item
-                .object()
-                .map_err(|fault| shaped(&text!("a case of a section's `cases`"), &fault))?;
-            merge(recorded, case.get("inputs"))?;
-            for event in events_of(case)? {
+            let case = case?;
+            merge(recorded, case.get("inputs"), role)?;
+            for event in events_of(case, role)? {
                 observe(&mut reasons, &mut events, section, event);
             }
         }
@@ -615,7 +624,7 @@ fn acknowledged(
 /// whose `after` is non-null, for which `by_role` holds exactly one section each for the role and its
 /// predecessor, and one of whose cases acknowledges no readiness the predecessor recorded before the
 /// case's start. `by_role` holds each role's value with its sections, in first-seen order, under keys that
-/// differ by [`same`].
+/// differ by [`same`]; the first pair whose key matches a role decides its sections.
 ///
 /// # Errors
 ///
@@ -656,19 +665,11 @@ pub fn unmatched_acknowledgements(
         };
         let episode = member(section, "episode");
         let mut ready = Vec::new();
-        let at = || text!("the section of role ", str_of(after));
-        for item in items_of(predecessor, "cases", || text!(at(), "'s `cases`"))? {
-            let entry = item
-                .object()
-                .map_err(|fault| shaped(&text!("a case of ", at()), &fault))?;
-            ready.extend(readiness(entry, profile_name, after, episode));
+        for entry in cases_of(predecessor, after)? {
+            ready.extend(readiness(entry?, profile_name, after, episode));
         }
-        let at = || text!("the section of role ", role);
-        for item in items_of(section, "cases", || text!(at(), "'s `cases`"))? {
-            let entry = item
-                .object()
-                .map_err(|fault| shaped(&text!("a case of ", at()), &fault))?;
-            if !acknowledged(entry, profile_name, role, episode, &ready)? {
+        for entry in cases_of(section, &Value::String(role.clone()))? {
+            if !acknowledged(entry?, profile_name, role, episode, &ready)? {
                 reasons.push(text!(
                     "role ",
                     role,
