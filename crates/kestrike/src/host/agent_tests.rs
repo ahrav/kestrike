@@ -140,11 +140,17 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
     }
 }
 
+/// Runs `body` with `plant` armed on this thread, and disarms the plant when `body` returns or unwinds.
 pub(crate) fn planted<R>(plant: &'static str, body: impl FnOnce() -> R) -> R {
+    struct Armed(&'static str);
+    impl Drop for Armed {
+        fn drop(&mut self) {
+            disarm(self.0);
+        }
+    }
     arm(plant);
-    let result = body();
-    disarm(plant);
-    result
+    let _armed = Armed(plant);
+    body()
 }
 
 /// The record of `shard` with active volume `vol-<shard>`, the volume of [`status`]'s process for that shard.
@@ -568,10 +574,38 @@ fn an_armed_agent_mutant_fires_only_on_a_decision_it_changes() {
     );
 }
 
+/// [`planted`] disarms its plant when its body unwinds: a caller that catches the body's panic reads no plant armed
+/// on the thread.
+#[test]
+fn a_planted_body_that_unwinds_leaves_no_plant_armed_on_the_thread() {
+    for plant in [
+        "unrevalidated",
+        "published-only",
+        "unbound",
+        "any-hold",
+        "fresh-latch",
+        "unordered",
+        "kept-order",
+    ] {
+        let unwound = std::panic::catch_unwind(|| {
+            planted(plant, || {
+                assert!(armed(), "{plant} is armed for the body");
+                panic!("a body that unwinds")
+            })
+        });
+        assert!(
+            unwound.is_err(),
+            "{plant}: the body's panic reaches the caller"
+        );
+        assert!(!armed(), "{plant} is disarmed once its body unwound");
+    }
+}
+
 /// The `published-only` mutant fires where its clear changes the kept nominations. A kept nomination that no
 /// standby process took, and that the detector publishes again under a new observation generation, is kept unsent
-/// with the mutant as without it. The mutant fires once the last tick published nothing and its clear drops the
-/// kept nomination.
+/// with the mutant as without it: the mutant's clear meets the first generation's entry and does not fire. It fires
+/// on a sent nomination the last tick published again, which its clear returns to unsent, and once the last tick
+/// published nothing and its clear drops the kept nomination.
 #[test]
 fn the_published_only_mutant_fires_only_when_its_clear_changes_the_kept_nominations() {
     let records = [record(1, 11, Some(OWN))];
@@ -594,6 +628,7 @@ fn the_published_only_mutant_fires_only_when_its_clear_changes_the_kept_nominati
         },
     );
     assert!(out.refused.is_empty(), "{:?}", out.refused);
+    let first = agent.kept.clone();
     let mut t = 60;
     while agent.watch().census().nominations < 2 {
         assert!(t <= 200, "the detector publishes the target again");
@@ -608,14 +643,34 @@ fn the_published_only_mutant_fires_only_when_its_clear_changes_the_kept_nominati
     };
     let republished = kept(&agent);
     assert_eq!(republished, [(agent.watch().published()[0], None)]);
+    // The loop's turns kept the second publication with no plant armed. The armed clear meets the entry the sync turn
+    // left: the same shard and target, unsent, under the generation before the placement moved.
+    assert_eq!(first.len(), 1, "the sync turn kept the first publication");
+    let (earlier, later) = (first[0].nominated, republished[0].0);
+    assert_eq!(
+        (first[0].sent_at, earlier.shard, earlier.nomination),
+        (None, later.shard, later.nomination)
+    );
+    assert!(earlier.generation < later.generation, "{earlier:?}");
+    agent.kept = first;
     let changed = planted("published-only", || {
         agent.keep();
         fired()
     });
     assert_eq!(
         (changed, kept(&agent)),
-        (false, republished),
+        (false, republished.clone()),
         "the clear and the last tick's publication rebuild the same unsent nomination"
+    );
+    agent.kept[0].sent_at = Some(t);
+    let changed = planted("published-only", || {
+        agent.keep();
+        fired()
+    });
+    assert_eq!(
+        (changed, kept(&agent)),
+        (true, republished),
+        "the clear returns a sent nomination the last tick published again to unsent"
     );
     at(&mut agent, t, &[]);
     assert!(agent.watch().published().is_empty());
@@ -3863,8 +3918,8 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
     let mut agent = synced(&records, &[held]);
     assert!(latched(&mut agent, REPORT_US, &[held], None));
     // A sync at the read target and at one attempt above it keeps the latch; another owner, another active volume,
-    // a target two above, a record of another shard older than the read, or a record of a later generation at the
-    // read's attempts clears it.
+    // a target two above, a record of another shard older than the read, a record of a later generation at the
+    // read's attempts, or the record a flip of the read writes, the next generation at no attempt, clears it.
     let other_shard = ShardRecord {
         attempts: 1,
         ..record(2, OWN, None)
@@ -3874,6 +3929,7 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
         generation: ShardGeneration::new(generation).unwrap(),
         ..records[0]
     };
+    let flipped = crate::failover::flip::flipped(&records[0]).expect("the read names a spare");
     let bumped = ShardRecord {
         attempts: records[0].attempts + 1,
         ..records[0]
@@ -3895,6 +3951,7 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
         },
         other_shard,
         later_generation,
+        flipped,
     ] {
         let mut agent = synced(&records, &[held]);
         assert!(
@@ -3910,6 +3967,25 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
     };
     let mut agent = synced(&records, &[held]);
     assert!(latched(&mut agent, REPORT_US, &[], Some(&[older])));
+    // The generation orders ahead of the attempts: a record of the generation before the read's is older at the
+    // read's attempts and at two above them, where the same record at the read's generation clears the latch.
+    let before = ShardGeneration::new(records[0].generation.get() - 1).unwrap();
+    for (attempts, case) in [
+        (records[0].attempts, "at the read's attempts"),
+        (records[0].attempts + 2, "two attempts above the read's"),
+    ] {
+        let earlier = ShardRecord {
+            generation: before,
+            attempts,
+            owner: host(11),
+            ..records[0]
+        };
+        let mut agent = synced(&records, &[held]);
+        assert!(
+            latched(&mut agent, REPORT_US, &[], Some(&[earlier])),
+            "a record of an earlier generation {case}"
+        );
+    }
     // A sync that lists no record of the shard ends the host's role in it and clears the latch, and a later sync
     // that lists the record again sets none.
     let mut agent = synced(&records, &[held]);
@@ -3932,6 +4008,7 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
         },
         other_shard,
         later_generation,
+        flipped,
     ] {
         let mut agent = synced(&[moved], &[]);
         assert!(
