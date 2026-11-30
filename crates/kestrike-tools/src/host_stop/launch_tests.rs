@@ -4,13 +4,14 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Call, CallFailed, Cancel, EXIT_PAUSE, Ended, Finished, READERS, Reader, TAIL, Waited, block,
-    decoded, finish, read_all, readable, run, tail, wait, whole_seconds,
+    Call, CallFailed, Cancel, EXIT_PAUSE, Ended, Finished, LEAVE, READERS, Reader, TAIL, Waited,
+    block, cancelled, decoded, finish, read_all, readable, run, tail, wait, whole_seconds,
 };
 use crate::host_stop::{Delivered, Interrupted, Record, SLICE, Signal};
 
@@ -772,6 +773,206 @@ fn a_failed_wait_abandons_the_readers_and_fails() {
     assert!(cancel.write.is_none(), "the cancel pipe is closed");
     closed(&[&*out, &*err]);
     drop(held);
+}
+
+thread_local! {
+    static LATE: std::cell::RefCell<Option<Late>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `Late` sets its flag 50 ms into the end of the thread that holds it in [`LATE`], behind the
+/// thread's closure. A join of that thread returns with the flag set, and a return without a join
+/// comes ahead of the flag by that pause.
+struct Late(Arc<AtomicBool>);
+
+impl Drop for Late {
+    fn drop(&mut self) {
+        thread::sleep(Duration::from_millis(50));
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Where a reader's stream keeps its thread behind the cancel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kept {
+    Nowhere,
+    InRead,
+    InClose,
+}
+
+/// A stream the case holds. One kept in its read polls ready and blocks in the read; the others stay
+/// silent, so their reader waits in its poll, and one kept in its close blocks in its drop. A blocked
+/// stream reports its entry on `entered` and returns once the case sets `freed`.
+struct Held {
+    stream: PipeReader,
+    kept: Kept,
+    entered: mpsc::Sender<()>,
+    freed: Arc<AtomicBool>,
+    ended: Arc<AtomicBool>,
+}
+
+impl Held {
+    fn hold(&self, at: Kept) {
+        if self.kept == at {
+            let _ = self.entered.send(());
+            while !self.freed.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+impl AsFd for Held {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        LATE.with_borrow_mut(|late| {
+            late.get_or_insert_with(|| Late(Arc::clone(&self.ended)));
+        });
+        self.stream.as_fd()
+    }
+}
+
+impl io::Read for Held {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        self.hold(Kept::InRead);
+        Ok(0)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.hold(Kept::InClose);
+    }
+}
+
+/// Each row is one way out of the wait and one reader of standard output; the reader of standard
+/// error leaves at the cancel. The clock reads [`LEAVE`] past its first reading from the second on
+/// where the reader is kept, so the call returns at that reading with the reader uncounted, the
+/// handles dropped and the failure's added sentence. The last row's clock reads 1 ns short of that
+/// once, during which the case lets the reader go, and the call joins it. A reader that leaves is
+/// joined: both threads have ended at the return, which [`Late`] shows. A call that has not returned
+/// within 30 s fails its row and is let go.
+#[test]
+fn a_cancel_joins_readers_that_leave_and_returns_without_one_kept_past_the_bound() {
+    let argv = ["judge", "run"];
+    let unleft = format!(", and a reader of the child's output did not end within {LEAVE:?}");
+    let failed = |reason: &str, left: bool| {
+        let unleft = if left { "" } else { unleft.as_str() };
+        Ended::Failed(CallFailed::no_answer(&argv, format!("{reason}{unleft}")))
+    };
+    let cut: fn() -> Waited = || Waited::Cut(Ok(()));
+    let raised: fn() -> Waited = || Waited::Raised(Interrupted(Signal::Terminate));
+    let refused: fn() -> Waited = || Waited::Failed(io::Error::other("the wait fails"));
+    let interrupted = Ended::Interrupted(Interrupted(Signal::Terminate));
+    let rows = [
+        (
+            cut,
+            Kept::Nowhere,
+            false,
+            failed("timed out after 1s", true),
+        ),
+        (
+            cut,
+            Kept::InRead,
+            false,
+            failed("timed out after 1s", false),
+        ),
+        (
+            cut,
+            Kept::InClose,
+            false,
+            failed("timed out after 1s", false),
+        ),
+        (raised, Kept::Nowhere, false, interrupted.clone()),
+        (raised, Kept::InRead, false, interrupted.clone()),
+        (raised, Kept::InClose, false, interrupted),
+        (
+            refused,
+            Kept::Nowhere,
+            false,
+            failed("the wait fails", true),
+        ),
+        (
+            refused,
+            Kept::InRead,
+            false,
+            failed("the wait fails", false),
+        ),
+        (
+            refused,
+            Kept::InClose,
+            false,
+            failed("the wait fails", false),
+        ),
+        (cut, Kept::InRead, true, failed("timed out after 1s", true)),
+    ];
+    for (at, (end, kept, lets_go, expected)) in rows.into_iter().enumerate() {
+        let row = format!("row {at} {kept:?}");
+        let mut cancel = Cancel::pipe().expect("the cancel pipe opens");
+        let finished = Arc::new(Finished::default());
+        let (entered, entry) = mpsc::channel();
+        let freed = Arc::new(AtomicBool::new(false));
+        let ended = [Arc::new(AtomicBool::new(false)), Arc::default()];
+        let mut writers = Vec::new();
+        let mut reader = |kept, ended: &Arc<AtomicBool>| {
+            let (stream, writer) = io::pipe().expect("a pipe opens");
+            writers.extend((kept != Kept::InRead).then_some(writer));
+            let held = Held {
+                stream,
+                kept,
+                entered: entered.clone(),
+                freed: Arc::clone(&freed),
+                ended: Arc::clone(ended),
+            };
+            read_all(held, cancel.reader(), Arc::clone(&finished)).expect("a reader starts")
+        };
+        let readers = [reader(kept, &ended[0]), reader(Kept::Nowhere, &ended[1])];
+        if kept == Kept::InRead {
+            let entry = entry.recv_timeout(Duration::from_secs(30));
+            entry.unwrap_or_else(|_| panic!("{row}: the reader enters its read"));
+        }
+        let begun = Instant::now();
+        let mut readings = 0;
+        let now = || {
+            readings += 1;
+            match (readings, kept == Kept::Nowhere, lets_go) {
+                (1, _, _) | (_, true, _) => begun,
+                (2, false, true) => {
+                    freed.store(true, Ordering::SeqCst);
+                    while finished.count() < READERS {
+                        within_limit(begun, "the reader the case let go is counted");
+                    }
+                    begun + LEAVE - Duration::from_nanos(1)
+                }
+                (_, false, _) => begun + LEAVE,
+            }
+        };
+        let (done, returned) = mpsc::channel();
+        let returned = thread::scope(|scope| {
+            let (end, cut) = (end(), Duration::from_secs(1));
+            let (cancel, finished) = (&mut cancel, &*finished);
+            scope.spawn(move || {
+                done.send(cancelled(end, readers, cancel, finished, &argv, cut, now))
+            });
+            let returned = returned.recv_timeout(Duration::from_secs(30));
+            if returned.is_err() {
+                freed.store(true, Ordering::SeqCst);
+            }
+            returned
+        });
+        let left = kept == Kept::Nowhere || lets_go;
+        let joined = ended.each_ref().map(|ended| ended.load(Ordering::SeqCst));
+        let counted = finished.count();
+        freed.store(true, Ordering::SeqCst);
+        while !ended.iter().all(|ended| ended.load(Ordering::SeqCst)) {
+            within_limit(begun, "both reader threads end once the case lets them go");
+        }
+        let returned = returned.unwrap_or_else(|_| panic!("{row}: the call waits past its bound"));
+        assert_eq!(returned, expected, "{row}");
+        assert_eq!(joined[0], left, "{row}: the reader's thread at the return");
+        assert!(joined[1] || !left, "{row}: the second reader is joined");
+        assert_eq!(counted == READERS, left, "{row}: {counted} readers counted");
+        assert!(cancel.write.is_none(), "{row}: the cancel pipe is closed");
+        drop(writers);
+    }
 }
 
 #[test]

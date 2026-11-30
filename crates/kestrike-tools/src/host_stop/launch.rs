@@ -37,6 +37,12 @@ const READERS: usize = 2;
 /// block and running the thread.
 const EXIT_PAUSE: Duration = Duration::from_millis(1);
 
+/// The time `output` waits behind a cancel for its readers to end. A reader in its poll leaves at the
+/// cancel. A read and the close of a stream each take the pipe's lock in the kernel, which a process
+/// with a copy of the stream's write end holds across a write that stalls; a reader that waits for
+/// that lock past `LEAVE` can outlive `output`.
+const LEAVE: Duration = Duration::from_secs(2);
+
 /// `argv` follows `aws` on the command line; `retry` controls whether the AWS CLI applies its own
 /// retries.
 #[derive(Clone, Copy)]
@@ -171,12 +177,17 @@ fn run(
 /// `output` checks the disposition once at entry.
 ///
 /// Invariant: `output` returns with every reader thread it started joined and with its ends of the
-/// child's two pipes and of the cancel pipe closed. Once the child has started, `output` makes the
-/// cancel pipe and sets its two read ends of the child's pipes non-blocking. Each reader polls its
-/// stream beside the cancel pipe's read end and leaves once `output` cancels, whatever its stream does.
-/// The cut, a raised signal and a failed wait cancel, and `output` then joins both readers, so the join
-/// ends even if a descendant holds a stream open. `output` targets only the child, so the descendant
-/// can keep running. Once all copies of the stream's read end close, the descendant's next write fails.
+/// child's two pipes and of the cancel pipe closed, but for a reader held in the kernel past [`LEAVE`]
+/// behind a cancel. Once the child has started, `output` makes the cancel pipe and sets its two read
+/// ends of the child's pipes non-blocking. Each reader polls its stream beside the cancel pipe's read
+/// end and leaves its poll once `output` cancels, whatever its stream does. The cut, a raised signal
+/// and a failed wait cancel, and `output` then waits up to [`LEAVE`] on the monotonic clock for both
+/// readers to end. It joins them when both have ended. Otherwise it returns without a join, and a
+/// failure says that a reader did not end; an interruption carries its signal alone. A reader left
+/// behind owns its buffer, its stream's read end and a handle of the cancel pipe's read end, and
+/// closes them when it ends. `output` targets only the child, so a descendant that holds a stream
+/// can keep running. Once all copies of the stream's read end close, the descendant's next write
+/// fails.
 ///
 /// # Errors
 ///
@@ -230,8 +241,9 @@ pub fn output(
         Ok(err) => err,
         Err(error) => {
             let stopped = stop(&mut child, &mut cancel);
-            let _ = out.join();
-            return Err(no_answer(&unstopped(error, stopped)));
+            let reason = unstopped(error, stopped);
+            let left = left([out], &finished, Instant::now);
+            return Err(no_answer(&unleft(reason, left)));
         }
     };
     let waited = wait(
@@ -243,17 +255,22 @@ pub fn output(
         cut,
         Instant::now,
     );
-    if waited.is_err() {
-        cancel.close();
-    }
-    let (out, err) = (out.join(), err.join());
-    let status = waited.map_err(|end| match end {
-        Waited::Raised(raised) => Ended::Interrupted(raised),
-        Waited::Cut(stopped) => {
-            no_answer(&unstopped(format_args!("timed out after {cut:?}"), stopped))
+    let status = match waited {
+        Ok(status) => status,
+        Err(end) => {
+            let readers = [out, err];
+            return Err(cancelled(
+                end,
+                readers,
+                &mut cancel,
+                &finished,
+                argv,
+                cut,
+                Instant::now,
+            ));
         }
-        Waited::Failed(error) => no_answer(&error),
-    })?;
+    };
+    let (out, err) = (out.join(), err.join());
     let stdout = decoded(out).map_err(|error| no_answer(&error))?;
     let stderr = decoded(err).map_err(|error| no_answer(&error))?;
     let code = returncode(status);
@@ -276,6 +293,58 @@ fn unstopped(reason: impl fmt::Display, stopped: io::Result<()>) -> String {
         Ok(()) => reason.to_string(),
         Err(error) => format!("{reason}, and the child was not stopped: {error}"),
     }
+}
+
+/// `cancelled` builds the wait error for `output`. It closes `cancel` and calls [`left`] with the
+/// clock `now`. If [`left`] returns false, the timeout or wait-failure message reports a reader that
+/// did not end. An interruption carries its signal alone.
+fn cancelled(
+    end: Waited,
+    readers: [Reader; READERS],
+    cancel: &mut Cancel,
+    finished: &Finished,
+    argv: &[&str],
+    cut: Duration,
+    now: impl FnMut() -> Instant,
+) -> Ended {
+    cancel.close();
+    let left = left(readers, finished, now);
+    let reason = match end {
+        Waited::Raised(raised) => return Ended::Interrupted(raised),
+        Waited::Cut(stopped) => unstopped(format_args!("timed out after {cut:?}"), stopped),
+        Waited::Failed(error) => error.to_string(),
+    };
+    Ended::Failed(CallFailed::no_answer(argv, unleft(reason, left)))
+}
+
+/// Waits behind a cancel until `finished` counts every one of `readers`, joins them and returns true.
+/// It returns false, with no join, once the clock `now` reads [`LEAVE`] or more past its first
+/// reading while a reader is uncounted; dropping the handles lets that reader end by itself.
+fn left<const N: usize>(
+    readers: [Reader; N],
+    finished: &Finished,
+    mut now: impl FnMut() -> Instant,
+) -> bool {
+    let begun = now();
+    loop {
+        let seen = finished.count();
+        if seen >= N {
+            readers.into_iter().for_each(|reader| drop(reader.join()));
+            return true;
+        }
+        let rest = LEAVE.saturating_sub(now().saturating_duration_since(begun));
+        if rest.is_zero() {
+            return false;
+        }
+        finished.wait(seen, rest);
+    }
+}
+
+fn unleft(reason: String, left: bool) -> String {
+    if left {
+        return reason;
+    }
+    format!("{reason}, and a reader of the child's output did not end within {LEAVE:?}")
 }
 
 /// `program` selects the executable; the child receives `aws` as `argv[0]`. `command` uses the first
@@ -366,8 +435,9 @@ impl Finished {
 }
 
 /// Counts its reader as finished when the reader's thread drops it, at a return and at a panic alike.
-/// The thread drops it after the value it returns is whole, so a counted reader has read its stream's
-/// end, failed, panicked, or observed cancellation.
+/// The thread drops it after the value it returns is whole and its stream is closed, so a counted
+/// reader has read its stream's end, failed, panicked, or observed cancellation, and holds its stream
+/// no longer.
 struct Notice(Arc<Finished>);
 
 impl Drop for Notice {
@@ -475,15 +545,16 @@ impl Cancel {
 /// A thread that reads `stream` to its end. Before each read it blocks until the stream has bytes or
 /// its end to give or `cancelled` reports the call's cancel; from the cancel on the thread returns no
 /// bytes and drops the stream, which closes it. A read that would block, as on a non-blocking stream
-/// whose poll reported bytes that the read does not find, leads back to the poll. The thread counts
-/// itself in `finished` when it ends.
+/// whose poll reported bytes that the read does not find, leads back to the poll. The thread closes
+/// its stream and then counts itself in `finished`, at each of its ends.
 fn read_all(
-    mut stream: impl Read + AsFd + Send + 'static,
+    stream: impl Read + AsFd + Send + 'static,
     cancelled: Arc<PipeReader>,
     finished: Arc<Finished>,
 ) -> io::Result<Reader> {
     thread::Builder::new().spawn(move || {
         let _notice = Notice(finished);
+        let mut stream = stream;
         let mut bytes = Vec::new();
         let mut buffer = [0; 8192];
         while readable(stream.as_fd(), cancelled.as_fd())? {
