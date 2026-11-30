@@ -460,3 +460,12 @@ fn the_nearest_double_is_within_half_a_unit_of_the_exact_quotient() {
         );
     }
 }
+
+#[test]
+fn a_quotient_at_half_the_least_subnormal_rounds_to_0_and_one_above_it_to_the_least_subnormal() {
+    let half = Natural::from_u64(1).unwrap().shifted(191).unwrap();
+    let above = half.sum(&Natural::from_u64(1).unwrap()).unwrap();
+    assert_eq!(half.nearest(1, -1266).unwrap().to_bits(), 0);
+    assert_eq!(above.nearest(1, -1266).unwrap().to_bits(), 1);
+    assert_eq!(half.nearest(1, -1265).unwrap().to_bits(), 1);
+}

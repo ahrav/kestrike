@@ -173,10 +173,10 @@ impl Natural {
                 "the integer's quotient is by zero",
             )));
         }
-        let Some(&top) = self.limbs.last() else {
+        let Some(&highest) = self.limbs.last() else {
             return Ok(0.0);
         };
-        let length = self.limbs.len() as u64 * 64 - u64::from(top.leading_zeros());
+        let length = self.limbs.len() as u64 * 64 - u64::from(highest.leading_zeros());
         // `head` holds the top 128 bits of `self`, so `self` is `(head + rest) * 2^scale` with
         // `0 <= rest < 1`, and `rest` is 0 unless `inexact`.
         let (head, mut inexact, scale) = if length > 128 {
@@ -191,18 +191,22 @@ impl Natural {
         let scale = scale + i128::from(exponent);
         // `head >= 2¹²⁷` and `divisor < 2⁶⁴`, so `quotient` holds 64 bits or more and `dropped` is at
         // least 11.
-        let top = 127 - i128::from(quotient.leading_zeros()) + scale;
-        let mut least = (top - 52).max(-1074);
+        let leading = 127 - i128::from(quotient.leading_zeros()) + scale;
+        let mut least = (leading - 52).max(-1074);
         let dropped = least - scale;
-        let (mut mantissa, up) = if dropped >= 128 {
-            let half = dropped == 128 && quotient >> 127 == 1;
-            (0, half && (inexact || quotient != 1 << 127))
+        let (mut mantissa, up) = if dropped > 128 {
+            // `quotient < 2¹²⁸ <= 2^(dropped - 1)` is below half the least unit, so the value rounds to 0.
+            (0, false)
         } else {
-            let rest = quotient & ((1 << dropped) - 1);
-            let half = 1 << (dropped - 1);
-            let mantissa = (quotient >> dropped) as u64;
-            let up = rest > half || rest == half && (inexact || mantissa & 1 == 1);
-            (mantissa, up)
+            let guard = dropped - 1;
+            let mantissa = if dropped == 128 {
+                0
+            } else {
+                (quotient >> dropped) as u64
+            };
+            let half = quotient >> guard & 1 == 1;
+            let sticky = inexact || quotient & ((1 << guard) - 1) != 0;
+            (mantissa, half && (sticky || mantissa & 1 == 1))
         };
         mantissa += u64::from(up);
         if mantissa == 1 << 53 {
