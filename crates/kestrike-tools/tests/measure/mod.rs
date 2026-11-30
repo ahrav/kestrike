@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 //! The `measure-tape tape` command must reproduce `tape.jsonl` byte for byte for `workload.json` at
 //! seed 6.
 
@@ -71,7 +73,6 @@ fn draw(seed: u64, c: u64, i: u64) -> u64 {
     splitmix(splitmix((c << 40).wrapping_add(i)) ^ splitmix(seed))
 }
 
-#[cfg(target_os = "linux")]
 fn scratch() -> PathBuf {
     let parent = Path::new(env!("CARGO_TARGET_TMPDIR"));
     fs::create_dir_all(parent).expect("the build tree's temporary directory is made");
@@ -239,7 +240,6 @@ fn a_refused_workload_or_a_seed_outside_its_seeds_exits_1_with_no_output() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn the_read_limit_admits_a_file_at_one_mebibyte_and_refuses_one_byte_more() {
     let scratch = scratch();
@@ -269,7 +269,6 @@ fn the_read_limit_admits_a_file_at_one_mebibyte_and_refuses_one_byte_more() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn the_roots_open_flag_is_o_nonblock_on_the_target_of_this_build() {
     let root = read(&package().join("src/tools/measure_tape.rs"));
@@ -321,7 +320,6 @@ fn the_second_listed_seed_prints_its_own_tape() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_link_to_a_regular_workload_file_reads_as_its_target() {
     let scratch = scratch();
@@ -368,7 +366,6 @@ fn a_standard_output_open_for_reading_alone_exits_3_and_keeps_its_file() {
     assert_eq!(read(&path), before);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_workload_path_that_names_a_fifo_with_no_writer_exits_1_at_once() {
     use std::time::{Duration, Instant};
@@ -922,7 +919,6 @@ fn the_dependency_reading_refuses_each_manifest_form_it_leaves_unread() {
     assert_eq!(names, ["kestrike_tools", "foo_bar", "baz"]);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_directory_beside_the_sealed_files_fails_their_listing() {
     let dir = scratch();

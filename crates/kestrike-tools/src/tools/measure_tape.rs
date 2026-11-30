@@ -4,7 +4,8 @@
 //!
 //! `run` returns the exit status: 0 once `tape::write` has written and flushed the whole tape.
 //! The status is 1 for a workload file `run` cannot read or refuses, and for a seed outside `seeds`.
-//! The status is 2 for a usage fault. A run that exits 1 or 2 leaves standard output empty.
+//! The status is 2 for a usage fault and for a run on a system other than Linux. A run that exits 1
+//! or 2 leaves standard output empty.
 //! The status is 3 on an output error; standard output may then hold a partial tape.
 
 use std::ffi::OsString;
@@ -29,6 +30,10 @@ const USAGE: &str = "usage: measure-tape tape --workload FILE --seed N";
 
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let mut err = io::stderr();
+    if std::env::consts::OS != "linux" {
+        let _ = writeln!(err, "{NAME}: the tool runs on Linux alone");
+        return 2;
+    }
     let (path, seed) = match arguments(args) {
         Ok(found) => found,
         Err(reason) => {
