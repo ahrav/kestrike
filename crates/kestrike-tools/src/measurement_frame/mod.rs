@@ -1,6 +1,8 @@
 //! The rules over the warm-recovery measurement records.
 
+mod cell;
 pub(crate) mod child;
+mod columns;
 mod comparison;
 #[cfg(test)]
 pub(crate) mod edits_support;
@@ -30,6 +32,8 @@ mod values;
 mod vocabulary;
 
 pub use crate::hit_gate::{Kind, Refusal};
+pub use cell::{Summarized, judge_cell, platform_problem};
+pub use columns::{columns, frame_gaps, hardware_gaps, identity_values};
 pub use comparison::check_comparison;
 pub use floors::floor_kind;
 pub use gates::parent_gates;
