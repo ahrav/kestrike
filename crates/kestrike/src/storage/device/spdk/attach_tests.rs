@@ -7,7 +7,8 @@ use super::super::acceptance::{
     AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading, Mechanism,
     Observation, OwnershipReading, SupplyRefusal, SupplyVerdict,
 };
-use super::super::disk::{Disk, QuiesceStatus};
+use super::super::disk::{CommandToken, CompletionSink, Disk, DmaRange, QuiesceStatus};
+use super::super::geometry::DeviceRange;
 use super::super::identify::IdentifyRaw;
 use super::super::identify_fixture::{EBS, Fields, facts_sized};
 use super::super::identify_tests::{SERIAL, controller, namespace};
@@ -21,6 +22,7 @@ use super::disk_tests::{Call, SCRIPT, Scripted, calls, facts, namespace_handle};
 use super::limits::{LimitsError, NamespaceFacts};
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, NvmeBinding};
 use crate::native::{ArenaRegistration, Environment, Watchdog, registration_tests};
+use crate::storage::{PoolKind, ReservationCommand};
 
 pub(super) const CONFIG: SpdkConfig = SpdkConfig {
     queue_depth: 8,
@@ -2054,5 +2056,39 @@ fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
         "the captured controller page holds the namespace count the lookup is bounded by"
     );
     assert_eq!(disk.acceptance().verdicts(), ACCEPTED);
+    let mut disk = disk;
+    let reading = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let mut registering = arena.acquire(PoolKind::ReadResponse).unwrap();
+    disk.mark_verified(reading.range(4096).unwrap());
+    disk.mark_verified(registering.range(4096).unwrap());
+    let command = ReservationCommand::Register { new: own().key };
+    command.encode(&mut registering.bytes_mut()[..16]);
+    let read = DmaRange::new(reading.range(4096).unwrap().addr(), reading.offset(), 4096);
+    let register = DmaRange::new(
+        registering.range(4096).unwrap().addr(),
+        registering.offset(),
+        16,
+    );
+    // SAFETY: both buffers stay with their commands until the pick below returns their terminals.
+    unsafe {
+        disk.submit_read(
+            CommandToken::from_raw(1),
+            DeviceRange::new(0, 4096).unwrap(),
+            read,
+        )
+        .unwrap();
+        disk.submit_reservation(CommandToken::from_raw(2), command, register)
+            .unwrap();
+    }
+    let mut out = Vec::with_capacity(2);
+    disk.pick_completions(&mut CompletionSink::new(&mut out, 2));
+    assert_eq!(out.len(), 2);
+    let named: Vec<usize> =
+        SCRIPT.with_borrow(|script| script.submits.iter().map(|submit| submit.ns).collect());
+    assert_eq!(
+        named,
+        [namespace_handle(7); 2],
+        "the read and the reservation command name the handle the lookup of namespace 7 answered"
+    );
     stop(disk, registration);
 }
