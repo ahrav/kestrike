@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use super::super::AbortOnUnwind;
 use super::channel::{Call, Remote};
-use super::device::{Spdk, arena, authorities, bound, finish, no_iommu_allowed};
+use super::device::{Spdk, arena, authorities, bound, finish, no_iommu_allowed, unbound};
 use super::exercise::{
     Exercise, Scene, USAGE, clean, end_record, last_start, open_record, opening, record_name,
     serial_held, serve, start_record, started,
@@ -14,7 +14,7 @@ use super::measure::{
     Device, NODE_POLL, admit, bind, clock_us, device, kernel_read, manifest, persisted, release,
     tagged,
 };
-use super::owner::{OpenRecord, Opened, Refused, Shape, Storages, open};
+use super::owner::{OpenRecord, Opened, Shape, Storages, open};
 use super::pattern::Pattern;
 use super::record::Released;
 use super::rules::Opening;
@@ -120,6 +120,7 @@ fn refusal(code: &str) -> OpenRecord {
         session: None,
         owner_file: false,
         fallback: false,
+        unproven: false,
     }
 }
 
@@ -131,16 +132,19 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
     };
     let (mut lock, env) = match bound(dir, serial) {
         Ok(bound) => bound,
-        Err(Refused { code }) => {
-            noted(&refusal(&code));
+        Err(refused) => {
+            noted(&refusal(&refused.code));
             return false;
         }
     };
     let authorities = authorities(&mut lock, 2);
     let arena = match arena(shape, TestPlatform::linux()) {
         Ok(arena) => arena,
-        Err(Refused { code }) => {
-            noted(&refusal(&code));
+        Err(refused) => {
+            noted(&refusal(&refused.code));
+            if let Err(unfinished) = unbound(env) {
+                eprintln!("cell: {unfinished}");
+            }
             return false;
         }
     };
@@ -157,7 +161,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
         io: None,
     };
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, dir, shape, &storages);
+    let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || ());
     let served = match (tenure, noted(&record)) {
         (Some(tenure), true) => serve(
             &mut rig,

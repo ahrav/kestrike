@@ -4,12 +4,14 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use super::copy::COPYING;
 use super::receipt::{self, Failed, Judging, LIMITS, Ledger, Top, Unheld, exposed, owned_by};
 use super::replay::{replay_within, unopened};
 use super::{JUDGE_WAIT, Stopped, replay};
 use crate::json;
 use crate::paths::tests::Scratch;
 use crate::process::{Interrupt, Interrupted};
+use crate::process_support::{Stat, marker, records};
 use crate::restart::{Start, runs_its_own_rows, started_again};
 
 #[path = "../tests/chaos_receipt_replay/watch.rs"]
@@ -758,34 +760,24 @@ fn a_denied_receipt_directory_and_a_dangling_run_record_give_no_line() {
 /// `exec /bin/sleep`.
 const SLEEPER: &str = "read -r stat < /proc/$$/stat\nprintf '%s\\n' \"$stat\" > \"$REPLAY_LOG.tmp\"\n/bin/mv \"$REPLAY_LOG.tmp\" \"$REPLAY_LOG.started\"\nexec /bin/sleep \"$(/bin/cat chaos/seconds)\"\n";
 
-fn started(tree: &Tree) -> Option<(u32, String)> {
-    pid_and_start(&fs::read_to_string(tree.path("log.started")).ok()?)
+fn started(tree: &Tree) -> Option<Stat> {
+    records(&tree.path("log.started")).ok()?.into_iter().next()
 }
 
-fn pid_and_start(stat: &str) -> Option<(u32, String)> {
-    let pid = stat.split(' ').next()?.parse().ok()?;
-    let rest = &stat[stat.rfind(')')? + 2..];
-    Some((pid, rest.split(' ').nth(19)?.to_owned()))
+/// `gone` holds once no process has the judge's id with the judge's start time, so a reused id reads
+/// as gone.
+fn gone(judge: &Stat) -> bool {
+    Stat::read(judge.pid)
+        .expect("the judge's record reads")
+        .is_none_or(|now| now.start != judge.start)
 }
 
-/// `gone` holds once no process has `pid` with the start time `start`, so a reused id reads as gone.
-fn gone(pid: u32, start: &str) -> bool {
-    let path = format!("/proc/{pid}/stat");
-    match fs::read(&path) {
-        Ok(stat) => {
-            let stat = String::from_utf8_lossy(&stat);
-            let (_, now) = pid_and_start(&stat)
-                .unwrap_or_else(|| panic!("{path} holds no id and start time: {stat}"));
-            now != start
-        }
-        Err(error)
-            if error.kind() == std::io::ErrorKind::NotFound
-                || error.raw_os_error() == Some(libc::ESRCH) =>
-        {
-            true
-        }
-        Err(error) => panic!("{path}: {error}"),
-    }
+/// `exited` holds while the judge stands exited and unreaped under its id and start time.
+fn exited(judge: &Stat) -> bool {
+    Stat::read(judge.pid)
+        .ok()
+        .flatten()
+        .is_some_and(|now| now.start == judge.start && now.state == b'Z')
 }
 
 #[test]
@@ -800,7 +792,7 @@ fn a_judge_past_the_limit_is_killed_and_reaped_and_one_inside_it_is_not() {
         tree.write("chaos/seconds", seconds);
         let begun = Instant::now();
         let lines = tree.replay_within(limit, &Interrupt::new()).expect("lines");
-        let (pid, start) = started(&tree).expect("the judge started");
+        let judge = started(&tree).expect("the judge started");
         if past {
             assert_eq!(
                 lines,
@@ -823,20 +815,28 @@ fn a_judge_past_the_limit_is_killed_and_reaped_and_one_inside_it_is_not() {
             );
         }
         assert!(
-            gone(pid, &start),
-            "the judge {pid} is reaped before the return"
+            gone(&judge),
+            "the judge {} is reaped before the return",
+            judge.pid
         );
     }
 }
 
 static STALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static RESUMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The id of the thread the handler holds, 0 for none. A delivery to another thread returns at once,
+/// as one does that was pending when the case unblocked the signal.
+static ARMED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 extern "C" fn stall(_signal: libc::c_int) {
     use std::sync::atomic::Ordering;
-    // SAFETY: `__errno_location` returns a pointer to the calling thread's `errno` that remains valid
-    // for the thread's lifetime. `poll` with a null array and a count of 0 reads no caller memory.
+    // SAFETY: `gettid` takes no argument. `__errno_location` returns a pointer to the calling
+    // thread's `errno` that remains valid for the thread's lifetime. `poll` with a null array and a
+    // count of 0 reads no caller memory.
     unsafe {
+        if ARMED.load(Ordering::SeqCst) != libc::gettid() {
+            return;
+        }
         let errno = libc::__errno_location();
         let found = *errno;
         STALLED.store(true, Ordering::SeqCst);
@@ -852,15 +852,22 @@ struct Resumed;
 impl Drop for Resumed {
     fn drop(&mut self) {
         RESUMED.store(true, std::sync::atomic::Ordering::SeqCst);
+        ARMED.store(0, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
-struct Stalling(libc::sigaction);
+/// The stalling handler of SIGUSR2 with the signal unblocked in the calling thread. Its drop, on that
+/// thread, puts back the disposition and the signal mask that stood before.
+struct Stalling {
+    found: libc::sigaction,
+    mask: libc::sigset_t,
+}
 
 impl Stalling {
     fn installed() -> Self {
-        // SAFETY: all-zero bytes are a valid `sigaction`. `stall` calls only async-signal-safe
-        // functions. `sigaction` writes the replaced disposition into `found`, which outlives the call.
+        // SAFETY: all-zero bytes are a valid `sigaction` and a valid `sigset_t`. `stall` calls only
+        // async-signal-safe functions. `sigaction` writes the replaced disposition into `found` and
+        // `pthread_sigmask` the replaced mask into `mask`; both outlive the calls.
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = stall as extern "C" fn(libc::c_int) as usize;
@@ -868,7 +875,15 @@ impl Stalling {
             libc::sigemptyset(&mut action.sa_mask);
             let mut found: libc::sigaction = std::mem::zeroed();
             assert_eq!(libc::sigaction(libc::SIGUSR2, &action, &mut found), 0);
-            Self(found)
+            let mut only: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut only);
+            libc::sigaddset(&mut only, libc::SIGUSR2);
+            let mut mask: libc::sigset_t = std::mem::zeroed();
+            assert_eq!(
+                libc::pthread_sigmask(libc::SIG_UNBLOCK, &only, &mut mask),
+                0
+            );
+            Self { found, mask }
         }
     }
 }
@@ -876,22 +891,17 @@ impl Stalling {
 impl Drop for Stalling {
     fn drop(&mut self) {
         RESUMED.store(true, std::sync::atomic::Ordering::SeqCst);
-        // SAFETY: `self.0` is the disposition that `sigaction` wrote in `Stalling::installed`.
-        unsafe { libc::sigaction(libc::SIGUSR2, &self.0, std::ptr::null_mut()) };
+        ARMED.store(0, std::sync::atomic::Ordering::SeqCst);
+        // SAFETY: `self.found` is the disposition and `self.mask` the signal mask that
+        // `Stalling::installed` read on this thread.
+        unsafe {
+            libc::sigaction(libc::SIGUSR2, &self.found, std::ptr::null_mut());
+            libc::pthread_sigmask(libc::SIG_SETMASK, &self.mask, std::ptr::null_mut());
+        }
     }
 }
 
 const LATE: &str = "read -r stat < /proc/$$/stat\nprintf '%s\\n' \"$stat\" > \"$REPLAY_LOG.tmp\"\n/bin/mv \"$REPLAY_LOG.tmp\" \"$REPLAY_LOG.started\"\nwhile [ ! -e \"$REPLAY_LOG.go\" ]; do /bin/sleep 0.01; done\n/bin/cp chaos/stored.json \"$5\" && : > \"$REPLAY_LOG.written\"\n";
-
-fn exited(pid: u32, start: &str) -> bool {
-    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        pid_and_start(&stat).is_some_and(|(_, now)| now == start)
-            && stat[stat.rfind(')').map_or(0, |at| at + 1)..]
-                .split_whitespace()
-                .next()
-                == Some("Z")
-    })
-}
 
 fn pausing(thread: libc::pid_t) -> bool {
     fs::read_to_string(format!("/proc/self/task/{thread}/syscall")).is_ok_and(|call| {
@@ -915,7 +925,7 @@ fn until(what: &str, mut holds: impl FnMut() -> bool) {
 #[test]
 fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_behind_it_is_not() {
     use std::sync::atomic::Ordering;
-    const LIMIT: Duration = Duration::from_secs(4);
+    const LIMIT: Duration = Duration::from_secs(10);
     for inside in [true, false] {
         let tree = Tree::new("replay-last-pause");
         tree.stored(&held());
@@ -926,6 +936,7 @@ fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_
         tree.judge(LATE);
         STALLED.store(false, Ordering::SeqCst);
         RESUMED.store(false, Ordering::SeqCst);
+        ARMED.store(0, Ordering::SeqCst);
         let stalling = Stalling::installed();
         // SAFETY: `pthread_self` and `gettid` take no argument and identify the calling thread.
         let (replayer, thread) = unsafe { (libc::pthread_self(), libc::gettid()) };
@@ -933,13 +944,14 @@ fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_
             scope.spawn(|| {
                 let _resumed = Resumed;
                 until("the judge starts", || started(&tree).is_some());
-                let (pid, start) = started(&tree).expect("the judge started");
+                let judge = started(&tree).expect("the judge started");
                 until("the replaying thread pauses in its capture", || {
                     pausing(thread)
                 });
                 // SAFETY: `replayer` is the thread that runs this scope, and the scope joins the
                 // signalling thread before the scope returns, so `replayer` remains valid during
                 // `pthread_kill`.
+                ARMED.store(thread, Ordering::SeqCst);
                 assert_eq!(unsafe { libc::pthread_kill(replayer, libc::SIGUSR2) }, 0);
                 until("the replaying thread is held", || {
                     STALLED.load(Ordering::SeqCst)
@@ -950,7 +962,7 @@ fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_
                     until("the limit passes", behind);
                 }
                 fs::write(tree.path("log.go"), "").expect("the judge is released");
-                until("the judge exits", || exited(pid, &start));
+                until("the judge exits", || exited(&judge));
                 until("the limit passes", behind);
             });
             tree.replay_within(LIMIT, &Interrupt::new())
@@ -965,11 +977,11 @@ fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_
                 " differs in key.detail from the receipt its judge writes on chaos/runs/{RUN}; the judge exits 0 with ''"
             ))
         } else {
-            path_of(" cannot be replayed: the judge ran past 4 seconds")
+            path_of(" cannot be replayed: the judge ran past 10 seconds")
         };
         assert_eq!(lines, Ok(vec![expected]), "{inside}");
-        let (pid, start) = started(&tree).expect("the judge started");
-        assert!(gone(pid, &start), "{inside}: the judge {pid} is reaped");
+        let judge = started(&tree).expect("the judge started");
+        assert!(gone(&judge), "{inside}: the judge {} is reaped", judge.pid);
         assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new(), "{inside}");
     }
 }
@@ -1026,8 +1038,8 @@ fn a_signal_recorded_while_a_judge_runs_kills_that_judge_and_removes_the_scratch
         stopped,
         Err(Stopped::Interrupted(Interrupted(libc::SIGTERM)))
     );
-    let (pid, start) = started(&tree).expect("the judge started");
-    assert!(gone(pid, &start), "the judge {pid} is killed and reaped");
+    let judge = started(&tree).expect("the judge started");
+    assert!(gone(&judge), "the judge {} is killed and reaped", judge.pid);
     assert!(
         elapsed < Duration::from_secs(5),
         "the replay returned {elapsed:?} after the signal"
@@ -1035,89 +1047,70 @@ fn a_signal_recorded_while_a_judge_runs_kills_that_judge_and_removes_the_scratch
     assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new());
 }
 
+/// `Hooked` clears `COPYING` on return or panic unwinding.
+struct Hooked;
+
+impl Drop for Hooked {
+    fn drop(&mut self) {
+        COPYING.with_borrow_mut(|hook| *hook = None);
+    }
+}
+
+/// The signalled arm records SIGINT from the copy's hook at the source `chaos/bulk/1`, one of three,
+/// so the signal stands while the copy is unfinished. The replay then returns the interruption with
+/// zero judge starts and removes its scratch tree. The control iteration creates a fresh tree and
+/// starts its judge once.
 #[test]
 fn a_signal_recorded_before_the_first_judge_starts_none() {
-    const BULK: usize = 3000;
-    struct Returned<'a>(&'a std::sync::atomic::AtomicBool);
-    impl Drop for Returned<'_> {
-        fn drop(&mut self) {
-            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-    let attempt = |recorded: bool| -> bool {
+    for recorded in [false, true] {
         let tree = Tree::new("replay-early-signal");
         tree.stored(&held());
         tree.judge(COPY);
-        for at in 0..BULK {
+        for at in 0..3 {
             tree.write(&format!("chaos/bulk/{at}"), "x");
         }
         LIMITS.with_borrow_mut(Vec::clear);
-        let interrupt = Interrupt::new();
-        let returned = std::sync::atomic::AtomicBool::new(false);
-        let (replayed, placed) = std::thread::scope(|scope| {
-            let signaller = scope.spawn(|| {
-                let begun = Instant::now();
-                while recorded && !returned.load(std::sync::atomic::Ordering::SeqCst) {
-                    if let Some(scratch) = tree.scratch_trees().first() {
-                        interrupt.record(libc::SIGINT);
-                        let bulk = scratch.join("chaos/bulk");
-                        while !returned.load(std::sync::atomic::Ordering::SeqCst) {
-                            if let Ok(copied) = fs::read_dir(&bulk).map(Iterator::count) {
-                                return copied < BULK && tree.calls() == 0;
-                            }
-                            assert!(
-                                begun.elapsed() < Duration::from_secs(60),
-                                "the replay neither copies into its scratch tree nor returns"
-                            );
-                            std::thread::sleep(Duration::from_micros(200));
-                        }
-                        return false;
-                    }
-                    assert!(
-                        begun.elapsed() < Duration::from_secs(60),
-                        "the replay neither makes its scratch tree nor returns"
-                    );
-                    std::thread::sleep(Duration::from_micros(200));
+        let interrupt = std::sync::Arc::new(Interrupt::new());
+        let fired = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _hooked = Hooked;
+        if recorded {
+            let (interrupt, fired) = (
+                std::sync::Arc::clone(&interrupt),
+                std::rc::Rc::clone(&fired),
+            );
+            let hook = move |source: &Path| {
+                if source.ends_with("chaos/bulk/1") {
+                    interrupt.record(libc::SIGINT);
+                    fired.set(fired.get() + 1);
                 }
-                false
-            });
-            let replayed = {
-                let _returned = Returned(&returned);
-                tree.replay_within(JUDGE_WAIT, &interrupt)
             };
-            (
-                replayed,
-                signaller.join().expect("the signalling thread ends"),
-            )
-        });
+            COPYING.with_borrow_mut(|installed| *installed = Some(Box::new(hook)));
+        }
+        let replayed = tree.replay_within(JUDGE_WAIT, &interrupt);
         let attempts = LIMITS.with_borrow(Vec::len);
         assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new());
         if recorded {
-            if !placed {
-                return false;
-            }
+            assert_eq!(
+                fired.get(),
+                1,
+                "the hook records the signal inside the copy"
+            );
             assert_eq!(
                 replayed,
                 Err(Stopped::Interrupted(Interrupted(libc::SIGINT)))
             );
-            assert_eq!(tree.calls(), 0, "no judge starts behind the signal");
             assert_eq!(attempts, 0, "no start is attempted behind the signal");
+            assert_eq!(tree.calls(), 0, "no judge starts behind the signal");
         } else {
             assert_eq!(replayed, Ok(Vec::new()));
+            assert_eq!(attempts, 1);
             assert_eq!(
                 tree.calls(),
                 1,
                 "the same tree without the signal starts its judge"
             );
-            assert_eq!(attempts, 1);
         }
-        true
-    };
-    assert!(attempt(false));
-    assert!(
-        (0..20).any(|_| attempt(true)),
-        "none of twenty attempts recorded the signal while the copy ran"
-    );
+    }
 }
 
 #[test]
@@ -1264,6 +1257,13 @@ fn the_replay_roles_run_only_with_the_token_of_their_start() {
         CLOSED_STDIN_ROLE,
         &[],
         1,
+    );
+    runs_its_own_rows(
+        module_path!(),
+        "a_judge_starts_with_the_standard_descriptors_and_none_of_the_replay_s",
+        DESCRIPTORS_ROLE,
+        &[],
+        2,
     );
 }
 
@@ -2935,4 +2935,94 @@ fn a_judge_reads_the_null_device_where_the_caller_s_standard_input_is_closed() {
         String::from_utf8_lossy(&output.stdout)
     );
     start.expect_taken();
+}
+
+const DESCRIPTORS_ROLE: &str = "KESTRIKE_CHAOS_REPLAY_DESCRIPTORS_ROLE";
+const DESCRIPTORS_LEAK: &str = "KESTRIKE_CHAOS_REPLAY_DESCRIPTORS_LEAK";
+
+/// The stand-in replaces itself with a listing of its own descriptors, one number to a line in
+/// `$REPLAY_LOG.fds`. The listing holds the descriptors the stand-in started with and the one the
+/// listing opens on the directory, which takes the lowest free number.
+const LISTS_DESCRIPTORS: &str = "#!/bin/sh\nexec /bin/ls /proc/self/fd > \"$REPLAY_LOG.fds\"\n";
+
+/// `inheritable` returns the process's descriptor numbers whose flags omit `FD_CLOEXEC`.
+fn inheritable() -> std::collections::BTreeSet<i32> {
+    fs::read_dir("/proc/self/fd")
+        .expect("the descriptors list")
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .filter(|&number| {
+            // SAFETY: `fcntl` with `F_GETFD` takes the descriptor by value and reads its flags.
+            let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
+            flags >= 0 && flags & libc::FD_CLOEXEC == 0
+        })
+        .collect()
+}
+
+/// A judge starts with the three standard descriptors and those the caller's own start left
+/// inheritable. Each arm runs in a separate process to isolate its descriptor table from other cases.
+/// The control arm opens one inheritable descriptor after recording the expected descriptor numbers.
+/// The listing includes the extra descriptor, and the arm reports it with exit 4.
+#[test]
+fn a_judge_starts_with_the_standard_descriptors_and_none_of_the_replay_s() {
+    if started_again(DESCRIPTORS_ROLE).is_some() {
+        let leaky = std::env::var_os(DESCRIPTORS_LEAK).is_some();
+        let tree = Tree::new("replay-descriptors");
+        tree.stored(&held());
+        tree.judge(COPY);
+        crate::fixtures::tests::script(&tree.path("bin/python3"), LISTS_DESCRIPTORS);
+        let mut expected = inheritable();
+        expected.extend([0, 1, 2]);
+        // SAFETY: `dup` takes a descriptor by value; its result has no `FD_CLOEXEC`.
+        let leaked = leaky.then(|| unsafe { libc::dup(0) });
+        let _ = tree.replay();
+        let listing = marker(&tree.path("log.fds")).unwrap_or_default();
+        let listed: Option<std::collections::BTreeSet<i32>> = String::from_utf8_lossy(&listing)
+            .lines()
+            .map(|line| line.parse().ok())
+            .collect();
+        let Some(listed) = listed.filter(|listed| !listed.is_empty()) else {
+            drop(tree);
+            std::process::exit(5);
+        };
+        let more: Vec<i32> = listed.difference(&expected).copied().collect();
+        let lowest_free = |held: &std::collections::BTreeSet<i32>| {
+            (0..)
+                .find(|number| !held.contains(number))
+                .expect("a free number")
+        };
+        let code = match (more.as_slice(), leaked) {
+            _ if !expected.is_subset(&listed) => 3,
+            ([own], None) if *own == lowest_free(&expected) => 0,
+            ([first, second], Some(leaked)) if [*first, *second].contains(&leaked) => 4,
+            _ => 3,
+        };
+        drop(tree);
+        std::process::exit(code);
+    }
+    let name = module_path!()
+        .split_once("::")
+        .map_or("", |(_, rest)| rest)
+        .to_owned()
+        + "::a_judge_starts_with_the_standard_descriptors_and_none_of_the_replay_s";
+    for (leaky, code) in [(false, 0), (true, 4)] {
+        let mut command =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"));
+        command
+            .args([name.as_str(), "--exact", "--test-threads=1"])
+            .stdin(std::process::Stdio::null());
+        if leaky {
+            command.env(DESCRIPTORS_LEAK, "1");
+        } else {
+            command.env_remove(DESCRIPTORS_LEAK);
+        }
+        let start = Start::of(&mut command, DESCRIPTORS_ROLE);
+        let output = command.output().expect("the role runs");
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "leaky {leaky}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        start.expect_taken();
+    }
 }

@@ -13,8 +13,9 @@ fn a_file_is_published_whole_and_an_entry_of_another_kind_is_refused() {
     publish(dir, "record", b"one\n").unwrap();
     publish(dir, "record", b"two\n").unwrap();
     assert_eq!(read(dir, "record").unwrap().as_deref(), Some("two\n"));
-    assert!(remove(dir, "record").unwrap());
-    assert!(!remove(dir, "record").unwrap());
+    remove(dir, "record").unwrap();
+    assert_eq!(read(dir, "record").unwrap(), None);
+    remove(dir, "record").unwrap();
 
     std::fs::create_dir(dir.join("taken")).unwrap();
     assert!(publish(dir, "taken", b"x").is_err());

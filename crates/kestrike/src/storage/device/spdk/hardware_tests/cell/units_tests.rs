@@ -52,6 +52,7 @@ fn record(open: Opened) -> OpenRecord {
         session: Some(77),
         owner_file: false,
         fallback: false,
+        unproven: false,
     }
 }
 

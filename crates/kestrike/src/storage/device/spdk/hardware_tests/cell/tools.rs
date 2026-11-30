@@ -46,10 +46,14 @@ pub(crate) fn tool(
     name: &str,
     (clock, limit_us): Clock<'_>,
 ) -> Result<(i32, String), String> {
+    let first = clock();
+    if !first.is_some_and(|now| now < limit_us) {
+        return Err(format!("{name}: the limit passed ahead of its start"));
+    }
     let staged = inputs.state.join(format!(
         ".{name}.{}.{}.out",
         std::process::id(),
-        clock().unwrap_or(0)
+        first.unwrap_or(0)
     ));
     let out = OpenOptions::new()
         .write(true)
