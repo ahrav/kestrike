@@ -2,7 +2,6 @@
 //! Python file inside the checkout, and whether a ticket or a hand-off source matches the format
 //! required for its source kind.
 
-use std::collections::BTreeSet;
 use std::path::{Component, Path};
 
 use super::declarations::python_declarations;
@@ -22,9 +21,18 @@ use crate::text::{Text, text};
 /// of `sources` that declares the symbol. With `producer` set, `resolve` rejects test files and
 /// requires the Rust declaration to belong to the production build; a Rust producer is also test code
 /// where `parent_gates` finds every line that declares its module gated out of a build without
-/// `test`. A refusal of the read is the problem as its sentence stands, and a refusal of the lister,
-/// the Python child or `parent_gates` is the problem behind `source <path>`. When supplied, `content`
-/// provides the file bytes, and `target` supplies the resolved path.
+/// `test`. `resolve` uses the sentence of a read refusal unchanged as the problem, and prefixes a
+/// refusal of the lister, the Python child or `parent_gates` with `source <path>`.
+///
+/// When the caller supplies `target`, `resolve` uses it as the anchor's resolved path. Supplied
+/// `content` holds the bytes the caller read from that file. With `content` set to `None`, `resolve`
+/// reads the file and requires a regular file within the blob limit of `sources`.
+///
+/// Judging an anchor can start the Python command, the build of the lister and the lister through
+/// the runner of `python_declarations`, under its conditions: the call is each child's only waiter
+/// until the child is reaped, SIGCHLD stays at its default disposition or at a handler without
+/// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns. It can also start Git to list
+/// the tracked files.
 ///
 /// # Errors
 ///
@@ -79,26 +87,22 @@ pub fn resolve(
             )));
         }
     };
-    let below = target
-        .strip_prefix(sources.root())
-        .ok()
-        .filter(|below| {
-            below.components().next().is_some()
-                && below
-                    .components()
-                    .all(|part| matches!(part, Component::Normal(_)))
-        })
-        .ok_or_else(|| {
-            Refusal::fault(text!(
-                "the source ",
-                Text::from_os(target.as_os_str()).repr(),
-                " is not below the root"
-            ))
-        })?;
-    let parts: Vec<Text> = below
-        .components()
-        .map(|part| Text::from_os(part.as_os_str()))
-        .collect();
+    let parts: Option<Vec<Text>> = target.strip_prefix(sources.root()).ok().and_then(|below| {
+        below
+            .components()
+            .map(|part| match part {
+                Component::Normal(name) => Some(Text::from_os(name)),
+                _ => None,
+            })
+            .collect()
+    });
+    let parts = parts.filter(|parts| !parts.is_empty()).ok_or_else(|| {
+        Refusal::fault(text!(
+            "the source ",
+            Text::from_os(target.as_os_str()).repr(),
+            " is not below the root"
+        ))
+    })?;
     let tested = || text!("producer ", path, " is test code");
     if producer && test_code(&parts)? {
         return Ok(Some(tested()));
@@ -136,9 +140,13 @@ pub fn resolve(
             Ok(rows) => rows,
             Err(refusal) => return wrapped(refusal),
         };
+        let declared = scoped(symbol.as_bytes());
         let found = rows.iter().any(|row| {
             (*row.kind() == "variant") == variant
-                && names(symbol, row.text())
+                && match declared {
+                    None => row.text() == symbol,
+                    Some(declared) => unscoped(row.text().as_bytes(), |_| true) == Some(declared),
+                }
                 && (*row.build() == "production" || !producer)
         });
         if producer {
@@ -162,18 +170,10 @@ pub fn resolve(
     }
 }
 
-/// When `scoped(symbol.as_bytes())` returns `None`, `names` requires `name == symbol`. When `scoped`
-/// returns `Some(declared)`, `names` requires the bytes after `name`'s `pub ` or `pub(...) ` prefix
-/// to equal `declared`.
-fn names(symbol: &Text, name: &Text) -> bool {
-    match scoped(symbol.as_bytes()) {
-        None => name == symbol,
-        Some(declared) => unscoped(name.as_bytes(), |_| true) == Some(declared),
-    }
-}
-
 /// `scoped` returns `Some(suffix)` after `pub ` or `pub(scope) ` when the suffix is LF-free and any
-/// scope consists of one or more lowercase ASCII letters. Otherwise it returns `None`.
+/// scope consists of one or more lowercase ASCII letters. Otherwise it returns `None`. A row matches
+/// a scoped symbol where the bytes after the row's own `pub ` or `pub(...) ` prefix equal the suffix,
+/// and an unscoped symbol where the row's text equals it.
 fn scoped(symbol: &[u8]) -> Option<&[u8]> {
     unscoped(symbol, |scope| {
         !scope.is_empty() && scope.iter().all(u8::is_ascii_lowercase)
@@ -198,9 +198,10 @@ fn unscoped(text: &[u8], allowed: impl Fn(&[u8]) -> bool) -> Option<&[u8]> {
     rest.strip_prefix(b" ")
 }
 
+/// An object's keys are distinct, so equal counts and the presence of each of the distinct `keys`
+/// give the same keys.
 fn keyed(members: &Object, keys: &[&str]) -> bool {
-    let held: BTreeSet<&[u8]> = members.iter().map(|(key, _)| key.as_bytes()).collect();
-    held == keys.iter().map(|key| key.as_bytes()).collect()
+    members.iter().count() == keys.len() && keys.iter().all(|key| members.get(key).is_some())
 }
 
 /// `source_problem` returns the problem of one field source, or `None`: a producer names a production
@@ -291,7 +292,8 @@ fn labelled(labels: Option<&Value>) -> bool {
             let Value::Array(members) = values else {
                 return false;
             };
-            texts(values)
+            members.len() <= allowed.len()
+                && texts(values)
                 && members.iter().all(|value| {
                     matches!(value, Value::String(value) if allowed.iter().any(|known| *value == *known))
                 })

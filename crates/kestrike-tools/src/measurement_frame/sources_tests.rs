@@ -128,8 +128,10 @@ impl Planted {
     fn asked(&self, sources: &mut Sources, ask: &Object) -> Result<Option<String>, Refusal> {
         let source = ask.get("source").expect("an ask holds its source");
         let found = match ask.get("resolve") {
-            Some(Value::Object(direct)) => {
-                let producer = matches!(direct.get("producer"), Some(Value::Bool(true)));
+            None => source_problem(sources, source)?,
+            Some(direct) => {
+                let direct = members(direct);
+                let producer = flag(direct.get("producer").expect("a direct ask names producer"));
                 let content = word(direct.get("content")).as_bytes();
                 let target = match direct.get("target") {
                     Some(Value::Null) => None,
@@ -137,9 +139,15 @@ impl Planted {
                 };
                 resolve(sources, source, producer, Some(content), target.as_deref())?
             }
-            _ => source_problem(sources, source)?,
         };
         Ok(self.shown(found))
+    }
+}
+
+fn flag(value: &Value) -> bool {
+    match value {
+        Value::Bool(flag) => *flag,
+        other => panic!("a flag is a boolean, not {other:?}"),
     }
 }
 
@@ -165,7 +173,7 @@ fn answers(name: &str) {
         let label = word(tree.get("label"));
         let planted = planted(tree);
         let asks = items(tree.get("asks"));
-        let unrun = |ask: &Object| matches!(ask.get("unrun"), Some(Value::Bool(true)));
+        let unrun = |ask: &Object| ask.get("unrun").is_some_and(flag);
         let absent = planted.scratch.0.join("absent-cargo");
         let shown = absent.to_str().expect("a scratch path is UTF-8").to_owned();
         let mut sources = planted.sources(tree);
@@ -365,7 +373,10 @@ fn a_campaign_target_outside_the_root_is_a_fault() {
     assert_eq!(fault.kind(), Kind::Fault);
     assert_eq!(
         fault.sentence().to_string(),
-        format!("the source '{}' is not below the root", outside.display())
+        format!(
+            "the source {} is not below the root",
+            Text::from_os(outside.as_os_str()).repr()
+        )
     );
     let inside = planted.root.join("src/lib.rs");
     let found = resolve(&mut sources, &source, false, Some(content), Some(&inside));
@@ -374,27 +385,35 @@ fn a_campaign_target_outside_the_root_is_a_fault() {
 
 #[test]
 fn a_given_target_that_climbs_out_of_the_root_is_a_fault() {
-    let (planted, sources) = given();
-    let declaring = planted.scratch.0.join("declaring");
-    crate::fixtures::tests::script(
-        &declaring,
-        "#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf 'declared\\ndef real\\n'\n",
-    );
-    let mut sources = sources.with_python(declaring.into());
+    let (planted, mut sources) = given();
     let outside = planted.scratch.0.join("outside.py");
-    fs::write(&outside, "def real():\n    pass\n").expect("the file outside is written");
-    let climbing = planted.root.join("..").join("outside.py");
-    let content: &[u8] = b"def real():\n    pass\n";
-    let source = anchor("tool.py", "def real");
-    let fault = resolve(&mut sources, &source, false, Some(content), Some(&climbing))
-        .expect_err("a target that climbs out of the root faults");
-    assert_eq!(fault.kind(), Kind::Fault);
-    assert_eq!(
-        fault.sentence().to_string(),
-        format!("the source '{}' is not below the root", climbing.display())
-    );
     let inside = planted.root.join("tool.py");
-    let found = resolve(&mut sources, &source, false, Some(content), Some(&inside));
+    let content = fs::read(&inside).expect("the source is read");
+    fs::write(&outside, &content).expect("the file outside is written");
+    let source = anchor("tool.py", "def real");
+    for climbing in [
+        planted.root.join("..").join("outside.py"),
+        planted.root.join("src/../../outside.py"),
+        planted.root.join("src/../tool.py"),
+    ] {
+        let fault = resolve(
+            &mut sources,
+            &source,
+            false,
+            Some(&content),
+            Some(&climbing),
+        )
+        .expect_err("a target that climbs out of the root faults");
+        assert_eq!(fault.kind(), Kind::Fault);
+        assert_eq!(
+            fault.sentence().to_string(),
+            format!(
+                "the source {} is not below the root",
+                Text::from_os(climbing.as_os_str()).repr()
+            )
+        );
+    }
+    let found = resolve(&mut sources, &source, false, Some(&content), Some(&inside));
     assert_eq!(found.expect("a target below the root resolves"), None);
 }
 
