@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::process::{Command, Stdio};
 
@@ -592,6 +593,11 @@ fn a_fifo_and_a_directory_are_no_file_of_the_tree() {
     add_anchor(&control, "docs/pipe.rs", "one", None);
     holds(&control, &[]);
     assert_eq!(control.requests().len(), 10);
+    let mut control = Tree::new("fifo-text-control");
+    control.models("runner", &ALL);
+    fs::write(control.path("docs/pipe.txt"), "one\n").expect("the file is written");
+    add_anchor(&control, "docs/pipe.txt", "one", None);
+    holds(&control, &[]);
 }
 
 #[test]
@@ -726,6 +732,9 @@ fn a_mask_shorter_than_the_code_cuts_each_slice_at_its_end() {
 #[test]
 fn a_cited_path_with_a_lone_high_surrogate_is_no_file_of_the_tree() {
     let mut tree = Tree::new("high");
+    fs::create_dir(tree.path("crates")).expect("the crates directory is made");
+    let lossy = std::ffi::OsStr::from_bytes(b"crates/\xed\xa0\x80.rs");
+    fs::write(tree.root.join(lossy), "one\n").expect("the file of three bytes is written");
     let path = super::support::text(&["crates/", ".rs"], 0xd800);
     tree.change_row("CAbandon", |rows, at| {
         let mut anchor = Object::new();

@@ -239,6 +239,13 @@ impl Tree {
         let parent = path.parent().expect("a planted file has a directory");
         fs::create_dir_all(parent).expect("the planted file's directory is made");
         let planted = os(member(entry, "planted"));
+        assert!(
+            !planted
+                .as_encoded_bytes()
+                .windows(6)
+                .any(|window| window == b"<root>"),
+            "{name} plants the text that stands for the root"
+        );
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
