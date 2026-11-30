@@ -1719,6 +1719,57 @@ fn an_abandon_of_a_replaced_action_abandons_its_retry() {
     assert_eq!(gate.unreleased().count(), 0);
 }
 
+/// A retry that resumed in place stays unreleased under its `ResumedTwice` halt, so a `Resume` latches the halt again
+/// and a `Rollback` of another release id is refused until an `Abandon` releases the retry.
+#[test]
+fn a_retry_that_resumed_in_place_refuses_a_rollback_of_another_release_until_it_is_abandoned() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let action = first.admitted[0];
+    world.later(1);
+    world.entry(1).exit = exit(action.id, resumed());
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(100);
+    let retry = tick(&mut gate, &mut world, Vec::new()).admitted[0];
+    world.later(1);
+    world.entry(1).exit = exit(retry.id, resumed());
+    let halted = Some(Reason::ResumedTwice);
+    let latched = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!((latched.state, latched.reason), (State::Halted, halted));
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    assert_eq!(
+        (resumed.state, resumed.reason, gate.halt()),
+        (State::Halted, halted, halted)
+    );
+    world.later(1);
+    let rollback = Command::Rollback {
+        release: release(2, OLD),
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: OLD,
+            until_us: u64::MAX,
+        },
+    };
+    let busy = tick(&mut gate, &mut world, vec![rollback.clone()]);
+    assert_eq!(busy.decisions, [Decision::Refused(Reason::Busy)]);
+    assert_eq!((busy.state, busy.reason), (State::Halted, halted));
+    let ids: Vec<_> = gate.unreleased().map(|action| action.id).collect();
+    assert_eq!(ids, [retry.id]);
+    world.later(1);
+    let commands = vec![Command::Abandon { id: retry.id }, rollback];
+    let cleared = tick(&mut gate, &mut world, commands);
+    assert_eq!(cleared.decisions, [Decision::Accepted, Decision::Accepted]);
+    assert_eq!(gate.halt(), None);
+    let releases: Vec<_> = cleared.admitted.iter().map(Action::release).collect();
+    assert_eq!(releases, [Some(2)]);
+}
+
 #[test]
 fn a_canary_whose_shard_moved_before_full_evidence_holds_the_wave_as_moved() {
     let mut world = solo();
@@ -2606,6 +2657,45 @@ fn the_transfer_count_charges_each_reported_exit_once_and_no_exit_of_an_abandone
     let observation = world.observation();
     let flight = gate.flight(&observation);
     assert_eq!((flight.hosts, flight.transfers), (vec![host(1)], 0));
+}
+
+/// An abandon takes its action's host out of flight in the tick that takes it when the host holds no verified action
+/// of the installed release, although the host still owns shards with no evidence, and it takes the owner of an
+/// abandoned transfer out likewise. A reported exit in progress counts such a host again.
+#[test]
+fn an_abandoned_first_action_takes_its_host_out_of_flight_until_its_report_shows_an_exit() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    let id = first.admitted[0].id;
+    let observation = world.observation();
+    assert_eq!(gate.flight(&observation).hosts, [host(1)]);
+    world.later(20);
+    let abandoned = tick(&mut gate, &mut world, vec![Command::Abandon { id }]);
+    assert_eq!(abandoned.decisions, [Decision::Accepted]);
+    let observation = world.observation();
+    assert_eq!(
+        gate.flight(&observation).hosts,
+        [],
+        "host 1 owns shards 1 and 5 with no evidence of the release and holds no slot"
+    );
+    world.entry(1).exit = exit(id, ExitStatus::Draining);
+    let observation = world.observation();
+    assert_eq!(gate.flight(&observation).hosts, [host(1)]);
+    let mut world = World::new();
+    let mut gate = super::gate();
+    let command = handoff(&world, 1, 7);
+    tick(&mut gate, &mut world, vec![command]);
+    let observation = world.observation();
+    let flight = gate.flight(&observation);
+    assert_eq!((flight.hosts, flight.transfers), (vec![host(1)], 1));
+    world.later(1);
+    let commands = vec![Command::Abandon { id: operation(7) }];
+    tick(&mut gate, &mut world, commands);
+    let observation = world.observation();
+    let flight = gate.flight(&observation);
+    assert_eq!((flight.hosts, flight.transfers), (vec![], 0));
 }
 
 #[test]
