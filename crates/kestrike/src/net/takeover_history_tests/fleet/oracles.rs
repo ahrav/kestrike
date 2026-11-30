@@ -993,8 +993,10 @@ pub(crate) fn ended_entry_gone(versions: &[(u64, VolumeRecord)], host: Host) -> 
 }
 
 /// The host of the first committed version's live attach outside the roles of `record`, the shard record seeded
-/// with it: the third attach of a seeded volume. `None` unless that version is `record`'s active volume and holds
-/// exactly three live attaches, the owner's and the named standby's among them.
+/// with it: the third attach of a seeded volume. `None` unless `record` names a standby other than its owner and
+/// that version is `record`'s active volume and holds exactly three live attaches, the owner's and the standby's
+/// among them. A record that names its owner as its standby leaves two live attaches outside its roles, so it has
+/// no third attach; `ShardRecord::decode` refuses such a record, and a record built or edited in place can hold it.
 pub(crate) fn third_attach(versions: &[(u64, VolumeRecord)], record: &ShardRecord) -> Option<Host> {
     let (_, first) = versions.first()?;
     let standby = record.standby?;
@@ -1002,7 +1004,8 @@ pub(crate) fn third_attach(versions: &[(u64, VolumeRecord)], record: &ShardRecor
     let seeded = first.volume == record.active
         && live.len() == 3
         && live.contains(&record.owner)
-        && live.contains(&standby);
+        && live.contains(&standby)
+        && record.owner != standby;
     let third = live
         .into_iter()
         .find(|&host| host != record.owner && host != standby);
@@ -5516,4 +5519,79 @@ fn records_rerun(report: &super::Report) -> bool {
         records && served.is_some_and(|next| !returned(next))
     });
     rerun && report.hosts.refused_reruns > 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Config, hosts, run_shared};
+    use super::*;
+    use crate::failover::records::{AttachmentEvent, EventKind};
+
+    /// [`third_attach`] names H1 for the attach-closed run's seeded record of s2 over the committed history of its
+    /// volume, and no host once one premise fails: a history with no version, a record that names no standby, a
+    /// record whose active volume is another cell's, a record whose owner or whose standby holds no live attach of
+    /// the first version, a first version with a fourth live attach, and a record that names its owner as its
+    /// standby, which leaves two live attaches outside its roles.
+    #[test]
+    fn the_third_attach_stands_beside_the_live_attaches_of_the_owner_and_a_distinct_standby() {
+        let closed = run_shared(&Config::attach_closed(1)).expect("a run that ends");
+        let volume = closed.shards[hosts::ATTACH_CELL].placement.volume;
+        let versions = versions_of(&closed.evidence.volume_histories, volume);
+        let (_, records) = &closed.evidence.histories[hosts::ATTACH_CELL];
+        let record = records[0];
+        let h1 = Host::new(1002).expect("a host");
+        assert_eq!(third_attach(versions, &record), Some(h1));
+        let other = closed.shards[0].placement.volume;
+        assert_ne!(other, volume, "premise: s0 runs another volume");
+        let outside = Host::new(9_999).expect("a host");
+        let first = &versions[0].1;
+        assert_eq!(
+            first.live(outside),
+            None,
+            "premise: no attach of {outside:?}"
+        );
+        let attach = |event: &&AttachmentEvent| event.kind == EventKind::Attach;
+        let template = *first.events.iter().find(attach).expect("a live attach");
+        let mut crowded = versions.to_vec();
+        let fourth = AttachmentEvent {
+            seq: first.next,
+            host: outside,
+            ..template
+        };
+        crowded[0].1.events.push(fourth);
+        crowded[0].1.next += 1;
+        assert_eq!(crowded[0].1.live_hosts().count(), 4);
+        let unnamed = ShardRecord {
+            standby: None,
+            ..record
+        };
+        let elsewhere = ShardRecord {
+            active: other,
+            ..record
+        };
+        let unowned = ShardRecord {
+            owner: outside,
+            ..record
+        };
+        let unattached = ShardRecord {
+            standby: Some(outside),
+            ..record
+        };
+        let doubled = ShardRecord {
+            standby: Some(record.owner),
+            ..record
+        };
+        let cases = [
+            ("a history with no version", &versions[..0], record),
+            ("a record with no standby", versions, unnamed),
+            ("another active volume", versions, elsewhere),
+            ("an owner with no live attach", versions, unowned),
+            ("a standby with no live attach", versions, unattached),
+            ("a fourth live attach", crowded.as_slice(), record),
+            ("the owner named as the standby", versions, doubled),
+        ];
+        for (case, versions, record) in cases {
+            assert_eq!(third_attach(versions, &record), None, "{case}");
+        }
+    }
 }
