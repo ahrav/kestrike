@@ -138,6 +138,9 @@ impl Book {
             .open(dir.join(LEDGER))
             .map_err(failed)?;
         Self::locked(&file)?;
+        if file.metadata().map_err(failed)?.len() != 0 {
+            return Err("the ledger gained a writer during its creation".to_owned());
+        }
         let line = serde_json::to_string(header).map_err(|error| error.to_string())?;
         file.write_all(format!("{line}\n").as_bytes())
             .and_then(|()| file.sync_all())
@@ -186,6 +189,7 @@ impl Book {
                 .map_err(failed)?;
         }
         file.seek(SeekFrom::End(0)).map_err(failed)?;
+        file.sync_all().map_err(failed)?;
         state::sync_directory(dir).map_err(failed)?;
         let mut book = Self::over(file, ledger.header.keys);
         book.next = ledger.lines.len() as u64;
