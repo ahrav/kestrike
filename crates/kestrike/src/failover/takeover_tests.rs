@@ -2484,9 +2484,9 @@ fn standby_c() -> Restart<'static> {
 /// When A goes silent and the probers answer DEAD, C's detector nominates A's `(g, owner, E)`, and the nomination
 /// starts one takeover. At its first device call the device double reads the stored shard record naming C owner and
 /// no standby. After the run the stored shard record names C owner at `E + 1` with no standby and the same generation,
-/// active volume and spare, and the stored volume record remains unchanged. A replay of the nomination stops at
-/// `Check::Restart` before any device call, and `path.next` selects C's same-host restart. Only an observer that
-/// reports itself healthy and reads a trusted clock builds a takeover from the nomination.
+/// active volume and spare, and the stored volume record remains unchanged. Running the same `Takeover` again
+/// returns `Check::Restart` before any device call, and `path.next` selects C's same-host restart. Only an observer
+/// that reports itself healthy and reads a trusted clock builds a takeover from the nomination.
 #[test]
 fn a_nominated_host_loss_takes_over_the_retained_volume_and_never_flips() {
     let store = restart_tests::store(shard_record(), with_c());

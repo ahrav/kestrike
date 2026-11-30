@@ -437,7 +437,8 @@ Start a plant's scratch traces from the cluster profiles for a plant under
 a planted line, as a scratch trace at that line shows, and no other, with one
 exception. Leave out a profile with no passing run on the unpatched head at
 the default counts, such as `cluster-long`, when other expected profiles
-remain, and give the reason in the evidence sentence. The runner does not
+remain, and give the reason in the evidence sentence. An `expected` entry is
+a traced profile, a scripted history's among them. The runner does not
 sweep the head: a `no_pass` in the planted sweep blocks a miss, and a plant
 that lets such a profile pass could still miss. Give a plant that sweeps miss
 a `miss_cause` with one sentence of evidence and one of these causes:
