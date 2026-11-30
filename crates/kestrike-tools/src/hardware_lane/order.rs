@@ -686,7 +686,8 @@ fn acknowledged(
 /// differ by [`same`]; the first pair whose key matches a role decides its sections.
 ///
 /// A case acknowledges a readiness where its `ack` and `start` and the predecessor case's `start` and
-/// `ready` each hold their kind, the profile's name, their role, their case's `id` and the dependent
+/// `ready` each hold their kind, the profile's name, their role, their case's `id` (an absent `case`
+/// equals an absent `id`) and the dependent
 /// section's `episode`, every ordinal is an integer and no boolean, `acknowledges` is the `ready` ordinal,
 /// and the ordinals rise strictly from the predecessor's `start` through `ready` and `ack` to the case's
 /// `start`.
