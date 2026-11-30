@@ -428,7 +428,8 @@ fn kernel_read(host: &Host, serial: &str) -> Option<String> {
 fn release(serial: &str, binder: &Binder<SysfsKernel>, limit_us: u64) -> Released {
     let lock = OwnerLock::acquire(&binder.state_dir)
         .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))?;
-    let (instance, boot) = (binder.host.instance_and_boot()).ok_or("release: the host's identity")?;
+    let (instance, boot) =
+        (binder.host.instance_and_boot()).ok_or("release: the host's identity")?;
     admitted_volume(&lock, (&instance, &boot), serial)
         .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
     drop(lock);
