@@ -46,7 +46,7 @@ mod store;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
 
-pub use acceptance::{Judged, device_acceptance};
+pub use acceptance::{Judged, device_acceptance, names_mappings};
 pub use bound::{BoundConfig, SMOKE_BOUND, soak_bound};
 pub use receipt::open_receipt;
 pub use store::STORE_DIR;

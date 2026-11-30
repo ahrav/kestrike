@@ -409,6 +409,22 @@ fn acceptance(selector: &str, mappings: Option<&Path>) -> Output {
     command.output().unwrap()
 }
 
+#[test]
+fn the_acceptance_mode_exits_2_on_a_usage_error_when_standard_error_refuses_writes() {
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+        .env_clear()
+        .env("KESTRIKE_DEVICE_ACCEPTANCE", "2")
+        .stderr(full)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
 fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
     let mut names: Vec<_> = fs::read_dir(dir)
         .unwrap()
@@ -427,7 +443,11 @@ fn the_acceptance_mode_refuses_another_selector_value_and_a_missing_mappings_pat
     let before = entries(&dir);
     let mappings = dir.join("mappings");
     let notes = dir.join("notes");
+    let slashed = dir.join("mappings/");
+    let dotted = dir.join("mappings/.");
     for (selector, path) in [
+        ("1", Some(slashed.as_path())),
+        ("1", Some(dotted.as_path())),
         ("0", Some(mappings.as_path())),
         ("", Some(mappings.as_path())),
         ("yes", Some(mappings.as_path())),

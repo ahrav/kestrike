@@ -39,6 +39,7 @@ use super::certify::{self, disable_proven};
 use super::checks::{
     IdentityPart, disconnect_outcome, identity_matches, recorded_identity, refusal_for,
 };
+use super::connect::Inspected;
 use super::limits::{Limits, LimitsError};
 use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
@@ -474,6 +475,22 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// # Errors
     ///
     /// This method propagates all errors from [`connect_locked`](Self::connect_locked).
+    pub(crate) fn inspect(
+        host: &Host,
+        lock: &'l OwnerLock,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+        own: Pair,
+        limits: ReservationLimits,
+    ) -> Result<Inspected<'l, N>, SpdkAttachError> {
+        Self::connect_locked(host, lock, registration, config, (own, None), limits)
+            .map(Inspected::new)
+    }
+
+    /// # Errors
+    ///
+    /// As [`inspect`](Self::inspect).
+    #[cfg(test)]
     pub(crate) fn attach_without_authority(
         host: &Host,
         lock: &'l OwnerLock,
@@ -482,7 +499,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         own: Pair,
         limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
-        Self::connect_locked(host, lock, registration, config, (own, None), limits)
+        Self::inspect(host, lock, registration, config, own, limits).map(Inspected::into_disk)
     }
 
     /// Connects the controller the locked mappings file records under `own`. With `admitted`, the volume an attach
