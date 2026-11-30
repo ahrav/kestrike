@@ -155,7 +155,8 @@ fn the_run_roles_run_only_with_the_token_of_their_start() {
 
 /// A deadline ends the wait with no exit code, the stop ends the worker that ignores SIGTERM, and the
 /// loom judgment of a run with no exit code is a timeout. The group stands before the wait's first poll,
-/// and the deadline counts from before the start.
+/// and the deadline counts from before the start. The leader takes SIGTERM at its default action,
+/// whatever disposition this process inherited, so the stop's first signal ends it.
 #[test]
 fn a_deadline_ends_the_whole_process_group() {
     let scratch = Scratch::new("weaken-deadline");
@@ -167,12 +168,14 @@ fn a_deadline_ends_the_whole_process_group() {
         wait_for(&leader_file);
         worker.replace(Some(watched(&scratch.0, started)));
     };
+    let mut argv = words(&["/usr/bin/env", "--default-signal=TERM"]);
+    argv.extend(group(&scratch.0, false));
     let (code, seconds) = execute(
         &Launch {
             started: &on_start,
             ..Launch::new(&interrupt)
         },
-        &group(&scratch.0, false),
+        &argv,
         Path::new("."),
         None,
         Duration::from_secs(2),

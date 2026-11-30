@@ -15,7 +15,7 @@ use kestrike_tools::args::Parsed;
 use kestrike_tools::json::Value;
 use kestrike_tools::tools::mutants_diff::{self, INTERRUPT, Run};
 
-use crate::restart::{Start, started_again, without_token};
+use crate::restart::{Start, bounded, started_again, without_token};
 
 use super::fixture::{
     self, Fixture, HANGUP_PAUSE, MARKER_LIMIT, Plan, RUN_LIMIT, SOURCE, lib_rs, listed, two_mutants,
@@ -220,17 +220,21 @@ fn a_killed_runner_stops_the_tool() {
 }
 
 /// `start_window` starts this test executable again for the test `name` with `window` in [`ROLE`], in
-/// `cwd` with `env`, and fails the case unless that run passes.
+/// `cwd` with `env`, and fails the case unless that run passes within [`RUN_LIMIT`].
+/// The window starts with SIGTERM at its default action, whatever disposition this process inherited,
+/// so the handlers it installs record the signal it sends itself.
 /// The window must claim its start token for the case to pass.
 fn start_window(name: &str, window: &str, cwd: &Path, env: &fixture::Env) {
-    let mut command = Command::new(std::env::current_exe().expect("the test executable is known"));
+    let mut command = Command::new("/usr/bin/env");
     command
+        .arg("--default-signal=TERM")
+        .arg(std::env::current_exe().expect("the test executable is known"))
         .args(["--exact", name, "--nocapture", "--test-threads", "1"])
         .current_dir(cwd)
         .env_clear()
         .envs(fixture::with(env, &[(ROLE, OsStr::new(window))]));
     let start = Start::of(&mut command, STARTED);
-    let output = command.output().expect("the test executable starts");
+    let output = bounded(command, RUN_LIMIT);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let shown = format!(
         "{window}: {}\n{stdout}{}",
