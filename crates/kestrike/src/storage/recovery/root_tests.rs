@@ -587,3 +587,23 @@ fn roots_of_other_block_lengths_seal_and_decode_over_their_whole_block() {
         );
     }
 }
+
+/// Slot B's root of generation 7, root sequence 3, content incarnation 5 and the range `[9, 10)`, in 16,384-byte
+/// blocks over a sixteen-unit prefix at encoding version `0x8004`.
+const KIB16: &[u8] = include_bytes!("../../sim/fixtures/root-16k-unit-v8004.block");
+
+#[test]
+fn a_root_on_a_16_kib_unit_encodes_to_its_golden_bytes() {
+    let crc = Crc32c::detect();
+    let layout = Layout {
+        unit: 16384,
+        metadata_units: 16,
+    };
+    let mut bytes = vec![0xA5; 16384];
+    encode(crc, layout, FORMAT, &golden(9..10), Slot::B, &mut bytes);
+    assert_eq!(bytes, KIB16);
+    assert_eq!(
+        decode(crc, layout, KIB16, Slot::B),
+        Ok((FORMAT, golden(9..10)))
+    );
+}
