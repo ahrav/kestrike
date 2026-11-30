@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 
 use super::identify::{IdentifyFacts, TransferLimits};
 use super::identify_fixture::{
-    EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, PCIE_MAX_TRANSFER, facts,
+    EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, PCIE_MAX_TRANSFER, SECTORS, facts, facts_sized,
 };
 use super::profile::{
     AtomicsRefusal, DeriveRefusal, PersistenceProfile, ProfileRefusal, UnitSource,
@@ -31,8 +31,10 @@ struct Captured {
     namespace_max: u32,
 }
 
+/// The fixture spans [`SECTORS`] logical blocks of `1 << fields.lbads` bytes
+/// each. Changing `lbads` preserves the `SECTORS` count in NSZE and NCAP.
 fn digest(fields: Fields) -> String {
-    let facts = facts(fields);
+    let facts = facts_sized(fields, SECTORS * (1 << fields.lbads) / 512);
     let raw = facts.identify.raw();
     let mut hasher = Sha256::new();
     hasher.update(raw.controller());
