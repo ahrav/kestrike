@@ -546,12 +546,95 @@ fn a_stopping_and_a_stopped_driver_keep_the_device_lock_until_the_detach() {
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
+    SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
+    let undone = registration_tests::undone(registration);
+    assert!(!disk.detach(&undone), "the scripted detach is refused");
+    assert_eq!(
+        relocked(&setup, bdf),
+        Err(std::io::ErrorKind::WouldBlock),
+        "a refused detach keeps the device lock"
+    );
+    assert!(disk.detach(&undone));
     assert_eq!(
         relocked(&setup, bdf),
         Ok(()),
         "the detach released the lock"
     );
+
+    let bdf = "0000:5d:1f.6";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    SCRIPT.with_borrow_mut(|script| script.registers.clear());
+    let stopped = (0..4).any(|_| disk.quiesce() == crate::storage::QuiesceStatus::Stopped);
+    assert!(stopped, "the driver stops");
+    registration
+        .device_stopped(disk.stop_proof().unwrap())
+        .unwrap();
+    SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
+    assert!(!disk.detach(&registration_tests::undone(registration)));
+    drop(disk);
+    assert!(attached().contains(bdf));
+    assert_eq!(
+        relocked(&setup, bdf),
+        Err(std::io::ErrorKind::WouldBlock),
+        "a dropped stopped driver whose detach was refused keeps the device lock"
+    );
+}
+
+#[test]
+fn the_statement_follows_each_ready_read_of_a_running_driver() {
+    let bdf = "0000:5d:1f.7";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    ready_reads(1);
+    assert!(disk.single_reach().is_some(), "ready at this call");
+    assert!(
+        disk.single_reach().is_none(),
+        "the controller left ready while the driver runs"
+    );
+    ready_reads(1);
+    assert!(disk.single_reach().is_some(), "ready again at this call");
+    assert_eq!(device_commands(&calls()), 0);
+    finish(disk, registration);
+}
+
+#[test]
+fn an_unwind_between_the_connect_and_the_hold_keeps_the_device_lock() {
+    for (index, rollback) in [false, true].into_iter().enumerate() {
+        let bdf = format!("0000:5d:1f.{}", index + 4);
+        let setup = recorded_attach(1, Live::Recorded, &bdf);
+        SCRIPT.with_borrow_mut(|script| {
+            if rollback {
+                script.namespace_data = None;
+                script.detaching = Some(Box::new(|| panic!("planted in the rollback's detach")));
+            } else {
+                script.facts = None;
+            }
+        });
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            attach(&setup, &setup.lock, &mut registration).map(drop)
+        }));
+        assert!(
+            unwound.is_err(),
+            "the panic reaches the caller: {unwound:?}"
+        );
+        let log = calls();
+        assert!(log.contains(&Call::Connect), "{log:?}");
+        assert_eq!(log.contains(&Call::Detach), rollback, "{log:?}");
+        assert!(attached().contains(&bdf));
+        assert_eq!(
+            relocked(&setup, &bdf),
+            Err(std::io::ErrorKind::WouldBlock),
+            "an unwind with the controller attached keeps the device lock, rollback {rollback}"
+        );
+    }
 }
 
 #[test]

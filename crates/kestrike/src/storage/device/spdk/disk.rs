@@ -363,6 +363,24 @@ fn reserves(kind: DeviceKind) -> bool {
     mechanism(kind, Supply::Ownership) == Some(Mechanism::NvmeReservations)
 }
 
+/// `Custody` holds the device lock between the native connect and the driver's [`hold`](SpdkDisk::hold). Its drop,
+/// on a returned refusal or an unwind, keeps the lock held until the process exits while the attached set names
+/// `address`, and releases the lock once a rollback detach has removed the address.
+struct Custody<'a> {
+    device: Option<DeviceLock>,
+    address: &'a str,
+}
+
+impl Drop for Custody<'_> {
+    fn drop(&mut self) {
+        if let Some(device) = self.device.take()
+            && attached().contains(self.address)
+        {
+            std::mem::forget(device);
+        }
+    }
+}
+
 fn refusal(reason: RefusalReason, code: Option<i32>) -> SubmitRefusal {
     SubmitRefusal { reason, code }
 }
@@ -553,8 +571,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             attached().remove(&binding.bdf);
             return Err(SpdkAttachError::Connect);
         };
+        let mut custody = Custody {
+            device: Some(device),
+            address: &binding.bdf,
+        };
         // SAFETY: the controller is connected, no qpair or callback is registered on it yet, its address is marked attached, and `lock` is borrowed for `'l`, so no bind or release runs while the driver lives.
-        let configured = unsafe {
+        let mut disk = unsafe {
             Self::configured(
                 ctrlr,
                 binding.kind,
@@ -564,19 +586,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 own,
                 registration,
             )
-        };
-        let mut disk = match configured {
-            Ok(disk) => disk,
-            Err(error) => {
-                // A refused rollback detach leaves the controller attached and its address reserved, so the device
-                // lock stays held until the process exits.
-                if attached().contains(&binding.bdf) {
-                    std::mem::forget(device);
-                }
-                return Err(error);
-            }
-        };
-        disk.hold(device);
+        }?;
+        if let Some(device) = custody.device.take() {
+            disk.hold(device);
+        }
         Ok(disk)
     }
 }

@@ -126,11 +126,18 @@ fn a_single_reach_gate_ends_not_holder_for_a_pending_value_or_token_of_another_p
         authority.pending_fence = Some(Fenced::assumed_for(pair));
         authority
     };
+    let mut pending_under_a_foreign_token = ServingAuthority::fixture_pair_under(
+        super::gate_fixture::limits(),
+        crate::storage::next_session(),
+        other_key,
+    );
+    pending_under_a_foreign_token.pending_fence = Some(Fenced::assumed_for(own));
     let cases = [
         (pending(other_key), own),
         (pending(other_host), own),
         (ServingAuthority::fixture(), other_key),
         (ServingAuthority::fixture(), other_host),
+        (pending_under_a_foreign_token, own),
     ];
     for (authority, stated) in cases {
         let _gated = gated();
@@ -191,6 +198,38 @@ fn a_statement_that_ends_before_the_gate_step_refuses_unsupported_with_no_medium
         volume.metadata_outcome(),
         MetadataOutcome::Unfenced(GateRefusal::Unsupported)
     );
+    assert_eq!(medium(&control), 0);
+}
+
+#[test]
+fn a_standby_over_a_driver_that_states_neither_ends_unfenced_unsupported() {
+    let _gated = gated();
+    let (arena, storage) = (arena(), plain(2));
+    let (disk, control) = device_with(7, BUFFER);
+    let mut volume = attach_with(&storage, &arena, disk, ServingAuthority::fixture_standby());
+    assert!(volume.serving_token().is_none() && volume.authority.pending_fence.is_none());
+    ticks(&mut volume, &control, 8);
+    assert_eq!(
+        volume.metadata_outcome(),
+        MetadataOutcome::Unfenced(GateRefusal::Unsupported)
+    );
+    assert!(volume.metadata.fenced.is_none());
+    assert_eq!(medium(&control), 0);
+}
+
+#[test]
+fn a_single_reach_statement_is_judged_ahead_of_the_ungated_pass() {
+    assert!(UNGATED.get(), "premise: the ungated pass holds");
+    let (arena, storage) = (arena(), plain(2));
+    let (disk, control) = device_with(7, BUFFER);
+    control.state_single_reach(super::gate_fixture::foreign());
+    let mut volume = attach_with(&storage, &arena, disk, ServingAuthority::fixture());
+    ticks(&mut volume, &control, 8);
+    assert_eq!(
+        volume.metadata_outcome(),
+        MetadataOutcome::Unfenced(GateRefusal::NotHolder)
+    );
+    assert!(volume.metadata.fenced.is_none());
     assert_eq!(medium(&control), 0);
 }
 
@@ -267,6 +306,7 @@ fn the_simulated_disk_keeps_its_medium_closed_after_a_quiesce_or_a_foreign_admis
     let memory = DmaRange::new(std::ptr::NonNull::from(&mut page).cast(), 0, 4096);
     let device = DeviceRange::new(0, 4096).unwrap();
     let (mut disk, control) = single_reach();
+    let _ = disk.quiesce();
     let _ = disk.quiesce();
     assert!(disk.single_reach().is_none());
     disk.admit_medium(&Fenced::assumed_for(super::gate_fixture::own()));

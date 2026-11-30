@@ -153,7 +153,7 @@ thread_local! {
 
 /// `Ungated` restores the previous [`UNGATED`] value on drop, an assertion's unwinding included.
 #[cfg(test)]
-pub(crate) struct Ungated(bool);
+pub(crate) struct Ungated(bool, std::marker::PhantomData<*const ()>);
 
 #[cfg(test)]
 impl Drop for Ungated {
@@ -164,8 +164,9 @@ impl Drop for Ungated {
 
 /// Clears the test-only ungated pass on this thread until the returned guard drops.
 #[cfg(test)]
+#[must_use]
 pub(crate) fn gated() -> Ungated {
-    Ungated(UNGATED.replace(false))
+    Ungated(UNGATED.replace(false), std::marker::PhantomData)
 }
 
 /// Why the attach refused at its gate, with no medium command issued.
@@ -310,6 +311,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             return ReachArm::Unstated;
         };
         let own = reach.own();
+        let held = self.serving_token();
+        if held.is_some_and(|token| token.exhid != own.exhid || token.key != own.key) {
+            return ReachArm::Foreign;
+        }
         if let Some(pending) = &self.authority.pending_fence {
             return if pending.own() == own {
                 ReachArm::Pending
@@ -317,11 +322,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 ReachArm::Foreign
             };
         }
-        match self.serving_token() {
-            Some(token) if token.exhid == own.exhid && token.key == own.key => {
+        match held {
+            Some(_) => {
                 Fenced::single_reach(&reach, own).map_or(ReachArm::Foreign, ReachArm::Minted)
             }
-            Some(_) => ReachArm::Foreign,
             None => ReachArm::Wait,
         }
     }
