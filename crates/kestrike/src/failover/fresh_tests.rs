@@ -1941,6 +1941,129 @@ fn fresh_crash_after_acquire_restarts_at_epoch_four() {
     assert_eq!(shard_now(&store), shard_record(2));
 }
 
+/// An Acquire that ends with no device status refuses the fresh attempt with the own target as its flip, and a step
+/// with no completion by its deadline ends the same way, so the refusal does not say whether the card took the
+/// command. With the reservation as the refusal left it nobody holds, and the restart refuses `Unheld` at its
+/// Report #1 with no flip and no self preempt (NO-HOLDER-HOLD). With the own pair the holder, as the card leaves it
+/// when it takes the Acquire after the deadline, the restart's Report #1 admits the own pair, and its self preempt
+/// and Report #2 follow.
+#[test]
+fn an_acquire_that_ends_with_no_status_holds_at_restart_unless_the_card_took_it() {
+    for taken in [false, true] {
+        let store = store(shard_record(0), volume_record());
+        let log = Log::default();
+        let mut card = Card {
+            fail: Some("acquire"),
+            ..Card::new(&log)
+        };
+        let mut local = records(&log);
+        assert_eq!(
+            run(&store, &mut plane(), &mut local, &mut card).map(drop),
+            Err(Refused {
+                check: Check::Acquire(Failed(None)),
+                flip: Some(own_target()),
+            }),
+            "taken {taken}: the refusal carries no device status"
+        );
+        assert_eq!(*log.borrow(), FULL[..5], "taken {taken}");
+        assert_eq!(shard_now(&store), shard_record(1), "taken {taken}");
+        if taken {
+            for entry in &mut card.entries {
+                entry.holder = entry.pair == own();
+            }
+            card.rtype = 2;
+        }
+        card.fail = None;
+        log.borrow_mut().clear();
+        let restarted = restart_run(&store, &local, &mut card);
+        if taken {
+            let restarted = restarted.expect("the own pair holds");
+            assert_eq!(
+                *log.borrow(),
+                ["start", "ready", "host", "report", "preempt", "report"]
+            );
+            assert_eq!(restarted.session().epoch().get(), 4);
+            assert_eq!(shard_now(&store), shard_record(2));
+        } else {
+            let refused = restarted.expect_err("nobody holds");
+            assert_eq!(
+                (refused.check, refused.flip, refused.recovery),
+                (restart::Check::Unheld, None, Some(own_target()))
+            );
+            assert_eq!(
+                *log.borrow(),
+                ["start", "ready", "host", "report"],
+                "no self preempt"
+            );
+            assert_eq!(shard_now(&store), shard_record(1), "no bump");
+        }
+    }
+}
+
+/// Runs the fresh path with a pair of another host taking the reservation behind the `loss` step and the `fail` step,
+/// when given, ending with no status, and requires the refusal `check` with the own target as its flip. The restart
+/// that follows must refuse `NotHolding(ForeignHolder)` with the same flip after its Report #1, with no self preempt
+/// and no bump.
+fn asked_again_behind_another_holder(loss: &'static str, fail: Option<&'static str>, check: Check) {
+    let store = store(shard_record(0), volume_record());
+    let log = Log::default();
+    let mut card = Card {
+        loss: Some(loss),
+        fail,
+        ..Card::new(&log)
+    };
+    let mut local = records(&log);
+    assert_eq!(
+        run(&store, &mut plane(), &mut local, &mut card).map(drop),
+        Err(Refused {
+            check,
+            flip: Some(own_target()),
+        }),
+        "{loss}"
+    );
+    card.loss = None;
+    card.fail = None;
+    log.borrow_mut().clear();
+    let refused = restart_run(&store, &local, &mut card).expect_err("another pair holds");
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (
+            restart::Check::NotHolding(NotSole::ForeignHolder),
+            Some(own_target()),
+            None
+        ),
+        "{loss}"
+    );
+    assert_eq!(
+        *log.borrow(),
+        ["start", "ready", "host", "report"],
+        "{loss}: no self preempt"
+    );
+    assert_eq!(shard_now(&store), shard_record(1), "{loss}: no bump");
+}
+
+/// An Acquire that ends in a Reservation Conflict leaves another pair the holder: a pair of another host took the
+/// reservation behind the fresh path's host ID or its Register. The fresh path refuses `Acquire` with that status and
+/// the own target as its flip. The restart's Report #1 then shows the unrecorded holder, so the restart refuses
+/// `NotHolding(ForeignHolder)` with the same flip and no self preempt: it repeats the request while the holder
+/// stands.
+#[test]
+fn an_acquire_that_met_another_holder_is_asked_again_by_the_restart() {
+    let conflict = Check::Acquire(Failed(Some(DeviceStatus::Nvme(RESERVATION_CONFLICT << 1))));
+    for step in ["host", "register"] {
+        asked_again_behind_another_holder(step, None, conflict.clone());
+    }
+}
+
+/// A Register that ends with no status, behind a host ID step after which a pair of another host took the
+/// reservation, refuses the fresh attempt as `Register` with the own target as its flip: the refusal does not say that
+/// another pair holds. The restart's Report #1 shows that holder and repeats the request, as after an Acquire that
+/// met it.
+#[test]
+fn a_register_refused_behind_another_holder_is_asked_again_by_the_restart() {
+    asked_again_behind_another_holder("host", Some("register"), Check::Register(Failed(None)));
+}
+
 #[test]
 fn fresh_reservation_loss_before_the_boundary_refuses_and_retires() {
     let conflict = Check::Acquire(Failed(Some(DeviceStatus::Nvme(RESERVATION_CONFLICT << 1))));

@@ -1167,6 +1167,41 @@ fn a_below_floor_spare_is_refused_at_attach_replay_and_flip() {
     assert!(store.0.borrow().flips.is_empty());
 }
 
+/// [`Reconciler::retire`] reads the record of the shard it is given and no other. Under the volume's own shard it
+/// refuses `Named` and writes nothing. Under another shard, whose record does not name the volume, it writes the
+/// retired state of a volume that its own shard's record still names active. A caller's proof that no shard names
+/// the volume is therefore a read of every shard record, not the refusal.
+#[test]
+fn retire_judges_only_the_shard_it_is_given() {
+    let store = world();
+    let other = crate::net::ownership::Shard::new(8).unwrap();
+    client(&store)
+        .create_shard(ShardRecord {
+            shard: other,
+            active: vol("vol-0f9"),
+            ..empty()
+        })
+        .unwrap();
+    let mut reconciler = reconciler(&store);
+    let active = record().active;
+    let held = stored_volume(&store, active);
+    assert!(held.state < VolumeState::Retired);
+    assert_eq!(
+        reconciler.retire(sid(), active).map(drop),
+        Err(ReconcileError::Named)
+    );
+    assert_eq!(stored_volume(&store, active), held);
+    reconciler
+        .retire(other, active)
+        .expect("the given shard's record does not name the volume");
+    assert_eq!(stored_volume(&store, active).state, VolumeState::Retired);
+    assert_eq!(
+        stored(&store).1.active,
+        active,
+        "the volume's own shard record still names it active"
+    );
+}
+
 /// Retirement refuses a volume the shard record names active, or spare before its removal, and writes nothing;
 /// a spare's removal admits only its own tenure and the spare role.
 #[test]

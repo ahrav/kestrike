@@ -1,6 +1,7 @@
 //! A JSON reader that preserves document order, the writers [`text`], [`text_sorted`], [`dump`],
-//! [`line`], [`line_sorted`], [`indented`], [`indented_in_order`], [`indented_by`] and
-//! [`indented_unescaped`], and the [`Integer`] of at most [`MAX_INTEGER_DIGITS`] digits,
+//! [`line`], [`line_sorted`], [`indented`], [`indented_in_order`], [`indented_by`],
+//! [`indented_by_nonfinite`] and [`indented_unescaped`], and the [`Integer`] of at most
+//! [`MAX_INTEGER_DIGITS`] digits,
 //! which adds, steps down by one and sums without passing that bound.
 //!
 //! Beyond strict JSON, [`parse`] takes `NaN`, `Infinity` and `-Infinity` as non-finite floats, reads a float
@@ -16,8 +17,8 @@
 //! repeated key or the values read before a refusal, is dropped with calls on each of its levels.
 //! The compact writers write non-finite floats as `NaN`,
 //! `Infinity` and `-Infinity`, which strict JSON readers refuse.
-//! [`indented_in_order`] and [`indented_unescaped`] write non-finite floats as `NaN`, `Infinity` and
-//! `-Infinity`. [`indented`] returns `Err(NonFinite)` for these values.
+//! [`indented_in_order`], [`indented_by_nonfinite`] and [`indented_unescaped`] write non-finite floats
+//! as `NaN`, `Infinity` and `-Infinity`. [`indented`] returns `Err(NonFinite)` for these values.
 
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
@@ -984,6 +985,12 @@ pub fn indented_by(value: &Value, width: u8) -> Result<String, NonFinite> {
     Ok(reindented(&indented(value)?, width))
 }
 
+/// `indented_by_nonfinite` uses the layout of [`indented_by`] and writes a non-finite float as `NaN`,
+/// `Infinity` or `-Infinity`, as Python's `json.dumps(value, indent=width, sort_keys=True)` writes it.
+pub fn indented_by_nonfinite(value: &Value, width: u8) -> String {
+    reindented(&written(value, Layout::SORTED_NONFINITE), width)
+}
+
 /// The input uses two spaces per nesting level. JSON strings escape line breaks, so leading spaces on
 /// each line belong to the indentation.
 fn reindented(two: &str, width: u8) -> String {
@@ -1114,6 +1121,10 @@ impl Layout {
     const SORTED_UNESCAPED: Self = Self {
         finite_only: false,
         ascii: false,
+        ..Self::SORTED
+    };
+    const SORTED_NONFINITE: Self = Self {
+        finite_only: false,
         ..Self::SORTED
     };
     const IN_ORDER: Self = Self {

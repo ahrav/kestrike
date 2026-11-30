@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 8 |
+| Revision | 9 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission and every admitted action released only on its evidence. |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -46,8 +46,9 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   controller supplies a current one. `moved` holds while the canary's shard record names another owner or
   another generation than the canary's before its full evidence, until a `Start` of another release id replaces
   the canary's release; and, for a resumed action whose record moved, until an `Abandon` of that action. `Halted`
-  latches until `Resume` or an admitted `Rollback`, and the tick latches it again when its cause still stands
-  after the `Resume`. An `Abandon` releases an unreleased action only: it does not end the halt of a restart that
+  latches until `Resume` or a `Rollback` the gate installs (`Gate::start`; a repeat of the installed release under
+  its authorization, and a rollback of an earlier color of it, read `Accepted` and keep the halt), and the tick
+  latches it again when its cause still stands after the `Resume`. An `Abandon` releases an unreleased action only: it does not end the halt of a restart that
   already read basic evidence, which ends by a `Resume` once the fault has cleared or the restart reads full
   evidence, or once another release id is installed. An action whose owner resumes in place again on its one
   retry halts `resumed-twice`.

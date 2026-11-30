@@ -1228,23 +1228,40 @@ fn pinned_seal(files: &Files) -> String {
     hex(&Sha256::digest(&files["injection/collected.json"]))
 }
 
-fn tool_image() -> String {
-    let shown = output_quiet(Command::new("rustup").arg("show")).expect("rustup starts");
-    let shown = String::from_utf8(shown.stdout).expect("rustup writes UTF-8");
-    let hosts: Vec<&str> = shown
-        .lines()
-        .filter_map(|line| line.strip_prefix("Default host: "))
-        .collect();
-    let [host] = hosts[..] else {
-        panic!("rustup names one default host: {shown}");
-    };
-    let binary = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/tools")
-        .join(host)
-        .join("debug/kestrike-tools");
-    hex(&Sha256::digest(
-        std::fs::read(&binary).expect("the binary is read"),
-    ))
+/// `fresh_image` returns the freshly built `gameday-judge` executable's SHA-256 digest, which the tool prints
+/// under `--identity` even when a missing `--evidence` path causes exit status 2.
+fn fresh_image() -> String {
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    std::fs::create_dir_all(&target).expect("the target directory stands");
+    let scratch = Scratch(crate::scratch::own_dir(
+        &target,
+        "gameday-export-image",
+        0o700,
+    ));
+    let top = scratch.0.canonicalize().expect("the scratch resolves");
+    let build = top.join("build");
+    std::fs::create_dir(&build).expect("the build directory is made");
+    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+    let output = output_quiet(
+        Command::new("bash")
+            .arg(&launcher)
+            .arg("--fresh-build")
+            .arg(&build)
+            .args(["gameday-judge", "--identity", "--evidence"])
+            .arg(top.join("absent"))
+            .arg("--record")
+            .arg(top.join("record.json"))
+            .env_remove("BASH_ENV"),
+    )
+    .expect("bash starts the launcher");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    let printed = String::from_utf8(output.stdout).expect("the tool writes UTF-8");
+    printed
+        .strip_prefix("sha256 ")
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .unwrap_or_else(|| panic!("the tool prints its image: {printed:?}: {stderr}"))
+        .to_owned()
 }
 
 /// The readiness judge admits a GD-2 run record on the seal its inputs entry pins and on the game-day judge's own
@@ -1254,10 +1271,17 @@ fn tool_image() -> String {
 fn the_readiness_admission_confirms_the_exports_record_on_its_pinned_seal_and_the_judges_rerun() {
     let files = export(&root_one());
     let pinned = pinned_seal(&files);
-    let admitted = admission(files.clone(), |_| {}, &pinned, false);
+    let (admitted, image) = std::thread::scope(|scope| {
+        let image = scope.spawn(fresh_image);
+        let admitted = admission(files.clone(), |_| {}, &pinned, false);
+        let image = image
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+        (admitted, image)
+    });
     assert_eq!(
         admitted,
-        json!({"refused": null, "doubt": null, "image": tool_image()})
+        json!({"refused": null, "doubt": null, "image": image})
     );
     let admitted = admission(files, |_| {}, &pinned, true);
     assert_eq!(admitted["refused"], Value::Null, "{admitted:#}");
