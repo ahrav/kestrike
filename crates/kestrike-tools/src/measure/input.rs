@@ -45,7 +45,9 @@ pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
             let meta = file.metadata()?;
             regular(meta.file_type())?;
             if meta.len() > limit {
-                return Ok(usize::try_from(meta.len()).unwrap_or(usize::MAX));
+                return Err(io::Error::other(format!(
+                    "the file is longer than {limit} bytes"
+                )));
             }
             file.take(limit.saturating_add(1)).read_to_end(&mut bytes)
         });
