@@ -151,29 +151,43 @@ often it is declared. The lookup counts the declarations among a
 module's items: the file's top and the bodies of the inline modules that
 stand there. An inline module keeps the walk in its file, and its children
 load from the directory its name adds; a file ends the inline prefix. A
-module that nothing declares directly inside an entered inline module
-ends the walk in the file it stands in, unless the tokens of a macro
-declare it as a file. The tokens of a macro invocation that stands among
-the items of the same inline modules, and of a `macro_rules!` definition
-in this file that such an invocation names, name each module they hold
-behind `mod`, and
-declare it as a file where a `;` follows its name or where the brace
-group behind its name holds a `mod` and a name ahead of a `;`. A
-definition that holds `mod $` in that form declares so every name that
-nothing declares under its invocation's inline modules. A name the
-tokens hold stands for a module of that name, of a name equal to it once
-U+212A reads as `K`, and of any name outside ASCII where it is one. A
-macro defined in another file, and an invocation inside a function body
-or another block of code, name none. The lookup gives no model source
-for a module sought in a module file that defines a `macro_rules!` whose
-tokens hold `mod`,
+macro invocation that starts an item of the module the walk stands in,
+the file's top or the body of an entered inline module, is opaque: it may
+declare a module that the file's tokens do not show. An invocation is a
+name, `!` and a group, whatever path names it (`a!`, `a::b!`,
+`::core::a!`, `$crate::a!`), and it starts an item where its path opens
+the module's entries or stands behind a `;`, a group of any bracket or a
+doc comment, so behind an outer attribute it starts an item. Behind any
+other token it stands inside an item, as in `const X: T = m!();`,
+`type A = m!();` and `impl Tr for m!() {}`. An invocation inside a
+function body or another block of code is no item of the module, and a
+`macro_rules!` definition is no invocation: the lookup reads no
+definition. An item invocation is cleared where its own tokens hold no
+`mod` at any depth and its path, written out in full, is
+`::core::compile_error`, the one path of the lookup's list; every other
+item invocation is opaque, `thread_local!`, `include!` and a macro of
+the file among them. A module counted once is followed only where every
+item invocation of the module the walk stands in is cleared. A module
+that nothing declares directly inside an entered inline module ends the
+walk in the file it stands in where every item invocation of that inline
+module is cleared, or where one alone is opaque and its own tokens hold,
+at any depth, `mod`, the module's name and directly a brace group in
+which every `mod` stands before a name and a brace group, and hold `mod`
+and that name in no other form. A name the tokens hold stands for a
+module of that name, of a name equal to it once U+212A reads as `K`, and
+of any name outside ASCII where it is one. Three things the lookup does
+not decide: it evaluates no `cfg`, so an invocation counts under any
+condition; it takes an invocation whose tokens hold `mod name { .. }` to
+emit that inline module; and it reads no attribute or derive macro on an
+item. The lookup gives no model source
+for a module counted once beside an opaque item invocation of the module
+the walk stands in, for one nothing declares under an inline module
+beside opaque item invocations other than the one above,
 for a module counted other than once, for one whose path attribute holds
 an escape, for one with a direct path attribute whose value is other than
 one unsuffixed string literal, for one whose first direct path attribute
 follows a `cfg_attr` path to another target, for one whose declarations
-spell their first direct path attributes two ways, for one counted once
-that the tokens of a macro name, for one nothing declares that they
-declare as a file,
+spell their first direct path attributes two ways,
 for a name holding `/`, for a name outside ASCII where the file declares
 another such name beside it or one equal to it once U+212A reads as `K`,
 and for a file below an inline module that a path attribute names or

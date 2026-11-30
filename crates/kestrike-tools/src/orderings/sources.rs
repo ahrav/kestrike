@@ -403,6 +403,18 @@ enum Reach {
     Arguments,
 }
 
+/// One macro invocation that starts an item of a module.
+struct Invocation {
+    /// True where its path stands on [`CLEARED`] and its tokens hold no `mod`.
+    cleared: bool,
+    /// Each name its tokens hold directly behind `mod`, at any depth, and whether a brace group
+    /// follows the name in which every `mod` stands before a name and a brace group.
+    modules: Vec<(String, bool)>,
+}
+
+/// The macro paths, each written out in full, whose invocation declares no module.
+const CLEARED: [&str; 1] = ["::core::compile_error"];
+
 /// The declarations, macros and path attributes of one module file's tokens.
 #[derive(Default)]
 struct Declarations {
@@ -415,9 +427,9 @@ struct Declarations {
     attributes: usize,
     /// The groups whose direct entries hold an inner path attribute; `None` stands for the top.
     inner: BTreeSet<Option<usize>>,
-    in_macros: BTreeMap<String, bool>,
-    /// True where the tokens of a `macro_rules!` definition hold the keyword `mod`.
-    defines: bool,
+    /// Under each module's inline prefix, joined by `::` and empty for the top, the macro
+    /// invocations that start an item of that module.
+    invocations: BTreeMap<String, Vec<Invocation>>,
 }
 
 fn keyword(source: &str, entry: &Entry, word: &str) -> bool {
@@ -426,11 +438,6 @@ fn keyword(source: &str, entry: &Entry, word: &str) -> bool {
 
 fn folded(name: &str) -> String {
     name.replace('\u{212a}', "K")
-}
-
-fn hold(held: &mut BTreeMap<String, bool>, prefix: &[String], name: &str, filed: bool) {
-    let names: Vec<&str> = prefix.iter().map(String::as_str).chain([name]).collect();
-    *held.entry(folded(&names.join("::"))).or_default() |= filed;
 }
 
 fn sign(source: &str, entry: &Entry, sign: &str) -> bool {
@@ -455,6 +462,40 @@ fn macro_tokens(source: &str, items: &[(usize, &Entry)], at: usize) -> Option<us
     let rules = name == "macro_rules" && entry(2).and_then(|entry| ident(source, entry)).is_some();
     let group = if rules { 3 } else { 2 };
     bracket(entry(group)?).map(|_| at + group)
+}
+
+/// The path of the macro invocation whose name stands at `at` in `items`, where the invocation
+/// starts an item: the path opens `items` or stands behind a `;`, a group or a doc comment. The path
+/// runs through the `::`-joined names ending at `at` and includes any `::` or `$` that stands
+/// directly before the first of them.
+fn item_path(source: &str, items: &[(usize, &Entry)], at: usize) -> Option<String> {
+    let entry = |at: usize| items[at].1;
+    let mut start = at;
+    while start >= 2
+        && sign(source, entry(start - 1), "::")
+        && ident(source, entry(start - 2)).is_some()
+    {
+        start -= 2;
+    }
+    if start >= 1
+        && ["::", "$"]
+            .iter()
+            .any(|lead| sign(source, entry(start - 1), lead))
+    {
+        start -= 1;
+    }
+    let starts = start.checked_sub(1).is_none_or(|before| {
+        let before = entry(before);
+        sign(source, before, ";")
+            || bracket(before).is_some()
+            || matches!(before.kind(), Token::DocComment)
+    });
+    starts.then(|| {
+        items[start..=at]
+            .iter()
+            .map(|(_, entry)| &source[entry.range()])
+            .collect()
+    })
 }
 
 /// Whether the attribute whose bracket group is `group` names `path`: its first entry is `path`, or
@@ -675,8 +716,6 @@ fn declarations(
         named.then_some((inner, group))
     };
     let mut found = Declarations::default();
-    let mut defined: BTreeMap<&str, Vec<(&str, bool)>> = BTreeMap::new();
-    let mut invoked: Vec<(&str, Vec<String>)> = Vec::new();
     let mut groups: Vec<(Option<usize>, Vec<String>, Reach)> =
         vec![(None, Vec::new(), Reach::Items)];
     while let Some((group, prefix, reach)) = groups.pop() {
@@ -692,43 +731,50 @@ fn declarations(
                         .take_while(|&index| entries[index].range().start < *close)
                         .filter(|&index| live(&entries[index]))
                         .collect();
-                    let mods: Vec<(&str, Range<usize>, bool)> = inside
-                        .iter()
-                        .filter_map(|&index| {
+                    if held == at + 2
+                        && reach == Reach::Items
+                        && let Some(path) = item_path(source, &items, at)
+                    {
+                        let mods: Vec<usize> = inside
+                            .iter()
+                            .copied()
+                            .filter(|&index| keyword(source, &entries[index], "mod"))
+                            .collect();
+                        let named = |index: usize| {
                             let level = entries[index].group();
                             let beside = |at: usize| {
                                 entries
                                     .get(index + at)
                                     .filter(|entry| entry.group() == level)
                             };
-                            let next =
-                                beside(1).filter(|_| keyword(source, &entries[index], "mod"))?;
-                            let variable = sign(source, next, "$");
-                            let name = if variable { "$" } else { ident(source, next)? };
-                            let last = beside(2 + usize::from(variable));
-                            let filed = last.is_some_and(|last| sign(source, last, ";"));
-                            Some((name, last.map_or(0..0, Entry::range), filed))
-                        })
-                        .collect();
-                    let named = mods.iter().map(|(name, body, filed)| {
-                        let within = |(_, at, filed): &(&str, Range<usize>, bool)| {
-                            *filed && body.start < at.start && at.end <= body.end
+                            let name = beside(1).and_then(|entry| ident(source, entry))?;
+                            let body =
+                                beside(2).filter(|entry| bracket(entry) == Some(Bracket::Brace));
+                            Some((name, body.map(Entry::range)))
                         };
-                        (*name, *filed || mods.iter().any(within))
-                    });
-                    if held == at + 2 && reach == Reach::Items {
-                        invoked
-                            .extend(ident(source, items[at].1).map(|name| (name, prefix.clone())));
-                        for (name, filed) in named.filter(|(name, _)| *name != "$") {
-                            hold(&mut found.in_macros, &prefix, name, filed);
-                        }
-                    } else if held == at + 3
-                        && let Some(name) = ident(source, items[at + 2].1)
-                    {
-                        defined.entry(name).or_default().extend(named);
+                        let loose: Vec<usize> = mods
+                            .iter()
+                            .filter(|&&index| named(index).and_then(|(_, body)| body).is_none())
+                            .map(|&index| entries[index].range().start)
+                            .collect();
+                        let modules = mods
+                            .iter()
+                            .filter_map(|&index| {
+                                let (name, body) = named(index)?;
+                                let inline = body.is_some_and(|body| {
+                                    let next = loose.partition_point(|&at| at < body.start);
+                                    loose.get(next).is_none_or(|&at| at >= body.end)
+                                });
+                                Some((name.to_owned(), inline))
+                            })
+                            .collect();
+                        let invocation = Invocation {
+                            cleared: mods.is_empty() && CLEARED.contains(&path.as_str()),
+                            modules,
+                        };
+                        let module = found.invocations.entry(prefix.join("::")).or_default();
+                        module.push(invocation);
                     }
-                    let module = |&index: &usize| keyword(source, &entries[index], "mod");
-                    found.defines |= held == at + 3 && inside.iter().any(module);
                     let marked = inside.iter().any(|&index| {
                         let entry = &entries[index];
                         if keyword(source, entry, "mod") {
@@ -789,11 +835,6 @@ fn declarations(
             }
         }
     }
-    for (name, prefix) in &invoked {
-        for &(module, filed) in defined.get(name).into_iter().flatten() {
-            hold(&mut found.in_macros, prefix, module, filed);
-        }
-    }
     found.items.sort_by_key(|declaration| declaration.start);
     found.macros.sort_by_key(|(_, tokens, _)| tokens.start);
     Ok(found)
@@ -813,8 +854,7 @@ struct Modules {
     undecided: BTreeSet<String>,
     names: BTreeSet<String>,
     moved: bool,
-    in_macros: BTreeMap<String, bool>,
-    defines: bool,
+    invocations: BTreeMap<String, Vec<Invocation>>,
     recorded: BTreeMap<String, String>,
     bare: BTreeSet<String>,
     kin: BTreeMap<String, Vec<Spelling>>,
@@ -981,8 +1021,7 @@ fn modules(
             "{module} holds a path attribute the scope rule cannot read"
         )));
     }
-    found.in_macros = read.in_macros;
-    found.defines = read.defines;
+    found.invocations = read.invocations;
     Ok(found)
 }
 
@@ -1089,24 +1128,31 @@ pub fn module_file(
                 }
                 return Ok(None);
             }
-            if declared.undecided.contains(&key) || declared.defines {
+            if declared.undecided.contains(&key) {
                 return Ok(None);
             }
             let bare = declared.bare.contains(&key);
-            let among = folded(&head);
-            let held = declared
-                .in_macros
-                .range(among.clone()..)
-                .map_while(|(name, filed)| Some((name.strip_prefix(&among)?, *filed)))
-                .filter(|(name, _)| alike(name))
-                .map(|(_, filed)| filed)
-                .reduce(|any, filed| any || filed);
-            let marked = declared.in_macros.get(&format!("{among}$")) == Some(&true);
+            let invocations = declared
+                .invocations
+                .get(&prefix.join("::"))
+                .map_or(&[][..], Vec::as_slice);
+            let opaque = invocations
+                .iter()
+                .filter(|invocation| !invocation.cleared)
+                .count();
+            let forms = || {
+                invocations
+                    .iter()
+                    .flat_map(|invocation| &invocation.modules)
+                    .filter(|(name, _)| alike(name))
+            };
+            let emitted =
+                opaque == 1 && forms().next().is_some() && forms().all(|(_, inline)| *inline);
             match places.len() + usize::from(bare) + usize::from(inline.is_some()) {
-                0 if !prefix.is_empty() && held != Some(true) && !marked => {
+                0 if !prefix.is_empty() && (opaque == 0 || emitted) => {
                     return Ok(Some((path, text)));
                 }
-                1 if held.is_none() => {}
+                1 if opaque == 0 => {}
                 _ => return Ok(None),
             }
             names = rest;
