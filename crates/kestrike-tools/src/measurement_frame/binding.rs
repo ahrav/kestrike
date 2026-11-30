@@ -1,6 +1,7 @@
-//! The binding of the hit gate's judgment to a measurement campaign's hosts and runs: [`hit_gate`]
-//! returns H's campaign-level result and the samples digests the judgment admitted, each bound to
-//! one run, workload, phase and client instance; [`demote`] adds reasons to such a result.
+//! The binding of the hit gate's judgment to a measurement campaign's hosts and runs:
+//! [`hit_gate()`] returns H's campaign-level result and the samples digests the judgment admitted,
+//! each bound to one run, workload, phase and client instance; [`demote`] adds reasons to such a
+//! result.
 //!
 //! A digest binds only from a run at arm B outside a null block of a decided cell whose every role
 //! but `toolchain` and `dependencies` ran on an admitted host, and only where the receipt's
@@ -14,7 +15,7 @@ use super::vocabulary::GATE_PROVENANCE;
 use crate::hit_gate::{self, Arm, Counts, Lane, ObligationIds, Position, Refusal, parse, schedule};
 use crate::json::{Object, Value};
 use crate::python;
-use crate::text::{Text, text};
+use crate::text::{Piece, Text, text};
 
 /// The gate's judgment, called with the arguments of [`hit_gate::judge`] in its order.
 pub(super) type Judge<'j> = dyn Fn(
@@ -34,49 +35,44 @@ struct Host<'h> {
     instance: &'h Text,
 }
 
-/// Values under text keys in first-insertion order. A key keeps its place when its value is
-/// replaced, and a taken value leaves an empty slot.
-struct Keyed<V> {
-    order: Vec<(Text, Option<V>)>,
-    at: HashMap<Text, usize>,
+/// The runs that carry one samples digest, and that digest's binding.
+#[derive(Default)]
+struct Carried {
+    runs: Vec<Text>,
+    bound: Option<Value>,
 }
 
-impl<V> Keyed<V> {
-    fn new() -> Self {
-        Self {
-            order: Vec::new(),
-            at: HashMap::new(),
-        }
-    }
+/// `seen` holds each digest of `at` once, in the order of its first carrying run.
+struct Digests<'r> {
+    seen: Vec<&'r Text>,
+    at: HashMap<&'r Text, Carried>,
+}
 
-    fn slot(&mut self, key: &Text) -> &mut Option<V> {
-        let at = *self.at.entry(key.clone()).or_insert_with(|| {
-            self.order.push((key.clone(), None));
-            self.order.len() - 1
-        });
-        &mut self.order[at].1
-    }
-
-    fn take(&mut self, key: &Text) -> Option<V> {
-        let at = *self.at.get(key)?;
-        self.order[at].1.take()
-    }
-
-    fn into_entries(self) -> impl Iterator<Item = (Text, V)> {
-        self.order
-            .into_iter()
-            .filter_map(|(key, value)| Some((key, value?)))
+impl<'r> Digests<'r> {
+    fn slot(&mut self, digest: &'r Text) -> &mut Carried {
+        self.at.entry(digest).or_insert_with(|| {
+            self.seen.push(digest);
+            Carried::default()
+        })
     }
 }
 
-fn object_of<'v>(value: &'v Value, what: &Text) -> Result<&'v Object, Refusal> {
+/// A receipt cell whose `verdict` and `reasons` the summary has read.
+struct Cell<'r> {
+    key: &'r Text,
+    label: Text,
+    members: &'r Object,
+    verdict: &'r Value,
+}
+
+fn object_of(value: &Value, what: impl Piece) -> Result<&Object, Refusal> {
     match value {
         Value::Object(members) => Ok(members),
         _ => Err(Refusal::fault(text!(what, " is not an object"))),
     }
 }
 
-fn member<'v>(object: &'v Object, key: &str, what: &Text) -> Result<&'v Value, Refusal> {
+fn member<'v>(object: &'v Object, key: &str, what: impl Piece) -> Result<&'v Value, Refusal> {
     object
         .get(key)
         .ok_or_else(|| Refusal::fault(text!(what, " holds no ", key)))
@@ -103,9 +99,9 @@ fn inconclusive(reason: Text) -> (Value, Object) {
 /// A fault where `result` is not an object, holds no `reasons`, or holds `reasons` that
 /// [`python::iterated`] cannot iterate.
 pub fn demote(result: &Value, reasons: &[Text]) -> Result<Value, Refusal> {
-    let what = Text::from("the result");
-    let members = object_of(result, &what)?;
-    let own = python::iterated(member(members, "reasons", &what)?)
+    let what = "the result";
+    let members = object_of(result, what)?;
+    let own = python::iterated(member(members, "reasons", what)?)
         .ok_or_else(|| Refusal::fault(Text::from("the result's reasons are not iterable")))?;
     let mut all = own.into_owned();
     all.extend(reasons.iter().cloned().map(Value::String));
@@ -127,7 +123,8 @@ pub fn demote(result: &Value, reasons: &[Text]) -> Result<Value, Refusal> {
 ///
 /// `reference` is the campaign's `hit_gate` member, where `None` and null name no file. `commit` is
 /// the campaign's commit, `hosts` the object [`super::admit_hosts`] returns, `document` the
-/// manifest, which the judgment checks, and `ids`, `lane` and `judge_sha256` the arguments
+/// manifest, which the judgment checks, `manifest_sha256` the SHA-256 of the manifest's bytes, which
+/// the judgment takes as its digest, and `ids`, `lane` and `judge_sha256` the arguments
 /// [`hit_gate::judge`] takes. `document` must satisfy the JSON reader's nesting limit of
 /// [`crate::json::MAX_DEPTH`] levels, as [`hit_gate::judge`] requires of it.
 ///
@@ -139,6 +136,20 @@ pub fn demote(result: &Value, reasons: &[Text]) -> Result<Value, Refusal> {
 /// [`canonical`], `gate` with each name of [`GATE_PROVENANCE`] (null where the receipt lacks it)
 /// and each cell's `verdict` and `reasons`, and the receipt's `handoff` where it holds one. Where
 /// the binding finds reasons, [`demote`] appends them and sets `verdict`.
+///
+/// The binding takes the receipt's order on trust and checks only the count of a decided cell's
+/// runs against its schedule: a cell key is `workload/phase/share`, a decided cell lists its runs in
+/// the order [`hit_gate::schedule`] gives under the receipt's `seed`, the key's workload, phase and
+/// integer share and the protocol's `null_blocks`, `blocks` and `repeats`, one `identity` holds for
+/// every run of a cell, and arm B of a non-null block runs the candidate. The client role is the
+/// first role of the qualification's `interface.roles`, in document order, whose cases hold its
+/// `cell`.
+///
+/// A receipt of another candidate binds no run and adds its reason. A cell with a role other than
+/// `toolchain` and `dependencies` on an instance that no admitted host names binds none of its runs
+/// and adds a reason for that role. A digest that two or more runs of the receipt carry binds none,
+/// and adds its reason only where a run would bind it. An admitted client host whose clock is not
+/// `trusted` adds its reason and leaves the cell's runs bound.
 ///
 /// # Errors
 ///
@@ -174,7 +185,6 @@ pub fn hit_gate(
     )
 }
 
-/// `hit_gate_by` is [`hit_gate`] with the gate's judgment taken as `judge`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn hit_gate_by(
     reference: Option<&Value>,
@@ -195,12 +205,13 @@ pub(super) fn hit_gate_by(
         }
         Some(reference) => reference,
     };
-    let what = Text::from("hit-gate campaign");
-    let data = match evidence_problem(reference, &what)? {
+    let what = "hit-gate campaign";
+    let data = match evidence_problem(reference, &Text::from(what))? {
         Ok(data) => data,
         Err(problem) => return Ok(inconclusive(problem)),
     };
-    let campaign = parse(&data, &what)?;
+    let campaign = parse(&data, &Text::from(what))?;
+    drop(data);
     let sha256 = match reference {
         Value::Object(named) => named.get("sha256"),
         _ => None,
@@ -219,8 +230,9 @@ pub(super) fn hit_gate_by(
         Some(sha256),
         judge_sha256,
     )?;
-    let members = object_of(&receipt, &Text::from("the hit gate's receipt"))?;
-    let result = summary(&receipt, members)?;
+    drop(campaign);
+    let members = object_of(&receipt, "the hit gate's receipt")?;
+    let (result, cells) = summary(&receipt, members)?;
     let receipt = members;
     let candidate = receipt.get("candidate").unwrap_or(&Value::Null);
     if !python::equal(candidate, commit) {
@@ -229,7 +241,7 @@ pub(super) fn hit_gate_by(
     }
     let (q, client) = client_role(document)?;
     let hosts = placed(hosts)?;
-    let (reasons, bound) = bind(receipt, q, client, &hosts)?;
+    let (reasons, bound) = bind(receipt, &cells, q, client, &hosts)?;
     let result = if reasons.is_empty() {
         result
     } else {
@@ -238,24 +250,36 @@ pub(super) fn hit_gate_by(
     Ok((result, bound))
 }
 
-fn summary(receipt: &Value, members: &Object) -> Result<Value, Refusal> {
-    let what = Text::from("the hit gate's receipt");
-    let verdict = member(members, "verdict", &what)?.clone();
+fn summary<'r>(receipt: &Value, members: &'r Object) -> Result<(Value, Vec<Cell<'r>>), Refusal> {
+    let what = "the hit gate's receipt";
+    let verdict = member(members, "verdict", what)?.clone();
     let sha256 = canonical(receipt);
     let mut gate = Object::new();
     for name in GATE_PROVENANCE {
         gate.insert(name, members.get(name).cloned().unwrap_or(Value::Null));
     }
-    let mut cells = Object::new();
-    for (key, cell) in cells_of(members)?.iter() {
-        let what = text!("hit-gate cell ", key);
-        let cell = object_of(cell, &what)?;
+    let cells = object_of(
+        member(members, "cells", what)?,
+        "the hit gate's receipt's cells",
+    )?;
+    let mut summed = Object::new();
+    let mut checked = Vec::with_capacity(cells.len());
+    for (key, cell) in cells.iter() {
+        let label = text!("hit-gate cell ", key);
+        let cell = object_of(cell, &label)?;
+        let verdict = member(cell, "verdict", &label)?;
         let mut entry = Object::new();
-        entry.insert("verdict", member(cell, "verdict", &what)?.clone());
-        entry.insert("reasons", member(cell, "reasons", &what)?.clone());
-        cells.insert(key.clone(), Value::Object(entry));
+        entry.insert("verdict", verdict.clone());
+        entry.insert("reasons", member(cell, "reasons", &label)?.clone());
+        summed.insert(key.clone(), Value::Object(entry));
+        checked.push(Cell {
+            key,
+            label,
+            members: cell,
+            verdict,
+        });
     }
-    gate.insert("cells", Value::Object(cells));
+    gate.insert("cells", Value::Object(summed));
     let mut result = Object::new();
     result.insert("verdict", verdict);
     result.insert("reasons", Value::Array(Vec::new()));
@@ -264,33 +288,24 @@ fn summary(receipt: &Value, members: &Object) -> Result<Value, Refusal> {
     if let Some(handoff) = members.get("handoff") {
         result.insert("handoff", handoff.clone());
     }
-    Ok(Value::Object(result))
-}
-
-fn cells_of(receipt: &Object) -> Result<&Object, Refusal> {
-    let cells = member(receipt, "cells", &Text::from("the hit gate's receipt"))?;
-    object_of(cells, &Text::from("the hit gate's receipt's cells"))
+    Ok((Value::Object(result), checked))
 }
 
 fn client_role(document: &Value) -> Result<(&Object, &Text), Refusal> {
-    let manifest = object_of(document, &Text::from("the manifest"))?;
-    let qualification = Text::from("the qualification");
-    let q = member(manifest, "qualification", &Text::from("the manifest"))?;
-    let q = object_of(q, &qualification)?;
+    let manifest = object_of(document, "the manifest")?;
+    let qualification = "the qualification";
+    let q = member(manifest, "qualification", "the manifest")?;
+    let q = object_of(q, qualification)?;
     let interface = object_of(
-        member(q, "interface", &qualification)?,
-        &Text::from("the qualification's interface"),
+        member(q, "interface", qualification)?,
+        "the qualification's interface",
     )?;
     let roles = object_of(
-        member(
-            interface,
-            "roles",
-            &Text::from("the qualification's interface"),
-        )?,
-        &Text::from("the interface's roles"),
+        member(interface, "roles", "the qualification's interface")?,
+        "the interface's roles",
     )?;
     for (role, cases) in roles.iter() {
-        let cell = member(q, "cell", &qualification)?;
+        let cell = member(q, "cell", qualification)?;
         let Value::Array(cases) = cases else {
             return Err(Refusal::fault(text!(
                 "the cases of role ",
@@ -327,17 +342,23 @@ fn placed(hosts: &Object) -> Result<Vec<Host<'_>>, Refusal> {
 
 fn bind(
     receipt: &Object,
+    cells: &[Cell<'_>],
     q: &Object,
     client: &Text,
     hosts: &[Host<'_>],
 ) -> Result<(Vec<Text>, Object), Refusal> {
     let mut reasons = Vec::new();
-    let mut bound: Keyed<Value> = Keyed::new();
-    let mut carriers: Keyed<Vec<Text>> = Keyed::new();
-    for (key, cell) in cells_of(receipt)?.iter() {
-        let what = text!("hit-gate cell ", key);
-        let cell = object_of(cell, &what)?;
-        let verdict = member(cell, "verdict", &what)?;
+    let mut digests = Digests {
+        seen: Vec::new(),
+        at: HashMap::new(),
+    };
+    for &Cell {
+        key,
+        ref label,
+        members: cell,
+        verdict,
+    } in cells
+    {
         let decided = matches!(verdict, Value::String(v) if *v == "pass" || *v == "fail");
         let runs = match cell.get("runs") {
             Some(runs) if python::truthy(runs) => runs,
@@ -352,10 +373,10 @@ fn bind(
             }
             _ => continue,
         };
-        let runs = carried(key, runs, &mut carriers)?;
+        let runs = carried(key, runs, &mut digests)?;
         let identity = object_of(
-            member(cell, "identity", &what)?,
-            &text!("the identity of ", what),
+            member(cell, "identity", label)?,
+            text!("the identity of ", label),
         )?;
         let admitted = held(key, identity, client, hosts, &mut reasons)?;
         if !decided {
@@ -386,7 +407,7 @@ fn bind(
             }
             let instance = instance.ok_or_else(|| {
                 Refusal::fault(text!(
-                    what,
+                    label,
                     " holds no instance of its client role ",
                     client
                 ))
@@ -396,20 +417,26 @@ fn bind(
             entry.insert("workload", Value::String(workload.clone()));
             entry.insert("phase", Value::String(phase.clone()));
             entry.insert("client", instance.clone());
-            *bound.slot(digest) = Some(Value::Object(entry));
+            digests.slot(digest).bound = Some(Value::Object(entry));
         }
     }
-    let bound = unshared(carriers, bound, &mut reasons);
+    let bound = unshared(digests, &mut reasons);
     Ok((reasons, bound))
 }
 
-fn unshared(
-    carriers: Keyed<Vec<Text>>,
-    mut bound: Keyed<Value>,
-    reasons: &mut Vec<Text>,
-) -> Object {
-    for (digest, mut runs) in carriers.into_entries() {
-        if runs.len() > 1 && bound.take(&digest).is_some() {
+/// Each digest that `out` receives has one carrying run, the run that bound it, so `seen` gives
+/// `out` the order in which those digests were bound.
+fn unshared(mut digests: Digests<'_>, reasons: &mut Vec<Text>) -> Object {
+    let mut out = Object::new();
+    for digest in digests.seen {
+        let Some(Carried {
+            mut runs,
+            bound: Some(entry),
+        }) = digests.at.remove(digest)
+        else {
+            continue;
+        };
+        if runs.len() > 1 {
             runs.sort();
             reasons.push(text!(
                 "hit-gate runs ",
@@ -418,11 +445,9 @@ fn unshared(
                 digest,
                 ", so those samples bind no cell"
             ));
+        } else {
+            out.insert(digest.clone(), entry);
         }
-    }
-    let mut out = Object::new();
-    for (digest, entry) in bound.into_entries() {
-        out.insert(digest, entry);
     }
     out
 }
@@ -430,7 +455,7 @@ fn unshared(
 fn carried<'r>(
     key: &Text,
     runs: &'r Value,
-    carriers: &mut Keyed<Vec<Text>>,
+    digests: &mut Digests<'r>,
 ) -> Result<Vec<(&'r Text, &'r Value)>, Refusal> {
     let Value::Array(runs) = runs else {
         return Err(Refusal::fault(text!(
@@ -450,9 +475,9 @@ fn carried<'r>(
                 )));
             };
             let id = member(run, "id", &what)?;
-            carriers
+            digests
                 .slot(digest)
-                .get_or_insert_with(Vec::new)
+                .runs
                 .push(text!(key, " ", python::str_of(id)));
             Ok((digest, id))
         })
@@ -486,7 +511,7 @@ fn held(
         };
         let host = match found {
             Some(host) => {
-                let admission = member(host.members, "admitted", &text!("host ", host.name))?;
+                let admission = member(host.members, "admitted", text!("host ", host.name))?;
                 python::truthy(admission).then_some(host)
             }
             None => None,
@@ -505,7 +530,7 @@ fn held(
                 ));
             }
             Some(host) if role == client => {
-                let clock = member(host.members, "clock", &text!("host ", host.name))?;
+                let clock = member(host.members, "clock", text!("host ", host.name))?;
                 if !python::equal(clock, &word("trusted")) {
                     reasons.push(text!(
                         "hit-gate cell ",
@@ -545,8 +570,7 @@ fn positions(
     key: &Text,
     [workload, phase, share]: [&Text; 3],
 ) -> Result<Vec<Position>, Refusal> {
-    let Value::Integer(seed) = member(receipt, "seed", &Text::from("the hit gate's receipt"))?
-    else {
+    let Value::Integer(seed) = member(receipt, "seed", "the hit gate's receipt")? else {
         return Err(Refusal::fault(Text::from(
             "the hit gate's receipt holds a seed that is no integer",
         )));
@@ -559,11 +583,11 @@ fn positions(
 }
 
 fn counts(q: &Object) -> Result<Counts, Refusal> {
-    let what = Text::from("the qualification's protocol");
-    let protocol = member(q, "protocol", &Text::from("the qualification"))?;
-    let protocol = object_of(protocol, &what)?;
+    let what = "the qualification's protocol";
+    let protocol = member(q, "protocol", "the qualification")?;
+    let protocol = object_of(protocol, what)?;
     let count = |key: &str| -> Result<u32, Refusal> {
-        match member(protocol, key, &what)? {
+        match member(protocol, key, what)? {
             Value::Integer(count) => count.to_string().parse().ok(),
             _ => None,
         }
