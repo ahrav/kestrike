@@ -270,11 +270,14 @@ fn the_read_limit_admits_a_file_at_one_mebibyte_and_refuses_one_byte_more() {
 }
 
 #[test]
-fn the_roots_open_flag_is_o_nonblock_on_the_target_of_this_build() {
+fn the_roots_open_flags_are_libcs_on_the_target_of_this_build() {
     let root = read(&package().join("src/tools/measure_tape.rs"));
     let root = String::from_utf8(root).expect("UTF-8");
     assert!(root.contains("const O_NONBLOCK: i32 = 0o4000;"));
     assert_eq!(libc::O_NONBLOCK, 0o4000);
+    assert!(root.contains("const O_NOCTTY: i32 = 0o400;"));
+    assert_eq!(libc::O_NOCTTY, 0o400);
+    assert!(root.contains("let flags = O_NONBLOCK | O_NOCTTY;"));
 }
 
 fn tape_to(stdout: Stdio) -> Output {
@@ -366,15 +369,46 @@ fn a_standard_output_open_for_reading_alone_exits_3_and_keeps_its_file() {
     assert_eq!(read(&path), before);
 }
 
-#[test]
-fn a_workload_path_that_names_a_fifo_with_no_writer_exits_1_at_once() {
-    use std::time::{Duration, Instant};
-    let scratch = scratch();
-    let fifo = scratch.join("workload.fifo");
+fn fifo(scratch: &Path, name: &str) -> PathBuf {
+    let fifo = scratch.join(name);
     let name = std::ffi::CString::new(fifo.to_str().expect("UTF-8")).expect("no NUL byte");
     // SAFETY: `name` is a NUL-terminated string that outlives the call.
     let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
     assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+    fifo
+}
+
+#[test]
+fn the_open_of_a_fifo_with_no_writer_returns_a_refusal_within_five_seconds() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let scratch = scratch();
+    let fifo = fifo(&scratch, "open.fifo");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let path = fifo.clone();
+    let opener = std::thread::spawn(move || {
+        let opened = kestrike_tools::tools::measure_tape::open_regular(&path);
+        let _ = sender.send(opened.map(drop).map_err(|error| error.to_string()));
+    });
+    let outcome = receiver.recv_timeout(std::time::Duration::from_secs(5));
+    if outcome.is_err() {
+        let mut writer = fs::OpenOptions::new();
+        let _ = writer
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo);
+    }
+    opener.join().expect("the opener ends");
+    fs::remove_file(&fifo).expect("the fifo is removed");
+    fs::remove_dir(&scratch).expect("the scratch directory is removed");
+    let refusal = "the path names no regular file".to_owned();
+    assert_eq!(outcome, Ok(Err(refusal)), "the open blocks on the fifo");
+}
+
+#[test]
+fn a_workload_path_that_names_a_fifo_with_no_writer_exits_1_at_once() {
+    use std::time::{Duration, Instant};
+    let scratch = scratch();
+    let fifo = fifo(&scratch, "workload.fifo");
     let capture = |name: &str| {
         let mut open = fs::OpenOptions::new();
         open.read(true).write(true).create_new(true);

@@ -6,10 +6,10 @@
 //! The status is 1 for a workload file `run` cannot read or refuses, and for a seed outside `seeds`.
 //! The status is 2 for a usage fault and for a run on a system other than Linux. A run that exits 1
 //! or 2 leaves standard output empty.
-//! The status is 3 on an output error; standard output may then hold a partial tape.
+//! The status is 3 where `tape::write` returns a write error.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
@@ -26,12 +26,19 @@ const FILE_MAX_BYTES: u64 = 1 << 20;
 /// connects.
 const O_NONBLOCK: i32 = 0o4000;
 
+/// Opening a terminal device with `O_NOCTTY` preserves the process's controlling-terminal state.
+const O_NOCTTY: i32 = 0o400;
+
 const USAGE: &str = "usage: measure-tape tape --workload FILE --seed N";
 
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let mut err = io::stderr();
-    if std::env::consts::OS != "linux" {
-        let _ = writeln!(err, "{NAME}: the tool runs on Linux alone");
+    let targets = ["x86_64", "aarch64"];
+    if std::env::consts::OS != "linux" || !targets.contains(&std::env::consts::ARCH) {
+        let _ = writeln!(
+            err,
+            "{NAME}: the tool runs on Linux for x86-64 and aarch64 alone"
+        );
         return 2;
     }
     let (path, seed) = match arguments(args) {
@@ -42,15 +49,9 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         }
     };
     let mut bytes = Vec::new();
-    let regular = |file: File| match file.metadata()?.is_file() {
-        true => Ok(file),
-        false => Err(io::Error::other("the path names no regular file")),
-    };
-    let read = OpenOptions::new()
-        .read(true)
-        .custom_flags(O_NONBLOCK)
-        .open(&path)
+    let read = fs::metadata(&path)
         .and_then(regular)
+        .and_then(|()| open_regular(&path))
         .and_then(|file| file.take(FILE_MAX_BYTES + 1).read_to_end(&mut bytes));
     let workload = match read {
         Ok(length) if length as u64 > FILE_MAX_BYTES => {
@@ -85,6 +86,21 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             3
         }
     }
+}
+
+fn regular(meta: fs::Metadata) -> io::Result<()> {
+    match meta.is_file() {
+        true => Ok(()),
+        false => Err(io::Error::other("the path names no regular file")),
+    }
+}
+
+/// `O_NONBLOCK` lets `open_regular` check a FIFO before a writer connects.
+pub fn open_regular(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    let flags = O_NONBLOCK | O_NOCTTY;
+    let file = options.read(true).custom_flags(flags).open(path)?;
+    file.metadata().and_then(regular).map(|()| file)
 }
 
 fn arguments(args: &[OsString]) -> Result<(PathBuf, Option<u64>), String> {
