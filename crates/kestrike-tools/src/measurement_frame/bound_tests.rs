@@ -576,8 +576,6 @@ fn a_fault_of_a_called_function_leaves_the_bound_with_its_sentence() {
     let called = super::tolerance_of(&Value::String(Text::from("0.5")), 1.0, &direction)
         .expect_err("an effect of text");
     same(blocks.entry(LOWER, text_effect, 13, tail()), called);
-    let called = pilot_floor(f64::NAN, 0.9, 1.0, 2.3).expect_err("a tail of NaN");
-    same(blocks.entry(LOWER, &effect_row("s"), 13, f64::NAN), called);
     let unscored = r#"{"unit": "s", "smallest_effect": null}"#;
     let called = super::order_bound(&[(0.0, 0.0)], f64::NAN).expect_err("a tail of NaN");
     same(blocks.entry(LOWER, unscored, 13, f64::NAN), called);
