@@ -1,0 +1,382 @@
+//! The three operations of the owner seam (fill, invalidate, read) and their implementation over an open volume.
+
+use std::path::Path;
+
+use crate::index::ShardIndex;
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::seeded::SplitMix64;
+use crate::storage::warm_cycle::{Rig, RigVolume};
+use crate::storage::{
+    BeginError, CacheVersion, Decision, FillPublishError, FillReserveError, InvalidateError,
+    LookupError, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError, Registration, Storage,
+    VerifiedReadInfo, WorkBudget, WritableFill,
+};
+
+pub(crate) const TRIES: usize = 2;
+pub(crate) const SHARDS: usize = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Op {
+    Get,
+    Fill,
+    Invalidate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    Hit,
+    Miss,
+    Acked,
+    Refused,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Class {
+    pub(crate) metadata: usize,
+    pub(crate) body: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Request {
+    pub(crate) op: Op,
+    pub(crate) key: u64,
+    pub(crate) version: u64,
+    pub(crate) class: usize,
+}
+
+/// The owner seam's operations: `start` begins one or returns its outcome at once, and `step` runs the device and the volume once and reports each operation that ended.
+pub(crate) trait Ops {
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome>;
+
+    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>);
+
+    fn in_flight(&self) -> usize;
+}
+
+pub(crate) fn key_bytes(key: u64) -> [u8; 32] {
+    let mut bytes = [0u8; 32];
+    bytes[..8].copy_from_slice(b"cell-key");
+    bytes[24..].copy_from_slice(&key.to_be_bytes());
+    bytes
+}
+
+/// The pattern's bytes: a function of the seed, the key, the version and the length alone, drawn from SplitMix64.
+pub(crate) fn content(seed: u64, key: u64, version: u64, len: usize) -> Vec<u8> {
+    let first = SplitMix64::new(seed).next_u64();
+    let second = SplitMix64::new(first ^ key).next_u64();
+    let mut stream = SplitMix64::new(SplitMix64::new(second ^ version).next_u64());
+    let mut bytes = Vec::with_capacity(len.next_multiple_of(8));
+    while bytes.len() < len {
+        bytes.extend_from_slice(&stream.next_u64().to_le_bytes());
+    }
+    bytes.truncate(len);
+    bytes
+}
+
+pub(crate) fn budget() -> WorkBudget {
+    WorkBudget::new(1 << 20)
+}
+
+struct Filling<'s, 'a> {
+    id: u64,
+    fill: WritableFill<'s, 'a, TestPlatform>,
+    bytes: Vec<u8>,
+    taken: usize,
+}
+
+struct Reading {
+    id: u64,
+    key: u64,
+    op: ReadOp,
+    len: usize,
+    bytes: Vec<u8>,
+    info: Option<VerifiedReadInfo>,
+}
+
+/// [`Ops`] over an open volume. A fill or an invalidation is acknowledged once its call returned and the journal settled, and the owner file is removed, synced, before the tenure's first acknowledgment; a get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key.
+pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
+    rig: &'t mut R,
+    dir: &'t Path,
+    retired: bool,
+    storage: &'s Storage<TestPlatform>,
+    volume: &'t mut RigVolume<'s, 'a, R::Disk>,
+    reader: Registration<'s, TestPlatform>,
+    seed: u64,
+    classes: &'t [Class],
+    feed: u64,
+    fills: Vec<Filling<'s, 'a>>,
+    reads: Vec<Reading>,
+    settling: Vec<u64>,
+    events: Vec<ReadEvent<'a>>,
+}
+
+impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
+    pub(crate) fn new(
+        rig: &'t mut R,
+        dir: &'t Path,
+        storage: &'s Storage<TestPlatform>,
+        volume: &'t mut RigVolume<'s, 'a, R::Disk>,
+        seed: u64,
+        classes: &'t [Class],
+    ) -> Option<Self> {
+        Some(Self {
+            rig,
+            dir,
+            retired: false,
+            storage,
+            volume,
+            reader: storage.register().ok()?,
+            seed,
+            classes,
+            feed: 0,
+            fills: Vec::new(),
+            reads: Vec::new(),
+            settling: Vec::new(),
+            events: Vec::with_capacity(16),
+        })
+    }
+
+    pub(crate) fn describe(&self) -> String {
+        let fills: Vec<_> = (self.fills.iter())
+            .map(|f| (f.id, f.taken, f.bytes.len(), f.fill.progress(self.volume)))
+            .collect();
+        format!(
+            "fills {fills:?} reads {} settling {:?} journal {}",
+            self.reads.len(),
+            self.settling,
+            self.volume.journal_settled()
+        )
+    }
+
+    fn get(&mut self, id: u64, key: u64, class: Class) -> Option<Outcome> {
+        let lease = match self.reader.lookup(&key_bytes(key), TRIES, &mut budget()) {
+            Ok(lease) => lease,
+            Err(LookupError::Missing | LookupError::Expired) => return Some(Outcome::Miss),
+            Err(LookupError::Contended | LookupError::LeaseLimit | LookupError::RetainLimit) => {
+                return Some(Outcome::Refused);
+            }
+            Err(_) => return Some(Outcome::Error),
+        };
+        match self.volume.read(lease, u64::MAX) {
+            Ok(op) => {
+                let len = class.metadata + class.body;
+                self.reads.push(Reading {
+                    id,
+                    key,
+                    op,
+                    len,
+                    bytes: Vec::with_capacity(len),
+                    info: None,
+                });
+                None
+            }
+            Err(refused) => Some(match refused.refusal {
+                ReadRefusal::PoolExhausted | ReadRefusal::OpsExhausted | ReadRefusal::Submit(_) => {
+                    Outcome::Refused
+                }
+                _ => Outcome::Error,
+            }),
+        }
+    }
+
+    fn fill(&mut self, id: u64, key: u64, version: u64, class: Class) -> Option<Outcome> {
+        let attempt = match (self.storage).begin_fill(
+            &key_bytes(key),
+            CacheVersion(version),
+            TRIES,
+            &mut budget(),
+        ) {
+            Ok(attempt) => attempt,
+            Err(
+                BeginError::BudgetExhausted
+                | BeginError::Contended
+                | BeginError::InProgress
+                | BeginError::FillSlotsFull,
+            ) => return Some(Outcome::Refused),
+            Err(_) => return Some(Outcome::Error),
+        };
+        let (metadata, body) = (Some(class.metadata), Some(class.body));
+        let Decision::Admit(admitted) = self.storage.decide_admission(metadata, body) else {
+            return Some(Outcome::Refused);
+        };
+        match attempt.reserve_storage(admitted, metadata, body, TRIES, &mut budget()) {
+            Ok(fill) => {
+                self.fills.push(Filling {
+                    id,
+                    fill,
+                    bytes: content(self.seed, key, version, class.metadata + class.body),
+                    taken: 0,
+                });
+                None
+            }
+            Err(
+                FillReserveError::BudgetExhausted
+                | FillReserveError::Contended
+                | FillReserveError::ObjectSlotsFull
+                | FillReserveError::PayloadFull
+                | FillReserveError::CleanReserve
+                | FillReserveError::IndexFull
+                | FillReserveError::RetiredPressure
+                | FillReserveError::LeaseLimit,
+            ) => Some(Outcome::Refused),
+            Err(_) => Some(Outcome::Error),
+        }
+    }
+
+    fn invalidate(&mut self, id: u64, key: u64) -> Option<Outcome> {
+        match self
+            .storage
+            .invalidate(&key_bytes(key), TRIES, &mut budget())
+        {
+            Ok(_) => {}
+            Err(
+                InvalidateError::BudgetExhausted
+                | InvalidateError::Contended
+                | InvalidateError::History,
+            ) => {
+                return Some(Outcome::Refused);
+            }
+            Err(_) => return Some(Outcome::Error),
+        }
+        self.feed += 1;
+        match self.storage.advance_coverage(self.feed) {
+            Ok(_) => {
+                self.settling.push(id);
+                None
+            }
+            Err(_) => Some(Outcome::Error),
+        }
+    }
+
+    fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        let mut at = 0;
+        while at < self.fills.len() {
+            let filling = &mut self.fills[at];
+            let progress = filling.fill.progress(self.volume);
+            if progress.failed {
+                ended.push((self.fills.swap_remove(at).id, Outcome::Error));
+                continue;
+            }
+            if !progress.is_ready() {
+                if progress.submitted_units < progress.len_units {
+                    let mut io = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+                    match filling.fill.receive(
+                        self.volume,
+                        &filling.bytes[filling.taken..],
+                        &mut io,
+                    ) {
+                        Ok(count) => filling.taken += count,
+                        Err(
+                            ReceiveError::PoolExhausted
+                            | ReceiveError::TableFull
+                            | ReceiveError::Bootstrapping
+                            | ReceiveError::Budget(_),
+                        ) => {}
+                        Err(_) => {
+                            ended.push((self.fills.swap_remove(at).id, Outcome::Error));
+                            continue;
+                        }
+                    }
+                }
+                at += 1;
+                continue;
+            }
+            let Filling { id, fill, .. } = self.fills.swap_remove(at);
+            match fill.publish(self.volume, u64::MAX, TRIES, &mut budget()) {
+                Ok(lease) => {
+                    drop(lease);
+                    for shard in 0..SHARDS {
+                        let _ = (self.storage).service_fills(ShardIndex(shard), 8, &mut budget());
+                    }
+                    self.settling.push(id);
+                }
+                Err(
+                    FillPublishError::IndexFull
+                    | FillPublishError::Contended
+                    | FillPublishError::BudgetExhausted
+                    | FillPublishError::History,
+                ) => ended.push((id, Outcome::Refused)),
+                Err(_) => ended.push((id, Outcome::Error)),
+            }
+        }
+    }
+
+    fn deliver(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        let mut events = std::mem::take(&mut self.events);
+        for event in events.drain(..) {
+            match event {
+                ReadEvent::Chunk {
+                    op, info, chunk, ..
+                } => {
+                    if let Some(reading) = self.reads.iter_mut().find(|reading| reading.op == op) {
+                        reading.bytes.extend_from_slice(chunk.bytes());
+                        reading.info = Some(info);
+                    }
+                    let _ = self.volume.grant_read(op);
+                }
+                ReadEvent::Done { op, info, status } => {
+                    let Some(at) = self.reads.iter().position(|reading| reading.op == op) else {
+                        continue;
+                    };
+                    let reading = self.reads.swap_remove(at);
+                    let info = info.or(reading.info);
+                    ended.push((reading.id, self.judge(&reading, info, status)));
+                }
+            }
+        }
+        self.events = events;
+    }
+
+    fn judge(
+        &self,
+        reading: &Reading,
+        info: Option<VerifiedReadInfo>,
+        status: ReadStatus,
+    ) -> Outcome {
+        let Some(info) = info.filter(|_| status == ReadStatus::Complete) else {
+            return Outcome::Error;
+        };
+        let identity = info.identity();
+        let expected = content(self.seed, reading.key, identity.version, reading.len);
+        if identity.key == key_bytes(reading.key) && reading.bytes == expected {
+            Outcome::Hit
+        } else {
+            Outcome::Error
+        }
+    }
+}
+
+impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        let Some(&class) = self.classes.get(request.class) else {
+            return Some(Outcome::Error);
+        };
+        match request.op {
+            Op::Get => self.get(id, request.key, class),
+            Op::Fill => self.fill(id, request.key, request.version, class),
+            Op::Invalidate => self.invalidate(id, request.key),
+        }
+    }
+
+    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.rig.step(self.volume, &mut self.events);
+        self.deliver(ended);
+        self.advance(ended);
+        if self.volume.journal_settled() && !self.settling.is_empty() {
+            if !self.retired {
+                self.retired = super::state::remove(self.dir, super::state::OWNER).is_ok();
+            }
+            let outcome = if self.retired {
+                Outcome::Acked
+            } else {
+                Outcome::Error
+            };
+            ended.extend(self.settling.drain(..).map(|id| (id, outcome)));
+        }
+    }
+
+    fn in_flight(&self) -> usize {
+        self.fills.len() + self.reads.len() + self.settling.len()
+    }
+}

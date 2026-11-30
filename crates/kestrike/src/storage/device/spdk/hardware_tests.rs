@@ -39,6 +39,7 @@
 //! volume's second 64 KiB. Its schedule runs by default over the scripted
 //! driver, with its failed-stop and early-drain controls.
 
+mod cell;
 mod warm_cycle;
 
 use std::path::Path;

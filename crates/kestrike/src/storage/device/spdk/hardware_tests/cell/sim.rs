@@ -1,0 +1,139 @@
+//! The simulated rig of the cell commands: one medium, a block longer than the cap, that every driver attaches.
+
+use std::rc::Rc;
+
+use super::cap::Capped;
+use super::owner::{CellRig, Cut, Refused, variant};
+use crate::storage::device::sim::{Media, SimConfig, SimControl, SimDisk, media, sim_attached};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::recovery::session_at;
+use crate::storage::volume_fixture::{BUFFER, DEPTH, TICK, config_for, facts_for, step};
+use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
+use crate::storage::{
+    BufferArena, EngineBudget, IO_UNIT, ReadEvent, ServingAuthority, Storage, Volume,
+};
+
+pub(crate) const SERIAL: &str = "vol0simulated";
+
+pub(crate) struct Sim<'a> {
+    pub(crate) media: Media,
+    arena: &'a BufferArena<TestPlatform>,
+    control: Option<SimControl>,
+    bytes: u64,
+    attempts: u32,
+    pub(crate) serial: String,
+    pub(crate) store_refuses: bool,
+}
+
+impl<'a> Sim<'a> {
+    pub(crate) fn new(arena: &'a BufferArena<TestPlatform>, bytes: u64) -> Self {
+        Self {
+            media: media(bytes + IO_UNIT as u64),
+            arena,
+            control: None,
+            bytes,
+            attempts: 1,
+            serial: SERIAL.to_owned(),
+            store_refuses: false,
+        }
+    }
+
+    fn device(&mut self) -> Result<Capped<SimDisk>, Refused> {
+        let capacity = self.media.borrow().len() as u64;
+        let config = SimConfig {
+            capacity,
+            ..config_for(7)
+        };
+        let facts = facts_for(capacity, BUFFER);
+        let (disk, control) = sim_attached(config, Rc::clone(&self.media), facts);
+        self.control = Some(control);
+        Capped::new(disk, self.bytes).map_err(|(error, _)| Refused::new(variant(&error)))
+    }
+}
+
+impl<'a> Rig<'a> for Sim<'a> {
+    type Disk = Capped<SimDisk>;
+
+    const PATIENCE: Patience = Patience::Polls(1 << 20);
+
+    fn attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'s, 'a, Self::Disk> {
+        self.try_attach(storage, authority).expect("attach")
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        step(
+            volume,
+            self.control.as_ref().expect("an attached disk"),
+            out,
+        );
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, _: Captured) {
+        self.close(volume);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        drop(volume);
+        self.control = None;
+    }
+}
+
+impl<'a> CellRig<'a> for Sim<'a> {
+    fn arena(&self) -> &'a BufferArena<TestPlatform> {
+        self.arena
+    }
+
+    fn serial(&self) -> &str {
+        &self.serial
+    }
+
+    fn authority(&mut self) -> Result<ServingAuthority, Refused> {
+        if self.store_refuses {
+            return Err(Refused::new("store"));
+        }
+        self.attempts += 1;
+        Ok(ServingAuthority::fixture_under(session_at(
+            3,
+            self.attempts,
+        )))
+    }
+
+    fn try_attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        let disk = self.device()?;
+        Volume::attach(
+            storage,
+            self.arena,
+            disk,
+            crate::storage::portable::scripted::ScriptedClock::trusted(),
+            authority,
+            DEPTH,
+            TICK,
+            &mut EngineBudget::new(1 << 28),
+        )
+        .map_err(|(error, _)| Refused::new(variant(&error)))
+    }
+
+    fn driver(&mut self) -> Result<Self::Disk, Refused> {
+        self.device()
+    }
+
+    fn service(&mut self) {
+        if let Some(control) = &self.control {
+            control.tick(64);
+        }
+    }
+
+    fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
+        drop(disk);
+        self.control = None;
+        Ok(())
+    }
+}
