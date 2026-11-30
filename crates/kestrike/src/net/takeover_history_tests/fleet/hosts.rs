@@ -4835,6 +4835,9 @@ impl<'c> Fleet<'c> {
         // The tenure the takeover deposes keeps serving the GETs in flight to it until each has its outcome, as
         // `serve::teardown` holds an ended tenure: the takeover waits for them.
         self.drain_cell(live, at)?;
+        // The stale-view cell's predecessor takes its turn before the attempt's command window opens, as it does
+        // before the incarnation's: a Report its owner submits in that turn is no command of this period.
+        self.stale_report_answered(live, at);
         let cell = &self.cells[at];
         let (pair, local) = cell.local_of(member).expect("the standby's local record");
         let table = std::rc::Rc::clone(&cell.world.reservation);
@@ -4844,7 +4847,6 @@ impl<'c> Fleet<'c> {
         let early = self.config.planted_at(Plant::EarlyDevice, at);
         self.planted |= early;
         self.successive_arm(at, member);
-        self.stale_report_answered(live, at);
         // A park that ended in a turn of the wait above frees its slot before this period takes one.
         self.free_unparked(slots);
         let ground = slots.take(member);
