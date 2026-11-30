@@ -1920,10 +1920,10 @@ fn unwindowed(report: &Report) -> Result<(), String> {
 /// unreadable tables read `Unrun(CYCLE_UNREAD)`. The witnesses' controls: a round that did not fire, a drawn round
 /// the log lacks and one dropped reconciler loop more than the drawn reconciler crashes read `Unrun(CYCLE_ROUNDS)`,
 /// and an untouched-shards check that is unrun for a reason other than `NO_OVERLAP` reads `Unrun(CYCLE_UNTOUCHED)`.
-/// Six controls read `Unrun(CYCLE_BOUNDARIES)`: a boundary short of the
-/// count, a duplicate `(round, shard)` sample, a boundary missing one shard's sample, a boundary sampled after its
-/// round's episode fired, a report short of one shard of the shape with that shard's boundary entries, and a report
-/// whose first episodes of rounds one and two fired in each other's places. Ten workloads read `Unrun(CYCLE_WORK)`:
+/// Five controls read `Unrun(CYCLE_BOUNDARIES)`: a boundary short of the count, a duplicate `(round, shard)` sample,
+/// a boundary missing one shard's sample, a boundary sampled after its round's episode fired, and a report whose
+/// first episodes of rounds one and two fired in each other's places. A report short of one shard of the shape, with
+/// that shard's boundary entries, misses `CYCLE_BOUNDARIES` in [`witnesses`]. Ten workloads read `Unrun(CYCLE_WORK)`:
 /// one that held no INVALIDATE in any span, sent no GET or published no FILL, one that ran in one span fewer, one
 /// short of its last boundary's round, one that ran a span before the hosts started, a round before its work round or
 /// a round after it beside a boundary sampled at its round, one whose span held no INVALIDATE on a tenure it admits,
