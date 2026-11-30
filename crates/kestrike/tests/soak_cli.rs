@@ -507,10 +507,13 @@ fn the_acceptance_mode_refuses_a_held_lock_a_refused_state_directory_and_a_file_
         assert!(stderr.starts_with(expected), "{case}: {stderr}");
         assert_eq!(stderr, String::from_utf8_lossy(&soak.stderr), "{case}");
         assert!(output.stdout.is_empty(), "{case}");
+        let kept: &[&str] = match case {
+            "open-directory" => &["mappings"],
+            _ => &["bind.lock", "mappings"],
+        };
         assert_eq!(
-            after,
-            ["bind.lock", "mappings"],
-            "{case}: no receipt and no soak store"
+            after, kept,
+            "{case}: no receipt, no soak store, and a lock file only in a directory the rule accepts"
         );
     }
 }

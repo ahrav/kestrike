@@ -19,7 +19,9 @@ use sys::{
     spdk_nvme_reservation_type_SPDK_NVME_RESERVE_EXCLUSIVE_ACCESS as EXCLUSIVE_ACCESS,
 };
 
-use super::super::acceptance::{AcceptedIdentity, DeviceAcceptance, Mechanism, Supply, mechanism};
+use super::super::acceptance::{
+    AcceptedIdentity, DeviceAcceptance, Mechanism, Provenance, Supply, mechanism,
+};
 use super::super::disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
     SubmitRefusal,
@@ -45,7 +47,9 @@ use super::limits::{Limits, LimitsError};
 use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
 use super::statistics::{LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, parse};
-use crate::bind::{AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, OwnerLock};
+use crate::bind::{
+    AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, OwnerLock,
+};
 use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::Exhid;
@@ -419,7 +423,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             lock,
             registration,
             config,
-            (authority.pair(), Some(&authority.record.binding().volume)),
+            (
+                authority.pair(),
+                Checked::Volume(&authority.record.binding().volume),
+            ),
             reservation_limits,
         )?;
         disk.install_authority(authority);
@@ -459,7 +466,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             lock,
             registration,
             config,
-            (record.pair(), Some(&record.binding().volume)),
+            (record.pair(), Checked::Volume(&record.binding().volume)),
             reservation_limits,
         )?;
         disk.install_authority(AttachAuthority { record });
@@ -470,26 +477,24 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         &self.acceptance
     }
 
-    /// `connect_locked` with `admitted` absent, so the driver it returns installs no attach authority.
-    ///
-    /// # Errors
-    ///
-    /// This method propagates all errors from [`connect_locked`](Self::connect_locked).
     pub(crate) fn inspect(
         host: &Host,
         lock: &'l OwnerLock,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        own: Pair,
+        provenance: Provenance<'_>,
+        nvme: &NvmeBinding,
         limits: ReservationLimits,
     ) -> Result<Inspected<'l, N>, SpdkAttachError> {
-        Self::connect_locked(host, lock, registration, config, (own, None), limits)
-            .map(Inspected::new)
+        let read = Checked::Read {
+            instance: provenance.instance,
+            boot: provenance.boot,
+            nvme,
+        };
+        let held = (provenance.own, read);
+        Self::connect_locked(host, lock, registration, config, held, limits).map(Inspected::new)
     }
 
-    /// # Errors
-    ///
-    /// As [`inspect`](Self::inspect).
     #[cfg(test)]
     pub(crate) fn attach_without_authority(
         host: &Host,
@@ -499,31 +504,43 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         own: Pair,
         limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
-        Self::inspect(host, lock, registration, config, own, limits).map(Inspected::into_disk)
+        let held = (own, Checked::Nothing);
+        Self::connect_locked(host, lock, registration, config, held, limits)
     }
 
-    /// Connects the controller the locked mappings file records under `own`. With `admitted`, the volume an attach
-    /// checked its record against, a file that now records another volume refuses `Binding` before the device lock
-    /// and the connect, so the check and the connect agree on one mapping.
+    /// Connects the controller the locked mappings file records under `own`.
     fn connect_locked(
         host: &Host,
         lock: &'l OwnerLock,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (own, admitted): (Pair, Option<&str>),
+        (own, checked): (Pair, Checked<'_>),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
             return Err(SpdkAttachError::Config);
         }
         let mappings = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
+        if let Checked::Read {
+            instance,
+            boot,
+            nvme,
+        } = checked
+            && (mappings.instance != instance
+                || mappings.boot != boot
+                || mappings.nvme.as_ref() != Some(nvme))
+        {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        }
         let (instance, boot) = host.instance_and_boot().ok_or(SpdkAttachError::Stale)?;
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| SpdkAttachError::Stale)?;
         let binding =
             (mappings.nvme.as_ref()).ok_or(SpdkAttachError::Identity(IdentityPart::Record))?;
-        if admitted.is_some_and(|volume| volume != binding.volume) {
+        if let Checked::Volume(volume) = checked
+            && volume != binding.volume
+        {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
         let expected = recorded_identity(binding).map_err(SpdkAttachError::Identity)?;
@@ -570,6 +587,21 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         disk.hold(device);
         Ok(disk)
     }
+}
+
+/// `Checked` identifies which caller-supplied values must match the locked mappings before connection.
+#[derive(Clone, Copy)]
+enum Checked<'a> {
+    /// An attach supplies its local record's volume.
+    Volume(&'a str),
+    /// An inspection supplies the instance, the boot and the NVMe binding it read.
+    Read {
+        instance: &'a str,
+        boot: &'a str,
+        nvme: &'a NvmeBinding,
+    },
+    #[cfg(test)]
+    Nothing,
 }
 
 /// What configuring a connected controller produced.

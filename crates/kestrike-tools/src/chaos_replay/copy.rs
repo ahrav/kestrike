@@ -22,6 +22,17 @@ pub(super) fn copy(from: &Path, to: &Path) -> Result<(), PathError> {
 
 const DEPTH: usize = 497;
 
+#[cfg(test)]
+type Hook = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// [`copy_file`] calls the installed hook on the copying thread with the source path after
+    /// verifying that the open source is a regular file and before opening the target.
+    pub(super) static COPYING: std::cell::RefCell<Option<Hook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn copy_directory(from: &Path, to: &Path, depth: usize) -> Result<(), PathError> {
     if depth >= DEPTH {
         return Err(PathError::new(
@@ -77,6 +88,12 @@ fn copy_file(source: &Path, target: &Path) -> Result<(), PathError> {
     if !status.is_file() {
         return Err(PathError::new(source, special()));
     }
+    #[cfg(test)]
+    COPYING.with_borrow_mut(|hook| {
+        if let Some(hook) = hook {
+            hook(source);
+        }
+    });
     let mut writer = OpenOptions::new()
         .write(true)
         .create_new(true)

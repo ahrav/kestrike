@@ -8,6 +8,7 @@ use super::SMOKE;
 use super::bound::{Recorded, SPDK, arena, current_cpu, owner_lock, recorded, release, torn_down};
 use crate::bind::{Host, NvmeBinding, OwnerLock, format_pci};
 use crate::entropy::{EntropyError, os_entropy};
+use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
@@ -56,6 +57,11 @@ pub(super) struct Stepped {
 const KEY: u64 = 1 << 32 | 1;
 
 const DRAWS: usize = 4;
+
+pub(super) const CHANGED: &str =
+    "mappings: the connect read another instance, boot or binding than the checked read";
+
+pub(super) const UNREAD: &str = "mappings: the connect read no mappings record";
 
 /// The reservation share allows two registrants and two commands.
 pub(super) fn limits() -> Result<ReservationLimits, String> {
@@ -161,17 +167,19 @@ pub(super) fn step<N: Native>(
         watchdog: None,
         printed,
     };
-    let disk = match attach::<N>(host, lock, &mut registration, provenance.own, limits) {
+    let disk = match attach::<N>(host, lock, &mut registration, provenance, nvme, limits) {
         Ok(disk) => disk,
         Err(SpdkAttachError::Unsupplied(record)) => {
             let printed =
                 moved(&record, nvme).and_then(|()| printed(out, &record.report(provenance)));
             return Ok(refused(printed));
         }
+        Err(SpdkAttachError::Authority(AdmissionError::Binding)) => {
+            return Ok(refused(Err(CHANGED.to_owned())));
+        }
+        Err(SpdkAttachError::Mappings) => return Ok(refused(Err(UNREAD.to_owned()))),
         Err(error) => {
-            let printed = rebound(lock, nvme)
-                .map_err(|changed| format!("{changed}; attach: {error}"))
-                .and_then(|()| printed(out, &format_args!("kestrike-soak: attach: {error}")));
+            let printed = printed(out, &format_args!("kestrike-soak: attach: {error}"));
             return Ok(refused(printed));
         }
     };
@@ -199,11 +207,12 @@ pub(super) fn attach<'l, N: Native>(
     host: &Host,
     lock: &'l OwnerLock,
     registration: &mut ArenaRegistration<'_>,
-    own: Pair,
+    provenance: Provenance<'_>,
+    nvme: &NvmeBinding,
     limits: ReservationLimits,
 ) -> Result<Inspected<'l, N>, SpdkAttachError> {
     attach_or_hold(registration, |registration| {
-        SpdkDisk::<N>::inspect(host, lock, registration, SPDK, own, limits)
+        SpdkDisk::<N>::inspect(host, lock, registration, SPDK, provenance, nvme, limits)
     })
 }
 
@@ -222,7 +231,7 @@ fn bound(
     )
 }
 
-fn moved(record: &DeviceAcceptance, nvme: &NvmeBinding) -> Result<(), String> {
+pub(super) fn moved(record: &DeviceAcceptance, nvme: &NvmeBinding) -> Result<(), String> {
     let connected = record.identity();
     let same = connected.address == nvme.bdf
         && record.kind() == nvme.kind
@@ -253,14 +262,6 @@ fn moved(record: &DeviceAcceptance, nvme: &NvmeBinding) -> Result<(), String> {
             (nvme.sector_size, nvme.capacity),
         ),
     ))
-}
-
-fn rebound(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<(), String> {
-    match lock.mappings() {
-        Ok(mappings) if mappings.nvme.as_ref() == Some(nvme) => Ok(()),
-        Ok(_) => Err("mappings: the binding differs from the checked read".to_owned()),
-        Err(error) => Err(format!("mappings: {error:?}")),
-    }
 }
 
 fn printed(out: &mut dyn Write, text: &dyn Display) -> Result<(), String> {

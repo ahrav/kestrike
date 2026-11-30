@@ -6883,5 +6883,28 @@ fn the_mount_table_read_refuses_a_file_one_byte_past_its_bound() {
         .host
         .mount_table()
         .map_err(|error| error.to_string());
-    assert_eq!(refused, Err("the mount table is unreadable".to_owned()));
+    assert_eq!(
+        refused,
+        Err("the mount table exceeds 67108864 bytes".to_owned())
+    );
+    fs::remove_file(fixture.host.proc.join("self/mounts")).unwrap();
+    let absent = fixture
+        .host
+        .mount_table()
+        .map_err(|error| error.to_string());
+    assert_eq!(absent, Err("the mount table is unreadable".to_owned()));
+}
+
+#[test]
+fn the_walk_s_status_reads_refuse_a_file_one_byte_past_their_bound() {
+    let fixture = Fixture::new(512);
+    let limit = usize::try_from(super::host::STATUS_BYTES).unwrap();
+    let status = format!("Name:\ttest\nNStgid:\t{}\n{TRACER}", std::process::id());
+    let fits = format!("{status}{}", " ".repeat(limit - status.len()));
+    fixture.file("proc/self/status", &fits);
+    assert!(super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
+    assert!(fixture.host.opened(|_| true).is_some());
+    fixture.file("proc/self/status", &format!("{fits} "));
+    assert!(!super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
+    assert_eq!(fixture.host.opened(|_| true), None);
 }

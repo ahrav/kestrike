@@ -5,7 +5,9 @@
 
 use std::os::unix::process::CommandExt;
 
-use super::{ANSWER, Judge, Tree, WAIT, Watch, adopting, defaulted, finished, started, waited};
+use super::{
+    ANSWER, Gate, Judge, Tree, WAIT, Watch, adopting, defaulted, finished, started, waited,
+};
 use crate::pre_push_checks::push::signal as send;
 
 #[test]
@@ -17,10 +19,12 @@ fn a_sigterm_while_a_judge_runs_exits_143_with_the_judge_reaped_and_the_scratch_
         } else {
             WAIT
         });
+        let gate = Gate::at(&tree.marked(".gate"));
         let mut command = tree.command();
         defaulted(&mut command, &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
+        let judge;
         let tool = started(&mut command);
-        let judge = Judge::published(&tree.mark);
+        judge = Judge::published(&tree.mark);
         assert_eq!(tree.left().len(), 1, "{:?}", tree.left());
         send(tool.id(), signal);
         let run = finished(tool);
@@ -34,7 +38,7 @@ fn a_sigterm_while_a_judge_runs_exits_143_with_the_judge_reaped_and_the_scratch_
             assert!(tree.left().is_empty(), "{:?}", tree.left());
         } else {
             assert_eq!(run.code, None);
-            std::fs::write(tree.marked(".ask"), "").expect("the judge is asked");
+            gate.release();
             assert!(
                 waited(|| tree.marked(".answer").exists()),
                 "the judge {} answers a request made behind the killed tool's reap",
@@ -113,9 +117,12 @@ fn a_sigterm_pending_at_the_start_exits_143_with_no_scratch_tree_and_no_judge() 
     }
 }
 
+/// `Judge::waited_for_elsewhere` accepts a record when the helper carries the case's `MARK` token.
+/// Dropping the judge terminates the helper and leaves its waiter responsible for reaping it. If the
+/// helper lacks the token, `Judge::waited_for_elsewhere` panics and the helper keeps running.
 #[test]
-fn a_record_with_another_start_time_names_no_judge_and_its_process_runs_on() {
-    for published in [false, true] {
+fn a_record_of_a_process_without_the_case_s_token_names_no_judge_and_its_process_runs_on() {
+    for carries in [false, true] {
         let tree = Tree::new(WAIT);
         let mut command = std::process::Command::new("/bin/sleep");
         command
@@ -123,49 +130,44 @@ fn a_record_with_another_start_time_names_no_judge_and_its_process_runs_on() {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
+        if carries {
+            command.env("MARK", &tree.mark);
+        }
         let helper = started(&mut command);
-        let path = format!("/proc/{}/stat", helper.id());
-        let stat = std::fs::read(&path).expect("the helper's record reads");
-        let (pid, _, start) = super::recorded(&stat).expect("a stat record");
-        let start = if published { start } else { start + 1 };
-        let fields = "0 ".repeat(18);
-        std::fs::write(&tree.mark, format!("{pid} (sleep) S {fields}{start} 0\n"))
-            .expect("the record is written");
+        let probe = helper.pinned();
+        let stat = std::fs::read(format!("/proc/{}/stat", helper.id()))
+            .expect("the helper's record reads");
+        std::fs::write(&tree.mark, stat).expect("the record is written");
         let held = std::panic::catch_unwind(|| Judge::waited_for_elsewhere(&tree.mark));
         assert_eq!(
             held.is_ok(),
-            published,
-            "a judge is held where the record's start time is the process's"
+            carries,
+            "a judge is held where the record's process carries the case's token"
         );
-        let running = || {
-            std::fs::read(&path)
-                .ok()
-                .and_then(|stat| super::recorded(&stat))
-                .is_some_and(|(_, state, _)| state != b'Z' && state != b'X')
-        };
         assert!(
-            running(),
+            !probe.ended(),
             "the process a refused or held record names gets no signal at the hold"
         );
         drop(held);
-        assert!(
-            waited(|| running() != published),
-            "the drop of a held judge ends its process, and a refused record leaves its process running"
-        );
-        if published {
-            let state = std::fs::read(&path)
-                .ok()
-                .and_then(|stat| super::recorded(&stat))
-                .map(|(_, state, _)| state);
-            assert_eq!(
-                state,
-                Some(b'Z'),
+        if carries {
+            assert!(
+                waited(|| probe.ended()),
+                "the drop of a held judge ends its process"
+            );
+            assert!(
+                !probe.reaped(),
                 "the judge's drop leaves the ended helper to its one waiter"
             );
             assert_eq!(
                 finished(helper).code,
                 None,
                 "the helper's waiter reads an end by the judge's signal"
+            );
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(
+                !probe.ended(),
+                "a refused record leaves its process running"
             );
         }
     }
