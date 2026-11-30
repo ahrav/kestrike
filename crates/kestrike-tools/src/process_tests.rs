@@ -1574,6 +1574,42 @@ fn stat_of(pid: &str) -> Option<(String, String)> {
     }
 }
 
+struct Ending(Vec<Named>);
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        for named in &self.0 {
+            let Ok(pid) = named.pid.parse::<libc::pid_t>() else {
+                continue;
+            };
+            // SAFETY: `pidfd_open` takes both `pid` and its flags by value.
+            let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+            let Ok(opened) = libc::c_int::try_from(opened) else {
+                continue;
+            };
+            if opened < 0 {
+                continue;
+            }
+            // SAFETY: `opened` is a new descriptor that `pidfd_open` returned, and `held` alone owns it.
+            let held =
+                unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(opened) };
+            if named.stands() {
+                // SAFETY: `pidfd_send_signal` with a null `siginfo` and zero flags sends SIGKILL to
+                // the process that the pidfd `held` names.
+                unsafe {
+                    libc::syscall(
+                        libc::SYS_pidfd_send_signal,
+                        std::os::fd::AsRawFd::as_raw_fd(&held),
+                        libc::SIGKILL,
+                        std::ptr::null::<libc::siginfo_t>(),
+                        0,
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn named_in(marker: &Path) -> Vec<Named> {
     let text = std::fs::read_to_string(marker).expect("the marker holds names");
     let words: Vec<&str> = text.split_whitespace().collect();
@@ -1632,9 +1668,9 @@ fn a_bounded_capture_kills_and_reaps_a_running_child_at_its_limit_and_leaves_a_d
             elapsed >= limit && elapsed < Duration::from_secs(10),
             "{elapsed:?}"
         );
-        let named = named_in(&marker);
-        let [child, descendant] = named.as_slice() else {
-            panic!("{named:?}");
+        let named = Ending(named_in(&marker));
+        let [child, descendant] = named.0.as_slice() else {
+            panic!("{:?}", named.0);
         };
         assert!(
             !child.stands(),
@@ -1665,9 +1701,9 @@ fn a_signal_recorded_during_a_bounded_capture_kills_and_reaps_the_child() {
         };
         let mut held = shell(&script, &marker);
         published(&marker);
-        let named = named_in(&marker);
-        let [child, descendant] = named.as_slice() else {
-            panic!("{named:?}");
+        let named = Ending(named_in(&marker));
+        let [child, descendant] = named.0.as_slice() else {
+            panic!("{:?}", named.0);
         };
         let (stop, elapsed) = std::thread::scope(|scope| {
             let signaller = scope.spawn(|| {
@@ -2174,9 +2210,9 @@ fn a_descendant_that_writes_past_the_limit_meets_a_closed_pipe() {
         } else {
             assert!(matches!(captured, Ok(Ok(None))), "{captured:?}");
         }
-        let named = named_in(&marker);
-        let [writer] = named.as_slice() else {
-            panic!("{named:?}");
+        let named = Ending(named_in(&marker));
+        let [writer] = named.0.as_slice() else {
+            panic!("{:?}", named.0);
         };
         let begun = Instant::now();
         while writer.running() && begun.elapsed() < Duration::from_secs(20) {
