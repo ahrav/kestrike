@@ -1,7 +1,12 @@
+//! `Case::verdict` names the first rule an exercise's answers fail, judged against the pattern, the ledger and the open record of the judged start.
+
+use std::collections::{HashMap, HashSet};
+
 use super::ledger::{Ledger, Line};
 use super::ops::Op;
 use super::owner::{FORM, Opened};
-use super::pattern::Pattern;
+use super::pattern::{Act, Pattern};
+use crate::storage::recovery::Session;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Event {
@@ -32,11 +37,17 @@ pub(crate) struct Opening {
     pub(crate) generation: Option<u64>,
     pub(crate) session: Option<u64>,
     pub(crate) owner_file: bool,
+    pub(crate) run: String,
+    pub(crate) cycle: u64,
 }
 
 impl Opening {
     pub(crate) fn parse(text: &str) -> Option<Self> {
-        let value: serde_json::Value = serde_json::from_str(text.strip_suffix('\n')?).ok()?;
+        let line = text.strip_suffix('\n')?;
+        let value: serde_json::Value = serde_json::from_str(line).ok()?;
+        if serde_json::to_string(&value).ok().as_deref() != Some(line) {
+            return None;
+        }
         let object = value.as_object()?;
         if object.get("form")?.as_u64()? != FORM {
             return None;
@@ -45,17 +56,29 @@ impl Opening {
             serde_json::Value::Null => Some(None),
             value => value.as_u64().map(Some),
         };
+        let open = match object.get("open")?.as_str()? {
+            "cold" => Opened::Cold,
+            "warm" => Opened::Warm,
+            "refused" => Opened::Refused,
+            _ => return None,
+        };
+        let (generation, session) = (number("generation")?, number("session")?);
+        let agree = match (generation, session) {
+            (Some(generation), Some(session)) => {
+                Session::is_activated(session) && generation == session >> 32
+            }
+            (None, None) => open == Opened::Refused,
+            _ => false,
+        };
+        agree.then_some(())?;
         Some(Self {
-            open: match object.get("open")?.as_str()? {
-                "cold" => Opened::Cold,
-                "warm" => Opened::Warm,
-                "refused" => Opened::Refused,
-                _ => return None,
-            },
+            open,
             reason_code: object.get("reason_code")?.as_str()?.to_owned(),
-            generation: number("generation")?,
-            session: number("session")?,
+            generation,
+            session,
             owner_file: object.get("owner_file")?.as_bool()?,
+            run: object.get("run")?.as_str()?.to_owned(),
+            cycle: object.get("cycle")?.as_u64()?,
         })
     }
 }
@@ -71,6 +94,7 @@ pub(crate) enum Answer {
     Other,
 }
 
+/// For an accepted open, `answers[key]` gives the owner's answer for each pattern key. `peer` pairs the other cell's open record with its ledger under `successor`.
 pub(crate) struct Case<'c> {
     pub(crate) pattern: &'c Pattern,
     pub(crate) ledger: &'c Ledger,
@@ -85,46 +109,66 @@ pub(crate) fn superseded() -> String {
     format!("{:?}", crate::failover::report::RecoveryCheck::Superseded)
 }
 
-pub(crate) fn pattern_lines(pattern: &Pattern, ledger: &Ledger) -> usize {
-    let acts = pattern.acts();
-    (ledger.lines.iter().zip(&acts))
+fn prefix(acts: &[Act], ledger: &Ledger) -> usize {
+    (ledger.lines.iter().zip(acts))
         .take_while(|(line, act)| {
             (line.op, line.key, line.version) == (act.op, act.key, act.version)
         })
         .count()
 }
 
+fn follows_acts(acts: &[Act], ledger: &Ledger) -> bool {
+    let written = prefix(acts, ledger);
+    let last: HashMap<u64, (Op, u64)> = (ledger.lines[..written].iter())
+        .map(|line| (line.key, (line.op, line.version)))
+        .collect();
+    (ledger.lines[written..].iter())
+        .all(|line| line.op == Op::Fill && last.get(&line.key) == Some(&(Op::Fill, line.version)))
+}
+
 pub(crate) fn follows(pattern: &Pattern, ledger: &Ledger) -> bool {
-    let written = pattern_lines(pattern, ledger);
-    (written..ledger.lines.len()).all(|at| {
-        let line = &ledger.lines[at];
-        let before = ledger.lines[..at].iter().rev().find(|l| l.key == line.key);
-        line.op == Op::Fill && before.is_some_and(|l| (l.op, l.version) == (Op::Fill, line.version))
-    })
+    follows_acts(&pattern.acts(), ledger)
 }
 
 pub(crate) fn unjudged(pattern: &Pattern, ledger: &Ledger) -> Option<u64> {
-    let written = pattern_lines(pattern, ledger);
-    pattern.acts().get(written).map(|act| act.key)
+    let acts = pattern.acts();
+    acts.get(prefix(&acts, ledger)).map(|act| act.key)
 }
 
 pub(crate) fn filled(ledger: &Ledger, key: u64) -> Option<u64> {
     (ledger.last(key)).and_then(|line| (line.op == Op::Fill).then_some(line.version))
 }
 
-pub(crate) fn admitted(open: &Opening, clean: bool, event: Event) -> bool {
-    open.open == Opened::Cold && (!clean || event == Event::Replace)
+fn demanded(open: &Opening, clean: bool, event: Event) -> bool {
+    (clean || open.owner_file) && event != Event::Replace
 }
 
-fn covered(lines: &[&Line], key: u64, version: u64) -> bool {
-    let own: Vec<&Line> = (lines.iter().copied())
-        .filter(|line| line.key == key)
-        .collect();
+pub(crate) fn admitted(open: &Opening, clean: bool, event: Event) -> bool {
+    open.open == Opened::Cold && !demanded(open, clean, event)
+}
+
+fn index<'l>(lines: impl IntoIterator<Item = &'l Line>, keys: u64) -> Vec<Vec<&'l Line>> {
+    let mut of = vec![Vec::new(); keys as usize];
+    for line in lines {
+        if let Some(own) = of.get_mut(line.key as usize) {
+            own.push(line);
+        }
+    }
+    of
+}
+
+fn covered(own: &[&Line], version: u64) -> bool {
     let Some(last) = own.iter().rposition(|line| line.op == Op::Invalidate) else {
         return false;
     };
-    let fill = |line: &&Line| line.op == Op::Fill && line.version == version;
-    own[..last].iter().any(fill)
+    (own[..last].iter()).any(|line| line.op == Op::Fill && line.version == version)
+}
+
+struct Judged<'j> {
+    case: &'j Case<'j>,
+    written: usize,
+    next: Option<Act>,
+    own: Vec<Vec<&'j Line>>,
 }
 
 impl Case<'_> {
@@ -135,103 +179,166 @@ impl Case<'_> {
         })
     }
 
+    fn former(&self) -> bool {
+        let peer = self.peer.and_then(|(peer, _)| peer.session);
+        (self.open.session.zip(peer)).is_some_and(|(own, other)| own < other)
+    }
+
+    fn admissible(&self, acts: &[Act]) -> Result<(), String> {
+        let header = &self.ledger.header;
+        if (header.seed, header.keys) != (self.pattern.seed, self.pattern.keys) {
+            return Err("the ledger is of another seed or key count than the pattern".to_owned());
+        }
+        if !follows_acts(acts, self.ledger) {
+            return Err("the ledger's lines are not the pattern's".to_owned());
+        }
+        let keys = usize::try_from(self.pattern.keys).map_err(|error| error.to_string())?;
+        if self.open.open != Opened::Refused && self.answers.len() != keys {
+            return Err("the answers are not one for each key of the pattern".to_owned());
+        }
+        let activated =
+            |ledger: &Ledger| (ledger.lines.iter()).all(|line| Session::is_activated(line.session));
+        if !activated(self.ledger) {
+            return Err("a ledger line names a session no tenure activated".to_owned());
+        }
+        if let Some((peer, theirs)) = self.peer {
+            let other = &theirs.header;
+            if (other.seed, other.keys) != (header.seed, header.keys) {
+                return Err("the peer's ledger is of another seed or key count".to_owned());
+            }
+            if (peer.run.as_str(), peer.cycle) != (other.run.as_str(), other.cycle) {
+                return Err(
+                    "the peer's open record and ledger are of two runs or cycles".to_owned(),
+                );
+            }
+            if !activated(theirs) {
+                return Err("a peer ledger line names a session no tenure activated".to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn verdict(&self) -> Result<Option<&'static str>, String> {
+        let acts = self.pattern.acts();
+        self.admissible(&acts)?;
+        let written = prefix(&acts, self.ledger);
+        let judged = Judged {
+            case: self,
+            written,
+            next: acts.get(written).copied(),
+            own: index(&self.ledger.lines, self.pattern.keys),
+        };
+        Ok(judged.verdict())
+    }
+}
+
+impl Judged<'_> {
     fn rule_1(&self) -> bool {
-        self.hits().all(|(key, version, bytes)| {
-            let last = (self.ledger.lines.iter().rev())
-                .find(|line| line.key == key && line.op == Op::Fill)
-                .map_or(0, |line| line.version);
-            (1..=self.pattern.issued(key)).contains(&version)
-                && version >= last
-                && bytes == self.pattern.content(key, version)
+        let case = self.case;
+        case.hits().all(|(key, version, bytes)| {
+            let own = &self.own[key as usize];
+            let fills = || own.iter().filter(|line| line.op == Op::Fill);
+            let last = fills().next_back().map_or(0, |line| line.version);
+            let lost = Act {
+                op: Op::Fill,
+                key,
+                version,
+            };
+            let issued = fills().any(|line| line.version == version) || self.next == Some(lost);
+            issued && version >= last && bytes == case.pattern.content(key, version)
         })
     }
 
-    fn rule_2(&self, lines: &[&Line]) -> bool {
-        (self.hits()).all(|(key, version, _)| !covered(lines, key, version))
+    fn rule_2(&self, lines: &[Vec<&Line>]) -> bool {
+        (self.case.hits()).all(|(key, version, _)| !covered(&lines[key as usize], version))
     }
 
     fn rule_3(&self) -> bool {
-        if !self.clean || self.event == Event::Replace {
+        let case = self.case;
+        if !demanded(case.open, case.clean, case.event) {
             return true;
         }
-        let written = pattern_lines(self.pattern, self.ledger);
-        let skipped = (self.pattern.acts().get(written))
-            .map(|act| act.key)
-            .filter(|key| !self.ledger.lines[written..].iter().any(|l| l.key == *key));
-        self.open.open == Opened::Warm
-            && (0..self.pattern.keys).all(|key| {
-                Some(key) == skipped
-                    || filled(self.ledger, key).is_none()
-                    || matches!(self.answers.get(key as usize), Some(Answer::Hit { .. }))
-            })
+        let tail = &case.ledger.lines[self.written..];
+        let skipped =
+            (self.next.map(|act| act.key)).filter(|key| !tail.iter().any(|line| line.key == *key));
+        let lifted = case.event == Event::Successor && case.former();
+        case.open.open == Opened::Warm
+            && (lifted
+                || (0..case.pattern.keys).all(|key| {
+                    let last = self.own[key as usize].last();
+                    Some(key) == skipped
+                        || last.is_none_or(|line| line.op != Op::Fill)
+                        || matches!(case.answers[key as usize], Answer::Hit { .. })
+                }))
     }
 
-    fn earlier_generation(&self) -> Option<u64> {
-        let session = self.open.session?;
-        (self.ledger.lines.iter())
-            .filter(|line| line.session < session)
-            .map(|line| line.session >> 32)
+    fn generation(&self) -> Option<u64> {
+        let session = self.case.open.session;
+        (self.case.ledger.lines.iter().enumerate())
+            .filter(|(at, line)| *at < self.written || Some(line.session) != session)
+            .map(|(_, line)| line.session >> 32)
             .max()
     }
 
     fn rule_6(&self) -> bool {
-        let Some((peer, theirs)) = self.peer else {
+        let case = self.case;
+        let Some((peer, theirs)) = case.peer else {
             return false;
         };
-        let (Some(own), Some(other)) = (self.open.session, peer.session) else {
+        let (Some(own), Some(other)) = (case.open.session, peer.session) else {
             return false;
         };
         if own == other || peer.open == Opened::Refused {
             return false;
         }
         let (former, successor) = if own < other {
-            (self.ledger, other)
+            (case.ledger, other)
         } else {
             (theirs, own)
         };
-        let disjoint = (self.ledger.lines.iter()).all(|line| {
-            theirs
-                .lines
-                .iter()
-                .all(|other| other.session != line.session)
-        });
-        let mut merged: Vec<&Line> = self.ledger.lines.iter().chain(&theirs.lines).collect();
+        let sessions: HashSet<u64> = theirs.lines.iter().map(|line| line.session).collect();
+        let disjoint = !(case.ledger.lines.iter()).any(|line| sessions.contains(&line.session));
+        let mut merged: Vec<&Line> = case.ledger.lines.iter().chain(&theirs.lines).collect();
         merged.sort_by_key(|line| (line.session, line.seq));
         disjoint
             && former.lines.iter().all(|line| line.session < successor)
-            && (own > other || self.hits().next().is_none())
-            && self.rule_2(&merged)
+            && (own > other || case.hits().next().is_none())
+            && self.rule_2(&index(merged, case.pattern.keys))
     }
 
-    pub(crate) fn verdict(&self) -> Option<&'static str> {
-        if self.open.open == Opened::Refused {
-            let none = !(self.answers.iter()).any(|answer| matches!(answer, Answer::Hit { .. }));
-            return match self.event {
-                Event::Return if self.open.reason_code == superseded() && none => None,
-                Event::Return => Some("5"),
+    fn verdict(&self) -> Option<&'static str> {
+        let case = self.case;
+        let first = [("1", self.rule_1()), ("2", self.rule_2(&self.own))];
+        let failed = first
+            .iter()
+            .find(|(_, holds)| !holds)
+            .map(|(rule, _)| *rule);
+        if case.open.open == Opened::Refused {
+            let none = case.hits().next().is_none();
+            return match case.event {
+                Event::Return => {
+                    failed.or((case.open.reason_code != superseded() || !none).then_some("5"))
+                }
                 _ => Some("open"),
             };
         }
-        let own: Vec<&Line> = self.ledger.lines.iter().collect();
-        let first = [
-            ("1", self.rule_1()),
-            ("2", self.rule_2(&own)),
-            ("3", self.rule_3()),
-        ];
-        if let Some((rule, _)) = first.iter().find(|(_, holds)| !holds) {
-            return Some(rule);
+        if failed.is_some() {
+            return failed;
         }
-        let earlier = self.earlier_generation();
-        let (rule, holds) = match self.event {
+        if !self.rule_3() {
+            return Some("3");
+        }
+        let (generation, open) = (self.generation(), case.open.generation);
+        let (rule, holds) = match case.event {
             Event::Plain => return None,
             Event::Replace => (
                 "4",
-                self.open.open == Opened::Cold
-                    && (earlier.zip(self.open.generation)).is_some_and(|(old, new)| new > old),
+                case.open.open == Opened::Cold
+                    && generation.zip(open).is_some_and(|(old, new)| new > old),
             ),
             Event::Return => ("5", false),
             Event::Successor => ("6", self.rule_6()),
-            Event::Cut => ("7", earlier.is_some() && self.open.generation == earlier),
+            Event::Cut => ("7", generation.is_some() && open == generation),
         };
         (!holds).then_some(rule)
     }
