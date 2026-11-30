@@ -1037,6 +1037,12 @@ fn a_signal_recorded_while_a_judge_runs_kills_that_judge_and_removes_the_scratch
 #[test]
 fn a_signal_recorded_before_the_first_judge_starts_none() {
     const BULK: usize = 3000;
+    struct Returned<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for Returned<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
     let attempt = |recorded: bool| -> bool {
         let tree = Tree::new("replay-early-signal");
         tree.stored(&held());
@@ -1058,6 +1064,10 @@ fn a_signal_recorded_before_the_first_judge_starts_none() {
                             if let Ok(copied) = fs::read_dir(&bulk).map(Iterator::count) {
                                 return copied < BULK && tree.calls() == 0;
                             }
+                            assert!(
+                                begun.elapsed() < Duration::from_secs(60),
+                                "the replay neither copies into its scratch tree nor returns"
+                            );
                             std::thread::sleep(Duration::from_micros(200));
                         }
                         return false;
@@ -1070,8 +1080,10 @@ fn a_signal_recorded_before_the_first_judge_starts_none() {
                 }
                 false
             });
-            let replayed = tree.replay_within(JUDGE_WAIT, &interrupt);
-            returned.store(true, std::sync::atomic::Ordering::SeqCst);
+            let replayed = {
+                let _returned = Returned(&returned);
+                tree.replay_within(JUDGE_WAIT, &interrupt)
+            };
             (
                 replayed,
                 signaller.join().expect("the signalling thread ends"),
