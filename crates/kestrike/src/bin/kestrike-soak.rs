@@ -27,6 +27,10 @@
 //! ```text
 //! KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS=<state dir>/mappings [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak
 //! ```
+//!
+//! The device acceptance mode exits 0 when the driver attaches and its
+//! record accepts every supply, 1 when the attach or a supply is refused,
+//! and 2 for a usage or composition error.
 
 use std::env::VarError;
 use std::io::Write;
