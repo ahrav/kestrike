@@ -934,3 +934,18 @@ fn a_line_longer_than_4096_bytes_is_refused_with_its_number_before_it_is_parsed(
         (GOLDEN.lines().count() + 1, Problem::LongLine)
     );
 }
+
+#[test]
+fn a_saturation_fill_answers_an_earlier_miss_of_its_key_and_intent() {
+    let mut rows = lines();
+    rows[OPENS[2] + 1] = r#"[8199910,8199910,8200200,"get",0,1048576,"miss"]"#.to_owned();
+    rows[OPENS[2] + 2] = r#"[8199910,8200300,8300100,"fill",0,1048576,"acked"]"#.to_owned();
+    let samples = Samples::read(joined(&rows).as_bytes()).expect("an answering fill reads");
+    let fill = samples.phases()[2].rows()[2];
+    assert!(fill.intended_us() < fill.start_us());
+    rows[OPENS[2] + 2] = r#"[8199911,8200300,8300100,"fill",0,1048576,"acked"]"#.to_owned();
+    assert_eq!(
+        refused(&joined(&rows)),
+        (OPENS[2] + 3, Problem::UnansweredFill)
+    );
+}
