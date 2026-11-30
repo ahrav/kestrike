@@ -3,6 +3,7 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::json;
+use crate::measurement_frame::bound::texts;
 use crate::measurement_frame::test_support::{items, members};
 use crate::paths::tests::Scratch;
 
@@ -53,14 +54,6 @@ fn named(section: &str, name: &str) -> &'static Object {
         .unwrap_or_else(|| panic!("{section} holds a row named {name}"))
 }
 
-fn word(text: &str) -> Value {
-    Value::String(Text::from(text))
-}
-
-fn words(texts: &[Text]) -> Value {
-    Value::Array(texts.iter().cloned().map(Value::String).collect())
-}
-
 /// `placed` replaces each `<dir>` in the JSON text of `value` with `place` and each `<nested>` with
 /// the key of 100,000 opening and 100,000 closing brackets the recorder held.
 fn placed(value: &Value, place: &str) -> Value {
@@ -99,7 +92,7 @@ fn holds(found: Result<Value, Refusal>, expected: &Value) -> Result<(), String> 
 fn found(section: &str, row: &Object, place: &str) -> Result<Value, Refusal> {
     let arg = |at: usize| &items(member(row, "args"))[at];
     match section {
-        "authority_gaps" => authority_gaps(arg(0), arg(1), arg(2)).map(|gaps| words(&gaps)),
+        "authority_gaps" => authority_gaps(arg(0), arg(1), arg(2)).map(|gaps| texts(&gaps)),
         "cited" => {
             if let Value::Object(file) = placed(member(row, "file"), place) {
                 let (Some(Value::String(name)), Some(Value::String(data))) =
@@ -116,8 +109,8 @@ fn found(section: &str, row: &Object, place: &str) -> Result<Value, Refusal> {
             })
         }
         "reader_verdicts" => reader_verdicts(arg(0), arg(1), arg(2))
-            .map(|(readers, reasons)| Value::Array(vec![Value::Object(readers), words(&reasons)])),
-        "improvement" => improvement(arg(0), arg(1)).map(|reasons| words(&reasons)),
+            .map(|(readers, reasons)| Value::Array(vec![Value::Object(readers), texts(&reasons)])),
+        "improvement" => improvement(arg(0), arg(1)).map(|reasons| texts(&reasons)),
         "bound_verdict" => bound_verdict(
             member(row, "section"),
             member(row, "h"),
@@ -128,7 +121,7 @@ fn found(section: &str, row: &Object, place: &str) -> Result<Value, Refusal> {
             member(row, "target"),
         )
         .map(Value::Object),
-        _ => {
+        "inner" => {
             let Value::Object(readers) = member(row, "readers") else {
                 panic!("{} holds its readers as an object", case(row));
             };
@@ -150,6 +143,7 @@ fn found(section: &str, row: &Object, place: &str) -> Result<Value, Refusal> {
             )
             .map(Value::Object)
         }
+        other => panic!("the recorded document holds no section {other}"),
     }
 }
 
@@ -164,7 +158,7 @@ fn cut(result: Value) -> Value {
             .find_map(|words| Some((problem.to_string().find(words)?, words)))
     {
         let problem = problem.to_string();
-        return Value::Array(vec![Value::Null, word(&problem[..at + words.len()])]);
+        return Value::Array(vec![Value::Null, string(&problem[..at + words.len()])]);
     }
     result
 }
@@ -182,19 +176,21 @@ fn the_library_gives_every_recorded_row_its_recorded_result() {
         "inner",
     ] {
         for row in rows(section).iter().map(members) {
-            let scratch = Scratch::new("verdict");
-            let place = scratch.0.to_str().expect("the scratch path is UTF-8");
-            assert_eq!(
-                Text::from(place).repr(),
-                format!("'{place}'"),
-                "the scratch path {place} is quoted as written; run under a TMPDIR without quotes or escapes"
-            );
-            let mut result = found(section, row, place);
-            let mut expected = member(row, "result").clone();
-            if section == "cited" {
-                result = result.map(cut);
-                expected = cut(placed(&expected, place));
-            }
+            let (result, expected) = if section == "cited" {
+                let scratch = Scratch::new("verdict");
+                let place = scratch.0.to_str().expect("the scratch path is UTF-8");
+                assert_eq!(
+                    Text::from(place).repr(),
+                    format!("'{place}'"),
+                    "the scratch path {place} is quoted as written; run under a TMPDIR without quotes or escapes"
+                );
+                (
+                    found(section, row, place).map(cut),
+                    cut(placed(member(row, "result"), place)),
+                )
+            } else {
+                (found(section, row, ""), member(row, "result").clone())
+            };
             if let Err(why) = holds(result, &expected) {
                 wrong.push(format!("{section}: {}: {why}", case(row)));
             }
@@ -207,23 +203,23 @@ fn the_library_gives_every_recorded_row_its_recorded_result() {
         wrong.len(),
         wrong.join("\n")
     );
-    assert_eq!(count, 234, "the recorded document holds every row");
+    assert_eq!(count, 254, "the recorded document holds every row");
 }
 
 fn revision(commit: &str, patch: &str) -> Value {
     let mut revision = Object::new();
-    revision.insert("commit", word(commit));
-    revision.insert("patch_sha256", word(patch));
+    revision.insert("commit", string(commit));
+    revision.insert("patch_sha256", string(patch));
     Value::Object(revision)
 }
 
 fn gated(verdict: &str, main: Option<&str>) -> Value {
     let mut h = Object::new();
-    h.insert("verdict", word(verdict));
+    h.insert("verdict", string(verdict));
     match main {
         Some(main) => {
             let mut gate = Object::new();
-            gate.insert("main", word(main));
+            gate.insert("main", string(main));
             h.insert("gate", Value::Object(gate));
         }
         None => h.insert("reasons", Value::Array(Vec::new())),
@@ -233,8 +229,8 @@ fn gated(verdict: &str, main: Option<&str>) -> Value {
 
 fn readers(hit: &str) -> Object {
     let mut readers = Object::new();
-    readers.insert(H, word(hit));
-    readers.insert(TAIL, word(UNDECIDED));
+    readers.insert(H, string(hit));
+    readers.insert(TAIL, string(UNDECIDED));
     readers
 }
 
@@ -250,16 +246,11 @@ fn h_takes_the_gate_verdict_only_for_an_unpatched_baseline_and_candidate_and_the
             (readers(expected), vec![tail.clone()])
         );
         for role in ["baseline", "candidate"] {
-            let (mut held_baseline, mut held_candidate) = (baseline.clone(), candidate.clone());
-            let moved = if role == "baseline" {
-                &mut held_baseline
+            let (held_baseline, held_candidate) = if role == "baseline" {
+                (revision(BASE, &patched), candidate.clone())
             } else {
-                &mut held_candidate
+                (baseline.clone(), revision(COMMIT, &patched))
             };
-            let Value::Object(moved) = moved else {
-                unreachable!("a revision is an object")
-            };
-            moved.insert("patch_sha256", word(&patched));
             assert_eq!(
                 reader_verdicts(&h, &held_baseline, &held_candidate)
                     .expect("the readers are judged"),
@@ -447,6 +438,32 @@ fn a_safety_that_is_a_list_records_no_manifest() {
 }
 
 #[test]
+fn a_stratum_that_names_a_posture_absent_from_the_bounds_covers_no_row() {
+    alone(
+        "improvement",
+        "a stratum that names a posture of the bounds",
+        "a stratum that names a posture absent from the bounds",
+        "/args/1/stratum",
+    );
+}
+
+#[test]
+fn the_declared_sentence_is_the_scripts() {
+    let recorded = members(
+        RECORDED
+            .get("recorded")
+            .expect("the document names its recording"),
+    );
+    assert_eq!(*member(recorded, "declared"), string(DECLARED));
+}
+
+fn faults(found: &Result<Vec<Text>, Refusal>) -> bool {
+    found
+        .as_ref()
+        .is_err_and(|refusal| refusal.kind() == Kind::Fault)
+}
+
+#[test]
 fn a_gate_verdict_of_handoff_leaves_h_undecided() {
     let taken = rows("reader_verdicts")
         .iter()
@@ -473,7 +490,7 @@ fn no_bounds_and_no_target_withhold_the_pass_with_the_one_sentence_of_no_bound()
         members(member(named("inner", "no bounds and no target"), "result")),
         "reasons",
     );
-    assert_eq!(*reasons, Value::Array(vec![word(NO_BOUND)]));
+    assert_eq!(*reasons, Value::Array(vec![string(NO_BOUND)]));
 }
 
 fn hosts_of(instance: Value) -> Value {
@@ -492,29 +509,17 @@ fn an_instance_or_a_volume_that_is_no_text_is_a_fault() {
     let args = items(member(row, "args"));
     let (campaign, policy) = (&args[0], &args[1]);
     let one = Value::Integer(Integer::from(1_u64));
-    for (instance, faults) in [(word("i-ref"), false), (one.clone(), true)] {
+    for (instance, fault) in [(string("i-ref"), false), (one.clone(), true)] {
         let found = authority_gaps(campaign, policy, &hosts_of(instance));
-        assert_eq!(
-            found
-                .as_ref()
-                .is_err_and(|refusal| refusal.kind() == Kind::Fault),
-            faults,
-            "{found:?}"
-        );
+        assert_eq!(faults(&found), fault, "{found:?}");
     }
-    for (volume, faults) in [(word("vol-h1"), false), (one, true)] {
+    for (volume, fault) in [(string("vol-h1"), false), (one, true)] {
         let mut edited = members(campaign).clone();
         let mut block = Object::new();
         block.insert("volumes", Value::Array(vec![volume]));
         edited.insert("blocks", Value::Array(vec![Value::Object(block)]));
-        let found = authority_gaps(&Value::Object(edited), policy, &hosts_of(word("i-ref")));
-        assert_eq!(
-            found
-                .as_ref()
-                .is_err_and(|refusal| refusal.kind() == Kind::Fault),
-            faults,
-            "{found:?}"
-        );
+        let found = authority_gaps(&Value::Object(edited), policy, &hosts_of(string("i-ref")));
+        assert_eq!(faults(&found), fault, "{found:?}");
     }
 }
 
@@ -539,9 +544,9 @@ fn a_receipt_in_utf_16_is_a_problem_and_its_utf_8_bytes_a_citation() {
         let mut reference = Object::new();
         reference.insert(
             "path",
-            word(path.to_str().expect("the scratch path is UTF-8")),
+            string(path.to_str().expect("the scratch path is UTF-8")),
         );
-        reference.insert("sha256", word(&crate::python::hexdigest(&bytes)));
+        reference.insert("sha256", string(&crate::python::hexdigest(&bytes)));
         let mut target = Object::new();
         target.insert("receipt", Value::Object(reference));
         target.insert("cell", cell.clone());

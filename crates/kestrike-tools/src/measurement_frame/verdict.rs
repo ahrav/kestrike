@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use super::bound::{bound_entries, decide, index, member_keys, object, ordered};
+use super::bound::{bound_entries, decide, fault, index, member_keys, object, ordered};
 use super::columns::identity_values;
 use super::records::evidence_problem;
 use super::values::{digest, text};
@@ -43,10 +43,6 @@ const NO_BOUND: &str = "no stratum holds a bound";
 
 static NULL: Value = Value::Null;
 
-fn fault(sentence: Text) -> Refusal {
-    Refusal::fault(sentence)
-}
-
 /// The members a Python iteration over `value` gives; `of` names the value in the fault for a number,
 /// a boolean or null.
 fn items_of<'a>(value: &'a Value, of: &str) -> Result<std::borrow::Cow<'a, [Value]>, Refusal> {
@@ -78,6 +74,7 @@ fn listed<'a>(items: impl IntoIterator<Item = &'a Text>) -> String {
         items.into_iter().cloned().map(Value::String).collect(),
     ))
 }
+
 /// `authority_gaps` returns the gaps [`safety_gaps`] gives over the campaign's `safety` and
 /// `campaign` and the bound resources, then the budget and host hours the policy's campaign authority
 /// leaves unapproved.
@@ -130,11 +127,12 @@ pub fn authority_gaps(
         gaps.push(Text::from(NO_AUTHORITY));
         return Ok(gaps);
     }
+    let manifest = match safety {
+        Value::Object(safety) => Some(safety),
+        _ => None,
+    };
     for key in ["budget_usd", "host_hours"] {
-        let stated = match safety {
-            Value::Object(safety) => safety.get(key).unwrap_or(&NULL),
-            _ => &NULL,
-        };
+        let stated = manifest.and_then(|safety| safety.get(key)).unwrap_or(&NULL);
         let limit = index(authority, "campaign authority", key)?;
         if !positive(stated) || ordered(limit, stated)? {
             gaps.push(text!(
@@ -263,6 +261,11 @@ pub fn cited(target: &Value) -> Result<Result<Object, Text>, Refusal> {
 /// [`PASS`] and `fail` gives [`H`] [`REGRESSION`]. Every other successful call gives [`H`]
 /// [`UNDECIDED`], and an [`UNDECIDED`] [`H`] with no reason adds the reason that names `verdict`.
 /// [`TAIL`] is [`UNDECIDED`], and [`UNBOUNDED_TAIL`] is the last reason.
+///
+/// # Errors
+///
+/// A fault when `h` or its `gate` is no object, when a revision lacks `patch_sha256`, and when a
+/// non-null `gate.main` meets a baseline without `commit`.
 pub fn reader_verdicts(
     h: &Value,
     baseline: &Value,
@@ -325,6 +328,12 @@ pub fn reader_verdicts(
 /// postures lack it. The rows are the posture entries whose key, up to its first `/`, is the target's
 /// `field`. No row gives the reason that no bound covers the field; a row whose upper bound is null or
 /// not below 0 gives the reason that no upper bound is below zero.
+///
+/// # Errors
+///
+/// A fault when `bounds`, the class's postures or a posture is no object where the walk reads its
+/// members, when `target` lacks `class`, `stratum` or `field`, when the class is a list or an object,
+/// and when a row's `bound` lacks a second side or its non-null second side cannot be compared with 0.
 pub fn improvement(bounds: &Value, target: &Value) -> Result<Vec<Text>, Refusal> {
     if matches!(target, Value::Null) {
         return Ok(Vec::new());
@@ -343,25 +352,18 @@ pub fn improvement(bounds: &Value, target: &Value) -> Result<Vec<Text>, Refusal>
     let empty = Value::Object(Object::new());
     let postures = postures.unwrap_or(&empty);
     let stratum = index(target, "target", "stratum")?;
+    let field = index(target, "target", "field")?;
     let held: Vec<&Value> = match stratum {
-        Value::String(phase) if PHASES.iter().any(|name| *phase == *name) => match postures {
-            Value::Object(postures) => postures.get_text(phase).into_iter().collect(),
-            Value::Array(items)
-                if !items
-                    .iter()
-                    .any(|item| matches!(item, Value::String(item) if item == phase)) =>
-            {
+        Value::String(phase) if PHASES.iter().any(|name| *phase == *name) => {
+            if holds(postures, phase)? {
+                object(postures, "class's postures")?
+                    .get_text(phase)
+                    .into_iter()
+                    .collect()
+            } else {
                 Vec::new()
             }
-            Value::String(text) if !text.contains(phase) => Vec::new(),
-            _ => {
-                return Err(fault(text!(
-                    "the postures ",
-                    repr(postures),
-                    " are no object of postures"
-                )));
-            }
-        },
+        }
         _ => object(postures, "class's postures")?
             .iter()
             .map(|(_, posture)| posture)
@@ -370,18 +372,17 @@ pub fn improvement(bounds: &Value, target: &Value) -> Result<Vec<Text>, Refusal>
     let mut rows = Vec::new();
     for posture in held {
         for (key, entry) in object(posture, "posture's entries")?.iter() {
-            let member = Text::from_code_points(key.code_points().take_while(|&code| code != 0x2f))
-                .expect("the code points of a text");
-            if equal(&Value::String(member), index(target, "target", "field")?) {
+            let named = matches!(field, Value::String(field)
+                if key.code_points().take_while(|&code| code != 0x2f).eq(field.code_points()));
+            if named {
                 rows.push(entry);
             }
         }
     }
-    let field = || index(target, "target", "field");
     if rows.is_empty() {
         return Ok(vec![text!(
             "no bound covers the target's ",
-            str_of(field()?),
+            str_of(field),
             " on ",
             str_of(class),
             "/",
@@ -404,7 +405,7 @@ pub fn improvement(bounds: &Value, target: &Value) -> Result<Vec<Text>, Refusal>
         if matches!(high, Value::Null) || !ordered(high, &zero)? {
             return Ok(vec![text!(
                 "the target's ",
-                str_of(field()?),
+                str_of(field),
                 " on ",
                 str_of(class),
                 " holds no upper bound below zero, so the candidate shows no measured improvement"
@@ -414,11 +415,33 @@ pub fn improvement(bounds: &Value, target: &Value) -> Result<Vec<Text>, Refusal>
     Ok(Vec::new())
 }
 
+/// Python's `phase in container`: a key of an object, a member of a list or a substring of a text; a
+/// fault for a number, a boolean or null.
+fn holds(container: &Value, phase: &Text) -> Result<bool, Refusal> {
+    match container {
+        Value::Object(members) => Ok(members.get_text(phase).is_some()),
+        Value::Array(items) => Ok(items
+            .iter()
+            .any(|item| matches!(item, Value::String(item) if item == phase))),
+        Value::String(text) => Ok(text.contains(phase)),
+        other => Err(fault(text!(
+            "the postures ",
+            repr(other),
+            " hold no members"
+        ))),
+    }
+}
+
 /// `bound_verdict` returns a revision contrast's ticket section.
 ///
 /// `section` is the comparison section, of `baseline`, `revision`, `bounds` and `contrast`; `h` the
 /// hit gate's result; `validity` the faults that withhold every verdict and `uncredited` the reasons
 /// that withhold [`PASS`]. `target` holds the citation [`cited`] gave, or null.
+///
+/// # Errors
+///
+/// A fault when `section` lacks `baseline` or `revision`, each fault of [`reader_verdicts`], and each
+/// fault of [`ticket`].
 pub fn bound_verdict(
     section: &Value,
     h: &Value,
@@ -468,40 +491,8 @@ pub(super) fn ticket(
     for (key, verdict) in readers.0.iter() {
         members.insert(key.clone(), verdict.clone());
     }
-    let mut incomplete = Vec::new();
-    for (class, postures) in object(bounds, "bounds")?.iter() {
-        let contrast = index(section, "section", "contrast")?;
-        let mut keys = member_keys(frame, &Value::String(class.clone()), contrast)?;
-        keys.sort();
-        for (posture, rows) in object(postures, "class's postures")?.iter() {
-            let mut held: Vec<&Text> = object(rows, "posture's entries")?
-                .iter()
-                .map(|(key, _)| key)
-                .collect();
-            held.sort();
-            if !held.iter().copied().eq(keys.iter()) {
-                incomplete.push(text!(
-                    class,
-                    "/",
-                    posture,
-                    " holds bounds on ",
-                    listed(held),
-                    ", not on ",
-                    listed(&keys)
-                ));
-            }
-        }
-    }
-    let mut accepted = true;
-    if let Value::Object(provisional) = &*PROVISIONAL {
-        for (name, _) in provisional.iter() {
-            let statistic = index(statistics, "statistics", &name.to_string())?;
-            if !is_word(index(statistic, "statistic", "status")?, "accepted") {
-                accepted = false;
-                break;
-            }
-        }
-    }
+    let incomplete = incomplete(section, bounds, frame)?;
+    let accepted = accepted(statistics)?;
     let mut withheld: Vec<Value> = items_of(uncredited, "uncredited reasons")?.into_owned();
     withheld.extend(improvement(bounds, target)?.into_iter().map(Value::String));
     if !accepted {
@@ -537,6 +528,44 @@ pub(super) fn ticket(
     reasons.extend(withheld);
     out.insert("reasons", Value::Array(reasons));
     Ok(out)
+}
+
+fn incomplete(section: &Value, bounds: &Value, frame: &Value) -> Result<Vec<Text>, Refusal> {
+    let mut incomplete = Vec::new();
+    for (class, postures) in object(bounds, "bounds")?.iter() {
+        let contrast = index(section, "section", "contrast")?;
+        let mut keys = member_keys(frame, &Value::String(class.clone()), contrast)?;
+        keys.sort();
+        for (posture, rows) in object(postures, "class's postures")?.iter() {
+            let mut held: Vec<&Text> = object(rows, "posture's entries")?
+                .iter()
+                .map(|(key, _)| key)
+                .collect();
+            held.sort();
+            if !held.iter().copied().eq(keys.iter()) {
+                incomplete.push(text!(
+                    class,
+                    "/",
+                    posture,
+                    " holds bounds on ",
+                    listed(held),
+                    ", not on ",
+                    listed(&keys)
+                ));
+            }
+        }
+    }
+    Ok(incomplete)
+}
+
+fn accepted(statistics: &Value) -> Result<bool, Refusal> {
+    for (name, _) in object(&PROVISIONAL, "provisional statistics")?.iter() {
+        let statistic = index(statistics, "statistics", &name.to_string())?;
+        if !is_word(index(statistic, "statistic", "status")?, "accepted") {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether `members` is nonempty and each of its verdicts is [`PASS`]; a fault where a verdict is a
