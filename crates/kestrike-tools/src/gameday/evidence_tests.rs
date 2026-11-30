@@ -405,7 +405,7 @@ fn the_seal_names_each_mark_that_stands_but_a_restoration_after_observation() {
         (
             &[ends, Op::Unseal("injection/restoration.json")],
             "injection/restoration.json stands unsealed and dates 390, less than the clock error \
-             after the run window's end 400, so it may end observation",
+             after the run window's end 400, so the seal must name it",
         ),
     ];
     for (ops, expected) in refused {
