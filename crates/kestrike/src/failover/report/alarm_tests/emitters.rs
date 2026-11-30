@@ -1,15 +1,20 @@
 //! Emitter tests: for each row whose deciding code this tree holds, one injected history through that code produces
 //! the row's shared control value and its matched clean history the clean value. The rows read through the owner's
-//! entry assert their values in `net::owner_entry_tests`. The rows the owner's duties decide assert theirs beside the
-//! duties' tests: `handoff-due` and `publication-stuck` in `host::duties::status_tests`, `enumeration-unlisted` in
-//! `host::duties::observed_tests`, and the planned-exit labels of `exit-restarting` in
-//! `host::duties::transfer_tests`. `attach-failed` asserts its count in `zone_loop::tests::actuate`. Each of these
-//! judges what the deciding code published with [`super::fired_on_entries`] or [`super::fired_on_parts`].
+//! entry assert their values in `net::owner_entry_tests`, which compares the entry's values with the rows' control
+//! pairs. The rows the owner's duties decide assert theirs beside the duties' tests: `handoff-due` and
+//! `publication-stuck` in `host::duties::status_tests`, `enumeration-unlisted` in `host::duties::observed_tests`, and
+//! the planned-exit labels of `exit-restarting` in `host::duties::transfer_tests`. `attach-failed` asserts its count
+//! in `zone_loop::tests::actuate`. The duties' tests and `attach-failed` judge what the deciding code published with
+//! [`super::fired_on_entries`] or [`super::fired_on_parts`].
 //! `quorum-unreachable` compares the zone part's blocker counts with its control pair in
-//! `zone_loop::tests::unserved`.
-//! `status-absent` asserts one sealed status a tick and the default tick period inside the row's window in the
-//! reconciler service's `runs` tests, which re-execute their test binary as a child that calls `run::serve` over
-//! fakes; they run no evaluator.
+//! `zone_loop::tests::unserved`, and `sources-unread` the zone part's four source flags with its control pair in
+//! `zone_loop::tests::tick`. `instances-unread` compares the zone part's instance flag with its control pair there,
+//! over a tick whose instance listing alone fails, and judges the parts the loop built with
+//! [`super::fired_on_parts`].
+//! `status-absent` asserts, in the reconciler service's `runs` tests, one sealed status a tick, the default tick
+//! period inside the row's window, and that a run whose second tick fails to publish keeps the first tick's sealed
+//! status, which a reader that accepted that status refuses as a duplicate. Those tests re-execute their test binary
+//! as a child that calls `run::serve` over fakes; they run no evaluator.
 
 use super::controls::{self, Twin};
 use crate::failover::attachments::{InstanceId, check};
@@ -348,11 +353,11 @@ fn the_restart_refusals_give_the_hold_rows() {
 
 /// `hold-recorded-holder` through the lineage arm's own hold: a handoff target whose Report #1 shows the predecessor's
 /// recorded pair holding takes the arm, and a Register or a lineage preempt that completes with a reservation
-/// conflict refuses inside the arm with a hold and no flip. Its recovery part, as published, equals the row's
-/// shared control value with kind `lineage`, the kind the zone planner's device-hold guard reads, and fires the
-/// row once. The rerun, over the store and the reservation table the refused attempt left, reaches its fencing
-/// boundary through the arm; marked as the arm's, as the caller marks a restart that reached it, its recovery part
-/// equals the clean value with the same kind, and the row stays silent on it.
+/// conflict refuses inside the arm, as the refusal of that step, with a hold and no flip. Its recovery part, as
+/// published, equals the row's shared control value with kind `lineage`, the kind the zone planner's device-hold
+/// guard reads, and fires the row once. The rerun, over the store and the reservation table the refused attempt
+/// left, reaches its fencing boundary through the arm; marked as the arm's, as the caller marks a restart that
+/// reached it, its recovery part equals the clean value with the same kind, and the row stays silent on it.
 #[test]
 fn the_lineage_arm_s_failed_steps_give_the_recorded_holder_row() {
     use crate::failover::restart::Lineage;
@@ -391,8 +396,14 @@ fn the_lineage_arm_s_failed_steps_give_the_recorded_holder_row() {
             .unwrap_err();
         assert!(
             matches!(
-                refused.check,
-                Check::Lineage(Lineage::Register(_) | Lineage::Preempt(_))
+                (fault, &refused.check),
+                (
+                    restart_tests::Fault::Register(_),
+                    Check::Lineage(Lineage::Register(_))
+                ) | (
+                    restart_tests::Fault::Preempt(_),
+                    Check::Lineage(Lineage::Preempt(_))
+                )
             ),
             "{fault:?}: {refused:?}"
         );
@@ -490,8 +501,9 @@ fn the_listing_check_and_the_registrant_judgment_give_the_foreign_rows() {
     assert_eq!(twin(holder, sole), controls::registrant_foreign());
 }
 
-/// `registrant-ended`: the judgment of a Report that lists a registrant recorded for an ended attach gives the ended
-/// label, and the judgment of the own pair alone the clean one.
+/// `registrant-ended`: the `Ended` judgment converts to the row's fault label and the `Sole` judgment to its clean
+/// one. The serving authority's Reports give both judgments, and through them both labels, in
+/// `storage::volume::authority_tests::a_registrant_recorded_for_an_ended_attach_reads_ended`.
 #[test]
 fn the_registrant_judgment_gives_the_ended_row() {
     let ended = Some(Registrants::from(RegistrantJudgment::Ended));
@@ -565,11 +577,15 @@ fn the_recorded_ancestry_gives_the_chain_row() {
 /// `exit-restarting`: an exit request the target refuses as stale restarts, and one whose successor record arrives
 /// while the authority is withdrawn exits. The refusal's labels `restarting-refused-target` and
 /// `restarting-refused-volume` have no production producer on this tree: retirement admission's stale refusal
-/// (`retire::Request::admit`) reaches no owner's tracker, so this test drives [`ExitTracker::refused`] itself and
-/// compares its value with the label, and the shared control reads `restarting-transfer-refused`, which the planned
-/// exit's real code produces (`host::duties::transfer_tests`).
+/// (`retire::Retirement::admit`) reaches no owner's tracker, so this test drives [`ExitTracker::refused`] itself and
+/// compares its value with the label. For each cause of the refusal, the tracker's last exit, in the base owner
+/// entry, reads the cause's label as published and fires the row once; the exited request's entry leaves the row
+/// silent. The shared control reads `restarting-transfer-refused`, which the planned exit's real code produces
+/// (`host::duties::transfer_tests`).
 #[test]
 fn the_exit_tracker_gives_the_restarting_row() {
+    use crate::failover::report::{Restart, VolumeEntry};
+    use crate::failover::retire::Stale;
     let record = |generation: u64| ShardRecord {
         generation: crate::net::ownership::ShardGeneration::new(generation).unwrap(),
         ..crate::storage::store_tests::record()
@@ -578,21 +594,39 @@ fn the_exit_tracker_gives_the_restarting_row() {
     let operation = ExitOperation::new([0xA1; 16]).unwrap();
     let serving = authority(serving::State::Serving, 2, None);
     let withdrawn = authority(serving::State::Withdrawn, 2, Some(serving::Cause::Planned));
-    let track = || ExitTracker::new(tracked.shard, tracked.owner);
-    let mut refused = track();
-    refused.received(operation, &serving);
-    refused.refused(operation, crate::failover::retire::Stale::Target);
-    let mut exited = track();
-    exited.received(operation, &serving);
-    exited.observe(&withdrawn, Some(&record(4)));
+    let received = || {
+        let mut tracker = ExitTracker::new(tracked.shard, tracked.owner);
+        tracker.received(operation, &serving);
+        tracker
+    };
+    let entry = |tracker: &ExitTracker| VolumeEntry {
+        exit: tracker.last(),
+        ..controls::owner()
+    };
     let status = |tracker: &ExitTracker| tracker.last().unwrap().status;
-    let stale = ExitStatus::Restarting(crate::failover::report::Restart::Refused(
-        crate::failover::retire::Stale::Target,
-    ));
-    assert_eq!(
-        twin(status(&refused), status(&exited)),
-        twin(stale, controls::exit_restarting().clean)
-    );
+    let row = "exit-restarting";
+    for (stale, label) in [
+        (Stale::Target, "restarting-refused-target"),
+        (Stale::Volume, "restarting-refused-volume"),
+    ] {
+        let mut refused = received();
+        refused.refused(operation, stale);
+        assert_eq!(
+            status(&refused),
+            ExitStatus::Restarting(Restart::Refused(stale)),
+            "{label}"
+        );
+        assert_eq!(super::signal_on_entry(row, entry(&refused)), label);
+        assert_eq!(
+            super::fired_on_entries(row, &[entry(&refused)]),
+            1,
+            "{label}"
+        );
+    }
+    let mut exited = received();
+    exited.observe(&withdrawn, Some(&record(4)));
+    assert_eq!(status(&exited), controls::exit_restarting().clean);
+    assert_eq!(super::fired_on_entries(row, &[entry(&exited)]), 0);
 }
 
 /// `exit-stuck`: an exit request whose authority withdrew, with the shard record still naming the tenure it was

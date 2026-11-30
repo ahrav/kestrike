@@ -368,19 +368,54 @@ pub(super) fn a_reconciler_store_outage_names_store_unavailable_and_repairs_afte
     assert!(first.iter().any(|((actor, _), _)| *actor == reconciler()));
     assert_eq!(oracles::degraded(&report), None);
     // The recovery judgment's final reading: a shard that ends unserved fails it with no blocker and with a blocker
-    // other than the two volume-side ones F5 leaves carried, and is F5's to judge under `VolumeImpaired` or
-    // `CorrelatedHold`.
-    let ended = |blocker: Option<Blocker>| {
+    // other than the two volume-side ones F5 leaves carried. Under `VolumeImpaired` or `CorrelatedHold` it is F5's
+    // to judge while the volume log and the run's script and receipts both hold the blocker's fault in force. This
+    // run's script impairs no volume and its store holds no receipt, so the shard fails the unexcused rule
+    // whatever the volume log is made to hold: no fault, an open span, a healed one, a loss alone and a loss the
+    // release cleared.
+    let ended = |blocker: Option<Blocker>, fault: &dyn Fn(&mut volumes::VolumeLog)| {
         let mut report = report.clone();
         let settled = &mut report.evidence.settled[0];
         (settled.served, settled.blocker) = (false, blocker);
+        fault(&mut report.volumes);
         oracles::degraded(&report)
     };
+    let unfaulted = |_: &mut volumes::VolumeLog| {};
     let unrecovered = Some(Verdict::Fail(oracles::UNRECOVERED, "shard 1".to_owned()));
-    assert_eq!(ended(None), unrecovered);
-    assert_eq!(ended(Some(Blocker::StoreUnavailable)), unrecovered);
-    assert_eq!(ended(Some(Blocker::VolumeImpaired)), None);
-    assert_eq!(ended(Some(Blocker::CorrelatedHold)), None);
+    assert_eq!(ended(None, &unfaulted), unrecovered);
+    assert_eq!(
+        ended(Some(Blocker::StoreUnavailable), &unfaulted),
+        unrecovered
+    );
+    let impaired = Some(Blocker::VolumeImpaired);
+    let unexcused = |blocker: &str| {
+        let at = format!("shard 1 {blocker}");
+        Some(Verdict::Fail(oracles::UNEXCUSED, at))
+    };
+    assert_eq!(report.end_faults(), oracles::EndFaults::default());
+    assert_eq!(ended(impaired, &unfaulted), unexcused("VolumeImpaired"));
+    let unscripted = ended(impaired, &|log| log.impaired.push((1, 4, None)));
+    assert_eq!(unscripted, unexcused("VolumeImpaired"));
+    let healed = ended(impaired, &|log| log.impaired.push((1, 4, Some(9))));
+    assert_eq!(healed, unexcused("VolumeImpaired"));
+    // The store-unavailable reading stays unrecovered whatever the volume log holds.
+    let faulted = |log: &mut volumes::VolumeLog| {
+        log.impaired.push((1, 4, None));
+        log.lost.push(1);
+    };
+    assert_eq!(
+        ended(Some(Blocker::StoreUnavailable), &faulted),
+        unrecovered
+    );
+    let held = Some(Blocker::CorrelatedHold);
+    assert_eq!(ended(held, &unfaulted), unexcused("CorrelatedHold"));
+    let unlatched = ended(held, &|log| log.lost.push(1));
+    assert_eq!(unlatched, unexcused("CorrelatedHold"));
+    let released = ended(held, &|log| {
+        log.lost.push(1);
+        log.cleared.push(1);
+    });
+    assert_eq!(released, unexcused("CorrelatedHold"));
     for &(zone, store, actors) in &report.degraded.census_requests {
         assert_eq!(store, actors + 1, "zone {zone}");
     }
@@ -1271,6 +1306,7 @@ fn the_effect_boundary_refuses_every_call_while_the_plane_is_down_and_keeps_the_
         sent: [0; 3],
     };
     assert!(up.create("token", layout).is_ok());
+    assert_eq!(up.sent, [1, 0, 0], "a create counts as a create");
     assert_eq!(up.detach(Witness::Ended(&ended)), DetachReply::Accepted);
     assert_eq!((up.refused, up.sent), (0, [1, 0, 1]));
     let ids = vec![instance(2).as_str().to_owned()];
@@ -2675,4 +2711,225 @@ fn a_window_held_on_a_plan_step_fires_in_the_round_after_its_first_tick() {
     let mut unsent = moved_window(&stuck, episode, by);
     (0..second).for_each(|at| unwritten(&mut unsent, at));
     assert_eq!(judged(&unsent), unfired);
+}
+
+/// The unserved shards of `report` when its run ended, each with the blocker it carried.
+fn unserved(report: &Report) -> Vec<(u32, Option<Blocker>)> {
+    let ended = report.evidence.settled.iter();
+    let unserved = ended.filter(|settled| !settled.served);
+    unserved
+        .map(|settled| (settled.shard.get(), settled.blocker))
+        .collect()
+}
+
+/// The recovery judgment and F5 over `report` after `edit` altered a copy of it.
+fn excused(report: &Report, edit: impl FnOnce(&mut Report)) -> (Option<Verdict>, Verdict) {
+    let mut report = report.clone();
+    edit(&mut report);
+    (oracles::degraded(&report), report.judged().settles)
+}
+
+/// An unserved shard's `VolumeImpaired` excuses it only while the impairment is in force when the run ends. Round 7
+/// of the drawn cycles on root 4 impairs s14's volume for [`hosts::IMPAIRED_ROUNDS`] rounds, and later rounds lose
+/// hosts that hold it. Under `BlockerKept` at s14 the loop's rows name `VolumeImpaired` for s14 from the impairment
+/// to the end of the run, past the heal the volume log records, and its plans hold no step of s14. The run ends with
+/// s14 alone unserved, under the blocker its log entered last. The recovery judgment, F5 and the run's credit each
+/// fail by the rule's text at s14, and every other named verdict passes. The script's own rounds state the heal
+/// apart from the volume log: the impairment fired at its drawn round and its episode heals. With the heal taken
+/// out of the volume log alone, a span the injector left open, the report still fails both judgments at s14. With
+/// the report's end round also moved to the round before the heal fell due, F5 fails the same: no round a report
+/// states as its end is read.
+#[test]
+fn a_loop_that_names_volume_impaired_past_the_heal_leaves_its_unserved_shard_unexcused() {
+    use super::cycles::{FIRST_ROUND, Kind, SPAN_ROUNDS};
+    let unexcused = "a shard ended unserved under a volume blocker whose fault was not in force at the run's end";
+    assert_eq!(unexcused, oracles::UNEXCUSED);
+    const CELL: u32 = 13;
+    const SHARD: u32 = CELL + 1;
+    let report = planted(volume_cycles(4), Plant::BlockerKept, CELL);
+    assert_eq!(
+        report.cycles.kinds[6],
+        (Kind::VolumeImpair, u64::from(CELL))
+    );
+    let fired = FIRST_ROUND + 6 * SPAN_ROUNDS;
+    let [(shard, from, Some(healed))] = report.volumes.impaired[..] else {
+        panic!("one healed span: {:?}", report.volumes.impaired);
+    };
+    assert_eq!((shard, from), (SHARD, fired));
+    let after = fired + hosts::IMPAIRED_ROUNDS..report.degraded.end;
+    assert!(after.contains(&healed), "healed at {healed}");
+    let mut rows = (report.recon.runs.iter()).filter(|(of, ..)| *of == SHARD);
+    let last = rows.next_back().expect("a run of the shard's rows");
+    assert_eq!(*last, (SHARD, Blocker::VolumeImpaired, fired, None));
+    let entered = super::volume_tests::entered(&report, SHARD);
+    assert_eq!(entered.last(), Some(&Blocker::VolumeImpaired));
+    assert_eq!(unserved(&report), [(SHARD, Some(Blocker::VolumeImpaired))]);
+
+    let lapsed = Verdict::Fail(unexcused, format!("shard {SHARD} VolumeImpaired"));
+    assert_eq!(oracles::degraded(&report), Some(lapsed.clone()));
+    assert_eq!(report.verdicts.settles, lapsed);
+    assert_eq!(hosts::expected(&report), lapsed);
+    assert_eq!(report.credit(), lapsed);
+    for (name, verdict) in report.verdicts.named() {
+        if name != "settle or blocker" {
+            assert_eq!(*verdict, Verdict::Pass, "{name}");
+        }
+    }
+    assert_eq!(report.end_faults(), oracles::EndFaults::default());
+    let unhealed = excused(&report, |r| r.volumes.impaired[0].2 = None);
+    assert_eq!(unhealed, (Some(lapsed.clone()), lapsed.clone()));
+    let (_, early) = excused(&report, |r| {
+        r.volumes.impaired[0].2 = None;
+        r.degraded.end = fired + hosts::IMPAIRED_ROUNDS - 1;
+    });
+    assert_eq!(early, lapsed);
+}
+
+/// An impairment that stands to the end of the run keeps the excuse. Round 2 of the drawn cycles on root 3 loses
+/// s10's volume while s9's reads impaired beside it, with no heal; the operator's release clears s10's hold and its
+/// replacement serves. The run ends with s9 alone unserved, under `VolumeImpaired` and with its span open in the
+/// volume log, and passes; under `BlockerKept` at s9 the run ends the same and reaches its hostile outcome with the
+/// recovery judgment and F5 passing. Each clause of the excuse's reading has a control on an altered copy of the
+/// unplanted report, judged by the recovery judgment and by F5.
+///
+/// For `VolumeImpaired`, each fails by the rule's text at s9: s9's span closed by a heal; the open span moved to
+/// another shard; and the firing of s9's impairment taken out of the hosts' log and of the driver's log of
+/// firings, so the script's rounds impair nothing. A firing the three records do not agree on fails F5 the same:
+/// its row taken out of the driver's log of firings alone, the round moved one late in the hosts' log alone, and
+/// the round moved in the driver's log of firings as well, which leaves that log out of round order behind the
+/// loss that fired with the impairment. A firing later than its trigger's round that both logs hold in order is
+/// bound, as a boundary sampled late fires a drawn round's episodes: with the impairment and the loss both one
+/// round late in both logs, the faults at the end still hold s9's impairment.
+///
+/// For `CorrelatedHold`, with s10 ended unserved under the hold its log entered: the hold the release cleared
+/// fails at s10, and so does the same report with the release taken out of the volume log and s10's receipt
+/// rewritten held and unreleased, because the script releases s10's hold.
+#[test]
+fn an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clause_has_its_control()
+{
+    use super::cycles::Kind;
+    let unexcused = "a shard ended unserved under a volume blocker whose fault was not in force at the run's end";
+    assert_eq!(unexcused, oracles::UNEXCUSED);
+    const BESIDE: u32 = 9;
+    const LOST: u32 = 10;
+    let config = volume_cycles(3);
+    let report = run(&config).expect("a run inside the limits");
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    assert_eq!(
+        report.cycles.kinds[1],
+        (Kind::VolumeLoss, u64::from(LOST) - 1)
+    );
+    let standing = (report.volumes.impaired.iter()).position(|&(of, ..)| of == BESIDE);
+    let standing = standing.expect("the span of the volume impaired beside the loss");
+    assert_eq!(report.volumes.impaired[standing].2, None);
+    let volumes = &report.volumes;
+    assert_eq!(
+        (&volumes.lost, &volumes.cleared),
+        (&vec![LOST], &vec![LOST])
+    );
+    let ended = [(BESIDE, Some(Blocker::VolumeImpaired))];
+    assert_eq!(unserved(&report), ended);
+    assert_eq!(excused(&report, |_| {}), (None, Verdict::Pass));
+
+    let kept = planted(config, Plant::BlockerKept, BESIDE - 1);
+    assert_eq!(unserved(&kept), ended);
+    assert_eq!(kept.volumes.impaired, report.volumes.impaired);
+    assert_eq!(excused(&kept, |_| {}), (None, Verdict::Pass));
+    assert_eq!(hosts::expected(&kept), Verdict::Pass);
+    assert_eq!(kept.credit(), Verdict::Unrun(HOSTILE));
+
+    let fails = |at: &str| {
+        let lapsed = Verdict::Fail(unexcused, at.to_owned());
+        (Some(lapsed.clone()), lapsed)
+    };
+    let end = report.degraded.end;
+    let healed = excused(&report, |r| r.volumes.impaired[standing].2 = Some(end));
+    assert_eq!(healed, fails("shard 9 VolumeImpaired"));
+    let elsewhere = excused(&report, |r| r.volumes.impaired[standing].0 = LOST);
+    assert_eq!(elsewhere, fails("shard 9 VolumeImpaired"));
+    let beside = Action::Impair(BESIDE as usize - 1);
+    let mut script = report.cycles.script.iter();
+    let episode = script.position(|(action, ..)| *action == beside);
+    let episode = episode.expect("the impairment beside the loss");
+    assert_eq!(report.end_faults().impaired, BTreeSet::from([BESIDE]));
+    let unfired = excused(&report, |r| {
+        r.hosts.fired[episode] = None;
+        r.degraded
+            .firings
+            .retain(|firing| firing.episode != episode);
+    });
+    assert_eq!(unfired, fails("shard 9 VolumeImpaired"));
+    // The firing's row taken out of the driver's log of firings alone.
+    let (_, unwitnessed) = excused(&report, |r| {
+        r.degraded
+            .firings
+            .retain(|firing| firing.episode != episode);
+    });
+    assert_eq!(unwitnessed, fails("shard 9 VolumeImpaired").1);
+    // The firing moved one round late in the hosts' log alone, then in the driver's log of firings as well.
+    let late = report.hosts.fired[episode].expect("the impairment fired") + 1;
+    let (_, unlogged) = excused(&report, |r| r.hosts.fired[episode] = Some(late));
+    assert_eq!(unlogged, fails("shard 9 VolumeImpaired").1);
+    let unordered = excused(&report, |r| {
+        r.hosts.fired[episode] = Some(late);
+        let mut firings = r.degraded.firings.iter_mut();
+        let firing = firings.find(|firing| firing.episode == episode);
+        firing.expect("the impairment's firing").round = late;
+    });
+    assert_eq!(unordered.1, fails("shard 9 VolumeImpaired").1);
+    // The drawn round's two episodes, the impairment and the loss, one round late in both logs, as a boundary
+    // sampled late fires them: the driver's log stays in round order and the trigger's round lies before it.
+    let mut delayed = report.clone();
+    for of_round in [episode, episode + 1] {
+        assert_eq!(delayed.hosts.fired[of_round], Some(late - 1));
+        delayed.hosts.fired[of_round] = Some(late);
+        let mut firings = delayed.degraded.firings.iter_mut();
+        let firing = firings.find(|firing| firing.episode == of_round);
+        firing.expect("the episode's firing").round = late;
+    }
+    assert_eq!(delayed.end_faults().impaired, BTreeSet::from([BESIDE]));
+
+    let entered = super::volume_tests::entered(&report, LOST);
+    assert!(entered.contains(&Blocker::CorrelatedHold), "{entered:?}");
+    let held = |edit: &dyn Fn(&mut Report)| {
+        excused(&report, |r| {
+            let settled = &mut r.evidence.settled[LOST as usize - 1];
+            assert_eq!(settled.shard.get(), LOST);
+            (settled.served, settled.blocker) = (false, Some(Blocker::CorrelatedHold));
+            edit(r);
+        })
+    };
+    // s10's receipt as the run left it reads released with its hold cleared.
+    let rewrite = |r: &mut Report| {
+        let receipt = r.evidence.receipts[LOST as usize - 1].as_mut();
+        let receipt = receipt.expect("the lost shard's receipt");
+        assert_eq!(receipt.request.shard.get(), LOST);
+        assert!(!receipt.held && receipt.released, "{receipt:?}");
+        (receipt.held, receipt.released) = (true, false);
+    };
+    assert!(report.end_faults().held.is_empty());
+    assert_eq!(held(&|_| {}), fails("shard 10 CorrelatedHold"));
+    let rewritten = held(&|r| {
+        r.volumes.cleared.clear();
+        rewrite(r);
+    });
+    assert_eq!(rewritten, fails("shard 10 CorrelatedHold"));
+}
+
+/// The `large` drawn cycles of `root` over a set of kinds the two cases above name for themselves: the eleven of
+/// `Kinds::ELEVEN`, the link drop, the timed impairment, the released volume loss, the reconciler crash and the
+/// restart with an unknown bump reply. A kind that joins `Kinds::DRAWN` leaves the tapes of roots 3 and 4 as they
+/// are.
+fn volume_cycles(root: u64) -> Config {
+    use super::cycles::{Kind, Kinds};
+    let drawn = Kinds::ELEVEN
+        .with(Kind::LinkDrop)
+        .with(Kind::VolumeImpair)
+        .with(Kind::VolumeLoss)
+        .with(Kind::ReconcilerCrash)
+        .with(Kind::RestartUnknown);
+    Config {
+        drawn,
+        ..Config::large(root)
+    }
 }

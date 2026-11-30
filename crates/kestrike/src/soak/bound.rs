@@ -416,7 +416,8 @@ fn storage_indexed(
 /// `receipt` opens the receipt once this run holds the owner lock and its
 /// state directory passed the state-directory rule, given the locked state
 /// directory, so a run the lock refuses touches no file the running soak
-/// writes. Each run past the mappings check then bumps the shard
+/// writes. The mappings check requires the driver to attach the recorded
+/// kind. Each run past the mappings check bumps the shard
 /// record's attempt counter in the state directory's soak store, creating the
 /// store on a first run, so a run refused later still consumes one attempt.
 ///
@@ -469,7 +470,7 @@ pub fn soak_bound<W: Write>(
         .nvme
         .as_ref()
         .ok_or("the mappings record no volume")?;
-    let session = super::store::session(&mut lock, &nvme.volume)?;
+    let session = super::store::session(&mut lock, nvme)?;
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
     // The storage and the arena come before the native environment, so a

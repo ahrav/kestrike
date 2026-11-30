@@ -182,15 +182,16 @@ pub struct ZoneView {
     pub unnamed: Option<u32>,
 }
 
-impl ZoneView {
-    /// `active` returns `ActiveVolume::of(&records.record)` when the view holds a successfully read record for
-    /// `shard`; otherwise it returns `None`.
-    pub(crate) fn active(&self, shard: Shard) -> Option<ActiveVolume> {
-        let at = (self.shards.binary_search_by_key(&shard, |held| held.shard)).ok()?;
-        let records = self.shards[at].records.as_ref().ok()?.as_ref()?;
-        Some(ActiveVolume::of(&records.record))
-    }
+/// `active_in` returns `ActiveVolume::of(&records.record)` when `shards` holds a successfully read record for
+/// `shard`; otherwise it returns `None`. `shards` is ascending by shard: the lookup is a binary search, which can
+/// miss a record that a slice in another order holds.
+pub(crate) fn active_in(shards: &[&ShardView], shard: Shard) -> Option<ActiveVolume> {
+    let at = (shards.binary_search_by_key(&shard, |held| held.shard)).ok()?;
+    let records = shards[at].records.as_ref().ok()?.as_ref()?;
+    Some(ActiveVolume::of(&records.record))
+}
 
+impl ZoneView {
     /// `listing` returns the attachments of `volume` when at least one row matches, every matching row lists the same
     /// attachments, and each identifier parses as an instance identifier.
     pub(crate) fn listing(&self, volume: VolumeId) -> Option<&[String]> {

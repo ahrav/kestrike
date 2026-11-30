@@ -1,16 +1,15 @@
-//! Binding the EBS volume's NVMe controller to `vfio-pci` for the SPDK
-//! driver and the dataplane ENI for the DPDK driver, the write-combining
-//! module both need, the inventory that records them, and the owner lock
-//! they share.
+//! The module binds and releases the NVMe controller and dataplane ENI
+//! through the kernel's per-device PCI driver files while holding the state
+//! directory's owner lock.
 //!
 //! Invariants owned by this module:
 //!
-//! - Binding touches only the one controller whose serial is the configured
-//!   volume ID, whose model, PCI identity and single namespace match an EBS
-//!   volume, and whose namespace and partitions no mount, swap area, holder,
-//!   open descriptor or file registered under the device's name with an
-//!   io_uring instance open as a descriptor uses, so the root and boot
-//!   devices are never bound.
+//! - Binding touches only the one controller [`Host::resolve`] admits for
+//!   the [`DeviceRequest`]. Binding requires the controller's single
+//!   namespace and its partitions to be idle: a mount, swap area, holder,
+//!   open descriptor, or file registered under the device's name with an
+//!   io_uring instance open as a descriptor blocks binding, so the root and
+//!   boot devices stay on their drivers.
 //!   Every check runs again immediately before the controller leaves its
 //!   kernel driver.
 //! - The controller moves only through its own `driver_override` and the
@@ -128,6 +127,8 @@ mod eni_preflight_tests;
 #[cfg(test)]
 mod eni_tests;
 #[cfg(test)]
+mod entering_task_tests;
+#[cfg(test)]
 mod expected_identity_tests;
 #[cfg(test)]
 mod fault_tests;
@@ -142,6 +143,11 @@ mod host;
 mod identity;
 #[cfg(test)]
 mod identity_tests;
+mod kind;
+#[cfg(test)]
+pub(crate) mod kind_guard_tests;
+#[cfg(test)]
+mod kind_tests;
 mod lock;
 #[cfg(test)]
 mod lock_contention_tests;
@@ -228,9 +234,10 @@ pub use binder::{
 };
 pub use eni::{Eni, EniError, NetState, is_eni_id};
 pub(crate) use host::serial_of;
-pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_volume_id};
-pub(crate) use identity::ControllerIdentity;
+pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
 pub use identity::{Controller, IdentityError};
+pub(crate) use identity::{ControllerIdentity, IDENTITIES, SerialRule};
+pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::DEVICE_LOCKS;
 pub use lock::{DeviceLock, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;

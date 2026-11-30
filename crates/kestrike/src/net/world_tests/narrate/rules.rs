@@ -350,6 +350,8 @@ const HISTORY_SHARED: &[&str] = &[
     "an attempt validated one fragment twice",
     "the attempt's phases are out of order",
     "a visibility end by expiry before the deadline",
+    "an owner row beyond the attempt's manifest",
+    "an attempt took one fragment into two source slots",
     "expiry removed a label before its deadline",
     "an exclusive custodian retook an incarnation it had returned",
 ];

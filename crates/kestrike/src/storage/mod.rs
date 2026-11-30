@@ -1137,6 +1137,11 @@ pub(crate) use device::Native;
 pub(crate) use device::{AboveBound, held_by_recorded, parse_above_bound, unheld_among_recorded};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
+    AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading, Mechanism,
+    Observation, OwnershipReading, Supply, SupplyRefusal, SupplySlot, SupplyVerdict,
+};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use device::{
     Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,
     Refusal, Rejected, Stale, TableError, TableReport, Terminal,
 };
@@ -1158,11 +1163,11 @@ pub use device::{
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
-    EbsStatistics, EndedPreempt, EndedRefusal, HolderRefusal, HostIdFailure, LatencyBin,
-    LatencyHistogram, LimitsError, LineagePreempt, Reading, ReportError, ReservationCommand,
-    ReservationLimits, ReservationLimitsError, SelfPreempt, SpdkAttachError, SpdkConfig, SpdkDisk,
-    StatisticsError, StatisticsFailure, StatisticsHandle, check_own_record, parse_extended_report,
-    report_exhid,
+    EbsStatistics, EndedPreempt, EndedRefusal, HolderRefusal, HostIdFailure, IdentityPart,
+    LatencyBin, LatencyHistogram, LimitsError, LineagePreempt, Reading, ReportError,
+    ReservationCommand, ReservationLimits, ReservationLimitsError, SelfPreempt, SpdkAttachError,
+    SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle, check_own_record,
+    parse_extended_report, report_exhid,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{source_frees, source_writable};
@@ -1254,6 +1259,8 @@ pub(crate) use recovery::checkpoint::{
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta_replay::{PLANT as DELTA_REPLAY_PLANT, Plant as DeltaReplayPlant};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::io_share::BYPASSED as BYPASSED_SHARE;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::io_share::IGNORE as IGNORE_SHARE;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

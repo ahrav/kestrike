@@ -3,9 +3,8 @@ use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
-use super::{COPY, Run, Tree, defaulted, finished, waited};
+use super::{COPY, Run, Tree, defaulted, finished, started, waited};
 
 fn refused_runs(tree: &Tree, count: usize) {
     named_runs(tree, count, 3);
@@ -93,6 +92,85 @@ fn catches(pid: u32, signal: libc::c_int) -> bool {
         .is_some_and(|mask| mask >> (signal - 1) & 1 == 1)
 }
 
+/// `reopened` returns true when at least two descriptor links for `pid` have the same target as
+/// `/proc/{pid}/fd/{stream}`.
+fn reopened(pid: u32, stream: u32) -> bool {
+    let Ok(pipe) = fs::read_link(format!("/proc/{pid}/fd/{stream}")) else {
+        return false;
+    };
+    fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .filter(|entry| fs::read_link(entry.path()).is_ok_and(|link| link == pipe))
+            .count()
+            >= 2
+    })
+}
+
+/// `sleeps_and_wakes` samples the tool's state and its count of voluntary context switches twice,
+/// 40 ms apart, and holds where both samples read the state `S` and the count grew between them. A
+/// tool in its 20 ms poll loop can produce that pattern, which `/proc/{pid}/stat` and
+/// `/proc/{pid}/status` expose even when ptrace access is restricted.
+fn sleeps_and_wakes(pid: u32) -> bool {
+    let sample = || {
+        let id = libc::pid_t::try_from(pid).ok()?;
+        let state = crate::process_support::Stat::read(id).ok()??.state;
+        let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        let switches = status
+            .lines()
+            .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))?;
+        Some((state, switches.trim().parse::<u64>().ok()?))
+    };
+    let first = sample();
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    matches!(
+        (first, sample()),
+        (Some((b'S', before)), Some((b'S', after))) if after > before
+    )
+}
+
+/// `POLLS` identifies the system calls libc can use while blocked in `poll`.
+#[cfg(target_arch = "x86_64")]
+const POLLS: Option<&[libc::c_long]> = Some(&[libc::SYS_poll, libc::SYS_ppoll]);
+#[cfg(target_arch = "aarch64")]
+const POLLS: Option<&[libc::c_long]> = Some(&[libc::SYS_ppoll]);
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+const POLLS: Option<&[libc::c_long]> = None;
+
+/// `polling` reads `/proc/<pid>/syscall` and returns whether the process is in one of `polls` with a
+/// count of one descriptor.
+///
+/// # Errors
+///
+/// `polling` returns the read's error: `PermissionDenied` where the host's ptrace setting refuses it.
+fn polling(pid: u32, polls: &[libc::c_long]) -> std::io::Result<bool> {
+    let call = fs::read_to_string(format!("/proc/{pid}/syscall"))?;
+    let mut words = call.split_whitespace();
+    let number = words.next().and_then(|number| number.parse().ok());
+    Ok(
+        number.is_some_and(|number: libc::c_long| polls.contains(&number))
+            && words.nth(1) == Some("0x1"),
+    )
+}
+
+/// `watchable` returns an error reason when `POLLS` is `None` or `polling` returns `PermissionDenied`.
+/// For every other `polling` result, including other read errors, `watchable` returns the target's
+/// poll calls.
+fn watchable(pid: u32) -> Result<&'static [libc::c_long], String> {
+    let polls = POLLS.ok_or("this target has no list of poll calls")?;
+    match polling(pid, polls) {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Err(format!(
+            "the host refuses the read of /proc/{pid}/syscall: {error}"
+        )),
+        _ => Ok(polls),
+    }
+}
+
+fn status_flags(end: &OwnedFd) -> libc::c_int {
+    // SAFETY: `fcntl` with `F_GETFL` takes the descriptor by value.
+    unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFL) }
+}
+
 #[test]
 fn a_sigterm_while_an_output_stream_is_full_exits_143() {
     for stream in ["stdout", "stderr"] {
@@ -101,6 +179,8 @@ fn a_sigterm_while_an_output_stream_is_full_exits_143() {
         defaulted(&mut command, &[libc::SIGTERM]);
         let (read, write, capacity) = pipe_of(page());
         fill(&write, capacity);
+        let kept = write.try_clone().expect("the write end is duplicated");
+        let flags = status_flags(&kept);
         if stream == "stdout" {
             refused_runs(&tree, 1);
             command.stdout(Stdio::from(write));
@@ -109,7 +189,7 @@ fn a_sigterm_while_an_output_stream_is_full_exits_143() {
                 .env("TMPDIR", tree.tmp.join("missing"))
                 .stderr(Stdio::from(write));
         }
-        let mut child = command.spawn().expect("the tool starts");
+        let child = started(&mut command);
         drop(command);
         assert!(
             waited(|| catches(child.id(), libc::SIGTERM)),
@@ -121,24 +201,36 @@ fn a_sigterm_while_an_output_stream_is_full_exits_143() {
                 "the replay ends ahead of the tool's lines"
             );
         }
-        std::thread::sleep(Duration::from_millis(200));
         assert!(
-            child.try_wait().expect("the tool is polled").is_none(),
-            "{stream}: the tool waits on its full pipe"
+            waited(|| reopened(child.id(), if stream == "stdout" { 1 } else { 2 })),
+            "{stream}: the tool opens its full pipe again, as it does for the write of its text"
+        );
+        let probe = child.pinned();
+        match watchable(child.id()) {
+            Ok(polls) => assert!(
+                waited(|| polling(child.id(), polls).expect("the tool's system call reads")),
+                "{stream}: the tool polls one descriptor, as its wait for room in the pipe does"
+            ),
+            Err(reason) => {
+                eprintln!("{stream}: the look at the tool's system call is passed over: {reason}");
+                assert!(
+                    waited(|| sleeps_and_wakes(child.id())),
+                    "{stream}: the tool sleeps and wakes, as its wait for room in the pipe does"
+                );
+            }
+        }
+        assert!(!probe.ended(), "{stream}: the tool waits on its full pipe");
+        assert_eq!(
+            status_flags(&kept),
+            flags,
+            "{stream}: the pipe the tool waits on keeps its file status flags"
         );
         assert_eq!(
             queued(&read),
             capacity,
             "{stream}: the full pipe takes no byte"
         );
-        let tool = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
-        // SAFETY: `kill` takes two integers; `child` is held unreaped until `finished` waits for it, so
-        // `tool` names the tool.
-        assert_eq!(
-            unsafe { libc::kill(tool, libc::SIGTERM) },
-            0,
-            "the signal is sent"
-        );
+        crate::pre_push_checks::push::signal(child.id(), libc::SIGTERM);
         let run = finished(child);
         assert_eq!(run.code, Some(143), "{stream}: {run:?}");
         assert!(tree.left().is_empty(), "{:?}", tree.left());
@@ -147,11 +239,19 @@ fn a_sigterm_while_an_output_stream_is_full_exits_143() {
 }
 
 fn read_after_the_exit(tree: &Tree, read: OwnedFd, write: OwnedFd) -> (Run, String) {
+    let kept = write.try_clone().expect("the write end is duplicated");
+    let flags = status_flags(&kept);
     let mut command = tree.command();
     command.stdout(Stdio::from(write));
-    let child = command.spawn().expect("the tool starts");
+    let child = started(&mut command);
     drop(command);
     let run = finished(child);
+    assert_eq!(
+        status_flags(&kept),
+        flags,
+        "the pipe the tool was given keeps its file status flags"
+    );
+    drop(kept);
     let mut bytes = String::new();
     File::from(read)
         .read_to_string(&mut bytes)
@@ -210,11 +310,19 @@ fn refusals_near_a_pipe_s_capacity_fit_it_where_the_reader_waits_for_the_exit() 
 }
 
 fn packets_after_the_exit(tree: &Tree, read: OwnedFd, write: OwnedFd) -> (Run, Vec<Vec<u8>>) {
+    let kept = write.try_clone().expect("the write end is duplicated");
+    let flags = status_flags(&kept);
     let mut command = tree.command();
     command.stdout(Stdio::from(write));
-    let child = command.spawn().expect("the tool starts");
+    let child = started(&mut command);
     drop(command);
     let run = finished(child);
+    assert_eq!(
+        status_flags(&kept),
+        flags,
+        "the pipe the tool was given keeps its file status flags"
+    );
+    drop(kept);
     let mut reader = File::from(read);
     let mut buffer = vec![0; 4 * page()];
     let mut packets = Vec::new();
@@ -294,7 +402,7 @@ fn a_file_size_limit_refuses_the_copy_and_ends_a_full_output_file_with_exit_1() 
     tree.write("chaos/large", &"x".repeat(8192));
     let mut command = tree.command();
     limited(&mut command, 4096);
-    let run = finished(command.spawn().expect("the tool starts"));
+    let run = finished(started(&mut command));
     assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
     assert!(
         run.stdout.starts_with(
@@ -313,7 +421,7 @@ fn a_file_size_limit_refuses_the_copy_and_ends_a_full_output_file_with_exit_1() 
         if let Some(bytes) = limit {
             limited(&mut command, bytes);
         }
-        let run = finished(command.spawn().expect("the tool starts"));
+        let run = finished(started(&mut command));
         assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{limit:?}");
         let written = fs::metadata(&out).expect("the output file stands").len();
         match limit {

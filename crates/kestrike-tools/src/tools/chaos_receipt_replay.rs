@@ -118,13 +118,13 @@ mod replayed {
         Some(pipe)
     }
 
-    /// One nonblocking write of the whole remainder lets the kernel pack the bytes into the pipe's
-    /// pages up to the pipe's available capacity.
     fn same(pipe: File, named: &Metadata) -> Option<File> {
         let opened = pipe.metadata().ok()?;
         ((opened.dev(), opened.ino()) == (named.dev(), named.ino())).then_some(pipe)
     }
 
+    /// One nonblocking write of the whole remainder lets the kernel pack the bytes into the pipe's
+    /// pages up to the pipe's available capacity.
     fn piped(mut pipe: &File, mut rest: &[u8], interrupt: &Interrupt) -> bool {
         while !rest.is_empty() {
             if interrupt.check().is_err() {

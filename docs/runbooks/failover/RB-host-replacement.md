@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 21 |
+| Revision | 22 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -25,11 +25,14 @@
   `failover/zone_loop/directory.rs`). So a host is never removed, a replacement machine takes a new host number
   and instance, and a retired host cannot return. A refused reread leaves every shard `Unobserved` with source
   `Succession` (or `Directory` for a file that fails a check) until the file is one the loop admits.
-- A `draining` host keeps its roles and takes no new one; a `retired` host reads `Lost` from its retirement, which
-  is a host loss, and the shards it still owns whose records state shared reach read as needing a fresh host
-  (`need_of` in `failover/standbys.rs`). A shard whose record states single reach (`Reach::Instance` or
-  `Reach::Attached`) reads no need: it is retained by the decision, given no standby need and refused by the flip
-  with `SingleReach`, so it stays with the host and takes no replacement.
+- A `draining` host keeps its roles, and a survey that reads it `draining` starts no standby enrollment on it. A
+  designation the loop planned on the survey before the drain edit can still name it standby in the tick that
+  spans the edit; that role is recorded and escalated, and it keeps the drain open
+  ([RB-handoff](RB-handoff.md) step 5). A `retired` host reads `Lost` from its retirement, which is a host loss,
+  and the shards it still owns whose records state shared reach read as needing a fresh host (`need_of` in
+  `failover/standbys.rs`). A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`)
+  reads no need: it is retained by the decision, given no standby need and refused by the flip with
+  `SingleReach`, so it stays with the host and takes no replacement.
 - Once the production gate opens, the loop ends the host's live attaches outside the owner and standby roles,
   releases its census entries by their recorded rule and enrolls new standbys (`Reconciler::end_attach`,
   `release`, `reserve`, `designate`). On this tree each of those steps takes `StandbyGate`, whose constructor is
@@ -42,7 +45,9 @@
 - **Precondition:** the entry conditions.
 - **Target proof:** the host's number and instance in `{directory_file}`.
 - **Action:** follow [RB-handoff](RB-handoff.md) step 5: set the host `draining`.
-- **Expected invariant:** the host takes no new role.
+- **Expected invariant:** the host takes no new role, save a standby role that a designation planned before the
+  edit gives it in the tick that spans the edit; that step records and escalates the role, and the drain stays open
+  while the record names the host standby.
 - **Timeout:** one tick.
 - **Deviation:** as that step.
 - **Retry or reconcile:** none.
@@ -55,8 +60,10 @@
 - **Precondition:** step 1.
 - **Target proof:** the shard records that name the host owner.
 - **Action:** hand off each one with [RB-handoff](RB-handoff.md) steps 1 to 4, one at a time; wait for the moved
-  shard's new standby (its row `Protected`) before the next handoff from the host, which the gate refuses `busy`
-  until then.
+  shard's new standby (its row `Protected`) and for the release of the moved shard's action, which needs every
+  condition of [RB-handoff](RB-handoff.md) step 4, before the next handoff from the host: the gate refuses that
+  handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier handoff's
+  admission (`Gate::check`).
 - **Expected invariant:** each moved shard keeps its volume and generation.
 - **Timeout:** as that runbook.
 - **Deviation:** a shard has no standby: it cannot be handed off until the loop's enrollment names one (behind

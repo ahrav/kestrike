@@ -305,16 +305,17 @@ class MappingsFormat(unittest.TestCase):
         lane = lane_module()
         with tempfile.TemporaryDirectory(prefix="mappings-") as temp:
             owner, client = Path(temp) / "owner", Path(temp) / "client"
-            owner.write_text("format=3\nnvme.volume=vol-0abc\nnvme.bdf=0000:00:1e.0\neni.ipv4=10.0.1.5\n"
+            owner.write_text("format=4\nnvme.volume=vol-0abc\nnvme.bdf=0000:00:1e.0\nnvme.kind=ebs\n"
+                             "nvme.serial=vol0abc\nnvme.pci=1d0f:8061\neni.ipv4=10.0.1.5\n"
                              "eni.bdf=0000:00:06.0\n")
-            client.write_text("format=3\neni.ipv4=10.0.1.7\neni.bdf=0000:00:07.0\n")
+            client.write_text("format=4\neni.ipv4=10.0.1.7\neni.bdf=0000:00:07.0\n")
             facts = lane.mappings_facts({"KESTRIKE_MAPPINGS": str(owner)})
             self.assertEqual((facts["volume"], facts["functions"]), ("vol-0abc", ["0000:00:06.0", "0000:00:1e.0"]))
             self.assertEqual(facts["sha256"], hashlib.sha256(owner.read_bytes()).hexdigest())
             self.assertIsNone(lane.mappings_facts({"KESTRIKE_MAPPINGS": str(client)})["volume"])
             self.assertEqual(facts.get("address"), "10.0.1.5")
             self.assertEqual(lane.mappings_facts({"KESTRIKE_MAPPINGS": str(client)}).get("address"), "10.0.1.7")
-            client.write_text("format=3\nnvme.bdf=0000:00:1e.0\n")
+            client.write_text("format=4\nnvme.bdf=0000:00:1e.0\n")
             self.assertIsNone(lane.mappings_facts({"KESTRIKE_MAPPINGS": str(client)})["address"])
 
 
@@ -720,7 +721,7 @@ class Lane(unittest.TestCase):
         path = self.state / "mappings"
         mappings = lane.mappings_facts({"KESTRIKE_MAPPINGS": str(path)})
         self.assertEqual((mappings["path"], mappings["sha256"], mappings["format"]),
-                         (str(path), hashlib.sha256(path.read_bytes()).hexdigest(), "3"))
+                         (str(path), hashlib.sha256(path.read_bytes()).hexdigest(), "4"))
         self.assertEqual(section["cases"][0]["mappings"], mappings)
         launched = {"profile": "spdk-volume-stop", "role": "owner", "episode": section["episode"],
                     "revision": self.revision, "mappings": mappings}
@@ -912,7 +913,7 @@ class Lane(unittest.TestCase):
         code, out, _ = self.lane("judge", "--profile", "spdk-volume", receipt)
         self.assertEqual(code, 0, out)
         (self.state / "runs.txt").unlink()
-        (self.state / "mappings").write_text(f"format=3\nnvme.bdf={declared}\neni.bdf={undeclared}\n")
+        (self.state / "mappings").write_text(f"format=4\nnvme.bdf={declared}\neni.bdf={undeclared}\n")
         code, out, err = self.lane("run", "--profile", "spdk-volume", "--role", "owner")
         self.assertEqual(code, 1, out + err)
         self.assertIn(f"binds PCI functions ['{undeclared}'] outside platform row x86_64-nitro-ebs's envelope",
@@ -1150,8 +1151,8 @@ class Lane(unittest.TestCase):
         for path in mappings.values():
             path.parent.mkdir()
         mappings["owner"].write_text(
-            f"format=3\nnvme.volume=vol-0abc\nnvme.bdf={pci_function()}\neni.ipv4=10.0.1.5\n")
-        mappings["client"].write_text(f"format=3\neni.bdf={pci_function()}\neni.ipv4=10.0.1.7\n")
+            f"format=4\nnvme.volume=vol-0abc\nnvme.bdf={pci_function()}\neni.ipv4=10.0.1.5\n")
+        mappings["client"].write_text(f"format=4\neni.bdf={pci_function()}\neni.ipv4=10.0.1.7\n")
         for name in lane_module().BUILD_ENVIRONMENT:
             self.env.pop(name, None)
         self.env.update(CARGO_PROFILE_DEV_OPT_LEVEL="3", KESTRIKE_SERVE_SECONDS="600",
@@ -1228,10 +1229,10 @@ class Lane(unittest.TestCase):
         self.assertIn("relative KESTRIKE_MAPPINGS 'mappings'", self.receipt(err)[0]["first_failure"],
                       "the case runs from the package root, so a relative path names no one file")
         self.env["KESTRIKE_MAPPINGS"] = str(self.state / "mappings")
-        (self.state / "mappings").write_text("format=2\n")
+        (self.state / "mappings").write_text("format=3\n")
         code, out, err = self.lane("run", "--profile", "spdk-volume-stop", "--role", "owner")
         self.assertEqual(code, 1, out + err)
-        self.assertIn("names no readable mappings file of format 3", self.receipt(err)[0]["first_failure"],
+        self.assertIn("names no readable mappings file of format 4", self.receipt(err)[0]["first_failure"],
                       "a case the judge would refuse for its mappings identity runs no device work")
         self.assertFalse((self.state / "runs.txt").exists())
         self.mappings_file(self.state / "mappings")
@@ -2457,8 +2458,10 @@ class Lane(unittest.TestCase):
              "no mappings identity"),
             ("mappings without a format", lambda section: section["cases"][0]["mappings"].update(format=None),
              "no mappings identity"),
-            ("mappings in another format", lambda section: section["cases"][0]["mappings"].update(format="4"),
+            ("mappings in another format", lambda section: section["cases"][0]["mappings"].update(format="3"),
              "no mappings identity"),
+            ("mappings in a later format", lambda section: section["cases"][0]["mappings"].update(
+                format=str(int(lane_module().MAPPINGS_FORMAT) + 1)), "no mappings identity"),
             ("unacknowledged readiness", lambda section: section["cases"][0].pop("ack"), "readiness"),
             ("failed exit", lambda section: section["cases"][0].update(exit=101), "exited 101"),
             ("missing witness", lambda section: section["cases"][0].update(missing_witnesses=["x"]), "lacks witnesses"),
@@ -2673,7 +2676,7 @@ class Lane(unittest.TestCase):
         evidence = self.state / "evidence.json"
         evidence.write_text("{}")
         self.env["KESTRIKE_ABRUPT_DEATH_EVIDENCE"] = str(evidence)
-        (self.state / "mappings").write_text(f"format=3\nnvme.volume=vol-0pkg\nnvme.bdf={pci_function()}\n")
+        (self.state / "mappings").write_text(f"format=4\nnvme.volume=vol-0pkg\nnvme.bdf={pci_function()}\n")
         digest = hashlib.sha256(self.write_manifest().read_bytes()).hexdigest()
         for name, profile, injection in (("CR-1", "cr1-controller-reset", PACKAGE_FIXTURE["controller-reset"]),
                                          ("PK-1", "pk1-process-kill", PACKAGE_FIXTURE["process-kill"])):
@@ -3542,10 +3545,12 @@ class Lane(unittest.TestCase):
 
     @staticmethod
     def mappings_file(path):
-        """A mappings file a case could read, binding the PCI function the envelope fixture declares: the lane
-        records its path, digest, format and bound functions in the receipt."""
+        """A partial format 4 mappings file for the lane's field projection, binding the PCI function the envelope
+        fixture declares: the lane records its path, digest, format and bound functions in the receipt. The Rust
+        mappings reader would refuse it for its missing keys."""
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"format=3\nnvme.bdf={pci_function()}\n")
+        path.write_text(f"format=4\nnvme.bdf={pci_function()}\nnvme.kind=ebs\nnvme.serial=vol0abc\n"
+                        "nvme.pci=1d0f:8061\n")
 
     def two_owner_roles(self, **overrides):
         """`KESTRIKE_HARDWARE_ROLES` for the two-owner profile: distinct state directories, pinned clients."""
