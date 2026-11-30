@@ -8,9 +8,10 @@
 //! The status is 3 on an output error; standard output may then hold a partial tape.
 
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::measure::tape::{self, TapeError};
@@ -19,6 +20,10 @@ use crate::measure::workload::Workload;
 pub const NAME: &str = "measure-tape";
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
+
+/// Opening a FIFO read-only with `O_NONBLOCK` lets `run` check the file type before a writer
+/// connects.
+const O_NONBLOCK: i32 = 0o4000;
 
 const USAGE: &str = "usage: measure-tape tape --workload FILE --seed N";
 
@@ -32,13 +37,15 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         }
     };
     let mut bytes = Vec::new();
-    let regular = |meta: io::Result<fs::Metadata>| match meta?.is_file() {
-        true => Ok(()),
+    let regular = |file: File| match file.metadata()?.is_file() {
+        true => Ok(file),
         false => Err(io::Error::other("the path names no regular file")),
     };
-    let read = regular(fs::metadata(&path))
-        .and_then(|()| File::open(&path))
-        .and_then(|file| regular(file.metadata()).map(|()| file))
+    let read = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(&path)
+        .and_then(regular)
         .and_then(|file| file.take(FILE_MAX_BYTES + 1).read_to_end(&mut bytes));
     let workload = match read {
         Ok(length) if length as u64 > FILE_MAX_BYTES => {

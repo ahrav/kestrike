@@ -78,7 +78,7 @@ fn scratch() -> PathBuf {
     let shared = kestrike_tools::ownership::shared_directories(&parent).expect("the lineage reads");
     assert!(
         shared.is_empty(),
-        "another user owns or can write {shared:?}; move CARGO_TARGET_TMPDIR under a private directory"
+        "another user owns or can write {shared:?}; build under a target directory of your own"
     );
     kestrike_tools::temp_dir::make_temp_dir("kestrike-tools-measure-", &parent)
         .expect("the scratch directory is made")
@@ -264,7 +264,17 @@ fn the_read_limit_admits_a_file_at_one_mebibyte_and_refuses_one_byte_more() {
         let text = String::from_utf8_lossy(&run.stderr);
         let refused = text.contains("longer than 1048576 bytes");
         assert_eq!(refused, status == 1, "{name}: {text}");
+        assert_eq!(run.stdout.is_empty(), status == 1, "{name}");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_roots_open_flag_is_o_nonblock_on_the_target_of_this_build() {
+    let root = read(&package().join("src/tools/measure_tape.rs"));
+    let root = String::from_utf8(root).expect("UTF-8");
+    assert!(root.contains("const O_NONBLOCK: i32 = 0o4000;"));
+    assert_eq!(libc::O_NONBLOCK, 0o4000);
 }
 
 fn tape_to(stdout: Stdio) -> Output {
