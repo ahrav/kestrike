@@ -1,6 +1,8 @@
 //! In each restarting unit test, a role runs only after its process claims the token for its start.
 
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,18 +26,24 @@ fn case_id(module: &str, name: &str) -> String {
 
 /// A process whose environment names no profile file writes `default_<hash>_<pid>.profraw` into its
 /// working directory when its build is instrumented for coverage.
-fn profile(name: &str) -> bool {
-    name.starts_with("default_") && name.ends_with(".profraw")
+fn profile(name: &OsStr) -> bool {
+    let name = name.as_bytes();
+    name.starts_with(b"default_") && name.ends_with(b".profraw")
 }
 
 /// `beside_profiles` lists the names in `directory` in ascending order and leaves out each regular
 /// file whose name [`profile`] accepts. It keeps matching directories and symbolic links.
+/// `beside_profiles` matches raw name bytes and returns retained names as lossy UTF-8.
 pub(crate) fn beside_profiles(directory: &Path) -> Vec<String> {
-    let mut names = names_in(directory);
-    names.retain(|name| {
-        let status = fs::symlink_metadata(directory.join(name)).expect("an entry has a status");
-        !(profile(name) && status.is_file())
-    });
+    let mut names = Vec::new();
+    for entry in fs::read_dir(directory).expect("a directory lists") {
+        let entry = entry.expect("a directory lists");
+        let kind = entry.file_type().expect("an entry has a type");
+        if !(profile(&entry.file_name()) && kind.is_file()) {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    names.sort_unstable();
     names
 }
 
@@ -45,7 +53,7 @@ pub(crate) fn beside_profiles(directory: &Path) -> Vec<String> {
 enum Holds {
     Directory,
     File(Vec<u8>),
-    Link(PathBuf),
+    Link(OsString),
     Other,
 }
 
@@ -64,7 +72,7 @@ fn tree(directory: &Path) -> Vec<(PathBuf, u32, Holds)> {
             } else if status.is_file() {
                 Holds::File(fs::read(&path).expect("a regular file reads"))
             } else if status.is_symlink() {
-                Holds::Link(fs::read_link(&path).expect("a link reads"))
+                Holds::Link(fs::read_link(&path).expect("a link reads").into_os_string())
             } else {
                 Holds::Other
             };
@@ -265,7 +273,7 @@ fn a_run_s_working_directory_may_gain_a_profile_file_and_no_other_entry() {
             rooms.claimed(&id, LEAVES, &[LEAVES_NAME], Path::new(name))
         }));
         let mut made = names_in(&rooms.working.0);
-        made.retain(|entry| entry == name || !profile(entry));
+        made.retain(|entry| entry == name || !profile(entry.as_ref()));
         assert_eq!(made, [name], "the role made its file");
         match ran {
             Ok(ran) => {
@@ -299,6 +307,16 @@ fn a_profile_name_is_passed_over_for_a_regular_file_alone() {
         beside_profiles(&scratch.0),
         ["default_3_4.profraw", "default_5_6.profraw"]
     );
+    let raw = OsStr::from_bytes(b"default_7_\xff.profraw");
+    let lossy = raw.to_string_lossy().into_owned();
+    fs::write(at(&lossy), "").expect("the file is written");
+    std::os::unix::fs::symlink("default_1_2.profraw", scratch.0.join(raw))
+        .expect("the link is made");
+    assert_eq!(
+        beside_profiles(&scratch.0),
+        ["default_3_4.profraw", "default_5_6.profraw", &lossy],
+        "a link whose name reads lossily as a profile file's is listed"
+    );
 }
 
 #[test]
@@ -321,7 +339,11 @@ fn the_input_s_listing_changes_with_a_file_s_bytes_its_mode_and_a_link_s_target(
     assert_ne!(changed, rewritten, "a change of mode");
     fs::remove_file(&link).expect("the link is removed");
     std::os::unix::fs::symlink("below/file", &link).expect("the link is made");
-    assert_ne!(tree(&scratch.0), changed, "another target of the link");
+    let retargeted = tree(&scratch.0);
+    assert_ne!(retargeted, changed, "another target of the link");
+    fs::remove_file(&link).expect("the link is removed");
+    std::os::unix::fs::symlink("below/file/", &link).expect("the link is made");
+    assert_ne!(tree(&scratch.0), retargeted, "a trailing separator");
 }
 
 const UNGUARDED: &str = "KESTRIKE_TOOLS_RESTART_UNGUARDED";
