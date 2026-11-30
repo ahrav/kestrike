@@ -1095,13 +1095,14 @@ fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Lo
 /// containing module has no opaque macro invocations among its items. A module that nothing
 /// declares under an entered inline module ends the walk in the enclosing file when the inline
 /// module has no opaque invocation, or when the undeclared module is last in the path and the one
-/// opaque invocation contains `mod`, the undeclared module's name and a brace group, and every
-/// occurrence of that name in the invocation has that form. All other combinations of matching
+/// opaque invocation contains `mod`, the undeclared module's name and a brace group, a name directly
+/// behind each of its `mod`s, and that brace form at every name [`folded`] equal to the module's or,
+/// for a module's name outside ASCII, at every name outside ASCII. All other combinations of matching
 /// declarations and opaque invocations yield `None`. The walk uses tokens as written, including
 /// `cfg` attributes and macro invocations. The walk returns a newly reached file before reading its
 /// declarations if the path is exhausted on entry. At the crate root the walk follows a unique match
-/// when each file of [`WRAPPERS`] is readable, holds `::core::include!("mod.rs");` as its one item
-/// invocation, and gives each module at its top another name than the match.
+/// when each file of [`WRAPPERS`] is readable, holds `::core::include!("mod.rs");` as its one opaque
+/// item invocation, and gives each module at its top another name than the match.
 ///
 /// # Errors
 ///

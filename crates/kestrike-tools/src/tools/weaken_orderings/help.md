@@ -187,8 +187,8 @@ list. In a wrapper the one item invocation that reads exactly
 `::core::include!("mod.rs");` is cleared, and every other item
 invocation of a wrapper counts with those of `mod.rs`. A module counted
 once at the crate root is followed only where each wrapper can be read,
-holds that include once as its one item invocation, and declares at its
-top a module of no like name. The lookup evaluates no `cfg` in a wrapper
+holds that include once and no other opaque item invocation, and
+declares at its top a module of no like name. The lookup evaluates no `cfg` in a wrapper
 either: the declaration `lib.rs` holds under `cfg(any())` is a
 declaration and no invocation, and it counts by its name. A wrapper that
 the token reader refuses ends the lookup as a module file does. The

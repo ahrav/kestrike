@@ -5717,6 +5717,15 @@ fn an_item_of_a_root_wrapper_counts_at_the_crate_root() {
             let expected = expected.map(|found| found.then(|| file.to_owned()));
             assert_eq!(looked(held), expected, "{wrapper}: {test}: {label}");
         }
+        let rewritten = [SPLICE.to_owned(), format!("{SPLICE}emit!();\n")];
+        for held in [&rewritten[0], &rewritten[1], &rewritten[0]] {
+            let expected = (*held == SPLICE).then(|| file.to_owned());
+            assert_eq!(
+                looked(Some(held.clone())),
+                Ok(expected),
+                "{wrapper}: {test}"
+            );
+        }
     }
 }
 
