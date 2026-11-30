@@ -682,3 +682,70 @@ fn a_workload_file_the_tape_generator_refuses_is_refused_by_its_key() {
             .starts_with("is not an object")
     );
 }
+
+#[test]
+fn a_workload_the_tape_generator_refuses_ends_the_preflight_by_its_variable() {
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let path = scratch.path().join("workload.json");
+    for (from, to, key) in [
+        ("\"weights\":[0,1]", "\"weights\":[0,0]", "sizes.weights"),
+        ("\"keys\":\"uniform\"", "\"keys\":\"zipf\"", "sizes.keys"),
+        (
+            "\"inputs\":[]",
+            "\"inputs\":[{\"path\":\"a\",\"sha256\":\"0\"}]",
+            "inputs[0].sha256",
+        ),
+        ("\"inputs\":[]", "\"inputs\":[1]", "inputs[0]"),
+        ("\"kind\":\"made\"", "\"kind\":\"\"", "kind"),
+        ("\"seeds\":[6,5]", "\"seeds\":[6,5,6]", "seeds[2]"),
+        (
+            "\"miss_share\":0.25",
+            "\"miss_share\":2.5e-1",
+            "rates.miss_share",
+        ),
+        (
+            "\"large_object_bytes\":1048576",
+            "\"large_object_bytes\":8192",
+            "sizes.large_object_bytes",
+        ),
+    ] {
+        std::fs::write(&path, changed(from, to)).unwrap();
+        let refused = refusal(&whole, &[]).unwrap();
+        let named = format!("KESTRIKE_CELL_WORKLOAD: {key}: ");
+        assert!(refused.starts_with(&named), "{refused}");
+    }
+    assert!(!scratch.path().join("state").exists());
+}
+
+#[test]
+fn a_workload_of_many_seeds_reads_and_a_repeated_one_is_refused_at_its_place() {
+    let seeds: Vec<String> = (0..150_000u64).map(|seed| seed.to_string()).collect();
+    let listed = format!("\"seeds\":[{}]", seeds.join(","));
+    let many = changed("\"seeds\":[6,5]", &listed);
+    assert!(many.len() < 1 << 20);
+    let read = Workload::parse(many.as_bytes()).unwrap();
+    assert_eq!(read.seeds.len(), 150_000);
+    let again = many.replacen("149999]", "149999,7]", 1);
+    let refused = Workload::parse(again.as_bytes()).unwrap_err();
+    assert_eq!(refused, "seeds[150000]: repeats an earlier item");
+}
+
+#[test]
+fn a_tape_whose_new_keys_fill_the_volume_with_metadata_is_refused() {
+    let busy = changed("\"requests_per_second\":3", "\"requests_per_second\":200");
+    let busy = busy.replacen("\"weights\":[0,1]", "\"weights\":[1,0]", 1);
+    let workload = Workload::parse(busy.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 20, u64::MAX).unwrap();
+    assert_eq!(workload.held(&plan.shape), Ok(()));
+    let (load, saturation) = ([0; 8], [(7, 0); 8]);
+    let opened = |new: u64| -> Vec<(u64, usize)> {
+        let hits = (0..600 - new).map(|at| (at % 8, 0));
+        hits.chain((0..new).map(|at| (8 + at, 0))).collect()
+    };
+    let fitting = workload.sized(&plan, &taped(&load, 200, &opened(100), &saturation));
+    assert_eq!(fitting.unwrap().shape.keys, 108);
+    let filling = workload.sized(&plan, &taped(&load, 200, &opened(500), &saturation));
+    let refused = "KESTRIKE_CELL_BYTES: bytes: the metadata prefix fills the volume";
+    assert_eq!(filling, Err(refused.to_owned()));
+}

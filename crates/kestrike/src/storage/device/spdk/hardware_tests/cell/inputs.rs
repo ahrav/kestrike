@@ -273,9 +273,10 @@ impl Workload {
         let refill_cap_s = refill_cap.integer(1, DURATION_MAX_S)?;
 
         let mut read_seeds: Vec<u64> = Vec::new();
+        let mut seen = HashSet::new();
         for item in seeds.items()? {
             let seed = item.integer(0, SEED_LIMIT - 1)?;
-            if read_seeds.contains(&seed) {
+            if !seen.insert(seed) {
                 return Err(item.refuse("repeats an earlier item"));
             }
             read_seeds.push(seed);
@@ -442,7 +443,7 @@ impl Workload {
             keys,
             ..plan.shape.clone()
         };
-        shape.layout()?;
+        self.held(&shape)?;
         Ok(Plan {
             shape,
             ..plan.clone()
