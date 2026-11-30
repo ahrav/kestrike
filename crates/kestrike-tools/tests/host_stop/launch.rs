@@ -1067,7 +1067,7 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
     let store = Delivered::new();
     let mut record = Record::new(&store);
     record.arm();
-    let cut = Duration::from_secs(if raised { 60 } else { 1 });
+    let cut = Duration::from_secs(if raised { 60 } else { 5 });
     let before = (
         entries("/proc/self/task"),
         entries("/proc/self/fd"),
@@ -1113,7 +1113,7 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
             Err(Ended::Interrupted(Interrupted(Signal::Terminate)))
         );
     } else {
-        assert_eq!(failed(ended), "holder gave no answer: timed out after 1s");
+        assert_eq!(failed(ended), "holder gave no answer: timed out after 5s");
     }
     assert!(
         !holder.0.ended(),

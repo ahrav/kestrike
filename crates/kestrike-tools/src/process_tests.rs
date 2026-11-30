@@ -2013,7 +2013,7 @@ fn a_turn_of_a_bounded_capture_decides_by_the_signal_the_streams_ends_the_exit_a
         [inside, behind, behind],
     );
     let (in_in_out, in_in_edge, in_out_out) = (Reads(&lists.0), Reads(&lists.1), Reads(&lists.2));
-    let rows: [TurnRow<'_>; 47] = [
+    let rows: [TurnRow<'_>; 48] = [
         (Finished, timely, timely, early, Clear, Output, 1),
         (Finished, timely, timely, edge, Clear, Output, 1),
         (Finished, timely, timely, past, Clear, Output, 1),
@@ -2045,6 +2045,7 @@ fn a_turn_of_a_bounded_capture_decides_by_the_signal_the_streams_ends_the_exit_a
         (Finished, in_poll, in_poll, edge, Clear, Output, 1),
         (Finished, in_poll, in_poll, past, Clear, Output, 1),
         (Finished, timely, at_third, in_in_out, Clear, Output, 1),
+        (Finished, at_third, timely, in_in_out, Clear, Output, 1),
         (Finished, at_first, at_first, edge, Clear, Output, 1),
         (Finished, late, late, Unbounded, Clear, Output, 1),
         (ExitsInPause, timely, timely, Unbounded, Clear, Output, 2),
@@ -2463,7 +2464,7 @@ fn a_reader_stores_its_result_ahead_of_its_stream_s_close() {
     let abandoned = std::sync::Arc::default();
     let slot = super::abandonable(Some(Gated(gate)), &abandoned).expect("the reader starts");
     let begun = Instant::now();
-    while slot.lock().expect("the slot locks").is_none() {
+    while !slot.try_lock().is_ok_and(|stored| stored.is_some()) {
         assert!(
             begun.elapsed() < WAIT,
             "the reader stores its result while its stream's close waits"
@@ -2484,9 +2485,17 @@ fn a_look_at_a_slot_reads_an_ended_reader_under_the_slot_s_lock_alone() {
     let gone = super::Slot::default();
     let mut held = None;
     let busy = gone.lock().expect("the slot locks");
-    super::taken(&mut held, &gone);
+    let (looked, returned) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            super::taken(&mut held, &gone);
+            let _ = looked.send(());
+        });
+        let returned = returned.recv_timeout(WAIT);
+        drop(busy);
+        returned.expect("a look at a busy slot returns without the lock");
+    });
     assert!(held.is_none(), "a busy lock gives no verdict: {held:?}");
-    drop(busy);
     super::taken(&mut held, &gone);
     let verdict = held.map(|result| result.map_err(|error| error.to_string()));
     assert_eq!(verdict, Some(Err(lost.to_owned())));

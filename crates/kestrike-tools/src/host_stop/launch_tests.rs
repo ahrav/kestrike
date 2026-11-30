@@ -593,6 +593,14 @@ fn a_reader_leaves_at_the_closed_cancel_pipe_while_its_stream_stays_open() {
     let reader = read_all(stream, cancel.reader(), Arc::clone(&finished)).expect("a reader starts");
     held.write_all(b"early")
         .expect("the open stream takes bytes");
+    let (start, mut unread) = (Instant::now(), 1);
+    while unread != 0 {
+        // SAFETY: `FIONREAD` writes the pipe's count of unread bytes into `unread`, a `c_int` that
+        // outlives the call.
+        let counted = unsafe { libc::ioctl(held.as_raw_fd(), libc::FIONREAD, &raw mut unread) };
+        assert_eq!(counted, 0, "{}", io::Error::last_os_error());
+        within_limit(start, "the reader reads the early bytes");
+    }
     thread::sleep(Duration::from_millis(200));
     assert!(
         !reader.is_finished(),
@@ -649,10 +657,14 @@ fn a_cancel_comes_ahead_of_a_ready_stream() {
     assert_eq!(ready(&cancel), Some(true));
     cancel.close();
     assert_eq!(ready(&cancel), Some(false));
+    let mut hung = Cancel::pipe().expect("the cancel pipe opens");
+    drop(hung.write.take());
+    assert_eq!(ready(&hung), Some(false), "a lost write end with no byte");
 }
 
-/// A stream whose descriptor polls ready while each read of it would block, as a non-blocking pipe
-/// does whose poll reports bytes that the read does not find.
+/// A stream whose read takes the byte that made its descriptor poll ready and reports that it would
+/// block, as a non-blocking pipe does whose poll reports bytes that the read does not find. The
+/// descriptor then polls unready until the case writes again.
 struct Spurious {
     ready: PipeReader,
     reads: Arc<std::sync::atomic::AtomicUsize>,
@@ -665,8 +677,9 @@ impl AsFd for Spurious {
 }
 
 impl io::Read for Spurious {
-    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (&self.ready).read(&mut buffer[..1])?;
         Err(io::ErrorKind::WouldBlock.into())
     }
 }
@@ -686,11 +699,14 @@ fn a_read_that_would_block_leads_back_to_the_poll_and_the_cancel_ends_the_reader
     let finished = Arc::new(Finished::default());
     let reader = read_all(stream, cancel.reader(), Arc::clone(&finished)).expect("a reader starts");
     let start = Instant::now();
-    while reads.load(Ordering::SeqCst) < 2 {
-        within_limit(
-            start,
-            "the reader reads again behind a read that would block",
-        );
+    for read in 1..=2 {
+        while reads.load(Ordering::SeqCst) < read {
+            within_limit(start, "the reader reads a stream that polls ready");
+        }
+        thread::sleep(Duration::from_millis(50));
+        let counted = reads.load(Ordering::SeqCst);
+        assert_eq!(counted, read, "the reader waits in its poll for a byte");
+        held.write_all(b"x").expect("the stream takes a byte");
     }
     assert!(!reader.is_finished(), "the reader stays until the cancel");
     cancel.close();
