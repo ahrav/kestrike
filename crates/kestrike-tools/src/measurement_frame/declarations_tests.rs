@@ -1,0 +1,284 @@
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use super::{PROGRAM, python_declarations};
+use crate::environ::{Environ, remove, set};
+use crate::fixtures::tests::script;
+use crate::hit_gate::{Kind, Refusal};
+use crate::measurement_frame::Sources;
+use crate::measurement_frame::sources_support::reaped;
+use crate::measurement_frame::tracked_tree::environ;
+use crate::paths::tests::Scratch;
+use crate::text::Text;
+
+fn standing(body: &str) -> (Scratch, PathBuf, Sources) {
+    let scratch = Scratch::new("declarations");
+    let python = scratch.0.join("python");
+    script(&python, body);
+    let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), environ())
+        .with_python(python.clone().into());
+    (scratch, python, sources)
+}
+
+fn fault(found: Result<BTreeSet<Text>, Refusal>) -> String {
+    let refusal = found.expect_err("the reply is a fault");
+    assert_eq!(refusal.kind(), Kind::Fault, "{refusal:?}");
+    refusal.sentence().to_string()
+}
+
+fn named(python: &Path) -> String {
+    format!("`{}`", python.display())
+}
+
+#[test]
+fn a_reply_of_declared_with_no_line_is_the_empty_set() {
+    let (_scratch, _python, sources) =
+        standing("#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\n");
+    assert_eq!(
+        python_declarations(&sources, "x = 1\n"),
+        Ok(BTreeSet::new())
+    );
+    let (_scratch, _python, sources) = standing(
+        "#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf 'declared\\ndef a\\nclass B\\ndef a\\n'\n",
+    );
+    let found: BTreeSet<Text> = ["def a", "class B"].into_iter().map(Text::from).collect();
+    assert_eq!(python_declarations(&sources, "def a(): pass\n"), Ok(found));
+}
+
+#[test]
+fn a_reply_of_refused_is_the_parser_s_message() {
+    let (_scratch, _python, sources) = standing(
+        "#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf 'refused\\ninvalid syntax (<unknown>, line 1)\\n'\n",
+    );
+    let refusal = python_declarations(&sources, "def (\n").expect_err("the source is refused");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert_eq!(
+        refusal.sentence().to_string(),
+        "does not parse as Python: invalid syntax (<unknown>, line 1)"
+    );
+}
+
+#[test]
+fn a_command_that_names_no_file_did_not_run() {
+    let scratch = Scratch::new("declarations");
+    let absent = scratch.0.join("absent");
+    let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), environ())
+        .with_python(absent.clone().into());
+    assert_eq!(
+        fault(python_declarations(&sources, "x = 1\n")),
+        format!(
+            "{} did not run: No such file or directory (os error 2)",
+            named(&absent)
+        )
+    );
+}
+
+#[test]
+fn an_exit_of_3_is_a_fault_with_the_last_line_of_standard_error() {
+    let (_scratch, python, sources) = standing(
+        "#!/bin/sh\n/usr/bin/cat > /dev/null\necho first >&2\necho 'the last line' >&2\nexit 3\n",
+    );
+    assert_eq!(
+        fault(python_declarations(&sources, "x = 1\n")),
+        format!("{} exited 3: the last line", named(&python))
+    );
+}
+
+#[test]
+fn a_first_line_of_another_word_is_a_fault() {
+    let (_scratch, python, sources) =
+        standing("#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf 'listed\\ndef a\\n'\n");
+    assert_eq!(
+        fault(python_declarations(&sources, "def a(): pass\n")),
+        format!(
+            "{} replied 'listed', which is neither declared nor refused",
+            named(&python)
+        )
+    );
+}
+
+#[test]
+fn output_that_is_no_utf_8_is_a_fault() {
+    let (_scratch, python, sources) =
+        standing("#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf 'declared\\ndef \\377\\n'\n");
+    assert_eq!(
+        fault(python_declarations(&sources, "x = 1\n")),
+        format!(
+            "{} replied with output that is not UTF-8: invalid utf-8 sequence of 1 bytes from index 13",
+            named(&python)
+        )
+    );
+}
+
+fn pid_in(file: &Path) -> Option<u32> {
+    let text = fs::read_to_string(file).ok()?;
+    text.strip_suffix('\n')?.parse().ok()
+}
+
+#[test]
+fn a_child_past_its_limit_is_ended_and_reaped() {
+    let scratch = Scratch::new("declarations");
+    let pid = scratch.0.join("pid");
+    let python = scratch.0.join("python");
+    script(
+        &python,
+        &format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec /usr/bin/sleep 30\n",
+            pid.display()
+        ),
+    );
+    let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), environ())
+        .with_python(python.clone().into())
+        .with_limit(Duration::from_millis(300));
+    let started = Instant::now();
+    let found = python_declarations(&sources, "x = 1\n");
+    let took = started.elapsed();
+    assert_eq!(
+        fault(found),
+        format!(
+            "{} did not run: timed out after 0.3 seconds",
+            named(&python)
+        )
+    );
+    assert!(
+        took >= Duration::from_millis(300) && took < Duration::from_secs(20),
+        "{took:?}"
+    );
+    let ended = pid_in(&pid).expect("the stand-in wrote its process id");
+    assert!(reaped(ended), "the process {ended} is gone and reaped");
+    fs::remove_file(&pid).expect("the first process id is removed");
+    let mut held = Command::new(&python)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the stand-in starts");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let own = loop {
+        if let Some(own) = pid_in(&pid) {
+            break own;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the held stand-in writes its process id"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(own, held.id());
+    let shown = reaped(own);
+    held.kill().expect("the held stand-in is ended");
+    held.wait().expect("the held stand-in is reaped");
+    assert!(!shown, "a held stand-in has its entry");
+}
+
+#[test]
+fn the_child_takes_the_isolated_program_and_the_given_environment_alone() {
+    assert!(
+        std::env::var_os("PATH").is_some(),
+        "the test process holds PATH"
+    );
+    let scratch = Scratch::new("declarations");
+    let (args, seen) = (scratch.0.join("args"), scratch.0.join("environ"));
+    let python = scratch.0.join("python");
+    script(
+        &python,
+        &format!(
+            "#!/bin/sh\n/usr/bin/cat > /dev/null\n/usr/bin/printf '%s\\0' \"$@\" > '{}'\n/usr/bin/cat /proc/$$/environ > '{}'\nprintf 'declared\\n'\n",
+            args.display(),
+            seen.display()
+        ),
+    );
+    let run = |given: Environ| {
+        let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), given)
+            .with_python(python.clone().into());
+        assert_eq!(
+            python_declarations(&sources, "x = 1\n"),
+            Ok(BTreeSet::new())
+        );
+        let held = fs::read(&seen).expect("the stand-in wrote its environment");
+        held.split(|&byte| byte == 0)
+            .filter(|entry| !entry.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect::<Vec<_>>()
+    };
+    let mut given = environ();
+    remove(&mut given, "PATH");
+    set(
+        &mut given,
+        "KESTRIKE_DECLARATIONS_PROBE",
+        OsString::from("given"),
+    );
+    let isolated = run(given.clone());
+    let written = fs::read(&args).expect("the stand-in wrote its arguments");
+    let written: Vec<&[u8]> = written.split(|&byte| byte == 0).collect();
+    assert_eq!(
+        written,
+        [&b"-I"[..], b"-B", b"-c", PROGRAM.as_bytes(), b""],
+        "the arguments, each behind its NUL"
+    );
+    assert!(isolated.contains(&b"KESTRIKE_DECLARATIONS_PROBE=given".to_vec()));
+    assert!(!isolated.iter().any(|entry| entry.starts_with(b"PATH=")));
+    set(
+        &mut given,
+        "PATH",
+        std::env::var_os("PATH").expect("PATH is set"),
+    );
+    let pathed = run(given);
+    assert!(pathed.iter().any(|entry| entry.starts_with(b"PATH=")));
+}
+
+#[test]
+fn the_program_lists_declarations_and_refuses_a_malformed_source_under_the_host_python() {
+    assert!(
+        Path::new("/usr/bin/python3").is_file(),
+        "this case runs the program under /usr/bin/python3, which this host does not hold"
+    );
+    let scratch = Scratch::new("declarations");
+    let (bin, here) = (scratch.0.join("bin"), scratch.0.join("here"));
+    for directory in [&bin, &here] {
+        fs::create_dir(directory).expect("a directory of the case is made");
+    }
+    let shown = here.to_str().expect("a scratch path is UTF-8");
+    assert!(!shown.contains('\''), "{shown} is quoted whole");
+    script(
+        &bin.join("python3"),
+        &format!("#!/bin/sh\ncd '{shown}' && exec /usr/bin/python3 \"$@\"\n"),
+    );
+    let mut env = environ();
+    set(&mut env, "PATH", bin.into_os_string());
+    let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), env);
+    let source = here.join("source.py");
+    fs::write(
+        &source,
+        "def top():\n    pass\n\n\nclass Outer:\n    def method(self):\n        pass\n\n    \
+         class Inner:\n        def deep(self):\n            pass\n\n\nasync def later():\n    \
+         pass\n\n\ndef holder():\n    def hidden():\n        pass\n",
+    )
+    .expect("the source is written");
+    let content = fs::read_to_string(&source).expect("the source is read");
+    let expected: BTreeSet<Text> = [
+        "def top",
+        "class Outer",
+        "def method",
+        "class Inner",
+        "def deep",
+        "def later",
+        "def holder",
+    ]
+    .into_iter()
+    .map(Text::from)
+    .collect();
+    assert_eq!(python_declarations(&sources, &content), Ok(expected));
+    let refusal =
+        python_declarations(&sources, "def (:\n").expect_err("a malformed source is refused");
+    assert_eq!(refusal.kind(), Kind::Refused, "{refusal:?}");
+    let sentence = refusal.sentence().to_string();
+    let reason = sentence
+        .strip_prefix("does not parse as Python: ")
+        .unwrap_or_else(|| panic!("{sentence:?}"));
+    assert!(!reason.is_empty(), "the parser gives a reason");
+}
