@@ -867,7 +867,7 @@ fn each_end_of_a_tenure_stops_its_driver() {
     assert_eq!((rig.stops, rig.attached()), (3, false));
 }
 
-/// If owner-file removal fails, a cold open records a session, reports `Opened::Refused` with reason `owner-file`, and preserves the medium. Warm `Fill` and `Invalidate` requests return `Outcome::Error`; the owner file remains, and `Get` still hits the key targeted by `Invalidate`. `clean_stop` and `zero` each stop the driver and return a cut whose `what` starts with `owner-file`.
+/// If owner-file removal fails, a cold open records a session, reports `Opened::Refused` with reason `owner-file`, and preserves the medium. Warm `Fill` and `Invalidate` requests return `Outcome::Error`; the owner file remains, and `Get` still hits the key targeted by `Invalidate`. `clean_stop` stops the driver, and `clean_stop` and `zero` each return a cut whose `what` starts with `owner-file`.
 #[test]
 fn a_failed_owner_file_removal_refuses_the_open_the_operation_and_the_stop() {
     let scratch = Scratch::new();
@@ -909,7 +909,7 @@ fn a_failed_owner_file_removal_refuses_the_open_the_operation_and_the_stop() {
     let whole = rig.media.borrow().to_vec();
     let cut = failing_unlinks(1, || zero(&mut rig, dir, &shape())).unwrap_err();
     assert!(cut.what.starts_with("owner-file"), "{cut:?}");
-    assert_eq!((rig.stops, rig.attached()), (stops + 2, false));
+    assert_eq!((rig.stops, rig.attached()), (stops + 1, false));
     assert!(rig.media.borrow()[..] == whole[..]);
     assert!(state::read(dir, state::OWNER).unwrap().is_some());
 }
@@ -1115,9 +1115,10 @@ fn zeroing_refuses_a_driver_of_another_capacity_with_nothing_changed() {
     let storages = Storages::default();
     let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
     drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
-    clean_stop(&mut rig, scratch.path(), &shape(), tenure).unwrap();
+    let file = clean_stop(&mut rig, scratch.path(), &shape(), tenure).unwrap();
     let store = scratch.path().join(crate::soak::STORE_DIR);
     std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("watermark"), b"kept").unwrap();
     let whole = rig.media.borrow().to_vec();
     let unit = crate::storage::IO_UNIT as u64;
     for bytes in [unit, shape().bytes + unit] {
@@ -1126,7 +1127,8 @@ fn zeroing_refuses_a_driver_of_another_capacity_with_nothing_changed() {
         assert_eq!(cut.what, format!("capacity {bytes}"));
         assert!(rig.media.borrow()[..] == whole[..], "{bytes}");
         let owner = state::read(scratch.path(), state::OWNER).unwrap();
-        assert!(owner.is_some() && store.is_dir(), "{bytes}");
+        assert_eq!(owner, Some(file.line()), "{bytes}");
+        assert_eq!(std::fs::read(store.join("watermark")).unwrap(), b"kept");
     }
 }
 

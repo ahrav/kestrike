@@ -137,7 +137,8 @@ impl Shape {
         let block = block_bytes(block_order(extents));
         let roots = (self.large_objects()?.checked_mul(block))
             .map(|bytes| bytes.div_ceil(ROOT_BYTES))
-            .and_then(|roots| usize::try_from(roots).ok());
+            .and_then(|roots| usize::try_from(roots).ok())
+            .filter(|&roots| roots <= crate::storage::blocks::ROOT_LIMIT);
         roots.ok_or_else(|| "classes: the sequence arena".to_owned())
     }
 
