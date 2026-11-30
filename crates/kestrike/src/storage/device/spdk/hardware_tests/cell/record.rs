@@ -10,8 +10,10 @@ pub(crate) const IDENTITY: &str = "cell-identity";
 pub(crate) const SAMPLES: &str = "cell-samples";
 pub(crate) const RECORD: &str = "cell-record";
 pub(crate) const LOAD_SOURCE: &str = "/proc/loadavg";
-const LIMIT_NOTE: &str = "the command reached its limit: on a host with no IOMMU the owner is a killed owner, \
-                          and the host is rebooted before the next bind";
+const UNSTOPPED_NOTE: &str = "a driver's stop is unproven and the device stays bound: \
+                              reboot the host before the next bind";
+const LIMIT_NOTE: &str = "the command passed its limit and ended in process with exit 1; a run the controller ends at its limit \
+                          on a host with no IOMMU is a killed owner, and the host is rebooted before the next bind";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Binding {
@@ -53,13 +55,12 @@ pub(crate) struct Provenance {
     pub(crate) load_end: Option<String>,
     pub(crate) limit_reached: bool,
     pub(crate) teardown: Option<String>,
+    pub(crate) unstopped: bool,
+    pub(crate) io: Option<Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Released {
-    pub(crate) release: Result<(), String>,
-    pub(crate) kernel_read: Option<String>,
-}
+/// `Ok` contains the post-release kernel read's label; `Err` contains the reason for failure.
+pub(crate) type Released = Result<String, String>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Ended {
@@ -68,7 +69,7 @@ pub(crate) struct Ended {
     pub(crate) record: Value,
 }
 
-/// The run's end: exit 0 with the judge's lines where every phase ran, the device was released and the judge returned `Ok`, and exit 1 with no line otherwise. `judge` is called only behind a whole run and a release.
+/// Exit 0 with the judge's lines needs every phase run, a clean teardown, a release, an unreached limit and a judge that returned `Ok`.
 pub(crate) fn ended(
     (inputs, kind): (&Inputs, &str),
     ran: Result<&Ran, String>,
@@ -82,8 +83,8 @@ pub(crate) fn ended(
     };
     let ran = ran.ok();
     let whole = ran.filter(|ran| ran.cut.is_none() && ran.samples.whole());
-    let verdict = match (whole, &released.release) {
-        (Some(_), Ok(())) if !provenance.limit_reached && provenance.teardown.is_none() => {
+    let verdict = match (whole, &released) {
+        (Some(_), Ok(_)) if !provenance.limit_reached && provenance.teardown.is_none() => {
             Some(judge())
         }
         _ => None,
@@ -112,11 +113,13 @@ pub(crate) fn ended(
         "load_end": provenance.load_end,
         "workload_sha256": provenance.workload_sha256,
         "samples_sha256": provenance.samples_sha256,
+        "io": provenance.io,
         "opens": opens,
         "cut": cut,
         "teardown": provenance.teardown,
-        "release": released.release.err(),
-        "kernel_read": released.kernel_read,
+        "unstopped": if provenance.unstopped { Some(UNSTOPPED_NOTE) } else { None },
+        "release": released.as_ref().err(),
+        "kernel_read": released.as_ref().ok(),
         "judge": verdict.and_then(Result::err),
         "measures": measures.len(),
         "verdict": if exit == 0 && measures.is_empty() { Some("none") } else { None },

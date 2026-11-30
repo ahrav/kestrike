@@ -3,9 +3,13 @@
 mod cap;
 mod cap_tests;
 mod device;
+mod device_tests;
 mod inputs;
+mod inputs_tests;
+mod json;
 mod ledger;
 mod measure;
+mod measure_steps_tests;
 mod measure_tests;
 mod ops;
 mod owner;
@@ -25,3 +29,4 @@ mod tape_tests;
 mod timed;
 mod timed_tests;
 mod tools;
+mod tools_tests;

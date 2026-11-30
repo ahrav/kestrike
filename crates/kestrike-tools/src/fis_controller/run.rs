@@ -48,8 +48,8 @@
 //! and records nothing, neither the failure nor the signal.
 //!
 //! The run stops nothing: each end leaves the case, the tag, the template and the reading in the
-//! episode's state for the phases after it, with one exception: where the close of the case's log
-//! fails behind a start that succeeded, the run returns the close's error and the episode holds no
+//! episode's state for the phases after it. Where the close of the case's log
+//! fails behind a start that succeeded, the run returns the close's error and the episode holds the
 //! case. A start a signal interrupted returns the interruption, whatever the close gives. A token's 16 bytes come from `/dev/urandom`, with the bits of a version 4 UUID set.
 
 use std::ffi::OsString;
@@ -247,12 +247,13 @@ impl<C: Case> Episode<'_, C> {
         let log = self.open_case_log(files)?;
         let launch = Launch {
             words: &argv,
+            base: invocation.environ,
             environment: &environment,
             log: &log,
             reservation: invocation.reservation,
         };
         let started = start(seam, record, &launch);
-        self.case = Some(behind_close(started, close(log))?);
+        behind_close(&mut self.case, started, close(log))?;
         let reading = now(seam.clocks())?;
         let run = bound(run_bound(profile, self.operator, invocation.aws_seconds))?;
         self.deadlines.set_run(Some(reading + run));
@@ -597,15 +598,25 @@ impl<C: Case> Episode<'_, C> {
     }
 }
 
-/// The started case behind the close of its log: a start a signal interrupted stays the
-/// interruption whatever the close gave, so the caller records the interruption; else the close's
-/// error where the close failed, whichever way the start ended; else the start's result.
-fn behind_close<C>(started: Result<C, Failure>, closed: io::Result<()>) -> Result<C, Failure> {
-    if let Err(Failure::Interrupted(signal)) = started {
-        return Err(Failure::Interrupted(signal));
+/// An interrupted start returns the interruption, whatever the close gave. A successful start stores
+/// its case in `held` before it returns the close's result. A failed start returns the close's error
+/// if the close failed, and its own error otherwise. `held` changes only if the start succeeds.
+fn behind_close<C>(
+    held: &mut Option<C>,
+    started: Result<C, Failure>,
+    closed: io::Result<()>,
+) -> Result<(), Failure> {
+    if let Err(interrupted @ Failure::Interrupted(_)) = started {
+        return Err(interrupted);
     }
-    closed.map_err(|error| Failure::System(SystemError::of(&error, &[])))?;
-    started
+    let closed = closed.map_err(|error| Failure::System(SystemError::of(&error, &[])));
+    match started {
+        Ok(case) => {
+            *held = Some(case);
+            closed
+        }
+        Err(failed) => closed.and(Err(failed)),
+    }
 }
 
 /// Removes the mark at `mark` by its name. A mark that stands nowhere passes.

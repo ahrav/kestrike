@@ -1,9 +1,11 @@
 //! The cap wrapper's limit as the command table sees it, and the limits [`Capped::new`] refuses.
 
 use super::cap::{CapRefusal, Capped};
+use crate::storage::device::sim::QuiesceMode;
 use crate::storage::volume_fixture::{arena, attached, config_for};
 use crate::storage::{
-    CommandTable, DeviceRange, Disk, EngineBudget, IO_UNIT, PoolKind, Refusal, Terminal,
+    CommandTable, CommandToken, DeviceRange, Disk, EngineBudget, IO_UNIT, Operation, PoolKind,
+    QuiesceStatus, Refusal, RefusalReason, Terminal,
 };
 
 const UNIT: u64 = IO_UNIT as u64;
@@ -32,6 +34,50 @@ fn the_table_refuses_a_range_past_the_cap() {
     control.tick(64);
     table.poll(&mut out);
     assert!(matches!(out.as_slice(), [Terminal::Written { .. }]));
+}
+
+/// `Capped` returns `InvalidRange` before forwarding reads or writes that extend past `cap`. It forwards a write ending at `cap`. After `quiesce()` returns `Stopped`, `DeviceGone` takes precedence over `InvalidRange`.
+#[test]
+fn the_wrapper_refuses_a_range_past_the_cap_itself() {
+    let (disk, control) = attached(config_for(7));
+    let cap = disk.geometry().capacity - UNIT;
+    let mut capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let marker = control.device(cap as usize, UNIT as usize);
+    let submit = |capped: &mut Capped<_>, op: Operation, raw: u64, start: u64, len: u64| {
+        let device = DeviceRange::new(start, len as u32).unwrap();
+        let memory = buffer.range(device.byte_len()).unwrap();
+        let token = CommandToken::from_raw(raw);
+        // SAFETY: the test holds `buffer`, forms no view of it, and ends every accepted command through a proven stop before the buffer drops.
+        let refused = unsafe {
+            match op {
+                Operation::Read => capped.submit_read(token, device, memory),
+                Operation::Write => capped.submit_write(token, device, memory),
+            }
+        };
+        refused.map_err(|refusal| refusal.reason)
+    };
+    let invalid = Err(RefusalReason::InvalidRange);
+    assert_eq!(submit(&mut capped, Operation::Write, 1, cap, UNIT), invalid);
+    assert_eq!(submit(&mut capped, Operation::Read, 2, cap, UNIT), invalid);
+    let straddle = submit(&mut capped, Operation::Write, 3, cap - UNIT, 2 * UNIT);
+    assert_eq!(straddle, invalid);
+    let accepted = |op| control.accepted(op);
+    assert_eq!(
+        (accepted(Operation::Read), accepted(Operation::Write)),
+        (0, 0)
+    );
+    assert_eq!(
+        submit(&mut capped, Operation::Write, 4, cap - UNIT, UNIT),
+        Ok(())
+    );
+    assert_eq!(accepted(Operation::Write), 1);
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(capped.quiesce(), QuiesceStatus::Stopped);
+    let gone = Err(RefusalReason::DeviceGone);
+    assert_eq!(submit(&mut capped, Operation::Write, 5, cap, UNIT), gone);
+    assert_eq!(control.device(cap as usize, UNIT as usize), marker);
 }
 
 /// A cap of zero, one off the unit and one above the device are refused with the driver handed back; the device's own capacity is accepted.

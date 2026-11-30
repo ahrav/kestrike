@@ -1,0 +1,456 @@
+//! The `measure` tests use stand-ins to exercise admission, tenure hand-off, release decisions, and record sealing.
+
+use std::cell::Cell;
+use std::fs::File;
+use std::io;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+
+use super::inputs::Inputs;
+use super::measure::{
+    Device, Stopped, admit, awaited, checked, claimed, concluded, node_serial, outside_run,
+    persisted, pinned, published, read_label, sealed_by, staged,
+};
+use super::measure_tests::{clock, inputs, provenance, released, stand_in, whole};
+use super::owner_tests::Scratch;
+use super::phases_tests::{SAMPLES, TAPE};
+use super::record::{Binding, ended, identity};
+use super::state;
+use super::tape::Tape;
+use super::tools::{TAPE as STAGED, sha256_of, sha256_through, taped, tool};
+use crate::bind::OwnerLock;
+
+fn owner(dir: &Path) -> u32 {
+    std::fs::metadata(dir).unwrap().uid()
+}
+
+fn device(inputs: &Inputs, step: Binding) -> Device {
+    Device {
+        serial: "vol0abc".to_owned(),
+        namespace: "nvme1n1".to_owned(),
+        size: inputs.bytes + 4096,
+        step,
+    }
+}
+
+/// If another test forks while the owner lock is held, the child can keep the lock held after the parent drops it, until exec. `freed` retries `step` on owner-lock refusal.
+fn freed<T>(mut step: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let mut tries = 0;
+    loop {
+        match step() {
+            Err(refused) if refused.contains("the owner lock") && tries < 400 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            done => return done,
+        }
+    }
+}
+
+fn unprobed(_: &crate::bind::OwnerLock) -> Result<Device, String> {
+    panic!("the device was probed")
+}
+
+#[test]
+fn a_state_directory_off_its_rule_is_refused_ahead_of_the_lock_and_the_device() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let user = owner(scratch.path());
+    let mode = |mode| std::fs::set_permissions(scratch.path(), PermissionsExt::from_mode(mode));
+    mode(0o750).unwrap();
+    let refused = admit(&inputs, user, unprobed).err().unwrap();
+    assert!(refused.starts_with("KESTRIKE_CELL_STATE: "), "{refused}");
+    mode(0o700).unwrap();
+    let refused = admit(&inputs, user + 1, unprobed).err().unwrap();
+    assert!(refused.starts_with("KESTRIKE_CELL_STATE: "), "{refused}");
+    assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
+    assert!(!outside_run(Path::new("/run/kestrike")) && !outside_run(Path::new("/var/run/cell")));
+    assert!(outside_run(Path::new("/var/lib/kestrike")) && outside_run(Path::new("/runner")));
+}
+
+#[test]
+fn a_reused_binding_needs_its_identity_record_and_a_fresh_bind_writes_one() {
+    let scratch = Scratch::new();
+    let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
+    let user = owner(dir);
+    let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let held = || state::read(dir, "cell-identity").unwrap();
+    let reused = freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Reuse))));
+    assert!(reused.err().unwrap().contains("no identity record"));
+    assert_eq!(held(), None);
+
+    std::fs::write(dir.join("cell-record"), "an earlier run's record\n").unwrap();
+    let fresh = freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Bind))));
+    let (admitted, lock) = fresh.unwrap();
+    assert_eq!(admitted, device(&inputs, Binding::Bind));
+    assert_eq!(held().as_deref(), Some(line.as_str()));
+    assert!(!dir.join("cell-record").exists());
+    let locked = admit(&inputs, user, unprobed).err().unwrap();
+    assert!(locked.contains("the owner lock"), "{locked}");
+    drop(lock);
+
+    freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Reuse)))).unwrap();
+    for (serial, namespace) in [("vol0abc", "nvme2n1"), ("vol0abd", "nvme1n1")] {
+        let other = Device {
+            serial: serial.to_owned(),
+            namespace: namespace.to_owned(),
+            ..device(&inputs, Binding::Reuse)
+        };
+        let refused = freed(|| admit(&inputs, user, |_| Ok(other.clone())));
+        let refused = refused.err().unwrap();
+        assert!(refused.contains("of another run"), "{refused}");
+    }
+    let short = Device {
+        size: inputs.bytes + 4095,
+        ..device(&inputs, Binding::Reuse)
+    };
+    let refused = freed(|| admit(&inputs, user, |_| Ok(short.clone())));
+    let refused = refused.err().unwrap();
+    assert_eq!(refused, "KESTRIKE_CELL_BYTES");
+    assert_eq!(held().as_deref(), Some(line.as_str()));
+
+    std::fs::write(dir.join("cell-identity"), format!("{line}{line}")).unwrap();
+    let longer = freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Bind))));
+    assert!(longer.err().unwrap().contains("of another run"));
+    std::fs::remove_file(dir.join("cell-identity")).unwrap();
+    std::fs::create_dir(dir.join("cell-identity")).unwrap();
+    let special = freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Bind))));
+    assert!(special.err().unwrap().starts_with("KESTRIKE_CELL_STATE: "));
+}
+
+#[test]
+fn a_tape_that_ends_at_the_limit_starts_no_tenure() {
+    let tape = Tape::parse(TAPE).unwrap();
+    let began = |_: &Tape| -> Result<u8, String> { panic!("a tenure began at the limit") };
+    let late = staged(Ok(tape.clone()), &mut || Some(20), 20, began);
+    assert!(late.unwrap_err().contains("the limit passed"));
+    let unread = staged(Ok(tape.clone()), &mut || None, 20, began);
+    assert!(unread.unwrap_err().contains("the limit passed"));
+    assert_eq!(staged(Ok(tape), &mut || Some(19), 20, |_| Ok(7)), Ok(7));
+    let refused = staged(
+        Err("measure-tape exited 1".to_owned()),
+        &mut || Some(1),
+        20,
+        began,
+    );
+    assert_eq!(refused, Err("measure-tape exited 1".to_owned()));
+}
+
+#[test]
+fn a_tool_seen_complete_at_the_limit_reads_unfinished() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let marker = scratch.path().join("done");
+    let go = scratch.path().join("go");
+    let body = format!(
+        "while [ ! -e {} ]; do sleep 0.01; done; echo out; : > {}",
+        go.display(),
+        marker.display()
+    );
+    stand_in(&inputs, &body);
+    let mut calls = 0;
+    let mut clock = || {
+        calls += 1;
+        if calls == 2 {
+            std::fs::write(&go, "").unwrap();
+            let mut waits = 0;
+            while !marker.exists() && waits < 2000 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                waits += 1;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        Some(if calls > 2 { 20 } else { 1 })
+    };
+    let ended = tool(&inputs, &[], STAGED, (&mut clock, 20)).unwrap_err();
+    assert!(ended.contains("at or past the limit"), "{ended}");
+    assert!(!scratch.path().join(STAGED).exists());
+}
+
+#[test]
+fn an_unproven_driver_stop_skips_the_release_and_tells_the_operator_to_reboot() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let unproven = Stopped::Unproven("a driver's stop is unproven".to_owned());
+    let end = concluded(Ok((whole(&scratch), unproven)), || {
+        panic!("a release ran behind an unproven driver stop")
+    });
+    assert!(end.unstopped && end.released.is_err());
+    let stopped = super::record::Provenance {
+        teardown: end.teardown.clone(),
+        unstopped: end.unstopped,
+        ..provenance()
+    };
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let ran = end.ran.as_ref().map_err(Clone::clone);
+    let record = ended((&inputs, "made"), ran, end.released, unstarted, stopped);
+    assert_eq!(record.exit, 1);
+    let note = record.record["unstopped"].as_str().unwrap();
+    assert!(note.contains("reboot the host before the next bind"));
+    assert!(record.record["kernel_read"].is_null() && record.record["limit"].is_null());
+
+    let unfinished = Stopped::Unfinished("the arena stayed held".to_owned());
+    let end = concluded(Ok((whole(&scratch), unfinished)), released);
+    assert_eq!((end.unstopped, &end.released), (false, &released()));
+    assert_eq!(end.teardown.as_deref(), Some("the arena stayed held"));
+    let end = concluded(Ok((whole(&scratch), Stopped::Clean)), released);
+    assert_eq!(
+        (end.unstopped, end.teardown, end.released),
+        (false, None, released())
+    );
+    let end = concluded(Err("mappings".to_owned()), released);
+    assert_eq!((end.unstopped, end.released), (false, released()));
+    assert_eq!(end.ran.err().as_deref(), Some("mappings"));
+    let unbound = Err("bind: Posture".to_owned());
+    let clean = ended(
+        (&inputs, "made"),
+        unbound,
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert!(clean.record["unstopped"].is_null());
+}
+
+#[test]
+fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let mut candidate = inputs.clone();
+    candidate.class = "candidate".to_owned();
+    let none = || Ok(Vec::new());
+    let end = ended(
+        (&candidate, "made"),
+        Ok(&ran),
+        released(),
+        none,
+        provenance(),
+    );
+    assert_eq!((end.exit, &end.record["verdict"]), (0, &"none".into()));
+    let mut written: Vec<Vec<u8>> = Vec::new();
+    let once = |line: &[u8]| {
+        written.push(line.to_vec());
+        match written.len() {
+            1 => Err(io::Error::other("the directory's sync")),
+            _ => Ok(()),
+        }
+    };
+    let amended = sealed_by(end.clone(), once, || {
+        panic!("the amended record was retired")
+    });
+    assert_eq!((amended.exit, amended.measures.len()), (1, 0));
+    assert!(amended.record["verdict"].is_null() && amended.record["unsynced"].is_string());
+    assert_eq!(amended.record["exit"], 1);
+    assert_eq!(written.len(), 2);
+    assert_eq!(written[1], format!("{}\n", amended.record).into_bytes());
+
+    let retired = Cell::new(false);
+    let failing = |_: &[u8]| Err(io::Error::other("the directory's sync"));
+    let unsynced = sealed_by(end.clone(), failing, || retired.set(true));
+    assert!(retired.get() && unsynced.exit == 1);
+    let kept = sealed_by(
+        end.clone(),
+        |_| Ok(()),
+        || panic!("a synced record was retired"),
+    );
+    assert_eq!(kept, end);
+}
+
+#[test]
+fn the_kernel_read_waits_for_the_volume_and_names_its_one_result() {
+    assert_eq!(read_label(Ok(4096)), "ok");
+    assert_eq!(read_label(Ok(512)), "Short 512");
+    let conflict = read_label(Err(io::Error::from_raw_os_error(libc::EBADE)));
+    assert!(
+        conflict.ends_with(&format!("errno {}", libc::EBADE)),
+        "{conflict}"
+    );
+    assert_ne!(
+        conflict,
+        read_label(Err(io::Error::from_raw_os_error(libc::EIO)))
+    );
+    assert_eq!(
+        node_serial(Path::new("/sys"), libc::makedev(259, 3)),
+        PathBuf::from("/sys/dev/block/259:3/device/serial")
+    );
+    let (mut probes, pauses) = (0, Cell::new(0));
+    let third = || {
+        probes += 1;
+        (probes == 3).then_some("ok")
+    };
+    let read = awaited(third, &mut clock(), 20, || pauses.set(pauses.get() + 1));
+    assert_eq!((read, pauses.get()), (Some("ok"), 2));
+    let absent = awaited(|| None::<u8>, &mut clock(), 20, || {});
+    assert_eq!(absent, None);
+    let unread = awaited(
+        || None::<u8>,
+        &mut || None,
+        20,
+        || panic!("a pause with no clock"),
+    );
+    assert_eq!(unread, None);
+}
+
+#[test]
+fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
+    let scratch = Scratch::new();
+    let mut inputs = inputs(scratch.path());
+    let link = scratch.path().join("tools");
+    symlink("/bin/sh", &link).unwrap();
+    inputs.tools = link.clone();
+    let (held, digest) = pinned(&mut inputs).unwrap();
+    let shell = sha256_through(&File::open("/bin/sh").unwrap()).unwrap();
+    assert_eq!(digest, shell);
+    std::fs::remove_file(&link).unwrap();
+    symlink("/bin/false", &link).unwrap();
+    std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
+    stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
+    let workload = Tape::parse(TAPE).unwrap().header.workload_sha256;
+    let tape = taped(&inputs, ("made", &workload), (&mut clock(), u64::MAX));
+    assert_eq!(tape, Ok(Tape::parse(TAPE).unwrap()));
+    drop(held);
+
+    inputs.tools = scratch.path().join("golden");
+    assert_eq!(
+        pinned(&mut inputs).err().as_deref(),
+        Some("KESTRIKE_CELL_TOOLS")
+    );
+    inputs.tools = scratch.path().to_owned();
+    assert_eq!(
+        pinned(&mut inputs).err().as_deref(),
+        Some("KESTRIKE_CELL_TOOLS")
+    );
+}
+
+#[test]
+fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    let mut whole = super::measure_tests::variables(&state);
+    let workload = scratch.path().join("workload.json");
+    std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
+    let path = workload.to_str().unwrap().to_owned();
+    whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path.clone());
+    let read = checked(&|name| whole.get(name).cloned()).ok().unwrap();
+    let shell = sha256_through(&File::open("/bin/sh").unwrap()).unwrap();
+    let own = sha256_through(&File::open(std::env::current_exe().unwrap()).unwrap()).unwrap();
+    assert_eq!((read.tools_sha256, read.executable_sha256), (shell, own));
+    assert!(read.inputs.tools.starts_with("/proc/self/fd"));
+
+    let padded = format!(
+        "{}{}",
+        super::measure_tests::WORKLOAD,
+        " ".repeat(1024 * 1024)
+    );
+    std::fs::write(&workload, &padded).unwrap();
+    let long = checked(&|name| whole.get(name).cloned()).err();
+    assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
+    std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
+    let targets = scratch.path().join("targets.json");
+    std::fs::write(&targets, "{}").unwrap();
+    whole.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
+    whole.insert(
+        "KESTRIKE_CELL_TARGETS".to_owned(),
+        targets.to_str().unwrap().to_owned(),
+    );
+    assert!(checked(&|name| whole.get(name).cloned()).is_ok());
+    std::fs::write(&targets, &padded).unwrap();
+    let long = checked(&|name| whole.get(name).cloned()).err();
+    assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
+    whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), "/dev/null".to_owned());
+    let special = checked(&|name| whole.get(name).cloned()).err();
+    assert_eq!(special.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
+    assert!(!state.exists());
+}
+
+#[test]
+fn a_metadata_prefix_that_fills_the_volume_is_refused_ahead_of_any_effect() {
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    let mut whole = super::measure_tests::variables(&state);
+    let workload = scratch.path().join("workload.json");
+    let populous = super::measure_tests::WORKLOAD.replace(
+        "\"population_objects\":8",
+        "\"population_objects\":16777216",
+    );
+    assert_ne!(populous, super::measure_tests::WORKLOAD);
+    std::fs::write(&workload, populous).unwrap();
+    let path = workload.to_str().unwrap().to_owned();
+    whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
+    let refused = checked(&|name| whole.get(name).cloned()).err().unwrap();
+    assert!(
+        refused.contains("the metadata prefix fills the volume"),
+        "{refused}"
+    );
+    assert!(!state.exists());
+}
+
+#[test]
+fn a_run_cut_by_an_unacknowledged_fill_or_at_the_samples_limit_ends_with_exit_1() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let mut refusing = super::phases_tests::plan();
+    refusing.shape.keys = 3;
+    let cut = super::phases_tests::ran(&refusing, &scratch).0;
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&cut),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(end.record["cut"], "fill refused");
+    assert_eq!(end.record["measures"], 0);
+
+    let mut bounded = super::phases_tests::plan();
+    bounded.samples_limit = 2000;
+    let cut = super::phases_tests::ran(&bounded, &scratch).0;
+    assert!(cut.samples.text().len() <= 2000 && !cut.samples.whole());
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&cut),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    let named = end.record["cut"].as_str().unwrap();
+    assert_eq!(named, "samples: the file would pass 2000 bytes");
+}
+
+#[test]
+fn the_samples_are_published_under_the_owner_lock_with_their_digest() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let other = OwnerLock::acquire(dir).unwrap();
+    assert!(published(dir, SAMPLES).is_none());
+    assert!(!dir.join("cell-samples").exists());
+    drop(other);
+    let written = freed(|| published(dir, SAMPLES).ok_or("the owner lock".to_owned()));
+    let (lock, digest) = written.unwrap();
+    assert_eq!(digest, sha256_of(SAMPLES.as_bytes()));
+    let held = state::read(dir, "cell-samples").unwrap();
+    assert_eq!(held.as_deref(), Some(SAMPLES));
+    assert!(OwnerLock::acquire(dir).is_err());
+    drop(lock);
+    assert!(persisted(dir).is_ok());
+    assert!(persisted(&dir.join("absent/below")).is_err());
+}
+
+#[test]
+fn the_first_identity_record_is_claimed_and_a_second_claim_leaves_it() {
+    let scratch = Scratch::new();
+    let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
+    let first = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let second = identity(&inputs.base(), "vol0abd", "nvme1n1");
+    assert!(claimed(dir, &first).unwrap());
+    assert!(!claimed(dir, &second).unwrap());
+    assert!(!claimed(dir, &first).unwrap());
+    let held = state::read(dir, "cell-identity").unwrap();
+    assert_eq!(held.as_deref(), Some(first.as_str()));
+    let entries = std::fs::read_dir(dir).unwrap().count();
+    assert_eq!(entries, 1);
+}

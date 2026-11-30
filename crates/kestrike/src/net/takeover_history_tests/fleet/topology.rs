@@ -18,7 +18,11 @@ use super::draws::{self, Draws, Refusal, Tag};
 /// on a host's roles, owned shards and census entries together: it divides the host's recovery share in a
 /// reconciler scenario and sets the zone directory's `host_roles_max`.
 /// `share_bytes` is each host's recovery device bytes per share interval (`HostShare::bytes`), which the host's
-/// owners divide: [`SHARE_BYTES`](super::SHARE_BYTES) in every layout but the limited one.
+/// owners divide: [`SHARE_BYTES`](super::SHARE_BYTES) except under [`Config::limited`](super::Config::limited).
+/// The host-share check (`oracles::within_share`) compares twice `share_bytes` with `HostUse::peak_bytes`: the sum,
+/// over the shards with a load on the host, of each shard's largest load there. A correct run passes the check only
+/// while that sum is at most twice `share_bytes` on each host. Under `Config::limited` H3 loads three shards once
+/// each and its sum is 65,536 bytes, exactly twice its 32,768, and no host's sum is larger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Shape {
     pub(crate) zones: u16,
@@ -69,9 +73,9 @@ pub(crate) enum Placing {
 }
 
 impl Placing {
-    /// Whether the fixed layout holds two zones: `az` and `large`.
+    /// Whether the fixed layout places more than one zone.
     pub(crate) fn zoned(self) -> bool {
-        matches!(self, Self::Az | Self::Large)
+        self.counts().is_some_and(|(zones, ..)| zones > 1)
     }
 
     /// The `small` layout's partition of each host, and its placements as owner and standby host indices.

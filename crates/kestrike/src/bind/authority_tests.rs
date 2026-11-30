@@ -1019,7 +1019,7 @@ fn owner_lock_mappings_refuse_a_non_regular_or_oversized_entry() {
         }),
         ("symlink", |path| {
             let target = path.with_extension("target");
-            fs::write(&target, "format=3\n").unwrap();
+            fs::write(&target, "format=4\n").unwrap();
             std::os::unix::fs::symlink(&target, path).unwrap();
         }),
         ("directory", |path| fs::create_dir(path).unwrap()),
