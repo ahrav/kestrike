@@ -1388,6 +1388,8 @@ fn a_zeroing_write_that_never_completes_ends_in_a_stopped_driver_or_an_unproven_
     assert!(rig.control().is_none(), "the driver is stopped");
     assert_eq!(rig.contained, 0);
     assert!(store.is_dir(), "a fault keeps the soak store");
+    let writes = || arena.report(crate::storage::PoolKind::ReceiveWrite);
+    assert_eq!(writes().free, writes().count, "the write's buffer is back");
     rig.quiesce = Some(QuiesceMode::Unproven);
     let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
     assert_eq!(
@@ -1396,6 +1398,11 @@ fn a_zeroing_write_that_never_completes_ends_in_a_stopped_driver_or_an_unproven_
     );
     assert_eq!(rig.contained, 1);
     assert!(store.is_dir(), "an unproven stop keeps the soak store");
+    assert_eq!(
+        writes().free + 1,
+        writes().count,
+        "the held table keeps its buffer"
+    );
 }
 
 #[test]
