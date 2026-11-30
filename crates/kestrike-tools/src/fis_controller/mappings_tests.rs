@@ -1,12 +1,13 @@
 use std::fs;
 use std::io::{self, Seek};
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use super::{
-    LISTED_BYTES, LISTED_VALUES, MAPPINGS_BYTES, VOLUME_ID_BINDINGS, fill, read_closing, record,
+    LISTED_BYTES, LISTED_VALUES, MAPPINGS_BYTES, VOLUME_ID_BINDINGS, contents, fill, read_closing,
+    record,
 };
 use crate::fixtures::close;
 use crate::json::{self, Value};
@@ -265,6 +266,88 @@ fn a_failed_close_takes_the_place_of_a_refused_file_type() {
 }
 
 struct Chunks(Vec<Vec<u8>>);
+
+/// `Passes` advances to the next byte sequence on each seek to offset 0.
+/// Both metadata checks read `file`, a regular file.
+struct Passes {
+    file: fs::File,
+    passes: Vec<Vec<u8>>,
+    pass: usize,
+    at: usize,
+}
+
+impl io::Read for Passes {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let rest = self
+            .passes
+            .get(self.pass)
+            .map_or(&[][..], |bytes| &bytes[self.at..]);
+        let length = rest.len().min(buffer.len());
+        buffer[..length].copy_from_slice(&rest[..length]);
+        self.at += length;
+        Ok(length)
+    }
+}
+
+impl io::Seek for Passes {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        assert_eq!(to, io::SeekFrom::Start(0));
+        self.pass += 1;
+        self.at = 0;
+        Ok(0)
+    }
+}
+
+fn read_passes(path: &Path, passes: &[&[u8]]) -> Result<Vec<u8>, String> {
+    let mut source = Passes {
+        file: fs::File::open(path).expect("the mappings file opens"),
+        passes: passes.iter().map(|bytes| bytes.to_vec()).collect(),
+        pass: 0,
+        at: 0,
+    };
+    contents(&mut source, path, |source: &Passes| source.file.metadata())
+        .map_err(|error| error.to_string())
+}
+
+/// `contents` returns the bytes only when a second read from offset 0 gives the same bytes.
+/// Both metadata checks report the same values, so the differing bytes cause each refusal.
+#[test]
+fn two_reads_that_differ_under_equal_metadata_are_refused() {
+    let scratch = scratch();
+    let path = scratch.join("mappings");
+    fs::write(&path, EBS).expect("the mappings file is written");
+    let changed = Err(format!(
+        "[Errno 16] changed while it was read: {}",
+        crate::text::Text::from_os(path.as_os_str()).repr()
+    ));
+    let local = String::from_utf8_lossy(EBS)
+        .replace("1d0f:8061", "1d0f:cd01")
+        .into_bytes();
+    assert_eq!(local.len(), EBS.len());
+    let longer = [EBS, b"x"].concat();
+    assert_eq!(read_passes(&path, &[EBS, EBS]), Ok(EBS.to_vec()));
+    assert_eq!(
+        read_passes(&path, &[&local, EBS]),
+        changed,
+        "a byte differs"
+    );
+    assert_eq!(
+        read_passes(&path, &[EBS, &local]),
+        changed,
+        "a byte differs"
+    );
+    assert_eq!(
+        read_passes(&path, &[EBS, &EBS[..EBS.len() - 1]]),
+        changed,
+        "the second read is shorter"
+    );
+    assert_eq!(
+        read_passes(&path, &[EBS, &longer]),
+        changed,
+        "the second read is longer"
+    );
+    fs::remove_dir_all(&scratch).expect("the scratch directory goes");
+}
 
 impl io::Read for Chunks {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {

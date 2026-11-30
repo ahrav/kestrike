@@ -4,7 +4,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{File, Metadata, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
@@ -163,12 +163,12 @@ fn read_closing(
 /// `contents` uses matching size, mtime, and ctime across the read as a consistency check.
 /// A same-size in-place rewrite passes the check if timestamp granularity masks changes to both
 /// mtime and ctime.
-fn contents(
-    file: &mut File,
+fn contents<S: Read + Seek>(
+    file: &mut S,
     path: &Path,
-    mut metadata: impl FnMut(&File) -> io::Result<Metadata>,
+    mut metadata: impl FnMut(&S) -> io::Result<Metadata>,
 ) -> Result<Vec<u8>, SystemError> {
-    let mut stat = |file: &File| loop {
+    let mut stat = |file: &S| loop {
         match metadata(file) {
             Ok(metadata) => break Ok(metadata),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -184,8 +184,11 @@ fn contents(
         ));
     }
     let data = fill(file).map_err(|error| SystemError::of(&error, &[]))?;
+    file.rewind()
+        .map_err(|error| SystemError::of(&error, &[]))?;
+    let again = fill(file).map_err(|error| SystemError::of(&error, &[]))?;
     let after = stat(file)?;
-    if version(&before) != version(&after) {
+    if data != again || version(&before) != version(&after) {
         return Err(SystemError::worded(
             Some(libc::EBUSY),
             "changed while it was read",
