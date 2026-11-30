@@ -1,12 +1,14 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
+use std::io;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::{PROGRAM, located, python_declarations};
+use super::{PROGRAM, admitted, located, physical, python_declarations};
 use crate::environ::{Environ, first_of_each, remove, set};
 use crate::fixtures::tests::script;
 use crate::hit_gate::{Kind, Refusal};
@@ -46,6 +48,21 @@ fn quoted(path: &Path) -> &str {
 
 fn listed(entries: &[&Path]) -> OsString {
     std::env::join_paths(entries).expect("no entry of the PATH holds a colon")
+}
+
+fn recording(ran: &Path) -> String {
+    format!(
+        "#!/bin/sh\nprintf '%s' \"$0\" > '{}'\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\n",
+        quoted(ran)
+    )
+}
+
+/// A relative spelling of the absolute `path` from the directory the test process runs in.
+fn climbing(path: &Path) -> PathBuf {
+    let here = std::env::current_dir().expect("the test process has a directory");
+    let mut relative: PathBuf = here.components().skip(1).map(|_| "..").collect();
+    relative.push(path.strip_prefix("/").expect("a scratch path is absolute"));
+    relative
 }
 
 #[test]
@@ -254,6 +271,115 @@ fn a_bare_command_starts_by_the_path_of_the_first_executable_file_of_its_name_on
         fault(python_declarations(&on(&[&folder, &plain]), "x = 1\n")),
         "`python3` did not run: no directory of the PATH in the environment holds an executable file of that name"
     );
+}
+
+#[test]
+fn a_relative_build_directory_is_a_fault_where_a_path_entry_would_stand_under_it() {
+    let scratch = Scratch::new("declarations");
+    let bin = scratch.0.join("bin");
+    fs::create_dir(&bin).expect("the directory of the stand-in is made");
+    let ran = scratch.0.join("ran");
+    script(&bin.join("python3"), &recording(&ran));
+    let relative = climbing(&scratch.0);
+    assert!(
+        relative.is_relative() && relative.join("bin/python3").is_file(),
+        "{} names the scratch tree",
+        relative.display()
+    );
+    let on = |build: &Path, entries: &[&Path]| {
+        let mut given = environ();
+        set(&mut given, "PATH", listed(entries));
+        Sources::new(scratch.0.clone(), build.to_path_buf(), given)
+    };
+    let sentence = "`python3` did not run: the build directory is relative, and a relative or empty entry of the PATH in the environment is taken under it";
+    let relatives: [&[&Path]; 3] = [
+        &[Path::new("bin")],
+        &[Path::new("")],
+        &[&bin, Path::new("bin")],
+    ];
+    for entries in relatives {
+        let sources = on(&relative, entries);
+        assert_eq!(
+            fault(python_declarations(&sources, "x = 1\n")),
+            sentence,
+            "the entries {entries:?}"
+        );
+        assert!(
+            !ran.exists(),
+            "the entries {entries:?}: no stand-in started"
+        );
+    }
+    for (build, entry) in [(scratch.0.as_path(), Path::new("bin")), (&relative, &bin)] {
+        assert_eq!(
+            python_declarations(&on(build, &[entry]), "x = 1\n"),
+            Ok(BTreeSet::new()),
+            "{} with {}",
+            build.display(),
+            entry.display()
+        );
+        assert_eq!(
+            fs::read(&ran).expect("the stand-in wrote its path"),
+            bin.join("python3").as_os_str().as_bytes()
+        );
+        fs::remove_file(&ran).expect("the marker is removed");
+    }
+}
+
+#[test]
+fn a_bare_command_found_through_a_link_starts_by_the_physical_path_of_its_directory() {
+    let scratch = Scratch::new("declarations");
+    let real = scratch.0.join("real");
+    for made in ["real/build", "real/bin", "bin", "tool"] {
+        fs::create_dir_all(scratch.0.join(made)).expect("a directory of the case is made");
+    }
+    let ran = scratch.0.join("ran");
+    script(&scratch.0.join("tool/standin"), &recording(&ran));
+    symlink(scratch.0.join("tool/standin"), real.join("bin/python3"))
+        .expect("the interpreter's name is a link");
+    script(&scratch.0.join("bin/python3"), "#!/bin/sh\nexit 9\n");
+    let link = scratch.0.join("link");
+    symlink(real.join("build"), &link).expect("the build directory's link is made");
+    let mut given = environ();
+    set(&mut given, "PATH", listed(&[Path::new("../bin")]));
+    let sources = Sources::new(scratch.0.clone(), link, given);
+    assert_eq!(
+        python_declarations(&sources, "x = 1\n"),
+        Ok(BTreeSet::new())
+    );
+    assert_eq!(
+        Text::from_os(&OsString::from_vec(
+            fs::read(&ran).expect("the stand-in wrote its path")
+        )),
+        Text::from_os(real.join("bin/python3").as_os_str()),
+        "the directory is the physical one and the file's own name stays the link"
+    );
+    let absent = scratch.0.join("absent");
+    assert_eq!(
+        physical(&absent, "python3".as_ref()).map_err(|sentence| sentence.to_string()),
+        Err(format!(
+            "the directory {} of the file found on the PATH does not resolve: No such file or directory (os error 2)",
+            Text::from_os(absent.as_os_str()).repr()
+        ))
+    );
+}
+
+#[test]
+fn a_probe_the_host_refuses_leaves_the_file_the_candidate_and_a_denial_or_a_failed_lookup_skips_it()
+{
+    let probed = |errno: i32| admitted(Err(io::Error::from_raw_os_error(errno)));
+    assert!(admitted(Ok(())));
+    for (errno, name) in [(libc::EPERM, "EPERM"), (libc::ENOSYS, "ENOSYS")] {
+        assert!(probed(errno), "{name} leaves the permission unknown");
+    }
+    for (errno, name) in [
+        (libc::EACCES, "EACCES"),
+        (libc::ENOENT, "ENOENT"),
+        (libc::ENOTDIR, "ENOTDIR"),
+        (libc::ELOOP, "ELOOP"),
+        (libc::ENAMETOOLONG, "ENAMETOOLONG"),
+    ] {
+        assert!(!probed(errno), "{name} skips the file");
+    }
 }
 
 #[test]
