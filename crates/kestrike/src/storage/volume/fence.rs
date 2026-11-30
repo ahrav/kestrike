@@ -101,9 +101,8 @@ impl Fenced {
     }
 
     /// Mints the gate for `own` from `evidence`, a statement borrowed from the attached driver.
-    pub(crate) fn single_reach(evidence: &SingleReach<'_>, own: Pair) -> Self {
-        let _ = evidence;
-        Self { own }
+    pub(crate) fn single_reach(evidence: &SingleReach<'_>, own: Pair) -> Option<Self> {
+        (evidence.own() == own).then_some(Self { own })
     }
 
     pub(crate) fn own(&self) -> Pair {
@@ -299,7 +298,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         }
         match self.serving_token() {
             Some(token) if token.exhid == own.exhid && token.key == own.key => {
-                ReachArm::Minted(Fenced::single_reach(&reach, own))
+                Fenced::single_reach(&reach, own).map_or(ReachArm::Foreign, ReachArm::Minted)
             }
             Some(_) => ReachArm::Foreign,
             None => ReachArm::Wait,
@@ -311,7 +310,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             && (self.authority.pending_fence.is_some()
                 || self.serving_token().is_some()
                 || (self.table.reservation_limits().is_none()
-                    && self.table.single_reach().is_none()))
+                    == self.table.single_reach().is_none()))
     }
 
     /// Whether the serving machine withdrew, closed or reached its window's end while the gate runs. A gated machine

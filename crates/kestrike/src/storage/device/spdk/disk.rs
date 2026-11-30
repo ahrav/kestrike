@@ -341,6 +341,11 @@ impl<N: Native> std::fmt::Debug for SpdkDisk<'_, N> {
 impl<N: Native> Drop for SpdkDisk<'_, N> {
     fn drop(&mut self) {
         if self.state != State::Detached {
+            // The controller stays attached to this process, so its host-wide device lock stays held until the
+            // process exits and the kernel closes the descriptor.
+            if let Some(device) = self.device.take() {
+                std::mem::forget(device);
+            }
             return;
         }
         if let Some(slots) = self.slots.take() {
@@ -544,7 +549,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::Connect);
         };
         // SAFETY: the controller is connected, no qpair or callback is registered on it yet, its address is marked attached, and `lock` is borrowed for `'l`, so no bind or release runs while the driver lives.
-        let mut disk = unsafe {
+        let configured = unsafe {
             Self::configured(
                 ctrlr,
                 binding.kind,
@@ -554,7 +559,18 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 own,
                 registration,
             )
-        }?;
+        };
+        let mut disk = match configured {
+            Ok(disk) => disk,
+            Err(error) => {
+                // A refused rollback detach leaves the controller attached and its address reserved, so the device
+                // lock stays held until the process exits.
+                if attached().contains(&binding.bdf) {
+                    std::mem::forget(device);
+                }
+                return Err(error);
+            }
+        };
         disk.hold(device);
         Ok(disk)
     }
@@ -1505,9 +1521,9 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         &self,
         bytes: &[u8],
     ) -> Result<(), super::super::reservation::ReportError> {
-        let limits = self
-            .reservation_limits
-            .expect("reservation Reports have validated limits");
+        let Some(limits) = self.reservation_limits else {
+            return Err(super::super::reservation::ReportError::Unchecked);
+        };
         check_report_identity(bytes, limits, self.own)
     }
 

@@ -635,6 +635,7 @@ enum Reach {
     Unstated,
     Withheld(crate::failover::evidence::Pair),
     Admitted(crate::failover::evidence::Pair),
+    Lapsed,
 }
 
 /// The disk half, owned by the code under test, with the attach facts it reports.
@@ -1086,7 +1087,7 @@ impl Core {
         let model = |reason| (SubmitRefusal { reason, code: None }, Origin::Model);
         let refused = if self.gone {
             Some(model(RefusalReason::DeviceGone))
-        } else if matches!(self.reach, Reach::Withheld(_)) {
+        } else if matches!(self.reach, Reach::Withheld(_) | Reach::Lapsed) {
             Some(model(RefusalReason::NotVerified))
         } else if let Some(scripted) = self.refusals.pop_front() {
             self.gone = scripted.reason == RefusalReason::DeviceGone;
@@ -1486,10 +1487,12 @@ unsafe impl Disk for SimDisk {
         self.0.borrow_mut().calls += 1;
     }
 
-    fn admit_medium(&mut self, _gate: &crate::storage::Fenced) {
+    fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
         let mut core = self.0.borrow_mut();
         core.calls += 1;
-        if let Reach::Withheld(own) = core.reach {
+        if let Reach::Withheld(own) = core.reach
+            && gate.own() == own
+        {
             core.reach = Reach::Admitted(own);
         }
     }
@@ -1511,7 +1514,10 @@ unsafe impl Disk for SimDisk {
     fn quiesce(&mut self) -> QuiesceStatus {
         let mut core = self.0.borrow_mut();
         core.calls += 1;
-        core.reach = Reach::Unstated;
+        core.reach = match core.reach {
+            Reach::Withheld(_) | Reach::Lapsed => Reach::Lapsed,
+            Reach::Unstated | Reach::Admitted(_) => Reach::Unstated,
+        };
         match core.quiesce {
             QuiesceMode::AllReturned => QuiesceStatus::Pending,
             QuiesceMode::Unproven => {

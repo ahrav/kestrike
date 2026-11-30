@@ -81,6 +81,35 @@ fn a_single_reach_gate_waits_while_the_authority_holds_neither_a_token_nor_a_pen
 fn a_driver_that_states_reservation_limits_and_single_reach_ends_unfenced_unsupported() {
     both_statements_refuse_unsupported(ServingAuthority::fixture());
     both_statements_refuse_unsupported(ServingAuthority::fixture_pre_boundary());
+    both_statements_refuse_unsupported(ServingAuthority::fixture_standby());
+}
+
+#[test]
+fn a_single_reach_gate_ends_not_holder_for_a_pending_value_or_token_of_another_key() {
+    let other = crate::failover::evidence::Pair {
+        key: super::gate_fixture::foreign().key,
+        ..super::gate_fixture::own()
+    };
+    let mut pending = ServingAuthority::fixture_pre_boundary();
+    pending.pending_fence = Some(Fenced::assumed_for(other));
+    let own = super::gate_fixture::own();
+    for (authority, stated) in [(pending, own), (ServingAuthority::fixture(), other)] {
+        let _gated = gated();
+        let (arena, storage) = (arena(), plain(2));
+        let (disk, control) = device_with(7, BUFFER);
+        control.state_single_reach(stated);
+        let mut volume = attach_with(&storage, &arena, disk, authority);
+        let stated = volume.table.single_reach().map(|reach| reach.own());
+        let token = volume.serving_token().map(|token| (token.exhid, token.key));
+        ticks(&mut volume, &control, 32);
+        assert_eq!(
+            volume.metadata_outcome(),
+            MetadataOutcome::Unfenced(GateRefusal::NotHolder),
+            "statement {stated:?}, token {token:?}"
+        );
+        assert!(volume.metadata.fenced.is_none());
+        assert_eq!(medium(&control), 0);
+    }
 }
 
 fn both_statements_refuse_unsupported(authority: ServingAuthority) {
@@ -146,35 +175,68 @@ fn negative_control_the_ungated_pass_left_set_passes_a_driver_that_states_neithe
     neither_statement_refuses_unsupported(true);
 }
 
+/// `refuses_both` submits one read, checks its refusal, then one write over the same range and checks its refusal.
+fn refuses_both(
+    disk: &mut SimDisk,
+    device: super::super::device::DeviceRange,
+    memory: super::super::device::DmaRange,
+) {
+    use super::super::device::{CommandToken, Disk, RefusalReason};
+    // SAFETY: a refused read leaves `memory` with the caller, and the assertion ends the test before a second
+    // command reaches the range; the caller's page outlives the disk.
+    let read = unsafe { disk.submit_read(CommandToken::from_raw(1), device, memory) };
+    assert_eq!(
+        read.map_err(|refusal| refusal.reason),
+        Err(RefusalReason::NotVerified)
+    );
+    // SAFETY: as above.
+    let write = unsafe { disk.submit_write(CommandToken::from_raw(2), device, memory) };
+    assert_eq!(
+        write.map_err(|refusal| refusal.reason),
+        Err(RefusalReason::NotVerified)
+    );
+}
+
 #[test]
 fn the_simulated_disk_stating_single_reach_refuses_the_medium_until_its_admission() {
-    use super::super::device::{CommandToken, DeviceRange, Disk, DmaRange, RefusalReason};
-    let (mut disk, control) = single_reach();
+    use super::super::device::sim::QuiesceMode;
+    use super::super::device::{CommandToken, DeviceRange, Disk, DmaRange, QuiesceStatus};
     let mut page = [0u8; 4096];
     let memory = DmaRange::new(std::ptr::NonNull::from(&mut page).cast(), 0, 4096);
     let device = DeviceRange::new(0, 4096).unwrap();
-    // SAFETY: the refused submits leave `page` with the caller, and `page` outlives the accepted read, which the
-    // device holds until its completion; the disk is dropped before `page`.
-    let (read, write) = unsafe {
-        (
-            disk.submit_read(CommandToken::from_raw(1), device, memory),
-            disk.submit_write(CommandToken::from_raw(2), device, memory),
-        )
-    };
-    let refused = [read, write].map(|answer| answer.map_err(|refusal| refusal.reason));
-    assert_eq!(refused, [Err(RefusalReason::NotVerified); 2]);
+    let (mut disk, control) = single_reach();
+    refuses_both(&mut disk, device, memory);
     assert_eq!(control.refused(Origin::Model), 2);
     let own = super::gate_fixture::own();
     assert_eq!(disk.single_reach().map(|reach| reach.own()), Some(own));
     disk.admit_medium(&Fenced::assumed_for(own));
-    // SAFETY: as above.
+    // SAFETY: `page` outlives the accepted read: the reset quiesce below returns `Stopped` and clears it before the
+    // test ends, and `page` is declared ahead of the disk.
     let read = unsafe { disk.submit_read(CommandToken::from_raw(3), device, memory) };
     assert_eq!(read.map_err(|refusal| refusal.reason), Ok(()));
     assert_eq!(disk.single_reach().map(|reach| reach.own()), Some(own));
-    let _ = disk.quiesce();
+    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
     assert!(
         disk.single_reach().is_none(),
         "a quiesce ends the statement"
     );
-    drop(disk);
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+}
+
+#[test]
+fn the_simulated_disk_keeps_its_medium_closed_after_a_quiesce_or_a_foreign_admission() {
+    use super::super::device::{DeviceRange, Disk, DmaRange};
+    let mut page = [0u8; 4096];
+    let memory = DmaRange::new(std::ptr::NonNull::from(&mut page).cast(), 0, 4096);
+    let device = DeviceRange::new(0, 4096).unwrap();
+    let (mut disk, control) = single_reach();
+    let _ = disk.quiesce();
+    assert!(disk.single_reach().is_none());
+    disk.admit_medium(&Fenced::assumed_for(super::gate_fixture::own()));
+    refuses_both(&mut disk, device, memory);
+    let (mut foreign, _) = single_reach();
+    foreign.admit_medium(&Fenced::assumed_for(super::gate_fixture::foreign()));
+    refuses_both(&mut foreign, device, memory);
+    assert_eq!(control.refused(Origin::Model), 2);
 }
