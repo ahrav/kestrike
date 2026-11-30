@@ -620,7 +620,12 @@ fn each_path_attribute_shape_reads_its_line_and_text() {
     ];
     for (text, expected) in rows {
         let tokens = rust_tokens::read(text).expect("the text reads");
-        assert_eq!(Reading::of(text, &tokens).attributes, expected, "{text:?}");
+        let attributes: Attributes = Reading::of(text, &tokens)
+            .attributes
+            .into_iter()
+            .map(|(line, _, path)| (line, path))
+            .collect();
+        assert_eq!(attributes, expected, "{text:?}");
     }
 }
 
@@ -1356,6 +1361,49 @@ fn a_path_attribute_behind_a_lone_carriage_return_cancels_none_on_another_line()
             "kernels/src/planted.rs:1: a path attribute the include scanner misses".to_owned(),
             attributes(key, 1, 0, 2, "spare.rs"),
         ]
+    );
+}
+
+#[test]
+fn a_path_attribute_cancels_no_include_match_at_another_place_of_its_line() {
+    let key = "src/planted.rs";
+    let planted = |text: &str| {
+        let scratch = planted_package(&[], Some(text));
+        write(&package_of(&scratch).join("src/spare.rs"), "");
+        write(&package_of(&scratch).join("src/inner/spare.rs"), "");
+        checked(&scratch, vec![])
+    };
+    let scanned = "const NOTE: &str = stringify!(\"a\"r\"\\\"\" /* \"\n#[path = \"spare.rs\"] */);";
+    let read = " mod inner { #[r#path = \"spare.rs\"] mod spare; }\n";
+    let by_scan = attributes(key, 2, 1, 0, "spare.rs");
+    let by_tokens = attributes(key, 2, 0, 1, "spare.rs");
+    let rows = [
+        (format!("{scanned}{read}"), vec![&by_scan, &by_tokens]),
+        (format!("{scanned}\n"), vec![&by_scan]),
+        (format!("\n{read}"), vec![&by_tokens]),
+    ];
+    for (text, expected) in rows {
+        let (report, code) = planted(&text);
+        assert_eq!(code, 1, "{text:?}: {report:?}");
+        assert_eq!(
+            scope(&report).iter().collect::<Vec<_>>(),
+            expected,
+            "{text:?}"
+        );
+    }
+    let controls = [
+        "\nmod inner {\n#[path = \"spare.rs\"]\nmod spare; }\n",
+        "mod a {}\r\nmod b {}\r\n#[path = \"spare.rs\"]\r\nmod m0;\r\n",
+        "mod a {}\r\n#[path = \"spare.rs\"]\nmod m0; // a\rb\n",
+    ];
+    for text in controls {
+        let (report, code) = planted(text);
+        assert_eq!(code, 0, "{text:?}: {report:?}");
+        assert!(scope(&report).is_empty(), "{text:?}: {report:?}");
+    }
+    assert_eq!(
+        super::fed_lines("a\r\nb\rc\n\r\nd"),
+        [(1, 0), (2, 1), (2, 1), (3, 1), (4, 2)]
     );
 }
 

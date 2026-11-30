@@ -295,9 +295,13 @@ and a bracket group opening with `path`, or with `cfg_attr` and an entry
 opening with `path` behind its first comma, at any depth, either name raw
 or not; it is compared by the line of its `#` counted by line feeds, the
 line the include scan reads it at in the text with each `\r\n` and lone
-`\r` read as a line feed (for the tokens, the first line again), and the
+`\r` read as a line feed (for the tokens, the first line again), the byte
+offset of its `#` in the source's text, and the
 text of its string literal, `no text` where it holds none; where the two
-lines differ, the sentence names the include scan's. Each sentence of a source opens with the
+lines differ, the sentence names the include scan's. Where one reading
+alone holds an attribute the other lacks, the sentence counts each
+reading's attributes of that text on the line; where each holds one the
+other lacks, each such `#` draws a sentence with its own two counts. Each sentence of a source opens with the
 package's name, the source's path in it and the line. A kernel of another
 edition than the package's is read by the keywords of edition 2024. A
 check inactive under `cfg` counts on both sides, neither reading sees a direct call of

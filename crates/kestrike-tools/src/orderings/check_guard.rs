@@ -104,7 +104,7 @@ struct Reading<'t> {
     text: &'t str,
     tokens: &'t Tokens,
     invocations: Vec<Invocation>,
-    attributes: Vec<(usize, Option<String>)>,
+    attributes: Vec<(usize, usize, Option<String>)>,
 }
 
 impl<'t> Reading<'t> {
@@ -125,7 +125,8 @@ impl<'t> Reading<'t> {
                 invocations.extend(invocation(text, &ends, &list, at));
                 if let Some((line, group, paths)) = attribute(text, tokens, &list, at) {
                     held.insert(group);
-                    attributes.extend(paths.into_iter().map(|path| (line, path)));
+                    let hash = list[at].1.range().start;
+                    attributes.extend(paths.into_iter().map(|path| (line, hash, path)));
                 }
                 let body = macro_body(text, &list, at);
                 if let Some(&last) = body.last()
@@ -499,10 +500,15 @@ fn compare_checks(text: &str, reading: &Reading<'_>) -> Vec<(usize, String)> {
     refused
 }
 
+/// `Places` maps each recorded path attribute's `#` byte offset in the original text to the number
+/// of path attributes the include scan and the tokens read there.
+type Places = BTreeMap<usize, (usize, usize)>;
+
 fn compare_paths(raw: &str, normalized: &str, reading: &Reading<'_>) -> Vec<(usize, String)> {
-    let mut counts: BTreeMap<(usize, usize, Option<&str>), (usize, usize)> = BTreeMap::new();
-    for (line, path) in &reading.attributes {
-        counts.entry((*line, *line, path.as_deref())).or_default().1 += 1;
+    let mut counts: BTreeMap<(usize, usize, Option<&str>), Places> = BTreeMap::new();
+    for (line, hash, path) in &reading.attributes {
+        let places = counts.entry((*line, *line, path.as_deref())).or_default();
+        places.entry(*hash).or_default().1 += 1;
     }
     let lines = Lines::of(normalized);
     let fed = fed_lines(raw);
@@ -511,14 +517,13 @@ fn compare_paths(raw: &str, normalized: &str, reading: &Reading<'_>) -> Vec<(usi
         let hash = whole.start() + whole.as_str().find('#').expect("INCLUDED holds `#`");
         let path = found.get(1).expect("INCLUDED has group 1").as_str();
         let line = lines.at(hash);
-        counts
-            .entry((fed[line - 1], line, Some(path)))
-            .or_default()
-            .0 += 1;
+        let (fed, dropped) = fed[line - 1];
+        let places = counts.entry((fed, line, Some(path))).or_default();
+        places.entry(hash + dropped).or_default().0 += 1;
     }
     counts
         .into_iter()
-        .filter(|(_, (by_scan, by_tokens))| by_scan != by_tokens)
+        .flat_map(|(key, places)| unshared(&places).into_iter().map(move |pair| (key, pair)))
         .map(|((line, scanned, path), (by_scan, by_tokens))| {
             let named = path.map_or_else(|| "no text".to_owned(), |path| Text::from(path).repr());
             let shifted = if scanned == line {
@@ -536,17 +541,40 @@ fn compare_paths(raw: &str, normalized: &str, reading: &Reading<'_>) -> Vec<(usi
         .collect()
 }
 
-fn fed_lines(raw: &str) -> Vec<usize> {
+/// `unshared` returns the count pairs that `compare_paths` reports. When only one reading holds an
+/// attribute the other lacks, the one pair holds both readings' totals. When each reading holds one
+/// the other lacks, each differing offset gives its own pair.
+fn unshared(places: &Places) -> Vec<(usize, usize)> {
+    let differing = places
+        .values()
+        .filter(|(by_scan, by_tokens)| by_scan != by_tokens);
+    let lone_scan = differing
+        .clone()
+        .any(|(by_scan, by_tokens)| by_scan > by_tokens);
+    let lone_tokens = differing
+        .clone()
+        .any(|(by_scan, by_tokens)| by_scan < by_tokens);
+    if lone_scan == lone_tokens {
+        return differing.copied().collect();
+    }
+    let sum = |sum: (usize, usize), pair: &(usize, usize)| (sum.0 + pair.0, sum.1 + pair.1);
+    vec![places.values().fold((0, 0), sum)]
+}
+
+/// `fed_lines` maps each normalized line to its line counted by line feeds in `raw` and to the
+/// number of `\r\n` pairs ahead of it, each one byte shorter in the normalized text.
+fn fed_lines(raw: &str) -> Vec<(usize, usize)> {
     let bytes = raw.as_bytes();
-    let mut line = 1;
-    let mut fed = vec![line];
+    let (mut line, mut dropped) = (1, 0);
+    let mut fed = vec![(line, dropped)];
     for (at, &byte) in bytes.iter().enumerate() {
         match byte {
             b'\n' => {
                 line += 1;
-                fed.push(line);
+                fed.push((line, dropped));
             }
-            b'\r' if bytes.get(at + 1) != Some(&b'\n') => fed.push(line),
+            b'\r' if bytes.get(at + 1) == Some(&b'\n') => dropped += 1,
+            b'\r' => fed.push((line, dropped)),
             _ => {}
         }
     }
