@@ -2,7 +2,6 @@
 
 use std::fmt::Display;
 use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::SMOKE;
@@ -68,13 +67,6 @@ pub(super) fn drawn(
     Err(format!("host identifier: {DRAWS} draws read zero"))
 }
 
-/// Whether the last component of `mappings`, compared byte for byte, is `mappings`. A path that ends in `mappings/`
-/// or `mappings/.` fails the comparison.
-pub fn names_mappings(mappings: &Path) -> bool {
-    let bytes = mappings.as_os_str().as_bytes();
-    bytes == b"mappings" || bytes.ends_with(b"/mappings")
-}
-
 fn released(error: String, arena: BufferArena<LinuxPlatform>) -> String {
     match release(arena) {
         Ok(()) => error,
@@ -84,11 +76,12 @@ fn released(error: String, arena: BufferArena<LinuxPlatform>) -> String {
 
 pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged, String> {
     let lock = owner_lock(mappings)?;
+    let host = Host::system();
     let Recorded {
         instance,
         boot,
         nvme,
-    } = recorded(&lock)?;
+    } = recorded(&host, &lock)?;
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
     let provenance = Provenance {
@@ -115,7 +108,6 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
         Ok(registration) => registration,
         Err(error) => return Err(released(format!("registration: {error:?}"), arena)),
     };
-    let host = Host::system();
     let mut out = std::io::stdout().lock();
     let mut stepped = step::<Spdk>(
         &host,

@@ -53,17 +53,21 @@ fn allow_no_iommu() -> bool {
     std::env::var("KESTRIKE_ALLOW_NO_IOMMU").is_ok_and(|value| value == "1")
 }
 
+fn complain(line: impl std::fmt::Display) {
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
+}
+
 fn acceptance() -> ExitCode {
     let Some(mappings) = std::env::var_os("KESTRIKE_MAPPINGS")
         .filter(|mappings| names_mappings(Path::new(mappings)))
     else {
-        let _ = writeln!(std::io::stderr().lock(), "{ACCEPTANCE_USAGE}");
+        complain(ACCEPTANCE_USAGE);
         return ExitCode::from(2);
     };
     match device_acceptance(mappings.as_ref(), allow_no_iommu()) {
         Ok(judged) => ExitCode::from(judged.status()),
         Err(error) => {
-            let _ = writeln!(std::io::stderr().lock(), "kestrike-soak: {error}");
+            complain(format_args!("kestrike-soak: {error}"));
             ExitCode::from(2)
         }
     }
@@ -74,7 +78,7 @@ fn main() -> ExitCode {
         None => soak(),
         Some(value) if value == "1" => acceptance(),
         Some(_) => {
-            let _ = writeln!(std::io::stderr().lock(), "{ACCEPTANCE_USAGE}");
+            complain(ACCEPTANCE_USAGE);
             ExitCode::from(2)
         }
     }

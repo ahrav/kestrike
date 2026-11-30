@@ -515,6 +515,22 @@ fn the_acceptance_mode_refuses_a_held_lock_a_refused_state_directory_and_a_file_
     }
 }
 
+#[test]
+fn a_missing_state_directory_refuses_both_runs_at_the_owner_lock() {
+    let dir = scratch("missing-state");
+    let mappings = dir.join("absent/mappings");
+    let expected = "kestrike-soak: owner lock: No such file or directory (os error 2)\n";
+    for output in [
+        soak(&mappings, &dir.join("receipt"), "1"),
+        acceptance("1", Some(&mappings)),
+    ] {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
+    assert!(entries(&dir).is_empty(), "a refused run created a file");
+}
+
 /// The crate's non-test binaries against the chaos catalog.
 mod chaos {
     use std::fs;
