@@ -174,10 +174,10 @@ fn the_rows_of_the_library_s_own_sentence_and_of_each_stated_difference_are_coun
         ("derive differs 213", 1),
         ("derive differs 219", 2),
         ("differs 182", 7),
-        ("differs 191", 12),
-        ("differs order", 8),
+        ("differs 191", 11),
+        ("differs order", 7),
         ("differs repr", 1),
-        ("line 184", 124),
+        ("line 184", 137),
         ("line 198", 44),
     ];
     let expected: BTreeMap<String, usize> = expected
@@ -243,12 +243,24 @@ fn assert_outcome(given: &Text, got: &Result<Derived, crate::hit_gate::Refusal>,
 /// The class of the exception the script raises at the operand whose fault the library words.
 fn fault_class(refusal: &crate::hit_gate::Refusal) -> &'static str {
     let sentence = refusal.sentence().to_string();
-    if sentence.ends_with("has no value") {
+    let holds = |kind: &str| sentence.starts_with("input '") && sentence.ends_with(kind);
+    if sentence.starts_with("input '") && sentence.ends_with("' has no value") {
         "KeyError"
-    } else if sentence.ends_with("holds a text, no number") || sentence.contains("NaN") {
+    } else if holds("' holds a text, no number")
+        || sentence == "the ceiling of a NaN has no integer value"
+    {
         "ValueError"
-    } else {
+    } else if [
+        "' holds a list, no number",
+        "' holds an object, no number",
+        "' holds null, no number",
+    ]
+    .iter()
+    .any(|kind| holds(kind))
+    {
         "TypeError"
+    } else {
+        panic!("a fault sentence of the library, not {sentence:?}")
     }
 }
 
@@ -445,10 +457,16 @@ fn the_deepest_nesting_reads_evaluates_and_drops() {
                 &got,
                 object(member(row, "script")),
             );
+            assert_eq!(
+                expression.names().len(),
+                1 + usize::from(given.contains('b'))
+            );
             drop(expression);
         }
         let deeper = format!("{}a{}", "(".repeat(201), ")".repeat(201));
         assert!(names(&Text::from(deeper.as_str())).is_err());
+        let open = format!("{}a", "ceil(".repeat(200));
+        assert!(names(&Text::from(open.as_str())).is_err());
     });
 }
 

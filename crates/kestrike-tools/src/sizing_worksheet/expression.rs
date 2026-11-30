@@ -84,6 +84,9 @@ const KEYWORDS: [&str; 36] = [
     "yield",
 ];
 
+/// The keywords that start a Python 3.9 expression, and so an argument of a call.
+const STARTING_KEYWORDS: [&str; 6] = ["False", "None", "True", "await", "lambda", "not"];
+
 /// The syntax tree of one text; [`Expression::read`] is its sole constructor.
 #[derive(Debug)]
 pub struct Expression {
@@ -352,6 +355,9 @@ enum Token {
     Dot,
     Newline,
     End,
+    /// A token outside the grammar that starts a Python 3.9 expression: a number of no literal's
+    /// spelling, `...`, `~`, `[`, `{` or a quote.
+    Foreign,
     Other,
 }
 
@@ -491,7 +497,16 @@ impl Lexer<'_> {
                 return Token::Name(name);
             }
             '0'..='9' => return self.literal(),
-            '.' if self.ascii(self.at + 1).is_some_and(|c| c.is_ascii_digit()) => Token::Other,
+            '.' if self.ascii(self.at + 1).is_some_and(|c| c.is_ascii_digit()) => {
+                if self.fraction(self.at + 1).is_some() {
+                    Token::Foreign
+                } else {
+                    Token::Other
+                }
+            }
+            '.' if self.ascii(self.at + 1) == Some('.') && self.ascii(self.at + 2) == Some('.') => {
+                Token::Foreign
+            }
             '.' => Token::Dot,
             '(' if self.open == MAX_OPEN => Token::Other,
             '(' => {
@@ -510,6 +525,7 @@ impl Lexer<'_> {
             ',' => Token::Comma,
             '=' if self.ascii(self.at + 1) == Some('=') => Token::Other,
             '=' => Token::Equals,
+            '~' | '[' | '{' | '\'' | '"' => Token::Foreign,
             _ => Token::Other,
         };
         self.at += 1;
@@ -517,6 +533,7 @@ impl Lexer<'_> {
     }
 
     fn literal(&mut self) -> Token {
+        let start = self.at;
         let radix = match (self.ascii(self.at), self.ascii(self.at + 1)) {
             (Some('0'), Some('x' | 'X')) => 16,
             (Some('0'), Some('o' | 'O')) => 8,
@@ -549,9 +566,85 @@ impl Lexer<'_> {
             .ascii(self.at)
             .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
         if follows || !LITERALS.contains(&value) {
-            return Token::Other;
+            return if self.number(start) {
+                Token::Foreign
+            } else {
+                Token::Other
+            };
         }
         Token::Literal(value)
+    }
+
+    /// Returns `true` when the digit at `at` starts a Python 3.9 number token: a prefixed integer whose
+    /// octal or binary digits no other digit follows, or a decimal integer, float or imaginary number,
+    /// where a decimal integer with a leading zero holds zeros alone.
+    fn number(&self, at: usize) -> bool {
+        let radix = match (self.ascii(at), self.ascii(at + 1)) {
+            (Some('0'), Some('x' | 'X')) => 16,
+            (Some('0'), Some('o' | 'O')) => 8,
+            (Some('0'), Some('b' | 'B')) => 2,
+            _ => 10,
+        };
+        if radix != 10 {
+            let Some(end) = self.digits(at + 2, radix, true) else {
+                return false;
+            };
+            return radix == 16 || self.digit_at(end, 10).is_none();
+        }
+        let Some(end) = self.digits(at, 10, false) else {
+            return false;
+        };
+        let leading_zero = self.ascii(at) == Some('0')
+            && self.codes[at..end]
+                .iter()
+                .any(|&code| (u32::from(b'1')..=u32::from(b'9')).contains(&code));
+        match self.ascii(end) {
+            Some('.') => self.fraction(end + 1).is_some(),
+            Some('e' | 'E' | 'j' | 'J') => self.fraction(end).is_some(),
+            _ => !leading_zero,
+        }
+    }
+
+    /// The end of a run of digits of `radix` from `at`, each with at most one `_` ahead of it, the first
+    /// one too where `underscore` holds; `None` where a `_` stands before no digit or no digit starts it.
+    fn digits(&self, mut at: usize, radix: u32, underscore: bool) -> Option<usize> {
+        if underscore && self.ascii(at) == Some('_') {
+            at += 1;
+        }
+        self.digit_at(at, radix)?;
+        loop {
+            while self.digit_at(at, radix).is_some() {
+                at += 1;
+            }
+            if self.ascii(at) != Some('_') {
+                return Some(at);
+            }
+            at += 1;
+            self.digit_at(at, radix)?;
+        }
+    }
+
+    /// Returns the index after optional fraction digits and an optional exponent, or `None` where an
+    /// underscore in a digit run or an exponent sign lacks a following decimal digit.
+    fn fraction(&self, mut at: usize) -> Option<usize> {
+        if self.digit_at(at, 10).is_some() {
+            at = self.digits(at, 10, false)?;
+        }
+        if matches!(self.ascii(at), Some('e' | 'E')) {
+            let mut exponent = at + 1;
+            if matches!(self.ascii(exponent), Some('+' | '-')) {
+                exponent += 1;
+                self.digit_at(exponent, 10)?;
+            }
+            if self.digit_at(exponent, 10).is_some() {
+                at = self.digits(exponent, 10, false)?;
+            }
+        }
+        Some(at)
+    }
+
+    fn digit_at(&self, at: usize, radix: u32) -> Option<u32> {
+        self.ascii(at).and_then(|c| c.to_digit(radix))
     }
 }
 
@@ -662,10 +755,19 @@ impl<'a> Reader<'a> {
             Token::Close => {}
             Token::Comma => match self.next() {
                 Token::Close => {}
-                Token::Comma | Token::Equals | Token::Slash | Token::Dot | Token::End => {
-                    return Err(Departure::Other);
+                Token::Name(name)
+                    if is_name(&name)
+                        || STARTING_KEYWORDS.contains(&name.to_str().unwrap_or_default()) =>
+                {
+                    return Err(Departure::Calls);
                 }
-                _ => return Err(Departure::Calls),
+                Token::Literal(_)
+                | Token::Open
+                | Token::Plus
+                | Token::Minus
+                | Token::Star
+                | Token::Foreign => return Err(Departure::Calls),
+                _ => return Err(Departure::Other),
             },
             _ => return Err(Departure::Other),
         }
