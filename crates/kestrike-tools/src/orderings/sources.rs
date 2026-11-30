@@ -1646,7 +1646,8 @@ struct Classifier<'r> {
     parsed: BTreeMap<(String, String, bool), Loads>,
     places: BTreeMap<String, Standings>,
     holders: Vec<String>,
-    pathed: BTreeSet<String>,
+    pathed: BTreeMap<String, BTreeSet<String>>,
+    lexed: BTreeMap<String, bool>,
     scope: Scope,
     /// The module files whose standings are being found, one inside the next.
     depth: usize,
@@ -1733,7 +1734,11 @@ impl Classifier<'_> {
     /// The module files whose bare declarations load from `directory`, the directory of `file`: its
     /// `mod.rs` and sibling `D.rs` (the roots for the crate's source directory), then in component order
     /// each file of the directory that a path attribute of a path holder or of those module files names.
-    fn searched(&mut self, file: &str, directory: &str) -> io::Result<Vec<String>> {
+    fn searched(
+        &mut self,
+        file: &str,
+        directory: &str,
+    ) -> io::Result<(Vec<String>, BTreeSet<String>)> {
         let named: Vec<String> =
             if directory != CRATE && !directory.starts_with(&format!("{CRATE}/")) {
                 Vec::new()
@@ -1742,7 +1747,7 @@ impl Classifier<'_> {
             } else {
                 vec![joined(directory, "mod.rs"), with_suffix(directory, ".rs")?]
             };
-        let mut names = self.pathed.clone();
+        let mut names = BTreeSet::new();
         for module in &named {
             if let Source::Text(text) = self.source(module)?
                 && kept_tokens(&text).is_ok()
@@ -1750,6 +1755,13 @@ impl Classifier<'_> {
                 names.extend(declared_names(&text));
             }
         }
+        let lent: BTreeSet<String> = self
+            .pathed
+            .keys()
+            .filter(|name| !names.contains(*name))
+            .cloned()
+            .collect();
+        names.extend(lent.iter().cloned());
         let mut others: Vec<String> = names
             .iter()
             .filter(|name| *name != "mod.rs" && single(name.as_ref()))
@@ -1757,7 +1769,32 @@ impl Classifier<'_> {
             .filter(|module| module != file && !named.contains(module))
             .collect();
         others.sort_by(|left, right| parts(left).cmp(&parts(right)));
-        Ok(named.into_iter().chain(others).collect())
+        let lent = others
+            .iter()
+            .filter(|module| lent.contains(name(module)))
+            .cloned()
+            .collect();
+        Ok((named.into_iter().chain(others).collect(), lent))
+    }
+
+    fn vouched(&mut self, name: &str) -> bool {
+        let holders = self.pathed.get(name).cloned().unwrap_or_default();
+        let mut vouched = false;
+        for holder in holders {
+            if !self.lexed.contains_key(&holder) {
+                let refusal = match self.texts.get(&holder) {
+                    Some(Source::Text(text)) => kept_tokens(text).err(),
+                    _ => None,
+                };
+                if let Some(refusal) = &refusal {
+                    self.scope.unread.insert(holder.clone());
+                    self.once(no_rust(&holder, refusal).to_string());
+                }
+                self.lexed.insert(holder.clone(), refusal.is_none());
+            }
+            vouched |= self.lexed[&holder];
+        }
+        vouched
     }
 
     /// The standings of [`Classifier::place`] for `file`, and the module files whose bare declarations
@@ -1768,7 +1805,7 @@ impl Classifier<'_> {
         } else {
             parent(file)
         };
-        let modules = self.searched(file, &directory)?;
+        let (mut modules, lent) = self.searched(file, &directory)?;
         let extra: Vec<String> = self
             .roots
             .iter()
@@ -1778,9 +1815,18 @@ impl Classifier<'_> {
             .collect();
         let file_name = name(file).to_owned();
         let mut found: Standings = [None, None];
+        let mut dropped = BTreeSet::new();
         for module in modules.iter().chain(&extra) {
             let home = modules.contains(module);
-            let source = self.source(module)?;
+            let read = self.source(module);
+            if lent.contains(module)
+                && !matches!(read, Ok(Source::Absent))
+                && !self.vouched(name(module))
+            {
+                dropped.insert(module.clone());
+                continue;
+            }
+            let source = read?;
             if let (Source::Failed(error), true) = (&source, home) {
                 self.once(format!(
                     "{module} cannot be read to classify {file}: {error}"
@@ -1831,6 +1877,7 @@ impl Classifier<'_> {
                 *slot = first(*slot, state);
             }
         }
+        modules.retain(|module| !dropped.contains(module));
         Ok((found, modules))
     }
 }
@@ -1873,18 +1920,16 @@ pub fn scope_files(
         parsed: BTreeMap::new(),
         places: BTreeMap::new(),
         holders: Vec::new(),
-        pathed: BTreeSet::new(),
+        pathed: BTreeMap::new(),
+        lexed: BTreeMap::new(),
         scope: Scope::default(),
         depth: 0,
     };
     for holder in path_holders(tree, &read_text)? {
         if let Source::Text(text) = classifier.source(&holder)? {
-            match kept_tokens(&text) {
-                Ok(_) => classifier.pathed.extend(declared_names(&text)),
-                Err(refusal) => {
-                    classifier.scope.unread.insert(holder.clone());
-                    classifier.once(no_rust(&holder, &refusal).to_string());
-                }
+            for name in declared_names(&text) {
+                let holders = classifier.pathed.entry(name).or_default();
+                holders.insert(holder.clone());
             }
             classifier.holders.push(holder);
         }

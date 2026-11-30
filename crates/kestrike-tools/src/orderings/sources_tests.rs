@@ -2850,6 +2850,26 @@ fn a_module_file_the_reader_refuses_names_no_module_file() {
         &root,
     );
     assert_eq!(scope, leaves);
+
+    fs::write(crate_dir.join("mod.rs"), "").expect("the root is written");
+    let (scope, _) = classify(
+        "holder.rs",
+        "#[path = \"absent.inc\"]\nmod absent;\n/* open\n",
+        &root,
+    );
+    let roots = ["mod.rs", "lib.rs", "main.rs"].map(|file| format!("'{}/{file}'", super::CRATE));
+    assert_eq!(
+        scope,
+        Ok((
+            vec![format!(
+                "the kernel package includes crates/kestrike/src/held.rs and no module file \
+                 declares it through declarations that reach the crate root; searched [{}, \
+                 'crates/kestrike/src/absent.inc'] and the crate's path attributes",
+                roots.join(", ")
+            )],
+            Vec::new()
+        ))
+    );
 }
 
 /// A path attribute whose target ends in `..` names no module file: the classification asks for no

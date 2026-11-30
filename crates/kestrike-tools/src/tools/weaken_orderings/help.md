@@ -158,8 +158,11 @@ file excludes, and an excluded module file excludes. A path attribute
 counts in a root, in a module file whose bare declarations load from the
 included file's directory, and nowhere else: a declaration from another
 crate source is refused. The crate sources searched for path attributes
-are those whose committed text holds one; a module file or path holder
-that the token reader refuses names no file to search. The file is production when a
+are those whose committed text holds one. A module file of the
+directory that the token reader refuses names no file to search; a path
+holder is read by the token reader where one of its names leads to a
+file the classification reads or to one outside the checkout, and a
+holder it refuses there names nothing. The file is production when a
 chain of live declarations from a root loads it, and excluded when every
 chain that loads it passes a test-only item. Declarations are read from
 a module file's tokens as the compiler's lexer yields them: outer
