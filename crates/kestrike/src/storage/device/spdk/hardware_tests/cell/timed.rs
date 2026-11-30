@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use super::ops::{Class, Op, Ops, Outcome, Request};
 use super::owner::Cut;
 
+/// `offset_us` is `Some` for a row of the open section and `None` for a row of a closed section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Row {
     pub(crate) offset_us: Option<u64>,
