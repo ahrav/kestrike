@@ -1,5 +1,8 @@
 //! The timed loop over scripted operations and a counting clock: intended times, slots, ends and cuts.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use super::ops::{Class, Op, Ops, Outcome, Request};
 use super::owner::Cut;
 use super::timed::{Bounds, Mode, Row, Sample, run};
@@ -10,18 +13,35 @@ struct Scripted {
     filled: Vec<u64>,
     flights: Vec<(u64, Request, u32)>,
     most: usize,
-    started: Vec<Request>,
+    now: Rc<Cell<u64>>,
+    step_us: u64,
+}
+
+impl Scripted {
+    fn new(steps: u32, filled: &[u64]) -> Self {
+        Self {
+            steps,
+            filled: filled.to_vec(),
+            flights: Vec::new(),
+            most: 0,
+            now: Rc::default(),
+            step_us: 0,
+        }
+    }
 }
 
 impl Ops for Scripted {
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
-        self.started.push(request);
+        if request.op == Op::Fill {
+            assert_eq!((request.version, request.class), (1, 0), "{request:?}");
+        }
         self.flights.push((id, request, self.steps));
         self.most = self.most.max(self.flights.len());
         None
     }
 
     fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.now.set(self.now.get() + self.step_us);
         for flight in &mut self.flights {
             flight.2 -= 1;
         }
@@ -56,23 +76,22 @@ fn row(offset_us: Option<u64>, op: Op, key: u64) -> Row {
     Row { offset_us, request }
 }
 
-fn ran(
+type Ran = (Result<(), String>, Vec<Sample>, usize);
+
+fn drive(
     rows: &[Row],
     mode: Mode,
     bounds: Bounds,
     filled: &[u64],
-) -> (Result<(), String>, Vec<Sample>, usize) {
-    let mut ops = Scripted {
-        steps: 3,
-        filled: filled.to_vec(),
-        flights: Vec::new(),
-        most: 0,
-        started: Vec::new(),
-    };
-    let (mut now, mut samples) = (1_000, Vec::new());
+    (first_us, read_us, step_us): (u64, u64, u64),
+) -> Ran {
+    let mut ops = Scripted::new(3, filled);
+    ops.step_us = step_us;
+    ops.now.set(first_us);
+    let (now, mut samples) = (Rc::clone(&ops.now), Vec::new());
     let mut clock = || {
-        now += 10;
-        Some(now)
+        now.set(now.get() + read_us);
+        Some(now.get())
     };
     let ended = run(
         &mut ops,
@@ -84,11 +103,9 @@ fn ran(
     );
     if let Ok(end_us) = ended {
         assert!(ops.flights.is_empty(), "every operation in flight ended");
-        assert_eq!(end_us, now, "the loop returns its last reading");
+        assert_eq!(end_us, now.get(), "the loop returns its last reading");
         assert!(samples.iter().all(|sample| sample.end_us <= end_us));
     }
-    let mut fills = (ops.started.iter()).filter(|request| request.op == Op::Fill);
-    assert!(fills.all(|fill| fill.version == 1 && fill.class == 0));
     (ended.map(|_| ()).map_err(|cut| cut.what), samples, ops.most)
 }
 
@@ -97,6 +114,14 @@ fn kept(samples: &mut Vec<Sample>) -> impl FnMut(Sample) -> Result<(), Cut> + '_
         samples.push(sample);
         Ok(())
     }
+}
+
+fn ran(rows: &[Row], mode: Mode, bounds: Bounds, filled: &[u64]) -> Ran {
+    drive(rows, mode, bounds, filled, (1_000, 10, 0))
+}
+
+fn stepped(rows: &[Row], mode: Mode, bounds: Bounds, filled: &[u64], first_us: u64) -> Ran {
+    drive(rows, mode, bounds, filled, (first_us, 0, 100))
 }
 
 fn bounds(concurrency: usize, until_us: Option<u64>) -> Bounds {
@@ -170,13 +195,45 @@ fn a_closed_loop_fills_its_slots_and_a_cycle_ends_at_its_instant() {
     assert!(issued.len() >= 2 * gets.len(), "two whole cycles");
     let cycled = (issued.iter().enumerate()).all(|(at, &(_, key))| key == at as u64 % 2);
     assert!(cycled, "the rows start in the section's order, cycled");
-    assert!(
-        samples.iter().any(|sample| sample.start_us >= 1_400),
-        "rows are issued up to the end"
+
+    let (ended, samples, _) = stepped(
+        &gets,
+        Mode::Closed { cycle: true },
+        bounds(2, Some(2_500)),
+        &[0, 1],
+        1_000,
+    );
+    assert_eq!(ended, Ok(()));
+    let mut starts: Vec<u64> = samples.iter().map(|sample| sample.start_us).collect();
+    starts.dedup();
+    assert_eq!(
+        starts,
+        [1_000, 1_300, 1_600, 1_900, 2_200],
+        "each pair starts as the pair before it ends, up to the end"
     );
 }
 
-/// An open replay issues no row whose instant is at or past its end; a loop whose clock reaches the cut, or whose clock fails, ends with that name and records no sample for an operation still in flight.
+/// With one slot and 10 µs between due times, each successive row starts at or after its predecessor's end with increasing lateness. Its intended time remains `begin_us + offset`.
+#[test]
+fn a_row_due_behind_a_busy_slot_starts_late_and_keeps_its_intended_time() {
+    let rows: Vec<Row> = (0..5).map(|i| row(Some(i * 10), Op::Get, 0)).collect();
+    let open = Mode::Open { begin_us: 2_000 };
+    let (ended, samples, most) = ran(&rows, open, bounds(1, None), &[0]);
+    assert_eq!((ended, most), (Ok(()), 1));
+    let intended: Vec<u64> = samples.iter().map(|sample| sample.intended_us).collect();
+    assert_eq!(intended, [2_000, 2_010, 2_020, 2_030, 2_040]);
+    let late: Vec<u64> = (samples.iter())
+        .map(|sample| sample.start_us - sample.intended_us)
+        .collect();
+    assert!(late.windows(2).all(|pair| pair[0] < pair[1]), "{late:?}");
+    assert!(
+        samples
+            .windows(2)
+            .all(|pair| pair[1].start_us >= pair[0].end_us)
+    );
+}
+
+/// An open replay issues rows only before its end. Reaching the cut returns `refill-cap`; exhausting the clock readings returns `clock`. Both leave the first request in flight and the sample list empty.
 #[test]
 fn an_open_replay_stops_at_its_end_and_a_cut_names_itself() {
     let rows: Vec<Row> = (0..10).map(|i| row(Some(i * 100), Op::Get, 0)).collect();
@@ -190,13 +247,7 @@ fn an_open_replay_stops_at_its_end_and_a_cut_names_itself() {
     let intended: Vec<u64> = samples.iter().map(|sample| sample.intended_us).collect();
     assert_eq!(intended, [2_000, 2_100, 2_200, 2_300]);
 
-    let mut ops = Scripted {
-        steps: u32::MAX,
-        filled: Vec::new(),
-        flights: Vec::new(),
-        most: 0,
-        started: Vec::new(),
-    };
+    let mut ops = Scripted::new(u32::MAX, &[]);
     let (mut now, mut samples) = (0, Vec::new());
     let mut clock = || {
         now += 10;
@@ -218,25 +269,32 @@ fn an_open_replay_stops_at_its_end_and_a_cut_names_itself() {
     );
     assert_eq!(ended.map_err(|cut| cut.what), Err("refill-cap".to_owned()));
     assert!(samples.is_empty());
+    let pending =
+        |ops: &Scripted| -> Vec<Request> { ops.flights.iter().map(|flight| flight.1).collect() };
+    assert_eq!(pending(&ops), [rows[0].request]);
 
-    let mut dead = || None;
+    let mut ops = Scripted::new(u32::MAX, &[]);
+    let mut readings = (1..=5).map(|reading| reading * 10);
+    let mut failing = || readings.next();
     let ended = run(
         &mut ops,
-        &mut dead,
+        &mut failing,
         (&rows, &CLASSES),
         Mode::Closed { cycle: false },
         cut,
         &mut kept(&mut samples),
     );
     assert_eq!(ended.map_err(|cut| cut.what), Err("clock".to_owned()));
+    assert!(samples.is_empty());
+    assert_eq!(pending(&ops), [rows[0].request]);
 }
 
-/// The loop starts a fill row only if the clock is before the replay end when the get returns a miss.
+/// A miss that completes at or after the replay end contributes only its `Get` sample. The cutoff applies to `end_us` even when `intended_us` and `start_us` precede the cutoff.
 #[test]
 fn a_miss_in_flight_at_the_end_writes_no_fill_row() {
-    let rows = [row(Some(0), Op::Get, 1), row(Some(380), Op::Get, 9)];
+    let rows = [row(Some(0), Op::Get, 1), row(Some(250), Op::Get, 9)];
     let open = Mode::Open { begin_us: 2_000 };
-    let (ended, samples, _) = ran(&rows, open, bounds(2, Some(2_400)), &[1]);
+    let (ended, samples, _) = stepped(&rows, open, bounds(2, Some(2_400)), &[1], 2_000);
     assert_eq!(ended, Ok(()));
     let read: Vec<_> = (samples.iter())
         .map(|sample| (sample.intended_us, sample.op, sample.key, sample.outcome))
@@ -245,14 +303,14 @@ fn a_miss_in_flight_at_the_end_writes_no_fill_row() {
         read,
         [
             (2_000, Op::Get, 1, Outcome::Hit),
-            (2_380, Op::Get, 9, Outcome::Miss),
+            (2_250, Op::Get, 9, Outcome::Miss),
         ]
     );
-    assert!(samples[1].start_us < 2_400 && samples[1].end_us >= 2_400);
+    assert_eq!((samples[1].start_us, samples[1].end_us), (2_300, 2_600));
 }
 
 struct Inline<'c> {
-    now: &'c std::cell::Cell<u64>,
+    now: &'c Cell<u64>,
     pending: Vec<u64>,
     log: Vec<&'static str>,
 }
@@ -289,7 +347,7 @@ fn inline_ended(
     mode: Mode,
     bounds: Bounds,
 ) -> (Result<u64, String>, Vec<Sample>, Vec<&'static str>) {
-    let now = std::cell::Cell::new(1_000);
+    let now = Cell::new(1_000);
     let mut ops = Inline {
         now: &now,
         pending: Vec::new(),
@@ -376,13 +434,7 @@ fn a_filling_loop_is_cut_at_the_first_fill_that_is_not_acked() {
 #[test]
 fn a_sink_that_refuses_a_sample_ends_the_loop_with_its_cut() {
     let rows: Vec<Row> = (0..7).map(|key| row(None, Op::Fill, key)).collect();
-    let mut ops = Scripted {
-        steps: 1,
-        filled: Vec::new(),
-        flights: Vec::new(),
-        most: 0,
-        started: Vec::new(),
-    };
+    let mut ops = Scripted::new(1, &[]);
     let (mut now, mut taken) = (0, Vec::new());
     let mut clock = || {
         now += 10;
@@ -405,7 +457,7 @@ fn a_sink_that_refuses_a_sample_ends_the_loop_with_its_cut() {
         &mut sink,
     );
     assert_eq!(ended.map_err(|cut| cut.what), Err("full".to_owned()));
-    assert_eq!((taken.len(), ops.started.len()), (3, 4));
+    assert_eq!((taken.len(), ops.filled.len()), (3, 4));
 }
 
 #[test]
@@ -493,13 +545,7 @@ fn a_clock_that_reaches_the_cut_at_the_issue_reading_starts_no_row() {
         ([row(None, Op::Fill, 0)], Mode::Closed { cycle: false }),
         ([row(Some(0), Op::Get, 0)], Mode::Open { begin_us: 0 }),
     ] {
-        let mut ops = Scripted {
-            steps: 1,
-            filled: Vec::new(),
-            flights: Vec::new(),
-            most: 0,
-            started: Vec::new(),
-        };
+        let mut ops = Scripted::new(1, &[]);
         let mut readings = [499, 500].into_iter();
         let mut clock = || readings.next();
         let cut = Bounds {
@@ -516,6 +562,6 @@ fn a_clock_that_reaches_the_cut_at_the_issue_reading_starts_no_row() {
             &mut kept(&mut samples),
         );
         assert_eq!(ended.map_err(|cut| cut.what), Err("limit".to_owned()));
-        assert!(ops.started.is_empty() && samples.is_empty());
+        assert!(ops.most == 0 && samples.is_empty());
     }
 }
