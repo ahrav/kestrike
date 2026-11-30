@@ -38,7 +38,8 @@ use crate::restart::{
 };
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
-/// The variable that names the stand-in's state directory and puts this test in its role.
+/// The stand-in reads the environment variable named by `ROLE` to locate the state directory where it
+/// claims its start token.
 const ROLE: &str = "HOST_STOP_AWS_ROLE";
 /// The variable that names this test executable to the stand-in, which starts it by that path.
 const EXE: &str = "HOST_STOP_AWS_EXE";

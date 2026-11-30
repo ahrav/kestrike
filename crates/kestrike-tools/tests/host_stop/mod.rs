@@ -23,7 +23,8 @@ use crate::restart::{expect_child, own_proc, started_again, without_token};
 
 /// The variable that names the window a re-started test executable runs.
 const ROLE: &str = "HOST_STOP_WINDOW";
-/// The variable that names the directory a re-started test executable works in.
+/// The environment variable named by `PLACE` identifies the directory where `started_again` checks
+/// for the parent's token.
 const PLACE: &str = "HOST_STOP_PLACE";
 /// The longest wait for a file another process writes.
 const MARKER_LIMIT: Duration = Duration::from_secs(30);
