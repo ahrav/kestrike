@@ -1497,7 +1497,7 @@ fn judged(
         };
         let reading = sites::read(path, &text, pins);
         if let Some(refusal) = reading.refusal() {
-            refusals.refuse_source(path, refusal.line(), &refusal.reason().to_string());
+            refusals.refuse_source(path, refusal.line(), &refusal.to_string());
             continue;
         }
         for defect in reading.defects() {

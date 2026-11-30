@@ -5357,6 +5357,62 @@ fn a_module_file_with_one_refusal_and_no_declarations_is_read() {
 }
 
 #[test]
+fn a_module_file_the_two_readings_lex_apart_is_refused_where_it_is_read_live() {
+    let child = "crates/kestrike/src/storage";
+    let apart =
+        "fn stray() { let _ = stringify!(\"a\"r\"\\\" /* \"); } // */ #[cfg(test)]\nmod fill;\n";
+    let alike = "fn stray() { let _ = stringify!(\"a\" r\"b\"); } // #[cfg(test)]\nmod fill;\n";
+    let sentence = format!(
+        "{STORAGE}:1: the token reader and the test-only reading lex this file differently"
+    );
+    let refused = loads(&top(), STORAGE, child, apart, true);
+    assert_eq!(messages(&refused.refusals), [sentence.as_str()]);
+    assert!(refused.bare.is_empty());
+    let dropped = "#!/*\nmod steps;\n";
+    let at_two = sentence.replace(":1: ", ":2: ");
+    let refused = loads(&top(), STORAGE, child, dropped, true);
+    assert_eq!(messages(&refused.refusals), [at_two.as_str()]);
+    assert!(refused.bare.is_empty());
+    let full = loads(&top(), STORAGE, child, dropped, false);
+    assert_eq!(full.refusals, vec![]);
+    assert_eq!(
+        full.bare.iter().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "crates/kestrike/src/storage/steps.rs",
+            "crates/kestrike/src/storage/steps/mod.rs"
+        ]
+    );
+    for (source, live) in [(apart, false), (alike, true), (alike, false)] {
+        let read = loads(&top(), STORAGE, child, source, live);
+        assert_eq!(read.refusals, vec![], "{source:?} live {live}");
+        assert!(
+            read.bare.iter().any(|path| path == FILL),
+            "{source:?} live {live}"
+        );
+    }
+    let include = "crates/kestrike/src/storage/planted_x.rs";
+    let scratch = planted_package(&[include], None);
+    let unread = |planted: &str| {
+        let read = reader(vec![
+            (STORAGE, text(planted.to_owned())),
+            (include, text(String::new())),
+        ]);
+        scope_files(
+            &package_of(&scratch),
+            &root_of(&scratch),
+            &read,
+            &top(),
+            &package_sources,
+        )
+        .expect("the scope reads")
+        .unread()
+        .contains(STORAGE)
+    };
+    assert!(unread(apart));
+    assert!(!unread(alike));
+}
+
+#[test]
 fn a_macro_holding_a_raw_path_attribute_is_refused() {
     let child = "crates/kestrike/src/storage";
     let refusal = in_macro(1);
@@ -5537,13 +5593,6 @@ fn the_classification_reads_each_declaration_the_lexer_yields() {
         (
             "a space behind `mod`",
             "mod steps;\n".to_owned(),
-            steps.clone(),
-            vec![],
-            vec![],
-        ),
-        (
-            "a dropped first line that opens a comment",
-            "#!/*\nmod steps;\n".to_owned(),
             steps.clone(),
             vec![],
             vec![],
