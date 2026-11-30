@@ -340,10 +340,11 @@ fn judged<const N: usize>(rules: [(&str, Option<bool>); N]) -> Value {
 
 /// The five verdicts of one admitted repeat, each `pass`, `fail <rule>` or `inconclusive`.
 ///
-/// `recorded` is the restoration the receipt's case entry carries, `null` where it carries none, and
-/// `declared` the manifest case's. `InjectionObserved` fails where `measurements` came from the other
-/// injection than `injection`. `RestorationObserved` is unmeasured for every repeat, so containment is
-/// `fail <rule>` or `inconclusive`.
+/// `injection` and `lines` are the values `measure` read `measurements` from: `verdicts` reads the four
+/// positions of `lines`, and `InjectionObserved` fails where `measurements` came from the other
+/// injection than `injection`. `recorded` is the restoration the receipt's case entry carries, `null`
+/// where it carries none, and `declared` the manifest case's. `RestorationObserved` is unmeasured for
+/// every repeat, so containment is `fail <rule>` or `inconclusive`.
 #[must_use]
 pub fn verdicts(
     injection: Injection,
