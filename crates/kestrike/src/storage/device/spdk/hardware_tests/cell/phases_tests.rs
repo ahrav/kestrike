@@ -96,6 +96,7 @@ struct Watched<'a, 'c> {
     starts: u32,
     stops: u32,
     refused_stop: Option<u32>,
+    refused_attach: Option<usize>,
     attached_at: Vec<u64>,
 }
 
@@ -107,6 +108,7 @@ impl<'a, 'c> Watched<'a, 'c> {
             starts: 0,
             stops: 0,
             refused_stop: None,
+            refused_attach: None,
             attached_at: Vec::new(),
         }
     }
@@ -165,6 +167,9 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         self.attached_at.push(self.now.get());
+        if self.refused_attach == Some(self.attached_at.len() - 1) {
+            return Err(Refused::new("attach"));
+        }
         let volume = self.sim.try_attach(storage, authority)?;
         self.starts += 1;
         Ok(volume)
@@ -202,6 +207,7 @@ struct Watch {
 struct Faults {
     failed_reading: Option<u64>,
     refused_stop: Option<u32>,
+    refused_attach: Option<usize>,
     jump: Option<(u64, u64)>,
 }
 
@@ -209,13 +215,14 @@ fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch 
     let Faults {
         failed_reading,
         refused_stop,
+        refused_attach,
         jump,
     } = faults;
     let tape = Tape::parse(tape).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
     let mut rig = Watched::new(&arena, plan.shape.bytes, &now);
-    rig.refused_stop = refused_stop;
+    (rig.refused_stop, rig.refused_attach) = (refused_stop, refused_attach);
     let mut log = Vec::new();
     let ran = five_phases(&mut rig, scratch.path(), plan, &tape, || {
         let reading = log.len() as u64 + 1;
@@ -1069,4 +1076,37 @@ fn command_us_is_the_reading_just_ahead_of_the_open_s_first_attach() {
             assert_eq!(watch.log[read as usize - 2], phase.begin_us);
         }
     }
+}
+
+#[test]
+fn an_open_refused_at_its_attach_leaves_its_phase_begun_and_a_failed_reading_names_the_cut() {
+    let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
+    let (_, _, phases) = form(whole.ran.samples.text());
+    let refill = &phases[4];
+    let attach = Faults {
+        refused_attach: Some(whole.attached_at.len() - 1),
+        ..Faults::default()
+    };
+    let refused = watched(&plan(), TAPE, &Scratch::new(), attach);
+    assert_eq!(refused.ran.cut.as_deref(), Some("open refused attach"));
+    let (_, _, cut) = form(refused.ran.samples.text());
+    assert_eq!(names(&cut), names(&phases));
+    let last = &cut[4];
+    assert_eq!(
+        (last.begin_us, last.command_us, last.end_us, last.rows.len()),
+        (refill.begin_us, refill.command_us, None, 0)
+    );
+    assert_eq!(refused.starts, refused.stops);
+
+    let command_us = refill.command_us.unwrap();
+    let clock = Faults {
+        failed_reading: Some(reading_of(&whole, command_us)),
+        ..attach
+    };
+    let failed = watched(&plan(), TAPE, &Scratch::new(), clock);
+    assert_eq!(failed.ran.cut.as_deref(), Some("clock"));
+    let (_, _, cut) = form(failed.ran.samples.text());
+    assert_eq!(names(&cut), names(&phases[..4]));
+    assert!(failed.ran.samples.whole());
+    assert_eq!(failed.starts, failed.stops);
 }

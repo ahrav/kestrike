@@ -79,6 +79,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         &mut self,
         storages: &'s Storages,
         opens: &mut Vec<OpenRecord>,
+        commanded: Option<(&'static str, u64, &mut Samples)>,
     ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
         let (mut read, clock) = (None, &mut self.clock);
         let mut attach = || read = Some(clock());
@@ -86,13 +87,25 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let (record, tenure) = open(self.rig, dir, shape, storages, &mut attach);
         let refused = format!("open {} {}", record.open.word(), record.reason_code);
         opens.push(record);
-        let tenure = tenure.ok_or_else(|| Cut::new(refused))?;
-        let command = match read.flatten() {
-            Some(at) if at < self.plan.limit_us => Ok(at),
-            Some(_) => Err(Cut::new("limit")),
-            None => Err(Cut::new("clock")),
+        let limit_us = self.plan.limit_us;
+        let begun = match (read, commanded) {
+            (None, _) => Err(None),
+            (Some(None), _) => Err(Some(Cut::new("clock"))),
+            (Some(Some(at)), _) if at >= limit_us => Err(Some(Cut::new("limit"))),
+            (Some(Some(command_us)), None) => Ok(command_us),
+            (Some(Some(command_us)), Some((phase, begin_us, samples))) => samples
+                .begin(phase, begin_us, Some(command_us))
+                .map(|()| command_us)
+                .map_err(Some),
         };
-        self.live(tenure, command)
+        match (tenure, begun) {
+            (Some(tenure), Ok(command_us)) => Ok((tenure, command_us)),
+            (Some(tenure), Err(cut)) => {
+                Err(self.halt(tenure, cut.unwrap_or_else(|| Cut::new("clock"))))
+            }
+            (None, Err(Some(cut))) => Err(cut),
+            (None, _) => Err(Cut::new(refused)),
+        }
     }
 
     fn begin<'s>(
@@ -182,7 +195,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         zero(self.rig, self.dir, &plan.shape)?;
         self.now()?;
         let storages = Storages::default();
-        let (tenure, _) = self.open(&storages, opens)?;
+        let (tenure, _) = self.open(&storages, opens, None)?;
         let (tenure, _) = self.begin(tenure, "load", samples)?;
         let tenure = self.timed(tenure, &tape.load, closed, fill, samples)?;
 
@@ -205,10 +218,9 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let begin_us = self.now()?;
         after(begin_us, plan.restart_span_s)?;
         let storages = Storages::default();
-        let (tenure, command_us) = self.open(&storages, opens)?;
-        let begun = (samples.begin("restart", begin_us, Some(command_us)))
-            .and_then(|()| after(command_us, plan.restart_span_s));
-        let (tenure, until) = self.live(tenure, begun)?;
+        let restart = Some(("restart", begin_us, &mut *samples));
+        let (tenure, command_us) = self.open(&storages, opens, restart)?;
+        let (tenure, until) = self.live(tenure, after(command_us, plan.restart_span_s))?;
         let replay = Mode::Open {
             begin_us: command_us,
         };
@@ -225,10 +237,9 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let begin_us = self.now()?;
         after(begin_us, plan.refill_cap_s)?;
         let storages = Storages::default();
-        let (tenure, command_us) = self.open(&storages, opens)?;
-        let begun = (samples.begin("refill", begin_us, Some(command_us)))
-            .and_then(|()| after(command_us, plan.refill_cap_s));
-        let (tenure, cap) = self.live(tenure, begun)?;
+        let refill = Some(("refill", begin_us, &mut *samples));
+        let (tenure, command_us) = self.open(&storages, opens, refill)?;
+        let (tenure, cap) = self.live(tenure, after(command_us, plan.refill_cap_s))?;
         let span = Span {
             cap_us: Some(cap),
             ..fill
