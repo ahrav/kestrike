@@ -250,11 +250,20 @@ impl<R> Read<R> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Naming {
     sent_at: u64,
+    shard: Shard,
+    target: Target,
+    active: crate::failover::records::VolumeId,
 }
 
 impl Naming {
     pub(crate) fn sent_at(self) -> u64 {
         self.sent_at
+    }
+
+    /// `names` compares the read's shard, `(g, owner, E)` and active volume with those of `session`.
+    pub(crate) fn names(self, session: &crate::storage::Session) -> bool {
+        (self.shard, self.target, self.active)
+            == (session.shard(), session.target(), session.active())
     }
 }
 
@@ -262,7 +271,12 @@ impl Read<ShardRecord> {
     /// Returns the [`Naming`] of this read sent at `sent_at`, when the client read the value and the record names
     /// the shard, `(g, owner, E)` and active volume of `session`.
     pub(crate) fn naming(&self, session: &crate::storage::Session, sent_at: u64) -> Option<Naming> {
-        (self.fetched && names(&self.value, session)).then_some(Naming { sent_at })
+        (self.fetched && names(&self.value, session)).then_some(Naming {
+            sent_at,
+            shard: session.shard(),
+            target: session.target(),
+            active: session.active(),
+        })
     }
 }
 

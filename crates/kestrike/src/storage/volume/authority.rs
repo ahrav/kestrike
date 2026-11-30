@@ -1202,18 +1202,23 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     }
 
     /// A machine that renews its window on shard-record reads takes its renewals through
-    /// [`Self::authority_renewal`].
+    /// [`Self::authority_renewal`], and an [`Event::Refresh`] here updates its withhold alone.
     pub fn authority_event(&mut self, event: Event) -> Outcome {
         self.authority_deadlines();
-        if matches!(event, Event::Refresh { .. }) && self.authority.machine.renews_on_reads() {
-            let state = self.authority.machine.state();
-            return Outcome::Rejected(serving::Rejection::Unsupported { state });
+        match event {
+            Event::Refresh { at } if self.authority.machine.renews_on_reads() => {
+                self.authority.machine.refresh_withhold(at)
+            }
+            event => self.authority_apply(event),
         }
-        self.authority_apply(event)
     }
 
     pub(crate) fn authority_renewal(&mut self, naming: crate::storage::store::Naming) -> Outcome {
         self.authority_deadlines();
+        if !naming.names(self.tenure()) {
+            let state = self.authority.machine.state();
+            return Outcome::Rejected(serving::Rejection::Unsupported { state });
+        }
         self.authority_apply(Event::Refresh {
             at: naming.sent_at(),
         })

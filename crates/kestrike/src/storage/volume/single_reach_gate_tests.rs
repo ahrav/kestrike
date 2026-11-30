@@ -27,10 +27,8 @@ fn a_single_reach_driver_passes_the_gate_with_the_ungated_pass_cleared() {
         read_starts(&control).is_empty(),
         "no probe precedes the first naming read"
     );
-    assert!(matches!(
-        volume.authority_event(crate::failover::serving::Event::Refresh { at: 0 }),
-        crate::failover::serving::Outcome::Rejected(_)
-    ));
+    volume.authority_event(crate::failover::serving::Event::Refresh { at: 0 });
+    assert_eq!(volume.serving_window().0, None);
     ticks(&mut volume, &control, 32);
     assert!(
         read_starts(&control).is_empty(),

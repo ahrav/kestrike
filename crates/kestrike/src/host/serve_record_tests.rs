@@ -550,25 +550,25 @@ fn control_a_comparison_that_names_every_record_keeps_a_deposed_owner_admitting(
     deposed_owner(crate::failover::records::Host::new(99).unwrap());
 }
 
-/// In `State::Recovering` the owner rejects a bare `Event::Refresh` at the current serving sample both before and
-/// after a naming read opens the record-basis window from its own `sent_at`.
+/// In `State::Recovering` a bare `Event::Refresh` records the serving sample in `withhold().refreshed_at()` and keeps
+/// the serving window, before and after a naming read opens the window from its own `sent_at`. When a `Naming`
+/// identifies a later tenure of the shard, `owner.authority_renewal` rejects it and keeps the window.
 #[test]
 fn a_bare_refresh_on_a_record_basis_tenure_is_refused_and_a_naming_read_opens_the_window() {
-    use crate::failover::serving::{Event, Outcome, Rejection};
+    use crate::failover::serving::{Event, Outcome, Reason, Rejection};
     let world = World::new();
     let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
     started!(world, owner, control, gate);
     inline(|| {
         cross(&mut owner, &control, &gate, &world);
-        let refused = Outcome::Rejected(Rejection::Unsupported {
-            state: State::Recovering,
-        });
+        let withheld = Outcome::Stayed(Reason::Availability);
         let at = world.serving();
         assert_eq!(
             owner.authority_event(Event::Refresh { at }, world.now()),
-            refused
+            withheld
         );
+        assert_eq!(owner.withhold().refreshed_at(), Some(at));
         assert_eq!(
             owner.serving_window().0,
             None,
@@ -585,13 +585,33 @@ fn a_bare_refresh_on_a_record_basis_tenure_is_refused_and_a_naming_read_opens_th
         let later = world.serving();
         assert_eq!(
             owner.authority_event(Event::Refresh { at: later }, world.now()),
-            refused,
+            withheld,
             "a bare refresh extends no open window"
+        );
+        assert_eq!(owner.serving_window().1, Some(sent_at + DELTA));
+        let other = World::new();
+        let mut writer = crate::storage::store_tests::client(&other.store);
+        let read = writer.read::<ShardRecord>(key()).expect("the shard record");
+        writer.bump(&read).expect("the first bump");
+        let read = writer
+            .read::<ShardRecord>(key())
+            .expect("the bumped record");
+        let session = Session::activate(writer.bump(&read).expect("the second bump"));
+        let session = session.expect("a later session");
+        let fetched = (other.client().read::<ShardRecord>(key())).expect("the later record");
+        let naming = fetched
+            .naming(&session, later)
+            .expect("names the later tenure");
+        assert_eq!(
+            owner.authority_renewal(naming, world.now()),
+            Outcome::Rejected(Rejection::Unsupported {
+                state: State::Recovering
+            }),
+            "a read of another tenure renews nothing"
         );
         assert_eq!(owner.serving_window().1, Some(sent_at + DELTA));
     });
 }
-
 /// For the shard record the tenure's own bump committed, `Naming` requires an acknowledged read of that record.
 #[test]
 fn the_bump_s_own_committed_record_is_no_naming_read_and_a_read_of_it_is() {

@@ -174,7 +174,6 @@ impl<'c> Renewal<'c> {
     }
 }
 
-/// `read_naming` runs [`Renewal::read`] on `volume` against a store whose shard record names the volume's tenure.
 #[cfg(test)]
 pub(crate) fn read_naming<P: Platform, D: Disk>(volume: &mut Volume<'_, '_, P, D>) {
     let session = volume.tenure();
@@ -195,8 +194,6 @@ pub(crate) fn read_naming<P: Platform, D: Disk>(volume: &mut Volume<'_, '_, P, D
         .expect("a naming read");
 }
 
-/// The record window's planted break: while `AT_ANSWER` is set a naming read renews from a serving sample taken after
-/// its answer. `crate::storage::store::plant::NAMES_ANY` plants the comparison's break.
 #[cfg(test)]
 pub(crate) mod plant {
     use std::cell::Cell;

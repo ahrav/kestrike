@@ -244,8 +244,7 @@ pub enum Event {
     /// [`Basis::Record`] the owner and its volume step [`Event::Refresh`] only from `authority_renewal`, which takes
     /// the `Naming` of an acknowledged shard-record read sent at `at` whose record names the tenure's generation,
     /// owner, attempt and active volume: `host::renewal::Renewal::read` at the bring-up and the host duties' view read
-    /// from `Live`. On [`Basis::Record`] both `authority_event` methods return [`Rejection::Unsupported`] for
-    /// [`Event::Refresh`].
+    /// from `Live`.
     Refresh {
         at: u64,
     },
@@ -653,6 +652,11 @@ impl Machine {
             return Outcome::Stayed(Reason::Availability);
         }
         self.expire(sent_at)
+    }
+
+    pub(crate) fn refresh_withhold(&mut self, at: u64) -> Outcome {
+        self.withhold.refresh(at);
+        Outcome::Stayed(Reason::Availability)
     }
 
     /// Shard record reads move the window in `Recovering` or `Serving` only if the machine crossed the fencing
