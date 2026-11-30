@@ -10,6 +10,7 @@ use super::{JUDGE_WAIT, Stopped, replay};
 use crate::json;
 use crate::paths::tests::Scratch;
 use crate::process::{Interrupt, Interrupted};
+use crate::restart::{Start, runs_its_own_rows, started_again};
 
 #[path = "../tests/chaos_receipt_replay/watch.rs"]
 mod watch;
@@ -1178,10 +1179,12 @@ fn a_scratch_parent_that_is_missing_stops_the_replay_with_its_sentence() {
 }
 
 const EMPTY_PARENT_ROLE: &str = "KESTRIKE_CHAOS_REPLAY_EMPTY_PARENT_ROLE";
+const EMPTY_PARENT_STARTED: &str = "KESTRIKE_CHAOS_REPLAY_EMPTY_PARENT_STARTED";
 
 #[test]
 fn an_empty_scratch_parent_stops_the_replay_and_the_working_directory_gains_no_entry() {
-    if let Some(under) = std::env::var_os(EMPTY_PARENT_ROLE) {
+    if started_again(EMPTY_PARENT_STARTED).is_some() {
+        let under = std::env::var_os(EMPTY_PARENT_ROLE).expect("the role is given a parent");
         let here = std::env::current_dir().expect("the working directory");
         let tree = Tree::new("replay-empty-parent");
         tree.stored(&held());
@@ -1219,26 +1222,48 @@ fn an_empty_scratch_parent_stops_the_replay_and_the_working_directory_gains_no_e
         + "::an_empty_scratch_parent_stops_the_replay_and_the_working_directory_gains_no_entry";
     let scratch = Scratch::new("replay-empty-parent-cwd");
     let role = |under: &str| {
-        let output =
-            std::process::Command::new(std::env::current_exe().expect("the test executable"))
-                .args([name.as_str(), "--exact", "--test-threads=1"])
-                .env(EMPTY_PARENT_ROLE, under)
-                .current_dir(&scratch.0)
-                .stdin(std::process::Stdio::null())
-                .output()
-                .expect("the role runs");
+        let mut command =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"));
+        command
+            .args([name.as_str(), "--exact", "--test-threads=1"])
+            .env(EMPTY_PARENT_ROLE, under)
+            .current_dir(&scratch.0)
+            .stdin(std::process::Stdio::null());
+        let start = Start::of(&mut command, EMPTY_PARENT_STARTED);
+        let output = command.output().expect("the role runs");
         (
             output.status.code(),
             String::from_utf8_lossy(&output.stderr).into_owned(),
+            start,
         )
     };
-    let (code, stderr) = role("");
+    let (code, stderr, start) = role("");
     assert_eq!(code, Some(0), "the empty parent is refused: {stderr}");
-    let (code, stderr) = role(".");
+    start.expect_taken();
+    let (code, stderr, start) = role(".");
     assert_eq!(
         code,
         Some(4),
         "the working directory by its name holds the scratch tree while the judge runs: {stderr}"
+    );
+    start.expect_taken();
+}
+
+#[test]
+fn the_replay_roles_run_only_with_the_token_of_their_start() {
+    runs_its_own_rows(
+        module_path!(),
+        "an_empty_scratch_parent_stops_the_replay_and_the_working_directory_gains_no_entry",
+        EMPTY_PARENT_STARTED,
+        &[EMPTY_PARENT_ROLE],
+        2,
+    );
+    runs_its_own_rows(
+        module_path!(),
+        "a_judge_reads_the_null_device_where_the_caller_s_standard_input_is_closed",
+        CLOSED_STDIN_ROLE,
+        &[],
+        1,
     );
 }
 
@@ -2858,7 +2883,7 @@ const CLOSED_STDIN_WORD: &str = "closed-stdin-role-judged";
 
 #[test]
 fn a_judge_reads_the_null_device_where_the_caller_s_standard_input_is_closed() {
-    if std::env::var_os(CLOSED_STDIN_ROLE).is_some() {
+    if started_again(CLOSED_STDIN_ROLE).is_some() {
         let tree = Tree::new("replay-closed-stdin");
         tree.stored(&held());
         tree.judge(COPY);
@@ -2889,12 +2914,13 @@ fn a_judge_reads_the_null_device_where_the_caller_s_standard_input_is_closed() {
         .map_or("", |(_, rest)| rest)
         .to_owned()
         + "::a_judge_reads_the_null_device_where_the_caller_s_standard_input_is_closed";
-    let output = std::process::Command::new(std::env::current_exe().expect("the test executable"))
+    let mut command =
+        std::process::Command::new(std::env::current_exe().expect("the test executable"));
+    command
         .args([name.as_str(), "--exact", "--test-threads=1"])
-        .env(CLOSED_STDIN_ROLE, "1")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("the role runs");
+        .stdin(std::process::Stdio::null());
+    let start = Start::of(&mut command, CLOSED_STDIN_ROLE);
+    let output = command.output().expect("the role runs");
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -2908,4 +2934,5 @@ fn a_judge_reads_the_null_device_where_the_caller_s_standard_input_is_closed() {
         "the role ran the case: {}",
         String::from_utf8_lossy(&output.stdout)
     );
+    start.expect_taken();
 }
