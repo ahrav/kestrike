@@ -801,7 +801,7 @@ fn a_directory_that_reads_as_owned_by_0_is_root_s_only_where_the_initial_root_re
     assert!(!names_root(Mapping::Whole));
     let here = host_reading();
     let verified = match here.mapping {
-        Mapping::Whole => true,
+        Mapping::Whole | Mapping::Covering => true,
         Mapping::Partial { root, .. } => root == Root::Zero,
         Mapping::Unread => !cfg!(target_os = "linux") || here.root == Some(0),
         Mapping::Unverified | Mapping::Indistinct { .. } => false,

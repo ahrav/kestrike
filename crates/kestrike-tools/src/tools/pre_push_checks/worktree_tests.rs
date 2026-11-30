@@ -645,7 +645,14 @@ fn the_reading_names_the_overflow_id_and_whether_root_reads_as_it() {
             OVERFLOW,
             "0 0 1000\n1000 1000 4294966295\n",
             0,
-            Mapping::Whole,
+            Mapping::Covering,
+        ),
+        (
+            "four ranges that cover every id and exchange two",
+            OVERFLOW,
+            EXCHANGED,
+            0,
+            Mapping::Covering,
         ),
     ] {
         assert_eq!(
@@ -1934,6 +1941,82 @@ fn a_mount_is_ordinary_only_where_the_listing_holds_its_one_line_without_the_opt
     assert_eq!(remapped(Some(&named("rw")), 40, 1000, Mapping::Whole), None);
 }
 
+const EXCHANGED: &str = "0 0 1000\n1000 1001 1\n1001 1000 1\n1002 1002 4294966293\n";
+
+#[test]
+fn a_fuse_mount_s_maker_is_compared_only_under_the_one_line_of_the_initial_map() {
+    let line = |maker: u32| {
+        format!(
+            "31 44 0:58 / /tmp/mnt rw,nosuid,nodev,relatime - fuse.liar liar \
+             rw,user_id={maker},group_id=1000,allow_other\n"
+        )
+    };
+    let judged = |map: &str, owner: u32, maker: u32| {
+        let read = mapping(OVERFLOW, Some(map), owner, 1000);
+        remapped(Some(line(maker).as_bytes()), 31, 1000, read)
+    };
+    for (shape, map, owner) in [
+        ("two ids exchanged", EXCHANGED, 0),
+        (
+            "each id itself in two lines",
+            "0 0 1000\n1000 1000 4294966295\n",
+            0,
+        ),
+        (
+            "two ranges that give id 0 another id",
+            "0 1000 4294966295\n4294966295 0 1000\n",
+            4_294_966_295,
+        ),
+    ] {
+        for maker in [1000, 0] {
+            assert_eq!(
+                judged(map, owner, maker),
+                Some(Exposure::Unplaced { mount: 31 }),
+                "{shape}, {maker}"
+            );
+        }
+    }
+    assert_eq!(judged(FULL, 0, 1000), None);
+    assert_eq!(judged(FULL, 0, 0), None);
+    assert_eq!(
+        judged(FULL, 0, 1001),
+        Some(Exposure::Served {
+            mount: 31,
+            maker: Some(1001)
+        })
+    );
+}
+
+#[test]
+fn a_map_that_covers_every_id_in_other_lines_judges_owners_as_the_one_line_does() {
+    let read = mapping(OVERFLOW, Some(EXCHANGED), 0, 1000);
+    assert_eq!(read, Mapping::Covering);
+    for owner in [0, 1000, 1001, 65_534] {
+        for (mode, holder) in [(0o040_700, 0o040_755), (0o040_777, 0o041_777)] {
+            assert_eq!(
+                exposed(owner, mode, 1000, read),
+                exposed(owner, mode, 1000, Mapping::Whole),
+                "{owner} {mode:o}"
+            );
+            assert_eq!(
+                planted(owner, holder, 1000, read),
+                planted(owner, holder, 1000, Mapping::Whole),
+                "{owner} {holder:o}"
+            );
+            assert_eq!(
+                barred(owner, holder, 1000, read),
+                barred(owner, holder, 1000, Mapping::Whole),
+                "{owner} {holder:o}"
+            );
+        }
+    }
+    assert_eq!(
+        exposed(1001, 0o040_700, 1000, read),
+        Some(Exposure::Owned(1001))
+    );
+    assert_eq!(exposed(0, 0o040_755, 1000, read), None);
+}
+
 #[test]
 fn a_fuse_mount_is_taken_only_where_the_pusher_or_root_made_it() {
     let line = |id: u64, kind: &str, rest: &str| {
@@ -1991,7 +2074,12 @@ fn a_fuse_mount_is_taken_only_where_the_pusher_or_root_made_it() {
         overflow: 65_534,
         root: Root::Overflow,
     };
-    for mapping in [alone, Mapping::Unread, Mapping::Unverified] {
+    for mapping in [
+        alone,
+        Mapping::Unread,
+        Mapping::Unverified,
+        Mapping::Covering,
+    ] {
         for id in [31, 32, 33, 34, 45] {
             assert_eq!(
                 remapped(Some(text.as_bytes()), id, 1000, mapping),
@@ -3191,11 +3279,14 @@ fn the_walk_takes_a_fuse_mount_by_its_maker_and_the_user_it_is_given() {
         overflow: 65_534,
         root: Root::Overflow,
     };
-    assert_eq!(
-        walk(me, alone, &made(me)),
-        Ok(Walk::Foreign(
-            private.clone(),
-            Exposure::Unplaced { mount: id }
-        ))
-    );
+    for mapping in [alone, Mapping::Covering] {
+        assert_eq!(
+            walk(me, mapping, &made(me)),
+            Ok(Walk::Foreign(
+                private.clone(),
+                Exposure::Unplaced { mount: id }
+            )),
+            "{mapping:?}"
+        );
+    }
 }

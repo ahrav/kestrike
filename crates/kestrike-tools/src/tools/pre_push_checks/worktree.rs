@@ -783,8 +783,11 @@ pub(super) enum Mapping {
     /// [`Reading::owners`] gives `Unverified` for `Unread` on Linux unless the owner of [`OVERFLOW`]
     /// reads as 0.
     Unverified,
-    /// The map covers every id from 0 to [`LARGEST`], as the initial namespace's does.
+    /// The map is the single line `0 0 4294967295`, the map of the initial namespace.
     Whole,
+    /// The map covers every id from 0 to [`LARGEST`] in two or more lines, and the owner of
+    /// [`OVERFLOW`] reads as 0.
+    Covering,
     /// An entry with an unmapped owner id reports `overflow` as its owner id.
     Partial { overflow: u32, root: Root },
     /// An entry with an unmapped owner id reports `overflow` as its owner id. Root's entries or the
@@ -806,7 +809,7 @@ pub(super) enum Root {
 impl Mapping {
     fn unmapped(self, owner: u32) -> Option<bool> {
         match self {
-            Self::Unread | Self::Unverified | Self::Whole => None,
+            Self::Unread | Self::Unverified | Self::Whole | Self::Covering => None,
             Self::Partial { overflow, root } => {
                 (owner == overflow).then_some(root == Root::Overflow)
             }
@@ -816,7 +819,7 @@ impl Mapping {
 
     pub(super) fn foreign(self, owner: u32, user: u32) -> bool {
         let zero = match self {
-            Self::Unread | Self::Whole => true,
+            Self::Unread | Self::Whole | Self::Covering => true,
             Self::Partial { root, .. } => root == Root::Zero,
             Self::Unverified | Self::Indistinct { .. } => false,
         };
@@ -915,7 +918,8 @@ pub(super) fn mapping(overflow: &str, map: Option<&str>, owner: u32, user: u32) 
     };
     match overflow {
         None if initial => Mapping::Whole,
-        Some(_) if whole && owner == 0 => Mapping::Whole,
+        Some(_) if initial && owner == 0 => Mapping::Whole,
+        Some(_) if whole && owner == 0 => Mapping::Covering,
         Some(id) if whole || covers(user) => Mapping::Partial {
             overflow: id,
             root: match owner {

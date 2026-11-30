@@ -1656,8 +1656,10 @@ more than one, is refused too. The sentence names the entry, the mount by
 its id in `/proc/self/mountinfo` and the id that made it, and the remedy is
 a `TMPDIR` on another file system. The kernel prints that id as the user
 namespace of the mount shows it, so the comparison holds only where the
-pusher's ids are the host's: under the id map that covers every id with the
-initial root read as 0. Under any other reading of the map the walk refuses
+pusher's ids are the host's: under the id map that is the one line
+`0 0 4294967295`, which the kernel accepts only over a parent namespace with
+the same line. Under any other reading of the map, one that covers every id
+in other lines included, since such a map can exchange two ids, the walk refuses
 every mount of such a type, with a sentence that says it cannot tell which
 account the id names, and the remedy is a `TMPDIR` on another file system
 or a push from the host's initial user namespace. A rootless container
