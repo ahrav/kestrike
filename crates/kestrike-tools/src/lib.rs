@@ -48,6 +48,8 @@ pub mod process;
 mod process_support;
 pub mod production_text;
 pub mod python;
+#[cfg(target_os = "linux")]
+pub mod recovery_packages;
 pub mod red_green;
 #[cfg(test)]
 mod restart;
