@@ -306,7 +306,7 @@ fn empty_content_with_a_path_that_does_not_resolve_starts_no_lister() {
     let gone = resolve(
         &mut sources,
         &anchor("gone.rs", "pub fn real"),
-        false,
+        true,
         Some(b""),
         None,
     )
@@ -321,7 +321,7 @@ fn empty_content_with_a_path_that_does_not_resolve_starts_no_lister() {
     let held = resolve(
         &mut sources,
         &anchor("src/lib.rs", "pub fn real"),
-        false,
+        true,
         Some(b""),
         None,
     )
@@ -368,6 +368,32 @@ fn a_campaign_target_outside_the_root_is_a_fault() {
         format!("the source '{}' is not below the root", outside.display())
     );
     let inside = planted.root.join("src/lib.rs");
+    let found = resolve(&mut sources, &source, false, Some(content), Some(&inside));
+    assert_eq!(found.expect("a target below the root resolves"), None);
+}
+
+#[test]
+fn a_given_target_that_climbs_out_of_the_root_is_a_fault() {
+    let (planted, sources) = given();
+    let declaring = planted.scratch.0.join("declaring");
+    crate::fixtures::tests::script(
+        &declaring,
+        "#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf 'declared\\ndef real\\n'\n",
+    );
+    let mut sources = sources.with_python(declaring.into());
+    let outside = planted.scratch.0.join("outside.py");
+    fs::write(&outside, "def real():\n    pass\n").expect("the file outside is written");
+    let climbing = planted.root.join("..").join("outside.py");
+    let content: &[u8] = b"def real():\n    pass\n";
+    let source = anchor("tool.py", "def real");
+    let fault = resolve(&mut sources, &source, false, Some(content), Some(&climbing))
+        .expect_err("a target that climbs out of the root faults");
+    assert_eq!(fault.kind(), Kind::Fault);
+    assert_eq!(
+        fault.sentence().to_string(),
+        format!("the source '{}' is not below the root", climbing.display())
+    );
+    let inside = planted.root.join("tool.py");
     let found = resolve(&mut sources, &source, false, Some(content), Some(&inside));
     assert_eq!(found.expect("a target below the root resolves"), None);
 }

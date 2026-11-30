@@ -3,7 +3,7 @@
 //! required for its source kind.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use super::declarations::python_declarations;
 use super::gates::parent_gates;
@@ -11,7 +11,7 @@ use super::lister::rust_declarations;
 use super::patterns::{DECLARATION, TICKET, VARIANT};
 use super::records::repository_path;
 use super::repository::{Sources, test_code};
-use super::values::text;
+use super::values::{text, texts};
 use super::vocabulary::{HANDOFF, LABELS, SOURCES};
 use crate::hit_gate::{Form, Kind, Refusal, read_file};
 use crate::json::{Object, Value};
@@ -20,16 +20,19 @@ use crate::text::{Text, text};
 /// `resolve` checks the `path` and `symbol` strings in `source`. It returns `Ok(Some(problem))` for
 /// an invalid anchor or `Ok(None)` where the path resolves to a Rust or a Python file below the root
 /// of `sources` that declares the symbol. With `producer` set, `resolve` rejects test files and
-/// requires the Rust declaration to belong to the production build. A gate on a parent module
-/// disqualifies the producer. When supplied, `content` provides the file bytes, and `target`
-/// supplies the resolved path.
+/// requires the Rust declaration to belong to the production build; a Rust producer is also test code
+/// where `parent_gates` finds every line that declares its module gated out of a build without
+/// `test`. A refusal of the read is the problem as its sentence stands, and a refusal of the lister,
+/// the Python child or `parent_gates` is the problem behind `source <path>`. When supplied, `content`
+/// provides the file bytes, and `target` supplies the resolved path.
 ///
 /// # Errors
 ///
-/// `resolve` returns [`Refusal::fault`] if `source` is not an object or `target` lies outside the
-/// root. A given `target` is an absolute, resolved path, as `repository_path` returns it, since the
-/// root check compares components. `resolve` also propagates faults of the read, the lister, the
-/// Python child and `parent_gates`.
+/// `resolve` returns [`Refusal::fault`] if `source` is not an object. Once the path, the symbol and
+/// the suffix pass, it returns a fault where `target` is the root, lies outside it or holds a
+/// component other than a name below it. A given `target` is an absolute, resolved path, as
+/// `repository_path` returns it, since the root check compares components. `resolve` also propagates
+/// faults of the read, the lister, the Python child and `parent_gates`.
 pub fn resolve(
     sources: &mut Sources,
     source: &Value,
@@ -79,7 +82,12 @@ pub fn resolve(
     let below = target
         .strip_prefix(sources.root())
         .ok()
-        .filter(|below| below.components().next().is_some())
+        .filter(|below| {
+            below.components().next().is_some()
+                && below
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_)))
+        })
         .ok_or_else(|| {
             Refusal::fault(text!(
                 "the source ",
@@ -280,19 +288,11 @@ fn labelled(labels: Option<&Value>) -> bool {
             let Some((_, allowed)) = LABELS.iter().find(|(key, _)| *name == *key) else {
                 return false;
             };
-            let Value::Array(values) = values else {
+            let Value::Array(members) = values else {
                 return false;
             };
-            let distinct: BTreeSet<&[u8]> = values
-                .iter()
-                .filter_map(|value| match value {
-                    Value::String(value) => Some(value.as_bytes()),
-                    _ => None,
-                })
-                .collect();
-            !values.is_empty()
-                && distinct.len() == values.len()
-                && values.iter().all(|value| {
+            texts(values)
+                && members.iter().all(|value| {
                     matches!(value, Value::String(value) if allowed.iter().any(|known| *value == *known))
                 })
         })

@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::{PROGRAM, python_declarations};
@@ -73,7 +74,12 @@ fn a_reply_of_refused_is_the_parser_s_message() {
 
 #[test]
 fn a_reply_without_its_final_line_feed_is_a_fault() {
-    for reply in ["declared", "declared\\ndef a", "refused\\ninvalid syntax"] {
+    for reply in [
+        "",
+        "declared",
+        "declared\\ndef a",
+        "refused\\ninvalid syntax",
+    ] {
         let (_scratch, python, sources) = standing(&format!(
             "#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf '{reply}'\n"
         ));
@@ -83,6 +89,76 @@ fn a_reply_without_its_final_line_feed_is_a_fault() {
             "{reply}"
         );
     }
+}
+
+#[test]
+fn a_reply_whose_body_breaks_its_form_is_a_fault() {
+    for (reply, tail) in [
+        ("refused\\n", "replied refused with no message".to_owned()),
+        (
+            "declared\\n\\n",
+            "replied the row '', which names no def or class".to_owned(),
+        ),
+        (
+            "declared\\ndef a\\nfooter\\n",
+            "replied the row 'footer', which names no def or class".to_owned(),
+        ),
+        (
+            "declared\\nfn ghost\\n",
+            "replied the row 'fn ghost', which names no def or class".to_owned(),
+        ),
+        (
+            "declared\\ndef \\n",
+            "replied the row 'def ', which names no def or class".to_owned(),
+        ),
+        (
+            "declared\\nclass a b\\n",
+            "replied the row 'class a b', which names no def or class".to_owned(),
+        ),
+    ] {
+        let (_scratch, python, sources) = standing(&format!(
+            "#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf '{reply}'\n"
+        ));
+        assert_eq!(
+            fault(python_declarations(&sources, "def a(): pass\n")),
+            format!("{} {tail}", named(&python)),
+            "{reply}"
+        );
+    }
+    let (_scratch, _python, sources) =
+        standing("#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf 'refused\\n\\n'\n");
+    let refusal = python_declarations(&sources, "def (\n").expect_err("the source is refused");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert_eq!(refusal.sentence().to_string(), "does not parse as Python: ");
+}
+
+#[test]
+fn a_bare_command_with_no_path_in_the_environment_does_not_start() {
+    let scratch = Scratch::new("declarations");
+    let bin = scratch.0.join("bin");
+    fs::create_dir(&bin).expect("the directory of the stand-in is made");
+    let ran = scratch.0.join("ran");
+    let shown = ran.to_str().expect("a scratch path is UTF-8");
+    assert!(!shown.contains('\''), "{shown} is quoted whole");
+    script(
+        &bin.join("python3"),
+        &format!("#!/bin/sh\n: > '{shown}'\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\n"),
+    );
+    let mut given = environ();
+    remove(&mut given, "PATH");
+    let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), given.clone());
+    assert_eq!(
+        fault(python_declarations(&sources, "x = 1\n")),
+        "`python3` did not run: a command named without a slash needs a PATH in the environment"
+    );
+    assert!(!ran.exists(), "no child started");
+    set(&mut given, "PATH", bin.into_os_string());
+    let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), given);
+    assert_eq!(
+        python_declarations(&sources, "x = 1\n"),
+        Ok(BTreeSet::new())
+    );
+    assert!(ran.is_file(), "the stand-in on the given PATH started");
 }
 
 #[test]
@@ -108,6 +184,12 @@ fn an_exit_of_3_is_a_fault_with_the_last_line_of_standard_error() {
     assert_eq!(
         fault(python_declarations(&sources, "x = 1\n")),
         format!("{} exited 3: the last line", named(&python))
+    );
+    let (_scratch, python, sources) =
+        standing("#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\nexit 3\n");
+    assert_eq!(
+        fault(python_declarations(&sources, "x = 1\n")),
+        format!("{} exited 3", named(&python))
     );
 }
 
@@ -147,17 +229,27 @@ fn state(pid: u32) -> Option<char> {
     stat.rsplit_once(") ")?.1.chars().next()
 }
 
+struct Held(Option<Child>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 #[test]
 fn a_child_past_its_limit_is_ended_and_reaped() {
     let scratch = Scratch::new("declarations");
     let pid = scratch.0.join("pid");
     let python = scratch.0.join("python");
+    let shown = pid.to_str().expect("a scratch path is UTF-8");
+    assert!(!shown.contains('\''), "{shown} is quoted whole");
     script(
         &python,
-        &format!(
-            "#!/bin/sh\necho $$ > '{}'\nexec /usr/bin/sleep 30\n",
-            pid.display()
-        ),
+        &format!("#!/bin/sh\necho $$ > '{shown}'\nexec /usr/bin/sleep 30\n"),
     );
     let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), environ())
         .with_python(python.clone().into())
@@ -182,12 +274,15 @@ fn a_child_past_its_limit_is_ended_and_reaped() {
     );
     assert!(reaped(ended), "the process {ended} is gone and reaped");
     fs::remove_file(&pid).expect("the first process id is removed");
-    let mut held = Command::new(&python)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the stand-in starts");
+    let mut held = Held(Some(
+        Command::new(&python)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the stand-in starts"),
+    ));
+    let child = held.0.as_mut().expect("the held stand-in is held");
     let deadline = Instant::now() + Duration::from_secs(10);
     let own = loop {
         if let Some(own) = pid_in(&pid) {
@@ -199,9 +294,9 @@ fn a_child_past_its_limit_is_ended_and_reaped() {
         );
         std::thread::sleep(Duration::from_millis(10));
     };
-    assert_eq!(own, held.id());
+    assert_eq!(own, child.id());
     let live = reaped(own);
-    held.kill().expect("the held stand-in is ended");
+    child.kill().expect("the held stand-in is ended");
     let deadline = Instant::now() + Duration::from_secs(10);
     while state(own) != Some('Z') {
         assert!(
@@ -211,7 +306,8 @@ fn a_child_past_its_limit_is_ended_and_reaped() {
         std::thread::sleep(Duration::from_millis(10));
     }
     let unwaited = reaped(own);
-    held.wait().expect("the held stand-in is reaped");
+    let mut child = held.0.take().expect("the held stand-in is held");
+    child.wait().expect("the held stand-in is reaped");
     assert!(!live, "a held stand-in has its entry");
     assert!(
         !unwaited,
@@ -227,6 +323,8 @@ fn the_child_takes_the_isolated_program_and_the_given_environment_alone() {
         "the test process holds PATH"
     );
     let scratch = Scratch::new("declarations");
+    let shown = scratch.0.to_str().expect("a scratch path is UTF-8");
+    assert!(!shown.contains('\''), "{shown} is quoted whole");
     let (args, seen) = (scratch.0.join("args"), scratch.0.join("environ"));
     let (build, place) = (scratch.0.join("build"), scratch.0.join("place"));
     fs::create_dir(&build).expect("the build directory is made");
@@ -248,10 +346,21 @@ fn the_child_takes_the_isolated_program_and_the_given_environment_alone() {
             Ok(BTreeSet::new())
         );
         let held = fs::read(&seen).expect("the stand-in wrote its environment");
-        held.split(|&byte| byte == 0)
+        let mut held = held
+            .split(|&byte| byte == 0)
             .filter(|entry| !entry.is_empty())
             .map(<[u8]>::to_vec)
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        held.sort();
+        held
+    };
+    let entries = |given: &Environ| {
+        let mut entries: Vec<Vec<u8>> = given
+            .iter()
+            .map(|(name, value)| [name.as_bytes(), b"=", value.as_bytes()].concat())
+            .collect();
+        entries.sort();
+        entries
     };
     let mut given = environ();
     remove(&mut given, "PATH");
@@ -261,6 +370,11 @@ fn the_child_takes_the_isolated_program_and_the_given_environment_alone() {
         OsString::from("given"),
     );
     let isolated = run(given.clone());
+    assert_eq!(
+        isolated,
+        entries(&given),
+        "the child holds the given environment alone"
+    );
     let written = fs::read(&args).expect("the stand-in wrote its arguments");
     let written: Vec<&[u8]> = written.split(|&byte| byte == 0).collect();
     assert_eq!(
@@ -277,7 +391,8 @@ fn the_child_takes_the_isolated_program_and_the_given_environment_alone() {
         "PATH",
         std::env::var_os("PATH").expect("PATH is set"),
     );
-    let pathed = run(given);
+    let pathed = run(given.clone());
+    assert_eq!(pathed, entries(&given), "the child holds the given PATH");
     assert!(pathed.iter().any(|entry| entry.starts_with(b"PATH=")));
 }
 
@@ -301,11 +416,17 @@ fn the_program_lists_declarations_and_refuses_a_malformed_source_under_the_host_
     );
     let mut env = environ();
     set(&mut env, "PATH", bin.into_os_string());
+    set(&mut env, "PYTHONPATH", here.clone().into_os_string());
+    fs::write(
+        here.join("ast.py"),
+        "raise SystemExit('the ast of the scratch directory ran')\n",
+    )
+    .expect("the module of the scratch directory is written");
     let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), env);
     let source = here.join("source.py");
     fs::write(
         &source,
-        "def top():\n    pass\n\n\nclass Outer:\n    def method(self):\n        pass\n\n    \
+        "raise SystemExit('the source ran')\n\n\ndef top():\n    pass\n\n\nclass Outer:\n    def method(self):\n        pass\n\n    \
          class Inner:\n        def deep(self):\n            pass\n\n\nasync def later():\n    \
          pass\n\n\ndef holder():\n    def hidden():\n        pass\n",
     )

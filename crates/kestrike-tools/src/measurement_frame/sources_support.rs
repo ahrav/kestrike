@@ -57,6 +57,14 @@ pub(crate) fn replayed(directory: &Path) -> Replayed {
             let Value::String(reply) = reply else {
                 panic!("a recorded reply is a text");
             };
+            assert!(
+                digest.len() == 64
+                    && digest
+                        .as_bytes()
+                        .iter()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+                "the recorded {member} are keyed by SHA-256 digests, not {digest:?}"
+            );
             added(&folder.join(format!("{digest}{suffix}")), reply.as_bytes());
         }
     }
