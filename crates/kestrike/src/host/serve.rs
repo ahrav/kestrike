@@ -233,9 +233,14 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
             return Rising::Initializing;
         }
         // A load that restored no binding reaches `Live` here; one that restored bindings reaches `Replaying`.
-        let _ = owner.begin_replay(owner.storage().feed_contract(), 0);
-    }
-    if owner.readiness() == Readiness::Replaying {
+        let replay = owner.begin_replay(owner.storage().feed_contract(), 0);
+        if replay == Ok(Readiness::Replaying) {
+            if closed(owner) {
+                return Rising::Initializing;
+            }
+            let _ = owner.complete_replay();
+        }
+    } else if record && owner.readiness() == Readiness::Replaying {
         if closed(owner) {
             return Rising::Initializing;
         }

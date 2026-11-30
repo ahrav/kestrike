@@ -1008,6 +1008,8 @@ fn the_live_view_withdraws_on_a_record_naming_the_holders_volume_when_the_bump_c
             .read::<ShardRecord>(key())
             .expect("the rewritten record");
         advance(&mut owner, &world, STEP);
+        let (start, end, _) = owner.serving_window();
+        assert!(start.is_some() && end.is_some(), "premise: an open window");
         owner.observe_shard_view(other, Some(&read), None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
@@ -1015,5 +1017,25 @@ fn the_live_view_withdraws_on_a_record_naming_the_holders_volume_when_the_bump_c
             "a holder that names the record's volume renews nothing for a tenure bound to another"
         );
         assert_eq!(owner.authority_flip(), None);
+        let (after_start, after_end, _) = owner.serving_window();
+        assert_eq!(
+            (after_start, after_end),
+            (None, None),
+            "the withdrawal leaves no window"
+        );
+        let original = owner.tenure().active();
+        rewrite(&world.store, |record| record.active = original);
+        advance(&mut owner, &world, STEP);
+        let mut later = world.client();
+        assert_eq!(
+            Renewal::new(&mut later).read(&mut owner, world.now()),
+            Ok(())
+        );
+        assert_eq!(owner.authority_state(), State::Withdrawn);
+        assert_ne!(
+            owner.authority_report().refusal,
+            None,
+            "admission stays denied after a later naming read"
+        );
     });
 }
