@@ -21,6 +21,44 @@ fn names_behind(text: &str, entries: &[Entry], keywords: &[&str]) -> Vec<String>
     names
 }
 
+fn outer<'t>(text: &'t str, entries: &[Entry], siblings: &[usize]) -> Vec<&'t str> {
+    let word = |index: usize| match entries[index].kind() {
+        Kind::Ident { .. } | Kind::Punct => text[entries[index].range()].trim_start_matches("r#"),
+        _ => "",
+    };
+    let prefix = |index: &usize| {
+        matches!(entries[*index].kind(), Kind::Lifetime)
+            || matches!(word(*index), "&" | "*" | "mut" | "const" | "dyn")
+    };
+    let rest: Vec<usize> = siblings.iter().copied().skip_while(prefix).collect();
+    let grouped = |index: usize| {
+        let bracket = Bracket::Parenthesis;
+        matches!(entries[index].kind(), Kind::Group { bracket: found, .. } if *found == bracket)
+    };
+    match rest.first() {
+        Some(&group) if grouped(group) => {
+            let end = entries[group].range().end;
+            let inner: Vec<usize> = (group + 1..entries.len())
+                .take_while(|&inside| entries[inside].range().start < end)
+                .filter(|&inside| entries[inside].group() == Some(group))
+                .collect();
+            match inner.iter().any(|&inside| word(inside) == ",") {
+                true => Vec::new(),
+                false => outer(text, entries, &inner),
+            }
+        }
+        _ => {
+            let named = |index: &&usize| {
+                matches!(entries[**index].kind(), Kind::Ident { .. }) || word(**index) == "::"
+            };
+            rest.iter()
+                .take_while(named)
+                .map(|&index| word(index))
+                .collect()
+        }
+    }
+}
+
 /// `sealed` holds the names of the types the sealed files declare. A name the file declares itself
 /// as a struct, enum, union or trait is its own type; an alias of a sealed name counts as that name.
 pub(crate) fn outside(text: &str, sealed: &[String]) -> Result<(), String> {
@@ -38,11 +76,18 @@ pub(crate) fn outside(text: &str, sealed: &[String]) -> Result<(), String> {
         let alias = match word(&entries[at]) {
             "as" if at > 0 && names.contains(&word(&entries[at - 1])) => entries.get(at + 1),
             "type" => {
+                let own = |inside: &usize| entries[*inside].group() == entries[at].group();
                 let end = (at..entries.len()).find(|&end| word(&entries[end]) == ";");
-                let value = end.and_then(|end| entries.get(at + 2..end));
-                let named =
-                    |value: &[Entry]| value.iter().any(|entry| names.contains(&word(entry)));
-                entries.get(at + 1).filter(|_| value.is_some_and(named))
+                let equals = (at..end.unwrap_or(at)).find(|&equals| word(&entries[equals]) == "=");
+                let value: Vec<usize> = equals
+                    .map(|equals| (equals + 1..end.unwrap_or(at)).filter(own).collect())
+                    .unwrap_or_default();
+                let path = outer(text, entries, &value);
+                let through = path.contains(&"measure");
+                let named = path.last().is_some_and(|name| {
+                    names.contains(name) || through && sealed.iter().any(|sealed| sealed == *name)
+                });
+                entries.get(at + 1).filter(|_| named)
             }
             _ => None,
         };
@@ -85,28 +130,22 @@ pub(crate) fn outside(text: &str, sealed: &[String]) -> Result<(), String> {
                 _ => {}
             }
         }
-        let own = |inside: &&Entry| inside.group() == entry.group();
-        let mut header = entries[start..end].iter().filter(own).peekable();
-        if start == at + 1 && header.peek().is_some_and(|first| word(first) == "<") {
+        let own = |inside: &usize| entries[*inside].group() == entry.group();
+        let mut header: Vec<usize> = (start..end).filter(own).collect();
+        if start == at + 1
+            && header
+                .first()
+                .is_some_and(|&first| word(&entries[first]) == "<")
+        {
             let mut depth = 0;
-            for inside in header.by_ref() {
-                depth += i64::from(word(inside) == "<") - i64::from(word(inside) == ">");
-                if depth == 0 {
-                    break;
-                }
-            }
+            let closed = header.iter().position(|&inside| {
+                let sign = word(&entries[inside]);
+                depth += i64::from(sign == "<") - i64::from(sign == ">");
+                depth == 0
+            });
+            header.drain(..closed.map_or(header.len(), |closed| closed + 1));
         }
-        let prefix = |inside: &&Entry| {
-            matches!(inside.kind(), Kind::Lifetime)
-                || matches!(word(inside), "&" | "*" | "mut" | "const" | "dyn")
-        };
-        let ident =
-            |inside: &&Entry| matches!(inside.kind(), Kind::Ident { .. }) || word(inside) == "::";
-        let path: Vec<&str> = header
-            .skip_while(prefix)
-            .take_while(ident)
-            .map(word)
-            .collect();
+        let path = outer(text, entries, &header);
         let qualified = path.contains(&"measure");
         let named = path.last().filter(|name| {
             names.contains(name) || qualified && sealed.iter().any(|sealed| sealed == *name)

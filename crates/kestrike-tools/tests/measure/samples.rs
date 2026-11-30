@@ -375,9 +375,10 @@ fn rows_hold(
             ));
         }
         let line = phase.line;
-        let cutoff = phase
-            .begin
-            .saturating_add(workload.saturation_s() * SECOND_US);
+        let span = workload.saturation_s() * SECOND_US;
+        let Some(cutoff) = phase.begin.checked_add(span) else {
+            return Err(format!("line {line}: begin_us + saturation_s passes u64"));
+        };
         if ends.iter().any(|end| *end < cutoff) {
             return Err(format!(
                 "line {line}: a saturation worker issues gets up to begin_us + saturation_s"
@@ -438,7 +439,10 @@ fn saturation_holds(phase: &Phase, tape: &Tape, seconds: u64) -> Result<(), Stri
     if keys.len() <= tape.saturation.len() {
         return Err("saturation passes the end of its section".to_owned());
     }
-    let cutoff = phase.begin.saturating_add(seconds * SECOND_US);
+    let Some(cutoff) = phase.begin.checked_add(seconds * SECOND_US) else {
+        let line = phase.line;
+        return Err(format!("line {line}: begin_us + saturation_s passes u64"));
+    };
     match phase.rows.iter().find(|row| row.start >= cutoff) {
         Some(row) => Err(fault(
             row,
@@ -590,6 +594,7 @@ const FAULTS: &[(&[(&str, &str)], &str)] = &[
     (&[(FILL, "[6333333,6333627,6334517,\"fill\",8,1048576,\"acked\"]\n[6333333,6334527,6335417,\"fill\",8,1048576,\"acked\"]\n")], "line 16: the fill answers no miss of its key and intended time"),
     (&[("[6333333,6333627,", "[6333333,6333600,")], "line 15: the fill starts before its miss ends"),
     (&[(FILL, "")], "line 14: the miss has no fill behind it in its phase"),
+    (&[("[10866716,10867010,10867900,\"fill\",9,1048576,\"acked\"]\n", "")], "line 40: the miss has no fill behind it in its phase"),
     (&[(MISS, "[6333333,6333337,6333617,\"get\",8,1048576,\"hit\"]\n"), (FILL, "")], "line 14: a hit on key 8 follows no acked fill of it"),
     (&[("[10866716,10866720,10867000,\"get\",9,1048576,\"miss\"]\n[10866716,10867010,10867900,\"fill\",9,1048576,\"acked\"]\n", "[10866716,10866720,10867000,\"get\",9,1048576,\"hit\"]\n")], "line 40: a hit on key 9 follows no acked fill of it"),
     (&[(r#"9100000,"get",7,"#, r#"9100000,"get",2,"#)], "saturation reads its section in a cycle"),
@@ -616,6 +621,9 @@ fn each_fault_planted_in_the_golden_samples_file_fails_its_own_check() {
             "{fault}, where the plant is {expected}"
         );
     }
+    let still = retimed(&golden, "load", |_, _| [5_000_000; 3], None);
+    let fault = "line 2: load holds 0 rows in flight at most, not the concurrency of 2".to_owned();
+    assert_eq!(checked(&still), Err(fault));
     let four = golden.split_once(REFILL_BEGIN).expect("a refill phase").0;
     let fault = "the file holds 4 of the five phases".to_owned();
     assert_eq!(checked(four), Err(fault));
@@ -831,6 +839,21 @@ fn a_sum_of_times_past_u64_is_a_fault_with_its_line() {
     };
     let fault = format!("line 4: the get is intended at {top} plus its tape offset 1");
     assert_eq!(replay_holds(&restart, &tape, 2, top), Err(fault));
+    let saturation = Phase {
+        name: "saturation",
+        line: 2,
+        begin: top - 10,
+        command: None,
+        end: top,
+        rows: vec![get(3), get(4)],
+    };
+    let cycle = Tape {
+        saturation: vec![4],
+        ..tape
+    };
+    let fault = "line 2: begin_us + saturation_s passes u64".to_owned();
+    assert_eq!(saturation_holds(&saturation, &cycle, 1), Err(fault));
+    let tape = cycle;
     let fault = "line 2: command_us + restart_span_s passes u64".to_owned();
     let one = Phase {
         rows: vec![get(3)],
