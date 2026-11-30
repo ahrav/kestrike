@@ -65,6 +65,8 @@ AWS = textwrap.dedent('''\
             Path(os.environ["KESTRIKE_MAPPINGS"]).write_text("")
         if taken == plan.get("unlink_mappings_at_describe"):
             Path(os.environ["KESTRIKE_MAPPINGS"]).unlink()
+        if taken == plan.get("relocal_at_describe"):
+            Path(os.environ["KESTRIKE_MAPPINGS"]).write_text(plan["local_record"])
         if taken == plan.get("plant_marker_symlink_at_describe"):
             (state / "custody").mkdir(exist_ok=True)
             (state / "elsewhere-marker").write_text("kept")
@@ -532,6 +534,11 @@ def record_rows():
     """The rows of the group `record` of the shared fixtures, which the Rust target check also replays."""
     rows = json.loads(ROWS.read_text())
     return [row for row in rows if (row["fn"], row["case"]) == ("validate", "record")]
+
+
+def keyed(mappings, key):
+    """The lines of the mappings text `mappings` whose key, the text ahead of the first `=`, is `key`."""
+    return [line for line in mappings.splitlines() if line.partition("=")[0] == key]
 
 
 class Controller(unittest.TestCase):
@@ -3557,7 +3564,7 @@ class Controller(unittest.TestCase):
                                   artifacts=str(self.state / "artifacts"), lane="true", manifest="")
         path = self.state / "record-mappings"
         rows = record_rows()
-        self.assertEqual(len(rows), 14)
+        self.assertEqual(len(rows), 15)
         for row in rows:
             want = row["want"]
             with self.subTest(mappings=row["mappings"]):
@@ -3585,10 +3592,8 @@ class Controller(unittest.TestCase):
         for kind, pair in (("nvme", "1d0f:cd01"), ("hdd", "1d0f:cd02")):
             with self.subTest(kind=kind, pair=pair):
                 found = [row["mappings"] for row in record_rows()
-                         if [line for line in row["mappings"].splitlines() if line.partition("=")[0] == "nvme.kind"]
-                         == [f"nvme.kind={kind}"] and
-                         [line for line in row["mappings"].splitlines() if line.partition("=")[0] == "nvme.pci"]
-                         == [f"nvme.pci={pair}"]]
+                         if keyed(row["mappings"], "nvme.kind") == [f"nvme.kind={kind}"]
+                         and keyed(row["mappings"], "nvme.pci") == [f"nvme.pci={pair}"]]
                 self.assertEqual(len(found), 1, found)
                 self.assertIn(f"\nnvme.volume={VOLUME}\n", found[0])
                 (self.state / "mappings").write_text(found[0])
@@ -4137,13 +4142,18 @@ class Controller(unittest.TestCase):
         self.assertIn("ec2 describe-volume-status", self.calls(), "the restoration was polled")
 
     def test_a_mapping_that_goes_missing_after_the_spawn_is_invalid_and_still_leaves_a_receipt(self):
-        """The mappings lose their volume between the pre-run check and the readiness check; the repeated target
-        check refuses the target as INVALID, cleanup ends the case, and the episode writes its receipt."""
+        """The mappings lose their volume, or record a local device, between the pre-run check and the readiness
+        check; the repeated target check refuses the target as INVALID, cleanup ends the case, and the episode writes
+        its receipt."""
+        local = next(row["mappings"] for row in record_rows() if keyed(row["mappings"], "nvme.pci") == ["nvme.pci=1d0f:cd01"]
+                     and keyed(row["mappings"], "nvme.kind") == ["nvme.kind=nvme"])
         for knob, reason in (("unmap_at_describe", "record no volume"),
-                             ("unlink_mappings_at_describe", "cannot be read")):
+                             ("unlink_mappings_at_describe", "cannot be read"),
+                             ("relocal_at_describe",
+                              "the mappings record kind ['nvme'] on ['1d0f:cd01'], which is no EBS volume")):
             with self.subTest(knob):
                 (self.state / "calls.log").unlink(missing_ok=True)
-                self.plan(aws={"volumes": [volume()], knob: 1})
+                self.plan(aws={"volumes": [volume()], knob: 1, "local_record": local})
                 code, out, section = self.run_episode()
                 self.assertEqual((code, section.get("verdict")), (2, "INVALID"), out)
                 self.assertIn(reason, section["first_failure"])

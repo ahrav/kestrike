@@ -313,12 +313,25 @@ fn the_kind_and_pair_the_mappings_record_decide_whether_the_volume_is_a_target()
         assert!(lines.is_empty(), "row {at}: nothing was described");
     }
     assert_eq!(eligible, 3, "row count of eligible records");
-    assert_eq!(held.len() - eligible, 11, "row count of refused records");
+    assert_eq!(held.len() - eligible, 12, "row count of refused records");
+    let scratch = Scratch::new("record");
+    for (at, row) in rows("validate", "record") {
+        let mappings = text(row.get("mappings").expect("the row holds its mappings"));
+        let path = scratch.file(&format!("mappings-{at}"), mappings.as_bytes());
+        let want = row.get("want").expect("the row holds its value");
+        let expected = match text(member(want, &["answer"])) {
+            "eligible" => Ok(VOLUME.to_owned()),
+            _ => Err(text(member(want, &["sentence"])).to_owned()),
+        };
+        assert_eq!(mapped(&path), expected, "row {at}: the reader's own answer");
+    }
     let second = fs::read_to_string(tree().join(SECOND_READER)).expect("the second reader reads");
-    assert!(
-        second.contains(r#"== ("validate", "record")"#),
-        "{SECOND_READER} reads the group"
-    );
+    for name in [
+        "def record_rows():",
+        "def test_the_kind_and_pair_the_mappings_record_decide_whether_the_volume_is_a_target(",
+    ] {
+        assert!(second.contains(name), "{SECOND_READER} holds {name}");
+    }
 }
 
 fn mapped(path: &Path) -> Result<String, String> {

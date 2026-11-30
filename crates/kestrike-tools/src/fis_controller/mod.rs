@@ -53,7 +53,8 @@
 //! process, sends it SIGKILL at the call's limit and returns once it is reaped; [`paged`],
 //! [`acknowledged`], [`readable`], [`observed`] and [`listed`] check a reply's shape;
 //! [`mapped_volume`] returns the first `nvme.volume` value from the caller's mappings file when the
-//! file records exactly one `nvme.kind` (`ebs` or `hdd`) and exactly one `nvme.pci` (`1d0f:8061`);
+//! file records exactly one `nvme.kind` and one `nvme.pci` whose values form the pair `ebs` on
+//! `1d0f:8061` or `hdd` on `1d0f:8061`;
 //! [`check_targets`] reads that file, asks the seam at most once to describe the contract's volumes,
 //! and returns a [`Target`] or a [`Failure`]; [`Template`] builds the experiment
 //! template, and [`Binding::unbound`] compares the first observed experiment with it.

@@ -656,6 +656,10 @@ fn a_mapping_that_goes_missing_behind_the_case_s_start_is_read_anew_after_readin
     for (post, reason) in [
         (Post::Replace(Vec::new()), "the mappings record no volume"),
         (Post::Remove, "the mappings file cannot be read"),
+        (
+            Post::Replace(recorded("nvme", "1d0f:cd01").into_bytes()),
+            "the mappings record kind ['nvme'] on ['1d0f:cd01'], which is no EBS volume",
+        ),
     ] {
         let mut scene = Scene::new("mapping-gone-late", "fis-read-latency");
         scene.replies(vec![describes(&volume(&[]))]);
@@ -695,7 +699,7 @@ fn recorded(kind: &str, pair: &str) -> String {
     let lines = |mappings: &str, key: &str| -> Vec<String> {
         mappings
             .lines()
-            .filter(|line| line.split_once('=').map_or(*line, |(key, _)| key) == key)
+            .filter(|line| line.split_once('=').map_or(*line, |(head, _)| head) == key)
             .map(str::to_owned)
             .collect()
     };
