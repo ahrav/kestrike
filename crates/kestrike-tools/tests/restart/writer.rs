@@ -404,7 +404,42 @@ mod cases {
         fifo
     }
 
+    /// `environment` reads `/proc/<id>/environ` once `/proc/<id>/stat` shows the process under the
+    /// command name `sh`, in state `S`, with a nonzero end of its environment area (field 51).
+    /// `execve` sets the command name once the process runs on its own memory, and the shell
+    /// sleeps in state `S` in a call of its own, here its open of the FIFO. After any other
+    /// reading, `environment` returns an error if elapsed time exceeds [`LIMIT`]; otherwise it
+    /// sleeps for one millisecond before retrying.
+    fn environment(id: u32) -> Result<Vec<u8>, String> {
+        let begun = Instant::now();
+        loop {
+            let stat = fs::read(format!("/proc/{id}/stat")).map_err(|error| error.to_string())?;
+            let stat = String::from_utf8_lossy(&stat);
+            let (name, fields) = stat
+                .split_once('(')
+                .and_then(|(_, named)| named.rsplit_once(')'))
+                .ok_or("the record holds no command name")?;
+            let mut fields = fields.split_ascii_whitespace();
+            let state = fields.next().ok_or("the record holds no state")?;
+            let end: u64 = fields
+                .nth(47)
+                .and_then(|end| end.parse().ok())
+                .ok_or("the record holds no end of the environment")?;
+            if name == "sh" && state == "S" && end != 0 {
+                break;
+            }
+            if begun.elapsed() > LIMIT {
+                return Err(format!(
+                    "the writer {id} stood as {name} in state {state} after {LIMIT:?}"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        fs::read(format!("/proc/{id}/environ")).map_err(|error| error.to_string())
+    }
+
     fn limited(place: &Path) {
+        super::super::own_proc();
         let fifo = fifo(place);
         let mode = |path: &Path| {
             let found = fs::symlink_metadata(path).expect("the FIFO stands");
@@ -414,10 +449,24 @@ mod cases {
         let limit = Duration::from_millis(300);
         let begun = Instant::now();
         let writer = started(&fifo, TEXT);
+        let environment = environment(writer.id());
         let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             finished(&fifo, writer, limit);
         }));
         let lasted = begun.elapsed();
+        let inherited = fs::read("/proc/self/environ").expect("this process's environment reads");
+        assert!(
+            inherited
+                .windows(LIMITED_AT.len())
+                .any(|name| name == LIMITED_AT.as_bytes()),
+            "this process started with a variable that a child inherits"
+        );
+        let environment = environment.expect("the held writer's environment reads");
+        assert_eq!(
+            environment.len(),
+            0,
+            "the writer started with an empty environment"
+        );
         assert_eq!(
             refusal(ended),
             format!(
