@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::test_support::{detail, retained};
-use crate::hardware_lane::artifact_name;
+pub(crate) use crate::hit_gate::run_support::as_text as text;
+use crate::hit_gate::run_support::at as member;
+pub(crate) use crate::hit_gate::run_support::text as string;
 use crate::hit_gate::test_support::document;
 use crate::json::{self, Integer, Object, Value};
 use crate::text::{Text, strip_str};
@@ -28,22 +30,6 @@ pub(crate) static RECORDED: LazyLock<Value> = LazyLock::new(|| {
 });
 
 pub(crate) static MANIFEST: LazyLock<Value> = LazyLock::new(document);
-
-fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
-    match value {
-        Value::Object(object) => object
-            .get(key)
-            .unwrap_or_else(|| panic!("the value holds {key}")),
-        other => panic!("{key} is read from an object, not {other:?}"),
-    }
-}
-
-pub(crate) fn text(value: &Value) -> &str {
-    match value {
-        Value::String(text) => text.to_str().expect("the value is UTF-8"),
-        other => panic!("a text, not {other:?}"),
-    }
-}
 
 /// The recorded row `name`: its outcome under `refused`, `fault`, `admitted` or `value`.
 pub(crate) fn row(name: &str) -> &'static Value {
@@ -83,10 +69,6 @@ pub(crate) fn case(document: &Value, package: &Object) -> Object {
         },
         other => panic!("cases are a list, not {other:?}"),
     }
-}
-
-pub(crate) fn string(text: &str) -> Value {
-    Value::String(Text::from(text))
 }
 
 pub(crate) fn object<const N: usize>(members: [(&str, Value); N]) -> Value {
@@ -153,6 +135,13 @@ pub(crate) fn entry(section: &mut Object) -> &mut Object {
             other => panic!("the first case is an object, not {other:?}"),
         },
         other => panic!("cases are a list, not {other:?}"),
+    }
+}
+
+pub(crate) fn counts(section: &mut Object) -> &mut Object {
+    match entry(section).get_mut("witness_counts") {
+        Some(Value::Object(counts)) => counts,
+        other => panic!("the witness counts are an object, not {other:?}"),
     }
 }
 
@@ -307,10 +296,9 @@ pub(crate) fn write_run(directory: &Path, campaign: &str, repeat: u64, run: &Run
         ),
         ("hardware", Value::Object(section)),
     ]);
-    let stem = artifact_name(&Text::from(case_id.as_str()));
-    let stem = stem.to_str().expect("a case ID of the manifest is UTF-8");
+    let stem = case_id.replace("::", "-");
     assert!(
-        !stem.contains('/') && !["", ".", ".."].contains(&stem),
+        crate::paths::single(std::ffi::OsStr::new(&stem)),
         "the artifact name {stem:?} is one name inside the scratch directory"
     );
     let written = Written {
@@ -559,11 +547,8 @@ fn table_of_bindings() -> Vec<Row> {
             });
         }),
         row_of("a witness count off the raw artifacts", |run| {
-            run.edit = Some(|section| match entry(section).get_mut("witness_counts") {
-                Some(Value::Object(counts)) => {
-                    counts.insert("observe: residual ", Value::Integer(Integer::from(2_u64)));
-                }
-                other => panic!("the witness counts are an object, not {other:?}"),
+            run.edit = Some(|section| {
+                counts(section).insert("observe: residual ", Value::Integer(Integer::from(2_u64)));
             });
         }),
         row_of("no receipt event for a raw line", |run| {

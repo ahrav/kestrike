@@ -1,8 +1,11 @@
 //! The bring-ups in progress of a host scenario (`owners::Rise`). One pass of the host loop over them accounts for
 //! every rise whose session is active when the pass ends, and a takeover load counts beside a second takeover load
-//! of its member, or beside a GET its member serves, only while it is in progress (`Fleet::loads_beside`).
+//! of its member, or beside a GET its member serves, only while it is in progress (`Fleet::loads_beside`). The end
+//! of a bring-up ends the logged incarnation that returned its tenure, and no other of its cell
+//! (`Fleet::restart_risen`).
 
 use super::owners::Then;
+use super::restarting::Ending;
 use super::volumes::Restarted;
 use super::*;
 use crate::net::client::SessionState;
@@ -106,6 +109,88 @@ fn a_rise_that_becomes_active_in_the_sweep_of_a_rise_behind_it_is_accounted_in_t
     assert_eq!(listed, Vec::<usize>::new(), "the pass left a rise listed");
     assert!(active(&live, late), "the late restart's session is active");
     assert_eq!(recovered(&fleet), before.map(|rows| rows + 1));
+}
+
+/// The endings a restart cell's log holds once H3's restart of s3, logged unopened while its tenure's bring-up is in
+/// progress, has opened its session, with that restart's ending as the log holds it for a served tenure. Before the
+/// bring-up's first pass, cell s3 ends one more bring-up at once with no tenure, as `Fleet::queue_rise` ends one
+/// that stopped before its first poll: with `logged` the bring-up of a second incarnation of H3's owner process,
+/// logged unopened as `Fleet::restart_by` logs it, and without it the bring-up of a fresh activation, which logs no
+/// incarnation.
+fn endings_after_a_bring_up_that_ended_at_once(logged: bool) -> (Vec<Ending>, Ending) {
+    let config = Config::restart(1, restarting::Cell::Outage);
+    let _inline = Inline::set();
+    let (mut fleet, draws) = hosted(&config);
+    fleet.draws = Some(draws);
+    let at = hosts::FAULTED;
+    let member = fleet.cells[at].placement.owner;
+    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let pools = [Pools::new(&grounds[0])];
+    let mut slots = Slots {
+        grounds: &grounds,
+        pools: &pools,
+        members: vec![member],
+        used: vec![false],
+    };
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let restarted = fleet.restart_by(&mut live, &mut slots, (at, false, false), member);
+    assert!(matches!(restarted, Ok(Restarted::Rising)));
+    let tenure = fleet.rises[0].tenure;
+    let (then, source) = match logged {
+        true => {
+            let start = fleet.restart_start((at, member), false);
+            let closed = fleet.restart_close(at, start);
+            fleet.restart_rising(at, closed, (0, 0));
+            (restart(member), Source::Named)
+        }
+        false => (Then::Fresh { lost_at: 0 }, Source::Cold),
+    };
+    let ended = fleet.queue_rise(&mut live, at, (None, source), then);
+    ended.expect("a bring-up that ended before its first poll");
+    let endings = |fleet: &Fleet<'_>| -> Vec<Ending> {
+        let incarnations = fleet.degraded.restarts.incarnations.iter();
+        incarnations.map(|of| of.ending.clone()).collect()
+    };
+    let unopened = vec![Ending::Unopened; 1 + usize::from(logged)];
+    assert_eq!(endings(&fleet), unopened);
+    for _ in 0..WAIT_ROUNDS {
+        fleet.step_rises(&mut live).expect("a rise inside its wait");
+        if fleet.rises.is_empty() {
+            break;
+        }
+        fleet.turn(&mut live);
+    }
+    assert!(fleet.rises.is_empty(), "the restart's bring-up ended");
+    let serving = live[at].as_ref().expect("the restart's tenure");
+    assert_eq!(
+        (serving.tenure, serving.client.state()),
+        (tenure, SessionState::Active)
+    );
+    let served = Ending::Tenure {
+        tenure,
+        charged: 0,
+        deferred: 0,
+    };
+    (endings(&fleet), served)
+}
+
+/// A bring-up that logged no incarnation ends none. The bring-up of a fresh activation of s3 ends before its first
+/// poll while the bring-up of H3's restart of s3 is in progress, and that restart's session then opens: the log
+/// ends the restart with its tenure.
+#[test]
+fn a_bring_up_that_logged_no_incarnation_ends_no_incarnation_of_its_cell() {
+    let (endings, served) = endings_after_a_bring_up_that_ended_at_once(false);
+    assert_eq!(endings, [served]);
+}
+
+/// The end of a bring-up ends the incarnation that returned its tenure. A second incarnation of H3's owner process
+/// is logged for s3 and its bring-up ends before its first poll while the bring-up of H3's restart of s3 is in
+/// progress, and that restart's session then opens: the log ends the restart with its tenure and leaves the second
+/// incarnation unopened.
+#[test]
+fn a_bring_up_ends_the_incarnation_that_returned_its_tenure_and_no_other_of_its_cell() {
+    let (endings, served) = endings_after_a_bring_up_that_ended_at_once(true);
+    assert_eq!(endings, [served, Ending::Unopened]);
 }
 
 /// `overlapped` counts a takeover load that starts while its member has another takeover load in progress, by the

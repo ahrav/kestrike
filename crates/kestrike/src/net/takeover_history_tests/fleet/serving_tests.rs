@@ -30,7 +30,7 @@ fn sent_by(sent: &[((u32, Key), Sent)], actor: u32) -> Vec<(Key, Sent)> {
 }
 
 /// The checks every serving cell shares: the window healed after [`FAULT_ROUNDS`]; every cell's tenure kept
-/// serving with no duty exit; inside the window each shard served at least one GET of an object it holds every two
+/// serving with no duty exit; inside the window each shard served at least one GET of an object it holds every four
 /// GET rounds and missed each GET of a held object; every other GET of the phase was served its exact bytes within
 /// [`SETTLE_ROUNDS`] rounds and every FILL published; each shard held two INVALIDATEs on one coverage page, the one
 /// with the higher key first, and the duties acknowledged both, in the order held, each after an acknowledged commit
