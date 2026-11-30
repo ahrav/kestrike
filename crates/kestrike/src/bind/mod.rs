@@ -100,12 +100,14 @@
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
-//!   or entries there, so a bind and a release resolve every such path
-//!   through [`Host::shown`] and refuse a covered one as unreadable. The
-//!   device lock's two reads, the owner of `/proc/self` and the lock entry
-//!   under `/proc/self/fd`, name `/proc/self` by its fixed path outside
-//!   [`Host::shown`]: a mount over `/proc` determines which owner and lock
-//!   entry the device lock reads. The
+//!   or entries at the covered path. The device lock makes two reads using
+//!   the fixed `/proc/self` path, the owner of `/proc/self` and the lock
+//!   entry under `/proc/self/fd`, and `Host::netdev_on` reads `<attribute>`
+//!   and `device` through `/proc/self/fd/<n>`, where `<n>` is the device
+//!   directory's file descriptor; a mount over `/proc` determines what those
+//!   reads see. A bind and a release resolve all other paths under `proc`
+//!   and `sys` through [`Host::shown`] and refuse a covered one as
+//!   unreadable. The
 //!   configfs listings and each process's directory are judged once for a
 //!   whole check. The mount table is the one text the covers are judged
 //!   by: a table that is itself another file system's text takes

@@ -8,8 +8,9 @@
 //! opens the lock directory once and checks through that descriptor that it
 //! is a directory, that its mode has all group and other permission bits
 //! cleared, and that its owner matches the owner of `/proc/self`. It opens
-//! the lock entry relative to the same descriptor, which binds the lookup to
-//! the checked directory. With those bits clear, a process adds, removes or
+//! the lock entry through the descriptor's `/proc/self/fd` path, which binds
+//! the lookup to the checked directory where procfs is mounted at `/proc`.
+//! With those bits clear, a process adds, removes or
 //! replaces an entry there only as the directory's owner or with a
 //! capability that overrides file permissions.
 //!
@@ -19,7 +20,11 @@
 //! ancestors against replacement: a user who can replace an ancestor can
 //! redirect the lock path to another directory, which passes the check only
 //! when its owner matches the owner of `/proc/self` and its group and other
-//! permission bits are clear. A binder and a driver share a lock directory
+//! permission bits are clear. `acquire` creates a missing lock directory as
+//! its caller, so a user who can rename an entry of an ancestor can also move
+//! a held lock's directory aside, and the next acquisition of the same
+//! address then takes its lock in a new directory while the first holder
+//! keeps its own. A binder and a driver share a lock directory
 //! only when its owner matches each process's `/proc/self` owner. Each
 //! process must satisfy the owner check even when a capability grants it
 //! access to the lock entry.
@@ -148,14 +153,16 @@ impl DeviceLock {
     ///   other open and locking errors propagate.
     pub fn acquire(dir: &Path, bdf: &str) -> io::Result<Self> {
         let owner = fs::metadata("/proc/self")?.uid();
-        Self::acquire_owned_by(dir, bdf, owner)
+        Self::acquire_for_owner(dir, bdf, owner)
     }
 
-    fn acquire_owned_by(dir: &Path, bdf: &str, owner: u32) -> io::Result<Self> {
+    fn acquire_for_owner(dir: &Path, bdf: &str, owner: u32) -> io::Result<Self> {
         let held = match open_directory(dir) {
             Ok(held) => held,
             Err(_) => {
                 DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+                // Recursive creation can succeed when `dir` is a symlink to a directory. If `open_directory`
+                // encounters a symlink at `dir`, it fails with `ENOTDIR` or `ELOOP`, mapped to `PermissionDenied`.
                 open_directory(dir).map_err(|error| match error.raw_os_error() {
                     Some(libc::ENOTDIR | libc::ELOOP) => io::ErrorKind::PermissionDenied.into(),
                     _ => error,
@@ -175,12 +182,13 @@ impl DeviceLock {
     /// rejection on its own directory by supplying a different UID.
     #[cfg(test)]
     pub(super) fn acquire_expecting_owner(dir: &Path, bdf: &str, owner: u32) -> io::Result<Self> {
-        Self::acquire_owned_by(dir, bdf, owner)
+        Self::acquire_for_owner(dir, bdf, owner)
     }
 }
 
 /// Opens `dir` as a path descriptor of a directory: a symlink at `dir` fails with `ENOTDIR` or `ELOOP`, and
-/// `O_PATH` opens a caller's directory whose mode withholds read permission, such as `0o300`.
+/// `O_PATH` opens a caller's directory whose mode withholds read permission, such as `0o300`. `read(true)`
+/// meets the access mode `OpenOptions` requires; the kernel ignores the access mode under `O_PATH`.
 fn open_directory(dir: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
