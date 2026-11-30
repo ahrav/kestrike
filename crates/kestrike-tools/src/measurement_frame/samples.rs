@@ -16,8 +16,9 @@ use crate::text::{Text, text};
 
 const NO_THRESHOLD: &str = "the policy declares no edge threshold for this quantile";
 
-/// `summarize` returns the floor-rule summary of `values`, latencies in whole microseconds in ascending
-/// order: `requests`, the count, then one entry for each name of [`QUANTILES`] in order.
+/// `summarize` returns the floor-rule summary of `values`, latencies in whole microseconds: `requests`,
+/// the count, then one entry for each name of [`QUANTILES`] in order. A `quantile` entry requires
+/// `values` in ascending order.
 ///
 /// An entry holds `kind`, the word of [`floor_kind`]. A `quantile` entry adds `value_us`, the nearest
 /// rank of [`quantile`]. An `edge` entry with a threshold in `limits`, exact microseconds by quantile
@@ -310,7 +311,7 @@ fn typed(
 /// `per_request` propagates the refusals and faults of [`parse_samples`] and [`summarize`]. It returns
 /// a fault if a routed hit's record holds no size, if the policy holds no `h.edge` object or no
 /// `request_tail_edge_ms` object, if an edge limit names no member of the workload, if the member an
-/// edge names or a `request_tail_edge_ms` value other than null is not numeric, or if latency
+/// edge names or a `request_tail_edge_ms` value other than null is not a finite number, or if latency
 /// allocation fails.
 pub fn per_request(
     data: &[u8],
