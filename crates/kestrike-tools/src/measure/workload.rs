@@ -1,5 +1,6 @@
 //! [`Workload::read`] validates a workload file.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::ops::RangeInclusive;
 
@@ -24,7 +25,7 @@ pub enum Problem {
     Empty,
     Repeated,
     Digest,
-    Classes,
+    Classes { low: usize, high: usize },
     WeightSum,
     NotAClass,
     Distribution(String),
@@ -55,8 +56,13 @@ impl fmt::Display for Refusal {
             Problem::Empty => write!(f, "is empty"),
             Problem::Repeated => write!(f, "repeats an earlier item"),
             Problem::Digest => write!(f, "is not 64 lowercase hexadecimal digits"),
-            Problem::Classes => write!(f, "is not 1 to {CLASSES_MAX} items, one per class"),
-            Problem::WeightSum => write!(f, "do not sum to a value from 1 to 2^64 - 1"),
+            Problem::Classes { low, high } if low == high => {
+                write!(f, "is not {low} items, one per item of sizes.object_bytes")
+            }
+            Problem::Classes { low, high } => {
+                write!(f, "is not {low} to {high} items, one per class")
+            }
+            Problem::WeightSum => write!(f, "do not sum to a positive value"),
             Problem::NotAClass => write!(f, "is none of sizes.object_bytes"),
             Problem::Distribution(name) => write!(f, "names {name:?}; the generator holds uniform"),
             Problem::Share => write!(f, "is not a decimal from 0 to below 1 in 0 to 9 digits"),
@@ -135,10 +141,11 @@ impl Workload {
         let kind = kind.nonempty()?.to_owned();
 
         let mut read_inputs: Vec<Input> = Vec::new();
+        let mut paths = HashSet::new();
         for item in inputs.items()? {
             let [path, digest] = item.members(["path", "sha256"])?;
             let path_text = path.nonempty()?;
-            if read_inputs.iter().any(|input| input.path == path_text) {
+            if !paths.insert(path_text) {
                 return Err(path.refuse(Problem::Repeated));
             }
             let sha256 = digest.text()?;
@@ -163,10 +170,7 @@ impl Workload {
         let object_bytes = objects.integers(1..=CLASSES_MAX, 1)?;
         let metadata_bytes = metadata.integers(object_bytes.len()..=object_bytes.len(), 0)?;
         let weights_read = weights.integers(object_bytes.len()..=object_bytes.len(), 0)?;
-        let sum = weights_read
-            .iter()
-            .try_fold(0u64, |sum, weight| sum.checked_add(*weight));
-        if !matches!(sum, Some(1..)) {
+        if weights_read.iter().all(|&weight| weight == 0) {
             return Err(weights.refuse(Problem::WeightSum));
         }
         let large_object_bytes = large.integer(1, u64::MAX)?;
@@ -199,9 +203,10 @@ impl Workload {
         let refill_cap_s = refill_cap.integer(1, DURATION_MAX_S)?;
 
         let mut read_seeds: Vec<u64> = Vec::new();
+        let mut seen = HashSet::new();
         for item in seeds.items()? {
             let seed = item.integer(0, SEED_LIMIT - 1)?;
-            if read_seeds.contains(&seed) {
+            if !seen.insert(seed) {
                 return Err(item.refuse(Problem::Repeated));
             }
             read_seeds.push(seed);
@@ -254,12 +259,19 @@ impl<'v> Field<'v> {
             true => key.to_owned(),
             false => format!("{}.{key}", self.path),
         };
+        let plain = |key: &str| {
+            !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        };
         if let Some((key, _)) = members
             .iter()
             .find(|(key, _)| !keys.contains(&key.as_str()))
         {
             return Err(Refusal {
-                path: child(key),
+                path: child(&if plain(key) {
+                    key.clone()
+                } else {
+                    format!("{key:?}")
+                }),
                 problem: Problem::Unknown,
             });
         }
@@ -302,7 +314,8 @@ impl<'v> Field<'v> {
             .map(|item| item.integer(low, u64::MAX))
             .collect::<Result<Vec<u64>, Refusal>>()?;
         if !length.contains(&values.len()) {
-            return Err(self.refuse(Problem::Classes));
+            let (low, high) = length.into_inner();
+            return Err(self.refuse(Problem::Classes { low, high }));
         }
         Ok(values)
     }

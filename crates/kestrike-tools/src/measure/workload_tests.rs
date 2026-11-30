@@ -59,6 +59,39 @@ fn the_base_file_reads_every_figure() {
     assert_eq!(workload.restart_span_s(), 20);
     assert_eq!(workload.refill_cap_s(), 60);
     assert_eq!(workload.seeds(), [1, 2]);
+    let flushed = changed("\"raw_flush\":false", "\"raw_flush\":true");
+    let flushed = Workload::read(flushed.as_bytes()).expect("raw_flush true reads");
+    assert!(flushed.raw_flush());
+}
+
+#[test]
+fn sixty_four_classes_read_and_a_digest_of_lowercase_letters_reads() {
+    let many = |value: &str| vec![value; 64].join(",");
+    let text = changed(
+        "\"object_bytes\":[4096,65536],\"metadata_bytes\":[64,128],\"weights\":[3,1]",
+        &format!(
+            "\"object_bytes\":[{},65536],\"metadata_bytes\":[{}],\"weights\":[{}]",
+            vec!["4096"; 63].join(","),
+            many("64"),
+            many("1"),
+        ),
+    );
+    let workload = Workload::read(text.as_bytes()).expect("64 classes read");
+    assert_eq!(workload.object_bytes().len(), 64);
+    let letters = "0123456789abcdef".repeat(4);
+    let text = changed(
+        &format!("\"sha256\":\"{ZEROS}\""),
+        &format!("\"sha256\":\"{letters}\""),
+    );
+    let workload = Workload::read(text.as_bytes()).expect("a digest with a to f reads");
+    assert_eq!(workload.inputs()[0].sha256(), letters);
+}
+
+#[test]
+fn weights_whose_sum_passes_2_to_the_64_read() {
+    let text = changed("\"weights\":[3,1]", "\"weights\":[18446744073709551615,1]");
+    let workload = Workload::read(text.as_bytes()).expect("the sum is positive");
+    assert_eq!(workload.weights(), [u64::MAX, 1]);
 }
 
 /// `miss_share` uses 10^d as its denominator, where d counts fractional digits, including trailing
@@ -103,6 +136,8 @@ fn miss_share_reads_exactly_as_its_decimal_token() {
 
 #[test]
 fn each_bound_admits_its_edges_and_refuses_one_past_them() {
+    assert_eq!(POPULATION_MAX, 4_294_967_296);
+    assert_eq!(SEED_LIMIT, 16_777_216);
     let cases = [
         ("population_objects", 100, 1, POPULATION_MAX, "sizes"),
         ("volume_gib", 8, 1, u64::MAX, "sizes"),
@@ -164,11 +199,14 @@ const REFUSALS: &str = r#"
 "sizes":{"object_bytes":[4096,65536],"metadata_bytes":[64,128],"weights":[3,1],"large_object_bytes":65536,"volume_gib":8,"population_objects":100,"keys":"uniform"} | "sizes":"x" | sizes: is not an object
 "object_bytes":[4096,65536] | "object_bytes":[] | sizes.object_bytes: is not 1 to 64 items, one per class
 "object_bytes":[4096,65536] | "object_bytes":[{many}] | sizes.object_bytes: is not 1 to 64 items, one per class
+"sha256":"0 | "sha256":"00 | inputs[0].sha256: is not 64 lowercase hexadecimal digits
+{"kind" | {"":1,"kind" | "": the key is unknown
+{"kind" | {"rates.concurrency":1,"kind" | "rates.concurrency": the key is unknown
+{"kind" | {"a\nb":1,"kind" | "a\nb": the key is unknown
 "object_bytes":[4096, | "object_bytes":[0, | sizes.object_bytes[0]: is not an integer from 1 to 18446744073709551615
-"metadata_bytes":[64,128] | "metadata_bytes":[64] | sizes.metadata_bytes: is not 1 to 64 items, one per class
-"weights":[3,1] | "weights":[3,1,1] | sizes.weights: is not 1 to 64 items, one per class
-"weights":[3,1] | "weights":[0,0] | sizes.weights: do not sum to a value from 1 to 2^64 - 1
-"weights":[3,1] | "weights":[18446744073709551615,1] | sizes.weights: do not sum to a value from 1 to 2^64 - 1
+"metadata_bytes":[64,128] | "metadata_bytes":[64] | sizes.metadata_bytes: is not 2 items, one per item of sizes.object_bytes
+"weights":[3,1] | "weights":[3,1,1] | sizes.weights: is not 2 items, one per item of sizes.object_bytes
+"weights":[3,1] | "weights":[0,0] | sizes.weights: do not sum to a positive value
 "weights":[3,1] | "weights":[3,-1] | sizes.weights[1]: is not an integer from 0 to 18446744073709551615
 "weights":[3,1] | "weights":3 | sizes.weights: is not an array
 "large_object_bytes":65536 | "large_object_bytes":8192 | sizes.large_object_bytes: is none of sizes.object_bytes

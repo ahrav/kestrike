@@ -124,3 +124,29 @@ fn a_refusal_names_its_byte() {
     let text = parse(b"[1] x").expect_err("refused").to_string();
     assert_eq!(text, "byte 4: bytes behind the value");
 }
+
+#[test]
+fn a_key_and_its_escaped_spelling_are_one_key() {
+    assert_eq!(
+        fault(br#"{"a":1,"\u0061":2}"#),
+        (7, FaultKind::RepeatedKey("a".to_owned()))
+    );
+}
+
+#[test]
+fn each_simple_escape_decodes_to_its_own_character() {
+    let read = parse(br#""\" \\ \/ \b \f \n \r \t""#).expect("the escapes read");
+    assert_eq!(read, Value::Text("\" \\ / \u{8} \u{c} \n \r \t".to_owned()));
+}
+
+#[test]
+fn a_control_character_below_space_is_refused_and_space_reads() {
+    assert_eq!(fault(b"\"a\x1fb\""), (2, FaultKind::Control));
+    assert_eq!(parse(b"\"a\x20b\""), Ok(Value::Text("a b".to_owned())));
+}
+
+#[test]
+fn objects_nested_to_the_depth_read() {
+    let objects = format!("{}1{}", "{\"k\":".repeat(DEPTH), "}".repeat(DEPTH));
+    assert!(parse(objects.as_bytes()).is_ok());
+}

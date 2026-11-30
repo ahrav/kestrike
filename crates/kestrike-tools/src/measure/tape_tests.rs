@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
-use super::{TapeError, classes, draw, offset_us, open_rows, write};
+use super::{TapeError, classes, draw, offset_us, quoted, write};
 use crate::measure::reader::{Value, parse};
 use crate::measure::workload::Workload;
 
@@ -41,7 +41,10 @@ fn sections(tape: &str) -> BTreeMap<String, Vec<Vec<Value>>> {
                 (key, Value::Text(name)) if key == "section" => current = name.clone(),
                 other => panic!("a section line opens with its name: {other:?}"),
             },
-            Value::Array(row) => sections.entry(current.clone()).or_default().push(row),
+            Value::Array(row) => {
+                assert_eq!(row.len(), 5, "a row holds five columns: {row:?}");
+                sections.entry(current.clone()).or_default().push(row)
+            }
             other => panic!("a tape line is a section line or a row: {other:?}"),
         }
     }
@@ -74,10 +77,11 @@ fn the_open_schedule_is_floor_of_i_times_a_million_over_the_rate() {
 }
 
 fn expected_class(weights: &[u64], seed: u64, key: u64) -> u64 {
-    let point = draw(seed, 4, key) % weights.iter().sum::<u64>();
+    let total: u128 = weights.iter().map(|&weight| u128::from(weight)).sum();
+    let point = u128::from(draw(seed, 4, key)) % total;
     let mut sum = 0;
     for (class, weight) in weights.iter().enumerate() {
-        sum += weight;
+        sum += u128::from(*weight);
         if point < sum {
             return class as u64;
         }
@@ -89,7 +93,86 @@ fn expected_class(weights: &[u64], seed: u64, key: u64) -> u64 {
 fn one_workload_and_one_seed_give_one_tape_and_another_seed_another() {
     let made = workload(50, "1,2", 7, "0.3", "4,9");
     assert_eq!(tape(&made, 4), tape(&made, 4));
-    assert_ne!(tape(&made, 4), tape(&made, 9));
+    let body = |seed| {
+        tape(&made, seed)
+            .split_once('\n')
+            .expect("a header line")
+            .1
+            .to_owned()
+    };
+    assert_ne!(
+        body(4),
+        body(9),
+        "the rows below the header depend on the seed"
+    );
+}
+
+/// SplitMix64 written apart from `draw`: one step of the generator from the stream's start state.
+fn reference(seed: u64, c: u64, i: u64) -> u64 {
+    let mut state = seed.wrapping_add(c.wrapping_mul(1 << 40)).wrapping_add(i);
+    state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+#[test]
+fn the_second_listed_seed_draws_its_rows_from_its_own_streams_with_a_share_of_tenths() {
+    let (population, seed) = (40, 9);
+    let made = workload(population, "1,2", 7, "0.3", "4,9");
+    let sections = sections(&tape(&made, seed));
+    let class = |key: u64| u64::from(reference(seed, 4, key) % 3 >= 1);
+    let (mut misses, mut scale_differs, mut stream_differs) = (0, false, false);
+    for (i, row) in sections["open"].iter().enumerate() {
+        let i = i as u64;
+        let miss = reference(seed, 1, i) % 10 < 3;
+        scale_differs |= miss != (reference(seed, 1, i) % 100 < 3);
+        let key = match miss {
+            true => population + misses,
+            false => reference(seed, 2, i) % population,
+        };
+        misses += u64::from(miss);
+        stream_differs |= class(key) != u64::from(reference(seed, 3, key) % 3 >= 1);
+        assert_eq!(integer(&row[2]), key, "open row {i}");
+        assert_eq!(integer(&row[3]), class(key), "open row {i}");
+    }
+    assert!(
+        scale_differs,
+        "a row tells a share of tenths from one of hundredths"
+    );
+    assert!(
+        stream_differs,
+        "a key tells the class stream from the saturation stream"
+    );
+    for (i, row) in sections["saturation"].iter().enumerate() {
+        assert_eq!(integer(&row[2]), reference(seed, 3, i as u64) % population);
+    }
+}
+
+#[test]
+fn weights_whose_sum_reaches_2_to_the_64_take_the_draw_itself_as_the_point() {
+    let half = 1u64 << 63;
+    for weights in [format!("{half},{half}"), format!("{half},{half},5")] {
+        let made = workload(64, &weights, 1, "0", "3");
+        let class_of = classes(made.weights());
+        let mut seen = BTreeSet::new();
+        for key in 0..64 {
+            let class = class_of(3, key);
+            assert_eq!(class as u64, draw(3, 4, key) >> 63, "{weights}: key {key}");
+            seen.insert(class);
+        }
+        assert_eq!(seen, BTreeSet::from([0, 1]), "{weights}");
+    }
+}
+
+#[test]
+fn the_header_escapes_a_quote_a_backslash_and_control_characters_of_the_kind() {
+    let kind = "a\"b\\c\nd\u{1}e";
+    let escaped = quoted(kind);
+    assert_eq!(escaped, r#""a\"b\\c\u000ad\u0001e""#);
+    assert!(!escaped.contains('\n'));
+    assert_eq!(parse(escaped.as_bytes()), Ok(Value::Text(kind.to_owned())));
 }
 
 #[test]
@@ -132,7 +215,6 @@ fn the_load_section_fills_each_key_once_in_order() {
 fn the_open_section_follows_the_schedule_and_misses_each_new_key_once() {
     let (population, rate, seed) = (30, 11, 3);
     let made = workload(population, "1,1", rate, "0.25", "3");
-    assert_eq!(open_rows(&made), rate * 3);
     let open = &sections(&tape(&made, seed))["open"];
     assert_eq!(open.len() as u64, rate * 3);
     let mut misses = 0;
@@ -157,6 +239,11 @@ fn the_open_section_follows_the_schedule_and_misses_each_new_key_once() {
 fn a_miss_share_of_zero_draws_every_key_below_the_population() {
     let made = workload(6, "1", 100, "0", "2");
     let open = &sections(&tape(&made, 2))["open"];
+    assert_eq!(
+        open.len(),
+        300,
+        "the open section holds rate times steady_s rows"
+    );
     assert!(open.iter().all(|row| integer(&row[2]) < 6));
 }
 

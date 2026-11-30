@@ -254,10 +254,7 @@ impl Reader<'_> {
     }
 
     fn escape(&mut self) -> Result<char, Fault> {
-        let refused = Fault {
-            at: self.at,
-            kind: FaultKind::Escape,
-        };
+        let refused = self.fault(FaultKind::Escape);
         self.at += 1;
         let Some(byte) = self.peek() else {
             return Err(self.fault(FaultKind::End));

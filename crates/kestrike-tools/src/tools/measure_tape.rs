@@ -1,6 +1,7 @@
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use crate::measure::tape::{self, TapeError};
@@ -22,8 +23,12 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         }
     };
     let mut bytes = Vec::new();
-    let read =
-        File::open(&path).and_then(|file| file.take(FILE_MAX_BYTES + 1).read_to_end(&mut bytes));
+    let read = fs::metadata(&path).and_then(|meta| match meta.is_file() {
+        true => File::open(&path)?
+            .take(FILE_MAX_BYTES + 1)
+            .read_to_end(&mut bytes),
+        false => Err(io::Error::other("the path names no regular file")),
+    });
     let workload = match read {
         Ok(length) if length as u64 > FILE_MAX_BYTES => {
             Err(format!("the file is longer than {FILE_MAX_BYTES} bytes"))
@@ -34,13 +39,16 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let workload = match workload {
         Ok(workload) => workload,
         Err(reason) => {
-            let _ = writeln!(err, "{NAME}: {}: {reason}", path.display());
+            let _ = writeln!(err, "{NAME}: {path:?}: {reason}");
             return 1;
         }
     };
-    let mut out = io::BufWriter::new(io::stdout().lock());
-    let written = match seed {
-        Some(seed) => tape::write(&workload, seed, &mut out),
+    let written = match seed.filter(|seed| workload.seeds().contains(seed)) {
+        Some(seed) => io::stdout()
+            .as_fd()
+            .try_clone_to_owned()
+            .map_err(TapeError::from)
+            .and_then(|out| tape::write(&workload, seed, &mut io::BufWriter::new(File::from(out)))),
         None => Err(TapeError::Seed),
     };
     match written {
