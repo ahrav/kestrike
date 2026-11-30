@@ -1,4 +1,4 @@
-{"recorded": "scripts/measurement-frame.py at commit 55f99ad04b206d19b5fc6d2061d917031aa7a6eb, Python 3.9.25 on aarch64, glibc 2.34: the inverse is the statistics module's own Python function, loaded with the import of _statistics blocked, and level and wilson are the script's, loaded the same way",
+{"recorded": "scripts/measurement-frame.py at commit 4774d18bc8d2ec6e15c18a3d24904e1d9cc36c64, Python 3.9.25 on aarch64, glibc 2.34: the inverse is the statistics module's own Python function, loaded with the import of _statistics blocked, and level and wilson are the script's, loaded the same way",
  "inv_cdf": [
   ["0000000000000001", "c0433bd3f27fcd02"],
   ["0000000000000002", "c0433985c2232ebf"],
@@ -1832,9 +1832,9 @@
   [41, 4194304, "4006b36602a297db", "3eda6a74450c5880", "3eefd166b3d2c2b8"],
   [4194304, 4194304, "4006b36602a297db", "3feffffbf95a0122", "3ff0000000000000"],
   [67108864, 201326591, "3fff5c0331eeff84", "3fd554443c2ea147", "3fd5566678de8ca9"],
-  [0, 41, "3fff5c0331eeff84", "0000000000000000", "3fb5ee4f54451972"],
-  [20, 41, "3fff5c0331eeff84", "3fd5ec3ee8b2d4da", "3fe4533065a9eaba"],
-  [1, 7, "3fff5c0331eeff84", "3f9a4bc26aefdc68", "3fe06b8b0dacd24c"],
+  [0, 29, "3fff5c0331eeff84", "0000000000000000", "3fbdf1bb932d14a6"],
+  [28, 29, "3fff5c0331eeff84", "3fea80fb330bb533", "3fefcdeba91140ab"],
+  [2, 5, "3fff5c0331eeff84", "3fbe1c6522a8cfe4", "3fe89de81cb0d86e"],
   [41, 41, "4006b36602a297db", "3feabf452e35dc9f", "3ff0000000000000"]
  ]
 }

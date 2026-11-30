@@ -236,9 +236,12 @@ fn each_recorded_wilson_interval_gives_the_recorded_bits() {
     assert!(held(&|&(_, _, z)| z == 0.0));
     assert!(held(&|&(_, _, z)| z.is_nan()));
     assert!(held(&|&(_, _, z)| z.is_infinite()));
-    assert!(held(
-        &|&(k, n, z)| z.is_finite() && wilson(k, n, z).is_ok_and(|(_, high)| high == 1.0)
-    ));
+    assert!(held(&|&(k, n, z)| {
+        let (k, n) = (k as f64, n as f64);
+        let center = (k + z * z / 2.0) / (n + z * z);
+        let half = z * ((k * (n - k)) / n + z * z / 4.0).sqrt() / (n + z * z);
+        z.is_finite() && center + half > 1.0
+    }));
     assert!(held(&|&(_, n, _)| n == 1 << 25));
 }
 
