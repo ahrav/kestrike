@@ -315,18 +315,42 @@ fn inline_ended(
 #[test]
 fn a_cycle_whose_starts_all_end_at_once_refused_is_cut_after_a_bounded_streak() {
     let cycle = Mode::Closed { cycle: true };
-    let (ended, samples, log) = inline_ended(&[7, 7], cycle, bounds(2, Some(900_000)));
+    let long = Bounds {
+        cut_us: 10_000_000,
+        ..bounds(2, Some(5_000_000))
+    };
+    let (ended, samples, _) = inline_ended(&[7, 7], cycle, long);
     assert_eq!(ended, Err("starts-refused".to_owned()));
-    assert_eq!(samples.len(), 2 * 64);
-    assert!(samples.iter().all(|sample| sample.end_us < 20_000));
-    assert_eq!(log.iter().filter(|word| **word == "step").count(), 63);
-
-    let (ended, samples, _) = inline_ended(&[0, 7], cycle, bounds(2, Some(200_000)));
+    let (first, last) = (samples[0], samples[samples.len() - 1]);
+    assert!(last.end_us - first.start_us >= 999_000 && last.end_us < 1_100_000);
     assert!(
-        matches!(ended, Ok(end_us) if end_us >= 200_000),
+        samples
+            .iter()
+            .all(|sample| sample.outcome == Outcome::Refused)
+    );
+
+    let (ended, samples, _) = inline_ended(&[0, 7], cycle, long);
+    assert!(
+        matches!(ended, Ok(end_us) if end_us >= 5_000_000),
         "{ended:?}"
     );
-    assert!(samples.len() > 2 * 64);
+    assert!(
+        samples
+            .iter()
+            .any(|sample| sample.outcome == Outcome::Acked)
+    );
+}
+
+#[test]
+fn a_start_that_carries_the_clock_past_the_cut_is_followed_by_no_step() {
+    let cut = Bounds {
+        cut_us: 1_500,
+        ..bounds(1, None)
+    };
+    let (ended, samples, log) = inline_ended(&[0], Mode::Closed { cycle: false }, cut);
+    assert_eq!(ended, Err("limit".to_owned()));
+    assert_eq!(log, ["start"]);
+    assert!(samples.is_empty());
 }
 
 #[test]

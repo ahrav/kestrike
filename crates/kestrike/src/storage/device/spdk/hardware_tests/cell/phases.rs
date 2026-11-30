@@ -196,6 +196,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         drop(storages);
 
         let begin_us = self.now()?;
+        after(begin_us, plan.restart_span_s)?;
         let storages = Storages::default();
         let (tenure, command_us) = self.open(&storages, opens)?;
         let begun = (samples.begin("restart", begin_us, Some(command_us)))
@@ -215,6 +216,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         self.now()?;
         zero(self.rig, self.dir, &plan.shape)?;
         let begin_us = self.now()?;
+        after(begin_us, plan.refill_cap_s)?;
         let storages = Storages::default();
         let (tenure, command_us) = self.open(&storages, opens)?;
         let begun = (samples.begin("refill", begin_us, Some(command_us)))

@@ -173,12 +173,19 @@ struct Watch {
     log: Vec<u64>,
 }
 
-fn watched(
-    plan: &Plan,
-    tape: &str,
-    scratch: &Scratch,
-    (failed_reading, refused_stop): (Option<u64>, Option<u32>),
-) -> Watch {
+#[derive(Clone, Copy, Default)]
+struct Faults {
+    failed_reading: Option<u64>,
+    refused_stop: Option<u32>,
+    jump: Option<(u64, u64)>,
+}
+
+fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch {
+    let Faults {
+        failed_reading,
+        refused_stop,
+        jump,
+    } = faults;
     let tape = Tape::parse(tape).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
@@ -192,10 +199,12 @@ fn watched(
     };
     let mut log = Vec::new();
     let ran = five_phases(&mut rig, scratch.path(), plan, &tape, || {
-        if failed_reading == Some(log.len() as u64 + 1) {
+        let reading = log.len() as u64 + 1;
+        if failed_reading == Some(reading) {
             return None;
         }
-        now.set(now.get() + STEP_US);
+        let jumped = jump.filter(|&(at, _)| at == reading);
+        now.set(now.get() + STEP_US + jumped.map_or(0, |(_, by_us)| by_us));
         log.push(now.get());
         Some(now.get())
     });
@@ -661,7 +670,7 @@ fn a_fill_of_load_that_is_not_acked_cuts_the_run_in_its_phase() {
     let scratch = Scratch::new();
     let mut plan = plan();
     plan.shape.keys = 3;
-    let watch = watched(&plan, TAPE, &scratch, (None, None));
+    let watch = watched(&plan, TAPE, &scratch, Faults::default());
     assert_eq!(watch.ran.cut.as_deref(), Some("fill refused"));
     let text = watch.ran.samples.text();
     let (_, _, phases) = form(text);
@@ -679,7 +688,7 @@ fn a_fill_of_load_that_is_not_acked_cuts_the_run_in_its_phase() {
 
 #[test]
 fn each_phase_ends_at_the_instant_its_last_operation_ended() {
-    let watch = watched(&plan(), TAPE, &Scratch::new(), (None, None));
+    let watch = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
     assert_eq!(watch.ran.cut, None);
     let (_, _, phases) = form(watch.ran.samples.text());
     assert_eq!(names(&phases), PHASES);
@@ -698,7 +707,7 @@ fn a_limit_reached_ahead_of_a_zero_or_an_open_starts_neither() {
         limit_us: FIRST_US + STEP_US,
         ..plan()
     };
-    let watch = watched(&at_once, TAPE, &scratch, (None, None));
+    let watch = watched(&at_once, TAPE, &scratch, Faults::default());
     assert_eq!(watch.ran.cut.as_deref(), Some("limit"));
     assert_eq!((watch.starts, watch.ran.opens.len()), (0, 0));
     let owner = state::read(scratch.path(), state::OWNER).unwrap();
@@ -708,18 +717,23 @@ fn a_limit_reached_ahead_of_a_zero_or_an_open_starts_neither() {
         limit_us: FIRST_US + 2 * STEP_US,
         ..plan()
     };
-    let watch = watched(&ahead_of_the_open, TAPE, &Scratch::new(), (None, None));
+    let watch = watched(&ahead_of_the_open, TAPE, &Scratch::new(), Faults::default());
     assert_eq!(watch.ran.cut.as_deref(), Some("limit"));
     assert_eq!((watch.starts, watch.stops), (1, 1));
     assert!(watch.ran.opens.is_empty() && watch.attached_at.is_empty());
 
-    let whole = watched(&plan(), TAPE, &Scratch::new(), (None, None));
+    let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
     let (_, _, phases) = form(whole.ran.samples.text());
     let behind_the_restart = Plan {
         limit_us: phases[3].end_us.unwrap() + 1,
         ..plan()
     };
-    let watch = watched(&behind_the_restart, TAPE, &Scratch::new(), (None, None));
+    let watch = watched(
+        &behind_the_restart,
+        TAPE,
+        &Scratch::new(),
+        Faults::default(),
+    );
     assert_eq!(watch.ran.cut.as_deref(), Some("limit"));
     let (_, _, phases) = form(watch.ran.samples.text());
     assert_eq!(names(&phases), PHASES[..4]);
@@ -733,19 +747,27 @@ fn a_limit_reached_ahead_of_a_zero_or_an_open_starts_neither() {
 
 #[test]
 fn a_cut_between_phases_stops_the_live_tenure_and_names_a_failed_stop() {
-    let whole = watched(&plan(), TAPE, &Scratch::new(), (None, None));
+    let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
     let (_, _, phases) = form(whole.ran.samples.text());
     let begin = phases[1].begin_us;
     let reading = whole.log.iter().position(|&at| at == begin).unwrap() as u64 + 1;
 
-    let failed = watched(&plan(), TAPE, &Scratch::new(), (Some(reading), None));
+    let clock = Faults {
+        failed_reading: Some(reading),
+        ..Faults::default()
+    };
+    let failed = watched(&plan(), TAPE, &Scratch::new(), clock);
     assert_eq!(failed.ran.cut.as_deref(), Some("clock"));
     let (_, _, phases) = form(failed.ran.samples.text());
     assert_eq!(names(&phases), ["load"]);
     assert!(failed.ran.samples.whole());
     assert_eq!((failed.starts, failed.stops), (2, 2));
 
-    let refused = watched(&plan(), TAPE, &Scratch::new(), (Some(reading), Some(2)));
+    let stop = Faults {
+        refused_stop: Some(2),
+        ..clock
+    };
+    let refused = watched(&plan(), TAPE, &Scratch::new(), stop);
     assert_eq!(refused.ran.cut.as_deref(), Some("clock; stop stop-driver"));
     assert_eq!((refused.starts, refused.stops), (2, 2));
 
@@ -753,20 +775,20 @@ fn a_cut_between_phases_stops_the_live_tenure_and_names_a_failed_stop() {
         saturation_s: u64::MAX,
         ..plan()
     };
-    let spanned = watched(&far, TAPE, &Scratch::new(), (None, None));
+    let spanned = watched(&far, TAPE, &Scratch::new(), Faults::default());
     assert_eq!(spanned.ran.cut.as_deref(), Some("a span past the clock"));
     assert_eq!((spanned.starts, spanned.stops), (2, 2));
 }
 
 #[test]
 fn a_run_ends_at_the_first_line_that_would_pass_the_samples_limit() {
-    let whole = watched(&plan(), TAPE, &Scratch::new(), (None, None));
+    let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
     let text = whole.ran.samples.text();
     let exact = Plan {
         samples_limit: text.len() as u64,
         ..plan()
     };
-    let fits = watched(&exact, TAPE, &Scratch::new(), (None, None));
+    let fits = watched(&exact, TAPE, &Scratch::new(), Faults::default());
     assert_eq!(fits.ran.cut, None);
     assert_eq!(fits.ran.samples.text(), text);
 
@@ -776,7 +798,7 @@ fn a_run_ends_at_the_first_line_that_would_pass_the_samples_limit() {
             samples_limit: limit,
             ..plan()
         };
-        let cut = watched(&bounded, TAPE, &Scratch::new(), (None, None));
+        let cut = watched(&bounded, TAPE, &Scratch::new(), Faults::default());
         let named = format!("samples: the file would pass {limit} bytes");
         assert_eq!(cut.ran.cut, Some(named));
         let kept = cut.ran.samples.text();
@@ -794,7 +816,7 @@ fn a_run_ends_at_the_first_line_that_would_pass_the_samples_limit() {
         run: "r".repeat(LINE_LIMIT),
         ..plan()
     };
-    let cut = watched(&long, TAPE, &Scratch::new(), (None, None));
+    let cut = watched(&long, TAPE, &Scratch::new(), Faults::default());
     let named = format!("samples: a line above {LINE_LIMIT} bytes");
     assert_eq!(cut.ran.cut, Some(named));
     assert_eq!((cut.ran.samples.text(), cut.starts), ("", 0));
@@ -861,4 +883,73 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
     );
     samples.rows();
     assert_eq!(samples.text().lines().count(), 2);
+}
+
+fn reading_of(watch: &Watch, at_us: u64) -> u64 {
+    watch.log.iter().position(|&read| read == at_us).unwrap() as u64 + 1
+}
+
+#[test]
+fn a_clock_that_fails_at_a_boundary_reading_leaves_no_driver_attached() {
+    let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
+    let (_, _, phases) = form(whole.ran.samples.text());
+    let mut readings: Vec<u64> = (1..=12).collect();
+    for phase in &phases {
+        let begin = reading_of(&whole, phase.begin_us);
+        let end = reading_of(&whole, phase.end_us.unwrap());
+        readings.extend([begin - 1, begin, begin + 1, end - 1, end, end + 1]);
+    }
+    assert!(
+        readings
+            .iter()
+            .all(|&reading| reading <= whole.log.len() as u64)
+    );
+    for reading in readings {
+        let clock = Faults {
+            failed_reading: Some(reading),
+            ..Faults::default()
+        };
+        let failed = watched(&plan(), TAPE, &Scratch::new(), clock);
+        assert_eq!(
+            failed.ran.cut.as_deref(),
+            Some("clock"),
+            "reading {reading}"
+        );
+        assert_eq!(failed.starts, failed.stops, "reading {reading}");
+    }
+}
+
+#[test]
+fn a_clock_that_passes_the_refill_cap_behind_the_loop_leaves_the_refill_closed() {
+    let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
+    let (_, _, phases) = form(whole.ran.samples.text());
+    let end = phases[4].end_us.unwrap();
+    let hour = 3_600 * SECOND_US;
+    assert!(hour > plan().refill_cap_s * SECOND_US);
+    let behind = Faults {
+        jump: Some((reading_of(&whole, end) + 1, hour)),
+        ..Faults::default()
+    };
+    let jumped = watched(&plan(), TAPE, &Scratch::new(), behind);
+    assert_eq!(jumped.ran.cut, None);
+    assert_eq!(jumped.ran.samples.text(), whole.ran.samples.text());
+    assert_eq!(jumped.log.last(), Some(&(end + hour + STEP_US)));
+}
+
+#[test]
+fn load_and_refill_fill_the_population_at_a_concurrency_above_four() {
+    let mut plan = plan();
+    plan.shape.concurrency = 6;
+    let watch = watched(&plan, TAPE, &Scratch::new(), Faults::default());
+    assert_eq!(watch.ran.cut, None);
+    let text = watch.ran.samples.text();
+    let (_, _, phases) = form(text);
+    for phase in [&phases[0], &phases[4]] {
+        let mut keys: Vec<u64> = (phase.of("fill", "acked").iter())
+            .map(|row| row.key)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, (0..8).collect::<Vec<u64>>(), "{text}");
+        assert_eq!(phase.rows.len(), 8, "{text}");
+    }
 }
