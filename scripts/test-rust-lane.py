@@ -521,6 +521,18 @@ class LaneCancellation(unittest.TestCase):
                                      env={**os.environ, "PATH": f"{scratch}:{os.environ['PATH']}", "STABLE": "0",
                                           "TMPDIR": scratch})
                 self.assertEqual(ran.returncode, code, ran.stderr)
+                self.assertEqual(sorted(entry.name for entry in Path(scratch).iterdir()), ["cargo"],
+                                 "the step removes its log")
+        with tempfile.TemporaryDirectory() as scratch:
+            stub = Path(scratch) / "cargo"
+            stub.write_text("#!/bin/sh\necho 'test result: ok. 48 passed; 0 failed; 0 ignored;'\n")
+            stub.chmod(0o700)
+            kept = script.replace("trap 'rm -f \"$log\"' EXIT\n", "")
+            self.assertNotEqual(kept, script, "the step traps its log's removal")
+            subprocess.run(["bash", "-e", "-c", kept], cwd=scratch, capture_output=True, text=True, check=True,
+                           env={**os.environ, "PATH": f"{scratch}:{os.environ['PATH']}", "STABLE": "0",
+                                "TMPDIR": scratch})
+            self.assertEqual(len(list(Path(scratch).iterdir())), 2, "without the trap the log stays")
         for name, body in jobs.items():
             self.assertNotRegex(body, r"needs:.*fis-controller", f"{name} waits on the controller suite")
         self.assertIn("if: always()", jobs["rust-gate"])
