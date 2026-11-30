@@ -1068,7 +1068,7 @@ pub(crate) const RECOVERY_REQUEST: &str = "witness first-recovery-request missin
 pub(crate) const PLANE_REPAIR: &str =
     "a zone loop planned a step other than a census release during its control-plane outage";
 pub(crate) const UNSCRIPTED: &str = "a dependency-fault run holds a store window or a control-plane outage that its script does not fire; or in the drawn cycles its logged rounds or its installed episodes are not its root's draw, or it holds no window for a store window or a control-plane outage its drawn rounds define";
-pub(crate) const UNPLANNED: &str = "a reconciler tick's plan holds census reservations or releases that the reconcilers' log does not count";
+pub(crate) const UNPLANNED: &str = "a reconciler tick's steps are not the outcome rows of its reconciler and round in plan order, a tick that did not actuate holds a step or a row, an outcome row stands outside a tick, or the reconcilers' log counts other reservations or census releases than its outcome rows that advanced";
 pub(crate) const SHARD_ROWS: &str = "a report's shard rows are not one for each shard of its shape in shard order, or the settled rows of a run whose reconcilers run are not one for each shard row";
 pub(crate) const UNFIRED: &str = "a dependency-fault window fired in another round than the driver logged its episode's trigger holding";
 
@@ -1729,30 +1729,60 @@ fn unscripted_window(report: &super::Report) -> Option<Verdict> {
     Some(fail(UNSCRIPTED, format!("episode {at}: no window")))
 }
 
-/// The failure of a run whose ticks' plans hold other counts of reservation and census-release steps than the
-/// reconcilers' own log of the run: its reservations and its releases, which the fleet counts where a step
-/// advanced. A designation of that log carries its shard, host and round, which the repair witnesses and the
-/// enrollment rule read; the other step kinds have no second record in the report.
-fn unplanned(report: &super::Report) -> Option<Verdict> {
+/// The failure of a run whose logged ticks and whose outcome rows (`ReconLog::outcomes`) are not two records of the
+/// same actuations. A tick logs the steps of the plan its survey made, and a row is one outcome the actuation of
+/// that plan returned, under the tick's round and actor; `ZoneLoop::actuate` returns one outcome for each planned
+/// step, in plan order, and none for a survey it does not actuate. So, in order: a tick that did not actuate holds
+/// no step; every row stands at the round and actor of a tick; the steps of the ticks of one round and actor, in log
+/// order, are the kinds and shards of that round's and actor's rows, in log order, which leaves a tick that did not
+/// actuate no row and a tick logged twice no rows for its second copy; and the log's reservations and census
+/// releases are its `Reserve` and `Release` rows that advanced, since only an advanced step made or observed its
+/// effect. A tick's request bound grants each of its steps a row of the step table ([`span_verdict`]), so a step
+/// that no outcome bears out, of any kind, fails here.
+pub(super) fn unplanned(report: &super::Report) -> Option<Verdict> {
     use super::degraded::Kind;
-    let log = &report.degraded;
-    if log.ticks.is_empty() {
-        return None;
-    }
-    let steps = |kind: Kind| {
-        let steps = log.ticks.iter().flat_map(|tick| tick.steps.iter());
-        steps.filter(|(of, _)| *of == kind).count()
-    };
+    type Stepped = BTreeMap<(u64, u32), Vec<(Kind, u32)>>;
     let recon = &report.recon;
+    let place = |(round, actor): (u64, u32)| format!("round {round} actor {actor}");
+    let mut planned = Stepped::new();
+    for tick in &report.degraded.ticks {
+        let at = (tick.round, tick.actor);
+        if !tick.actuated && !tick.steps.is_empty() {
+            let idle = format!("{}: did not actuate and holds {:?}", place(at), tick.steps);
+            return Some(fail(UNPLANNED, idle));
+        }
+        let steps = planned.entry(at).or_default();
+        steps.extend(tick.steps.iter().copied());
+    }
+    let mut returned = Stepped::new();
+    for row in &recon.outcomes {
+        let (at, step) = ((row.round, row.actor), row.planned());
+        if !planned.contains_key(&at) {
+            let stray = format!("{}: no tick holds {step:?}", place(at));
+            return Some(fail(UNPLANNED, stray));
+        }
+        returned.entry(at).or_default().push(step);
+    }
+    for (at, steps) in &planned {
+        let outcomes = returned.get(at).map_or(&[][..], Vec::as_slice);
+        if steps != outcomes {
+            let unequal = format!("{}: steps {steps:?}, outcomes {outcomes:?}", place(*at));
+            return Some(fail(UNPLANNED, unequal));
+        }
+    }
+    let advanced = |kind: Kind| {
+        let rows = recon.outcomes.iter().filter(|row| row.advanced());
+        rows.filter(|row| row.planned().0 == kind).count()
+    };
     let counted = [
         (Kind::Reserve, recon.reservations as usize),
         (Kind::Release, recon.releases as usize),
     ];
-    let (kind, logged) = (counted.into_iter()).find(|(kind, logged)| steps(*kind) != *logged)?;
-    let planned = steps(kind);
+    let (kind, logged) = (counted.into_iter()).find(|(kind, logged)| advanced(*kind) != *logged)?;
+    let rows = advanced(kind);
     Some(fail(
         UNPLANNED,
-        format!("{kind:?}: {planned} planned, {logged} logged"),
+        format!("{kind:?}: {rows} advanced, {logged} counted"),
     ))
 }
 
@@ -2141,8 +2171,10 @@ fn window_verdict(
 /// store window's contract, request bounds and release for the serving duties it faults (`owner_verdict`); a store
 /// window that is not its script's episode, by [`UNSCRIPTED`], or one that fired in another round than its
 /// episode's logged firing, by [`UNFIRED`] ([`unscripted_window`], [`fired_by_trigger`]); the stuck-enrollment
-/// scenario's host window (`enroll_verdict`); a plan whose reservations or census releases the reconcilers' log
-/// does not count, by [`UNPLANNED`] ([`unplanned`]); and a shard that did not end served with an enrolled standby
+/// scenario's host window (`enroll_verdict`); ticks of one round and actor whose steps, in log order, are not that
+/// round's and actor's outcome rows, an outcome row outside a tick, or a count of reservations or census releases
+/// other than the rows that advanced, by [`UNPLANNED`] ([`unplanned`]); and a shard that did not end served with an
+/// enrolled standby
 /// and carries no `VolumeImpaired` or `CorrelatedHold` blocker, by [`UNRECOVERED`], or carries one of the two while
 /// the report's volume log, or its script and receipts (`Report::end_faults`), hold its fault not in force
 /// ([`in_force`]), by [`UNEXCUSED`]. The request bound is one request per intended operation of each tick, read

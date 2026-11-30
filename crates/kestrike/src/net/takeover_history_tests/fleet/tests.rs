@@ -182,7 +182,7 @@ fn the_digest_changes_with_every_part_of_a_report() {
     let report = passing(&Config::six(1));
     let later = Tenure { g: 3, a: 14 };
     type Edit = fn(&mut Report);
-    let edits: [(&str, Edit); 20] = [
+    let edits: [(&str, Edit); 21] = [
         ("the takeovers", |r| r.takeovers += 1),
         ("the crashes", |r| r.crashes += 1),
         ("the rounds", |r| r.rounds += 1),
@@ -230,6 +230,18 @@ fn the_digest_changes_with_every_part_of_a_report() {
         ("a blocker run of the status rows", |r| {
             let blocker = crate::failover::zone_loop::status::Blocker::CensusFull;
             r.recon.runs.push((6, blocker, 1, None));
+        }),
+        // No printed line carries an outcome row either.
+        ("an outcome row of the reconcilers' log", |r| {
+            use crate::failover::zone_loop::actuate::{Reason, Verdict};
+            use crate::failover::zone_loop::plan::Step;
+            let (shard, host) = (r.shards[5].placement.shard, r.shards[5].owner);
+            r.recon.outcomes.push(reconcile::Stepped {
+                round: 1,
+                actor: 6,
+                step: Step::Detach { shard, host },
+                verdict: Verdict::Wait(Reason::Settling),
+            });
         }),
     ];
     for (part, edit) in edits {

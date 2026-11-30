@@ -4,7 +4,11 @@
 //! ([`Tick`]), and `oracles::degraded` judges each window three ways: the contract the fault keeps, the requests
 //! its actors sent while it lasted and after its heal, and the fleet's recovery once it healed. A store window's
 //! requests are bounded during the fault and in the first recovery window after the heal; a control-plane window's
-//! listings are bounded during the outage, and its first recovery window is recorded to show that it closed.
+//! listings are bounded during the outage, and its first recovery window is recorded to show that it closed. A
+//! tick's request bound is its survey's reads and, for each step it logs, that step kind's row of the step table
+//! ([`Tick::allowed`]), so the steps a tick logs have a second record: the outcomes its actuation returned, one row
+//! each in the reconcilers' log (`ReconLog::outcomes`). `oracles::unplanned` compares the steps of the ticks of one
+//! round and actor, in log order, with that round's and actor's rows.
 //! Before the windows, `oracles::degraded` judges the run's cell when its scenario is a restart, takeover or
 //! successive cell (`restarting`, `successive`), and returns that cell's first failed rule. `hosts::expected` reads
 //! each scenario's witnesses from the function of its judgment: `oracles::plane_witnesses`,
@@ -115,7 +119,7 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    fn of(step: &Step) -> Self {
+    pub(super) fn of(step: &Step) -> Self {
         match step {
             Step::Reserve { .. } => Self::Reserve,
             Step::RecordAttach { .. } => Self::RecordAttach,
@@ -165,7 +169,10 @@ impl Kind {
 /// other run whose script holds a store or control-plane fault): its round since the hosts started, the reconciler's
 /// actor id and zone, the zone's shards, each volume those shards' placements and records name with its shard,
 /// whether the tick actuated its survey, the kind and shard of each step of an actuated plan, and the requests the
-/// reconciler sent on each key from the survey's start to the actuation's end.
+/// reconciler sent on each key from the survey's start to the actuation's end. The steps are read from the survey's
+/// plan before the actuation; the outcomes that actuation returned are the rows of this round and actor in
+/// `ReconLog::outcomes`, and `oracles::unplanned` requires the steps of the ticks of one round and actor, in log
+/// order, to be the kinds and shards of those rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Tick {
     pub(crate) round: u64,
