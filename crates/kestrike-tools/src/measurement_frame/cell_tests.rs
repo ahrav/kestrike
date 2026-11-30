@@ -719,15 +719,18 @@ fn the_document_names_its_commit_and_interpreter() {
     );
 }
 
-/// A row's `line` is null or a line of the function its section judges, or 1495, where the lookup
-/// of a platform row raises.
+/// A row's `line` is a line of the function its section judges, or 1495, where the lookup of a
+/// platform row raises; a row that returns may hold null, and a row that raises holds the line.
 #[test]
 fn each_rows_line_stands_in_its_functions_lines() {
     for (section, lines) in [("judge_cell", 1498..=1553), ("columns", 2132..=2155)] {
         for recorded in rows(section) {
             let recorded = members(recorded);
+            let raises = members(recorded.get("outcome").expect("a row records its outcome"))
+                .get("raises")
+                .is_some();
             match recorded.get("line") {
-                Some(Value::Null) => {}
+                Some(Value::Null) if !raises => {}
                 Some(Value::Integer(line)) => {
                     let line: u64 = line.to_string().parse().expect("a line number");
                     assert!(
