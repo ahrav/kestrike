@@ -1293,8 +1293,11 @@ pub(crate) struct HostLog {
     /// the tenure's shard, the round since the hosts started in which the sweep sent its first GET and the round in
     /// which its last GET had its outcome. The host loop runs no other process while a sweep drains its GETs.
     pub(crate) sweeps: Vec<(u32, u64, u64)>,
-    /// The reruns of an ended tenure that found no free tenure slot on their host and ran no incarnation, and the
-    /// due fresh activations that waited for one, each counted once in every pass of the host loop it waits.
+    /// The reruns that found no free tenure slot on their host and ran no incarnation, and the due fresh activations
+    /// that waited for one. The rerun of an ended tenure ([`Fleet::rerun`]) and of an ended restart, takeover,
+    /// standby view period or park ([`Fleet::rerun_refused`]) is counted once and leaves its queue. A held process's
+    /// rerun ([`Fleet::rerun_refused`]) stays queued and is counted once in each round it finds no slot, and a due
+    /// fresh activation once in every pass of the host loop it waits. [`UNSLOTTED`] fails on any.
     pub(crate) unslotted: u32,
     /// The reruns that ran no incarnation: a serving tenure's rerun whose host crashed while it was queued, one whose
     /// shard record named another owner or another tenure of its host when its turn came, whose cell served a
@@ -1357,8 +1360,9 @@ pub(crate) struct HostLog {
     /// Each change of a host's accepted report in its attachments, workers and recovery gauges: the round since the
     /// hosts started, the host and the three gauges, the host's first accepted report included.
     pub(crate) headrooms: Vec<(u64, u64, [Gauge; 3])>,
-    /// Each start of a host's held entry: the round since the hosts started, the host and the shard, at the first
-    /// accepted report of the host's boot that carries the shard's entry in phase `Held` after one that did not.
+    /// Each start of a host's held entry: the round since the hosts started, the host and the shard, at each accepted
+    /// report of the host's boot that carries the shard's entry in phase `Held` when the boot's previous accepted
+    /// report did not, the boot's first accepted report included.
     pub(crate) held: Vec<(u64, u64, u32)>,
     /// The recovery each entry of [`HostLog::held`] carried in that report, at the same index: its kind, outcome,
     /// refusing check and next step, as the report reader accepted them.
@@ -1452,6 +1456,8 @@ pub(crate) const NAMESPACE_RERAN: &str = "witness namespace-rerun missing";
 pub(crate) const REGRESSION_RERAN: &str = "witness regression-rerun missing";
 pub(crate) const WAIT_UNMODELED: &str =
     "a standby period ended at an exit the fleet does not model";
+pub(crate) const WAIT_EXIT: &str =
+    "a standby's wait with no witness ended at a rerun exit its scenario does not script";
 pub(crate) const TORN_KEPT: &str =
     "a torn-down owner kept its custody past the teardown's patience";
 pub(crate) const UNSLOTTED: &str = "a rerun found no free tenure slot on its host";
@@ -1783,6 +1789,79 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
     Some(super::Verdict::Fail(DUTY_EXIT, at))
 }
 
+/// The first rerun exit of a standby's view period with no witness that the run's scenario does not script, as a failed
+/// verdict: a `Rerun(Records)` or a `Rerun(RoleChanged)` among a shard's `wait_exits`. A wait's role read ends its
+/// period `Rerun(Records)` only on a withdrawn store client, which a regression, another store instance or a failed
+/// watermark log leaves, and no host scenario brings one to a standby's wait, so no scenario scripts that exit.
+/// `Rerun(RoleChanged)` is scripted for the target of a handoff whose transfer committed: the handoff's row names the
+/// shard and the waiting host its target at or before the period's round, the logs hold the transfer's commit, and the
+/// shard's record history holds that transfer, a version that names the waiting host owner directly after one that
+/// names the handoff's outgoing host, another host, owner. A handoff of the host log (`HostLog::handoffs`) committed
+/// when its row names the attempt counter of the record its transfer committed (`Handed::attempts`), and the history's
+/// version naming the target holds that counter. A transfer of the wave log that the sink handed
+/// (`WaveLog::transfers`) committed when the fleet ended the tenure it stopped (`Transfer::stopped`), which the fleet
+/// does once the record names the target, or when the store took the transfer write that a fault cell's fault met
+/// (`WaveLog::answered`); a fault cell arms its fault for the one transfer its run hands. A takeover by the waiting
+/// host leaves such a pair of versions too, so the pair scripts nothing without the row of a handoff that committed:
+/// a handoff whose transfer committed nothing scripts no exit, whatever takeover follows it.
+pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> {
+    use crate::host::{Exit, Rerun};
+    // Each handoff whose transfer committed: its shard, outgoing host and target, the round it scripts from, and
+    // the attempt counter a host-log row's transfer committed.
+    let handoffs = (report.hosts.handoffs.iter()).filter_map(|handed| {
+        let committed = Some(handed.attempts?);
+        let at = Some(handed.round);
+        Some((handed.shard, handed.from, handed.to, at, committed))
+    });
+    let wrote = (report.waves.answered.iter())
+        .any(|answered| answered.step == super::handoff_faults::Step::Transfer && answered.wrote);
+    let transfers = (report.waves.transfers.iter())
+        .filter(|transfer| transfer.stopped.is_some() || wrote)
+        .map(|transfer| {
+            (
+                transfer.shard,
+                transfer.from,
+                transfer.to,
+                transfer.handed,
+                None,
+            )
+        });
+    let handed: Vec<_> = handoffs.chain(transfers).collect();
+    for shard in &report.shards {
+        let of = shard.placement.shard.get();
+        let history = (report.evidence.histories.iter()).find(|(named, _)| named.get() == of);
+        let transferred = |from: u64, to: u64, committed: Option<u32>| {
+            let moved = |pair: &[ShardRecord]| {
+                pair[0].owner.get() == from
+                    && pair[1].owner.get() == to
+                    && committed.is_none_or(|attempts| pair[1].attempts == attempts)
+            };
+            from != to && history.is_some_and(|(_, versions)| versions.windows(2).any(moved))
+        };
+        let scripted = |wait: &super::owners::WaitExit| match wait.exit {
+            Exit::Rerun(Rerun::Records) => false,
+            Exit::Rerun(Rerun::RoleChanged) => {
+                handed.iter().any(|&(shard, from, to, at, committed)| {
+                    shard == of
+                        && to == wait.host
+                        && at.is_some_and(|at| at <= wait.round)
+                        && transferred(from, wait.host, committed)
+                })
+            }
+            // Every other exit is the waiting-phase rule's or the unmodeled-exit rule's.
+            _ => true,
+        };
+        if let Some(wait) = shard.wait_exits.iter().find(|wait| !scripted(wait)) {
+            let at = format!(
+                "shard {of} host {} round {} exit {:?}",
+                wait.host, wait.round, wait.exit
+            );
+            return Some(super::Verdict::Fail(WAIT_EXIT, at));
+        }
+    }
+    None
+}
+
 fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::Verdict> {
     use super::Verdict;
     let log = &report.hosts;
@@ -2024,7 +2103,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         shard
             .wait_exits
             .iter()
-            .any(|exit| exit.starts_with("Fault"))
+            .any(|wait| matches!(wait.exit, crate::host::Exit::Fault(_)))
     }) {
         return Err(Verdict::Fail(WAIT_DEVICE, format!("shard {}", shard + 1)));
     }
@@ -2035,6 +2114,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             shard.unmodeled_waits
         );
         return Err(Verdict::Fail(WAIT_UNMODELED, at));
+    }
+    if let Some(failed) = unscripted_wait(report) {
+        return Err(failed);
     }
     if let Some((shard, tenure, _)) = report.duties.torn.iter().find(|(.., shut)| !shut) {
         return Err(Verdict::Fail(

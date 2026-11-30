@@ -290,6 +290,38 @@ fn an_unreadable_table_among_many_fails_the_pass() {
     assert_eq!(fixture.host.registered(|_| true), None);
 }
 
+/// A `task` directory whose link count reports one task is not listed for
+/// an exact pair: the one task holds the process's ID, and the pass reads
+/// the table under that ID. The fixture's `task` directory names a second
+/// task through a link, which its link count leaves out, so no two listings
+/// of it are exact and only the count can answer. A second directory there
+/// raises the count to two tasks, and the pass then lists for a pair and
+/// fails for want of one.
+#[test]
+fn a_process_whose_link_count_reports_one_task_is_not_listed_for_an_exact_pair() {
+    exact_child::run(
+        "bind::rings_tests::a_process_whose_link_count_reports_one_task_is_not_listed_for_an_exact_pair",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            hold_ring(&fixture, "4242", 5, &ring_info(&["file"]));
+            let task = fixture.host.proc.join("4242/task");
+            symlink("4242", task.join("4243")).unwrap();
+            assert_eq!(
+                fixture.host.registered(|_| true),
+                Some(vec!["file".to_owned()]),
+                "the link count reports one task, and the pass asked two listings to agree with it"
+            );
+            fs::create_dir(task.join("4244")).unwrap();
+            assert_eq!(
+                fixture.host.registered(|_| true),
+                None,
+                "control: the link count reports two tasks beside three names, and the pass answered"
+            );
+        },
+    );
+}
+
 /// A ring's `fdinfo` that lists fewer slots than its count, as the kernel
 /// prints beside a submission that holds the ring's lock, is read again, and
 /// the reading that lists the table whole decides. The first read of the

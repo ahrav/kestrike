@@ -36,6 +36,8 @@ pub(super) struct Held {
 }
 
 impl Held {
+    /// `spawn` starts `command` with the lock's descriptor open in the child: the child clears the
+    /// descriptor's close-on-exec flag before its `exec`.
     pub(super) fn spawn(&self, mut command: Command) -> io::Result<Child> {
         let descriptor = self.file.as_raw_fd();
         // SAFETY: the closure runs in the forked child before its `exec`. Another thread of the parent
@@ -55,12 +57,8 @@ impl Held {
         command.spawn()
     }
 
-    /// The unlock frees the lock for every descriptor of the open file description, including
-    /// descriptors inherited through [`Held::spawn`].
-    ///
-    /// # Errors
-    ///
-    /// `release` retries `File::unlock` on `Interrupted` and returns any other error.
+    /// A link change after lock acquisition can redirect `path` while the descriptor still refers to
+    /// the locked file.
     pub(super) fn names(&self, path: &Path) -> bool {
         match (self.file.metadata(), fs::symlink_metadata(path)) {
             (Ok(held), Ok(found)) => {
@@ -70,6 +68,12 @@ impl Held {
         }
     }
 
+    /// The unlock frees the lock for every descriptor of the open file description, including
+    /// descriptors inherited through [`Held::spawn`].
+    ///
+    /// # Errors
+    ///
+    /// `release` retries `File::unlock` on `Interrupted` and returns any other error.
     pub(super) fn release(self) -> io::Result<()> {
         loop {
             match self.file.unlock() {

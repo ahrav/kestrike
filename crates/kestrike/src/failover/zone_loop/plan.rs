@@ -140,7 +140,7 @@ use crate::failover::zone_loop::directory::{
 };
 use crate::failover::zone_loop::evidence::{HostEvidence, VolumeJudgement, loss_run};
 use crate::failover::zone_loop::observe::{
-    Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView,
+    Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView, active_in,
 };
 use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
@@ -459,6 +459,8 @@ impl Tally {
 
 struct Zone<'a> {
     view: &'a ZoneView,
+    /// The view's shards, ascending by shard, which the standby credit looks a shard's record up in.
+    ordered: &'a [&'a ShardView],
     census: &'a Census,
     bounds: &'a ZoneBounds,
     hosts: BTreeMap<Host, &'a HostView>,
@@ -472,7 +474,12 @@ struct Zone<'a> {
 }
 
 impl<'a> Zone<'a> {
-    fn new(view: &'a ZoneView, census: &'a Census, context: &Context<'a>) -> Self {
+    fn new(
+        view: &'a ZoneView,
+        ordered: &'a [&'a ShardView],
+        census: &'a Census,
+        context: &Context<'a>,
+    ) -> Self {
         let bounds = context.bounds;
         let mut roles: BTreeMap<Host, Roles> = BTreeMap::new();
         for (_, entry) in census.entries() {
@@ -503,6 +510,7 @@ impl<'a> Zone<'a> {
             .collect();
         Self {
             view,
+            ordered,
             census,
             bounds,
             hosts,
@@ -586,7 +594,7 @@ impl<'a> Zone<'a> {
         let owed = || {
             (self
                 .census
-                .pending(shard, report, |held| self.view.active(held)))
+                .pending(shard, report, |held| active_in(self.ordered, held)))
             .saturating_add(tally.owed(view.entry.host))
         };
         let attaches = || room(headroom.attachments, 0) && room(headroom.attachments, owed());
@@ -1410,7 +1418,7 @@ impl<'a> Zone<'a> {
         let headroom = report.host.headroom;
         let owed = (self
             .census
-            .pending(shard, report, |held| self.view.active(held)))
+            .pending(shard, report, |held| active_in(self.ordered, held)))
         .saturating_add(extra as u64);
         room(headroom.recovery, 0)
             && room(headroom.attachments, 0)
@@ -1720,7 +1728,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             return idle(holds, shards.collect(), 0);
         }
     };
-    let zone = Zone::new(view, census, context);
+    let zone = Zone::new(view, &ordered, census, context);
     let slot_held = |shard: Shard| census.slot(shard).is_some_and(|slot| !zone.lost(slot.host));
     let mut inflight = 0;
     let mut bare = 0;

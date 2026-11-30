@@ -1267,7 +1267,7 @@ fn crash_cells_converge(call: reconcile::Call) {
 /// uncommitted. H3 is the host the cell enrolls: each armed timeout meets one enrollment write, which leaves H3
 /// unenrolled for the next scan, and the cell's own arm meets the write after them. So each episode delays the last
 /// designation after the loss by one scan, every episode's arm is taken, and the cell crashes once and converges each
-/// time.
+/// time: every run earns the scenario's credit, which judges the settle rule.
 #[test]
 fn a_crash_cells_cleanup_leaves_the_write_arms_an_episode_queued_for_the_enrolling_host() {
     use super::faults::{Action, Episode, Faults, Trigger};
@@ -1310,6 +1310,12 @@ fn a_crash_cells_cleanup_leaves_the_write_arms_an_episode_queued_for_the_enrolli
             report.verdicts.census,
             Some(Verdict::Pass),
             "{timeouts} timeouts"
+        );
+        assert_eq!(
+            report.credit(),
+            Verdict::Pass,
+            "{timeouts} timeouts: {}",
+            report.lines().join("\n")
         );
         // The last designation after the loss follows H3's enrollment; the run's end follows the reclaims as well.
         let designated = (report.recon.designations.iter()).filter(|d| d.after_loss);
@@ -1852,10 +1858,34 @@ fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
 }
 
 /// `backs` matches each blocker to a status row that names it and to the reservation step the census refused with
-/// the population refusal that names it, and to no other refusal.
+/// the population refusal that names it, and to no other refusal: the rows after the status rows are a discarded
+/// reservation, a reservation that waits on an unknown reply and an attach step under the census-full refusal, and
+/// they back no blocker.
 #[test]
 fn each_blocker_is_backed_by_its_own_typed_refusal_alone() {
     use crate::failover::standbys::Refusal as P;
+    use crate::failover::zone_loop::actuate::Discard;
+    let Refused::Step(
+        step @ Step::Reserve {
+            shard,
+            host,
+            target,
+        },
+        full,
+    ) = reserve(P::Full)
+    else {
+        unreachable!("`reserve` builds the refusal of a reservation step");
+    };
+    let attach = Step::Attach {
+        shard,
+        host,
+        target,
+    };
+    let unbacking = [
+        Refused::Discarded(step, Discard::Superseded),
+        Refused::Step(step, StepVerdict::Wait(Reason::Unknown)),
+        Refused::Step(attach, full),
+    ];
     let refusals: Vec<Refused> = [
         reserve(P::Full),
         reserve(P::Closed),
@@ -1865,6 +1895,7 @@ fn each_blocker_is_backed_by_its_own_typed_refusal_alone() {
     ]
     .into_iter()
     .chain(Blocker::ALL.into_iter().map(Refused::row))
+    .chain(unbacking)
     .collect();
     let populations = |blocker| match blocker {
         Blocker::CensusFull => vec![0],

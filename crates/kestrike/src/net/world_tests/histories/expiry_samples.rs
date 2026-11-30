@@ -98,7 +98,7 @@ fn hold_one_below(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 
 /// Whether an owner turn armed the tick `held` and left the platform with `held` as its last sample. A
 /// turn the history does not hold arms a tick one past a whole microsecond, which neither held tick is.
-fn sampled(world: &Mixed<'_, '_, '_>, held: u64) -> bool {
+pub(super) fn sampled(world: &Mixed<'_, '_, '_>, held: u64) -> bool {
     world
         .clocks
         .iter()

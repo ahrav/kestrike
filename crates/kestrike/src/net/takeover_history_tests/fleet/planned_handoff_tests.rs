@@ -127,8 +127,15 @@ pub(super) fn a_planned_handoff_moves_one_of_h0_s_shards_to_its_named_standby_wh
         "{:?} against the designation at {designated:?}",
         log.states
     );
-    assert_eq!(shard.wait_exits, ["Rerun(RoleChanged)"]);
-    assert!((report.hosts.role_changes.iter()).any(|&(_, of, host)| of == S3 && host == H5));
+    // H5's wait ends once, at its role read after the sink handed the transfer, and the host log lists that
+    // period's role change.
+    let [wait] = &shard.wait_exits[..] else {
+        panic!("one ended period of H5's wait: {:?}", shard.wait_exits);
+    };
+    let changed = crate::host::Exit::Rerun(crate::host::Rerun::RoleChanged);
+    assert_eq!((wait.host, &wait.exit), (H5, &changed));
+    assert!(handed <= wait.round, "{wait:?}");
+    assert_eq!(report.hosts.role_changes, [(wait.round, S3, H5)]);
     assert!((report.volumes.arm.iter()).any(|&(of, host, _)| of == S3 && host == H5));
     let hosts: Vec<u64> = shard.activated.iter().map(|(_, host)| host.get()).collect();
     assert_eq!(hosts, [H0, H5]);

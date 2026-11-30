@@ -182,7 +182,7 @@ fn the_digest_changes_with_every_part_of_a_report() {
     let report = passing(&Config::six(1));
     let later = Tenure { g: 3, a: 14 };
     type Edit = fn(&mut Report);
-    let edits: [(&str, Edit); 16] = [
+    let edits: [(&str, Edit); 19] = [
         ("the takeovers", |r| r.takeovers += 1),
         ("the crashes", |r| r.crashes += 1),
         ("the rounds", |r| r.rounds += 1),
@@ -214,6 +214,21 @@ fn the_digest_changes_with_every_part_of_a_report() {
         }),
         ("a recovery's rounds", |r| {
             r.shards[5].recoveries[1].rounds += 1;
+        }),
+        ("a period of a shard's standby wait", |r| {
+            r.shards[5].waits.push((2, 0));
+        }),
+        ("an exit of a shard's standby wait", |r| {
+            r.shards[5].wait_exits.push(owners::WaitExit {
+                round: 0,
+                host: 1006,
+                exit: crate::host::Exit::Fault("a device".into()),
+            });
+        }),
+        // No printed line carries a blocker run, so this part reaches the digest through the whole report's hash alone.
+        ("a blocker run of the status rows", |r| {
+            let blocker = crate::failover::zone_loop::status::Blocker::CensusFull;
+            r.recon.runs.push((6, blocker, 1, None));
         }),
     ];
     for (part, edit) in edits {
@@ -362,7 +377,7 @@ fn a_topology_past_a_limit_is_refused_before_any_draw_or_allocation() {
         placing: Placing::Drawn,
         cap: 32,
         roles_max: LIMITS.roles,
-        share_bytes: super::SHARE_BYTES,
+        share_bytes: 4_194_304,
     };
     assert_eq!(largest.check(), Ok(()));
     type Case = (fn(&mut Shape), Refused);
@@ -390,8 +405,8 @@ fn a_topology_past_a_limit_is_refused_before_any_draw_or_allocation() {
         (|s| s.roles_max = 65, Refused::RolesMax(65)),
         (|s| s.share_bytes = 0, Refused::ShareBytes(0)),
         (
-            |s| s.share_bytes = super::SHARE_BYTES + 1,
-            Refused::ShareBytes(super::SHARE_BYTES + 1),
+            |s| s.share_bytes = 4_194_305,
+            Refused::ShareBytes(4_194_305),
         ),
         (
             |s| s.placing = Placing::Tiny,
@@ -1119,7 +1134,7 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         Some("an untouched shard's records took a store request other than its own record views")
     );
     // The standby's wait in a run with hosts: every period within two reads and no write passes, a period with a
-    // third read or a write fails, and watches whose standbys ran no period read the rule unrun.
+    // third read or a write fails, and watches whose standbys read no record in any period read the rule unrun.
     let waiting = |waits: &[(u64, u64)]| {
         let watch = Watched {
             waits: Some(oracles::Waits::of(waits)),
@@ -1152,8 +1167,51 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         Some(bound),
         "a write within two requests"
     );
-    let idle = "no untouched shard's standby ran a view period of its wait during a recovery";
+    // The failure's place names the most reads of one period and the writes of all the periods.
+    assert_eq!(
+        waiting(&[(1, 1), (2, 1)]),
+        Verdict::Fail(bound, "shard 1 reads 2 writes 2".into())
+    );
+    // The premise is a period with a read: a period whose reads did not reach the store judges no read, so periods
+    // of that kind alone read the rule unrun, and one period with a read beside them passes.
+    let idle =
+        "no untouched shard's standby read a record in a view period of its wait during a recovery";
     assert_eq!(waiting(&[]), Verdict::Unrun(idle));
+    assert_eq!(waiting(&[(0, 0)]), Verdict::Unrun(idle));
+    assert_eq!(waiting(&[(0, 0), (0, 0)]), Verdict::Unrun(idle));
+    assert_eq!(waiting(&[(0, 0), (1, 0)]), Verdict::Pass);
+    // A watch that fails a rule reads that failure before the premise, whether or not its standby waited.
+    let unwaited = Watched {
+        waits: Some(oracles::Waits::of(&[])),
+        ..requested
+    };
+    let request =
+        "an untouched shard's records took a store request other than its own record views";
+    assert_eq!(
+        oracles::untouched(&[unwaited], &served, 1),
+        Verdict::Fail(request, "shard 1".into())
+    );
+    // One watched standby with a read is the premise for every watch: a shard whose standby ran no period passes
+    // beside one whose standby waited, in either order, and two shards whose standbys ran no period read unrun.
+    let unwaited = |shard| Watched {
+        shard,
+        waits: Some(oracles::Waits::of(&[])),
+        ..watch
+    };
+    let waited = Watched {
+        shard: shard(2),
+        waits: Some(oracles::Waits::of(&[(2, 0)])),
+        ..watch
+    };
+    let beside = [unwaited(shard(1)), waited];
+    assert_eq!(oracles::untouched(&beside, &served, 1), Verdict::Pass);
+    let beside = [waited, unwaited(shard(1))];
+    assert_eq!(oracles::untouched(&beside, &served, 1), Verdict::Pass);
+    let neither = [unwaited(shard(1)), unwaited(shard(2))];
+    assert_eq!(
+        oracles::untouched(&neither, &served, 1),
+        Verdict::Unrun(idle)
+    );
     let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period";
     let read_with = |views: oracles::Views| {
         let watch = Watched { views, ..watch };
