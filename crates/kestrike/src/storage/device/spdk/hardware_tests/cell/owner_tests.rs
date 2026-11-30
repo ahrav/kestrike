@@ -287,13 +287,10 @@ fn an_owner_file_of_another_device_opens_cold_as_the_fallback() {
     ]
     .map(|(text, label)| (text.into_bytes(), label))
     .into_iter()
-    .chain([
-        (
-            file.line().replace("vol", "v\u{0}l").into_bytes(),
-            "OwnerFile",
-        ),
-        (vec![b' '; state::OWNER_LIMIT + 1], "OwnerFile"),
-    ]) {
+    .chain([(
+        file.line().replace("vol", "v\u{0}l").into_bytes(),
+        "OwnerFile",
+    )]) {
         let text = if text.contains(&0) {
             text.iter()
                 .map(|&byte| if byte == 0 { 0xff } else { byte })
@@ -590,4 +587,36 @@ fn a_fill_that_failed_returns_its_record_at_the_next_poll() {
         assert!(granted.is_ok(), "key {key}: {:?}", granted.err());
     }
     stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn an_owner_file_longer_than_the_bound_opens_cold_as_the_fallback() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    let file = clean_stop(&mut rig, scratch.path(), &shape(), tenure).unwrap();
+    let pad = state::OWNER_LIMIT - file.line().len();
+    for (extra, expected) in [
+        (0, (Opened::Warm, "Open", false)),
+        (1, (Opened::Cold, "OwnerFile", true)),
+    ] {
+        rig.serial = format!("{}{}", super::sim::SERIAL, "a".repeat(pad + extra));
+        let line = OwnerFile {
+            serial: rig.serial.clone(),
+            ..file.clone()
+        }
+        .line();
+        assert_eq!(line.len(), state::OWNER_LIMIT + extra);
+        state::publish(scratch.path(), state::OWNER, line.as_bytes()).unwrap();
+        let storages = Storages::default();
+        let (record, tenure) = opened(&mut rig, scratch.path(), &storages);
+        assert_eq!(
+            (record.open, record.reason_code.as_str(), record.fallback),
+            expected
+        );
+        stop(&mut rig, tenure).unwrap();
+    }
 }

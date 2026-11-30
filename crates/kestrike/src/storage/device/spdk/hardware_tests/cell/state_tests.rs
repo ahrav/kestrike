@@ -2,7 +2,7 @@
 use std::os::unix::ffi::OsStrExt;
 
 use super::owner_tests::Scratch;
-use super::state::{publish, read, read_bounded, remove};
+use super::state::{TEXT_LIMIT, publish, read, read_bounded, remove};
 
 /// A publish replaces a regular file and a read returns the last bytes; a directory and a link are refused by both, a FIFO's read returns an error at once, and no staged file stays behind.
 #[test]
@@ -26,9 +26,16 @@ fn a_file_is_published_whole_and_an_entry_of_another_kind_is_refused() {
     let link = std::fs::symlink_metadata(dir.join("link")).unwrap();
     assert!(link.file_type().is_symlink());
     assert_eq!(std::fs::read(dir.join("target")).unwrap(), b"kept\n");
-    std::fs::write(dir.join("long"), [b'a'; 9]).unwrap();
+    std::fs::write(dir.join("long"), [b'a'; 20]).unwrap();
     assert_eq!(read_bounded(dir, "long", 8).unwrap().unwrap().len(), 9);
-    assert_eq!(read_bounded(dir, "long", 9).unwrap().unwrap().len(), 9);
+    assert_eq!(read_bounded(dir, "long", 20).unwrap().unwrap().len(), 20);
+    std::fs::write(dir.join("long"), vec![b'a'; TEXT_LIMIT]).unwrap();
+    assert_eq!(
+        read(dir, "long").unwrap().map(|text| text.len()),
+        Some(TEXT_LIMIT)
+    );
+    std::fs::write(dir.join("long"), vec![b'a'; TEXT_LIMIT + 1]).unwrap();
+    assert!(read(dir, "long").is_err());
     std::fs::write(dir.join("long"), [0xff]).unwrap();
     assert!(read(dir, "long").is_err());
     let fifo = std::ffi::CString::new(dir.join("fifo").as_os_str().as_bytes()).unwrap();
