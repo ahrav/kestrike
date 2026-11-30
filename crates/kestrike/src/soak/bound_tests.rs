@@ -891,6 +891,7 @@ fn store_files(state: &Path) -> Option<Vec<(OsString, Vec<u8>)>> {
 
 #[test]
 fn the_store_listing_reads_none_for_an_absent_store_alone() {
+    use std::os::unix::fs::PermissionsExt as _;
     let state = state("store-listing");
     let store = state.join(STORE_DIR);
     let absent = store_files(&state);
@@ -916,6 +917,21 @@ fn the_store_listing_reads_none_for_an_absent_store_alone() {
     std::os::unix::fs::symlink(&elsewhere, &store).unwrap();
     let dangling = std::panic::catch_unwind(|| store_files(&state)).is_err();
     fs::remove_file(&store).unwrap();
+    let plain = state.join("plain");
+    fs::write(&plain, b"a file").unwrap();
+    let beneath_a_file = std::panic::catch_unwind(|| store_files(&plain)).is_err();
+    fs::remove_file(&plain).unwrap();
+    fs::create_dir(&store).unwrap();
+    fs::write(store.join("a"), b"one").unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = fs::read_dir(&store).is_err();
+    let unlisted = std::panic::catch_unwind(|| store_files(&state)).is_err();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir(store.join("b")).unwrap();
+    let unread = std::panic::catch_unwind(|| store_files(&state)).is_err();
+    fs::remove_dir(store.join("b")).unwrap();
+    fs::remove_file(store.join("a")).unwrap();
+    fs::remove_dir(&store).unwrap();
     remove(&state);
     assert_eq!(absent, None);
     assert_eq!(empty, Some(Vec::new()));
@@ -932,6 +948,18 @@ fn the_store_listing_reads_none_for_an_absent_store_alone() {
         dangling,
         "a store path that is a symbolic link to an absent target panics"
     );
+    let lenient: Vec<&str> = [
+        (
+            beneath_a_file,
+            "a metadata error other than not-found on the store path",
+        ),
+        (!denied || unlisted, "a store whose listing is denied"),
+        (unread, "an entry whose read fails beside a readable file"),
+    ]
+    .into_iter()
+    .filter_map(|(panicked, arm)| (!panicked).then_some(arm))
+    .collect();
+    assert_eq!(lenient, Vec::<&str>::new(), "each of these panics");
 }
 
 /// The soak store records the first session's `ebs` volume.

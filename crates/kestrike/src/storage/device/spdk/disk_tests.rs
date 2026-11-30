@@ -164,6 +164,8 @@ pub(super) struct Script {
     pub(super) namespace_count: u32,
     /// The namespace ID each namespace lookup named, in call order.
     pub(super) lookups: Vec<u32>,
+    /// The previous ID each `next_active_namespace` call named, in call order.
+    pub(super) cursors: Vec<u32>,
     /// The handle address the last successful namespace lookup answered; `None` before the first one.
     looked_up: Option<usize>,
     /// The host identifier each Get Features completion writes into its payload.
@@ -520,7 +522,8 @@ unsafe impl Native for Scripted {
 
     unsafe fn next_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, previous: u32) -> u32 {
         record(Call::ActiveNamespace, ctrlr.addr());
-        SCRIPT.with_borrow(|script| {
+        SCRIPT.with_borrow_mut(|script| {
+            script.cursors.push(previous);
             let ids = script.active_ids();
             let at = ids.iter().position(|&id| id == previous);
             at.and_then(|at| ids.get(at + 1).copied()).unwrap_or(0)

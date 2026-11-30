@@ -541,18 +541,22 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
             let bdf = format!("scripted:differs-{index}-{part}");
             SCRIPT.take();
             script_recorded(&bdf, &live, 1 << 21);
+            type Listing = (Vec<u32>, u32, u32, Vec<u32>, bool);
+            let listing: Option<Listing> = match absent {
+                Absent::OtherNamespace => Some((vec![2], 2, 1, Vec::new(), false)),
+                Absent::BetweenActive => Some((vec![2, 5, 9], 9, 7, vec![2, 5], false)),
+                Absent::NoActive => Some((Vec::new(), 1, 1, Vec::new(), false)),
+                Absent::AboveActive => Some((vec![2, 5], 9, 7, vec![2, 5], false)),
+                Absent::ListedAboveCount => Some((vec![2, 5, 9], 8, 9, vec![2, 5], true)),
+                Absent::Nothing
+                | Absent::Namespace
+                | Absent::Controller
+                | Absent::ControllerAndNamespace => None,
+            };
             SCRIPT.with_borrow_mut(|script| {
-                let listing = match absent {
-                    Absent::OtherNamespace => Some((vec![2], 2)),
-                    Absent::BetweenActive => Some((vec![1, 3], 3)),
-                    Absent::NoActive => Some((Vec::new(), 1)),
-                    Absent::AboveActive => Some((vec![1], 3)),
-                    Absent::ListedAboveCount => Some((vec![1, 2], 1)),
-                    _ => None,
-                };
-                if let Some((active, count)) = listing {
-                    script.active = Some(active);
-                    script.namespace_count = count;
+                if let Some((active, count, ..)) = &listing {
+                    script.active = Some(active.clone());
+                    script.namespace_count = *count;
                 }
                 match absent {
                     Absent::Namespace => script.no_namespace = true,
@@ -561,16 +565,18 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                         script.controller = None;
                         script.no_namespace = true;
                     }
-                    _ => {}
+                    Absent::Nothing
+                    | Absent::OtherNamespace
+                    | Absent::BetweenActive
+                    | Absent::NoActive
+                    | Absent::AboveActive
+                    | Absent::ListedAboveCount => {}
                 }
             });
-            let (nsid, walk) = match absent {
-                Absent::OtherNamespace | Absent::NoActive => (1, Some(1)),
-                Absent::BetweenActive | Absent::AboveActive | Absent::ListedAboveCount => {
-                    (2, Some(2))
-                }
-                _ => (1, None),
-            };
+            let nsid = listing.as_ref().map_or(1, |listing| listing.2);
+            let cursors = listing
+                .as_ref()
+                .map_or(Vec::new(), |listing| listing.3.clone());
             let refused = configure_binding(
                 &NvmeBinding {
                     nsid,
@@ -581,14 +587,14 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                 crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
             );
             let order = calls();
-            let walked = match (absent, walk) {
+            let walked = match (absent, &listing) {
                 (Absent::Controller | Absent::ControllerAndNamespace, _) => {
                     vec![Call::ControllerData]
                 }
-                (_, Some(steps)) => {
+                (_, Some((.., cursors, looks_up))) => {
                     let mut order = vec![Call::ControllerData, Call::Pci];
-                    order.resize(2 + steps, Call::ActiveNamespace);
-                    if matches!(absent, Absent::ListedAboveCount) {
+                    order.resize(3 + cursors.len(), Call::ActiveNamespace);
+                    if *looks_up {
                         order.push(Call::Namespace);
                     }
                     order
@@ -615,6 +621,7 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                 || (field && order.contains(&Call::NamespaceData))
                 || order != [&walked[..], &[Call::Detach]].concat()
                 || SCRIPT.with_borrow(|script| script.lookups != looked_up)
+                || SCRIPT.with_borrow(|script| script.cursors != cursors)
                 || attached().contains(&bdf)
             {
                 wrong.push(format!(
@@ -1950,19 +1957,19 @@ fn the_scripted_namespace_accessors_take_the_handle_of_the_last_successful_looku
 
 #[test]
 fn an_nvme_attach_walks_the_active_list_to_a_namespace_behind_two_others() {
-    let bdf = "scripted:nvme-namespace-4";
+    let bdf = "scripted:nvme-namespace-9";
     let nvme = RECORDED[1];
     SCRIPT.take();
     script_recorded(bdf, &nvme, 1 << 21);
     SCRIPT.with_borrow_mut(|script| {
-        script.active = Some(vec![1, 2, 4]);
-        script.namespace_count = 4;
+        script.active = Some(vec![2, 5, 9]);
+        script.namespace_count = 9;
     });
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let refused = configure_binding(
         &NvmeBinding {
-            nsid: 4,
+            nsid: 9,
             ..nvme.binding(bdf, 1 << 30)
         },
         &mut registration,
@@ -1973,7 +1980,7 @@ fn an_nvme_attach_walks_the_active_list_to_a_namespace_behind_two_others() {
     let Some(SpdkAttachError::Unsupplied(record)) = refused else {
         panic!("{refused:?}");
     };
-    assert_eq!(record.identity().nsid, 4);
+    assert_eq!(record.identity().nsid, 9);
     assert_eq!(
         calls(),
         [
@@ -1987,27 +1994,32 @@ fn an_nvme_attach_walks_the_active_list_to_a_namespace_behind_two_others() {
             Call::NamespaceFacts,
             Call::Detach,
         ],
-        "one walk call for each of the IDs 1, 2 and 4, then the lookup"
+        "one walk call for each of the IDs 2, 5 and 9, then the lookup"
     );
-    assert_eq!(SCRIPT.with_borrow(|script| script.lookups.clone()), [4]);
+    assert_eq!(SCRIPT.with_borrow(|script| script.lookups.clone()), [9]);
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.cursors.clone()),
+        [2, 5],
+        "each next call names the ID the call before it answered"
+    );
     assert!(!attached().contains(bdf));
 }
 
 #[test]
 fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
-    let bdf = "scripted:ebs-namespace-2";
+    let bdf = "scripted:ebs-namespace-7";
     let ebs = RECORDED[0];
     SCRIPT.take();
     script_recorded(bdf, &ebs, 1 << 21);
     SCRIPT.with_borrow_mut(|script| {
-        script.active = Some(vec![1, 2]);
-        script.namespace_count = 2;
+        script.active = Some(vec![3, 7]);
+        script.namespace_count = 7;
     });
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let disk = configure_binding(
         &NvmeBinding {
-            nsid: 2,
+            nsid: 7,
             ..ebs.binding(bdf, 1 << 30)
         },
         &mut registration,
@@ -2025,16 +2037,21 @@ fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
             Call::Namespace,
             Call::NamespaceData,
         ],
-        "the walk reaches namespace 2 behind namespace 1, and the lookup and the namespace data follow it"
+        "the walk reaches namespace 7 behind namespace 3, and the lookup and the namespace data follow it"
     );
     assert_eq!(
         SCRIPT.with_borrow(|script| script.lookups.clone()),
-        [2],
+        [7],
         "the lookup names the recorded namespace"
     );
-    assert_eq!(disk.acceptance().identity().nsid, 2);
-    assert_eq!(disk.attach_facts().unwrap().identity.nsid, 2);
-    assert_eq!(disk.attach_facts().unwrap().identify.raw().record().nsid, 2);
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.cursors.clone()),
+        [3],
+        "the next call names the first active ID"
+    );
+    assert_eq!(disk.acceptance().identity().nsid, 7);
+    assert_eq!(disk.attach_facts().unwrap().identity.nsid, 7);
+    assert_eq!(disk.attach_facts().unwrap().identify.raw().record().nsid, 7);
     assert_eq!(disk.acceptance().verdicts(), ACCEPTED);
     stop(disk, registration);
 }
