@@ -64,8 +64,8 @@ pub(crate) fn example(injection: Injection, name: &str, run: &str) -> String {
     }
 }
 
-/// The example lines of `injection` in the order a case prints them: the injection's line, then the
-/// persisted, the retained and the residual line.
+/// The example lines of `injection` at positions 0 to 3: the injection's line, then the persisted, the
+/// retained and the residual line.
 pub(crate) fn lines(injection: Injection, run: &str) -> Lines {
     let line = |name: &str, position: usize| Line {
         detail: Text::from(example(injection, name, run)),

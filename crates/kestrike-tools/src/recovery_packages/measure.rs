@@ -2,8 +2,9 @@
 //! verdicts.
 //!
 //! [`measure`] takes a detail only where it matches its line's shape whole and each number stands inside
-//! its source type in the spelling the case prints, so [`Measurements`] holds one value for each printed
-//! number. [`verdicts`] adds counts in 128 bits, where the sum of two 64-bit counts fits.
+//! its source type in the spelling the case prints, so each number [`Measurements`] holds is the one value
+//! its text spells. The checkpoint on the injection's line passes the same checks and is held as its text.
+//! [`verdicts`] adds counts in 128 bits, where the sum of two 64-bit counts fits.
 
 use regex::Captures;
 
@@ -70,8 +71,8 @@ pub struct Measurements {
     authority: Text,
     coverage: Text,
     episode: Text,
-    residuals: [i64; 7],
-    retirement: [u64; 2],
+    residuals: [i64; RESIDUALS.len()],
+    retirement: [u64; RETIREMENT.len()],
     checkpoint: Text,
     captured: Checkpoint,
     persisted_installed: u64,
@@ -139,8 +140,9 @@ fn matched<'a>(name: &str, line: &'a Line, shape: &regex::Regex) -> Result<Captu
 
 /// `measure` returns the first refusal. It checks line shapes in order: retained, residual, persisted,
 /// then injection. It next refuses a retained line when exactly one of `unaffected_bytes` and
-/// `affected_bytes` equals `unmeasured`. It then checks numeric ranges and spellings in [`Measurements`]
-/// field order, checking the checkpoint of the injection's line last.
+/// `affected_bytes` equals `unmeasured`. It then checks each number's range and spelling in the member
+/// order of [`Measurements::value`], nested members in their own order, so the checkpoint of the
+/// injection's line comes last.
 pub fn measure(injection: Injection, lines: &Lines) -> Result<Measurements, Refusal> {
     let retained = matched("retained", &lines.retained, &RETAINED)?;
     let residual = matched("residual", &lines.residual, &RESIDUAL)?;
@@ -178,11 +180,11 @@ pub fn measure(injection: Injection, lines: &Lines) -> Result<Measurements, Refu
         u64::MAX,
         "checkpoint session",
     )?;
-    let mut residuals = [0; 7];
+    let mut residuals = [0; RESIDUALS.len()];
     for (at, name) in RESIDUALS.iter().enumerate() {
         residuals[at] = signed(&residual[at + 1], name)?;
     }
-    let mut retirement = [0; 2];
+    let mut retirement = [0; RETIREMENT.len()];
     for (at, name) in RETIREMENT.iter().enumerate() {
         retirement[at] = number(&residual[RESIDUALS.len() + at + 1], u64::MAX, name)?;
     }
@@ -245,7 +247,7 @@ fn residue(value: i64) -> Value {
     )
 }
 
-fn object<const N: usize>(members: [(&str, Value); N]) -> Object {
+fn object<'a>(members: impl IntoIterator<Item = (&'a str, Value)>) -> Object {
     let mut object = Object::new();
     for (key, value) in members {
         object.insert(key, value);
@@ -258,7 +260,14 @@ impl Measurements {
     /// unmeasured is `null`.
     #[must_use]
     pub fn value(&self) -> Value {
-        let mut value = object([
+        let residuals = RESIDUALS.iter().copied().zip(self.residuals.map(residue));
+        let retirement = RETIREMENT.iter().copied().zip(self.retirement.map(whole));
+        let observed = match self.observed {
+            Observed::Registers { cc, csts } => [("cc", whole(cc)), ("csts", whole(csts))],
+            Observed::Killed { signal, pid } => [("signal", whole(signal)), ("pid", whole(pid))],
+        };
+        let after = ("after", Value::String(self.after.clone()));
+        Value::Object(object([
             ("served", whole(self.served)),
             ("eligible", whole(self.eligible)),
             ("bytes", whole(self.bytes)),
@@ -281,37 +290,26 @@ impl Measurements {
             ("authority", Value::String(self.authority.clone())),
             ("coverage", Value::String(self.coverage.clone())),
             ("episode", Value::String(self.episode.clone())),
-        ]);
-        let mut residuals = Object::new();
-        for (name, residual) in RESIDUALS.iter().zip(self.residuals) {
-            residuals.insert(*name, residue(residual));
-        }
-        value.insert("residuals", Value::Object(residuals));
-        let mut retirement = Object::new();
-        for (name, count) in RETIREMENT.iter().zip(self.retirement) {
-            retirement.insert(*name, whole(count));
-        }
-        value.insert("retirement", Value::Object(retirement));
-        let persisted = object([
-            ("checkpoint", Value::String(self.checkpoint.clone())),
-            ("slot", whole(self.captured.slot)),
-            ("session", whole(self.captured.session)),
-            ("capture", whole(self.captured.capture)),
-            ("units", whole(self.captured.units)),
-            ("entries", whole(self.captured.entries)),
-            ("installed", whole(self.persisted_installed)),
-            ("omitted", whole(self.persisted_omitted)),
-        ]);
-        value.insert("persisted", Value::Object(persisted));
-        let mut injection = match self.observed {
-            Observed::Registers { cc, csts } => object([("cc", whole(cc)), ("csts", whole(csts))]),
-            Observed::Killed { signal, pid } => {
-                object([("signal", whole(signal)), ("pid", whole(pid))])
-            }
-        };
-        injection.insert("after", Value::String(self.after.clone()));
-        value.insert("injection", Value::Object(injection));
-        Value::Object(value)
+            ("residuals", Value::Object(object(residuals))),
+            ("retirement", Value::Object(object(retirement))),
+            (
+                "persisted",
+                Value::Object(object([
+                    ("checkpoint", Value::String(self.checkpoint.clone())),
+                    ("slot", whole(self.captured.slot)),
+                    ("session", whole(self.captured.session)),
+                    ("capture", whole(self.captured.capture)),
+                    ("units", whole(self.captured.units)),
+                    ("entries", whole(self.captured.entries)),
+                    ("installed", whole(self.persisted_installed)),
+                    ("omitted", whole(self.persisted_omitted)),
+                ])),
+            ),
+            (
+                "injection",
+                Value::Object(object(observed.into_iter().chain([after]))),
+            ),
+        ]))
     }
 
     pub fn episode(&self) -> &Text {
@@ -355,13 +353,13 @@ pub fn verdicts(
 ) -> Object {
     let m = measurements;
     let sum = |left: u64, right: u64| u128::from(left) + u128::from(right);
-    let after = |line: &Line| lines.injection.position < line.position;
-    let exact = match (injection, &m.observed) {
-        (Injection::ControllerDisable, Observed::Registers { cc, csts }) => {
-            cc & 1 == 0 && csts & 1 == 0
-        }
-        (Injection::Sigkill, Observed::Killed { signal, .. }) => *signal == 9,
-        _ => false,
+    let follows = |line: &Line| lines.injection.position < line.position;
+    let exact = match injection {
+        Injection::ControllerDisable => matches!(
+            m.observed,
+            Observed::Registers { cc, csts } if cc & 1 == 0 && csts & 1 == 0
+        ),
+        Injection::Sigkill => matches!(m.observed, Observed::Killed { signal: 9, .. }),
     };
     let split = if m.damaged_units > 0 { None } else { m.split };
     let served_entry = u64::from(!m.covered_miss);
@@ -380,7 +378,7 @@ pub fn verdicts(
                 ("InjectionObserved", Some(exact)),
                 (
                     "PersistenceWitnessed",
-                    Some(m.checkpoint == m.after && after(&lines.persisted)),
+                    Some(m.checkpoint == m.after && follows(&lines.persisted)),
                 ),
                 (
                     "RestorationDeclared",
@@ -401,7 +399,7 @@ pub fn verdicts(
                     Some(
                         m.checkpoint_session == m.captured.session
                             && m.captured.session < m.session
-                            && after(&lines.retained),
+                            && follows(&lines.retained),
                     ),
                 ),
                 (
@@ -437,7 +435,7 @@ pub fn verdicts(
                     "ResidualsZero",
                     Some(m.residuals.iter().all(|residual| *residual == 0)),
                 ),
-                ("ResidualsAfterTheInjection", Some(after(&lines.residual))),
+                ("ResidualsAfterTheInjection", Some(follows(&lines.residual))),
             ]),
         ),
     ])
