@@ -6320,6 +6320,20 @@ fn a_file_with_crlf_line_ends_and_a_record_with_any_line_ends_read_as_the_commit
         let fed = committed(CATALOG).replace('\n', end);
         assert_eq!(checked(vec![(CATALOG, text(fed))]), expected, "{end:?}");
     }
+    let split = |end: &str| {
+        let attribute = format!("\n#[path = \"fill{end}.rs\"]\nmod fill;\n");
+        checked(vec![(
+            STORAGE,
+            text(source(STORAGE, "\nmod fill;\n", &attribute)),
+        )])
+    };
+    let fed = split("\n");
+    let listed = messages_of(&fed.0, "scope file");
+    assert!(
+        listed.iter().any(|found| found.contains("fill\\n.rs")),
+        "{listed:?}"
+    );
+    assert_eq!(split("\r\n"), fed);
     let broken = |end: &str| checked(vec![(CATALOG, text(format!("{{{end}{end}]")))]);
     let (report, code) = broken("\n");
     assert_eq!(code, 2, "{report:?}");
