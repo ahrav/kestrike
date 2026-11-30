@@ -186,10 +186,11 @@ fn words_agree(ours: &Text, theirs: &Text) -> bool {
 /// For rows without `stated`, the library must match the script's returned list or report a fault that
 /// identifies the missing key or reports a value-kind mismatch. A `stated` row of `fault` requires fault
 /// text containing ` formats a field with ` or ending in `is read by key`. A `stated` row of `words`
-/// requires the library's list to differ from the script's only in the words of an unrecorded input.
+/// requires the library's list to differ from the script's only in the words of an unrecorded input. A
+/// `stated` row of `repr` requires the library to return no reason exactly where the script returns one.
 #[test]
 fn every_row_agrees_with_the_script_or_with_its_stated_difference() {
-    let mut counts = [0_usize; 4];
+    let mut counts = [0_usize; 5];
     for row in rows().iter().map(object) {
         let id = row.get("id").map(text).expect("a row names itself");
         let result = judged(row);
@@ -237,6 +238,10 @@ fn every_row_agrees_with_the_script_or_with_its_stated_difference() {
                 );
                 counts[3] += 1;
             }
+            (Some("repr"), Some(recorded), Ok(reasons)) => {
+                assert_eq!(reasons.is_empty(), !recorded.is_empty(), "{id}");
+                counts[4] += 1;
+            }
             _ => panic!("{id}: {result:?} against {row:?}"),
         }
     }
@@ -281,12 +286,25 @@ const CONTRADICTS: &str = "event 2 names a frontier its observer order contradic
 const ACKNOWLEDGES: &str =
     "role dep acknowledges no readiness the owner role recorded before its start";
 
+/// The formatter preserves U+0378 (unassigned in Unicode 13.0) in recorded arrays. The matcher finds the
+/// chain entry in a detail containing U+0378 and reports it missing in a detail containing the escape.
+#[test]
+fn a_formatted_array_writes_an_unassigned_code_point_as_it_is() {
+    let id = "repr: an unassigned code point in a formatted array, written as";
+    assert!(reasons(&format!("{id} it is"), O).is_empty());
+    assert_eq!(
+        reasons(&format!("{id} its escape"), O),
+        ["the episode lacks a:go <{X}> after the conjunction's earlier entries"]
+    );
+}
+
 #[test]
 fn an_event_that_is_no_object_or_holds_no_integer_ordinal_is_ordered_by_wall_time() {
     for id in [
         "1698: a string among observed",
         "1698: an ordinal that is a float",
         "1698: an absent ordinal",
+        "1698: an event of another role without an integer ordinal",
     ] {
         alone(id, O, "role a orders an event by wall time only");
     }
@@ -307,6 +325,7 @@ fn an_event_of_another_role_profile_or_episode_is_misrouted() {
     ] {
         alone(id, O, "role a carries a misrouted event");
     }
+    assert!(reasons("1701: equal numbers of another kind route an event", O).is_empty());
 }
 
 #[test]
@@ -377,6 +396,17 @@ fn each_state_of_the_kept_events_gives_its_reasons() {
             ("map: neither after nor the kind observed", &[]),
             ("frontier: after removed", &[CONTRADICTS]),
             ("map: a ready event", &[]),
+            (
+                "map: the observed event kept ahead of its case's killed event",
+                &[
+                    "two events claim observer ordinal 1",
+                    "event 1 names a frontier its observer order contradicts",
+                ],
+            ),
+            (
+                "map: a killed event kept ahead of its case's ready event",
+                &["two events claim observer ordinal False"],
+            ),
             ("map: a falsy killed event", &[]),
             ("map: a falsy ready event", &[]),
             ("map: no conjunction", &[]),
@@ -427,6 +457,28 @@ fn each_part_of_a_frontier_gives_its_reason() {
                 &["event 3 names a frontier its observer order contradicts"],
             ),
             ("frontier: both tests hold", &[CONTRADICTS]),
+            (
+                "frontier: the event's own ordinal under its own role",
+                &[CONTRADICTS],
+            ),
+            ("base: conjunction", &[]),
+            (
+                "frontier: after null where an empty frontier holds",
+                &["event 1 names a frontier its observer order contradicts"],
+            ),
+            (
+                "frontier: after an array where an empty frontier holds",
+                &["event 1 names a frontier its observer order contradicts"],
+            ),
+            (
+                "frontier: a contradicting after on an event without kind",
+                &[CONTRADICTS],
+            ),
+            ("base: killed", &[]),
+            (
+                "frontier: a contradicting after on a killed event",
+                &["event 3 names a frontier its observer order contradicts"],
+            ),
             ("frontier: the first test on a later member", &[CONTRADICTS]),
         ],
         O,
@@ -470,6 +522,25 @@ fn each_part_of_a_chain_gives_its_reason() {
             ("chain: the inputs of a later case", &[LACKS_X]),
             ("chain: the inputs of a later case found", &[]),
             ("chain: the inputs of two sections of one role", &[]),
+            (
+                "chain: an empty formatted detail missed by an empty array",
+                &["the episode lacks a:go after the conjunction's earlier entries"],
+            ),
+            (
+                "chain: an empty formatted detail missed by an empty object",
+                &["the episode lacks a:go after the conjunction's earlier entries"],
+            ),
+            ("chain: a truthy name found on an event without kind", &[]),
+            (
+                "chain: a chain that is an object with a key the episode lacks",
+                &["the episode lacks a:gone after the conjunction's earlier entries"],
+            ),
+            ("chain: a second chain from position zero", &[]),
+            ("chain: an event at ordinal zero", &[LACKS_X]),
+            (
+                "chain: an entry the episode lacks behind an unrecorded field",
+                &["the conjunction entry a:go {Y} names input 'Y' role a did not record"],
+            ),
             (
                 "chain: the second chain after a failed first",
                 &[
@@ -709,6 +780,8 @@ fn each_part_of_an_acknowledgement_gives_its_reason() {
         "ack: a dependent section with no entry",
         "ack: a dependent section with no cases",
         "ack: the readiness of a second owner case",
+        "ack: the owner section's episode another",
+        "ack: two readiness ordinals, each acknowledged",
     ];
     let passed_over = [
         "ack: an after role with two sections",
@@ -720,6 +793,7 @@ fn each_part_of_an_acknowledgement_gives_its_reason() {
     let named = [
         ("ack: after true found by a role 1", "the True role"),
         ("ack: a role after itself", "the dep role"),
+        ("ack: after false found by a role 0", "the False role"),
     ];
     let dep2 = "role dep2 acknowledges no readiness the owner role recorded before its start";
     let several: [(&str, &[&str]); 2] = [
@@ -739,7 +813,7 @@ fn each_part_of_an_acknowledgement_gives_its_reason() {
         .filter(|id| !several.iter().any(|(at, _)| at == id))
         .filter(|id| !passed_over.iter().any(|at| id.starts_with(at)))
         .collect::<Vec<_>>();
-    assert_eq!(unmatched.len(), 59);
+    assert_eq!(unmatched.len(), 62);
     for id in &unmatched {
         assert_eq!(reasons(id, A), [ACKNOWLEDGES], "{id}");
     }
@@ -783,7 +857,12 @@ const ITEMS_OF_CASES: &[(&str, &str)] = &[
     ("[5]", "an integer"),
     ("{'k': 1}", "a string"),
 ];
-const CONTAINERS: &[(&str, &str)] = &[("['owner']", "an array"), ("{'owner': 1}", "an object")];
+const CONTAINERS: &[(&str, &str)] = &[
+    ("['owner']", "an array"),
+    ("{'owner': 1}", "an object"),
+    ("[]", "an array"),
+    ("{}", "an object"),
+];
 
 const SITES: &[Site] = &[
     (
@@ -939,7 +1018,17 @@ const SITES: &[Site] = &[
     ),
 ];
 
-const ABSENT: [(&str, &str, &str); 5] = [
+const ABSENT: [(&str, &str, &str); 7] = [
+    (
+        "an earlier kept event without role",
+        O,
+        "observed event 0 holds no `role`",
+    ),
+    (
+        "an empty formatted detail in a detail None",
+        O,
+        "the `detail` of observed event 1: null stands where items are read",
+    ),
     (
         "an event with neither after nor kind",
         O,

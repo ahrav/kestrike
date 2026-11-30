@@ -3,8 +3,10 @@
 //! the reasons a dependent role's acknowledgements match no readiness its `after` role recorded. Each
 //! returns its reasons in order, an empty list where the receipts hold, and reads its arguments alone.
 //!
-//! The functions read a decoded value by Python's rules: an absent member reads as null, or as an empty
-//! list where its items are read, `==` compares integers, floats and booleans by value, and a member of a
+//! The functions read a decoded value by Python's rules. Reading a missing required member returns a
+//! fault. A missing optional member reads as null, as an empty list where its items are read, or as the
+//! empty text for an event's `detail`. `==` compares integers, floats and booleans by value, and a member
+//! of a
 //! container compares by [`same`]. Where Python raises on a value, the function returns a [`Text`] fault
 //! that names the member read and, for a value of the wrong kind, the kind found there.
 //!
@@ -562,9 +564,10 @@ fn chains(profile: &Object, events: &Events<'_>, inputs: &Inputs<'_>) -> Result<
 /// order given.
 ///
 /// A case's events are its `observed` items, then its `killed` and its `ready` where each is truthy. The
-/// first reasons name each event that is no object or holds no integer `ordinal`, each event whose
-/// `role`, `profile` and `episode` differ from its section's, and each event unequal to the event kept
-/// under its ordinal, in the order of the sections, cases and events. Then comes one reason for each kept
+/// first reasons name each event that is no object or whose `ordinal` is neither an integer nor a boolean,
+/// each event one of whose `role`, `profile` and `episode` differs from its section's, and each event
+/// unequal to the event kept under its ordinal, where a boolean stands under 0 or 1, in the order of the
+/// sections, cases and events. Then comes one reason for each kept
 /// event whose frontier contradicts the order, in the order its ordinal first appeared, and at most one
 /// reason for each chain.
 ///
@@ -681,6 +684,12 @@ fn acknowledged(
 /// predecessor, and one of whose cases acknowledges no readiness the predecessor recorded before the
 /// case's start. `by_role` holds each role's value with its sections, in first-seen order, under keys that
 /// differ by [`same`]; the first pair whose key matches a role decides its sections.
+///
+/// A case acknowledges a readiness where its `ack` and `start` and the predecessor case's `start` and
+/// `ready` each hold their kind, the profile's name, their role, their case's `id` and the dependent
+/// section's `episode`, every ordinal is an integer and no boolean, `acknowledges` is the `ready` ordinal,
+/// and the ordinals rise strictly from the predecessor's `start` through `ready` and `ack` to the case's
+/// `start`.
 ///
 /// # Errors
 ///
