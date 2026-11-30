@@ -420,6 +420,9 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
 
 impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
     fn prepare(&mut self, request: Request) {
+        if request.op != Op::Get {
+            self.retire();
+        }
         if request.op == Op::Fill
             && let Some(class) = self.classes.get(request.class)
         {
