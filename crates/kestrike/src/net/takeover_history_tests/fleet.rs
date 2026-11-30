@@ -1407,7 +1407,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v67-fleet-blockers";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v68-wait-exit-places";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1467,8 +1467,8 @@ pub(crate) struct ShardReport {
     pub(crate) reports: usize,
     /// The reads and the writes of each view period of the shard's standby wait, in period order.
     pub(crate) waits: Vec<(u64, u64)>,
-    /// The exit of each view period of the shard's standby wait that ended other than `Exit::Stopped`.
-    pub(crate) wait_exits: Vec<String>,
+    /// Each view period of the shard's standby wait that ended other than `Exit::Stopped`, in period order.
+    pub(crate) wait_exits: Vec<owners::WaitExit>,
     /// Each standby period of the shard that ended at an exit the fleet does not model ([`owners::Wait::models`]),
     /// with the kind of its period, in period order.
     pub(crate) unmodeled_waits: Vec<String>,
@@ -2503,8 +2503,8 @@ struct Cell {
     waited: std::collections::BTreeMap<Key, u64>,
     /// The reads and the writes of each view period of the shard's standby wait, in period order.
     waits: Vec<(u64, u64)>,
-    /// The exit of each view period of the shard's standby wait that ended other than `Exit::Stopped`.
-    wait_exits: Vec<String>,
+    /// Each view period of the shard's standby wait that ended other than `Exit::Stopped`, in period order.
+    wait_exits: Vec<owners::WaitExit>,
     /// Each standby period of the shard that ended at an exit the fleet does not model, with its period's kind.
     unmodeled_waits: Vec<String>,
     /// Which process waits as the shard's standby, and at what target: the member, and the target and active volume of

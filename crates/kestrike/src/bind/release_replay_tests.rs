@@ -1,0 +1,144 @@
+//! The network configuration a release replays onto the returned ENI.
+//!
+//! Release replays the captured MTU, link state, address multiset with
+//! broadcast, metric and noprefixroute, and main-table routes in that order
+//! onto the returned device.
+//!
+//! The test binds the fixture's ENI alone (no volume) over the fixture host
+//! and its fake kernel, releases it, and compares the fake kernel's command
+//! log of the release with the configuration the bind captured. It computes
+//! what it saw into plain values, lets the binder and the fixture go, and
+//! asserts last.
+
+use super::binder::BindError;
+use super::binder_tests::{bind_eni, new_binder};
+use super::eni::NetState;
+use super::fixture::{ENS6_ADDRESS, FakeMetadata, Fixture};
+
+const SHOW_ADDR: &str = "ip -4 -o addr show dev ens6";
+
+/// What one bind and release showed: the configuration the bind recorded
+/// and every command line the fake kernel ran during the release, in order.
+struct Seen {
+    captured: Option<NetState>,
+    bound: Result<(), String>,
+    released: Result<(), String>,
+    replay: Vec<String>,
+}
+
+/// Binds the fixture's ENI alone after `prepare` shaped the fixture and the
+/// fake kernel's listings, then releases it, and returns what both showed.
+/// Nothing here asserts on the behavior under test.
+fn bind_then_release(prepare: impl FnOnce(&Fixture, &super::fixture::FakeKernel)) -> Seen {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    prepare(&fixture, &binder.kernel);
+    let bound = bind_eni(&binder, None, &FakeMetadata::new());
+    let captured = bound
+        .as_ref()
+        .ok()
+        .and_then(|mappings| mappings.eni.as_ref())
+        .map(|binding| binding.net.clone());
+    let bound = bound.map(drop).map_err(describe);
+    binder.kernel.runs.borrow_mut().clear();
+    let released = binder.release(&[]).map_err(describe);
+    let replay = binder.kernel.runs.borrow().clone();
+    drop(binder);
+    drop(fixture);
+    Seen {
+        captured,
+        bound,
+        released,
+        replay,
+    }
+}
+
+fn describe(error: BindError) -> String {
+    format!("{error:?}")
+}
+
+/// The replay is the record's, not a fixed text: for a link that was down
+/// and three addresses, all three with broadcast address 10.0.1.255, release
+/// runs one `addr replace` per recorded address whose words between
+/// `replace` and `dev` are the recorded entry, after the MTU and the `down`
+/// link command and before the first route.
+#[test]
+fn release_replays_the_recorded_multiset_after_a_down_link() {
+    let seen = bind_then_release(|fixture, kernel| {
+        fixture.file("sys/class/net/ens6/flags", "0x1002\n");
+        kernel.outputs.borrow_mut().insert(
+            SHOW_ADDR.into(),
+            Some(format!(
+                "{ENS6_ADDRESS}3: ens6    inet 10.0.1.6/24 brd 10.0.1.255 scope global secondary noprefixroute ens6\n\
+                 3: ens6    inet 10.0.1.7/24 metric 77 brd 10.0.1.255 scope global secondary noprefixroute ens6\n"
+            )),
+        );
+    });
+
+    assert_eq!(seen.bound, Ok(()), "premise: the ENI-only bind succeeds");
+    let captured = seen
+        .captured
+        .expect("premise: the bind records the ENI's configuration");
+    assert!(!captured.up, "premise: the bind captured the link as down");
+    assert_eq!(
+        captured.addresses.len(),
+        3,
+        "premise: the bind captured three addresses"
+    );
+    assert!(
+        captured
+            .addresses
+            .iter()
+            .all(|address| address.contains(" brd 10.0.1.255"))
+            && captured
+                .addresses
+                .iter()
+                .any(|address| address.contains(" metric 1003"))
+            && captured
+                .addresses
+                .iter()
+                .any(|address| address.ends_with(" metric 77 noprefixroute")),
+        "premise: the captured addresses carry a broadcast address, a metric and noprefixroute: {:?}",
+        captured.addresses
+    );
+    assert_eq!(seen.released, Ok(()), "release succeeds");
+
+    let mut expected = vec![
+        "ip -o link show".to_owned(),
+        format!("ip link set dev if6 mtu {}", captured.mtu),
+        "ip link set dev if6 down".to_owned(),
+    ];
+    expected.extend(
+        captured
+            .addresses
+            .iter()
+            .map(|address| format!("ip addr replace {address} dev if6")),
+    );
+    let addresses_end = expected.len();
+    assert!(
+        seen.replay.len() >= addresses_end,
+        "release runs the MTU, link and address commands: {:?}",
+        seen.replay
+    );
+    assert_eq!(
+        seen.replay[..addresses_end],
+        expected[..],
+        "release replays the MTU, the down link and every recorded address with its attributes, in that order"
+    );
+    let mut routes: Vec<String> = seen.replay[addresses_end..]
+        .iter()
+        .map(|line| {
+            line.strip_prefix("ip route replace ")
+                .and_then(|route| route.strip_suffix(" dev if6"))
+                .unwrap_or(line)
+                .to_owned()
+        })
+        .collect();
+    let mut recorded = captured.routes.clone();
+    routes.sort();
+    recorded.sort();
+    assert_eq!(
+        routes, recorded,
+        "after the addresses release replays the recorded routes and nothing else"
+    );
+}

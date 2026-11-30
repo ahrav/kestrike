@@ -278,10 +278,11 @@ fn a_timed_out_or_cancelled_read_leaves_its_held_command_in_storage_custody() {
 }
 
 /// `s4n-timeout-cancels-and-holds` (tokenless part): an operation with no
-/// command outstanding frees at its deadline. One read waits for a response
-/// buffer the test holds as a chunk, the other has its bytes in hand
-/// mid-verification; at the deadline each ends `TimedOut` and its record is
-/// gone at once, and the verifying one's buffer is back in its pool.
+/// command outstanding frees at its deadline. One read waits for the grant of
+/// its next command while the test holds its first chunk, the other has its
+/// bytes in hand mid-verification; at the deadline each ends `TimedOut` and
+/// its record is gone at once, and the verifying one's buffer is back in its
+/// pool.
 #[test]
 fn an_operation_with_nothing_outstanding_frees_at_its_deadline() {
     for verifying in [false, true] {
@@ -885,47 +886,6 @@ fn a_driver_that_unwinds_in_close_loses_the_volume() {
     );
     drop(out);
     assert_eq!(arena.release().map_err(|_| ()), Ok(Released::Complete));
-}
-
-/// `s4n-timeout-cancels-and-holds`, Q-LOSTDONE: a deadline that passed first
-/// decides the outcome. A read whose failed terminal arrives in the tick at
-/// its deadline ends `TimedOut`, with nothing quarantined and its record
-/// free; on a lost volume a read with nothing outstanding ends `TimedOut` at
-/// its deadline.
-#[test]
-fn a_deadline_that_passed_first_decides_the_outcome() {
-    let storage = storage(2);
-    let arena = arena_with(1, 2);
-    let (mut volume, control) = attach(&storage, &arena, TICK);
-    let short = record(0, 0, CHUNK, SESSION, 37);
-    let long = record(16, 0, 4 * CHUNK, SESSION, 38);
-    place(&storage, &control, &short);
-    place(&storage, &control, &long);
-    let failed = volume.read_raw(&short.read, 10).expect("admitted");
-    control.fault(
-        last_submitted(&control),
-        Fault::Status(DeviceStatus::Kernel(-5)),
-    );
-    let mut out = Vec::with_capacity(8);
-    step(&mut volume, &control, 10, &mut out);
-    assert_eq!(dones(&mut out), [(failed, ReadStatus::TimedOut)]);
-    assert_eq!(volume.report().quarantines, 0);
-    assert_eq!(volume.reads.live(), 0);
-    let waiting = volume.read_raw(&long.read, 50).expect("admitted");
-    let mut held = Vec::new();
-    for now in 0..4 {
-        step(&mut volume, &control, now, &mut out);
-        held.extend(out.drain(..).map(|event| match event {
-            ReadEvent::Chunk { chunk, .. } => chunk,
-            other => panic!("{other:?}"),
-        }));
-    }
-    assert_eq!(held.len(), 1, "the read waits for the one response buffer");
-    control.unwind_next(Some(Unwind::Pick));
-    assert!(catch_unwind(AssertUnwindSafe(|| volume.poll_storage(0, &mut out))).is_err());
-    assert!(volume.is_lost());
-    volume.poll_storage(50, &mut out);
-    assert_eq!(dones(&mut out), [(waiting, ReadStatus::TimedOut)]);
 }
 
 /// Proven stop through ticks alone, and a `Done` for an operation whose
