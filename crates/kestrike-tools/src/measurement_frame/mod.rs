@@ -1,7 +1,9 @@
 //! The rules over the warm-recovery measurement records.
 
 mod campaign;
+mod cell;
 pub(crate) mod child;
+mod columns;
 mod comparison;
 mod declarations;
 #[cfg(test)]
@@ -43,6 +45,8 @@ mod vocabulary;
 
 pub use crate::hit_gate::{Kind, Refusal};
 pub use campaign::{admit_hosts, campaign_id, check_shape, is_revision, registration};
+pub use cell::{Summarized, judge_cell, platform_problem};
+pub use columns::{columns, frame_gaps, hardware_gaps, identity_values};
 pub use comparison::check_comparison;
 pub use declarations::python_declarations;
 pub use floors::floor_kind;
