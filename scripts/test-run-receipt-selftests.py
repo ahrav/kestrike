@@ -179,13 +179,14 @@ class ReceiptRunner(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("1 selected; 1 completed; 0 failed", result.stdout)
 
-    def test_worker_count_is_positive_and_capped_at_four(self):
-        for workers in ("0", "-1", "5", "many"):
+    def test_worker_count_is_positive_and_capped_at_eight(self):
+        for workers in ("0", "-1", "9", "many"):
             with self.subTest(workers=workers):
                 result = self.run_script("--workers", workers)
                 self.assertEqual(result.returncode, 2)
-                self.assertIn("workers must be an integer from 1 to 4", result.stderr)
-        for available, expected in ((1, 1), (2, 2), (64, 4)):
+                self.assertIn("workers must be an integer from 1 to 8", result.stderr)
+        self.assertEqual([runner.worker_count(value) for value in ("1", "8")], [1, 8])
+        for available, expected in ((1, 1), (2, 2), (8, 8), (64, 8)):
             with mock.patch.object(runner.os, "sched_getaffinity", return_value=set(range(available))):
                 self.assertEqual(runner.default_workers(), expected)
 

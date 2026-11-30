@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run receipt self-tests with at most four concurrent cases and ordered output."""
+"""Run receipt self-tests with at most eight concurrent cases and ordered output."""
 
 import argparse
 import contextlib
@@ -16,7 +16,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MAX_WORKERS = 4
+MAX_WORKERS = 8
+WORKERS_MESSAGE = f"workers must be an integer from 1 to {MAX_WORKERS}"
 
 
 def discover(script):
@@ -134,9 +135,9 @@ def worker_count(value):
     try:
         count = int(value)
     except ValueError as error:
-        raise argparse.ArgumentTypeError("workers must be an integer from 1 to 4") from error
+        raise argparse.ArgumentTypeError(WORKERS_MESSAGE) from error
     if not 1 <= count <= MAX_WORKERS:
-        raise argparse.ArgumentTypeError("workers must be an integer from 1 to 4")
+        raise argparse.ArgumentTypeError(WORKERS_MESSAGE)
     return count
 
 
