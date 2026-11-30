@@ -310,6 +310,38 @@ fn a_start_reads_its_token_in_the_directory_it_made() {
     assert!(start.taken());
 }
 
+#[test]
+fn a_start_holds_a_directory_and_no_other_entry_at_its_path() {
+    let place = Removed::new("held");
+    let (file, link, fifo) = (
+        place.0.join("file"),
+        place.0.join("link"),
+        place.0.join("fifo"),
+    );
+    fs::File::create_new(&file).expect("the file is made");
+    std::os::unix::fs::symlink(&place.0, &link).expect("the link is made");
+    let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes())
+        .expect("a scratch path holds no NUL");
+    // SAFETY: `mkfifo` reads the NUL-terminated path, which outlives the call.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+    for refused in [file, link, fifo] {
+        let asked = refused.clone();
+        let ended = within(Duration::from_secs(60), move || {
+            std::panic::catch_unwind(|| Own::of(&asked)).map(drop)
+        });
+        let payload = ended.expect_err("an entry that is no directory is refused");
+        let message = payload
+            .downcast_ref::<String>()
+            .expect("the panic carries a formatted message");
+        assert!(
+            message.starts_with(&format!("{}: ", refused.display())),
+            "{message}"
+        );
+    }
+    assert!(Own::of(&place.0).stands_at(&place.0));
+}
+
 fn within<T: Send + 'static>(limit: Duration, call: impl FnOnce() -> T + Send + 'static) -> T {
     let (sent, answer) = std::sync::mpsc::channel();
     std::thread::spawn(move || sent.send(call()));
