@@ -32,12 +32,7 @@ fn argv(
     path: &std::path::Path,
     fleet_state: &std::path::Path,
 ) -> Result<Vec<OsString>, Error> {
-    let first = if target.kind == HardwareKind::Episode {
-        "bash"
-    } else {
-        "python3"
-    };
-    let mut argv: Vec<OsString> = vec![first.into()];
+    let mut argv: Vec<OsString> = Vec::new();
     let artifacts = path.join("artifacts");
     let observer = path.join("observer");
     let grace = target.grace.as_secs_f64().to_string();
@@ -46,6 +41,7 @@ fn argv(
             let snapshot = path.join("episode-manifest.json");
             let state = fleet_state.to_path_buf();
             argv.extend([
+                "python3".into(),
                 target.lane.clone().into(),
                 "fleet".into(),
                 "--episode-manifest".into(),
@@ -61,6 +57,7 @@ fn argv(
         HardwareKind::Episode => {
             let lane = super::target::quoted_lane(&target.lane)?;
             argv.extend([
+                "bash".into(),
                 target.fis.clone().into(),
                 "fis-controller".into(),
                 "episode".into(),
@@ -96,6 +93,7 @@ fn argv(
         }
         HardwareKind::Sweep => {
             argv.extend([
+                "python3".into(),
                 target.lane.clone().into(),
                 "sweep".into(),
                 "--manifest".into(),

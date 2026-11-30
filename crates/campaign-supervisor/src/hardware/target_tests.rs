@@ -83,6 +83,10 @@ fn fis_defaults_to_900_seconds_and_accepts_override() {
         Target::parse(&args).unwrap().grace,
         Duration::from_secs(900)
     );
+    assert_eq!(
+        Target::parse(&args).unwrap().fis,
+        std::env::current_dir().unwrap().join("scripts/tool.sh")
+    );
     args.values.insert("--grace".into(), "3".into());
     assert_eq!(Target::parse(&args).unwrap().grace, Duration::from_secs(3));
 }
