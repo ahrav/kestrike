@@ -32,6 +32,28 @@ pub(crate) enum Outcome {
     Error,
 }
 
+impl Op {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Get => "get",
+            Self::Fill => "fill",
+            Self::Invalidate => "invalidate",
+        }
+    }
+}
+
+impl Outcome {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Hit => "hit",
+            Self::Miss => "miss",
+            Self::Acked => "acked",
+            Self::Refused => "refused",
+            Self::Error => "error",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Class {
     pub(crate) metadata: usize,
@@ -46,7 +68,7 @@ pub(crate) struct Request {
     pub(crate) class: usize,
 }
 
-/// The owner seam's operations: `start` begins one or returns its outcome at once, and `step` runs the device and the volume once and reports each operation that ended.
+/// `start` begins an operation or returns its outcome at once. If `start` returns `None`, `step` on the same instance reports completion under the id passed to `start`.
 pub(crate) trait Ops {
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome>;
 
@@ -118,6 +140,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         seed: u64,
         classes: &'t [Class],
     ) -> Option<Self> {
+        let storage = tenure.storage;
+        let fits = |class: &Class| {
+            let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
+            !matches!(decision, Decision::Ineligible(_))
+        };
+        classes.iter().all(fits).then_some(())?;
         Some(Self {
             rig,
             dir,
@@ -148,7 +176,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
 
     fn retire(&mut self) -> bool {
         if !self.marks.retired {
-            self.marks.retired = super::state::remove(self.dir, super::state::OWNER).is_ok();
+            self.marks.retired = super::state::retire(self.dir, super::state::OWNER).is_ok();
         }
         self.marks.retired
     }
@@ -202,13 +230,14 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             Err(_) => return Some(Outcome::Error),
         };
         let (metadata, body) = (Some(class.metadata), Some(class.body));
-        self.departed = true;
         let Decision::Admit(admitted) = self.storage.decide_admission(metadata, body) else {
+            self.departed = true;
             return Some(Outcome::Refused);
         };
-        match attempt.reserve_storage(admitted, metadata, body, TRIES, &mut budget()) {
+        let reserved = attempt.reserve_storage(admitted, metadata, body, TRIES, &mut budget());
+        self.departed |= reserved.is_err();
+        match reserved {
             Ok(fill) => {
-                self.departed = false;
                 self.fills.push(Filling {
                     id,
                     fill,
@@ -374,6 +403,8 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         self.deliver(ended);
         self.advance(ended);
         self.reclaim();
+        let _ = self.storage.certify(&mut budget());
+        let _ = self.storage.service(&mut budget());
         if self.volume.journal_settled() && !self.settling.is_empty() {
             let outcome = if self.retire() {
                 Outcome::Acked

@@ -52,7 +52,7 @@ fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key)?.as_str().map(str::to_owned)
 }
 
-fn row(line: &str, name: &str, due_us: Option<u64>) -> Option<Row> {
+fn row(line: &str, section: Section, due_us: Option<u64>) -> Option<Row> {
     let closed = due_us.is_none();
     let value: Value = serde_json::from_str(line).ok()?;
     let [offset, op, key, class, version] = value.as_array()?.as_slice() else {
@@ -68,7 +68,7 @@ fn row(line: &str, name: &str, due_us: Option<u64>) -> Option<Row> {
         "get" => Op::Get,
         _ => return None,
     };
-    if (op == Op::Fill) != (name == "load") {
+    if (op == Op::Fill) != (section == Section::Load) {
         return None;
     }
     let request = Request {
@@ -86,6 +86,70 @@ fn row(line: &str, name: &str, due_us: Option<u64>) -> Option<Row> {
         request.version
     );
     (written == line).then_some(Row { offset_us, request })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Load,
+    Open,
+    Saturation { load_rows: u64 },
+}
+
+fn section<'l>(
+    lines: &mut impl Iterator<Item = (usize, &'l str)>,
+    section: Section,
+) -> Result<(Vec<Row>, u64), String> {
+    let name = match section {
+        Section::Load => "load",
+        Section::Open => "open",
+        Section::Saturation { .. } => "saturation",
+    };
+    let (at, line) = lines
+        .next()
+        .ok_or_else(|| format!("section {name} is absent"))?;
+    let refused = || format!("line {at}: the opening of section {name}");
+    let value: Value = serde_json::from_str(line).map_err(|_| refused())?;
+    let rows = (value.get("rows").and_then(Value::as_u64)).ok_or_else(refused)?;
+    let (rate, written) = if section == Section::Open {
+        let rate = (value.get("rate").and_then(Value::as_u64))
+            .filter(|&rate| rate > 0)
+            .ok_or_else(refused)?;
+        let written = format!("{{\"section\":\"{name}\",\"rows\":{rows},\"rate\":{rate}}}");
+        (rate, written)
+    } else {
+        (0, format!("{{\"section\":\"{name}\",\"rows\":{rows}}}"))
+    };
+    let sized = match section {
+        Section::Saturation { load_rows } => rows == load_rows,
+        Section::Load | Section::Open => true,
+    };
+    if written != line || !sized {
+        return Err(refused());
+    }
+    let mut read = Vec::new();
+    for index in 0..rows {
+        let (at, line) = lines
+            .next()
+            .ok_or_else(|| format!("section {name} is short"))?;
+        let unread = || format!("line {at}: a row");
+        let due_us = match section {
+            Section::Open => {
+                let due = u128::from(index) * 1_000_000 / u128::from(rate);
+                Some(u64::try_from(due).map_err(|_| unread())?)
+            }
+            Section::Load | Section::Saturation { .. } => None,
+        };
+        let keyed = |key: u64| match section {
+            Section::Load => key == index,
+            Section::Open => true,
+            Section::Saturation { load_rows } => key < load_rows,
+        };
+        let row = row(line, section, due_us)
+            .filter(|row| keyed(row.request.key))
+            .ok_or_else(unread)?;
+        read.push(row);
+    }
+    Ok((read, rate))
 }
 
 impl Tape {
@@ -112,62 +176,19 @@ impl Tape {
             })
             .filter(|header| header.line() == first)
             .ok_or("line 1: the tape's header")?;
-        let mut tape = Self {
-            header,
-            load: Vec::new(),
-            open: Vec::new(),
-            rate: 0,
-            saturation: Vec::new(),
-        };
-        for name in ["load", "open", "saturation"] {
-            let (at, line) = lines
-                .next()
-                .ok_or_else(|| format!("section {name} is absent"))?;
-            let refused = || format!("line {at}: the opening of section {name}");
-            let value: Value = serde_json::from_str(line).map_err(|_| refused())?;
-            let rows = (value.get("rows").and_then(Value::as_u64)).ok_or_else(refused)?;
-            let rate = value.get("rate").and_then(Value::as_u64);
-            let written = match rate.filter(|_| name == "open") {
-                Some(rate) => format!("{{\"section\":\"{name}\",\"rows\":{rows},\"rate\":{rate}}}"),
-                None => format!("{{\"section\":\"{name}\",\"rows\":{rows}}}"),
-            };
-            let population = tape.load.len() as u64;
-            if written != line
-                || (name == "open") != rate.is_some_and(|rate| rate > 0)
-                || (name == "saturation" && rows != population)
-            {
-                return Err(refused());
-            }
-            let mut section = Vec::new();
-            for index in 0..rows {
-                let (at, line) = lines
-                    .next()
-                    .ok_or_else(|| format!("section {name} is short"))?;
-                let due_us = rate.filter(|_| name == "open").map(|rate| {
-                    let due = u128::from(index) * 1_000_000 / u128::from(rate);
-                    u64::try_from(due).ok()
-                });
-                let keyed = |key: u64| match name {
-                    "load" => key == index,
-                    "saturation" => key < population,
-                    _ => true,
-                };
-                let read = (due_us.is_none_or(|due| due.is_some()))
-                    .then(|| row(line, name, due_us.flatten()))
-                    .flatten()
-                    .filter(|row| keyed(row.request.key))
-                    .ok_or_else(|| format!("line {at}: a row"))?;
-                section.push(read);
-            }
-            match name {
-                "load" => tape.load = section,
-                "open" => (tape.open, tape.rate) = (section, rate.unwrap_or(0)),
-                _ => tape.saturation = section,
-            }
-        }
+        let (load, _) = section(&mut lines, Section::Load)?;
+        let (open, rate) = section(&mut lines, Section::Open)?;
+        let load_rows = load.len() as u64;
+        let (saturation, _) = section(&mut lines, Section::Saturation { load_rows })?;
         match lines.next() {
             Some((at, _)) => Err(format!("line {at}: a line behind the last section")),
-            None => Ok(tape),
+            None => Ok(Self {
+                header,
+                load,
+                open,
+                rate,
+                saturation,
+            }),
         }
     }
 }
