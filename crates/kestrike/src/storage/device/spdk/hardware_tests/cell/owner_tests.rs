@@ -554,3 +554,32 @@ fn a_tenure_holds_as_many_fills_in_flight_as_its_concurrency() {
     assert_eq!(hits, [Outcome::Hit; 8]);
     stop(&mut rig, tenure).unwrap();
 }
+
+#[test]
+fn a_fill_that_failed_returns_its_record_at_the_next_poll() {
+    let narrow = Shape { keys: 2, ..shape() };
+    let scratch = Scratch::new();
+    let arena = narrow.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, narrow.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &narrow, &storages);
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let fills: Vec<_> = (0..12).map(|key| request(Op::Fill, key)).collect();
+    let ended = drive(&mut rig, scratch.path(), &mut tenure, &fills);
+    let refused = ended.iter().filter(|&&outcome| outcome == Outcome::Refused);
+    assert!(refused.count() > narrow.concurrency as usize, "{ended:?}");
+    assert!(ended.contains(&Outcome::Acked), "{ended:?}");
+    let mut ops = Local::new(&mut rig, scratch.path(), &mut tenure, SEED, &narrow.classes).unwrap();
+    ops.step(&mut Vec::new());
+    drop(ops);
+    for key in 20..20 + u64::from(narrow.concurrency) {
+        let granted = tenure.storage.begin_fill(
+            &super::ops::key_bytes(key),
+            crate::storage::CacheVersion(1),
+            super::ops::TRIES,
+            &mut super::ops::budget(),
+        );
+        assert!(granted.is_ok(), "key {key}: {:?}", granted.err());
+    }
+    stop(&mut rig, tenure).unwrap();
+}
