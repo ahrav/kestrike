@@ -688,6 +688,29 @@ fn a_run_past_its_limit_is_cut_in_its_phase() {
 }
 
 #[test]
+fn a_plan_of_no_slot_is_refused_ahead_of_the_first_clock_reading() {
+    let mut plan = plan();
+    plan.shape.concurrency = 0;
+    let scratch = Scratch::new();
+    state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+    let tape = Tape::parse(TAPE).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
+    rig.media.borrow_mut().fill(MARKER);
+    let mut readings = 0;
+    let ran = five_phases(&mut rig, scratch.path(), &plan, &tape, || {
+        readings += 1;
+        Some(FIRST_US)
+    });
+    assert_eq!(ran.cut.as_deref(), Some("concurrency"));
+    assert_eq!(readings, 0);
+    assert!(ran.opens.is_empty() && ran.samples.text().is_empty());
+    assert!(rig.media.borrow().iter().all(|&byte| byte == MARKER));
+    let owner = state::read(scratch.path(), state::OWNER).unwrap();
+    assert!(owner.is_some());
+}
+
+#[test]
 fn a_tape_short_of_the_plan_is_refused_ahead_of_the_first_zero() {
     let mut short = Tape::parse(TAPE).unwrap();
     short.open.truncate(3);

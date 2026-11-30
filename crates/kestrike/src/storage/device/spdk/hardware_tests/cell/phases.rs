@@ -1,5 +1,6 @@
 //! The five phases of a measured run (load, steady, saturation, restart, refill) through the one timed loop.
 
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use super::ops::Local;
@@ -34,7 +35,6 @@ pub(crate) struct Ran {
 
 #[derive(Clone, Copy, Default)]
 struct Span {
-    until_us: Option<u64>,
     cap_us: Option<u64>,
     filling: bool,
 }
@@ -44,6 +44,7 @@ struct Runner<'r, 'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> {
     dir: &'r Path,
     plan: &'r Plan,
     tape: &'r Tape,
+    slots: NonZeroUsize,
     clock: C,
     marker: std::marker::PhantomData<&'a ()>,
 }
@@ -141,8 +142,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             _ => (limit_us, "limit"),
         };
         let bounds = Bounds {
-            concurrency: shape.concurrency as usize,
-            until_us: span.until_us,
+            concurrency: self.slots,
             cut_us,
             cut,
             filling: span.filling,
@@ -186,7 +186,6 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             return Err(Cut::new("tape"));
         }
         let steady = (plan.rate * plan.steady_s) as usize;
-        let closed = Mode::Closed { cycle: false };
         let fill = Span {
             filling: true,
             ..Span::default()
@@ -197,21 +196,20 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let storages = Storages::default();
         let (tenure, _) = self.open(&storages, opens, None)?;
         let (tenure, _) = self.begin(tenure, "load", samples)?;
-        let tenure = self.timed(tenure, &tape.load, closed, fill, samples)?;
+        let tenure = self.timed(tenure, &tape.load, Mode::Closed, fill, samples)?;
 
         let (tenure, begin_us) = self.begin(tenure, "steady", samples)?;
         let rows = &tape.open[..steady];
-        let open = Mode::Open { begin_us };
+        let open = Mode::Open {
+            begin_us,
+            until_us: None,
+        };
         let tenure = self.timed(tenure, rows, open, Span::default(), samples)?;
 
         let (tenure, begin_us) = self.begin(tenure, "saturation", samples)?;
-        let (tenure, until) = self.live(tenure, after(begin_us, plan.saturation_s))?;
-        let cycle = Mode::Closed { cycle: true };
-        let span = Span {
-            until_us: Some(until),
-            ..Span::default()
-        };
-        let tenure = self.timed(tenure, &tape.saturation, cycle, span, samples)?;
+        let (tenure, until_us) = self.live(tenure, after(begin_us, plan.saturation_s))?;
+        let cycle = Mode::Cycle { until_us };
+        let tenure = self.timed(tenure, &tape.saturation, cycle, Span::default(), samples)?;
         clean_stop(self.rig, self.dir, &plan.shape, tenure)?;
         drop(storages);
 
@@ -223,12 +221,9 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let (tenure, until) = self.live(tenure, after(command_us, plan.restart_span_s))?;
         let replay = Mode::Open {
             begin_us: command_us,
-        };
-        let span = Span {
             until_us: Some(until),
-            ..Span::default()
         };
-        let tenure = self.timed(tenure, &tape.open, replay, span, samples)?;
+        let tenure = self.timed(tenure, &tape.open, replay, Span::default(), samples)?;
         stop(self.rig, tenure)?;
         drop(storages);
 
@@ -244,7 +239,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             cap_us: Some(cap),
             ..fill
         };
-        let tenure = self.timed(tenure, &tape.load, closed, span, samples)?;
+        let tenure = self.timed(tenure, &tape.load, Mode::Closed, span, samples)?;
         stop(self.rig, tenure)?;
         self.now().map(|_| ())
     }
@@ -260,11 +255,19 @@ pub(crate) fn five_phases<'a, R: CellRig<'a>>(
 ) -> Ran {
     let mut samples = Samples::bounded(plan.samples_limit);
     let mut opens = Vec::new();
+    let Some(slots) = NonZeroUsize::new(plan.shape.concurrency as usize) else {
+        return Ran {
+            samples,
+            opens,
+            cut: Some("concurrency".to_owned()),
+        };
+    };
     let mut runner = Runner {
         rig,
         dir,
         plan,
         tape,
+        slots,
         clock,
         marker: std::marker::PhantomData,
     };

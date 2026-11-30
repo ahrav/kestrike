@@ -1,6 +1,7 @@
 //! The timed loop over scripted operations and a counting clock: intended times, slots, ends and cuts.
 
 use std::cell::Cell;
+use std::num::NonZeroUsize;
 use std::rc::Rc;
 
 use super::ops::{Class, Op, Ops, Outcome, Request};
@@ -124,10 +125,9 @@ fn stepped(rows: &[Row], mode: Mode, bounds: Bounds, filled: &[u64], first_us: u
     drive(rows, mode, bounds, filled, (first_us, 0, 100))
 }
 
-fn bounds(concurrency: usize, until_us: Option<u64>) -> Bounds {
+fn bounds(concurrency: usize) -> Bounds {
     Bounds {
-        concurrency,
-        until_us,
+        concurrency: NonZeroUsize::new(concurrency).expect("a slot"),
         cut_us: 1_000_000,
         cut: "limit",
         filling: false,
@@ -142,7 +142,15 @@ fn an_open_row_keeps_its_intended_time_and_a_miss_is_answered_by_a_fill() {
         row(Some(500), Op::Get, 9),
         row(Some(900), Op::Get, 9),
     ];
-    let (ended, samples, _) = ran(&rows, Mode::Open { begin_us: 2_000 }, bounds(2, None), &[1]);
+    let (ended, samples, _) = ran(
+        &rows,
+        Mode::Open {
+            begin_us: 2_000,
+            until_us: None,
+        },
+        bounds(2),
+        &[1],
+    );
     assert_eq!(ended, Ok(()));
     let read: Vec<_> = (samples.iter())
         .map(|sample| (sample.intended_us, sample.op, sample.key, sample.outcome))
@@ -170,7 +178,7 @@ fn an_open_row_keeps_its_intended_time_and_a_miss_is_answered_by_a_fill() {
 #[test]
 fn a_closed_loop_fills_its_slots_and_a_cycle_ends_at_its_instant() {
     let rows: Vec<Row> = (0..7).map(|key| row(None, Op::Fill, key)).collect();
-    let (ended, samples, most) = ran(&rows, Mode::Closed { cycle: false }, bounds(3, None), &[]);
+    let (ended, samples, most) = ran(&rows, Mode::Closed, bounds(3), &[]);
     assert_eq!((ended, samples.len(), most), (Ok(()), 7, 3));
     assert!(
         samples
@@ -179,12 +187,7 @@ fn a_closed_loop_fills_its_slots_and_a_cycle_ends_at_its_instant() {
     );
 
     let gets = [row(None, Op::Get, 0), row(None, Op::Get, 1)];
-    let (ended, samples, most) = ran(
-        &gets,
-        Mode::Closed { cycle: true },
-        bounds(2, Some(1_500)),
-        &[0, 1],
-    );
+    let (ended, samples, most) = ran(&gets, Mode::Cycle { until_us: 1_500 }, bounds(2), &[0, 1]);
     assert_eq!((ended, most), (Ok(()), 2));
     assert!(samples.len() > gets.len(), "the section repeats");
     assert!(samples.iter().all(|sample| sample.start_us < 1_500));
@@ -198,8 +201,8 @@ fn a_closed_loop_fills_its_slots_and_a_cycle_ends_at_its_instant() {
 
     let (ended, samples, _) = stepped(
         &gets,
-        Mode::Closed { cycle: true },
-        bounds(2, Some(2_500)),
+        Mode::Cycle { until_us: 2_500 },
+        bounds(2),
         &[0, 1],
         1_000,
     );
@@ -217,8 +220,11 @@ fn a_closed_loop_fills_its_slots_and_a_cycle_ends_at_its_instant() {
 #[test]
 fn a_row_due_behind_a_busy_slot_starts_late_and_keeps_its_intended_time() {
     let rows: Vec<Row> = (0..5).map(|i| row(Some(i * 10), Op::Get, 0)).collect();
-    let open = Mode::Open { begin_us: 2_000 };
-    let (ended, samples, most) = ran(&rows, open, bounds(1, None), &[0]);
+    let open = Mode::Open {
+        begin_us: 2_000,
+        until_us: None,
+    };
+    let (ended, samples, most) = ran(&rows, open, bounds(1), &[0]);
     assert_eq!((ended, most), (Ok(()), 1));
     let intended: Vec<u64> = samples.iter().map(|sample| sample.intended_us).collect();
     assert_eq!(intended, [2_000, 2_010, 2_020, 2_030, 2_040]);
@@ -239,8 +245,11 @@ fn an_open_replay_stops_at_its_end_and_a_cut_names_itself() {
     let rows: Vec<Row> = (0..10).map(|i| row(Some(i * 100), Op::Get, 0)).collect();
     let (ended, samples, _) = ran(
         &rows,
-        Mode::Open { begin_us: 2_000 },
-        bounds(2, Some(2_400)),
+        Mode::Open {
+            begin_us: 2_000,
+            until_us: Some(2_400),
+        },
+        bounds(2),
         &[0],
     );
     assert_eq!(ended, Ok(()));
@@ -256,14 +265,14 @@ fn an_open_replay_stops_at_its_end_and_a_cut_names_itself() {
     let cut = Bounds {
         cut_us: 500,
         cut: "refill-cap",
-        ..bounds(1, None)
+        ..bounds(1)
     };
     let rows = [row(None, Op::Fill, 0)];
     let ended = run(
         &mut ops,
         &mut clock,
         (&rows, &CLASSES),
-        Mode::Closed { cycle: false },
+        Mode::Closed,
         cut,
         &mut kept(&mut samples),
     );
@@ -280,7 +289,7 @@ fn an_open_replay_stops_at_its_end_and_a_cut_names_itself() {
         &mut ops,
         &mut failing,
         (&rows, &CLASSES),
-        Mode::Closed { cycle: false },
+        Mode::Closed,
         cut,
         &mut kept(&mut samples),
     );
@@ -293,8 +302,11 @@ fn an_open_replay_stops_at_its_end_and_a_cut_names_itself() {
 #[test]
 fn a_miss_in_flight_at_the_end_writes_no_fill_row() {
     let rows = [row(Some(0), Op::Get, 1), row(Some(250), Op::Get, 9)];
-    let open = Mode::Open { begin_us: 2_000 };
-    let (ended, samples, _) = stepped(&rows, open, bounds(2, Some(2_400)), &[1], 2_000);
+    let open = Mode::Open {
+        begin_us: 2_000,
+        until_us: Some(2_400),
+    };
+    let (ended, samples, _) = stepped(&rows, open, bounds(2), &[1], 2_000);
     assert_eq!(ended, Ok(()));
     let read: Vec<_> = (samples.iter())
         .map(|sample| (sample.intended_us, sample.op, sample.key, sample.outcome))
@@ -333,11 +345,11 @@ impl Ops for Inline<'_> {
 }
 
 fn inline(keys: &[u64]) -> (Vec<Sample>, Vec<&'static str>) {
-    inline_in(keys, Mode::Closed { cycle: false }, None)
+    inline_in(keys, Mode::Closed)
 }
 
-fn inline_in(keys: &[u64], mode: Mode, until: Option<u64>) -> (Vec<Sample>, Vec<&'static str>) {
-    let (ended, samples, log) = inline_ended(keys, mode, bounds(2, until));
+fn inline_in(keys: &[u64], mode: Mode) -> (Vec<Sample>, Vec<&'static str>) {
+    let (ended, samples, log) = inline_ended(keys, mode, bounds(2));
     assert!(ended.is_ok());
     (samples, log)
 }
@@ -372,10 +384,12 @@ fn inline_ended(
 
 #[test]
 fn a_cycle_whose_starts_all_end_at_once_refused_is_cut_after_a_bounded_streak() {
-    let cycle = Mode::Closed { cycle: true };
+    let cycle = Mode::Cycle {
+        until_us: 5_000_000,
+    };
     let long = Bounds {
         cut_us: 10_000_000,
-        ..bounds(2, Some(5_000_000))
+        ..bounds(2)
     };
     let (ended, samples, _) = inline_ended(&[7, 7], cycle, long);
     assert_eq!(ended, Err("starts-refused".to_owned()));
@@ -403,9 +417,9 @@ fn a_cycle_whose_starts_all_end_at_once_refused_is_cut_after_a_bounded_streak() 
 fn a_start_that_carries_the_clock_past_the_cut_is_followed_by_no_step() {
     let cut = Bounds {
         cut_us: 1_500,
-        ..bounds(1, None)
+        ..bounds(1)
     };
-    let (ended, samples, log) = inline_ended(&[0], Mode::Closed { cycle: false }, cut);
+    let (ended, samples, log) = inline_ended(&[0], Mode::Closed, cut);
     assert_eq!(ended, Err("limit".to_owned()));
     assert_eq!(log, ["start"]);
     assert!(samples.is_empty());
@@ -415,9 +429,9 @@ fn a_start_that_carries_the_clock_past_the_cut_is_followed_by_no_step() {
 fn a_filling_loop_is_cut_at_the_first_fill_that_is_not_acked() {
     let filling = Bounds {
         filling: true,
-        ..bounds(2, None)
+        ..bounds(2)
     };
-    let closed = Mode::Closed { cycle: false };
+    let closed = Mode::Closed;
     let (ended, samples, log) = inline_ended(&[0, 7, 0, 0], closed, filling);
     assert_eq!(ended, Err("fill refused".to_owned()));
     let read: Vec<_> = (samples.iter())
@@ -426,7 +440,7 @@ fn a_filling_loop_is_cut_at_the_first_fill_that_is_not_acked() {
     assert_eq!(read, [(7, Outcome::Refused)]);
     assert_eq!(log, ["start", "start"]);
 
-    let (ended, samples, _) = inline_ended(&[0, 7, 0, 0], closed, bounds(2, None));
+    let (ended, samples, _) = inline_ended(&[0, 7, 0, 0], closed, bounds(2));
     assert!(ended.is_ok());
     assert_eq!(samples.len(), 4);
 }
@@ -447,13 +461,13 @@ fn a_sink_that_refuses_a_sample_ends_the_loop_with_its_cut() {
         taken.push(sample);
         Ok(())
     };
-    let closed = Mode::Closed { cycle: false };
+    let closed = Mode::Closed;
     let ended = run(
         &mut ops,
         &mut clock,
         (&rows, &CLASSES),
         closed,
-        bounds(1, None),
+        bounds(1),
         &mut sink,
     );
     assert_eq!(ended.map_err(|cut| cut.what), Err("full".to_owned()));
@@ -473,7 +487,7 @@ fn an_outcome_at_start_ends_ahead_of_the_next_start_and_a_step_follows_each_pass
     assert_eq!(log[..4], ["start", "start", "step", "start"]);
     assert_eq!((samples[1].key, samples[1].outcome), (0, Outcome::Acked));
 
-    let (samples, log) = inline_in(&[0, 7], Mode::Closed { cycle: true }, Some(9_000));
+    let (samples, log) = inline_in(&[0, 7], Mode::Cycle { until_us: 9_000 });
     assert!(samples.len() > 4);
     for (at, word) in log[..9].iter().enumerate() {
         assert_eq!(
@@ -489,7 +503,7 @@ fn an_outcome_at_start_ends_ahead_of_the_next_start_and_a_step_follows_each_pass
 #[test]
 fn a_closed_miss_is_answered_by_a_fill_under_the_missed_request_s_intended_time() {
     let rows = [row(None, Op::Get, 9), row(None, Op::Get, 9)];
-    let (ended, samples, _) = ran(&rows, Mode::Closed { cycle: false }, bounds(1, None), &[]);
+    let (ended, samples, _) = ran(&rows, Mode::Closed, bounds(1), &[]);
     assert_eq!(ended, Ok(()));
     let read: Vec<_> = (samples.iter())
         .map(|sample| (sample.op, sample.outcome))
@@ -512,8 +526,8 @@ fn a_closed_miss_is_answered_by_a_fill_under_the_missed_request_s_intended_time(
     };
     answered(&samples);
 
-    let cycle = Mode::Closed { cycle: true };
-    let (ended, samples, _) = ran(&rows[..1], cycle, bounds(1, Some(1_500)), &[]);
+    let cycle = Mode::Cycle { until_us: 1_500 };
+    let (ended, samples, _) = ran(&rows[..1], cycle, bounds(1), &[]);
     assert_eq!(ended, Ok(()));
     assert_eq!(
         (
@@ -534,7 +548,15 @@ fn a_closed_miss_is_answered_by_a_fill_under_the_missed_request_s_intended_time(
     assert!(samples.iter().all(|sample| sample.start_us < 1_500));
 
     let far = [row(Some(u64::MAX), Op::Get, 0)];
-    let (ended, samples, _) = ran(&far, Mode::Open { begin_us: 2_000 }, bounds(1, None), &[]);
+    let (ended, samples, _) = ran(
+        &far,
+        Mode::Open {
+            begin_us: 2_000,
+            until_us: None,
+        },
+        bounds(1),
+        &[],
+    );
     assert_eq!(ended, Err("a row past the clock".to_owned()));
     assert!(samples.is_empty());
 }
@@ -542,15 +564,21 @@ fn a_closed_miss_is_answered_by_a_fill_under_the_missed_request_s_intended_time(
 #[test]
 fn a_clock_that_reaches_the_cut_at_the_issue_reading_starts_no_row() {
     for (rows, mode) in [
-        ([row(None, Op::Fill, 0)], Mode::Closed { cycle: false }),
-        ([row(Some(0), Op::Get, 0)], Mode::Open { begin_us: 0 }),
+        ([row(None, Op::Fill, 0)], Mode::Closed),
+        (
+            [row(Some(0), Op::Get, 0)],
+            Mode::Open {
+                begin_us: 0,
+                until_us: None,
+            },
+        ),
     ] {
         let mut ops = Scripted::new(1, &[]);
         let mut readings = [499, 500].into_iter();
         let mut clock = || readings.next();
         let cut = Bounds {
             cut_us: 500,
-            ..bounds(1, None)
+            ..bounds(1)
         };
         let mut samples = Vec::new();
         let ended = run(
@@ -590,7 +618,7 @@ fn a_step_that_ends_a_refused_fill_records_its_other_outcomes_and_names_the_dead
         let filling = Bounds {
             filling: true,
             cut_us,
-            ..bounds(2, None)
+            ..bounds(2)
         };
         let (mut now, mut samples) = (1_000, Vec::new());
         let mut clock = || {
@@ -601,7 +629,7 @@ fn a_step_that_ends_a_refused_fill_records_its_other_outcomes_and_names_the_dead
             &mut Paired(Vec::new()),
             &mut clock,
             (&rows, &CLASSES),
-            Mode::Closed { cycle: false },
+            Mode::Closed,
             filling,
             &mut kept(&mut samples),
         );
