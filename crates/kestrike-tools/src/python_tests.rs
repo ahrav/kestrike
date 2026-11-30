@@ -608,6 +608,23 @@ fn format_general_writes_four_significant_digits_as_python_formats_4g() {
     }
 }
 
+/// Python 3.9.25 (`python3 -I`) printed each row's `expected` string for `format(value, '.70000g')`, a
+/// count past the precision the standard library's formatter takes.
+#[test]
+fn format_general_writes_the_exact_decimal_at_a_count_past_every_doubles_digits() {
+    let count = std::num::NonZeroUsize::new(70_000).expect("70,000 is above 0");
+    #[rustfmt::skip]
+    let rows: &[(&str, f64, &str)] = &[
+        ("format(0.1, '.70000g')", f64::from_bits(0x3fb999999999999a), "0.1000000000000000055511151231257827021181583404541015625"),
+        ("format(1e+22, '.70000g')", f64::from_bits(0x4480f0cf064dd592), "10000000000000000000000"),
+        ("format(2.0 ** -20, '.70000g')", f64::from_bits(0x3eb0000000000000), "9.5367431640625e-07"),
+        ("format(123456.789, '.70000g')", f64::from_bits(0x40fe240c9fbe76c9), "123456.789000000004307366907596588134765625"),
+    ];
+    for &(call, value, expected) in rows {
+        assert_eq!(python::format_general(value, count), expected, "{call}");
+    }
+}
+
 /// Each pair's `==` and `left in [right]`, each recorded from Python 3.9.25 (`python3 -I`) for the values
 /// `json.loads` gives for the two texts. For two scalars `in [right]` is set membership; for an array or an
 /// object, which a Python set refuses, it is the answer [`python::same`] gives. Two NaN operands

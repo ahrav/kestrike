@@ -39,7 +39,7 @@ const HELD_OUT: usize = 2;
 
 const FOUR: NonZeroUsize = NonZeroUsize::new(4).expect("4 is above 0");
 
-fn fault(sentence: Text) -> Refusal {
+pub(super) fn fault(sentence: Text) -> Refusal {
     Refusal::fault(sentence)
 }
 
@@ -78,7 +78,7 @@ fn is_word(value: &Value, word: &str) -> bool {
     matches!(value, Value::String(text) if *text == word)
 }
 
-fn texts(items: &[Text]) -> Value {
+pub(super) fn texts(items: &[Text]) -> Value {
     Value::Array(items.iter().cloned().map(Value::String).collect())
 }
 
@@ -219,7 +219,7 @@ fn count(n: usize) -> Value {
     Value::Integer(Integer::from(n))
 }
 
-fn wide(n: usize) -> u64 {
+fn length(n: usize) -> u64 {
     u64::try_from(n).expect("a length fits a u64")
 }
 
@@ -285,7 +285,7 @@ pub fn member_bound(
             " held-out blocks, not the fixed horizon's ",
             horizon.to_string()
         )),
-        Some(horizon) if wide(held.len()) < horizon => reasons.push(text!(
+        Some(horizon) if length(held.len()) < horizon => reasons.push(text!(
             held.len(),
             " of the fixed horizon's ",
             horizon.to_string(),
@@ -431,17 +431,14 @@ pub fn bound_entries(bounds: &Value) -> Result<Object, Refusal> {
 
 /// Python's `-value` of a number, a boolean counting as 0 or 1.
 fn negated(value: &Value) -> Result<Value, Refusal> {
-    let whole = |digits: String| {
-        let (negative, digits) = match digits.strip_prefix('-') {
-            Some(magnitude) => (false, magnitude.to_owned()),
-            None => (true, digits),
-        };
-        Integer::from_digits(negative, &digits).map(Value::Integer)
+    let flipped = |digits: String| match digits.strip_prefix('-') {
+        Some(magnitude) => Integer::from_digits(false, magnitude).map(Value::Integer),
+        None => Integer::from_digits(true, &digits).map(Value::Integer),
     };
     match value {
         Value::Float(x) => Some(Value::Float(-x)),
-        Value::Integer(integer) => whole(integer.to_string()),
-        Value::Bool(flag) => whole(u8::from(*flag).to_string()),
+        Value::Integer(integer) => flipped(integer.to_string()),
+        Value::Bool(flag) => flipped(u8::from(*flag).to_string()),
         _ => None,
     }
     .ok_or_else(|| fault(text!("the tolerance ", repr(value), " is no number")))
@@ -471,20 +468,19 @@ fn listed(keys: &[&Text]) -> String {
 /// the entry's tolerance or have none; `null` otherwise.
 pub fn aa_control(bounds: &Value) -> Result<Control, Refusal> {
     let table = bound_entries(bounds)?;
-    let mut aa = Vec::new();
+    let mut entries = Vec::new();
     for (key, entry) in table.iter() {
-        let side = index(entry, "bound entry", "aa")?;
-        if !is_null(side) {
-            aa.push((key, entry, side));
-        }
+        entries.push((key, entry, index(entry, "bound entry", "aa")?));
     }
     let zero = Value::Integer(Integer::from(0u64));
-    for (_, _, side) in &aa {
+    let mut aa = Vec::new();
+    for &(key, entry, side) in entries.iter().filter(|(_, _, side)| !is_null(side)) {
         let [low, high] = sides(side, "A/A bound")?;
         if (!is_null(&low) && ordered(&zero, &low)?) || (!is_null(&high) && ordered(&high, &zero)?)
         {
             return Ok((Some("not-null"), Vec::new()));
         }
+        aa.push((key, entry, low, high));
     }
     if aa.is_empty() {
         return Ok((
@@ -495,27 +491,23 @@ pub fn aa_control(bounds: &Value) -> Result<Control, Refusal> {
         ));
     }
     let mut absent = Vec::new();
-    for (key, entry) in table.iter() {
-        if is_null(index(entry, "bound entry", "aa")?) && held_out(entry)? {
+    for &(key, entry, side) in &entries {
+        if is_null(side) && held_out(entry)? {
             absent.push(key);
         }
     }
-    let mut unbounded = Vec::new();
-    for (key, _, side) in &aa {
-        let [low, high] = sides(side, "A/A bound")?;
-        if is_null(&low) || is_null(&high) {
-            unbounded.push(*key);
-        }
-    }
+    let unbounded: Vec<&Text> = aa
+        .iter()
+        .filter(|(_, _, low, high)| is_null(low) || is_null(high))
+        .map(|(key, ..)| *key)
+        .collect();
     let mut wide = Vec::new();
-    for (key, entry, side) in &aa {
-        let [low, high] = sides(side, "A/A bound")?;
+    for (key, entry, low, high) in &aa {
         if unbounded.contains(key) || !held_out(entry)? {
             continue;
         }
         let tolerance = index(entry, "bound entry", "tolerance")?;
-        if is_null(tolerance) || ordered(&low, &negated(tolerance)?)? || ordered(tolerance, &high)?
-        {
+        if is_null(tolerance) || ordered(low, &negated(tolerance)?)? || ordered(tolerance, high)? {
             wide.push(*key);
         }
     }

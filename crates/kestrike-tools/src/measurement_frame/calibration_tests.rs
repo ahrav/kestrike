@@ -4,9 +4,10 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use super::calibrate;
+use super::{PHASES, RESERVATION, calibrate};
 use crate::hit_gate::Kind;
 use crate::json::{self, Object, Value};
+use crate::measurement_frame::evidence_problem;
 use crate::measurement_frame::test_support::{items, members};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
@@ -255,6 +256,7 @@ fn each_reason_and_outcome_of_the_drift_control_fires_alone_in_a_recorded_row() 
         "calibration term worker_cpu's drift is no finite number",
         "the statistics version declares no drift band",
         "the uncertainty of calibration terms ['worker_cpu'] spans the drift band",
+        "calibration end evidence '<dir>/absent' is unreadable: ",
     ] {
         assert!(
             outcomes
@@ -265,6 +267,35 @@ fn each_reason_and_outcome_of_the_drift_control_fires_alone_in_a_recorded_row() 
             "no row holds a reason starting {start:?} alone"
         );
     }
+    for (host, rest) in [
+        ("h3", "is no admitted host"),
+        (
+            "hu",
+            "has an untrusted clock, so its rates are not measured",
+        ),
+    ] {
+        let pair = PHASES.map(|name| format!("the calibration's {name} host {host} {rest}"));
+        assert!(
+            outcomes
+                .iter()
+                .any(|(observed, reasons)| *observed == Value::Null && reasons[..] == pair[..]),
+            "no row holds {pair:?} alone"
+        );
+    }
+    let reserved = rows("calibrate").iter().any(|row| {
+        let Some(Value::Object(found)) = items(row).last() else {
+            return false;
+        };
+        let section = members(found.get("section").expect("a recorded section"));
+        let reasons = items(section.get("reasons").expect("the section's reasons"));
+        matches!(reasons, [Value::String(only)] if *only == RESERVATION)
+            && items(found.get("control").expect("a recorded control"))[0]
+                == Value::String(Text::from("stable"))
+    });
+    assert!(
+        reserved,
+        "no row holds the reservation's reason alone beside a stable control"
+    );
     for word in ["drifted", "stable"] {
         let observed = Value::String(Text::from(word));
         assert!(
@@ -319,7 +350,18 @@ fn a_fault_of_the_evidence_read_leaves_the_calibration_with_it() {
         )
     };
     let fault = run("/proc/self/mem").expect_err("the read faults");
-    assert_eq!(fault.kind(), Kind::Fault, "{fault}");
+    let mut reference = Object::new();
+    reference.insert("path", Value::String(Text::from("/proc/self/mem")));
+    reference.insert("sha256", Value::String(Text::from("0".repeat(64))));
+    let called = evidence_problem(
+        &Value::Object(reference),
+        &Text::from("calibration start evidence"),
+    )
+    .expect_err("the read faults");
+    assert_eq!(
+        (fault.kind(), fault.sentence()),
+        (Kind::Fault, called.sentence())
+    );
     let end = scratch.0.join("end");
     let (_, (observed, reasons)) = run(end.to_str().expect("a path of UTF-8")).expect("a problem");
     assert_eq!(observed, None);

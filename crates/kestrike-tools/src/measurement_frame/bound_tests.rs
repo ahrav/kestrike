@@ -9,6 +9,7 @@ use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::numbers_support::{Comparison, comparison, meets};
 use crate::measurement_frame::power::{exceedance, pilot_floor, sign_power};
+use crate::measurement_frame::power_support::count;
 use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::{
     COLD, FAMILY, PASS, REGRESSION, RETAINED, SETS, UNDECIDED, WARM_ONLY, order_rank,
@@ -172,13 +173,6 @@ fn sets_of(recorded: &Value) -> Sets<'_> {
     })
 }
 
-fn count(value: &Value) -> u64 {
-    match value {
-        Value::Integer(integer) => integer.to_string().parse().expect("a count below 2^64"),
-        other => panic!("a count, not {other:?}"),
-    }
-}
-
 fn pair(value: &Value) -> Option<[Option<u64>; 2]> {
     match value {
         Value::Null => None,
@@ -285,16 +279,22 @@ fn each_recorded_stratum_gives_the_recorded_bound_entry_under_the_hosts_comparis
 }
 
 #[test]
-fn each_horizon_that_is_no_count_is_a_fault_where_the_script_gives_an_entry() {
+fn each_stratum_whose_horizon_or_power_is_no_such_number_is_a_fault_where_the_script_gives_an_entry()
+ {
+    let mut kinds = [false; 2];
     for row in rows("differences") {
         let expected = items(row).last().expect("a row ends with its entry");
         assert!(!raises(expected), "the script gives an entry: {row:?}");
-        let sentence = faulted(bound_of(row), row);
-        assert!(
-            sentence.to_string().starts_with("the horizon block count "),
-            "{sentence}"
-        );
+        let sentence = faulted(bound_of(row), row).to_string();
+        let kind = ["the horizon block count ", "the declared power "]
+            .iter()
+            .position(|start| sentence.starts_with(start));
+        let Some(kind) = kind else {
+            panic!("a fault of the horizon or the power, not {sentence}");
+        };
+        kinds[kind] = true;
     }
+    assert_eq!(kinds, [true; 2], "the rows hold both kinds of fault");
 }
 
 #[test]
@@ -432,7 +432,7 @@ impl Blocks {
         [plain(&self.null), plain(&self.pilot), held_out]
     }
 
-    fn bound(&self, field: &str, row: &str, horizon: u64) -> Object {
+    fn entry(&self, field: &str, row: &str, horizon: u64, tail: f64) -> Result<Object, Refusal> {
         let (field, row) = (value(field), value(row));
         let horizon = Value::Integer(horizon.into());
         let stratum = Stratum {
@@ -443,7 +443,11 @@ impl Blocks {
             shared: &[],
         };
         let rto = Text::from("rto");
-        member_bound(&self.sets(), &rto, None, &field, &row, tail(), &stratum)
+        member_bound(&self.sets(), &rto, None, &field, &row, tail, &stratum)
+    }
+
+    fn bound(&self, field: &str, row: &str, horizon: u64) -> Object {
+        self.entry(field, row, horizon, tail())
             .expect("a stratum of the shape")
     }
 }
@@ -553,47 +557,31 @@ fn pilot_contrasts_without_an_arm_a_value_set_no_tolerance() {
 
 #[test]
 fn a_fault_of_a_called_function_leaves_the_bound_with_its_sentence() {
+    let same = |found: Result<Object, Refusal>, called: Refusal| {
+        let found = found.expect_err("the called function's fault");
+        assert_eq!(
+            (found.kind(), found.sentence()),
+            (Kind::Fault, called.sentence())
+        );
+    };
     let mut blocks = Blocks::new(13);
     blocks.held_out[0] = value(r#"{"positions": 1}"#);
     let rto = Text::from("rto");
     let direction = Value::String(Text::from("lower"));
     let called = super::block_contrast(&blocks.held_out[0], &rto, None, &direction)
         .expect_err("a block outside the shape");
-    let sets = blocks.sets();
-    let (field, row) = (value(LOWER), value(&effect_row("s")));
-    let horizon = Value::Integer(13u64.into());
-    let name = Text::from("s");
-    let stratum = Stratum {
-        horizon: &horizon,
-        supplied: 13,
-        power: &Value::Float(0.9),
-        name: &name,
-        shared: &[],
-    };
-    let found = member_bound(&sets, &rto, None, &field, &row, tail(), &stratum)
-        .expect_err("the block's fault");
-    assert_eq!(
-        (found.kind(), found.sentence()),
-        (Kind::Fault, called.sentence())
-    );
+    same(blocks.entry(LOWER, &effect_row("s"), 13, tail()), called);
     let blocks = Blocks::new(13);
-    let text_effect = value(r#"{"unit": "s", "smallest_effect": "0.5"}"#);
+    let text_effect = r#"{"unit": "s", "smallest_effect": "0.5"}"#;
     let called = super::tolerance_of(&Value::String(Text::from("0.5")), 1.0, &direction)
         .expect_err("an effect of text");
-    let found = member_bound(
-        &blocks.sets(),
-        &rto,
-        None,
-        &field,
-        &text_effect,
-        tail(),
-        &stratum,
-    )
-    .expect_err("the tolerance's fault");
-    assert_eq!(
-        (found.kind(), found.sentence()),
-        (Kind::Fault, called.sentence())
-    );
+    same(blocks.entry(LOWER, text_effect, 13, tail()), called);
+    let called = pilot_floor(f64::NAN, 0.9, 1.0, 2.3).expect_err("a tail of NaN");
+    same(blocks.entry(LOWER, &effect_row("s"), 13, f64::NAN), called);
+    let unscored = r#"{"unit": "s", "smallest_effect": null}"#;
+    let called = super::order_bound(&[(0.0, 0.0)], f64::NAN).expect_err("a tail of NaN");
+    same(blocks.entry(LOWER, unscored, 13, f64::NAN), called);
+    assert!(blocks.entry(LOWER, unscored, 13, tail()).is_ok());
 }
 
 fn nested(entries: &[(&str, &str)]) -> Value {
@@ -707,7 +695,6 @@ fn fired(name: &str) -> Vec<Vec<String>> {
                 (_, Value::Object(found)) if found.get("raises").is_some() => return None,
                 ("member_bound", Value::Object(found)) => found.get("reasons")?,
                 ("aa_control", Value::Array(control)) => control.get(1)?,
-                ("calibrate", Value::Object(found)) => items(found.get("control")?).get(1)?,
                 _ => return None,
             };
             Some(texts(reasons).iter().map(Text::to_string).collect())
@@ -715,7 +702,7 @@ fn fired(name: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
-pub(super) fn alone(name: &str, start: &str) {
+fn alone(name: &str, start: &str) {
     assert!(
         fired(name)
             .iter()
