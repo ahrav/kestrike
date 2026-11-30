@@ -4429,6 +4429,20 @@ fn an_agent_that_sends_a_nomination_once_strands_a_retaken_shard_and_stalls_the_
 /// timed out at its compare-and-swap with a write that did not commit, under plant `EmitOnce` when `planted`.
 /// Returns how the run ended and whether the agent's plant dropped a kept nomination.
 fn emit_once_played(root: u64, planted: bool) -> (Result<Report, Stopped>, bool) {
+    let config = match planted {
+        true => Config::host_loss(root).hostile(Plant::EmitOnce, 0),
+        false => Config::host_loss(root),
+    };
+    let (fleet, draws) = emit_once_fleet(&config);
+    let _agent = super::AgentPlant::set(&config);
+    let _inline = Inline::set();
+    let ended = fleet.play_script(draws);
+    (ended, super::AgentPlant::fired(&config))
+}
+
+/// The seeded fleet of the `EmitOnce` control's run of `config`, a host loss, and its recording draws: the fleet
+/// holds the control's script and its horizon of 600 rounds, and no host has started.
+fn emit_once_fleet(config: &Config) -> (Fleet<'_>, Draws) {
     let mut script = Scenario::HostLoss.episodes(false);
     script.push(Episode {
         scope: vec![5],
@@ -4436,21 +4450,15 @@ fn emit_once_played(root: u64, planted: bool) -> (Result<Report, Stopped>, bool)
         heal: None,
         ..script[0].clone()
     });
-    // Both runs stop at 600 rounds; the unplanted one takes s2 again within a few windows of the timeout.
-    let config = match planted {
-        true => Config::host_loss(root).hostile(Plant::EmitOnce, 0),
-        false => Config::host_loss(root),
-    };
     let mut draws = Draws::record(config.root);
-    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
     let mut fleet = seeded.expect("a recorded topology");
     fleet.faults = Faults::new(script, fleet.topology.members.len());
     fleet.alarms.scripted = true;
+    // The planted and the unplanted run both stop at 600 rounds; the unplanted one takes s2 again within a few
+    // windows of the timeout.
     fleet.horizon = 600;
-    let _agent = super::AgentPlant::set(&config);
-    let _inline = Inline::set();
-    let ended = fleet.play_script(draws);
-    (ended, super::AgentPlant::fired(&config))
+    (fleet, draws)
 }
 
 /// The `EmitOnce` control's unplanted sibling: the agents re-send the kept nomination, so H5 takes s2 again within
@@ -4461,6 +4469,83 @@ pub(super) fn an_agent_that_resends_a_kept_nomination_takes_the_retaken_shard_wi
     let (resent, _) = emit_once_played(root, false);
     let resent = resent.expect("the unplanted run settles within 600 rounds");
     assert_eq!(taken(&resent), [(1, H3), (2, H3), (3, H5)]);
+}
+
+/// `AgentPlant::fired` reads true for a run only while a guard arms an agent plant on the thread, for a
+/// configuration that plants an agent mutant, once the mutant changed an agent's decision. Under the guard of the
+/// `EmitOnce` control's run the reading is false before an agent takes a turn and true once the run ended, where
+/// the reading for the unplanted configuration is false. The agent's flag stays set on the thread once the guard
+/// drops, and the reading for the planted configuration is then false.
+#[test]
+fn an_agent_plant_reads_its_mutant_fired_only_for_its_configuration_while_a_guard_arms_it() {
+    use crate::host::agent::tests::{armed, fired};
+    let unplanted = Config::host_loss(1);
+    let planted = unplanted.hostile(Plant::EmitOnce, 0);
+    let read = |config: &Config| super::AgentPlant::fired(config);
+    {
+        let (fleet, draws) = emit_once_fleet(&planted);
+        let _agent = super::AgentPlant::set(&planted);
+        let _inline = Inline::set();
+        assert!(!read(&planted), "armed, and no agent took a turn");
+        let ended = fleet.play_script(draws);
+        assert!(matches!(ended, Err(Stopped::Stalled(_))), "{ended:?}");
+        assert!(read(&planted), "the mutant dropped a kept nomination");
+        assert!(!read(&unplanted), "a configuration that plants no mutant");
+    }
+    assert_eq!(
+        (armed(), fired()),
+        (false, true),
+        "the agent's flag outlives the guard"
+    );
+    assert!(!read(&planted), "no guard arms the plant");
+}
+
+/// A hand-built run refuses a thread that already arms a host agent plant, before it takes a turn: with a
+/// configuration that plants no agent mutant, and with one that plants the armed mutant, whose guard would disarm
+/// the caller's plant when it dropped. The refusal leaves the caller's plant armed.
+#[test]
+fn a_hand_built_run_refuses_a_thread_that_already_arms_a_host_agent_plant() {
+    let unplanted = Config::host_loss(1);
+    let planted = unplanted.hostile(Plant::EmitOnce, 0);
+    for (config, plant) in [(unplanted, "unbound"), (planted, "published-only")] {
+        let (unwound, kept) = crate::host::agent::tests::planted(plant, || {
+            let script = Scenario::HostLoss.episodes(false);
+            let unwound = std::panic::catch_unwind(|| played(&config, script, false));
+            (unwound, crate::host::agent::tests::armed())
+        });
+        assert!(kept, "{plant} stays armed for its caller");
+        let Err(refused) = unwound else {
+            panic!("{plant}: the run took its turns under the caller's plant");
+        };
+        assert_eq!(
+            refused.downcast_ref::<String>().map(String::as_str),
+            Some("a host agent plant is armed: true"),
+            "{plant}"
+        );
+    }
+}
+
+/// A hand-built run refuses a thread that arms a control `refuse_armed_controls` names other than a host agent
+/// plant, by the control's name and before it takes a turn, as a fleet run does: the write guard and the recovery
+/// share's `IGNORE`.
+#[test]
+fn a_hand_built_run_refuses_a_thread_that_arms_a_control_a_fleet_run_refuses() {
+    let config = Config::host_loss(1);
+    let refused = || {
+        let script = Scenario::HostLoss.episodes(false);
+        std::panic::catch_unwind(|| played(&config, script, false))
+            .map(|ended| ended.map(|report| report.summary()))
+            .map_err(|refused| refused.downcast_ref::<String>().cloned())
+    };
+    let outer = crate::storage::write_guard::arm(true);
+    let guarded = refused();
+    crate::storage::write_guard::arm(outer);
+    let named = |control: &str| Err(Some(format!("{control} is armed: true")));
+    assert_eq!(guarded, named("the write guard"));
+    crate::storage::IGNORE_SHARE.with(|ignore| ignore.set(true));
+    let ignored = refused();
+    crate::storage::IGNORE_SHARE.with(|ignore| ignore.set(false));
+    assert_eq!(ignored, named("the recovery share's IGNORE"));
 }
 
 /// The resend rule's reading of the witnesses the agents addressed: it names a cell whose standby has waited, with

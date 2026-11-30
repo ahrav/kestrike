@@ -2270,17 +2270,19 @@ fn play_within(
         };
         return Err(Stopped::Inadmissible(refused));
     }
-    refuse_armed_controls();
+    // The agent guard refuses the armed controls, so it is set ahead of the guards that arm this run's own plants.
+    let _agent = AgentPlant::set(config);
     let _inline = Inline::set();
     let _share = IgnoredShare::set(config.planted(Plant::IgnoredShare));
     let _ack = AckOnUnknown::set(config.planted(Plant::AckOnUnknown));
     let _probers = LostProbersCounted::set(config.planted(Plant::LostProbersCounted));
-    let _agent = AgentPlant::set(config);
     Fleet::play(config, draws(), wait)
 }
 
 /// Arms the host agent mutant a run's plant names (`Plant::EmitOnce`, `Plant::UnhealthyOnAnyHold`) on the calling
-/// thread for the life of the value, and disarms it when dropped, an unwound run included.
+/// thread for the life of the value, and disarms it when dropped, an unwound run included. One guard at a time holds
+/// a thread's agent plants: [`AgentPlant::set`] refuses a thread that already arms one, with every other control
+/// `refuse_armed_controls` names, and [`AgentPlant::fired`] reads the agent's flag only while one is armed.
 struct AgentPlant(Option<&'static str>);
 
 impl AgentPlant {
@@ -2294,7 +2296,13 @@ impl AgentPlant {
         }
     }
 
+    /// # Panics
+    ///
+    /// When a thread-local test control that `refuse_armed_controls` names is already armed on the calling thread, a
+    /// host agent plant among them. A run under one would take turns its identity does not encode, and this guard's
+    /// drop would disarm an agent plant of the same name that its owner still holds.
     fn set(config: &Config) -> Self {
+        refuse_armed_controls();
         let plant = Self::of(config);
         if let Some(plant) = plant {
             crate::host::agent::tests::arm(plant);
@@ -2302,8 +2310,13 @@ impl AgentPlant {
         Self(plant)
     }
 
+    /// Whether the agent mutant `config` plants changed an agent's decision on the calling thread while a guard arms
+    /// it. The agent's flag stays set after a guard drops, until the next one arms a plant, so a reading with no
+    /// plant armed is false whatever an earlier run on the thread left.
     fn fired(config: &Config) -> bool {
-        Self::of(config).is_some() && crate::host::agent::tests::fired()
+        Self::of(config).is_some()
+            && crate::host::agent::tests::armed()
+            && crate::host::agent::tests::fired()
     }
 }
 
