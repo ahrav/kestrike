@@ -759,3 +759,37 @@ fn a_row_ending_on_an_interior_part_edge_counts_in_the_part_it_opens() {
         (20_000_000, 0, 100_000_000)
     );
 }
+
+#[test]
+fn first_recovered_hit_takes_the_earliest_fill_of_a_key_and_reads_completion_at_the_cutoff() {
+    let mut made = made();
+    *made.rows(3) = vec![
+        row(7_000_100, 7_100_000, "get", 8, LARGE, "hit"),
+        row(7_000_100, 7_400_000, "fill", 3, LARGE, "acked"),
+        row(7_000_100, 7_150_000, "fill", 3, LARGE, "acked"),
+        row(7_000_100, 7_150_000, "fill", 4, LARGE, "acked"),
+        row(7_000_100, 7_400_000, "fill", 4, LARGE, "acked"),
+        row(7_000_100, 7_200_000, "get", 3, LARGE, "hit"),
+        row(7_000_100, 7_210_000, "get", 4, LARGE, "hit"),
+        row(7_000_100, 7_300_000, "get", 5, LARGE, "hit"),
+    ];
+    let verdict = made.verdict().expect("judged");
+    assert_eq!(
+        line_of(&verdict, "first-recovered-hit"),
+        (299_950, 299_950, 299_950)
+    );
+    *made.rows(3) = vec![started(
+        7_000_100,
+        10_000_040,
+        10_000_060,
+        "get",
+        6,
+        LARGE,
+        "hit",
+    )];
+    let verdict = made.verdict().expect("judged");
+    assert!(noted(
+        &verdict,
+        "first-recovered-hit: phase restart holds no recovered hit within 3 s of command_us"
+    ));
+}
