@@ -14,6 +14,7 @@ mod numbers;
 pub(crate) mod numbers_support;
 mod patterns;
 mod policy;
+mod power;
 mod records;
 #[cfg(test)]
 pub(crate) mod records_support;
@@ -41,6 +42,7 @@ pub use numbers::{
 };
 pub use patterns::{BytesPattern, COMMIT, DECLARATION, PATHED, Pattern, SNAKE, TICKET, VARIANT};
 pub use policy::{check_policy, outcome};
+pub use power::exceedance;
 pub use records::{
     Record, RecordKind, Records, canonical, evidence_problem, fixed, load, pin, repository_path,
     retired,
