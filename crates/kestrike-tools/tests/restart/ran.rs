@@ -22,7 +22,7 @@ impl Ran {
         }
     }
 
-    pub(crate) fn passed(&self) -> String {
+    pub(crate) fn succeeded(&self) -> String {
         let stdout = String::from_utf8_lossy(&self.output.stdout).into_owned();
         assert!(self.output.status.success(), "{}", self.shown);
         assert!(
@@ -30,6 +30,11 @@ impl Ran {
             "{}",
             self.shown
         );
+        stdout
+    }
+
+    pub(crate) fn passed(&self) -> String {
+        let stdout = self.succeeded();
         assert_eq!(self.left, Vec::<String>::new(), "{}", self.shown);
         stdout
     }

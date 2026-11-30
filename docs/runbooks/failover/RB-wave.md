@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 10 |
+| Revision | 12 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased. |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -35,9 +35,11 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   refusal is a cap, the spacing, the canary or a busy host. The bound runs again from the retry's admission.
 - The gate watches each unreleased action, and each restart of the installed release from its basic evidence to
   its full evidence while the shard's record names its host owner at the restart's generation (`Gate::watched`).
-  A fault of a watched action halts the gate: an unhealthy grade, or a retirement request, a recorded-holder hold
-  or a device-failure hold on its shard (`restart-refused`). Basic evidence frees the restart's slot; the halt
-  rule, the canary and the color still wait for its full evidence.
+  A fault of a watched action halts the gate: an unhealthy grade, or a retirement request, a held restart (the
+  blocker `RestartHeld`), a recorded-holder hold or a device-failure hold on its shard (`restart-refused`). A
+  handoff is graded on its target's report, so the blocker is the gate's one reading of a held restart of the
+  handoff's outgoing owner. Basic evidence frees the restart's slot; the halt rule, the canary and the color still
+  wait for its full evidence.
 - Basic evidence counts while the shard's record reads the restart's generation; full evidence counts at every
   generation (`Gate::verified`). When a shard with no full evidence flips to a new generation on the same host,
   the wave proposes it again at its new tenure (`Gate::candidates`): its basic evidence does not count there. A
@@ -195,8 +197,12 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Precondition:** `gate.state` `halted` (`wave-halted` pages).
 - **Target proof:** `gate.reason`.
 - **Action:** read the reason: `restart-refused` (open [RB-blocker](RB-blocker.md) for the host; it also names a
-  retirement request or a hold on the shard of a restart that read basic evidence and not yet full evidence),
-  `withdrawal`, `load-damage`, `takeover`, `replacement-held` ([RB-correlated-hold](RB-correlated-hold.md)),
+  retirement request or a hold on the shard of a restart that read basic evidence and not yet full evidence, and
+  a held restart on the shard of a watched action, a handoff's outgoing owner included, whose shard row reads the
+  blocker `RestartHeld`: open [RB-unknown-write](RB-unknown-write.md)),
+  `withdrawal`, `load-damage`, `takeover` (a shard record changed owner with no transfer of the gate behind it, or
+  a handoff's target holds the shard by a takeover: [RB-handoff](RB-handoff.md) step 4's Deviation),
+  `replacement-held` ([RB-correlated-hold](RB-correlated-hold.md)),
   `store-regression` (the store guide `RB-route-store`), `digest`, `incompatible`, `progress-unverified`,
   `resumed-twice`.
 - **Expected invariant:** a halted gate admits nothing; the actions already in flight stay until their evidence or
