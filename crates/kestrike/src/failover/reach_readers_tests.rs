@@ -1,0 +1,80 @@
+//! Where `Reach` is read: a non-test source under `crates/*/src` names `Reach::Shared`, `Reach::Instance`,
+//! `Reach::Attached`, `records::Reach` or `failover::Reach` only under the bind, storage device, failover, host and
+//! soak modules of `crates/kestrike/src`, so code differs by reach in those five modules alone.
+
+use crate::failover::zone_loop::tests::detach_guard::{test_source, workspace};
+use crate::oracle::guard_tests::tokens;
+
+const READERS: [&str; 5] = [
+    "crates/kestrike/src/bind/",
+    "crates/kestrike/src/storage/device/",
+    "crates/kestrike/src/failover/",
+    "crates/kestrike/src/host/",
+    "crates/kestrike/src/soak/",
+];
+
+const NAMES: [[&str; 3]; 5] = [
+    ["Reach", "::", "Shared"],
+    ["Reach", "::", "Instance"],
+    ["Reach", "::", "Attached"],
+    ["records", "::", "Reach"],
+    ["failover", "::", "Reach"],
+];
+
+fn reads_reach(text: &str) -> bool {
+    text.contains("Reach")
+        && tokens(text)
+            .windows(3)
+            .any(|window| NAMES.iter().any(|name| window == name))
+}
+
+fn readers(sources: &[(String, String)]) -> Vec<String> {
+    let outside = |path: &str| !READERS.iter().any(|dir| path.starts_with(dir));
+    sources
+        .iter()
+        .filter(|(path, text)| !test_source(path) && outside(path) && reads_reach(text))
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+#[test]
+fn reach_is_read_only_under_the_five_reader_modules() {
+    let sources = workspace();
+    let records = "crates/kestrike/src/failover/records.rs";
+    assert!(
+        sources
+            .iter()
+            .any(|(path, text)| path == records && reads_reach(text))
+    );
+    assert!(
+        sources
+            .iter()
+            .any(|(path, text)| path == "crates/kestrike/src/soak/store.rs" && reads_reach(text))
+    );
+    assert_eq!(readers(sources), Vec::<String>::new());
+    let planted = "crates/kestrike/src/index/planted.rs";
+    let plant = |text: &str| {
+        let mut held = sources.to_vec();
+        held.push((planted.to_owned(), text.to_owned()));
+        held
+    };
+    for read in [
+        "fn f(r: &ShardRecord) -> bool { r.reach == Reach::Instance }",
+        "use crate::failover::records::Reach;",
+        "fn shared() -> crate::failover::Reach { todo!() }",
+    ] {
+        assert_eq!(readers(&plant(read)), [planted], "{read}");
+    }
+    for unread in [
+        "// Reach::Shared in prose",
+        "fn f() -> &'static str { \"Reach::Attached\" }",
+        "struct Reach; fn f() -> Reach { Reach }",
+    ] {
+        assert_eq!(readers(&plant(unread)), Vec::<String>::new(), "{unread}");
+    }
+    let test = (
+        "crates/kestrike/src/index/planted_tests.rs".to_owned(),
+        "fn f() { Reach::Shared; }".to_owned(),
+    );
+    assert_eq!(readers(&[test]), Vec::<String>::new());
+}

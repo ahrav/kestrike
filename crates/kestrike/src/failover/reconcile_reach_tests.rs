@@ -185,3 +185,58 @@ fn the_shared_fixture_passes_every_check_ahead_of_the_guard() {
         }
     }
 }
+
+#[test]
+fn create_shard_refuses_a_label_or_a_binding_and_compares_the_reach_it_finds() {
+    use crate::failover::records::{Label, LabelState, TenureBinding};
+    let label = Label {
+        state: LabelState::Pending,
+        id: [1; 16],
+    };
+    let binding = TenureBinding {
+        instance: crate::failover::sim::instance_of_host(host(OWNER)),
+        execution: [2; 8],
+    };
+    let single = ShardRecord {
+        reach: Reach::Instance,
+        ..empty()
+    };
+    for unclean in [
+        ShardRecord {
+            label: Some(label),
+            ..single
+        },
+        ShardRecord {
+            binding: Some(binding),
+            ..single
+        },
+    ] {
+        let store = Shared::new();
+        assert_eq!(
+            provisioner(&store).create_shard(unclean),
+            Err(ReconcileError::Unclean)
+        );
+        assert_eq!(all_commits(&store), 0);
+    }
+    let store = Shared::new();
+    let created = provisioner(&store).create_shard(single).unwrap();
+    assert_eq!(created.value().reach, Reach::Instance);
+    assert_eq!(
+        provisioner(&store)
+            .create_shard(single)
+            .map(|read| read.value().reach),
+        Ok(Reach::Instance)
+    );
+    for other in [Reach::Shared, Reach::Attached] {
+        let before = all_commits(&store);
+        assert_eq!(
+            provisioner(&store).create_shard(ShardRecord {
+                reach: other,
+                ..single
+            }),
+            Err(ReconcileError::Conflict),
+            "{other:?}"
+        );
+        assert_eq!(all_commits(&store), before);
+    }
+}

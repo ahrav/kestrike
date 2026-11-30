@@ -197,7 +197,8 @@ impl FormatSet {
     }
 
     /// This build's set, read from its codecs' version constants and, for the attachment era, from the era this build
-    /// writes and the floor its decoder accepts.
+    /// writes and the floor its decoder accepts. The shard family reads formats 2 to 4 and declares writes 2 to 3, so
+    /// the gate admits a build that reads and writes 2 to 3 beside this one in both directions.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {

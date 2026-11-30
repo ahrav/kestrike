@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 20 |
+| Revision | 21 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -26,7 +26,10 @@
   and instance, and a retired host cannot return. A refused reread leaves every shard `Unobserved` with source
   `Succession` (or `Directory` for a file that fails a check) until the file is one the loop admits.
 - A `draining` host keeps its roles and takes no new one; a `retired` host reads `Lost` from its retirement, which
-  is a host loss, and the shards it still owns read as needing a fresh host (`need_of` in `failover/standbys.rs`).
+  is a host loss, and the shards it still owns whose records state shared reach read as needing a fresh host
+  (`need_of` in `failover/standbys.rs`). A shard whose record states single reach (`Reach::Instance` or
+  `Reach::Attached`) reads no need: it is retained by the decision, given no standby need and refused by the flip
+  with `SingleReach`, so it stays with the host and takes no replacement.
 - Once the production gate opens, the loop ends the host's live attaches outside the owner and standby roles,
   releases its census entries by their recorded rule and enrolls new standbys (`Reconciler::end_attach`,
   `release`, `reserve`, `designate`). On this tree each of those steps takes `StandbyGate`, whose constructor is

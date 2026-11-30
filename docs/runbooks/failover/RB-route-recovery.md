@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 3 |
+| Revision | 4 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported` or `foreign-format` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. |
@@ -75,7 +75,9 @@ or names one whose live attach of the active volume holds no enrolled pair, sinc
 (`failover/zone_loop/plan.rs`, which wraps `need_of` of `failover/standbys.rs`) counts an owner whose attach is not
 live as lost, and a named standby whose live attach holds no enrolled pair as lost too. With a live named standby
 whose pair is enrolled `need_of` returns no need, and only
-`owner-attach-ended` fires. At `E = 0` it returns no need either: a
+`owner-attach-ended` fires. A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is
+given no standby need by `need_of` at any `E`, is retained by the volume-loss decision and is refused by the flip
+with `SingleReach`, so no `need-fresh` fires for it. At `E = 0` it returns no need either: a
 newly flipped record whose owner's attach ended before its fresh acquisition raised `E` counts in
 `owner-attach-ended`, its row reads `Initial`, and no `need-fresh` fires for it. This guide's reads name no
 recovery for that shard: escalate to `{escalation_owner}` with the count and the `Initial` rows.

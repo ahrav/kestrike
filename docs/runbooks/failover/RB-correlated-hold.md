@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 3 |
+| Revision | 4 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. A receipt held at `Issued` or `Created` can already have a volume under its token; that volume stays recorded by the receipt and is no orphan. For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
@@ -29,6 +29,9 @@ or lost (LOSS-NEEDS-EVIDENCE). A loss beside another impaired or lost volume ret
 `Reconciler::replacement` latches the receipt held, and every create step that reads a held receipt refuses
 before its provider call until `Reconciler::release_hold`, the operator's write after diagnosis
 (`failover/loss.rs`, `failover/reconcile.rs`). `add_spare` and `flip` refuse while the receipt holds the volume.
+A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is retained by the decision for
+every evidence, given no standby need, and refused by the flip and by `Reconciler::replacement` with
+`SingleReach`, so no receipt and no hold exist for it.
 
 A displaced volume that a crash left recorded active and named by no shard counts beside every later loss of the
 zone while it lists impaired or lost: clear it first with [RB-volume-unnamed](RB-volume-unnamed.md).

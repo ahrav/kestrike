@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). Excludes a loss the reconciler judged from EC2 evidence ([RB-correlated-hold](RB-correlated-hold.md)) and a planned withdrawal, which keeps the volume. |
@@ -28,7 +28,9 @@ record, a reservation of another type, or a count the recorded pairs cannot acco
 step serves the request: the volume, its generation and its records stay as they are (`host/exit.rs`, D11,
 HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard record still holds its
 `(g, owner, E)`, or `E + 1` for a request a recovering tenure raised after its bump (STALE-REQUEST-REFUSED in
-`failover/retire.rs`).
+`failover/retire.rs`). A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is
+retained by the volume-loss decision, given no standby need and refused by the flip with `SingleReach`: exit B
+does not apply to it, and `flip_for` returns `SingleReach` with no write.
 
 ### Step 1: Confirm the request
 

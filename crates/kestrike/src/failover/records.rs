@@ -1062,7 +1062,8 @@ impl Record for ShardRecord {
     }
 
     /// The length selects the format: [`SHARD_LEN`] bytes decode as format 2 and [`SHARD_MAX`] as format 3, whose
-    /// standby host is nonzero and other than the owner.
+    /// standby host is nonzero and other than the owner, both as [`Reach::Shared`] with no label and no binding, and
+    /// [`REACH_LEN`] as format 4, whose spare is absent, whose standby is zero and whose reach byte is 1 or 2.
     fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
         let version = match bytes.len() {
             SHARD_LEN => SHARD_VERSION,

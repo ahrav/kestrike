@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there; a drained host takes no new role. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's handoffs ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -35,6 +35,9 @@
   write is the point of no return.**
 - The target activates only through its own restart's acknowledged bump, at `E + 2`, and serves warm. The
   ordinary enrollment path then designates a new standby for the shard; this procedure has no standby step.
+- A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) names no standby, since its
+  record decodes only without one: it is retained by the volume-loss decision, given no standby need by
+  `standbys::need` and refused by the flip with `SingleReach`, so it has no handoff target.
 - After a refused or unknown transfer the owner reads the record from a view issued after the outcome: its own
   tenure restarts once (`restarting-transfer-refused`, `restarting-transfer-unknown`), a later tenure ends it
   `Deposed` (TRANSFER-OFF-POLL in `host/duties_roll.rs`).

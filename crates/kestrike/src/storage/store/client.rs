@@ -379,6 +379,8 @@ impl Tracked for ShardRecord {
         *key == Key::Shard(self.shard)
     }
 
+    /// A `Shared` record that holds a label or a binding encodes bytes that decode without them, so `encoded`
+    /// returns `Field` for it before any request.
     fn encoded(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
         let bytes = self.encode();
         match Self::decode(&bytes) {

@@ -62,7 +62,7 @@ type Source<'a> = (&'a str, &'a [&'a str]);
 /// # Panics
 ///
 /// If a directory scan or file read fails.
-fn workspace() -> &'static [(String, String)] {
+pub(crate) fn workspace() -> &'static [(String, String)] {
     static FILES: OnceLock<Vec<(String, String)>> = OnceLock::new();
     FILES.get_or_init(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -81,7 +81,7 @@ fn workspace() -> &'static [(String, String)] {
     })
 }
 
-fn test_source(path: &str) -> bool {
+pub(crate) fn test_source(path: &str) -> bool {
     let mut parts = path.rsplit('/');
     let name = parts.next().unwrap_or_default();
     name == "tests.rs" || name.ends_with("_tests.rs") || parts.any(|dir| dir.ends_with("_tests"))

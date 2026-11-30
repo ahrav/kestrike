@@ -4607,3 +4607,138 @@ fn a_faulted_store_scopes_each_arm_and_outage_to_its_own_actor() {
         "the denied write's arm was withdrawn"
     );
 }
+
+fn single_reach(reach: crate::failover::records::Reach) -> ShardRecord {
+    ShardRecord {
+        spare: None,
+        reach,
+        ..record()
+    }
+}
+
+/// A plain replace of a single-reach record that changes its reach, its label or its binding refuses `Tenure`
+/// before any request, and the bump keeps all three as read.
+#[test]
+fn a_plain_replace_of_reach_label_or_binding_refuses_tenure_before_any_request() {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::records::{Label, LabelState, Reach, TenureBinding};
+    let key = Key::Shard(shard());
+    for reach in [Reach::Instance, Reach::Attached] {
+        let store = Shared::new();
+        client(&store).create_shard(single_reach(reach)).unwrap();
+        let mut owner = client(&store);
+        let read = owner.read::<ShardRecord>(key).unwrap();
+        let current = *read.value();
+        assert_eq!(current.reach, reach);
+        let commits = store.0.borrow().commit_count(&key);
+        let label = Label {
+            state: LabelState::Pending,
+            id: [7; 16],
+        };
+        let binding = TenureBinding {
+            instance: InstanceId::new("i-0123456789abcdef0").unwrap(),
+            execution: [9; 8],
+        };
+        let changed = [
+            ShardRecord {
+                reach: Reach::Shared,
+                ..current
+            },
+            ShardRecord {
+                label: Some(label),
+                ..current
+            },
+            ShardRecord {
+                binding: Some(binding),
+                ..current
+            },
+        ];
+        for next in changed {
+            refuses_by_rule(
+                &store,
+                &mut owner,
+                &read,
+                next,
+                SuccessorRule::Tenure,
+                Client::replace,
+            );
+        }
+        assert_eq!(store.0.borrow().commit_count(&key), commits);
+        let bumped = owner.bump(&read).unwrap();
+        let kept = *bumped.committed().value();
+        assert_eq!(
+            (kept.reach, kept.label, kept.binding, kept.attempts),
+            (reach, None, None, 1)
+        );
+    }
+}
+
+/// A single-reach record with a standby or a spare, and a `Shared` record with a label, refuse `Codec(Field)` at
+/// the create before any request.
+#[test]
+fn a_record_with_no_encoding_refuses_its_codec_error_before_any_request() {
+    use crate::failover::records::{Label, LabelState, Reach};
+    let key = Key::Shard(shard());
+    let designated = ShardRecord {
+        standby: Some(Host::new(SPARE).unwrap()),
+        ..single_reach(Reach::Instance)
+    };
+    let spared = ShardRecord {
+        reach: Reach::Attached,
+        ..record()
+    };
+    let labelled = ShardRecord {
+        label: Some(Label {
+            state: LabelState::Committed,
+            id: [3; 16],
+        }),
+        ..single_reach(Reach::Shared)
+    };
+    for value in [designated, spared, labelled] {
+        let store = Shared::new();
+        store.schedule(Arm::Unavailable);
+        assert_eq!(
+            client(&store).create_shard(value).map(drop),
+            Err(StoreError::Codec(CodecError::Field)),
+            "{value:?}"
+        );
+        unused_arm(&store);
+        assert_eq!(store.0.borrow().commit_count(&key), 0);
+    }
+}
+
+/// Over a single-reach record the designation refuses `Codec(Field)`, the takeover `Stale` and the flip `NoSpare`,
+/// each before any request.
+#[test]
+fn no_client_writer_names_a_second_host_for_a_single_reach_shard() {
+    use crate::failover::flip::FlipRefusal;
+    use crate::failover::records::Reach;
+    use crate::failover::retire::Target;
+    let key = Key::Shard(shard());
+    for reach in [Reach::Instance, Reach::Attached] {
+        let store = Shared::new();
+        client(&store).create_shard(single_reach(reach)).unwrap();
+        let mut owner = client(&store);
+        let read = owner.read::<ShardRecord>(key).unwrap();
+        let read = owner.bump(&read).unwrap().committed().clone();
+        let target = Target::of(read.value());
+        let commits = store.0.borrow().commit_count(&key);
+        let standby = Host::new(SPARE).unwrap();
+        store.schedule(Arm::Unavailable);
+        assert_eq!(
+            owner.designate(&read, target, standby).map(drop),
+            Err(StoreError::Codec(CodecError::Field)),
+            "{reach:?}: a designation encodes a format-4 record that refuses"
+        );
+        assert!(matches!(
+            owner.take_over(&read, target, standby),
+            Err(StoreError::Stale(_))
+        ));
+        assert_eq!(
+            owner.flip(&read).map(drop),
+            Err(StoreError::Flip(FlipRefusal::NoSpare))
+        );
+        unused_arm(&store);
+        assert_eq!(store.0.borrow().commit_count(&key), commits);
+    }
+}
