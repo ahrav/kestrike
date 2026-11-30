@@ -1842,3 +1842,39 @@ fn spdk_attach_error_connect() {
     let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
     DeviceLock::acquire(&locks, bdf).expect("the refused connect released the device lock");
 }
+
+#[test]
+fn an_ebs_attach_issues_the_baseline_s_native_calls_in_their_order_with_the_persisted_host_id() {
+    let bdf = "0000:ac:01.0";
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let disk = SpdkDisk::<Scripted>::attach_without_authority(
+        setup.host(),
+        &setup.lock,
+        &mut registration,
+        CONFIG,
+        own(),
+        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+    )
+    .unwrap();
+    let host_id = SCRIPT.with_borrow(|script| script.connected.as_ref().map(|(id, _)| *id));
+    assert_eq!(host_id, Some(own().exhid.bytes()));
+    assert_eq!(calls(), EBS_ATTACH);
+    assert!(disk.reservation_limits().is_some());
+    stop(disk, registration);
+}
+
+const EBS_ATTACH: [Call; 11] = [
+    Call::ConnectOptions,
+    Call::Connect,
+    Call::ControllerData,
+    Call::Pci,
+    Call::Namespace,
+    Call::NamespaceData,
+    Call::NamespaceFacts,
+    Call::GetFeature,
+    Call::Admin,
+    Call::AllocQpair,
+    Call::RegisterTimeout,
+];
