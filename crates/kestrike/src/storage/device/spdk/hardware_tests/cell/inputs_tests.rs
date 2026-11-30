@@ -189,6 +189,69 @@ fn the_plan_holds_a_key_for_the_population_and_for_each_new_key_of_the_tape() {
 }
 
 #[test]
+fn a_workload_whose_rows_of_one_measure_pass_the_judges_cap_is_refused_before_any_effect() {
+    let rate = |rate: u64, key: &str, span: u64| {
+        let text = changed(
+            "\"requests_per_second\":3",
+            &format!("\"requests_per_second\":{rate}"),
+        );
+        let from = format!("\"{key}\":{}", if key == "steady_s" { 2 } else { 3 });
+        assert_eq!(text.matches(&from).count(), 1);
+        text.replacen(&from, &format!("\"{key}\":{span}"), 1)
+    };
+    let population = |count: u64| {
+        changed(
+            "\"population_objects\":8",
+            &format!("\"population_objects\":{count}"),
+        )
+    };
+    let closed = changed("\"saturation_s\":1", "\"saturation_s\":86400");
+    let closed = closed.replacen(
+        "\"requests_per_second\":3",
+        "\"requests_per_second\":1000000",
+        1,
+    );
+    for held in [
+        population(1 << 25),
+        rate(524_288, "steady_s", 64),
+        rate(524_288, "restart_span_s", 64),
+        closed,
+    ] {
+        let read = Workload::parse(held.as_bytes());
+        assert!(read.is_ok(), "{read:?}");
+    }
+    let limit = "rows of one measure, above the judge's limit of 33554432";
+    let cases = [
+        (
+            population((1 << 25) + 1),
+            format!("sizes.population_objects: 33554433 {limit}"),
+        ),
+        (
+            rate(524_288, "steady_s", 65),
+            format!("rates.requests_per_second * durations.steady_s: 34078720 {limit}"),
+        ),
+        (
+            rate(524_288, "restart_span_s", 65),
+            format!("rates.requests_per_second * durations.restart_span_s: 34078720 {limit}"),
+        ),
+        (
+            rate(1_000_000, "steady_s", 86_400),
+            format!("rates.requests_per_second * durations.steady_s: 86400000000 {limit}"),
+        ),
+    ];
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let path = scratch.path().join("workload.json");
+    for (text, refused) in cases {
+        assert_eq!(Workload::parse(text.as_bytes()).unwrap_err(), refused);
+        std::fs::write(&path, text).unwrap();
+        let named = format!("KESTRIKE_CELL_WORKLOAD: {refused}");
+        assert_eq!(refusal(&whole, &[]), Some(named));
+    }
+    assert!(!scratch.path().join("state").exists());
+}
+
+#[test]
 fn a_tape_of_other_rows_than_the_workloads_is_refused() {
     let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
     let plan = workload.plan("made-run-1", 1 << 30, u64::MAX).unwrap();
@@ -251,7 +314,7 @@ fn a_workload_file_reads_in_each_form_the_tape_generator_reads() {
         ),
         (
             "\"population_objects\":8",
-            "\"population_objects\":4294967296",
+            "\"population_objects\":33554432",
         ),
         ("\"concurrency\":2", "\"concurrency\":1024"),
         (

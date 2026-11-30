@@ -35,6 +35,9 @@ Required variables:
   KESTRIKE_CELL_TOP          the checkout the tools binary runs on, an absolute path
   KESTRIKE_CELL_CLASS        baseline, noise, characterization or candidate
   KESTRIKE_CELL_TARGETS      the targets file, an absolute path, with the class candidate and no other
+Limits, the judge's own: a samples file of at most 8 GiB; a workload or targets file of at most 1 MiB;
+at most 2^25 rows of one measure. A workload is refused here where sizes.population_objects, or
+rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven and the device still bound: reboot the host before the next bind.
@@ -143,6 +146,7 @@ const SHARE_DIGITS_MAX: usize = 9;
 const KIND_MAX_BYTES: usize = 32;
 const WEIGHT_SUM_MAX: u64 = 1 << 32;
 const VOLUME_GIB_LIMIT: u64 = 1 << 20;
+const MEASURE_ROWS_MAX: u64 = 1 << 25;
 
 #[derive(Debug)]
 pub(crate) struct Workload {
@@ -279,6 +283,22 @@ impl Workload {
         };
         if !object_bytes.iter().zip(&metadata_bytes).all(record) {
             return Err(metadata.refuse("with its class's object_bytes is above 1073741824"));
+        }
+        let spans =
+            [("steady_s", steady_s), ("restart_span_s", restart_span_s)].map(|(key, span)| {
+                let name = format!("rates.requests_per_second * durations.{key}");
+                (name, requests_per_second.saturating_mul(span))
+            });
+        let [steady, restart] = spans;
+        let population = ("sizes.population_objects".to_owned(), population_objects);
+        let over = |(_, rows): &(String, u64)| *rows > MEASURE_ROWS_MAX;
+        if let Some((name, rows)) = [population, steady, restart]
+            .iter()
+            .find(|count| over(count))
+        {
+            return Err(format!(
+                "{name}: {rows} rows of one measure, above the judge's limit of {MEASURE_ROWS_MAX}"
+            ));
         }
         Ok(Self {
             kind: kind_text.to_owned(),
