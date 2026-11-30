@@ -244,7 +244,7 @@ fn replaces(survey: &Survey) -> bool {
 #[test]
 fn a_stored_receipt_beside_a_single_reach_shard_drives_no_replacement() {
     for reach in [Reach::Instance, Reach::Attached] {
-        for phase in [Phase::Open, Phase::Issued] {
+        for phase in [Phase::Open, Phase::Issued, Phase::Created(volume(9))] {
             let mut cell = lost_owner(reach, false);
             let seeded = seed_receipt(&cell, phase);
             let (surveys, before) = run(&mut cell);

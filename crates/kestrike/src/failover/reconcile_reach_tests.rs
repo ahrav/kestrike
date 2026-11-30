@@ -374,3 +374,26 @@ fn create_shard_refuses_a_label_or_a_binding_and_compares_the_reach_it_finds() {
         assert_eq!(all_commits(&store), before);
     }
 }
+
+#[test]
+fn a_direct_create_refuses_a_single_reach_shard_before_the_issue_write_and_the_provider() {
+    for reach in SINGLE {
+        let store = world();
+        bump(&store);
+        let open = receipt_after(&store, 0);
+        rewrite(&store, |record| ShardRecord { reach, ..record });
+        let before = all_commits(&store);
+        let mut provider = Provisioner::default();
+        assert_eq!(
+            create(&store, &mut provider),
+            Err(ReconcileError::SingleReach),
+            "{reach:?}"
+        );
+        assert_eq!(provider.calls, 0, "{reach:?}");
+        assert_eq!(all_commits(&store), before, "{reach:?}");
+        let held = client(&store)
+            .read::<Receipt>(Key::Replacement(sid()))
+            .unwrap();
+        assert_eq!(held.value(), open.value(), "{reach:?}");
+    }
+}
