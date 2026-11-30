@@ -1,7 +1,7 @@
 //! The owner's open, clean stop and zeroing as functions over a rig, with the open record and the owner file.
 
 use std::cell::OnceCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::ops::{Class, SHARDS};
@@ -18,11 +18,13 @@ use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
     BufferArena, Crc32c, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
-    QuiesceProgress, Readiness, ServingAuthority, Storage, StorageConfig, UnitDone, WarmSource,
+    QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig, UnitDone,
+    WarmSource,
 };
 
 pub(crate) const FORM: u64 = 1;
 const DELTA_UNITS: u64 = 32;
+const EVENTS: usize = 16;
 const GUARD_LIMIT: usize = 1 << 26;
 pub(crate) const READ_COMMANDS: u32 = 4;
 pub(crate) const READ_AHEAD: u8 = 0;
@@ -363,10 +365,20 @@ pub(crate) struct Marks {
     pub(crate) feed: u64,
 }
 
+impl Marks {
+    pub(super) fn retire(&mut self, dir: &Path) -> bool {
+        if !self.retired {
+            self.retired = state::retire(dir, state::OWNER).is_ok();
+        }
+        self.retired
+    }
+}
+
 pub(crate) struct Tenure<'s, 'a, D: crate::storage::Disk> {
-    pub(crate) storage: &'s Storage<TestPlatform>,
     pub(crate) volume: RigVolume<'s, 'a, D>,
     pub(crate) marks: Marks,
+    pub(super) dir: PathBuf,
+    layout: Layout,
 }
 
 /// The owner file a clean stop writes behind its checkpoint units: the device's serial, the tenure's session and the checkpoint, in one line that parses only if writing it again gives the same bytes.
@@ -378,11 +390,12 @@ pub(crate) struct OwnerFile {
 }
 
 impl<'s, 'a, D: crate::storage::Disk> Tenure<'s, 'a, D> {
-    fn new(storage: &'s Storage<TestPlatform>, volume: RigVolume<'s, 'a, D>) -> Self {
+    fn new(dir: &Path, layout: Layout, volume: RigVolume<'s, 'a, D>) -> Self {
         Self {
-            storage,
             volume,
             marks: Marks::default(),
+            dir: dir.to_owned(),
+            layout,
         }
     }
 }
@@ -436,19 +449,24 @@ pub(crate) fn variant(error: &impl std::fmt::Debug) -> String {
     text[..end].to_owned()
 }
 
-fn idle<'a, R: CellRig<'a>>(rig: &mut R, volume: &mut RigVolume<'_, 'a, R::Disk>) {
-    let mut out = Vec::with_capacity(16);
-    rig.step(volume, &mut out);
+fn idle<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    volume: &mut RigVolume<'_, 'a, R::Disk>,
+    out: &mut Vec<ReadEvent<'a>>,
+) {
+    rig.step(volume, out);
+    out.clear();
 }
 
 pub(super) fn shut<'a, R: CellRig<'a>>(
     rig: &mut R,
     mut volume: RigVolume<'_, 'a, R::Disk>,
 ) -> Result<(), Cut> {
+    let mut out = Vec::with_capacity(EVENTS);
     let quiesced = waited::<R, _>(|| match volume.close() {
         QuiesceProgress::Quiesced(_) => Some(()),
         _ => {
-            idle(rig, &mut volume);
+            idle(rig, &mut volume, &mut out);
             None
         }
     });
@@ -483,6 +501,7 @@ fn cold<'s, 'a, R: CellRig<'a>>(
 ) -> Result<RigVolume<'s, 'a, R::Disk>, Refused> {
     attach();
     let mut volume = rig.try_attach(storage, authority)?;
+    let mut out = Vec::with_capacity(EVENTS);
     let opened = waited::<R, _>(|| {
         if volume.metadata_outcome() == MetadataOutcome::Unformatted
             && let Err(outcome) = volume.format()
@@ -490,7 +509,7 @@ fn cold<'s, 'a, R: CellRig<'a>>(
             return Some(Err(label(&outcome)));
         }
         if volume.metadata_outcome() == MetadataOutcome::Bootstrapping {
-            idle(rig, &mut volume);
+            idle(rig, &mut volume, &mut out);
         }
         match volume.metadata_outcome() {
             MetadataOutcome::Open => Some(Ok(())),
@@ -539,9 +558,10 @@ fn warm<'s, 'a, R: CellRig<'a>>(
     };
     attach();
     let mut volume = rig.try_attach(storage, warmed(authority, source))?;
+    let mut out = Vec::with_capacity(EVENTS);
     let loaded = waited::<R, _>(|| {
         if volume.readiness().initializing() {
-            idle(rig, &mut volume);
+            idle(rig, &mut volume, &mut out);
         }
         (!volume.readiness().initializing()).then_some(())
     });
@@ -628,7 +648,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                     Ok(volume) => {
                         record.open = Opened::Warm;
                         record.reason_code = label(&MetadataOutcome::Open);
-                        return Ok(Tenure::new(storage, volume));
+                        return Ok(Tenure::new(dir, layout, volume));
                     }
                     Err(code) => record.reason_code = code,
                 }
@@ -652,7 +672,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         if !record.fallback {
             record.reason_code = label(&MetadataOutcome::Open);
         }
-        let mut tenure = Tenure::new(storage, volume);
+        let mut tenure = Tenure::new(dir, layout, volume);
         tenure.marks.retired = true;
         Ok(tenure)
     })();
@@ -671,16 +691,15 @@ const CAPTURE: u32 = 1;
 
 pub(crate) fn clean_stop<'a, R: CellRig<'a>>(
     rig: &mut R,
-    dir: &Path,
-    shape: &Shape,
     tenure: Tenure<'_, 'a, R::Disk>,
 ) -> Result<OwnerFile, Cut> {
     let Tenure {
-        storage,
         mut volume,
+        dir,
+        layout,
         ..
     } = tenure;
-    let written = checkpoint(rig, dir, shape, storage, &mut volume);
+    let written = checkpoint(rig, &dir, layout, &mut volume);
     let shut = shut(rig, volume);
     match written {
         Ok(file) => shut.map(|()| file),
@@ -691,12 +710,11 @@ pub(crate) fn clean_stop<'a, R: CellRig<'a>>(
 fn checkpoint<'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
-    shape: &Shape,
-    storage: &Storage<TestPlatform>,
+    layout: Layout,
     volume: &mut RigVolume<'_, 'a, R::Disk>,
 ) -> Result<OwnerFile, Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("owner-file {:?}", error.kind()));
-    let layout = shape.layout().map_err(Cut::new)?;
+    let storage = volume.storage();
     let session = volume.session();
     let cap = layout.entries as usize;
     let capture = |error| Cut::new(format!("capture {error:?}"));
@@ -721,12 +739,13 @@ fn checkpoint<'a, R: CellRig<'a>>(
         &EngineBudget::unlimited(),
     )
     .map_err(|error| Cut::new(format!("checkpoint {error:?}")))?;
+    let mut out = Vec::with_capacity(EVENTS);
     for unit in 0..stage.units().len() as u32 {
         volume
             .stage_unit_write(&possible, &mut stage, unit)
             .map_err(|error| Cut::new(format!("checkpoint-unit {error:?}")))?;
         let done = waited::<R, _>(|| {
-            idle(rig, volume);
+            idle(rig, volume, &mut out);
             volume.take_unit()
         });
         let written = UnitDone::Written {
@@ -761,6 +780,7 @@ pub(crate) fn stop<'a, R: CellRig<'a>>(
     shut(rig, tenure.volume)
 }
 
+/// `zero` removes the owner file before it attaches the driver, so a zeroing that stops at any later step leaves a device whose next open is cold.
 pub(crate) fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &Path, shape: &Shape) -> Result<(), Cut> {
     use crate::storage::{CommandTable, DeviceRange, Disk, PoolKind, Terminal};
     let end = shape.prefix().map_err(Cut::new)?;
@@ -790,22 +810,28 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &Path, shape: &Shape) -
     let mut fault = (span == 0).then(|| "zero span".to_owned());
     while at < end && fault.is_none() {
         let len = span.min(end - at);
-        let written = (arena.acquire(PoolKind::ReceiveWrite).ok())
-            .zip(DeviceRange::new(at, len as u32).ok())
-            .and_then(|(mut buffer, range)| {
-                buffer.bytes_mut()[..len as usize].fill(0);
-                table.submit_write(buffer, range).ok()
-            });
-        let done = written.and_then(|_| {
-            waited::<R, _>(|| {
+        let mut write = || -> Result<(), String> {
+            let mut buffer = (arena.acquire(PoolKind::ReceiveWrite))
+                .map_err(|error| format!("buffer {error:?}"))?;
+            let range = DeviceRange::new(at, len as u32).map_err(|error| variant(&error))?;
+            buffer.bytes_mut()[..len as usize].fill(0);
+            (table.submit_write(buffer, range))
+                .map_err(|rejected| format!("refused {:?}", rejected.refusal))?;
+            let done = waited::<R, _>(|| {
                 rig.service();
                 table.poll(&mut out);
                 out.pop()
-            })
-        });
-        match done {
-            Some(Terminal::Written { .. }) => at += len,
-            other => fault = Some(format!("zero {at} {}", other.is_some())),
+            });
+            match done {
+                Some(Terminal::Written { .. }) => Ok(()),
+                Some(Terminal::Failed { failure, .. }) => Err(format!("failed {failure:?}")),
+                Some(other) => Err(variant(&other)),
+                None => Err("unfinished".to_owned()),
+            }
+        };
+        match write() {
+            Ok(()) => at += len,
+            Err(cause) => fault = Some(format!("zero {at} {cause}")),
         }
     }
     let stopped = match table.release_idle() {
