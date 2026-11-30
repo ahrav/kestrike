@@ -742,7 +742,8 @@ fn a_foreign_registrant_raises_retirement_requested_with_no_flip_and_no_create_o
     );
     assert_eq!(report.credit().rule(), Some(oracles::FLIP_REQUEST));
     // The catalog's entry requires the flip-request failure and the retirement blocker of the same run: a copy
-    // whose log names no such blocker keeps the failure as its credit and does not meet the entry.
+    // whose log names no such blocker keeps the failure as its credit and does not meet the entry, and the entry's
+    // credit of the copy names the witness it missed. A copy whose credit fails by another rule names that credit.
     let entry = (super::catalog::catalog().into_iter()).find(|entry| entry.name == "foreign");
     let entry = entry.expect("the catalog's foreign entry");
     assert_eq!(
@@ -758,6 +759,13 @@ fn a_foreign_registrant_raises_retirement_requested_with_no_flip_and_no_create_o
         Verdict::Unrun(hosts::RETIREMENT)
     );
     assert!(!entry.met(&unrequested));
+    let missed = entry.credited(&unrequested, &Ok(unrequested.clone()));
+    assert_eq!(missed, Err(format!("unrun [{}]", hosts::RETIREMENT)));
+    let mut owned_twice = report.clone();
+    owned_twice.verdicts.one_owner = Verdict::Fail(oracles::TWO_OWNERS, "shard 1".into());
+    let other = entry.credited(&owned_twice, &Ok(owned_twice.clone()));
+    let credit = format!("FAIL [{}] at shard 1", oracles::TWO_OWNERS);
+    assert_eq!(other, Err(credit));
     // s0's serving tenure ends `Retire` through its teardown, with its owner's parts returned, and its process parks
     // with that exit; the parked process publishes the status that carries the flip request.
     let (shard, tenure, exit, _) = report.duties.exits.first().expect("s0's exit").clone();

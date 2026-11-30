@@ -17,9 +17,7 @@ use super::super::cycles::Verdict;
 use super::hosts::{self, Unknown};
 use super::reconcile::CrashCell;
 use super::volumes::ReplaceCell;
-use super::{
-    Config, HOSTILE, Profile, Report, Stopped, alike, replay, restarting, run, successive,
-};
+use super::{Config, HOSTILE, Profile, Report, Stopped, replay, restarting, run, successive};
 
 /// The outcome a catalog entry's runs must end in: credit pass, a hostile profile's unrun credit with every
 /// witness reached, or the failure of the named rule.
@@ -81,17 +79,28 @@ impl Entry {
     ///
     /// # Errors
     ///
-    /// The replay's result when it stopped or differs, as `alike` words it, and otherwise the credit of a report that
-    /// misses the required outcome.
+    /// `replayed to` and the replay's result when it stopped or differs, and otherwise the credit of a report that
+    /// misses the required outcome. Neither names the entry or the root, which each caller puts ahead of the reason. A
+    /// report whose credit is the failure the entry requires misses the outcome by
+    /// its host verdict, a missing witness or a failure of another rule ([`Entry::met`]), and the error is that
+    /// verdict.
     pub(crate) fn credited(
         &self,
         report: &Report,
         replayed: &Result<Report, Stopped>,
     ) -> Result<(), String> {
-        alike(&self.name, report, replayed)?;
-        match self.met(report) {
-            true => Ok(()),
-            false => Err(report.credit().word()),
+        if replayed.as_ref() != Ok(report) {
+            return Err(format!("replayed to {replayed:?}"));
+        }
+        if self.met(report) {
+            return Ok(());
+        }
+        let credit = report.credit();
+        match self.required {
+            Required::Fails(rule) if credit.rule() == Some(rule) => {
+                Err(hosts::expected(report).word())
+            }
+            _ => Err(credit.word()),
         }
     }
 }

@@ -1292,7 +1292,8 @@ fn control_a_loop_that_withholds_its_detaches_fails_the_detach_witness() {
 /// another state, a second ended entry or an appended entry; the end of the owner's or the standby's entry; a move
 /// of the entry to `Gone` or `Detach`; the end of an entry its host has superseded; a commit that ends nothing; and
 /// one that moves an ended entry on. Over the versions of one record, [`zones::outage_commits`] judges each commit
-/// past the versions that stood when the outage opened and refuses a record the outage created.
+/// past the versions that stood when the outage opened, refuses a record the outage created, and counts each of them
+/// that marks one ended entry gone, a release it accepts.
 #[test]
 fn the_zone_rule_accepts_the_end_of_one_non_role_entry_alone_and_refuses_every_other_commit() {
     use crate::failover::records::{
@@ -1426,27 +1427,35 @@ fn the_zone_rule_accepts_the_end_of_one_non_role_entry_alone_and_refuses_every_o
     dropped.pairs.retain(|pair| pair.host != leftover);
     let versions = [before.clone(), ended.clone(), both, dropped];
     let commits = |opened: usize| zones::outage_commits(opened, &versions, &roles);
-    assert_eq!(commits(1), (1, vec![leftover, other]));
+    assert_eq!(commits(1), (1, vec![leftover, other], 0));
     assert_eq!(
         commits(2),
-        (1, vec![other]),
+        (1, vec![other], 0),
         "the first end preceded the outage"
     );
-    assert_eq!(commits(3), (1, vec![]));
-    assert_eq!(commits(4), (0, vec![]), "no commit during the outage");
-    assert_eq!(commits(0), (2, vec![leftover, other]), "a created record");
+    assert_eq!(commits(3), (1, vec![], 0));
+    assert_eq!(commits(4), (0, vec![], 0), "no commit during the outage");
+    assert_eq!(
+        commits(0),
+        (2, vec![leftover, other], 0),
+        "a created record"
+    );
     assert_eq!(
         zones::outage_commits(0, &versions[..1], &roles),
-        (1, vec![])
+        (1, vec![], 0)
     );
-    assert_eq!(zones::outage_commits(0, &[], &roles), (0, vec![]));
+    assert_eq!(zones::outage_commits(0, &[], &roles), (0, vec![], 0));
+    // A commit that marks the ended entry gone is accepted and counted as a release, when the outage holds it.
     let gone = moved(&ended, leftover, EventKind::Gone);
     let released = [before.clone(), ended.clone(), gone];
+    let releases = |opened: usize| zones::outage_commits(opened, &released, &roles);
     assert_eq!(
-        zones::outage_commits(1, &released, &roles),
-        (0, vec![leftover]),
+        releases(1),
+        (0, vec![leftover], 1),
         "the release of the ended entry"
     );
+    assert_eq!(releases(2), (0, vec![], 1), "the end preceded the outage");
+    assert_eq!(releases(3), (0, vec![], 0), "the release preceded it too");
 }
 
 /// The held-ends witness's control: one leftover entry ended at the outage's opening by a write of the plant's own

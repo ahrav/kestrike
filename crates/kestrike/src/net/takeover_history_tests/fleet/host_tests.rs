@@ -1366,12 +1366,13 @@ fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dro
 }
 
 /// The digest covers the whole report outside the host log's dropped targets: each oracle input, a record version's
-/// checkpoint included, and whether the profile's plant changed the run.
+/// checkpoint included, the drawn cycles' unserved entries and boundary records, and whether the profile's plant
+/// changed the run. A boundary's record differs by its healed flag alone.
 #[test]
 fn the_digest_of_a_run_changes_with_its_oracle_evidence_and_its_planted_flag() {
     let report = passing(&Config::host_loss(1));
     type Edit = fn(&mut Report);
-    let edits: [(&str, Edit); 5] = [
+    let edits: [(&str, Edit); 7] = [
         ("a record version's checkpoint", |report| {
             let versions = &mut report.evidence.histories[0].1;
             versions.first_mut().unwrap().checkpoint = None;
@@ -1388,12 +1389,24 @@ fn the_digest_of_a_run_changes_with_its_oracle_evidence_and_its_planted_flag() {
         ("the planted flag", |report| {
             report.planted = !report.planted
         }),
+        ("an unserved boundary entry", |report| {
+            report.cycles.unserved.push((0, 1))
+        }),
+        ("a boundary's record", |report| {
+            report.cycles.fired_at.push((0, true))
+        }),
     ];
     for (part, edit) in edits {
         let mut edited = report.clone();
         edit(&mut edited);
         assert_ne!(edited.digest(), report.digest(), "{part}");
     }
+    let recorded = |healed: bool| {
+        let mut edited = report.clone();
+        edited.cycles.fired_at.push((0, healed));
+        edited.digest()
+    };
+    assert_ne!(recorded(true), recorded(false), "a record's healed flag");
 }
 
 #[test]
@@ -9968,6 +9981,53 @@ fn a_boundary_waits_for_the_release_of_the_volume_loss_before_it() {
         }))
     });
     assert_eq!(sampled, [span as u32 + 1, span as u32 + 2]);
+}
+
+/// A boundary waits for the heal of every fired episode that has one, and its record states what the fault script
+/// held at the sample: the episodes fired and whether each of them that has a heal had healed. On root 1 of the
+/// `large` layout with boundary 0's round reached, an episode fired with its heal pending keeps the boundary
+/// unsampled. Once it healed the boundary is sampled, beside a fired episode that has no heal, whose flag stays
+/// unset, and records two episodes fired and healed. `Fleet::last_boundary` samples with no wait, so a sample taken
+/// with the heal pending again records the script as not healed.
+#[test]
+fn a_boundary_waits_for_a_fired_episodes_heal_and_records_whether_the_script_had_healed() {
+    use super::cycles::FIRST_ROUND;
+    let config = Config::large(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let fleet = seeded.expect("a recorded topology");
+    let _inline = Inline::set();
+    let (mut sampled, mut records) = (Vec::new(), Vec::new());
+    let _ = fleet.play_script_with(draws, |fleet, live, _| {
+        let with_heal = |heals: bool| {
+            let mut episodes = fleet.faults.episodes.iter();
+            episodes.position(|episode| episode.heal.is_some() == heals)
+        };
+        let healing = with_heal(true).expect("a drawn episode with a heal");
+        let lasting = with_heal(false).expect("a drawn episode with no heal");
+        fleet.round = fleet.host_start + FIRST_ROUND;
+        assert!(fleet.rested(), "a fleet at rest");
+        fleet.faults.fired[healing] = Some((0, false));
+        fleet.boundary(live)?;
+        sampled.push(fleet.cycles.sampled);
+        fleet.faults.fired[healing] = Some((0, true));
+        fleet.faults.fired[lasting] = Some((0, false));
+        assert!(fleet.rested(), "a fired episode with no heal");
+        fleet.boundary(live)?;
+        sampled.push(fleet.cycles.sampled);
+        fleet.faults.fired[healing] = Some((0, false));
+        fleet.last_boundary(live);
+        records.clone_from(&fleet.cycles.fired_at);
+        // The run ends here: its report would judge boundaries the test sampled out of turn.
+        Err(Stopped::Stalled(Stall {
+            identity: String::new(),
+            shard: None,
+            waited: "the test's end",
+            round: fleet.round,
+        }))
+    });
+    assert_eq!(sampled, [0, 1], "boundary 0 before and after the heal");
+    assert_eq!(records, [(2, true), (2, false)]);
 }
 
 /// The background-workload witness needs, in every drawn span, an INVALIDATE held on each tenure the span admits: a

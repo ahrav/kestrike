@@ -2575,12 +2575,9 @@ fn the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay() {
     assert_eq!(legal.credited(&report, &Ok(report.clone())), Ok(()));
     let other = Ok(passing(&Config::six(2)));
     let differs = legal.credited(&report, &other).unwrap_err();
-    assert!(
-        differs.starts_with("restarts-six root 1 replayed to Ok("),
-        "{differs}"
-    );
+    assert!(differs.starts_with("replayed to Ok("), "{differs}");
     let stopped = Err(Stopped::Shape(Refused::Shards(33)));
-    let refused = "restarts-six root 1 replayed to Err(Shape(Shards(33)))";
+    let refused = "replayed to Err(Shape(Shards(33)))";
     assert_eq!(legal.credited(&report, &stopped), Err(refused.into()));
 
     let mut failed = report.clone();
@@ -2646,7 +2643,7 @@ fn the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay() {
     let another = |_: &Config, _: &super::Recording| run(&Config::six(2));
     let replayed = cycles::discover_by([Config::six(1)].into_iter(), another).unwrap_err();
     assert!(
-        replayed.starts_with("1 runs failed: root 1: cycles root 1 replayed to Ok("),
+        replayed.starts_with("1 runs failed: root 1: replayed to Ok("),
         "{replayed}"
     );
     // The first passing run goes through the boundary controls, which a run with no boundary sample cannot carry.
