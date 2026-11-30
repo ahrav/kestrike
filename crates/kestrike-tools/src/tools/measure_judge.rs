@@ -27,7 +27,12 @@ struct Paths {
 
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let mut err = io::stderr();
-    let paths = match arguments(args) {
+    let paths = match input::admit(
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        args,
+        arguments,
+    ) {
         Ok(paths) => paths,
         Err(reason) => {
             let _ = writeln!(err, "{NAME}: {reason}\n{USAGE}");
