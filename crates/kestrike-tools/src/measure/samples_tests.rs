@@ -1,4 +1,4 @@
-use super::{Op, Outcome, PHASES, PhaseName, Problem, read};
+use super::{Op, Outcome, PHASES, PhaseName, Problem, Samples};
 use crate::measure::reader::FaultKind;
 use crate::measure::sha256;
 
@@ -26,13 +26,13 @@ fn inserted(number: usize, text: &str) -> String {
 }
 
 fn refused(text: &str) -> (usize, Problem) {
-    let refusal = read(text.as_bytes()).expect_err("the file is refused");
+    let refusal = Samples::read(text.as_bytes()).expect_err("the file is refused");
     (refusal.line(), refusal.problem().clone())
 }
 
 #[test]
 fn the_golden_samples_file_reads_whole_with_its_five_phases() {
-    let samples = read(GOLDEN.as_bytes()).expect("the golden file reads");
+    let samples = Samples::read(GOLDEN.as_bytes()).expect("the golden file reads");
     let header = samples.header();
     assert_eq!(header.kind(), "made");
     assert_eq!(header.seed(), 6);
@@ -64,26 +64,53 @@ fn the_golden_samples_file_reads_whole_with_its_five_phases() {
     );
     assert_eq!((row.op(), row.key(), row.bytes()), (Op::Get, 8, 1_048_576));
     assert_eq!(row.outcome(), Outcome::Miss);
-    let outcomes = |phase: usize| -> Vec<Outcome> {
-        phases[phase]
-            .rows()
-            .iter()
-            .map(|row| row.outcome())
-            .collect()
+    let words = |phase: usize| -> Vec<(Op, Outcome)> {
+        let rows = phases[phase].rows().iter();
+        rows.map(|row| (row.op(), row.outcome())).collect()
     };
-    assert!(outcomes(2).contains(&Outcome::Refused));
-    assert!(outcomes(3).contains(&Outcome::Error));
-    assert!(outcomes(4).contains(&Outcome::Acked));
+    let (get, fill) = (Op::Get, Op::Fill);
+    let (hit, miss, acked) = (Outcome::Hit, Outcome::Miss, Outcome::Acked);
+    assert_eq!(words(0), [(fill, acked); 8]);
+    assert_eq!(
+        words(1),
+        [
+            (get, hit),
+            (get, hit),
+            (get, miss),
+            (fill, acked),
+            (get, hit),
+            (get, hit),
+            (get, hit)
+        ]
+    );
+    let saturation = words(2);
+    assert_eq!(saturation[5], (get, Outcome::Refused));
+    assert_eq!(
+        saturation
+            .iter()
+            .filter(|word| **word == (get, hit))
+            .count(),
+        9
+    );
+    assert_eq!(words(3)[0], (get, Outcome::Error));
+    let refill = words(4);
+    assert_eq!(refill[3], (fill, Outcome::Refused));
+    assert_eq!(refill[6], (fill, Outcome::Error));
+    assert_eq!(
+        refill.iter().filter(|word| **word == (fill, acked)).count(),
+        7
+    );
+    assert_eq!(samples.phase(PhaseName::Restart), Some(&phases[3]));
 }
 
 #[test]
 fn a_file_that_ends_behind_a_closed_phase_reads_with_its_later_phases_absent() {
     let text = joined(&lines()[..20]);
-    let samples = read(text.as_bytes()).expect("the cut file reads");
+    let samples = Samples::read(text.as_bytes()).expect("the cut file reads");
     let names: Vec<PhaseName> = samples.phases().iter().map(|phase| phase.name()).collect();
     assert_eq!(names, [PhaseName::Load, PhaseName::Steady]);
     let header_alone = joined(&lines()[..1]);
-    let samples = read(header_alone.as_bytes()).expect("a header alone reads");
+    let samples = Samples::read(header_alone.as_bytes()).expect("a header alone reads");
     assert!(samples.phases().is_empty());
 }
 
@@ -117,6 +144,14 @@ fn a_first_line_of_another_form_or_without_one_of_its_five_keys_is_refused_at_li
         format!(r#"{{"form":1,"kind":7,"seed":6,"workload_sha256":"{digest}","run":"r"}}"#),
         format!(r#"{{"form":1,"kind":"made","seed":"6","workload_sha256":"{digest}","run":"r"}}"#),
         r#"{"form":1,"kind":"made","seed":6,"workload_sha256":"ABC","run":"r"}"#.to_owned(),
+        format!(
+            r#"{{"form":1,"kind":"made","seed":6,"workload_sha256":"{}","run":"r"}}"#,
+            digest.to_uppercase()
+        ),
+        format!(
+            r#"{{"form":1,"kind":"made","seed":6,"workload_sha256":"{}g","run":"r"}}"#,
+            &digest[1..]
+        ),
         r#"{"phase":"load","begin_us":5000000}"#.to_owned(),
     ];
     for header in headers {
@@ -132,11 +167,11 @@ fn a_first_line_of_another_form_or_without_one_of_its_five_keys_is_refused_at_li
 #[test]
 fn a_phase_opened_out_of_order_is_refused_with_its_number() {
     let steady_first = replaced(2, r#"{"phase":"steady","begin_us":5000000}"#);
-    assert_eq!(refused(&steady_first), (2, Problem::OutOfOrder));
+    assert_eq!(refused(&steady_first), (2, Problem::PhaseOrder));
     let inside_load = inserted(3, r#"{"phase":"steady","begin_us":5000001}"#);
-    assert_eq!(refused(&inside_load), (3, Problem::OutOfOrder));
+    assert_eq!(refused(&inside_load), (3, Problem::PhaseOrder));
     let skipped = replaced(12, r#"{"phase":"saturation","begin_us":6000000}"#);
-    assert_eq!(refused(&skipped), (12, Problem::OutOfOrder));
+    assert_eq!(refused(&skipped), (12, Problem::PhaseOrder));
 }
 
 #[test]
@@ -234,11 +269,11 @@ fn a_row_of_another_length_or_with_an_unknown_word_is_refused_with_its_number() 
 #[test]
 fn a_row_issued_before_its_intent_or_ended_before_its_start_is_refused_with_its_number() {
     let early = r#"[5000311,5000310,5001200,"fill",1,1048576,"acked"]"#;
-    assert_eq!(refused(&replaced(4, early)), (4, Problem::Order));
+    assert_eq!(refused(&replaced(4, early)), (4, Problem::TimeOrder));
     let backwards = r#"[5000310,5001201,5001200,"fill",1,1048576,"acked"]"#;
-    assert_eq!(refused(&replaced(4, backwards)), (4, Problem::Order));
+    assert_eq!(refused(&replaced(4, backwards)), (4, Problem::TimeOrder));
     let instant = r#"[5000310,5000310,5000310,"fill",1,1048576,"acked"]"#;
-    assert!(read(replaced(4, instant).as_bytes()).is_ok());
+    assert!(Samples::read(replaced(4, instant).as_bytes()).is_ok());
 }
 
 #[test]
@@ -251,7 +286,7 @@ fn a_row_that_ends_after_its_phase_is_refused_at_the_first_such_row() {
     both[8] = later.to_owned();
     assert_eq!(refused(&joined(&both)), (3, Problem::PastEnd));
     let at_end = r#"[5000010,5000010,5003700,"fill",0,1048576,"acked"]"#;
-    assert!(read(replaced(3, at_end).as_bytes()).is_ok());
+    assert!(Samples::read(replaced(3, at_end).as_bytes()).is_ok());
 }
 
 #[test]
@@ -262,6 +297,76 @@ fn a_phase_closed_before_its_begin_is_refused_at_its_closing_line() {
     lines[2] = close.to_owned();
     let text = joined(&lines);
     assert_eq!(refused(&text), (3, Problem::EndBeforeBegin));
+    lines[2] = r#"{"phase":"load","end_us":5000000}"#.to_owned();
+    let samples =
+        Samples::read(joined(&lines).as_bytes()).expect("an empty phase of no span reads");
+    let load = &samples.phases()[0];
+    assert_eq!(
+        (load.begin_us(), load.end_us(), load.rows().len()),
+        (5_000_000, 5_000_000, 0)
+    );
+    let with_rows = replaced(11, r#"{"phase":"load","end_us":4999999}"#);
+    assert_eq!(refused(&with_rows), (3, Problem::PastEnd));
+}
+
+#[test]
+fn a_row_past_its_phase_is_detected_at_the_close_so_an_earlier_fault_on_a_later_line_wins() {
+    let past = r#"[5000010,5000010,5003701,"fill",0,1048576,"acked"]"#;
+    let mut lines = lines();
+    lines[2] = past.to_owned();
+    lines[4] = r#"[5000610,5000610,5001500,"put",2,1048576,"acked"]"#.to_owned();
+    assert_eq!(refused(&joined(&lines)), (5, Problem::Row));
+}
+
+#[test]
+fn a_line_with_white_space_around_its_value_is_refused_with_its_number() {
+    let crlf = GOLDEN.replace('\n', "\r\n");
+    assert_eq!(refused(&crlf), (1, Problem::Space));
+    for line in [
+        " [5000310,5000310,5001200,\"fill\",1,1048576,\"acked\"]",
+        "{\"phase\":\"load\",\"end_us\":5003700}\t",
+    ] {
+        let number = if line.starts_with(' ') { 4 } else { 11 };
+        assert_eq!(
+            refused(&replaced(number, line)),
+            (number, Problem::Space),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn every_cut_at_a_line_reads_behind_a_closed_phase_and_is_refused_inside_an_open_one() {
+    let closes = [1, 11, 20, 32, 46, 57];
+    let opens = [2, 12, 21, 33, 47];
+    let lines = lines();
+    for cut in 1..=lines.len() {
+        let text = joined(&lines[..cut]);
+        match closes.iter().position(|&close| close == cut) {
+            Some(closed) => {
+                let samples = Samples::read(text.as_bytes()).expect("the cut reads");
+                assert_eq!(samples.phases().len(), closed, "cut {cut}");
+            }
+            None => {
+                let open = opens
+                    .iter()
+                    .rev()
+                    .find(|&&open| open <= cut)
+                    .expect("an open phase");
+                assert_eq!(refused(&text), (*open, Problem::LeftOpen), "cut {cut}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_refusal_reads_as_its_line_number_and_its_problem() {
+    let early = r#"[5000311,5000310,5001200,"fill",1,1048576,"acked"]"#;
+    let refusal = Samples::read(replaced(4, early).as_bytes()).expect_err("refused");
+    assert_eq!(
+        refusal.to_string(),
+        "line 4: has intended_us > start_us or start_us > end_us"
+    );
 }
 
 #[test]

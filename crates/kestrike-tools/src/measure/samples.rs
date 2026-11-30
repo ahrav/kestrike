@@ -1,5 +1,6 @@
-//! [`read`] reads one samples file, the record of a measured run, and refuses the whole file on
-//! its first fault with the number of the line that holds it.
+//! [`Samples::read`] rejects the entire samples file of a measured run at the first fault it
+//! detects and reports the fault's line number. A row past its phase's `end_us` is detected at the
+//! phase's closing line and reported at that row's line.
 //!
 //! Line 1 is the header `{"form":1,"kind":K,"seed":S,"workload_sha256":H,"run":RUN}`. The phases
 //! follow in the order of [`PHASES`], each opened by `{"phase":NAME,"begin_us":N}` (with
@@ -72,17 +73,18 @@ pub enum Outcome {
 pub enum Problem {
     Unreadable(Fault),
     Header,
-    OutOfOrder,
+    PhaseOrder,
     OpenedTwice,
     LeftOpen,
     NotOpen,
     RowOutside,
     Shape,
     Row,
-    Order,
+    TimeOrder,
     PastEnd,
     EndBeforeBegin,
     NoLineFeed,
+    Space,
 }
 
 /// A refused file: the problem and the 1-based number of the line that holds it.
@@ -102,17 +104,18 @@ impl fmt::Display for Refusal {
         match &self.problem {
             Problem::Unreadable(fault) => write!(f, "{fault}"),
             Problem::Header => write!(f, "is not a samples header of form {FORM}"),
-            Problem::OutOfOrder => write!(f, "opens a phase out of order"),
+            Problem::PhaseOrder => write!(f, "opens a phase out of order"),
             Problem::OpenedTwice => write!(f, "opens a phase a second time"),
             Problem::LeftOpen => write!(f, "opens a phase the file leaves open"),
             Problem::NotOpen => write!(f, "closes a phase that is not open"),
             Problem::RowOutside => write!(f, "holds a row outside a phase"),
             Problem::Shape => write!(f, "is neither a phase line nor a row"),
             Problem::Row => write!(f, "is not a row of seven known values"),
-            Problem::Order => write!(f, "has intended_us > start_us or start_us > end_us"),
+            Problem::TimeOrder => write!(f, "has intended_us > start_us or start_us > end_us"),
             Problem::PastEnd => write!(f, "ends after its phase's end_us"),
             Problem::EndBeforeBegin => write!(f, "closes its phase before its begin_us"),
             Problem::NoLineFeed => write!(f, "ends with no line feed"),
+            Problem::Space => write!(f, "holds white space around its value"),
         }
     }
 }
@@ -177,16 +180,106 @@ pub struct Samples {
     phases: Vec<Phase>,
 }
 
-impl Samples {
-    accessors!(copied {} borrowed { header: Header, phases: [Phase] });
-}
-
-/// `records` stores `(end_us, line)` for each new maximum `end_us`, so the first row past the
-/// phase's `end_us` is the first record past it.
+/// In an open phase, row `i` appears on line `line + 1 + i`.
 struct Open {
     phase: Phase,
     line: usize,
-    records: Vec<(u64, usize)>,
+}
+
+impl Samples {
+    accessors!(copied {} borrowed { header: Header, phases: [Phase] });
+
+    pub fn phase(&self, name: PhaseName) -> Option<&Phase> {
+        self.phases.iter().find(|phase| phase.name == name)
+    }
+
+    pub fn read(bytes: &[u8]) -> Result<Samples, Refusal> {
+        let mut lines = bytes.split_inclusive(|&byte| byte == b'\n');
+        let header = match lines.next() {
+            Some(line) => header_line(&value(line, 1)?).ok_or(Refusal {
+                line: 1,
+                problem: Problem::Header,
+            })?,
+            None => {
+                return Err(Refusal {
+                    line: 1,
+                    problem: Problem::Header,
+                });
+            }
+        };
+        let mut phases: Vec<Phase> = Vec::new();
+        let mut open: Option<Open> = None;
+        for (at, line) in lines.enumerate() {
+            let number = at + 2;
+            let refuse = |problem| Refusal {
+                line: number,
+                problem,
+            };
+            match value(line, number)? {
+                Value::Array(items) => {
+                    let Some(current) = open.as_mut() else {
+                        return Err(refuse(Problem::RowOutside));
+                    };
+                    let row = row(&items).ok_or(refuse(Problem::Row))?;
+                    if row.intended_us > row.start_us || row.start_us > row.end_us {
+                        return Err(refuse(Problem::TimeOrder));
+                    }
+                    current.phase.rows.push(row);
+                }
+                Value::Object(members) => {
+                    match phase_line(&members).ok_or(refuse(Problem::Shape))? {
+                        PhaseLine::Begin(name, begin_us, command_us) => {
+                            let current = open.as_ref().map(|current| current.phase.name);
+                            if current == Some(name) || phases.iter().any(|p| p.name == name) {
+                                return Err(refuse(Problem::OpenedTwice));
+                            }
+                            if PHASES.get(phases.len()) != Some(&name) {
+                                return Err(refuse(Problem::PhaseOrder));
+                            }
+                            let phase = Phase {
+                                name,
+                                begin_us,
+                                command_us,
+                                end_us: begin_us,
+                                rows: Vec::new(),
+                            };
+                            open = Some(Open {
+                                phase,
+                                line: number,
+                            });
+                        }
+                        PhaseLine::End(name, end_us) => {
+                            let Some(mut current) =
+                                open.take_if(|current| current.phase.name == name)
+                            else {
+                                return Err(refuse(Problem::NotOpen));
+                            };
+                            let rows = &current.phase.rows;
+                            if let Some(at) = rows.iter().position(|row| row.end_us > end_us) {
+                                return Err(Refusal {
+                                    line: current.line + 1 + at,
+                                    problem: Problem::PastEnd,
+                                });
+                            }
+                            if end_us < current.phase.begin_us {
+                                return Err(refuse(Problem::EndBeforeBegin));
+                            }
+                            current.phase.end_us = end_us;
+                            phases.push(current.phase);
+                        }
+                    }
+                }
+                _ => return Err(refuse(Problem::Shape)),
+            }
+        }
+        if let Some(current) = open {
+            return Err(Refusal {
+                line: current.line,
+                problem: Problem::LeftOpen,
+            });
+        }
+        Ok(Samples { header, phases })
+    }
 }
 
 enum PhaseLine {
@@ -194,99 +287,18 @@ enum PhaseLine {
     End(PhaseName, u64),
 }
 
-pub fn read(bytes: &[u8]) -> Result<Samples, Refusal> {
-    let mut header = None;
-    let mut phases: Vec<Phase> = Vec::new();
-    let mut open: Option<Open> = None;
-    for (at, line) in bytes.split_inclusive(|&byte| byte == b'\n').enumerate() {
-        let number = at + 1;
-        let refuse = |problem| Refusal {
-            line: number,
-            problem,
-        };
-        let Some(body) = line.strip_suffix(b"\n") else {
-            return Err(refuse(Problem::NoLineFeed));
-        };
-        let value = reader::parse(body).map_err(|fault| refuse(Problem::Unreadable(fault)))?;
-        if header.is_none() {
-            header = Some(header_line(&value).ok_or(refuse(Problem::Header))?);
-            continue;
-        }
-        match &value {
-            Value::Array(items) => {
-                let Some(current) = open.as_mut() else {
-                    return Err(refuse(Problem::RowOutside));
-                };
-                let row = row(items).ok_or(refuse(Problem::Row))?;
-                if row.intended_us > row.start_us || row.start_us > row.end_us {
-                    return Err(refuse(Problem::Order));
-                }
-                if current
-                    .records
-                    .last()
-                    .is_none_or(|&(end, _)| row.end_us > end)
-                {
-                    current.records.push((row.end_us, number));
-                }
-                current.phase.rows.push(row);
-            }
-            Value::Object(members) => match phase_line(members).ok_or(refuse(Problem::Shape))? {
-                PhaseLine::Begin(name, begin_us, command_us) => {
-                    let current = open.as_ref().map(|current| current.phase.name);
-                    if current == Some(name) || phases.iter().any(|phase| phase.name == name) {
-                        return Err(refuse(Problem::OpenedTwice));
-                    }
-                    if current.is_some() || PHASES.get(phases.len()) != Some(&name) {
-                        return Err(refuse(Problem::OutOfOrder));
-                    }
-                    let phase = Phase {
-                        name,
-                        begin_us,
-                        command_us,
-                        end_us: begin_us,
-                        rows: Vec::new(),
-                    };
-                    open = Some(Open {
-                        phase,
-                        line: number,
-                        records: Vec::new(),
-                    });
-                }
-                PhaseLine::End(name, end_us) => {
-                    let Some(mut current) = open.take_if(|current| current.phase.name == name)
-                    else {
-                        return Err(refuse(Problem::NotOpen));
-                    };
-                    if end_us < current.phase.begin_us {
-                        return Err(refuse(Problem::EndBeforeBegin));
-                    }
-                    if let Some(&(_, line)) = current.records.iter().find(|&&(end, _)| end > end_us)
-                    {
-                        return Err(Refusal {
-                            line,
-                            problem: Problem::PastEnd,
-                        });
-                    }
-                    current.phase.end_us = end_us;
-                    phases.push(current.phase);
-                }
-            },
-            _ => return Err(refuse(Problem::Shape)),
-        }
-    }
-    let Some(header) = header else {
-        return Err(Refusal {
-            line: 1,
-            problem: Problem::Header,
-        });
+fn value(line: &[u8], number: usize) -> Result<Value, Refusal> {
+    let refuse = |problem| Refusal {
+        line: number,
+        problem,
     };
-    if let Some(current) = open {
-        return Err(Refusal {
-            line: current.line,
-            problem: Problem::LeftOpen,
-        });
+    let body = line
+        .strip_suffix(b"\n")
+        .ok_or(refuse(Problem::NoLineFeed))?;
+    if body.trim_ascii() != body {
+        return Err(refuse(Problem::Space));
     }
-    Ok(Samples { header, phases })
+    reader::parse(body).map_err(|fault| refuse(Problem::Unreadable(fault)))
 }
 
 fn member<'v>(members: &'v [(String, Value)], key: &str) -> Option<&'v Value> {
@@ -296,15 +308,15 @@ fn member<'v>(members: &'v [(String, Value)], key: &str) -> Option<&'v Value> {
         .map(|(_, value)| value)
 }
 
-fn integer(value: Option<&Value>) -> Option<u64> {
-    match value? {
+fn integer(value: &Value) -> Option<u64> {
+    match value {
         Value::Integer(value) => Some(*value),
         _ => None,
     }
 }
 
-fn text(value: Option<&Value>) -> Option<&str> {
-    match value? {
+fn text(value: &Value) -> Option<&str> {
+    match value {
         Value::Text(text) => Some(text),
         _ => None,
     }
@@ -314,30 +326,32 @@ fn header_line(value: &Value) -> Option<Header> {
     let Value::Object(members) = value else {
         return None;
     };
-    let digest = text(member(members, "workload_sha256"))?;
+    let field = |key| member(members, key);
+    let digest = field("workload_sha256").and_then(text)?;
     let well_formed = members.len() == 5
-        && integer(member(members, "form")) == Some(FORM)
+        && field("form").and_then(integer) == Some(FORM)
         && sha256::is_hex(digest);
     if !well_formed {
         return None;
     }
     Some(Header {
-        kind: text(member(members, "kind"))?.to_owned(),
-        seed: integer(member(members, "seed"))?,
+        kind: field("kind").and_then(text)?.to_owned(),
+        seed: field("seed").and_then(integer)?,
         workload_sha256: digest.to_owned(),
-        run: text(member(members, "run"))?.to_owned(),
+        run: field("run").and_then(text)?.to_owned(),
     })
 }
 
 fn phase_line(members: &[(String, Value)]) -> Option<PhaseLine> {
-    let word = text(member(members, "phase"))?;
+    let field = |key| member(members, key);
+    let word = field("phase").and_then(text)?;
     let name = PHASES.into_iter().find(|name| name.word() == word)?;
-    if let Some(end_us) = integer(member(members, "end_us")) {
+    if let Some(end_us) = field("end_us").and_then(integer) {
         return (members.len() == 2).then_some(PhaseLine::End(name, end_us));
     }
-    let begin_us = integer(member(members, "begin_us"))?;
+    let begin_us = field("begin_us").and_then(integer)?;
     let command_us = match name.commanded() {
-        true => Some(integer(member(members, "command_us"))?),
+        true => Some(field("command_us").and_then(integer)?),
         false => None,
     };
     let keys = 2 + usize::from(command_us.is_some());
@@ -348,12 +362,12 @@ fn row(items: &[Value]) -> Option<Row> {
     let [intended, start, end, op, key, bytes, outcome] = items else {
         return None;
     };
-    let op = match text(Some(op))? {
+    let op = match text(op)? {
         "get" => Op::Get,
         "fill" => Op::Fill,
         _ => return None,
     };
-    let outcome = match (op, text(Some(outcome))?) {
+    let outcome = match (op, text(outcome)?) {
         (Op::Get, "hit") => Outcome::Hit,
         (Op::Get, "miss") => Outcome::Miss,
         (Op::Fill, "acked") => Outcome::Acked,
@@ -362,12 +376,12 @@ fn row(items: &[Value]) -> Option<Row> {
         _ => return None,
     };
     Some(Row {
-        intended_us: integer(Some(intended))?,
-        start_us: integer(Some(start))?,
-        end_us: integer(Some(end))?,
+        intended_us: integer(intended)?,
+        start_us: integer(start)?,
+        end_us: integer(end)?,
         op,
-        key: integer(Some(key))?,
-        bytes: integer(Some(bytes))?,
+        key: integer(key)?,
+        bytes: integer(bytes)?,
         outcome,
     })
 }
