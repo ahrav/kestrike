@@ -1242,11 +1242,22 @@ class SelectTests(unittest.TestCase):
         )
 
     def test_the_cell_commands_rows_take_the_class_cell_privileged(self):
-        cell = [row for row in REGISTRY["rows"] if "::hardware_tests::cell::" in row["id"]]
         measure = "storage::device::spdk::hardware_tests::cell::measure::measure"
-        listed = {(row["cfg"], row["target"], row["id"]) for row in cell}
-        self.assertLessEqual({("miri", "kestrike", measure), ("ordinary", "kestrike", measure)}, listed)
-        self.assertEqual({row["class"] for row in cell}, {"cell-privileged"})
+
+        def held(rows):
+            cell = [row for row in rows if "::hardware_tests::cell::" in row["id"]]
+            listed = {(row["cfg"], row["target"], row["id"]) for row in cell}
+            both = {("miri", "kestrike", measure), ("ordinary", "kestrike", measure)}
+            return both <= listed and {row["class"] for row in cell} == {"cell-privileged"}
+
+        rows = REGISTRY["rows"]
+        second = [dict(row, id=row["id"].replace("measure::measure", "exercise::stop")) for row in rows if row["id"] == measure]
+        self.assertEqual(len(second), 2)
+        self.assertTrue(held(rows))
+        self.assertTrue(held(rows + second))
+        self.assertFalse(held([row for row in rows if (row["cfg"], row["id"]) != ("ordinary", measure)]))
+        self.assertFalse(held([row for row in rows if (row["cfg"], row["id"]) != ("miri", measure)]))
+        self.assertFalse(held(rows + [dict(second[0], **{"class": "hardware-privileged"})]))
         self.assertEqual(self.with_registry(self.registry(lambda rows: None))[0], 0)
 
     def test_a_row_with_two_classes_or_an_unknown_class_fails(self):
