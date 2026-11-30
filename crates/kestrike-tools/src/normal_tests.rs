@@ -22,7 +22,13 @@ pub(crate) fn bits(value: &Value) -> u64 {
         panic!("the bits of a double as a text, not {value:?}");
     };
     let digits = text.to_str().expect("hexadecimal digits");
-    assert_eq!(digits.len(), 16, "16 hexadecimal digits in {digits}");
+    assert!(
+        digits.len() == 16
+            && digits
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "16 lower-case hexadecimal digits in {digits}"
+    );
     u64::from_str_radix(digits, 16).expect("hexadecimal digits")
 }
 
@@ -100,7 +106,7 @@ fn the_recorded_points_reach_each_branch_on_both_sides_and_the_named_points() {
         f64::from_bits(1.0_f64.to_bits() - 1),
         0.05 / 22.0,
         1e-16 / 22.0,
-        (-25.0_f64).exp(),
+        f64::from_bits(0x3dae_8a37_a45f_c32e),
     ];
     for p in named {
         assert!(held(p), "{p:e} is recorded");
@@ -127,11 +133,22 @@ fn the_recorded_points_hold_sixteen_doubles_on_each_side_of_each_change_of_branc
             pair[1] == pair[0] + 1
                 && branch(f64::from_bits(pair[0])).0 != branch(f64::from_bits(pair[1])).0
         })
-        .map(|pair| pair[0])
+        .map(|pair| {
+            let tail = |p: u64| match branch(f64::from_bits(p)).0 {
+                Branch::Central => 0,
+                Branch::Near => 1,
+                Branch::Far => 2,
+            };
+            if tail(pair[0]) > tail(pair[1]) {
+                pair[0]
+            } else {
+                pair[1]
+            }
+        })
         .collect();
     assert_eq!(changes.len(), 4, "the changes of branch at {changes:016x?}");
     for change in changes {
-        for side in change - 15..=change + 16 {
+        for side in change - 16..=change + 16 {
             assert!(
                 held.binary_search(&side).is_ok(),
                 "{side:016x} beside {change:016x}"
@@ -162,4 +179,16 @@ fn no_value_stands_at_or_outside_zero_and_one_or_for_a_nan() {
 #[test]
 fn the_center_gives_a_positive_zero() {
     assert_eq!(inv_cdf(0.5).map(f64::to_bits), Some(0));
+}
+
+#[test]
+#[should_panic(expected = "16 lower-case hexadecimal digits")]
+fn a_cell_with_a_plus_sign_is_malformed() {
+    bits(&Value::String("+fe0000000000000".into()));
+}
+
+#[test]
+#[should_panic(expected = "16 lower-case hexadecimal digits")]
+fn a_cell_with_upper_case_digits_is_malformed() {
+    bits(&Value::String("3FE0000000000000".into()));
 }
