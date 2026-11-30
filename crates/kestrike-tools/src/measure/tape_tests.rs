@@ -313,14 +313,16 @@ fn the_header_and_section_lines_hold_their_keys_in_order() {
 }
 
 #[test]
-fn the_written_header_carries_the_kind_on_one_line() {
+fn the_written_header_carries_the_longest_kind_on_one_line() {
     let text = workload_text(5, "1,2", 7, "0.3", "4,9");
-    let text = text.replacen(r#""kind":"k-1""#, r#""kind":"ebs-2""#, 1);
+    let longest = format!("ebs-{}", "a1".repeat(14));
+    assert_eq!(longest.len(), 32);
+    let text = text.replacen(r#""kind":"k-1""#, &format!(r#""kind":"{longest}""#), 1);
     let made = Workload::read(text.as_bytes()).expect("the workload reads");
     let written = tape(&made, 9);
     let lines: Vec<&str> = written.lines().collect();
     let header = format!(
-        r#"{{"form":1,"kind":"ebs-2","seed":9,"workload_sha256":"{}"}}"#,
+        r#"{{"form":1,"kind":"{longest}","seed":9,"workload_sha256":"{}"}}"#,
         made.sha256()
     );
     assert_eq!(lines[0], header);
