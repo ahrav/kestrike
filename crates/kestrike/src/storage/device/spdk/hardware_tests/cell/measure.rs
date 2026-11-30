@@ -13,7 +13,7 @@ use super::device::{
     same_namespace, standing, unbound,
 };
 use super::inputs::{Inputs, USAGE, Workload};
-use super::owner::remove_store;
+use super::owner::{Refused, remove_store};
 use super::phases::{Plan, Ran, five_phases};
 use super::record::{Binding, Ended, Provenance, Released, binding, ended, identity};
 use super::state;
@@ -118,6 +118,7 @@ pub(crate) struct Device {
     pub(crate) size: u64,
     pub(crate) step: Binding,
     pub(crate) bound: Option<NvmeBinding>,
+    pub(crate) boot: String,
 }
 
 pub(crate) fn mark(state: &Path, boot: &str) -> io::Result<()> {
@@ -161,10 +162,14 @@ pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<D
     };
     let named = host.sys.join("block").join(&namespace);
     if let Some((nvme, true)) = held {
-        if fs::symlink_metadata(&named).is_ok() {
-            return Err(format!(
-                "{namespace} is a live node beside the bound volume"
-            ));
+        match fs::symlink_metadata(&named) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(format!(
+                    "{namespace} is a live node beside the bound volume"
+                ));
+            }
+            Err(error) => return Err(format!("{namespace}: {:?}", error.kind())),
         }
         return Ok(Device {
             serial: nvme.serial.clone(),
@@ -172,6 +177,7 @@ pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<D
             size: nvme.capacity,
             step: Binding::Reuse,
             bound: Some(nvme.clone()),
+            boot,
         });
     }
     let on_kernel = |bdf: &str| host.driver(bdf).as_deref() == Some(KERNEL_DRIVER);
@@ -198,6 +204,7 @@ pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<D
         size: controller.capacity,
         step,
         bound: None,
+        boot,
     })
 }
 
@@ -246,6 +253,36 @@ pub(crate) fn admitted(state: &Path, line: &str, step: Binding) -> Result<(), St
     }
 }
 
+pub(crate) fn retired(state: &Path) -> Result<(), String> {
+    let names = [
+        super::record::RECORD,
+        super::record::SAMPLES,
+        MEASURES,
+        TAPE,
+    ];
+    names.iter().try_for_each(|stale| {
+        let removed = state::remove(state, stale).map(drop);
+        removed.map_err(|error| format!("{stale}: {:?}", error.kind()))
+    })
+}
+
+pub(crate) fn cleared(step: Binding, state: &Path) -> Result<(), String> {
+    match step {
+        Binding::RemoveThenBind => Mappings::discard(&mappings_path(state))
+            .map_err(|error| format!("mappings: {:?}", error.kind())),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn settled(state: &Path, owner: u32) -> Result<(), String> {
+    if !placed(state) {
+        return Err("KESTRIKE_CELL_STATE: a directory outside /run".to_owned());
+    }
+    prepare_state_dir(state, owner)
+        .and_then(|()| persisted(state))
+        .map_err(|error| format!("KESTRIKE_CELL_STATE: {error}"))
+}
+
 pub(crate) fn admit(
     inputs: &Inputs,
     owner: u32,
@@ -261,14 +298,6 @@ pub(crate) fn admit(
     }
     let line = identity(inputs, &device.serial, &device.namespace);
     admitted(&inputs.state, &line, device.step)?;
-    for stale in [
-        super::record::RECORD,
-        super::record::SAMPLES,
-        MEASURES,
-        TAPE,
-    ] {
-        state::remove(&inputs.state, stale).map_err(|error| stated(format!("{stale}: {error}")))?;
-    }
     Ok((device, lock))
 }
 
@@ -284,6 +313,7 @@ fn bind(
     manifest: &WcManifest,
     binder: &Binder<SysfsKernel>,
     lock: OwnerLock,
+    (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
 ) -> Result<NvmeBinding, (String, Standing)> {
     match device.step {
         Binding::Reuse => {
@@ -295,13 +325,16 @@ fn bind(
                 "the mappings file is of another boot and the controller is off its kernel driver";
             return Err((why.to_owned(), Standing::Stale));
         }
-        Binding::RemoveThenBind => {
-            Mappings::discard(&mappings_path(&binder.state_dir))
-                .map_err(|error| (format!("mappings: {error}"), Standing::Stale))?;
-        }
-        Binding::Bind => {}
+        Binding::RemoveThenBind | Binding::Bind => {}
     }
+    cleared(device.step, &binder.state_dir).map_err(|why| (why, Standing::Stale))?;
     drop(lock);
+    if !clock().is_some_and(|now| now < limit_us) {
+        return Err((
+            "the limit passed ahead of the bind".to_owned(),
+            Standing::None,
+        ));
+    }
     let request = BindRequest {
         device: Some(DeviceRequest::ebs(&device.serial)),
         eni: None,
@@ -332,12 +365,55 @@ fn timely(
         return Ok(lock);
     }
     drop(lock);
-    let standing = match device.step {
+    let why = "the limit passed ahead of the bind".to_owned();
+    Err((why, standing_of(device.step)))
+}
+
+fn standing_of(step: Binding) -> Standing {
+    match step {
         Binding::Reuse => Standing::Unrestored,
         Binding::Bind => Standing::None,
         Binding::RemoveThenBind | Binding::Refuse => Standing::Stale,
+    }
+}
+
+pub(crate) fn in_custody<T>(
+    state: &Path,
+    boot: &str,
+    early: bool,
+    tenures: impl FnOnce() -> Result<(T, Stopped), String>,
+) -> Result<(T, Stopped), String> {
+    let unwritten = |error: io::Error| format!("{UNSTOPPED}: {:?}", error.kind());
+    if early {
+        mark(state, boot).map_err(unwritten)?;
+    }
+    let ended = tenures();
+    let unproven = matches!(&ended, Ok((_, Stopped::Unproven(_))));
+    let kept = match (unproven, early) {
+        (true, _) => mark(state, boot),
+        (false, true) => state::remove(state, UNSTOPPED).map(drop),
+        (false, false) => Ok(()),
     };
-    Err(("the limit passed ahead of the bind".to_owned(), standing))
+    match (ended, kept.map_err(unwritten)) {
+        (ended, Ok(())) => ended,
+        (Ok((ran, Stopped::Unproven(what))), Err(error)) => {
+            Ok((ran, Stopped::Unproven(format!("{what}; {error}"))))
+        }
+        (Ok((ran, _)), Err(error)) => Ok((ran, Stopped::Unfinished(error))),
+        (Err(refused), Err(error)) => Err(format!("{refused}; {error}")),
+    }
+}
+
+pub(crate) fn redrawn<T>(
+    mut draw: impl FnMut() -> std::collections::VecDeque<Result<T, Refused>>,
+    reset: impl FnOnce() -> Result<(), String>,
+) -> Result<std::collections::VecDeque<Result<T, Refused>>, String> {
+    let first = draw();
+    if first.iter().all(Result::is_ok) {
+        return Ok(first);
+    }
+    reset()?;
+    Ok(draw())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -359,14 +435,20 @@ fn tenures(
     io: &mut Option<serde_json::Value>,
 ) -> Result<(Ran, Stopped), String> {
     let (mut lock, env) = bound(&inputs.state, binding).map_err(|refused| refused.code)?;
-    if let Err(cut) = remove_store(&inputs.state) {
-        return Err(match unbound(env) {
-            Ok(()) => cut.what,
-            Err(unfinished) => format!("{}; {unfinished}", cut.what),
-        });
-    }
     // A session draw borrows the owner lock exclusively and every driver borrows it shared, so the two sessions an open can take are drawn for all opens ahead of the rig.
-    let authorities = authorities(&mut lock, 2 * OPENS);
+    let sessions = redrawn(
+        || authorities(&mut lock, 2 * OPENS),
+        || remove_store(&inputs.state).map_err(|cut| cut.what),
+    );
+    let authorities = match sessions {
+        Ok(authorities) => authorities,
+        Err(what) => {
+            return Err(match unbound(env) {
+                Ok(()) => what,
+                Err(unfinished) => format!("{what}; {unfinished}"),
+            });
+        }
+    };
     let arena = match arena(&plan.shape, TestPlatform::linux()) {
         Ok(arena) => arena,
         Err(refused) => {
@@ -476,9 +558,13 @@ pub(crate) fn awaited<T>(
     }
 }
 
-pub(crate) fn node_serial(sys: &Path, rdev: u64) -> PathBuf {
+pub(crate) fn node_entry(sys: &Path, rdev: u64) -> PathBuf {
     let (major, minor) = (libc::major(rdev), libc::minor(rdev));
-    sys.join(format!("dev/block/{major}:{minor}/device/serial"))
+    sys.join(format!("dev/block/{major}:{minor}"))
+}
+
+pub(crate) fn node_serial(sys: &Path, rdev: u64) -> PathBuf {
+    node_entry(sys, rdev).join("device/serial")
 }
 
 pub(crate) fn read_label(read: io::Result<usize>) -> String {
@@ -509,6 +595,10 @@ fn kernel_read(host: &Host, serial: &str, whole: Option<&NvmeBinding>) -> Option
         || attribute(&named.join("dev")) != Some(number)
         || attribute(&node_serial(&host.sys, meta.rdev())).as_deref() != Some(serial)
     {
+        return None;
+    }
+    let number = attribute(&node_entry(&host.sys, meta.rdev()).join("nsid"));
+    if whole.is_some_and(|expected| number != Some(expected.nsid.to_string())) {
         return None;
     }
     let mut buffer = vec![0u8; 2 * BLOCK];
@@ -572,7 +662,10 @@ pub(crate) fn sealed(inputs: &Inputs, ended: Ended, locked: bool) -> Ended {
             let _ = state::remove(&inputs.state, name);
         }
     };
-    let publish = |line: &[u8]| state::publish(&inputs.state, name, line);
+    let publish = |line: &[u8]| match locked {
+        true => state::publish(&inputs.state, name, line),
+        false => Err(io::Error::new(io::ErrorKind::WouldBlock, "the owner lock")),
+    };
     sealed_by(ended, publish, retire)
 }
 
@@ -715,12 +808,8 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         Ok(manifest) => manifest,
         Err(error) => return usage(&format!("KESTRIKE_CELL_WC_MANIFEST: {error}")),
     };
-    if !placed(&inputs.state) {
-        return usage("KESTRIKE_CELL_STATE: a directory outside /run");
-    }
-    if let Err(error) = prepare_state_dir(&inputs.state, 0).and_then(|()| persisted(&inputs.state))
-    {
-        return usage(&format!("KESTRIKE_CELL_STATE: {error}"));
+    if let Err(reason) = settled(&inputs.state, 0) {
+        return usage(&reason);
     }
     let (device, lock) = match admit(&inputs, 0, |lock| device(&inputs, &host, lock)) {
         Ok(admitted) => admitted,
@@ -763,7 +852,11 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         teardown,
         unstopped,
     } = match timely(&mut now, limit_us, &device, lock)
-        .and_then(|lock| bind(&device, &manifest, &binder, lock))
+        .and_then(|lock| match retired(&inputs.state) {
+            Ok(()) => Ok(lock),
+            Err(why) => Err((why, standing_of(device.step))),
+        })
+        .and_then(|lock| bind(&device, &manifest, &binder, lock, (&mut now, limit_us)))
     {
         Ok(binding) => {
             let tape = taped(
@@ -775,7 +868,9 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
             let tape = tape.and_then(|tape| unchanged(&tools, &tools_sha256).map(|()| tape));
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape)?;
-                tenures(&inputs, &binding, &plan, tape, &mut provenance.io)
+                in_custody(&inputs.state, &device.boot, no_iommu_allowed(), || {
+                    tenures(&inputs, &binding, &plan, tape, &mut provenance.io)
+                })
             });
             concluded(ran, || {
                 release(&device.serial, Some(&binding), &binder, limit_us)
@@ -783,24 +878,24 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         }
         Err((why, standing)) => unbound(why, standing),
     };
-    let unmarked = (unstopped.then(|| binder.host.instance_and_boot()).flatten())
-        .and_then(|(_, boot)| mark(&inputs.state, &boot).err());
-    let teardown = match (teardown, unmarked) {
-        (Some(what), Some(error)) => Some(format!("{what}; {UNSTOPPED}: {:?}", error.kind())),
-        (teardown, _) => teardown,
-    };
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
     let samples = inputs.state.join(super::record::SAMPLES);
     let held = (ran.as_ref().ok()).and_then(|ran| published(&inputs.state, ran.samples.text()));
-    provenance.samples_sha256 = held.as_ref().map(|(_, digest)| digest.clone());
+    let (held, digest) = held.unzip();
+    provenance.samples_sha256 = digest;
+    let sealing = held.or_else(|| OwnerLock::acquire(&inputs.state).ok());
     provenance.load_end = load();
     provenance.limit_reached = clock_us().is_none_or(|now| now >= limit_us);
-    let kept = held.is_some();
+    let kept = provenance.samples_sha256.is_some();
     let mut after = clock_us;
     let judge = || {
         let judge = || {
             let lines = judged(&inputs, &workload.kind, &samples, (&mut now, limit_us))?;
-            unchanged(&tools, &tools_sha256).map(|()| lines)
+            let same = unchanged(&tools, &tools_sha256);
+            if same.is_err() {
+                let _ = state::remove(&inputs.state, MEASURES);
+            }
+            same.map(|()| lines)
         };
         guarded(kept, judge, &mut after, limit_us)
     };
@@ -811,8 +906,9 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         judge,
         provenance,
     );
-    let exit = finished(&inputs, ended, kept, &mut std::io::stdout().lock());
-    drop((held, tools));
+    let locked = sealing.is_some();
+    let exit = finished(&inputs, ended, locked, &mut std::io::stdout().lock());
+    drop((sealing, tools));
     exit
 }
 

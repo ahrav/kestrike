@@ -8,11 +8,13 @@ use std::path::{Path, PathBuf};
 
 use super::inputs::Inputs;
 use super::measure::{
-    Device, Stopped, admit, advanced, awaited, checked, claimed, concluded, device as probed, mark,
-    marked, node_serial, outside_run, persisted, pinned, placed, published, read_label, sealed,
-    sealed_by, staged, stale_step, unchanged,
+    Device, Stopped, admit, admitted, advanced, awaited, checked, claimed, cleared, concluded,
+    device as probed, in_custody, mark, marked, node_entry, node_serial, outside_run, persisted,
+    pinned, placed, published, read_label, redrawn, retired, sealed, sealed_by, settled, staged,
+    stale_step, unchanged,
 };
 use super::measure_tests::{clock, inputs, provenance, released, stand_in, whole};
+use super::owner::Refused;
 use super::owner_tests::Scratch;
 use super::phases_tests::{SAMPLES, TAPE};
 use super::record::{Binding, ended, identity};
@@ -32,6 +34,7 @@ fn device(inputs: &Inputs, step: Binding) -> Device {
         size: inputs.bytes + 4096,
         step,
         bound: None,
+        boot: "the boot".to_owned(),
     }
 }
 
@@ -68,12 +71,19 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
         (nvme.serial.as_str(), nvme.capacity)
     );
     assert_eq!(reused.bound, Some(nvme));
+    assert_eq!(reused.boot, mappings.boot);
 
     let node = host.sys.join("block/nvme1n1");
     std::fs::create_dir_all(&node).unwrap();
     let live = probed(&inputs, &host, &lock).unwrap_err();
     assert!(live.contains("a live node"), "{live}");
     std::fs::remove_dir(&node).unwrap();
+    let listing = host.sys.join("block");
+    std::fs::remove_dir(&listing).unwrap();
+    std::fs::write(&listing, "an entry that is no directory").unwrap();
+    let unread = probed(&inputs, &host, &lock).unwrap_err();
+    assert!(unread.contains("NotADirectory"), "{unread}");
+    std::fs::remove_file(&listing).unwrap();
 
     mark(&state, &mappings.boot).unwrap();
     let unstopped = probed(&inputs, &host, &lock).unwrap_err();
@@ -163,16 +173,12 @@ fn a_reused_binding_needs_its_identity_record_and_a_fresh_bind_writes_one() {
     assert!(reused.err().unwrap().contains("no identity record"));
     assert_eq!(held(), None);
 
-    for stale in ["cell-record", "cell-samples", "cell-measures", "cell-tape"] {
-        std::fs::write(dir.join(stale), "an earlier run's file\n").unwrap();
-    }
+    std::fs::write(dir.join("cell-record"), "an earlier run's record\n").unwrap();
     let fresh = freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Bind))));
     let (admitted, lock) = fresh.unwrap();
     assert_eq!(admitted, device(&inputs, Binding::Bind));
     assert_eq!(held().as_deref(), Some(line.as_str()));
-    for stale in ["cell-record", "cell-samples", "cell-measures", "cell-tape"] {
-        assert!(!dir.join(stale).exists(), "{stale}");
-    }
+    assert!(dir.join("cell-record").exists());
     let locked = admit(&inputs, user, unprobed).err().unwrap();
     assert!(locked.contains("the owner lock"), "{locked}");
     drop(lock);
@@ -355,6 +361,12 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
     symlink("/nonexistent/record", &entry).unwrap();
     assert_eq!(sealed(&inputs, end.clone(), false).exit, 1);
     assert!(entry.symlink_metadata().is_ok());
+    std::fs::remove_file(&entry).unwrap();
+    let unlocked = sealed(&inputs, end.clone(), false);
+    assert_eq!((unlocked.exit, unlocked.measures.len()), (1, 0));
+    assert_eq!(unlocked.record["unsynced"], "WouldBlock");
+    assert!(entry.symlink_metadata().is_err());
+    symlink("/nonexistent/record", &entry).unwrap();
     assert_eq!(sealed(&inputs, end, true).exit, 1);
     assert!(entry.symlink_metadata().is_err());
 }
@@ -577,4 +589,147 @@ fn the_first_identity_record_is_claimed_and_a_second_claim_leaves_it() {
     assert_eq!(held.as_deref(), Some(first.as_str()));
     let entries = std::fs::read_dir(dir).unwrap().count();
     assert_eq!(entries, 1);
+}
+
+#[test]
+fn the_files_of_an_earlier_run_are_removed_behind_the_admission() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let names = ["cell-record", "cell-samples", "cell-measures", "cell-tape"];
+    for stale in names {
+        std::fs::write(dir.join(stale), "an earlier run's file\n").unwrap();
+    }
+    std::fs::write(dir.join("cell-identity"), "kept\n").unwrap();
+    assert_eq!(retired(dir), Ok(()));
+    for stale in names {
+        assert!(!dir.join(stale).exists(), "{stale}");
+    }
+    assert!(dir.join("cell-identity").exists());
+    assert_eq!(retired(dir), Ok(()));
+    std::fs::create_dir(dir.join("cell-measures")).unwrap();
+    assert!(retired(dir).unwrap_err().starts_with("cell-measures: "));
+}
+
+#[test]
+fn a_stale_mappings_file_is_discarded_and_every_other_step_leaves_the_file() {
+    let scratch = Scratch::new();
+    let path = crate::bind::mappings_path(scratch.path());
+    let mappings = crate::bind::mappings_tests::sample(None);
+    mappings.write(&path).unwrap();
+    for step in [Binding::Bind, Binding::Reuse, Binding::Refuse] {
+        assert_eq!(cleared(step, scratch.path()), Ok(()));
+        assert!(path.exists(), "{step:?}");
+    }
+    assert_eq!(cleared(Binding::RemoveThenBind, scratch.path()), Ok(()));
+    assert!(!path.exists());
+    assert!(cleared(Binding::RemoveThenBind, scratch.path()).is_err());
+}
+
+#[test]
+fn a_state_directory_under_run_is_refused_with_nothing_created() {
+    let scratch = Scratch::new();
+    let link = scratch.path().join("link");
+    symlink("/run", &link).unwrap();
+    let state = link.join("kestrike-cell-absent/state");
+    let refused = settled(&state, owner(scratch.path())).unwrap_err();
+    assert_eq!(refused, "KESTRIKE_CELL_STATE: a directory outside /run");
+    assert!(!Path::new("/run/kestrike-cell-absent").exists());
+    let direct = settled(Path::new("/run/kestrike-cell-absent/state"), 0).unwrap_err();
+    assert_eq!(direct, "KESTRIKE_CELL_STATE: a directory outside /run");
+    assert!(!Path::new("/run/kestrike-cell-absent").exists());
+}
+
+#[test]
+fn the_second_of_two_first_claimants_is_refused_and_the_first_identity_stands() {
+    let scratch = Scratch::new();
+    let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
+    let first = identity(&inputs, "vol0abc", "nvme1n1");
+    let second = identity(&inputs, "vol0abd", "nvme1n1");
+    assert_eq!(admitted(dir, &first, Binding::Bind), Ok(()));
+    let loser = admitted(dir, &second, Binding::Bind).unwrap_err();
+    assert!(loser.contains("of another run"), "{loser}");
+    let held = state::read(dir, "cell-identity").unwrap();
+    assert_eq!(held.as_deref(), Some(first.as_str()));
+    assert_eq!(admitted(dir, &first, Binding::Reuse), Ok(()));
+}
+
+#[test]
+fn the_tenures_run_under_the_boot_marker_where_a_kill_proves_no_stop() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let marker = dir.join("cell-unstopped");
+    let seen = Cell::new(false);
+    let clean = || {
+        seen.set(marker.exists());
+        Ok((7, Stopped::Clean))
+    };
+    assert_eq!(in_custody(dir, "b1", true, clean), Ok((7, Stopped::Clean)));
+    assert!(seen.get() && !marker.exists());
+    assert_eq!(in_custody(dir, "b1", false, clean), Ok((7, Stopped::Clean)));
+    assert!(!seen.get() && !marker.exists());
+
+    let unproven = || {
+        Ok((
+            7,
+            Stopped::Unproven("a driver's stop is unproven".to_owned()),
+        ))
+    };
+    for early in [false, true] {
+        let ended = in_custody(dir, "b1", early, unproven).unwrap();
+        assert_eq!(
+            ended.1,
+            Stopped::Unproven("a driver's stop is unproven".to_owned())
+        );
+        assert!(marked(dir, "b1").unwrap_err().contains("reboot the host"));
+        std::fs::remove_file(&marker).unwrap();
+    }
+    let refused = || -> Result<(u8, Stopped), String> { Err("mappings".to_owned()) };
+    assert_eq!(
+        in_custody(dir, "b1", true, refused),
+        Err("mappings".to_owned())
+    );
+    assert!(!marker.exists());
+
+    std::fs::create_dir(&marker).unwrap();
+    let unstarted = || -> Result<(u8, Stopped), String> { panic!("a tenure with no marker") };
+    assert!(in_custody(dir, "b1", true, unstarted).is_err());
+    let unmarked = in_custody(dir, "b1", false, unproven).unwrap().1;
+    let Stopped::Unproven(what) = unmarked else {
+        panic!("the stop reads proven")
+    };
+    assert!(what.contains("cell-unstopped: "), "{what}");
+}
+
+#[test]
+fn a_refused_session_draw_resets_the_store_once_and_draws_again() {
+    let draws = Cell::new(0);
+    let healthy = || {
+        draws.set(draws.get() + 1);
+        std::collections::VecDeque::from([Ok(1u64), Ok(2)])
+    };
+    let kept = redrawn(healthy, || panic!("a healthy store was removed"));
+    assert_eq!((kept.unwrap().len(), draws.get()), (2, 1));
+    let refusing = || {
+        draws.set(draws.get() + 1);
+        match draws.get() {
+            2 => std::collections::VecDeque::from([Ok(1u64), Err(Refused::new("store"))]),
+            _ => std::collections::VecDeque::from([Ok(1), Ok(2)]),
+        }
+    };
+    let reset = Cell::new(false);
+    let fresh = redrawn(refusing, || {
+        reset.set(true);
+        Ok(())
+    });
+    assert_eq!(fresh, Ok(std::collections::VecDeque::from([Ok(1), Ok(2)])));
+    assert!(reset.get() && draws.get() == 3);
+    let unremoved = redrawn(
+        || std::collections::VecDeque::from([Err::<u64, _>(Refused::new("store"))]),
+        || Err("soak-store PermissionDenied".to_owned()),
+    );
+    assert_eq!(unremoved, Err("soak-store PermissionDenied".to_owned()));
+    assert_eq!(
+        node_entry(Path::new("/sys"), libc::makedev(259, 3)),
+        PathBuf::from("/sys/dev/block/259:3")
+    );
 }

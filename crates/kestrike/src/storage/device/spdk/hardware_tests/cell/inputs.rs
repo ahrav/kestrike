@@ -35,7 +35,7 @@ Required variables:
   KESTRIKE_CELL_WORKLOAD     the workload file, an absolute path
   KESTRIKE_CELL_SEED         one of the workload's seeds
   KESTRIKE_CELL_COMMIT       the commit the executable was built from, 40 lowercase hexadecimal digits
-  KESTRIKE_CELL_TOOLS        the kestrike-tools binary, an absolute path
+  KESTRIKE_CELL_TOOLS        the kestrike-tools binary, an ELF executable, an absolute path
   KESTRIKE_CELL_TOP          the checkout the tools binary runs on, an absolute path
   KESTRIKE_CELL_CLASS        baseline, noise, characterization or candidate
   KESTRIKE_CELL_TARGETS      the targets file, an absolute path, with the class candidate and no other

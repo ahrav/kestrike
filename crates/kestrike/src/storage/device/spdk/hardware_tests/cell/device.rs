@@ -87,7 +87,6 @@ pub(crate) fn admitted_volume(
     }
 }
 
-/// Takes the owner lock, admits the mapped volume of this boot whose serial is `serial`, and starts the environment with that volume's address alone allowed.
 pub(crate) fn same_namespace(controller: &Controller, expected: &NvmeBinding) -> bool {
     controller.nsid == expected.nsid
         && controller.sector_size == expected.sector_size
