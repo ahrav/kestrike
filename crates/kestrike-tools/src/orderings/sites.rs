@@ -353,6 +353,8 @@ enum Reach {
     Open,
 }
 
+type Walk = (Vec<Range<usize>>, Option<usize>, Vec<(usize, usize)>);
+
 enum Angle {
     List(usize, bool),
     Open,
@@ -604,7 +606,7 @@ impl<'t> Members<'t> {
         }
     }
 
-    fn walk(&self) -> (Vec<Range<usize>>, Option<usize>, Vec<(usize, usize)>) {
+    fn walk(&self) -> Walk {
         let (mut arguments, mut open, mut start) = (Vec::new(), None, 0);
         let (mut at, mut closed, mut lists) = (0, false, Vec::new());
         while at < self.entries.len() {

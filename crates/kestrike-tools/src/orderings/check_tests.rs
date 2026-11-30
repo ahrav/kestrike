@@ -818,7 +818,10 @@ fn a_scoped_file_the_two_readings_lex_apart_is_refused_once() {
         "{FILL}:{line}: the token reader and the test-only reading lex this file differently"
     );
     let report = refused(vec![(FILL, text(apart))], "scope file", &sentence);
-    assert_eq!(messages_of(&report, "scope file"), [sentence.clone()]);
+    assert_eq!(
+        messages_of(&report, "scope file"),
+        std::slice::from_ref(&sentence)
+    );
     assert_eq!(items(member(&report, "refusals")).len(), 1);
     accepted(with_source(FILL, ANCHOR, &planted("\"a\" r\"\\\" /* \"")));
 }
