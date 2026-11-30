@@ -786,3 +786,84 @@ fn the_stand_in_and_the_mappings_sentence_hold_under_a_temporary_directory_of_an
     );
     std::fs::remove_dir(&apostrophe).expect("the directory is empty");
 }
+
+#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[test]
+fn a_start_makes_one_cli_attempt_whatever_the_parent_allows() {
+    use crate::fis_support::process::{Fixture, Run, volume};
+    use crate::fis_support::role_aws::{object, string};
+
+    let mut fixture = Fixture::new("one-attempt");
+    fixture.plan(
+        Some(object(vec![
+            ("volumes", Value::Array(vec![volume(&[])])),
+            ("start_lost", Value::Integer(1u64.into())),
+            ("delete_lost", Value::Bool(true)),
+        ])),
+        Some(object(vec![
+            (
+                "observe",
+                Value::Array(vec![string("timeout"), string("stop")]),
+            ),
+            ("seconds", Value::Float(1.0)),
+        ])),
+    );
+    let manifest = fixture.manifest(&[("duration_seconds", Value::Integer(10u64.into()))]);
+    let ran = fixture.run_episode(Run {
+        profile: Some("fis-family-stop"),
+        manifest: Some(manifest),
+        environ: vec![("AWS_MAX_ATTEMPTS", Some(OsString::from("5")))],
+        ..Run::default()
+    });
+    assert_eq!(
+        (ran.code, ran.text("verdict")),
+        (Some(0), "HELD".to_owned()),
+        "{}",
+        ran.out()
+    );
+    let attempts: Vec<(String, String)> = fixture
+        .logged("attempts.log")
+        .iter()
+        .map(|line| {
+            let (verb, value) = line.split_once('=').expect("a verb and its attempts");
+            (verb.to_owned(), value.to_owned())
+        })
+        .collect();
+    let starts: Vec<&str> = attempts
+        .iter()
+        .filter(|(verb, _)| verb == "start-experiment")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(
+        starts,
+        ["1", "1"],
+        "the lost start is sent again at one attempt"
+    );
+    let others: std::collections::BTreeSet<&str> = attempts
+        .iter()
+        .filter(|(verb, _)| verb != "start-experiment")
+        .map(|(verb, _)| verb.as_str())
+        .collect();
+    for verb in [
+        "describe-volumes",
+        "create-experiment-template",
+        "get-experiment",
+        "stop-experiment",
+        "delete-experiment-template",
+        "list-experiment-templates",
+        "list-experiments",
+        "describe-volume-status",
+    ] {
+        assert!(others.contains(verb), "{verb} is called: {attempts:?}");
+    }
+    let values: std::collections::BTreeSet<&str> = attempts
+        .iter()
+        .filter(|(verb, _)| verb != "start-experiment")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(
+        values,
+        ["5"].into(),
+        "every other verb keeps the parent's value"
+    );
+}

@@ -582,11 +582,13 @@ impl Fleet<'_> {
     }
 
     /// Keeps the hold of a restart or takeover of cell `at` by `member` whose incarnation ended `Exit::Held`, with its
-    /// refusal's class, or with no refusal for a sequence that succeeded while its fencer kept a command. `member`'s next report carries the held entry, from which the loop's status names the shard's
-    /// blocker; a hold other than `RecordedHolder` while the volume is stalled or lost also joins the cell's device
-    /// holds, which the survey's device-hold guard reads, and any other hold ends the member's earlier device hold.
-    /// Records that `member`'s incarnation for cell `at` held with `recovery`, started at this round on the host
-    /// agents' clock, as one more recovery attempt of the member on the cell.
+    /// refusal's class, or with no refusal for a sequence that succeeded while its fencer kept a command, as one more
+    /// recovery attempt of the member on the cell, started at this round on the host agents' clock. `member`'s next
+    /// report carries the held entry, from which the loop's status names the shard's blocker. A hold other than
+    /// `RecordedHolder` joins the cell's device holds, which the survey's device-hold guard reads, while the volume
+    /// is stalled or lost, and a hold with no refusal joins them on any device state, since its fencer keeps a
+    /// command; any other hold ends the member's earlier device hold. A fleet with no reconciler keeps no device
+    /// hold.
     /// Under `UnrefusedHold` the planted cell keeps no hold whose incarnation carries no refusal.
     /// A hold of kind `Fresh` sets the boundary of the activation's retry (`Cell::fresh_from`) to the count of the
     /// shard record's versions committed so far.
@@ -599,8 +601,11 @@ impl Fleet<'_> {
         self.held_returns.remove(&(at, member));
         let check = recovery.status().recovery(0).check;
         let recorded = check == Some(crate::failover::report::RecoveryCheck::RecordedHolder);
-        // The member's device hold follows its latest hold, as its held entry does.
-        let device_hold = self.repairs() && !recorded && self.cells[at].device != Device::Up;
+        // The member's device hold follows its latest hold, as its held entry does. The zone loop reads a held entry
+        // that names no check as a device hold, whatever the volume's state.
+        let kept = recovery.refusal.is_none();
+        let device_hold =
+            self.repairs() && !recorded && (self.cells[at].device != Device::Up || kept);
         match device_hold {
             true => self.cells[at].device_holds.insert(member),
             false => self.cells[at].device_holds.remove(&member),
