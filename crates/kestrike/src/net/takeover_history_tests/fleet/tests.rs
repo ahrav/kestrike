@@ -3463,11 +3463,79 @@ fn a_read_that_returns_another_volumes_committed_record_fails_under_the_volume_i
     assert_eq!(logged.volume, own.volume, "the volume the cell read");
 }
 
-/// A reconciler run binds every volume-record read its judgments took through `Fleet::volume_now` to a committed
-/// version: the no-fault settle run logs reads of every cell's volume record and passes. Control: under
-/// `UncommittedPairs` (code 97) the first read of s0's volume record returns the record without its last pair to the
-/// judgment that asked for it and logs that record, and the host scenario's outcomes fail `UNCOMMITTED_PAIRS` naming
-/// s0's volume, as does the credit.
+/// The `UncommittedPairs` plant alters a read only where a run takes one through `Fleet::volume_now`, and fails a run
+/// only where its credit binds the read log. The host loss runs no reconciler, so its one read of a cell's volume
+/// record is its report's, taken where the shard record names a standby. Planted at s3, whose record names H0, that
+/// read loses its last pair, and the outcomes and the credit fail `UNCOMMITTED_PAIRS` naming s3's volume at its last
+/// committed version. Planted at s0, whose record names no standby once H3 took the shard over, the run logs no read
+/// of s0's record: the plant alters none, `Report::planted` reads false and the credit is `Unrun(HOSTILE)`. A restart
+/// run planted at s0 logs its report's read of s0's record one pair short, and its credit, which binds no logged
+/// read, is `Unrun(HOSTILE)`.
+#[test]
+fn the_uncommitted_pairs_plant_fails_only_a_run_whose_credit_binds_a_read_it_altered() {
+    let rule = "a judgment read a volume record that differs from its committed version at the read's store version";
+    let plant = Plant::UncommittedPairs;
+    let standby = |report: &Report, at: usize| {
+        let (_, history) = &report.evidence.histories[at];
+        let last = history.last().expect("a committed shard record");
+        last.standby.map(|host| host.get())
+    };
+    // The first logged read of cell `at` is its record's last committed version less the last pair, and the binding
+    // fails it by name at that version: the verdict returned.
+    let unbound = |report: &Report, at: usize| {
+        let placement = report.shards[at].placement;
+        let histories = &report.evidence.volume_histories;
+        let (version, committed) = (oracles::versions_of(histories, placement.volume).last())
+            .expect("a committed version of the cell's volume record");
+        let shard = placement.shard.get();
+        let read = (report.evidence.pair_reads.iter()).find(|read| read.shard == shard);
+        let read = read.expect("a logged read of the cell");
+        let kept = committed.pairs.len() - 1;
+        assert_eq!(read.record.pairs[..], committed.pairs[..kept]);
+        let at = format!(
+            "shard {shard} volume {} version {version}",
+            placement.volume.as_str()
+        );
+        let failed = Verdict::Fail(rule, at);
+        assert_eq!(oracles::pairs_committed(histories, read), failed);
+        failed
+    };
+
+    let bound = run(&Config::host_loss(1).hostile(plant, 3)).unwrap();
+    assert_eq!(standby(&bound, 3), Some(1001), "s3's record names H0");
+    assert!(bound.planted);
+    let failed = unbound(&bound, 3);
+    assert_eq!(hosts::expected(&bound), failed);
+    assert_eq!(bound.credit(), failed);
+
+    let unread = run(&Config::host_loss(1).hostile(plant, 0)).unwrap();
+    assert_eq!(standby(&unread, 0), None, "s0's record names no standby");
+    let named = (0..unread.shards.len()).filter(|&at| standby(&unread, at).is_some());
+    let named: Vec<u32> = named
+        .map(|at| unread.shards[at].placement.shard.get())
+        .collect();
+    let read: Vec<u32> = (unread.evidence.pair_reads.iter())
+        .map(|read| read.shard)
+        .collect();
+    assert_eq!(
+        read, named,
+        "one read of each cell whose record names a standby"
+    );
+    assert!(!unread.planted);
+    assert_eq!(unread.credit(), Verdict::Unrun(HOSTILE));
+
+    let restarted = run(&Config::six(1).hostile(plant, 0)).unwrap();
+    assert!(restarted.planted);
+    unbound(&restarted, 0);
+    assert_eq!(restarted.credit(), Verdict::Unrun(HOSTILE));
+}
+
+/// A reconciler run binds every volume-record read it took through `Fleet::volume_now`, by a step of the driver or by
+/// the report, to a committed version: the no-fault settle run logs reads of every cell's volume record and passes.
+/// Control: under `UncommittedPairs` (code 97) the first read of s0's volume record returns the record without its
+/// last pair to its caller, on this run a wait step of the driver (`Fleet::unnamed_waits`) and no read of the report,
+/// and logs that record, and the host scenario's outcomes fail `UNCOMMITTED_PAIRS` naming s0's volume, as does the
+/// credit.
 #[test]
 fn a_volume_record_read_that_no_committed_version_holds_fails_the_scenario_by_name() {
     let rule = "a judgment read a volume record that differs from its committed version at the read's store version";

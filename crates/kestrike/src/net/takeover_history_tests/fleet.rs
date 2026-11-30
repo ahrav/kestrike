@@ -332,8 +332,12 @@ pub(crate) enum Plant {
     ParkedWithdraws,
     /// The first read through `Fleet::volume_now` of the volume record of the shard at the index that holds a pair
     /// returns to its caller, and logs, the record without its last pair, as a read of a write that never committed
-    /// would; a host or reconciler scenario fails it by `UNCOMMITTED_PAIRS`, and a restart run, which judges no
-    /// logged read, reads `Unrun` as every hostile run does.
+    /// would. The caller is the step of the driver or the read of the report that reads the cell first. A host or
+    /// reconciler scenario whose run takes such a read fails it by `UNCOMMITTED_PAIRS`. A run that takes none leaves
+    /// `Report::planted` false and reads `Unrun` as every hostile run does: the host loss runs no reconciler and reads
+    /// a cell's record only in its report, where the shard record names a standby, so planted at a shard its standby
+    /// took over it alters no read. A restart run's report takes the read and the plant alters it, and the run's
+    /// credit, which judges no logged read, reads `Unrun` too.
     UncommittedPairs,
     /// `Fleet::held` keeps no hold of the shard at the index for an incarnation whose `Exit::Held` carries no
     /// refusal, so that process publishes no `Held` entry and no recovery slot, and `Fleet::rerun_held` never runs its
@@ -1643,8 +1647,8 @@ pub(crate) struct Evidence {
     /// version: the store double keeps each version a volume-record write commits, and the report reads them without
     /// a store request.
     pub(crate) volume_histories: oracles::VolumeHistories,
-    /// Each distinct read of a cell's volume record through `Fleet::volume_now`, the reader of the judgments'
-    /// inputs, with the store version it returned and the record its caller received; `hosts::expected` binds each
+    /// Each distinct read of a cell's volume record through `Fleet::volume_now`, taken by a step of the driver or by
+    /// the report, with the store version it returned and the record its caller received; `hosts::expected` binds each
     /// to `volume_histories`. Reads through a store client, a role read or the stranded scan are not logged.
     pub(crate) pair_reads: Vec<oracles::PairRead>,
     pub(crate) activations: Vec<(crate::net::ownership::Shard, Tenure, Host)>,
