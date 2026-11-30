@@ -349,6 +349,47 @@ fn two_reads_that_differ_under_equal_metadata_are_refused() {
     fs::remove_dir_all(&scratch).expect("the scratch directory goes");
 }
 
+/// `contents` refuses a read that ends before the size both metadata checks report, counted up
+/// to one byte past `MAPPINGS_BYTES`. Both reads return the same bytes, so each refusal comes
+/// from the count.
+#[test]
+fn a_read_that_ends_ahead_of_the_reported_size_is_refused() {
+    let scratch = scratch();
+    let path = scratch.join("mappings");
+    fs::write(&path, EBS).expect("the mappings file is written");
+    let changed = Err(format!(
+        "[Errno 16] changed while it was read: {}",
+        crate::text::Text::from_os(path.as_os_str()).repr()
+    ));
+    let prefix = &EBS[..EBS.len() - 1];
+    assert_eq!(read_passes(&path, &[EBS, EBS]), Ok(EBS.to_vec()));
+    assert_eq!(
+        read_passes(&path, &[prefix, prefix]),
+        changed,
+        "one byte short"
+    );
+    assert_eq!(read_passes(&path, &[b"", b""]), changed, "no byte read");
+    let large = fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("the mappings file opens");
+    large
+        .set_len(u64::try_from(MAPPINGS_BYTES + 2).expect("a length fits 64 bits"))
+        .expect("the mappings file grows");
+    let whole = vec![b'x'; MAPPINGS_BYTES + 1];
+    assert_eq!(
+        read_passes(&path, &[&whole, &whole]).map(|read| read.len()),
+        Ok(MAPPINGS_BYTES + 1),
+        "a larger file reads to one byte past the bound"
+    );
+    assert_eq!(
+        read_passes(&path, &[&whole[1..], &whole[1..]]),
+        changed,
+        "one byte short of the bound's extra byte"
+    );
+    fs::remove_dir_all(&scratch).expect("the scratch directory goes");
+}
+
 impl io::Read for Chunks {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let Some(chunk) = self.0.first_mut() else {

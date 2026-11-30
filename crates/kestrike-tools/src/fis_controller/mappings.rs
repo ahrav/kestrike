@@ -160,9 +160,11 @@ fn read_closing(
     read
 }
 
-/// `contents` uses matching size, mtime, and ctime across the read as a consistency check.
-/// A same-size in-place rewrite passes the check if timestamp granularity masks changes to both
-/// mtime and ctime.
+/// `contents` reads the bytes twice from offset 0, and reads the metadata before the first read
+/// and after the second. It refuses the read as changed if the two reads differ in length or in
+/// a byte, if size, mtime, or ctime differs between the two metadata reads, or if the read holds
+/// fewer bytes than the lesser of the reported size and one byte past `MAPPINGS_BYTES`.
+/// The bytes are one version when the writer publishes a new file by rename.
 fn contents<S: Read + Seek>(
     file: &mut S,
     path: &Path,
@@ -188,7 +190,10 @@ fn contents<S: Read + Seek>(
         .map_err(|error| SystemError::of(&error, &[]))?;
     let again = fill(file).map_err(|error| SystemError::of(&error, &[]))?;
     let after = stat(file)?;
-    if data != again || version(&before) != version(&after) {
+    let least = usize::try_from(after.len())
+        .unwrap_or(usize::MAX)
+        .min(MAPPINGS_BYTES + 1);
+    if data != again || version(&before) != version(&after) || data.len() < least {
         return Err(SystemError::worded(
             Some(libc::EBUSY),
             "changed while it was read",
