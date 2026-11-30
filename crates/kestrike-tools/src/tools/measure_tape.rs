@@ -1,0 +1,85 @@
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use crate::measure::tape::{self, TapeError};
+use crate::measure::workload::Workload;
+
+pub const NAME: &str = "measure-tape";
+
+const FILE_MAX_BYTES: u64 = 1 << 20;
+
+const USAGE: &str = "usage: measure-tape tape --workload FILE --seed N";
+
+pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+    let mut err = io::stderr();
+    let (path, seed) = match arguments(args) {
+        Ok(found) => found,
+        Err(reason) => {
+            let _ = writeln!(err, "{NAME}: {reason}\n{USAGE}");
+            return 2;
+        }
+    };
+    let mut bytes = Vec::new();
+    let read =
+        File::open(&path).and_then(|file| file.take(FILE_MAX_BYTES + 1).read_to_end(&mut bytes));
+    let workload = match read {
+        Ok(length) if length as u64 > FILE_MAX_BYTES => {
+            Err(format!("the file is longer than {FILE_MAX_BYTES} bytes"))
+        }
+        Ok(_) => Workload::read(&bytes).map_err(|refusal| refusal.to_string()),
+        Err(error) => Err(error.to_string()),
+    };
+    let workload = match workload {
+        Ok(workload) => workload,
+        Err(reason) => {
+            let _ = writeln!(err, "{NAME}: {}: {reason}", path.display());
+            return 1;
+        }
+    };
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let written = match seed {
+        Some(seed) => tape::write(&workload, seed, &mut out),
+        None => Err(TapeError::Seed),
+    };
+    match written {
+        Ok(()) => 0,
+        Err(TapeError::Seed) => {
+            let _ = writeln!(err, "{NAME}: the seed is none of the workload file's seeds");
+            1
+        }
+        Err(TapeError::Write(error)) => {
+            let _ = writeln!(err, "{NAME}: the tape is not written whole: {error}");
+            3
+        }
+    }
+}
+
+fn arguments(args: &[OsString]) -> Result<(PathBuf, Option<u64>), String> {
+    let mut args = args.iter();
+    match args.next() {
+        Some(word) if word == "tape" => {}
+        Some(word) => return Err(format!("unknown word {word:?}")),
+        None => return Err("the word is missing".to_owned()),
+    }
+    let (mut workload, mut seed) = (None, None);
+    while let Some(flag) = args.next() {
+        let slot = match flag.to_str() {
+            Some("--workload") => &mut workload,
+            Some("--seed") => &mut seed,
+            _ => return Err(format!("unknown argument {flag:?}")),
+        };
+        if slot.is_some() {
+            return Err(format!("{flag:?} repeats"));
+        }
+        *slot = Some(args.next().ok_or(format!("{flag:?} takes a value"))?);
+    }
+    let workload = workload.ok_or("--workload is missing")?;
+    let seed = seed.ok_or("--seed is missing")?;
+    let digits = seed
+        .to_str()
+        .filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+        .ok_or(format!("the seed {seed:?} is no integer"))?;
+    Ok((PathBuf::from(workload), digits.parse().ok()))
+}

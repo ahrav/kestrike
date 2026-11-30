@@ -31,6 +31,7 @@ pub mod host_stop_controller;
 pub mod json;
 #[cfg(target_os = "linux")]
 pub mod links;
+pub mod measure;
 #[cfg(target_os = "linux")]
 pub mod measurement_frame;
 pub mod orderings;
