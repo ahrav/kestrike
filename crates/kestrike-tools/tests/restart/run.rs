@@ -3,9 +3,8 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use kestrike_tools::paths::single;
@@ -13,11 +12,12 @@ use kestrike_tools::shell;
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 
+use super::bounded::bounded;
+use super::own::Own;
 use super::ran::Ran;
-use super::sigchld::waitable;
 use super::token::{
-    DEEPEST, TOKEN, answered, bound_the_chain, expect_child, parent_in, parent_of, removed,
-    started_again, starts_above, unclaimed,
+    DEEPEST, TOKEN, answered, bound_the_chain, claimed_by, expect_child, parent_in, parent_of,
+    removed, started_again, starts_above, unclaimed,
 };
 
 const LIMIT: Duration = Duration::from_secs(300);
@@ -48,6 +48,7 @@ fn own_view(status: &str, id: u32) -> bool {
 pub(crate) struct Start {
     made: Removed,
     place: PathBuf,
+    own: Own,
 }
 
 impl Start {
@@ -55,9 +56,10 @@ impl Start {
     pub(crate) fn of(command: &mut Command, variable: &str) -> Self {
         let made = Removed::new("start");
         let place = made.0.clone();
+        let own = Own::of(&place);
         expect_child(&place);
         command.env(variable, &place);
-        Self { made, place }
+        Self { made, place, own }
     }
 
     /// The final component of the path in `variable` identifies `name` to the child.
@@ -73,9 +75,10 @@ impl Start {
         let made = Removed::new("start");
         let place = made.0.join(name);
         fs::create_dir(&place).expect("the named directory is made");
+        let own = Own::of(&place);
         expect_child(&place);
         command.env(variable, &place);
-        Self { made, place }
+        Self { made, place, own }
     }
 
     pub(crate) fn place(&self) -> &Path {
@@ -83,7 +86,7 @@ impl Start {
     }
 
     pub(crate) fn taken(&self) -> bool {
-        self.place.is_dir() && !unclaimed(&self.place)
+        self.own.taken_at(&self.place)
     }
 }
 
@@ -130,10 +133,10 @@ pub(crate) fn role_needs_its_token(case: &str, variables: &[&str], token: &str, 
 }
 
 /// `Removed` recursively removes its directory under `CARGO_TARGET_TMPDIR` on drop.
-struct Removed(PathBuf);
+pub(super) struct Removed(pub(super) PathBuf);
 
 impl Removed {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         let parent = Path::new(env!("CARGO_TARGET_TMPDIR"));
         let prefix = format!("kestrike-tools-restart-{label}-");
         Self(make_temp_dir(&prefix, parent).expect("the directory is made"))
@@ -167,6 +170,15 @@ pub(crate) fn without_token_with(case: &str, variables: &[&str], values: &[(&str
     command
         .args(["--exact", case, "--nocapture", "--test-threads", "1"])
         .envs(values.iter().copied());
+    ran(case, command, variables)
+}
+
+pub(crate) fn without_token_under(case: &str, variables: &[&str], options: &[&str]) -> Ran {
+    let mut command = Command::new("/usr/bin/env");
+    command
+        .args(options)
+        .arg(std::env::current_exe().expect("the test executable"))
+        .args(["--exact", case, "--nocapture", "--test-threads", "1"]);
     ran(case, command, variables)
 }
 
@@ -219,94 +231,6 @@ fn ran(case: &str, mut command: Command, variables: &[&str]) -> Ran {
     Ran::of(case, output, left)
 }
 
-/// The output of `command`, started as the leader of a process group of its own, which must end
-/// and close both its streams within `limit`. Two threads read its streams while this one holds the
-/// child, which stays unreaped until both readers end; past the limit the child's group is killed
-/// while the child stands unreaped, and then the child is reaped. The child gets `SIGKILL` when the
-/// thread that started it ends. That signal reaches the direct child alone, and the kill at the
-/// limit reaches the child's own process group alone.
-///
-/// # Panics
-///
-/// `bounded` panics before it starts the child where SIGCHLD is ignored or carries
-/// `SA_NOCLDWAIT`: the kernel would reap the child, and the group's number could pass to other
-/// processes before the kill. The group stays the case's while this thread is the child's one
-/// waiter and SIGCHLD stays waitable until the kill.
-pub(crate) fn bounded(mut command: Command, limit: Duration) -> Output {
-    let shown = format!("{command:?}");
-    if let Err(reason) = waitable() {
-        panic!("{shown} is not started: {reason}");
-    }
-    let parent = libc::pid_t::try_from(std::process::id()).expect("a process id fits");
-    // `prctl` reads its four variadic operands as `unsigned long` values.
-    let death = libc::c_ulong::try_from(libc::SIGKILL).expect("a signal number fits");
-    let unused: libc::c_ulong = 0;
-    // SAFETY: the closure runs in the child between fork and exec and calls only `prctl` and
-    // `getppid`, which are async-signal-safe and touch no memory of the parent.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, death, unused, unused, unused) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::getppid() != parent {
-                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
-            }
-            Ok(())
-        });
-    }
-    let mut child = command
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the binary starts");
-    let drain = |stream: Option<Box<dyn std::io::Read + Send>>| {
-        let mut stream = stream.expect("the stream is piped");
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stream.read_to_end(&mut bytes).expect("the stream reads");
-            bytes
-        })
-    };
-    let stdout = drain(
-        child
-            .stdout
-            .take()
-            .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-    );
-    let stderr = drain(
-        child
-            .stderr
-            .take()
-            .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-    );
-    let begun = std::time::Instant::now();
-    let status = loop {
-        if stdout.is_finished()
-            && stderr.is_finished()
-            && let Some(status) = child.try_wait().expect("the child is waited for")
-        {
-            break status;
-        }
-        if begun.elapsed() > limit {
-            let group = -libc::pid_t::try_from(child.id()).expect("a process id fits");
-            // SAFETY: `kill` takes a process group and a signal number and touches no memory of
-            // this process; the group's leader stands unreaped and SIGCHLD was waitable at the
-            // start, so the group is this case's while this thread is the leader's one waiter.
-            let killed = unsafe { libc::kill(group, libc::SIGKILL) };
-            let reaped = child.wait();
-            panic!("{shown} ran past {limit:?}; kill {killed}, wait {reaped:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    Output {
-        status,
-        stdout: stdout.join().expect("the reader of standard output ends"),
-        stderr: stderr.join().expect("the reader of standard error ends"),
-    }
-}
-
 #[test]
 fn a_start_s_directory_holds_the_token_until_it_is_claimed_and_goes_on_drop() {
     let mut command = Command::new("/bin/true");
@@ -322,8 +246,21 @@ fn a_start_s_directory_holds_the_token_until_it_is_claimed_and_goes_on_drop() {
     );
     assert_eq!(start.made.entries(), [TOKEN]);
     assert!(!start.taken());
+    let own = std::process::id();
     assert_eq!(
         super::claimed(place.clone().into_os_string()),
+        None,
+        "the starter is no child of its own"
+    );
+    assert_eq!(
+        claimed_by(place.clone().into_os_string(), own + 1),
+        None,
+        "a child of another process"
+    );
+    assert_eq!(start.made.entries(), [TOKEN]);
+    assert!(!start.taken());
+    assert_eq!(
+        claimed_by(place.clone().into_os_string(), own),
         Some(place.clone())
     );
     assert!(start.taken());
@@ -339,6 +276,122 @@ fn a_start_s_directory_holds_the_token_until_it_is_claimed_and_goes_on_drop() {
     let vanished = Start::of(&mut command, "A_START");
     fs::remove_dir_all(&vanished.place).expect("the directory is removed");
     assert!(!vanished.taken(), "a directory that is gone shows no claim");
+    let replaced = Start::of(&mut command, "A_START");
+    fs::remove_dir_all(&replaced.place).expect("the directory is removed");
+    fs::create_dir(&replaced.place).expect("a directory takes the path");
+    assert!(
+        !replaced.taken(),
+        "another directory at the path shows no claim"
+    );
+}
+
+#[test]
+fn a_start_reads_its_token_in_the_directory_it_made() {
+    let mut command = Command::new("/bin/true");
+    let start = Start::of(&mut command, "A_HELD_START");
+    let aside = start.place.with_extension("aside");
+    fs::rename(&start.place, &aside).expect("the directory is moved aside");
+    fs::create_dir(&start.place).expect("a directory takes the path");
+    assert!(!unclaimed(&start.place), "the path names no token");
+    assert!(
+        start.own.holds_token(),
+        "the directory it made holds its token"
+    );
+    assert!(!start.taken());
+    let own = std::process::id();
+    assert_eq!(
+        claimed_by(aside.clone().into_os_string(), own),
+        Some(aside.clone())
+    );
+    assert!(!start.own.holds_token());
+    assert!(!start.taken(), "another directory stands at the path");
+    fs::remove_dir(&start.place).expect("the other directory is removed");
+    fs::rename(&aside, &start.place).expect("the directory is moved back");
+    assert!(start.taken());
+}
+
+#[test]
+fn a_start_holds_a_directory_and_no_other_entry_at_its_path() {
+    let place = Removed::new("held");
+    let (file, link, fifo) = (
+        place.0.join("file"),
+        place.0.join("link"),
+        place.0.join("fifo"),
+    );
+    fs::File::create_new(&file).expect("the file is made");
+    std::os::unix::fs::symlink(&place.0, &link).expect("the link is made");
+    let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes())
+        .expect("a scratch path holds no NUL");
+    // SAFETY: `mkfifo` reads the NUL-terminated path, which outlives the call.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+    for refused in [file, link, fifo] {
+        let asked = refused.clone();
+        let ended = within(Duration::from_secs(60), move || {
+            std::panic::catch_unwind(|| Own::of(&asked)).map(drop)
+        });
+        let payload = ended.expect_err("an entry that is no directory is refused");
+        let message = payload
+            .downcast_ref::<String>()
+            .expect("the panic carries a formatted message");
+        assert!(
+            message.starts_with(&format!("{}: ", refused.display())),
+            "{message}"
+        );
+    }
+    assert!(Own::of(&place.0).stands_at(&place.0));
+}
+
+fn within<T: Send + 'static>(limit: Duration, call: impl FnOnce() -> T + Send + 'static) -> T {
+    let (sent, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sent.send(call()));
+    answer.recv_timeout(limit).expect("the call returns")
+}
+
+#[test]
+fn a_token_is_a_regular_file_of_the_starter_s_digits_alone() {
+    let place = Removed::new("digits");
+    let token = place.0.join(TOKEN);
+    let own = std::process::id();
+    let asked = |place: &Path| claimed_by(place.as_os_str().to_owned(), own);
+    for written in [
+        format!("+{own}"),
+        format!("0{own}"),
+        format!("{own}\n"),
+        format!("{own} "),
+        format!("{own}0"),
+        String::new(),
+    ] {
+        fs::write(&token, &written).expect("the token is written");
+        assert_eq!(asked(&place.0), None, "{written:?}");
+        assert_eq!(fs::read_to_string(&token).ok(), Some(written));
+    }
+    fs::write(&token, [0xff, 0xfe]).expect("the token is written");
+    assert_eq!(asked(&place.0), None, "bytes that are no text");
+    fs::write(&token, own.to_string()).expect("the token is written");
+    let linked = Removed::new("linked");
+    std::os::unix::fs::symlink(&token, linked.0.join(TOKEN)).expect("the link is made");
+    let other = Removed::new("fifo");
+    let fifo = std::ffi::CString::new(other.0.join(TOKEN).as_os_str().as_encoded_bytes())
+        .expect("a scratch path holds no NUL");
+    // SAFETY: `mkfifo` reads the NUL-terminated path, which outlives the call.
+    let made = unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+    for refused in [linked.0.clone(), other.0.clone()] {
+        let asked = refused.clone();
+        let ended = within(Duration::from_secs(60), move || {
+            std::panic::catch_unwind(|| claimed_by(asked.into_os_string(), own))
+        });
+        let payload = ended.expect_err("an entry that is no regular file is refused");
+        let message = payload
+            .downcast_ref::<String>()
+            .expect("the panic carries a formatted message");
+        assert!(message.contains("stands and cannot be read"), "{message}");
+        assert!(fs::symlink_metadata(refused.join(TOKEN)).is_ok());
+    }
+    assert_eq!(fs::read_to_string(&token).ok(), Some(own.to_string()));
+    assert_eq!(asked(&place.0), Some(place.0.clone()));
+    assert_eq!(place.entries(), Vec::<String>::new());
 }
 
 #[test]
@@ -409,12 +462,13 @@ fn a_relative_directory_names_no_start_and_keeps_its_token() {
     let own = format!("{TOKEN}.{}", std::process::id());
     fs::File::create_new(place.0.join(&own)).expect("the token of this process is made");
     assert!(fs::symlink_metadata(relative.join(TOKEN)).is_ok());
-    assert_eq!(super::claimed(relative.clone().into_os_string()), None);
+    let own_id = std::process::id();
+    assert_eq!(claimed_by(relative.clone().into_os_string(), own_id), None);
     assert_eq!(claimed_by_id(relative), None);
     assert_eq!(place.entries(), [TOKEN.to_owned(), own]);
     assert_eq!(claimed_by_id(place.0.clone()), Some(place.0.clone()));
     assert_eq!(
-        super::claimed(place.0.clone().into_os_string()),
+        claimed_by(place.0.clone().into_os_string(), own_id),
         Some(place.0.clone())
     );
 }
@@ -532,6 +586,92 @@ fn a_start_needs_no_usable_temporary_directory() {
     assert!(stdout.contains(TWICE_RAN), "{}", ran.shown);
 }
 
+const KIN: &str = "restart::run::a_start_is_claimed_by_a_child_of_its_starter_alone";
+const KIN_AT: &str = "KESTRIKE_TOOLS_KIN";
+const KIN_ASKS: &str = "KESTRIKE_TOOLS_KIN_ASKS";
+const KIN_MARK: &str = "asks";
+const KIN_ROW: &str = "the row passed: ";
+
+/// A shell that replaces itself with the test executable keeps this process as the asker's parent.
+/// A shell that starts the test executable as its own child is the asker's parent instead.
+/// Each shell writes the asker's parent id as a token into the directory [`KIN_ASKS`] names, and
+/// a process is the asker only where it claims that token.
+#[test]
+fn a_start_is_claimed_by_a_child_of_its_starter_alone() {
+    if started_again(KIN_ASKS).is_some() {
+        let answer = match started_again(KIN_AT) {
+            Some(_) => "claimed",
+            None => "refused",
+        };
+        println!("the asker {answer} the start");
+        return;
+    }
+    for (parent, starts, answer) in [
+        ("$PPID", "exec \"$0\" \"$@\"", "claimed"),
+        ("$$", "\"$0\" \"$@\"; exit $?", "refused"),
+    ] {
+        let asks = Removed::new("asks");
+        let script =
+            format!("set -C; printf %s \"{parent}\" > \"${KIN_ASKS}/{TOKEN}\" && {starts}");
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", &script])
+            .arg(std::env::current_exe().expect("the test executable"))
+            .args(["--exact", KIN, "--nocapture", "--test-threads", "1"])
+            .env(KIN_ASKS, &asks.0);
+        let start = Start::of(&mut command, KIN_AT);
+        let output = bounded(command, LIMIT);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let shown = format!(
+            "{script}: {}\n{stdout}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{shown}");
+        assert!(stdout.contains("1 passed"), "{shown}");
+        assert!(
+            stdout.contains(&format!("the asker {answer} the start\n")),
+            "{shown}"
+        );
+        let claimed = answer == "claimed";
+        assert_eq!(start.taken(), claimed, "{shown}");
+        let stands: &[&str] = if claimed { &[] } else { &[TOKEN] };
+        assert_eq!(start.made.entries(), stands, "{shown}");
+        assert_eq!(asks.entries(), Vec::<String>::new(), "{shown}");
+        println!("{KIN_ROW}{answer}");
+    }
+}
+
+#[test]
+fn the_kin_case_runs_its_rows_where_its_variables_name_an_empty_directory() {
+    let ran = without_token(KIN, &[KIN_AT, KIN_ASKS]);
+    let stdout = ran.passed();
+    for answer in ["claimed", "refused"] {
+        assert!(
+            stdout.contains(&format!("{KIN_ROW}{answer}\n")),
+            "{}",
+            ran.shown
+        );
+    }
+}
+
+#[test]
+fn the_kin_case_runs_its_rows_and_leaves_a_decoy_where_its_directory_holds_no_token() {
+    let decoy = Removed::new("decoy");
+    fs::File::create_new(decoy.0.join(KIN_MARK)).expect("the decoy is made");
+    let place = decoy.0.to_str().expect("the directory's path is UTF-8");
+    let ran = without_token_with(KIN, &[KIN_AT], &[(KIN_ASKS, place)]);
+    let stdout = ran.passed();
+    for answer in ["claimed", "refused"] {
+        assert!(
+            stdout.contains(&format!("{KIN_ROW}{answer}\n")),
+            "{}",
+            ran.shown
+        );
+    }
+    assert_eq!(decoy.entries(), [KIN_MARK], "{}", ran.shown);
+}
+
 const CHAIN: &str = "restart::run::a_chain_of_starts_that_claim_nothing_ends_at_the_bound";
 const CHAIN_AT: &str = "KESTRIKE_TOOLS_CHAIN";
 const REFUSED: &str = "the chain ended at its level: ";
@@ -625,10 +765,10 @@ fn reaped_window(place: &Path) {
         other => panic!("no arm {other}"),
     };
     let marker = place.join("marker");
-    let mut touch = Command::new("/usr/bin/touch");
-    touch.arg(&marker);
+    let mut marked = Command::new("/bin/true");
+    super::limits::marks_its_start(&mut marked, &marker);
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        bounded(touch, Duration::from_secs(60))
+        bounded(marked, Duration::from_secs(60))
     }));
     match (reason, ended) {
         (Some(reason), Err(payload)) => {
@@ -639,7 +779,7 @@ fn reaped_window(place: &Path) {
                 message.ends_with(&format!(" is not started: {reason}")),
                 "{message}"
             );
-            assert!(message.contains("/usr/bin/touch"), "{message}");
+            assert!(message.contains("/bin/true"), "{message}");
             assert!(!marker.exists(), "no child started");
         }
         (None, Ok(output)) => {
@@ -678,46 +818,6 @@ fn a_bounded_start_is_refused_where_the_kernel_reaps_the_child() {
         assert!(output.status.success(), "{shown}");
         assert!(stdout.contains("1 passed"), "{shown}");
         assert!(start.taken(), "{shown}");
-    }
-}
-
-#[test]
-fn a_child_past_its_limit_is_killed_with_its_group_and_named() {
-    let tag = format!("600.5{}", std::process::id());
-    let mut command = Command::new("/bin/sh");
-    command.args(["-c", "/usr/bin/sleep \"$1\" & wait", "sh", &tag]);
-    let limit = Duration::from_millis(500);
-    let payload =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bounded(command, limit)))
-            .expect_err("the child runs past its limit");
-    let message = payload
-        .downcast_ref::<String>()
-        .expect("the panic carries a formatted message");
-    assert!(message.starts_with("\"/bin/sh\" \"-c\""), "{message}");
-    assert!(
-        message.ends_with(" ran past 500ms; kill 0, wait Ok(ExitStatus(unix_wait_status(9)))"),
-        "{message}"
-    );
-    let needle = format!("sleep\0{tag}\0");
-    let runs = || {
-        fs::read_dir("/proc")
-            .expect("procfs is mounted")
-            .filter_map(Result::ok)
-            .any(|entry| {
-                fs::read(entry.path().join("cmdline")).is_ok_and(|cmdline| {
-                    cmdline
-                        .windows(needle.len())
-                        .any(|window| window == needle.as_bytes())
-                })
-            })
-    };
-    let begun = std::time::Instant::now();
-    while runs() {
-        assert!(
-            begun.elapsed() < Duration::from_secs(30),
-            "the sleeper of the killed group ends"
-        );
-        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

@@ -53,6 +53,7 @@ use super::fixture::{
     BDF, ENI, ENI_BDF, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, Journal, Live, VOLUME,
     host_at,
 };
+use super::kind::DeviceRequest;
 use super::mappings::Mappings;
 use super::replay_control::{self, Command, ROLLED_BACK, Report};
 use crate::exact_child::{self, ExactChild, Outcome};
@@ -195,7 +196,7 @@ fn the_supervised_binder_child_runs_its_call() {
             let metadata = FakeMetadata::new();
             binder
                 .bind(&BindRequest {
-                    volume: requested.contains(&0).then_some(VOLUME),
+                    device: requested.contains(&0).then_some(DeviceRequest::ebs(VOLUME)),
                     eni: requested.contains(&1).then_some(EniRequest {
                         id: ENI,
                         peers: &PEERS,
@@ -1105,7 +1106,7 @@ fn two_readable_records_of_a_device_on_vfio_fail_the_census() {
     let metadata = FakeMetadata::new();
     binder
         .bind(&BindRequest {
-            volume: Some(VOLUME),
+            device: Some(DeviceRequest::ebs(VOLUME)),
             eni: Some(EniRequest {
                 id: ENI,
                 peers: &PEERS,

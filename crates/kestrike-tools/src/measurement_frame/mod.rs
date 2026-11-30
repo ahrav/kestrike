@@ -1,5 +1,6 @@
 //! The rules over the warm-recovery measurement records.
 
+mod campaign;
 pub(crate) mod child;
 mod comparison;
 #[cfg(test)]
@@ -10,11 +11,15 @@ mod level;
 mod lister;
 mod log;
 mod manifest;
+mod moments;
 mod numbers;
 #[cfg(test)]
 pub(crate) mod numbers_support;
 mod patterns;
 mod policy;
+mod power;
+#[cfg(test)]
+pub(crate) mod power_support;
 mod records;
 #[cfg(test)]
 pub(crate) mod records_support;
@@ -30,6 +35,7 @@ mod values;
 mod vocabulary;
 
 pub use crate::hit_gate::{Kind, Refusal};
+pub use campaign::{admit_hosts, campaign_id, check_shape, is_revision, registration};
 pub use comparison::check_comparison;
 pub use floors::floor_kind;
 pub use gates::parent_gates;
@@ -37,12 +43,14 @@ pub use level::{level, wilson};
 pub use lister::{Declaration, rust_declarations};
 pub use log::check_log;
 pub use manifest::{Roots, manifest_roots};
+pub use moments::{median, stdev};
 pub use numbers::{
     Contrast, Observation, Ranks, block_contrast, finite, observation, order_bound, order_rank,
     ranks, term_drift, tolerance_of,
 };
 pub use patterns::{BytesPattern, COMMIT, DECLARATION, PATHED, Pattern, SNAKE, TICKET, VARIANT};
 pub use policy::{check_policy, outcome};
+pub use power::{FloorPowers, exceedance, floor_powers, pilot_floor, sign_power};
 pub use records::{
     Record, RecordKind, Records, canonical, evidence_problem, fixed, load, pin, repository_path,
     retired,

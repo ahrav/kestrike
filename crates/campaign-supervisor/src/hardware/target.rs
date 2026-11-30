@@ -257,7 +257,7 @@ impl Target {
             },
             custody_pin: None,
             lane: args.path("--lane", "scripts/hardware-lane.py")?,
-            fis: args.path("--fis", "scripts/fis-controller.py")?,
+            fis: args.path("--fis", "scripts/tool.sh")?,
             roles,
             fleet,
             wall,

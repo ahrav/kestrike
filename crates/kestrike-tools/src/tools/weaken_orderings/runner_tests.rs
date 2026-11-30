@@ -10,6 +10,7 @@ use crate::genmc::case::tests::{POSITIVE, POSITIVE_GRAPH, declaration, root as t
 use crate::json::{self, Text, Value};
 use crate::orderings::check::{GENMC, Models};
 use crate::orderings::sources::kernel_texts;
+use crate::orderings::sources::tests::{LIB, SPLICE};
 use crate::orderings::verdicts::tests::Lane;
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
@@ -617,6 +618,7 @@ fn modeled<'l>(scratch: &Scratch, launch: &'l Launch<'l>, model: &str) -> Runner
     let copy = scratch.0.join("copy");
     std::fs::create_dir_all(copy.join("crates/kestrike/src")).expect("made");
     std::fs::write(copy.join(MODEL), model).expect("written");
+    std::fs::write(copy.join(LIB), SPLICE).expect("written");
     runner.copy = copy;
     runner
 }
