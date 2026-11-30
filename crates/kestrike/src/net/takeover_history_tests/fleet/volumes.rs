@@ -599,7 +599,8 @@ impl Fleet<'_> {
     /// the restart's lineage arm. An incarnation that ends `Exit::Held` holds, `RecordedHolder` as
     /// `RecordedHolderHold`; a failed role read and an exit that names a rerun queue the next incarnation
     /// ([`Fleet::queue_rerun`]); an incarnation that ends with a parking exit parks with its tenure slot
-    /// ([`Fleet::park`]).
+    /// ([`Fleet::park`]). An owner whose process is parked on the cell runs no restart: the park's view periods
+    /// read its role.
     pub(super) fn restart_named<'w>(
         &mut self,
         live: &mut Live<'w>,
@@ -612,6 +613,11 @@ impl Fleet<'_> {
         };
         // An owner whose tenure already serves the shard runs no second restart over it.
         if live[at].is_some() && self.cells[at].holder == member {
+            return Ok(());
+        }
+        // A parked process is the owner's running process for the shard: it starts no second incarnation, and its
+        // own view periods end the park.
+        if self.parked(at, member) {
             return Ok(());
         }
         self.restart_by(live, slots, (at, true, false), member)
