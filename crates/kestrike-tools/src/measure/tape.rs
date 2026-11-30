@@ -1,5 +1,5 @@
-//! [`write`] produces one tape per workload and seed. Each draw uses the first SplitMix64 output for
-//! its state.
+//! [`write`] produces one tape per workload and seed. Each draw mixes its counter and its seed with
+//! SplitMix64 and joins the two by exclusive or.
 
 use std::io::{self, Write};
 

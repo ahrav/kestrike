@@ -206,6 +206,16 @@ fn two_seeds_whose_mixed_values_stand_close_share_no_draw_at_that_distance() {
 }
 
 #[test]
+fn the_hit_stream_of_one_seed_shares_no_draw_with_the_miss_stream_of_another() {
+    let (hits, misses, shift) = (361_069, 223_737, 50_089_408);
+    let distance = step(misses).wrapping_sub(step(hits).wrapping_add(1 << 40));
+    assert_eq!(distance, shift);
+    for j in [0, 1, 5] {
+        assert_ne!(draw(hits, 2, shift + j), draw(misses, 1, j), "index {j}");
+    }
+}
+
+#[test]
 fn the_second_listed_seed_draws_its_rows_from_its_own_streams_with_a_share_of_tenths() {
     let (population, seed) = (40, 9);
     let made = workload(population, "1,2", 7, "0.3", "4,9");

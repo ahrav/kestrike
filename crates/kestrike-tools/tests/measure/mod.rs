@@ -11,6 +11,8 @@ use kestrike_tools::measure::workload::Workload;
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::rust_tokens::{self, Bracket, Kind};
 
+mod samples;
+
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const SEED: &str = "6";
 
@@ -132,6 +134,8 @@ fn the_golden_tape_follows_the_schedule_and_misses_exactly_where_the_draw_says()
     );
     let rows = rate * workload.steady_s().max(workload.restart_span_s());
     assert!(workload.restart_span_s() > workload.steady_s());
+    assert_eq!(member(&lines[1], "section"), &Value::Text("load".into()));
+    assert_eq!(integer(member(&lines[1], "rows")), population);
     let open_at = 2 + population as usize;
     assert_eq!(
         member(&lines[open_at], "section"),
@@ -181,6 +185,7 @@ fn the_golden_tape_follows_the_schedule_and_misses_exactly_where_the_draw_says()
         member(&lines[saturation_at], "section"),
         &Value::Text("saturation".into())
     );
+    assert_eq!(integer(member(&lines[saturation_at], "rows")), population);
     assert_eq!(lines.len(), saturation_at + 1 + population as usize);
     for (i, row) in lines[saturation_at + 1..].iter().enumerate() {
         let Value::Array(row) = row else {
@@ -271,6 +276,13 @@ fn tape_to(stdout: Stdio) -> Output {
 fn the_second_listed_seed_prints_its_own_tape() {
     let run = tape_of(&golden("workload.json"), "5");
     assert_eq!(run.status.code(), Some(0));
+    let workload = Workload::read(&read(&golden("workload.json"))).expect("the made file reads");
+    let mut library = Vec::new();
+    kestrike_tools::measure::tape::write(&workload, 5, &mut library).expect("the tape is written");
+    assert_eq!(
+        run.stdout, library,
+        "the tool prints the library's tape of seed 5"
+    );
     let text = String::from_utf8(run.stdout).expect("UTF-8");
     let golden = String::from_utf8(read(&golden("tape.jsonl"))).expect("UTF-8");
     let header = parse(text.lines().next().expect("a header").as_bytes()).expect("JSON");
@@ -859,214 +871,4 @@ fn the_made_workload_lists_every_sealed_file_by_path() {
         .collect();
     paths.sort();
     assert_eq!(paths, sealed());
-}
-
-#[test]
-fn the_golden_samples_file_names_the_made_workload_and_holds_the_five_phases_in_order() {
-    let bytes = read(&golden("samples.jsonl"));
-    assert!(bytes.ends_with(b"\n"));
-    let text = String::from_utf8(bytes).expect("UTF-8");
-    let lines: Vec<Value> = text
-        .lines()
-        .map(|line| parse(line.as_bytes()).expect("each line is JSON"))
-        .collect();
-    let made = read(&golden("workload.json"));
-    let digest = hexdigest(&made);
-    let workload = Workload::read(&made).expect("the made file reads");
-    let Value::Object(header) = &lines[0] else {
-        panic!("the header is no object");
-    };
-    let keys: Vec<&str> = header.iter().map(|(key, _)| key.as_str()).collect();
-    assert_eq!(keys, ["form", "kind", "seed", "workload_sha256", "run"]);
-    assert_eq!(member(&lines[0], "form"), &Value::Integer(1));
-    assert_eq!(member(&lines[0], "kind"), &Value::Text("made".into()));
-    assert_eq!(member(&lines[0], "seed"), &Value::Integer(6));
-    assert_eq!(member(&lines[0], "workload_sha256"), &Value::Text(digest));
-    assert!(matches!(member(&lines[0], "run"), Value::Text(_)));
-    let names = ["load", "steady", "saturation", "restart", "refill"];
-    let mut phases: Vec<(String, Vec<Vec<Value>>)> = Vec::new();
-    let mut open: Option<(String, u64)> = None;
-    for (at, line) in lines.iter().enumerate().skip(1) {
-        let number = at + 1;
-        match (line, open.take()) {
-            (Value::Object(members), None) => {
-                let Value::Text(name) = member(line, "phase") else {
-                    panic!("line {number} names no phase");
-                };
-                assert_eq!(
-                    name,
-                    names[phases.len()],
-                    "line {number} opens the next phase"
-                );
-                let commanded = name == "restart" || name == "refill";
-                assert_eq!(members.len(), 2 + usize::from(commanded), "line {number}");
-                if commanded {
-                    integer(member(line, "command_us"));
-                }
-                open = Some((name.clone(), integer(member(line, "begin_us"))));
-                phases.push((name.clone(), Vec::new()));
-            }
-            (Value::Object(members), Some((name, begin))) => {
-                assert_eq!(members.len(), 2, "line {number}");
-                assert_eq!(member(line, "phase"), &Value::Text(name), "line {number}");
-                let end = integer(member(line, "end_us"));
-                assert!(begin <= end, "line {number}");
-                let rows = &phases.last().expect("an open phase").1;
-                assert!(
-                    rows.iter().all(|row| integer(&row[2]) <= end),
-                    "line {number}"
-                );
-            }
-            (Value::Array(row), Some(phase)) => {
-                assert_eq!(row.len(), 7, "line {number}");
-                let [intended, start, end] = [0, 1, 2].map(|column| integer(&row[column]));
-                assert!(intended <= start && start <= end, "line {number}");
-                integer(&row[4]);
-                integer(&row[5]);
-                let words = [&row[3], &row[6]].map(|word| match word {
-                    Value::Text(word) => word.clone(),
-                    other => panic!("line {number}: {other:?} is no word"),
-                });
-                let outcomes: &[&str] = match words[0].as_str() {
-                    "get" => &["hit", "miss", "refused", "error"],
-                    "fill" => &["acked", "refused", "error"],
-                    other => panic!("line {number}: {other} is no op"),
-                };
-                assert!(outcomes.contains(&words[1].as_str()), "line {number}");
-                phases
-                    .last_mut()
-                    .expect("an open phase")
-                    .1
-                    .push(row.clone());
-                open = Some(phase);
-            }
-            (other, _) => panic!("line {number}: {other:?} stands outside a phase"),
-        }
-    }
-    assert!(open.is_none(), "the last phase is closed");
-    let got: Vec<&str> = phases.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(got, names);
-    let tape = String::from_utf8(read(&golden("tape.jsonl"))).expect("UTF-8");
-    let section = |name: &str| -> Vec<(Option<u64>, u64, u64)> {
-        let opener = format!("{{\"section\":\"{name}\"");
-        let rows = tape
-            .lines()
-            .skip_while(|line| !line.starts_with(&opener))
-            .skip(1);
-        rows.take_while(|line| line.starts_with('['))
-            .map(|line| match parse(line.as_bytes()).expect("JSON") {
-                Value::Array(row) if row.len() == 5 => {
-                    let offset = (row[0] != Value::Null).then(|| integer(&row[0]));
-                    (offset, integer(&row[2]), integer(&row[3]))
-                }
-                other => panic!("{name}: {other:?} is no tape row"),
-            })
-            .collect()
-    };
-    let mut class_of: HashMap<u64, u64> = HashMap::new();
-    for name in ["load", "open", "saturation"] {
-        for (_, key, class) in section(name) {
-            let first = *class_of.entry(key).or_insert(class);
-            assert_eq!(first, class, "key {key} holds one class in the tape");
-        }
-    }
-    let word = |row: &[Value], column: usize| match &row[column] {
-        Value::Text(word) => word.clone(),
-        other => panic!("{other:?} is no word"),
-    };
-    let population: Vec<u64> = (0..workload.population_objects()).collect();
-    for (name, rows) in &phases {
-        let closed = ["load", "saturation", "refill"].contains(&name.as_str());
-        let mut misses: Vec<(u64, u64, u64)> = Vec::new();
-        let mut fills = Vec::new();
-        for row in rows {
-            let (intended, start, key) = (integer(&row[0]), integer(&row[1]), integer(&row[4]));
-            let class = class_of[&key] as usize;
-            assert_eq!(
-                integer(&row[5]),
-                workload.object_bytes()[class],
-                "{name} key {key}"
-            );
-            if closed {
-                assert_eq!(
-                    intended, start,
-                    "{name}: a closed loop issues when it intends"
-                );
-            }
-            let op = word(row, 3);
-            let expected = match name.as_str() {
-                "load" | "refill" => Some("fill"),
-                "saturation" => Some("get"),
-                _ => None,
-            };
-            assert!(
-                expected.is_none_or(|expected| op == expected),
-                "{name}: op {op}"
-            );
-            match (op.as_str(), word(row, 6).as_str()) {
-                ("get", "miss") => misses.push((key, intended, integer(&row[2]))),
-                ("fill", _) if !closed => {
-                    let answered = misses
-                        .iter()
-                        .position(|miss| (miss.0, miss.1) == (key, intended));
-                    let answered =
-                        answered.unwrap_or_else(|| panic!("{name}: fill {key} answers no miss"));
-                    let (_, _, miss_end) = misses.remove(answered);
-                    assert!(
-                        miss_end <= start,
-                        "{name}: fill {key} starts after its miss ends"
-                    );
-                }
-                ("fill", _) => fills.push(key),
-                _ => {}
-            }
-        }
-        match name.as_str() {
-            "load" => assert_eq!(fills, population, "load fills each key once in order"),
-            "refill" => {
-                fills.dedup();
-                assert_eq!(
-                    fills, population,
-                    "refill attempts each key of the population"
-                );
-            }
-            _ => {}
-        }
-    }
-    let gets = |phase: usize| -> Vec<&Vec<Value>> {
-        let rows = phases[phase].1.iter();
-        rows.filter(|row| row[3] == Value::Text("get".into()))
-            .collect()
-    };
-    let open = section("open");
-    let rate = workload.requests_per_second();
-    for (phase, seconds) in [(1, workload.steady_s()), (3, workload.restart_span_s())] {
-        let rows = (rate * seconds) as usize;
-        let gets = gets(phase);
-        let got: Vec<u64> = gets.iter().map(|row| integer(&row[4])).collect();
-        let keys: Vec<u64> = open[..rows].iter().map(|row| row.1).collect();
-        assert_eq!(got, keys, "{} replays the open rows", phases[phase].0);
-        let origin = integer(&gets[0][0]);
-        let intended: Vec<u64> = gets
-            .iter()
-            .map(|row| {
-                integer(&row[0])
-                    .checked_sub(origin)
-                    .expect("a get follows its replay's first")
-            })
-            .collect();
-        let offsets: Vec<u64> = open[..rows]
-            .iter()
-            .map(|row| row.0.expect("an open offset"))
-            .collect();
-        assert_eq!(intended, offsets, "{} keeps the schedule", phases[phase].0);
-    }
-    let cycle: Vec<u64> = section("saturation").iter().map(|row| row.1).collect();
-    let got: Vec<u64> = gets(2).iter().map(|row| integer(&row[4])).collect();
-    assert!(
-        got.len() > cycle.len(),
-        "saturation passes the end of its section"
-    );
-    let expected: Vec<u64> = cycle.iter().cycle().take(got.len()).copied().collect();
-    assert_eq!(got, expected, "saturation reads its section in a cycle");
 }
