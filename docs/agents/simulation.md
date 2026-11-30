@@ -356,15 +356,16 @@ by [the class table](#classify-every-result).
 ### Score the planted defects
 
 `verification/plants/` holds one directory a planted defect: `plant.patch`,
-a diff against the head that restores a fixed defect or removes one
-condition the head holds, and `plant.json`, which
+a diff against the head that restores a fixed defect or removes or narrows
+one condition the head holds, and `plant.json`, which
 names the fix, its regression test (`proof`), the profiles the run sweeps for
 it, which the rule below selects (`expected`), and the cause of a miss
-(`miss_cause`). A plant that removes a condition says in `restores` that it
-restores no fixed defect, takes the next free `row`, names in `fix` the pull
-request that added the plant and the commit that pull request's branch was
-cut from, and takes a test of the condition as its `proof`. The score counts
-both kinds in `n`. No crate compiles a plant. The runner refuses a plant whose
+(`miss_cause`). A plant of a removed or narrowed condition says in `restores`
+that it restores no fixed defect, takes the next free `row`, names in `fix`
+the pull request that added the plant and the commit that pull request's
+branch was cut from, and takes a test of the condition as its `proof`. The
+score counts both kinds in `n`. No crate compiles a plant. The runner refuses
+a plant whose
 files differ from the commit it scores. Commit the plants, then run the store
 from a checkout of the head, with that head's `campaign` on `PATH` and a
 `Cargo.lock` built there:

@@ -1,12 +1,13 @@
 Run each stored plant through a sweep and write the share that sweeps catch.
 
 A plant is a directory `verification/plants/<id>/` that holds `plant.patch`,
-a diff against the head that restores a fixed defect or removes one condition
-the head holds, and `plant.json`:
+a diff against the head that restores a fixed defect or removes or narrows
+one condition the head holds, and `plant.json`:
 `id` (the directory's name), `row` (the defect's row in the table of fixed
-defects the store draws on, or the next free row for a removed condition),
-`fix` (`pull_request` and `commit`: the fix, or for a removed condition the
-pull request that added the plant and the commit its branch was cut from),
+defects the store draws on, or the next free row for a removed or narrowed
+condition), `fix` (`pull_request` and `commit`: the fix, or for a removed or
+narrowed condition the pull request that added the plant and the commit its
+branch was cut from),
 `files` (the planted paths), `restores` (one sentence, which says so where
 the patch restores no fixed defect),
 `proof` (the regression test of the fix or of the condition, which passes at
