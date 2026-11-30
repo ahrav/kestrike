@@ -255,7 +255,8 @@ pub enum Reason {
     OwnerNotServing,
     /// An owner reports a roll due or active.
     Roll,
-    /// A needed report is missing or stale, or a zone host outside flight reports no build.
+    /// A needed report is missing or stale, or a zone host reports no build: a host with no unreleased restart, or
+    /// the host of the restart a delivery names.
     Stale,
     /// The survey's store reads failed, a shard with a census slot has no record, or the tick read no zone view
     /// because its directory or the directory's succession failed.
@@ -275,9 +276,9 @@ pub enum Reason {
     Digest,
     /// A reported build or the target fails to read a format version the other writes.
     Incompatible,
-    /// A shard of a watched action reports a refused restart, a hold or a retirement request. The gate watches each
-    /// unreleased action, and each restart of the installed release from its basic evidence to its full evidence
-    /// while its host owns the shard.
+    /// A shard of a watched action reports a refused or held restart, a hold or a retirement request. The gate
+    /// watches each unreleased action, and each restart of the installed release from its basic evidence to its full
+    /// evidence while its host owns the shard.
     RestartRefused,
     /// A shard record changed owner with no transfer of the gate behind it.
     Takeover,
@@ -1108,9 +1109,10 @@ impl Gate {
     }
 
     /// The first zone-wide halt input of the tick: a held replacement, an owner change no transfer of the gate
-    /// explains, a hold or retirement request on a shard of a watched action, the store client's alarm, a
-    /// withdrawal other than the planned one at the target digest, or a reported digest the release lacks or finds
-    /// incompatible.
+    /// explains, a held restart, a hold or a retirement request on a shard of a watched action, the store client's
+    /// alarm, a withdrawal other than the planned one at the target digest, or a reported digest the release lacks or
+    /// finds incompatible. The survey's blocker is the one reading of the owner's held restart for a transfer, whose
+    /// grade reads its target's report, and for a restart whose host's report is stale.
     fn halt_input(&self, observation: &Observation<'_>) -> Option<Reason> {
         let acted = |shard: Shard| {
             (self.watched(observation)).any(|admitted| admitted.action.shard.0 == shard)
@@ -1124,7 +1126,11 @@ impl Gate {
             let refused = fact.state == ShardState::RetirementRequested
                 || matches!(
                     fact.blocker,
-                    Some(Blocker::RecordedHolderHold | Blocker::DeviceFailureHold)
+                    Some(
+                        Blocker::RestartHeld
+                            | Blocker::RecordedHolderHold
+                            | Blocker::DeviceFailureHold
+                    )
                 );
             #[cfg(test)]
             let refused = refused
@@ -1138,7 +1144,7 @@ impl Gate {
             let Some(&before) = self.owners.get(&fact.shard) else {
                 continue;
             };
-            if before.0 != record.owner && !self.explains(fact.shard, before, record.owner) {
+            if before.0 != record.owner && !self.explains(fact.shard, before, record) {
                 return Some(Reason::Takeover);
             }
         }
@@ -1170,20 +1176,22 @@ impl Gate {
     }
 
     /// Whether a transfer of the gate that has not ended moves `shard` from the owner and tenure of `before` to
-    /// `owner`. The tenure binds the explanation to the transfer admitted at it, so a transfer explains one owner
-    /// change.
+    /// `record`'s owner. The tenure binds the explanation to the transfer admitted at it, so a transfer explains one
+    /// owner change. A planned transfer keeps its generation, so the record stands at the admitted one: a flip that
+    /// names the transfer's target owner at the next generation is not the transfer's write.
     fn explains(
         &self,
         shard: Shard,
         (from, generation, attempts): (Host, ShardGeneration, u32),
-        owner: Host,
+        record: &ShardRecord,
     ) -> bool {
         (self.actions.iter()).any(|admitted| {
             let action = &admitted.action;
             !admitted.progress.ended()
                 && action.host == from
                 && action.shard == (shard, generation, attempts)
-                && target(action) == Some(owner)
+                && record.generation == generation
+                && target(action) == Some(record.owner)
         })
     }
 
@@ -1434,9 +1442,10 @@ impl Gate {
 
     /// Whether the unreleased action `id` may be delivered on this tick: the gate is rebuilt, neither halted nor held
     /// by a zone input, the record still stands at the admitted tenure (a transfer's still naming its target as
-    /// standby), a restart's release is installed under a current authorization with every other zone host
-    /// reporting its build, and the admission checks pass against the flight and the gate's other actions. The
-    /// action's own slot counts for none of these checks. The deploy phase sends a first copy, a resend and a
+    /// standby), a restart's release is installed under a current authorization with the restart's own host and
+    /// every zone host that holds no unreleased restart reporting its build, and the admission checks pass against
+    /// the flight and the gate's other actions. The action's own slot counts for none of these checks, so its host
+    /// reports its build as it did at the admission. The deploy phase sends a first copy, a resend and a
     /// rebuilt row only while this holds, so a request reaches its owner under the evidence a fresh admission needs;
     /// a copy already in transit stays outside the gate's reach. The authorization binds the release and its expiry;
     /// its color selects the wave's new candidates only. A rebuilt gate starts with every restored row unverified, so
@@ -1483,7 +1492,7 @@ impl Gate {
             if !authorized {
                 return Err(Reason::Authorization);
             }
-            if let Some(reason) = self.unknown_build(observation) {
+            if let Some(reason) = self.unknown_build(observation, Some(id)) {
                 return Err(reason);
             }
         }
@@ -1491,14 +1500,20 @@ impl Gate {
         self.check(&action, observation, &flight, &observation.pairs())
     }
 
-    /// The first zone host with no fresh report naming its build, other than a host the gate restarts.
-    fn unknown_build(&self, observation: &Observation<'_>) -> Option<Reason> {
+    /// [`Reason::Stale`] when a zone host has no fresh report naming its build, other than a host that holds an
+    /// unreleased restart. The restart `except` exempts no host, so its delivery reads its own host's build.
+    fn unknown_build(
+        &self,
+        observation: &Observation<'_>,
+        except: Option<ExitOperation>,
+    ) -> Option<Reason> {
         let unknown = (observation.hosts.iter()).any(|fact| {
             let built = observation
                 .report(fact.host)
                 .and_then(|report| report.host.build.digest);
-            let restarting = (self.unreleased())
-                .any(|action| action.host == fact.host && target(action).is_none());
+            let restarting = (self.unreleased()).any(|action| {
+                Some(action.id) != except && action.host == fact.host && target(action).is_none()
+            });
             !restarting && built.is_none()
         });
         unknown.then_some(Reason::Stale)
@@ -1550,7 +1565,7 @@ impl Gate {
             return (State::Held, Some(Reason::Authorization));
         }
         let flight = self.flight(observation);
-        if let Some(reason) = self.unknown_build(observation) {
+        if let Some(reason) = self.unknown_build(observation, None) {
             return (State::Held, Some(reason));
         }
         let pairs = observation.pairs();
@@ -1620,7 +1635,7 @@ impl Gate {
         self.actions[at].progress = Progress::Replaced;
         let flight = self.flight(observation);
         let unknown = (action.release().is_some())
-            .then(|| self.unknown_build(observation))
+            .then(|| self.unknown_build(observation, None))
             .flatten();
         let checked = match unknown {
             Some(reason) => Err(reason),

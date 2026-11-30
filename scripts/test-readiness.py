@@ -3054,12 +3054,136 @@ class Runbooks(unittest.TestCase):
 
     def test_a_committed_runbook_passes_its_read_profile_first_to_every_aws_command(self):
         profiles = {"ec2": "--profile {ec2_read_profile}", "dynamodb": "--profile {store_read_profile}"}
-        commands = {path.name: re.findall(r"\baws (\w+) ([\w-]+) (--[\w-]+ \S+)", path.read_text(encoding="utf-8"))
-                    for path in sorted((ROOT / rd.RUNBOOKS).glob("*.md"))}
-        self.assertEqual([call for _, call, _ in commands["RB-orphan-cleanup.md"]], ["describe-volumes", "scan"])
-        bare = {name: [f"aws {service} {call} {first}" for service, call, first in found
-                       if first != profiles.get(service)] for name, found in commands.items()}
-        self.assertEqual({name: found for name, found in bare.items() if found}, {})
+
+        def commands(text):
+            # A command starts at the word `aws` that a blank, a tab or the end of its line follows, and runs to the
+            # next such word, or to the end of its line or of its code span. A line that ends in a backslash is joined
+            # to the next with nothing between them, as the shell joins it, and no other line continues. The word
+            # starts a command wherever it stands, inside a quoted word and behind a path too: the rule cannot tell
+            # `echo '...'` from `sh -c '...'`, and a command a runbook shows is held to its profile either way. So a
+            # command in a comment or in a quoted text that no shell runs is judged as well. One place is left out:
+            # directly behind `=` or `,` the word ends an argument's value, as in `Values=aws platform`, and starts
+            # none. A code span that holds the word alone names the tool. The rule reads the letters `aws`: a name of
+            # the tool that the shell puts together, as `'aws'`, `a''ws` or `$AWS`, is not seen.
+            start = r"(?<![=,])\baws(?:[ \t]"
+            return [found.split() for found in re.findall(
+                start + r"+|$)((?:(?!" + start + r"|$))[^\n`])*)", text.replace("\\\n", ""), re.M)]
+
+        def opens_with_its_profile(words):
+            service, call = (words + ["", ""])[:2]
+            return (service in profiles and re.fullmatch(r"[a-z][a-z0-9-]*", call) is not None
+                    and words[2:4] == profiles[service].split())
+
+        def unprofiled(text):
+            # A command opens with four words: a service of `profiles`, a subcommand of lowercase letters, digits and
+            # hyphens, and the two words of that service's profile. Every other form is returned: a flag ahead of the
+            # service or of the subcommand, another service, and a profile that is absent, comes later or is written
+            # another way, a separator or a closing quote joined to one of the four words included.
+            return [" ".join(["aws", *words]) for words in commands(text) if not opens_with_its_profile(words)]
+
+        texts = {path.name: path.read_text(encoding="utf-8") for path in sorted((ROOT / rd.RUNBOOKS).glob("*.md"))}
+        self.assertEqual([words[1] for words in commands(texts["RB-orphan-cleanup.md"])], ["describe-volumes", "scan"])
+        self.assertEqual({name: found for name, text in texts.items() if (found := unprofiled(text))}, {})
+        for text, found in (
+                ("(`crates/kestrike-aws/src/ec2/pages.rs`): `aws ec2 describe-volumes --profile {ec2_read_profile}"
+                 " --region {region}`\n```\naws dynamodb scan \\\n  --profile {store_read_profile} \\\n"
+                 "  --table-name {store_table}\n```\n", []),
+                ("`aws  ec2\tdescribe-volumes  --profile\t{ec2_read_profile}`", []),
+                ("run `aws ec2 describe-volumes` first", ["aws ec2 describe-volumes"]),
+                ("`aws\tec2 describe-volumes`", ["aws ec2 describe-volumes"]),
+                ("`aws --region {region} ec2 describe-volumes --profile {ec2_read_profile}`",
+                 ["aws --region {region} ec2 describe-volumes --profile {ec2_read_profile}"]),
+                ("`aws ec2 describe-volumes --profile={ec2_read_profile}`",
+                 ["aws ec2 describe-volumes --profile={ec2_read_profile}"]),
+                ("`aws ec2 describe-volumes -r x`", ["aws ec2 describe-volumes -r x"]),
+                ("aws ec2 describe-volumes \\\n  --region {region} --profile {ec2_read_profile}\n",
+                 ["aws ec2 describe-volumes --region {region} --profile {ec2_read_profile}"]),
+                ("`aws ec2 describe-instance-status --include-all-instances`",
+                 ["aws ec2 describe-instance-status --include-all-instances"]),
+                ("`aws sts get-caller-identity`", ["aws sts get-caller-identity"]),
+                ("`aws ec2 --no-verify-ssl --profile {ec2_read_profile} describe-volumes`",
+                 ["aws ec2 --no-verify-ssl --profile {ec2_read_profile} describe-volumes"]),
+                ("`aws dynamodb scan --profile {ec2_read_profile} --table-name {store_table}`",
+                 ["aws dynamodb scan --profile {ec2_read_profile} --table-name {store_table}"]),
+                ("`aws ec2 describe-instance-status --include-all-instances --profile {ec2_read_profile}`",
+                 ["aws ec2 describe-instance-status --include-all-instances --profile {ec2_read_profile}"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} && aws dynamodb scan`", ["aws dynamodb scan"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} && aws dynamodb scan"
+                 " --profile {store_read_profile} --table-name {store_table}`", []),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} | aws dynamodb scan --profile"
+                 " {ec2_read_profile}`", ["aws dynamodb scan --profile {ec2_read_profile}"]),
+                ("`aws ec2 describe-volumes && aws dynamodb scan --profile {store_read_profile}`",
+                 ["aws ec2 describe-volumes &&"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile}; aws dynamodb scan`",
+                 ["aws ec2 describe-volumes --profile {ec2_read_profile};", "aws dynamodb scan"]),
+                ("aws ec2 describe-volumes --profile {ec2_read_profile} && \\\n  aws dynamodb scan\n",
+                 ["aws dynamodb scan"]),
+                ("```\naws\nec2 describe-volumes --profile {ec2_read_profile}\n```\n", ["aws"]),
+                ("aws \t\ndynamodb scan --profile {store_read_profile}\n", ["aws"]),
+                ("aws ec2 describe-volumes --profile {ec2_read_profile} && aws", ["aws"]),
+                ("the `aws` tool takes `--profile {ec2_read_profile}`", []),
+                ("`aws dynamodb scan; --profile {store_read_profile}`",
+                 ["aws dynamodb scan; --profile {store_read_profile}"]),
+                ("`aws ec2 describe-volumes& --profile {ec2_read_profile}`",
+                 ["aws ec2 describe-volumes& --profile {ec2_read_profile}"]),
+                ("`aws ec2 describe-volumes| --profile {ec2_read_profile}`",
+                 ["aws ec2 describe-volumes| --profile {ec2_read_profile}"]),
+                ("`aws ec2 describe-volumes) --profile {ec2_read_profile}`",
+                 ["aws ec2 describe-volumes) --profile {ec2_read_profile}"]),
+                ("`aws ec2 Describe-Volumes --profile {ec2_read_profile}`",
+                 ["aws ec2 Describe-Volumes --profile {ec2_read_profile}"]),
+                ("`aws ec2 describe-ipv6-pools --profile {ec2_read_profile}`", []),
+                ("```\naw\\\ns ec2 describe-volumes\n```\n", ["aws ec2 describe-volumes"]),
+                ("aws ec2 describe-volumes\\\n--profile {ec2_read_profile}\n",
+                 ["aws ec2 describe-volumes--profile {ec2_read_profile}"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} --filters"
+                 " 'Name=tag:team,Values=aws platform'`", []),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} | jq '.x | select(.y == \"aws z\")'`",
+                 ["aws z\")'"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} # then aws dynamodb scan`",
+                 ["aws dynamodb scan"]),
+                ("`aws ec2 describe-images --profile {ec2_read_profile} --owners aws`", []),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} > out.json 2>&1 && aws dynamodb scan`",
+                 ["aws dynamodb scan"]),
+                ("`sudo aws ec2 describe-volumes`", ["aws ec2 describe-volumes"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} --filters Name=a,Values=it's`", []),
+                ("`aws dynamodb scan --profile {store_read_profile} --segment 0#1 && aws ec2 describe-volumes`",
+                 ["aws ec2 describe-volumes"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} --filters '' aws`", []),
+                ("`aws ec2 describe_volumes --profile {ec2_read_profile}`",
+                 ["aws ec2 describe_volumes --profile {ec2_read_profile}"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} && sudo aws dynamodb scan`",
+                 ["aws dynamodb scan"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} --volume-ids $(aws dynamodb scan)`",
+                 ["aws dynamodb scan)"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} --volume-ids"
+                 " \"$(aws dynamodb scan --table-name {store_table})\"`",
+                 ["aws dynamodb scan --table-name {store_table})\""]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile}; sh -c 'aws dynamodb scan --table-name"
+                 " {store_table}'`",
+                 ["aws ec2 describe-volumes --profile {ec2_read_profile}; sh -c '",
+                  "aws dynamodb scan --table-name {store_table}'"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} | ssh {host} 'aws dynamodb scan'`",
+                 ["aws dynamodb scan'"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} && eval \"aws dynamodb scan\"`",
+                 ["aws dynamodb scan\""]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} && /usr/local/bin/aws dynamodb scan`",
+                 ["aws dynamodb scan"]),
+                ("`ids=\"$(aws dynamodb scan --table-name {store_table})\"`",
+                 ["aws dynamodb scan --table-name {store_table})\""]),
+                ("`ids=\"$(aws ec2 describe-volumes --profile {ec2_read_profile} --region {region})\"`", []),
+                ("`sh -c 'aws dynamodb scan --profile {store_read_profile} --table-name {store_table}'`", []),
+                ("`echo 'aws ec2 describe-volumes'`", ["aws ec2 describe-volumes'"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} --filters"
+                 " Name=owner-alias,Values=self,aws other`", []),
+                ("`aws ec2 describe-images --profile {ec2_read_profile} --owner-alias=aws --region {region}`", []),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} --filters 'Name=description,Values=x'"
+                 " --note 'aws platform team'`", ["aws platform team'"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} && 'aws' dynamodb scan`", []),
+                ("`aws ec2 describe-volumes --filters Name=owner-alias,Values=aws self`",
+                 ["aws ec2 describe-volumes --filters Name=owner-alias,Values=aws self"])):
+            with self.subTest(text):
+                self.assertEqual(unprofiled(text), found)
 
     def capacity(self):
         text = (ROOT / rd.RUNBOOKS / "RB-host-replacement.md").read_text(encoding="utf-8")
@@ -3128,34 +3252,124 @@ class Runbooks(unittest.TestCase):
             self.assertIn(mark, verification.group())
 
     def test_a_committed_runbook_declares_the_read_role_of_each_read_its_steps_make(self):
+        texts = {path.name: path.read_text(encoding="utf-8") for path in sorted((ROOT / rd.RUNBOOKS).glob("RB-*.md"))}
         missing = {}
-        for path in sorted((ROOT / rd.RUNBOOKS).glob("RB-*.md")):
-            text = path.read_text(encoding="utf-8")
-            row = re.search(r"^\| Required access \|.*$", text, re.M)
-            assert row is not None, path.name
-            access = row.group()
-            inherited = re.search(r"As \[(RB-[a-z-]+)\]", access)
-            if inherited:
-                other = (ROOT / rd.RUNBOOKS / f"{inherited.group(1)}.md").read_text(encoding="utf-8")
-                parent = re.search(r"^\| Required access \|.*$", other, re.M)
-                assert parent is not None, inherited.group(1)
-                access += parent.group()
-            steps = text.partition("### Step")[2]
-            store = ("aws dynamodb ", "(README.md#reading-a-store-record)", "shard-record read",
-                     "read every shard record")
-            needs = {"{ec2_read_role}": "aws ec2 " in steps,
-                     "{store_read_role}": any(mark in steps for mark in store),
-                     "{directory_file}": "{directory_file}" in steps,
-                     "{directory_lock}": any(mark in steps for mark in (
-                         "(README.md#editing-the-directory-file)", "the operator hold with [RB-zone-hold]")),
-                     "{state_dir}": "`status.json`" in steps.replace(
-                         "The shard rows of `status.json` are no such list", ""),
-                     "{origin_rate_source}": "{origin_rate_source}" in steps,
-                     "{report_viewer}": "(README.md#reading-a-host-report)" in steps}
-            lacks = sorted(role for role, needed in needs.items() if needed and role not in access)
+        for name, text in texts.items():
+            parent = re.search(r"As \[(RB-[a-z-]+)\]", access_row(text))
+            lacks = step_reads_undeclared(text, access_row(texts[f"{parent.group(1)}.md"]) if parent else "")
             if lacks:
-                missing[path.name] = lacks
+                missing[name] = lacks
         self.assertEqual(missing, {})
+
+        def runbook(action, access="`{escalation_owner}`"):
+            return f"| Required access | {access}. |\n\n## Procedure\n\n### Step 1: Read\n\n- **Action:** {action}\n"
+        for action, roles in (
+                ("`aws ec2 describe-volumes`", ["{ec2_read_role}"]),
+                ("`aws dynamodb scan`", ["{store_read_role}"]),
+                ("[a record](README.md#reading-a-store-record)", ["{store_read_role}"]),
+                ("the shard-record\n  read", ["{store_read_role}"]),
+                ("read every shard\n  record", ["{store_read_role}"]),
+                ("edit `{directory_file}`", ["{directory_file}"]),
+                ("[the edit](README.md#editing-the-directory-file)", ["{directory_file}", "{directory_lock}"]),
+                ("the operator hold with\n  [RB-zone-hold](RB-zone-hold.md)", ["{directory_file}", "{directory_lock}"]),
+                ("take `{directory_lock}`", ["{directory_lock}"]),
+                ("`status.json`", ["{state_dir}"]),
+                ("[the status](README.md#reading-the-reconciler-status)", ["{state_dir}"]),
+                ("the journal under `{state_dir}`", ["{state_dir}"]),
+                ("`{origin_rate_source}`", ["{origin_rate_source}"]),
+                ("[a report](README.md#reading-a-host-report)", ["{report_viewer}"])):
+            with self.subTest(action):
+                self.assertEqual(step_reads_undeclared(runbook(action)), roles)
+                self.assertEqual(step_reads_undeclared(runbook(action, "; ".join(f"`{role}`" for role in roles))), [])
+                self.assertEqual(step_reads_undeclared(runbook(action), "; ".join(roles)), [])
+        for label, text, lacks in (
+                ("a denied read of the status", runbook(f"{NO_STATUS_READ} either"), []),
+                ("the denial on two lines", runbook("The shard rows of `status.json` are no such\n  list either"), []),
+                ("no step heading", runbook("`status.json`").replace("### Step 1: Read", "Read"), ["### Step"]),
+                ("a heading of another word",
+                 runbook("`status.json`", "`{state_dir}`").replace("### Step 1", "### Steps"), ["### Step"]),
+                ("a level-four heading", runbook("`status.json`", "`{state_dir}`").replace("### Step", "#### Step"),
+                 ["### Step"]),
+                ("a heading inside a line",
+                 runbook("`status.json`", "`{state_dir}`").replace("### Step", "See ### Step"), ["### Step"]),
+                ("a heading with no body", runbook("x").partition("- **Action:**")[0], ["### Step"]),
+                ("a heading that names a read and has no body",
+                 runbook("x", "`{state_dir}`").partition("- **Action:**")[0].replace("Read", "Read `status.json`"),
+                 ["### Step"]),
+                ("headings with no body",
+                 runbook("x").partition("- **Action:**")[0] + "### Step 2: Act\n", ["### Step"]),
+                ("a read in a later step", runbook("x") + "\n### Step 2: Read `status.json`\n\n- **Action:** y\n",
+                 ["{state_dir}"]),
+                ("a read in a step's heading", runbook("x").replace("Read", "Read `status.json`"), ["{state_dir}"]),
+                ("an empty step ahead of an appendix",
+                 runbook("x").partition("- **Action:**")[0] + "## Appendix\n\nNotes.\n", ["### Step"]),
+                ("a step that holds a level-four heading alone",
+                 runbook("x").partition("- **Action:**")[0] + "#### Details\n", ["### Step"]),
+                ("a step whose text stands under a level-four heading",
+                 runbook("x").partition("- **Action:**")[0] + "#### Details\n\n- **Action:** `status.json`\n",
+                 ["{state_dir}"]),
+                ("an empty step ahead of one with a body",
+                 runbook("x").partition("- **Action:**")[0] + "### Step 2: Act\n\n- **Action:** `status.json`\n",
+                 ["{state_dir}"]),
+                ("a read in an appendix behind the steps", runbook("x") + "\n## Appendix\n\n`status.json`\n",
+                 ["{state_dir}"]),
+                ("a step heading inside a fenced block alone",
+                 runbook("x").replace("### Step 1: Read\n", "```\n### Step 1: Read\n") + "```\n", ["### Step"]),
+                ("a step heading inside a block fenced by tildes alone",
+                 runbook("x").replace("### Step 1: Read\n", "~~~\n### Step 1: Read\n") + "~~~\n", ["### Step"]),
+                ("a step whose body is one fenced block",
+                 runbook("x").replace("- **Action:** x\n", "```\naws ec2 describe-volumes\n```\n"), ["### Step"]),
+                ("a step whose fenced block holds a line that starts with #",
+                 runbook("x").replace("- **Action:** x\n", "```\n# read the volumes\naws ec2 describe-volumes\n```\n"),
+                 ["### Step"]),
+                ("a fenced example ahead of the first step",
+                 runbook("x").replace("## Procedure\n", "## Procedure\n\n```\n### Step 9: Shown\n`status.json`\n```\n"),
+                 []),
+                ("a step heading inside a longer fenced block that holds a shorter fence line",
+                 runbook("x").replace("### Step 1: Read\n", "````\n```\n### Step 1: Read\n") + "```\n````\n",
+                 ["### Step"]),
+                ("a step heading inside a comment block",
+                 runbook("x").replace("### Step 1: Read\n", "<!--\n### Step 1: Read\n") + "-->\n", ["### Step"]),
+                ("a line continued right behind the word aws",
+                 runbook("run\n\n```\naws \\\nec2 describe-volumes --profile {ec2_read_profile}\n```"),
+                 ["{ec2_read_role}"]),
+                ("a step that holds a comment on one line alone",
+                 runbook("x").partition("- **Action:**")[0] + "<!-- to be written -->\n", ["### Step"]),
+                ("a step that holds a comment block alone",
+                 runbook("x").partition("- **Action:**")[0] + "<!--\nto be written\n-->\n", ["### Step"]),
+                ("a step that holds an anchor alone",
+                 runbook("x").partition("- **Action:**")[0] + '<a id="read"></a>\n', ["### Step"]),
+                ("a step heading behind three blanks",
+                 runbook("`status.json`").replace("### Step 1: Read", "   ### Step 1: Read"), ["{state_dir}"]),
+                ("a step heading behind a quote marker",
+                 runbook("`status.json`", "`{state_dir}`").replace("### Step 1: Read", "> ### Step 1: Read"),
+                 ["### Step"]),
+                ("a step with a field and a fenced command", runbook("run\n\n```\naws ec2 describe-volumes\n```"),
+                 ["{ec2_read_role}"]),
+                ("a read inside a comment block of a step", runbook("x") + "\n<!--\n`status.json`\n-->\n",
+                 ["{state_dir}"]),
+                ("a status link behind ./", runbook("[the status](./README.md#reading-the-reconciler-status)"),
+                 ["{state_dir}"]),
+                ("a status link in angle brackets", runbook("[the status](<README.md#reading-the-reconciler-status>)"),
+                 ["{state_dir}"]),
+                ("a status link with a title",
+                 runbook('[the status](README.md#reading-the-reconciler-status "the status")'), ["{state_dir}"]),
+                ("a store-record link behind ./", runbook("[a record](./README.md#reading-a-store-record)"),
+                 ["{store_read_role}"]),
+                ("a directory-edit link behind ./", runbook("[the edit](./README.md#editing-the-directory-file)"),
+                 ["{directory_file}", "{directory_lock}"]),
+                ("a host-report link behind ./", runbook("[a report](./README.md#reading-a-host-report)"),
+                 ["{report_viewer}"]),
+                ("a link to another section of the README",
+                 runbook("[the rules](./README.md#rules-every-runbook-follows)"), []),
+                ("the README named with no section", runbook("see [the README](README.md) and README.md"), []),
+                ("a step that holds a link reference definition alone",
+                 runbook("x").partition("- **Action:**")[0] + "[note]: https://example.invalid\n", []),
+                ("a step that holds a rule alone", runbook("x").partition("- **Action:**")[0] + "---\n", []),
+                ("a step that holds an empty list marker alone",
+                 runbook("x").partition("- **Action:**")[0] + "-\n", [])):
+            with self.subTest(label):
+                self.assertEqual(step_reads_undeclared(text), lacks)
 
     def test_a_committed_orphan_proof_reads_every_shard_record_of_the_zone(self):
         prove = self.step("RB-orphan-cleanup.md", 2)
@@ -3693,7 +3907,7 @@ class Runbooks(unittest.TestCase):
         self.assertNotIn("is no cache volume of this system", listed)
         choose = self.step("RB-attach-slots.md", 2).partition("**Action:**")[2].partition(
             "- **Expected invariant:**")[0]
-        for mark in ("whose pair the record still holds", "comes first", "an `Ended` entry with no pair"):
+        for mark in ("whose pair the record still holds", "comes first", "an `Ended` entry with no pair", "[stall 3]"):
             self.assertIn(mark, choose)
         self.assertLess(choose.find("[stall 3]"), choose.find("[stall 2]"))
         rollback = (ROOT / rd.RUNBOOKS / "RB-rollback.md").read_text(encoding="utf-8")
@@ -4063,19 +4277,89 @@ def sentences(cell):
     return [part for part in parts if part]
 
 
+ACCESS_ROW = re.compile(r"^\| Required access \|.*$", re.M)
+STATUS_READ = ("`status.json`", "(README.md#reading-the-reconciler-status)", "{state_dir}")
+REPORT_READ = ("(README.md#reading-a-host-report)",)
+DIRECTORY_EDIT = ("(README.md#editing-the-directory-file)", "the operator hold with [RB-zone-hold]")
 GUIDE_READS = (("{store_read_role}", ("(README.md#reading-a-store-record)", "shard record's standby")),
-               ("{report_viewer}", ("(README.md#reading-a-host-report)",)),
-               ("{state_dir}", ("`status.json`",)))
+               ("{report_viewer}", REPORT_READ),
+               ("{state_dir}", STATUS_READ))
+STEP_READS = (("{ec2_read_role}", ("aws ec2 ",)),
+              ("{store_read_role}", ("aws dynamodb ", "(README.md#reading-a-store-record)", "shard-record read",
+                                     "read every shard record")),
+              ("{directory_file}", ("{directory_file}", *DIRECTORY_EDIT)),
+              ("{directory_lock}", ("{directory_lock}", *DIRECTORY_EDIT)),
+              ("{state_dir}", STATUS_READ),
+              ("{origin_rate_source}", ("{origin_rate_source}",)),
+              ("{report_viewer}", REPORT_READ))
+NO_STATUS_READ = "The shard rows of `status.json` are no such list"
+
+
+def access_row(text):
+    """The Required access row of a runbook's header."""
+    row = ACCESS_ROW.search(text)
+    assert row is not None, text.partition("\n")[0]
+    return row.group()
+
+
+LINK_MARK = re.compile(r"\(README\.md#([^)]+)\)")
+
+
+def makes(mark, text, cited):
+    """Whether `text` makes the read that `mark` names. `text` holds each run of whitespace as one blank, and `cited`
+    is what `rd.cited_anchors` gives for it. A mark of the form `(README.md#anchor)` names a link to that section of
+    the README: it holds where the mark stands as written, and where the anchor is cited in another spelling that
+    `rd.cited_anchors` reads, behind `./`, in angle brackets or with a title. Every other mark is its own text."""
+    link = LINK_MARK.fullmatch(mark)
+    return mark in text or link is not None and link.group(1) in cited
 
 
 def undeclared(text):
     """The read roles a guide's text uses and its Required access row omits, in the order of `GUIDE_READS`. The whole
     text is read, the decision table included, since a guide's rows name reads that no step repeats. A read is known
-    by its mark: the README section a link names, or the words of a record field no document prints."""
-    access = re.search(r"^\| Required access \|.*$", text, re.M)
-    assert access is not None
+    by its mark (`makes`): the README section a link names, the parameter that holds what is read, or the words of a
+    record field no document prints. Each run of whitespace reads as one blank, so a mark that a line break splits
+    counts."""
+    read = " ".join(text.split())
+    cited = rd.cited_anchors(read)
     return [role for role, marks in GUIDE_READS
-            if any(mark in text for mark in marks) and role not in access.group()]
+            if any(makes(mark, read, cited) for mark in marks) and role not in access_row(text)]
+
+
+def step_reads_undeclared(text, inherited=""):
+    """What a runbook's steps lack: the read roles they use, in the order of `STEP_READS`, that neither its Required
+    access row nor `inherited`, the row of the runbook its own row defers to, names.
+
+    The headings are those `scripts/readiness.py` reads: a line that `rd.visible` shows, outside fenced blocks and
+    HTML comment blocks, and that `rd.HEADING` matches. A step is the section from a level-three heading whose words
+    start with `Step` to the next heading of level one to three, as `rd.section_spans` ends a section. A step has a
+    body where a shown line of its section, no heading, holds text outside tags and comments (`rd.TAG`): neither a
+    heading's title nor a block alone is a body, a fenced command included. A text in which no step has a body has
+    no step to judge and lacks `### Step`. Text is what `rd.TAG` leaves: a line that the page shows as nothing for
+    another reason, a link reference definition, a rule or an empty list marker among them, counts as a body.
+
+    The reads are those of the text from the first step's heading on, lines inside blocks included, with a line
+    that ends in a backslash joined to the next as the shell joins it and each run of whitespace one blank. A read is
+    known by its mark as in `undeclared`, a link to a README section in any spelling `rd.cited_anchors` reads. The
+    sentence `NO_STATUS_READ` denies a read of the status and counts as none.
+
+    The rule sees a runbook's blocks as `rd.visible` does and no further. The docstring of `rd.anchors` states what
+    that scan leaves unmodelled: a quote, a list item, a raw HTML block and indented code. So a step heading behind a
+    quote or list marker opens no step here, and `Runbooks.step`, which ends a step at a heading of any level and
+    asks for the first column, can differ from this rule on a heading of level four or an indented one."""
+    lines, shown = rd.LINE_END.split(text), dict(rd.visible(text))
+    headings = [(at, found.group().count("#"), line[found.end():])
+                for at, line in shown.items() if (found := rd.HEADING.match(line))]
+    steps = [(at, next((later for later, level, _ in headings[place + 1:] if level <= 3), len(lines)))
+             for place, (at, level, words) in enumerate(headings) if level == 3 and re.match(r"[ \t]+Step\b", words)]
+    titles = {at for at, _, _ in headings}
+    if not any(rd.TAG.sub("", shown[at]).strip()
+               for start, end in steps for at in range(start + 1, end) if at in shown and at not in titles):
+        return ["### Step"]
+    reads = " ".join("\n".join(lines[steps[0][0]:]).replace("\\\n", "").split()).replace(NO_STATUS_READ, "")
+    cited, declared = rd.cited_anchors(reads), access_row(text) + inherited
+    return [role for role, marks in STEP_READS
+            if any(makes(mark, reads, cited) for mark in marks) and role not in declared]
 
 
 def unrouted(rows, entries, read):
@@ -4179,10 +4463,23 @@ class RouteGuides(unittest.TestCase):
         self.assertEqual(undeclared(table), ["{store_read_role}"])
         linked = table.replace("the shard record's standby", "[a record](README.md#reading-a-store-record)")
         self.assertEqual(undeclared(linked), ["{store_read_role}"])
+        for spelled in ("(./README.md#reading-a-store-record)", "(<README.md#reading-a-store-record>)",
+                        '(README.md#reading-a-store-record "a record")'):
+            with self.subTest(spelled):
+                self.assertEqual(undeclared(linked.replace("(README.md#reading-a-store-record)", spelled)),
+                                 ["{store_read_role}"])
         self.assertEqual(undeclared(table.replace("`{state_dir}`.", "`{state_dir}`; `{store_read_role}`.")), [])
         self.assertEqual(undeclared(table.replace("`{report_viewer}`; ", "").replace("x", "`status.json`")
                                     .replace("### Step G1", "([a report](README.md#reading-a-host-report))")),
                          ["{store_read_role}", "{report_viewer}"])
+        wrapped = table.replace("the shard record's standby |", "x |") + "It reads the shard record's\nstandby.\n"
+        self.assertEqual(undeclared(wrapped), ["{store_read_role}"])
+        for mark in ("`status.json`", "[the status](README.md#reading-the-reconciler-status)",
+                     "the journal under `{state_dir}`"):
+            status = table.replace("; `{state_dir}`", "").replace("the shard record's standby", mark)
+            self.assertEqual(undeclared(status), ["{state_dir}"], mark)
+            self.assertEqual(undeclared(status.replace("`{report_viewer}`.", "`{report_viewer}`; `{state_dir}`.")), [],
+                             mark)
 
     def test_the_committed_fire_drill_walks_no_runbook_and_lists_none(self):
         drill = package(LIVE["gamedays"], "GD-14")
@@ -4569,15 +4866,32 @@ class Gamedays(unittest.TestCase):
         except (OSError, ValueError) as error:
             self.fail(f"the runbook index does not load: {error}")
         files = {entry["id"]: entry["file"] for entry in index["entries"]}
-        owed = []
-        for e in LIVE["gamedays"]["entries"]:
-            links = set()
-            for slug in e["runbooks"]:
-                text = (ROOT / files[slug]).read_text(encoding="utf-8")
-                links |= set(re.findall(r"\(README\.md#([a-z0-9-]+)\)", text))
-            if links & blocked and not any(p.startswith(READ_TOOLS) for p in e["prerequisites"]):
-                owed.append(e["id"])
-        self.assertEqual(owed, sorted(READ_TOOLS_EXEMPT))
+
+        def owed(catalog, spelled=lambda text: text):
+            # A package owes the prerequisite while a runbook it walks links a blocked section and no prerequisite of
+            # it both names the read tools and carries the marker. The links are those `rd.cited_anchors` reads, as
+            # in `makes`, so a link behind `./`, in angle brackets or with a title counts. `spelled` rewrites a
+            # runbook's text ahead of the read, for a case that spells its links another way.
+            found = []
+            for e in catalog["entries"]:
+                links = set()
+                for slug in e["runbooks"]:
+                    links |= rd.cited_anchors(spelled((ROOT / files[slug]).read_text(encoding="utf-8")))
+                if links & blocked and not any(p.startswith(READ_TOOLS) and rd.TBD in p for p in e["prerequisites"]):
+                    found.append(e["id"])
+            return found
+        self.assertEqual(owed(LIVE["gamedays"]), sorted(READ_TOOLS_EXEMPT))
+        unmarked = copy.deepcopy(LIVE["gamedays"])
+        handoff = package(unmarked, "GD-1")["prerequisites"]
+        handoff[next(at for at, p in enumerate(handoff) if p.startswith(READ_TOOLS))] = READ_TOOLS
+        self.assertEqual(owed(unmarked), ["GD-1", *sorted(READ_TOOLS_EXEMPT)])
+        link = re.compile(r"\(README\.md#([a-z0-9-]+)\)")
+        for label, spelled in (("links behind ./", lambda text: link.sub(r"(./README.md#\1)", text)),
+                               ("links in angle brackets", lambda text: link.sub(r"(<README.md#\1>)", text)),
+                               ("links with a title", lambda text: link.sub(r'(README.md#\1 "a section")', text))):
+            with self.subTest(label):
+                self.assertEqual(owed(unmarked, spelled), ["GD-1", *sorted(READ_TOOLS_EXEMPT)])
+                self.assertEqual(owed(LIVE["gamedays"], spelled), sorted(READ_TOOLS_EXEMPT))
 
     def test_a_package_that_stops_or_restarts_hosts_carries_the_volume_guardrails_and_a_manual_restoration(self):
         for name in HOST_STOPPING:
@@ -4766,6 +5080,14 @@ class Gamedays(unittest.TestCase):
                 invalidators=["revision", "catalog", "guardrail"])),
             "GD-14's oracle reads the runbook index, and its items ['paging-route-drill-staging'] lack the runbook "
             "invalidator")
+
+        def reads_the_index(c):
+            package(c, "GD-9")["oracle"]["expected"] += f"; each page names its entry of the {rd.RUNBOOK_INDEX}"
+        self.assertNotIn("runbook", item(BASE, "census-full-staging")["invalidators"])
+        self.refused(BASE, "GD-9's oracle reads the runbook index, and its items ['census-full-staging'] lack the "
+                     "runbook invalidator", packages(reads_the_index))
+        bound = edited(lambda r: item(r, "census-full-staging")["invalidators"].append("runbook"))
+        self.assertIn("GD-9", rd.check(bound, packages(reads_the_index))["gamedays"])
 
     def test_a_package_item_is_invalidated_by_a_guardrail_and_by_the_manifest_of_its_profile(self):
         for name, package_id, label, owed in (

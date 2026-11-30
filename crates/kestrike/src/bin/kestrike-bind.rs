@@ -26,6 +26,13 @@
 //! directory above it, the manifest and each approved module file must be
 //! root-owned and writable by root only.
 //!
+//! A bind of a volume ends each of its two checks for open descriptors only
+//! once the host has started no process or thread through one further
+//! listing of the process table and the 100 ms behind it. On a host that
+//! keeps starting them the bind refuses with
+//! `Identity(Unverifiable("processes"))` before any driver write; run it
+//! again once the starts have stopped.
+//!
 //! A bind admits the ENI's network state only inside the domain release
 //! restores: its MTU, link state, global IPv4 addresses and main-table IPv4
 //! routes (see [`Host::net_state`]). A route of the ENI in a table other
