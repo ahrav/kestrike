@@ -143,7 +143,6 @@ pub(crate) fn planted_package(extra: &[&str], text: Option<&str>) -> Scratch {
     );
     fs::write(package.join("src/planted.rs"), source.replace("{up}", &up))
         .expect("the planted source is written");
-    written(&root_of(&scratch), &[(LIB, &committed(LIB))]);
     scratch
 }
 
@@ -5850,38 +5849,6 @@ fn an_item_of_a_root_wrapper_counts_at_the_crate_root() {
                 Ok(expected),
                 "{wrapper}: {test}"
             );
-        }
-    }
-}
-
-/// A lone carriage return keeps `/*` inside the `//` comment, so the invocation behind it is an
-/// item of `lib.rs`: `module_file` returns `None` for both `model::t` and `g::t`. With a line feed,
-/// alone or behind the carriage return, the block comment holds the invocation and both resolve.
-#[test]
-fn a_lone_carriage_return_in_the_library_root_ends_the_lookup_at_the_root() {
-    let model = "crates/kestrike/src/model.rs";
-    let rows = [
-        ("a carriage return alone", "\r", false),
-        ("a line feed", "\n", true),
-        ("a carriage return and a line feed", "\r\n", true),
-    ];
-    for (label, end, found) in rows {
-        let (_scratch, root, crate_dir) = scratch_crate("sources-lone-return");
-        let library = format!("{SPLICE}// hidden{end}/*\nemit!();\n// */\n");
-        written(
-            &crate_dir,
-            &[
-                ("mod.rs", "mod model;\nmod g { fn t() {} }\n"),
-                ("model.rs", ""),
-                ("lib.rs", &library),
-            ],
-        );
-        let read = |path: &str| read_source(&root, path);
-        for (test, file) in [("model::t", model), ("g::t", TREE)] {
-            let path = super::module_file(test, &root, &read)
-                .expect(label)
-                .map(|(path, _)| path);
-            assert_eq!(path.as_deref(), found.then_some(file), "{label}: {test}");
         }
     }
 }

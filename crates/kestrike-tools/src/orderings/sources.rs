@@ -710,13 +710,6 @@ fn kept_tokens(source: &str) -> Result<Rc<Tokens>, rust_tokens::Refusal> {
     })
 }
 
-fn lone_return(bytes: &[u8]) -> bool {
-    bytes
-        .split(|&byte| byte == b'\r')
-        .skip(1)
-        .any(|rest| rest.first() != Some(&b'\n'))
-}
-
 fn declarations(
     source: &str,
     production: Option<&str>,
@@ -1221,12 +1214,6 @@ pub fn module_file(
                     let Some(text) = text_at(&file)? else {
                         return Ok(None);
                     };
-                    // The byte check permits LF and CRLF line endings: the compiler's line comment
-                    // continues past a lone CR.
-                    let bytes = std::fs::read(root.join(&file)).ok();
-                    if bytes.is_none_or(|bytes| lone_return(&bytes)) {
-                        return Ok(None);
-                    }
                     let held = declarations(&text, None)
                         .map_err(|refusal| no_rust(&file, &SourceRefusal::Tokens(refusal)))?;
                     let named = |declaration: &Declaration| {

@@ -244,12 +244,9 @@ on no module of that tree. In `lib.rs` the one item invocation that
 reads exactly `::core::include!("mod.rs");` is cleared, and every other
 item invocation of it counts with those of `mod.rs`. A module counted
 once at the crate root is followed only where `lib.rs` can be read,
-holds that include once and no other opaque item invocation, declares at
-its top a module of no like name, and holds a line feed behind each
-carriage return of its bytes, which the lookup reads from the file under
-the checkout it is given: a line comment of the compiler runs on
-past a carriage return alone, and the text the lookup reads ends the
-line there. The lookup evaluates no `cfg` in `lib.rs`
+holds that include once and no other opaque item invocation, and
+declares at its top a module of no like name. The lookup evaluates no
+`cfg` in `lib.rs`
 either: the declaration `lib.rs` holds under `cfg(any())` is a
 declaration and no invocation, and it counts by its name. A `lib.rs` that
 the token reader refuses ends the lookup as a module file does. The
