@@ -14,6 +14,7 @@ use super::owner::{CellRig, Cut, Refused, Shape, variant};
 use crate::bind::{DeviceKind, Host, MappingsError, NvmeBinding, OwnerLock};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::volume_fixture::BUFFER;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
     BufferArena, Disk, EngineBudget, PoolKind, QuiesceStatus, ReadEvent, ReservationLimits,
@@ -23,6 +24,23 @@ use crate::storage::{
 const DEPTH: u16 = 8;
 const HUGEPAGES: &str = "/dev/hugepages";
 const TEARDOWN: Duration = Duration::from_secs(30);
+
+fn limits() -> Result<ReservationLimits, Refused> {
+    ReservationLimits::new(2, 2, 10, 10).map_err(|_| Refused::new("limits"))
+}
+
+pub(crate) fn io_shape(storage: &Storage<TestPlatform>) -> Result<serde_json::Value, Refused> {
+    Ok(serde_json::json!({
+        "table_depth": DEPTH,
+        "queue_depth_requested": CONFIG.queue_depth,
+        "read_ops": storage.read_ops,
+        "read_commands": storage.read_commands,
+        "read_ahead": storage.read_ahead,
+        "metadata_commands": storage.metadata_commands,
+        "reservation_commands": limits()?.commands(),
+        "buffer_bytes": BUFFER,
+    }))
+}
 
 fn noted(step: &str, detail: &dyn std::fmt::Debug) {
     let mut err = std::io::stderr().lock();
@@ -144,6 +162,7 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) serial: String,
     pub(crate) bytes: u64,
     pub(crate) unstopped: bool,
+    pub(crate) io: Option<serde_json::Value>,
 }
 
 impl<'a, 'l> Spdk<'a, 'l> {
@@ -182,7 +201,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         let policy = DmaPolicy {
             allow_no_iommu: no_iommu_allowed(),
         };
-        let limits = ReservationLimits::new(2, 2, 10, 10).map_err(|_| Refused::new("limits"))?;
+        let limits = limits()?;
         let pair = crate::failover::evidence::Pair {
             exhid: crate::failover::identity::Exhid::new([1; 16])
                 .map_err(|_| Refused::new("pair"))?,
@@ -305,6 +324,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.start()?;
+        self.io = io_shape(storage).ok();
         let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
         let mut budget = EngineBudget::new(1 << 28);
         match Volume::attach(

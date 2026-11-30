@@ -278,6 +278,7 @@ fn tenures(
     serial: &str,
     plan: &Plan,
     tape: &Tape,
+    io: &mut Option<serde_json::Value>,
 ) -> Result<(Ran, Stopped), String> {
     let (mut lock, env) = bound(&inputs.state, serial).map_err(|refused| refused.code)?;
     // A session draw borrows the owner lock exclusively and every driver borrows it shared, so the two sessions an open can take are drawn for all opens ahead of the rig.
@@ -301,8 +302,10 @@ fn tenures(
         serial: serial.to_owned(),
         bytes: plan.shape.bytes,
         unstopped: false,
+        io: None,
     };
     let ran = five_phases(&mut rig, &inputs.state, plan, tape, clock_us);
+    *io = rig.io.take();
     let idle = rig.registration.is_none() && !rig.unstopped;
     drop(rig);
     drop(guard);
@@ -616,6 +619,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         limit_reached: false,
         teardown: None,
         unstopped: false,
+        io: None,
     };
     let binder = Binder {
         host,
@@ -647,7 +651,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
             );
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape)?;
-                tenures(&inputs, &device.serial, &plan, tape)
+                tenures(&inputs, &device.serial, &plan, tape, &mut provenance.io)
             });
             concluded(ran, || release(&device.serial, &binder, limit_us))
         }

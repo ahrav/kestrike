@@ -56,6 +56,7 @@ pub(crate) struct Provenance {
     pub(crate) limit_reached: bool,
     pub(crate) teardown: Option<String>,
     pub(crate) unstopped: bool,
+    pub(crate) io: Option<Value>,
 }
 
 /// `Ok` contains the post-release kernel read's label; `Err` contains the reason for failure.
@@ -112,6 +113,7 @@ pub(crate) fn ended(
         "load_end": provenance.load_end,
         "workload_sha256": provenance.workload_sha256,
         "samples_sha256": provenance.samples_sha256,
+        "io": provenance.io,
         "opens": opens,
         "cut": cut,
         "teardown": provenance.teardown,

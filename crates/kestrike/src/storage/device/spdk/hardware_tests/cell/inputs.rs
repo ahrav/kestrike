@@ -16,6 +16,9 @@ The owner runs from the kestrike test build under a fixture authority with harne
 no shipped binary serves here. A run overwrites the volume's metadata units and writes the workload's
 objects inside KESTRIKE_CELL_BYTES, and removes the state directory's owner file and soak store: name a
 disposable volume and a state directory of this cell alone.
+Each tenure attaches with fixed bounds of this harness, whatever rates.concurrency reads: a command table of 8
+over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 reservation commands, a read-ahead
+of 0 and buffers of 16384 bytes. RECORD states the bounds of the run's last attach under io.
 Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::measure::measure --nocapture
 Required variables:

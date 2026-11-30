@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use super::inputs::{Inputs, Workload};
+use super::device::io_shape;
+use super::inputs::{Inputs, USAGE, Workload};
 use super::measure::{checked, finished, guarded, load_figures, sealed};
 use super::owner_tests::Scratch;
 use super::phases::{Ran, five_phases};
@@ -342,6 +343,7 @@ pub(crate) fn provenance() -> Provenance {
         limit_reached: false,
         teardown: None,
         unstopped: false,
+        io: None,
     }
 }
 
@@ -798,4 +800,47 @@ fn the_judge_starts_behind_published_samples_and_counts_only_inside_the_limit() 
     let failed = || Err("measure-judge exited 1".to_owned());
     let mut unread = || -> Option<u64> { panic!("the clock was read") };
     assert_eq!(guarded(true, failed, &mut unread, 10), failed());
+}
+
+#[test]
+fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
+    let storage = plan().shape.storage().unwrap();
+    let io = io_shape(&storage).unwrap();
+    let expected = serde_json::json!({
+        "table_depth": 8,
+        "queue_depth_requested": 10,
+        "read_ops": 2,
+        "read_commands": 4,
+        "read_ahead": 0,
+        "metadata_commands": 1,
+        "reservation_commands": 2,
+        "buffer_bytes": 16384,
+    });
+    assert_eq!(io, expected);
+    let stated = [
+        format!("a command table of {}", io["table_depth"]),
+        format!("queue depth of {}", io["queue_depth_requested"]),
+        format!("{} read commands", io["read_commands"]),
+        format!("{} metadata command,", io["metadata_commands"]),
+        format!("{} reservation commands", io["reservation_commands"]),
+        format!("a read-ahead\nof {}", io["read_ahead"]),
+        format!("buffers of {} bytes", io["buffer_bytes"]),
+    ];
+    for phrase in &stated {
+        assert!(USAGE.contains(phrase.as_str()), "{phrase}");
+    }
+
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let judge = || Ok(Vec::new());
+    let attached = Provenance {
+        io: Some(io.clone()),
+        ..provenance()
+    };
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, attached);
+    assert_eq!(end.record["io"], io);
+    let unbound = Err("bind: Posture".to_owned());
+    let end = ended((&inputs, "made"), unbound, released(), judge, provenance());
+    assert!(end.record["io"].is_null());
 }
