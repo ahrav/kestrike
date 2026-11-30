@@ -90,6 +90,7 @@ pub enum Problem {
     TimeOrder,
     PastEnd,
     BeforeBegin,
+    BeforeCommand,
     EndBeforeBegin,
     BeforePrevious,
     CommandAfterEnd,
@@ -133,6 +134,7 @@ impl fmt::Display for Refusal {
             Problem::TimeOrder => write!(f, "has intended_us > start_us or start_us > end_us"),
             Problem::PastEnd => write!(f, "ends after its phase's end_us"),
             Problem::BeforeBegin => write!(f, "ends before its phase's begin_us"),
+            Problem::BeforeCommand => write!(f, "is intended before its phase's command_us"),
             Problem::EndBeforeBegin => write!(f, "closes its phase before its begin_us"),
             Problem::BeforePrevious => write!(f, "opens its phase before the previous end_us"),
             Problem::CommandAfterEnd => write!(f, "holds a command_us after its phase's end_us"),
@@ -237,6 +239,13 @@ impl Samples {
                     }
                     if row.end_us < current.phase.begin_us {
                         return Err(refuse(Problem::BeforeBegin));
+                    }
+                    if current
+                        .phase
+                        .command_us
+                        .is_some_and(|command| row.intended_us < command)
+                    {
+                        return Err(refuse(Problem::BeforeCommand));
                     }
                     current.phase.rows.push(row);
                 }

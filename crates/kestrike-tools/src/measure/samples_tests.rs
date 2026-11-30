@@ -461,6 +461,10 @@ fn a_refusal_reads_as_its_line_number_and_its_problem() {
             "line 7: ends before its phase's begin_us",
         ),
         (
+            Problem::BeforeCommand,
+            "line 7: is intended before its phase's command_us",
+        ),
+        (
             Problem::EndBeforeBegin,
             "line 7: closes its phase before its begin_us",
         ),
@@ -528,6 +532,26 @@ fn a_phase_opened_before_the_previous_phase_ends_is_refused_at_its_opening_line(
         (restart.begin_us(), restart.command_us()),
         (9_200_000, Some(9_100_000))
     );
+}
+
+#[test]
+fn a_row_intended_before_its_phase_s_command_is_refused_with_its_number() {
+    let restart = r#"[9200049,9600004,9600284,"get",5,1048576,"error"]"#;
+    let line = OPENS[3] + 1;
+    assert_eq!(
+        refused(&replaced(line, restart)),
+        (line, Problem::BeforeCommand)
+    );
+    let refill = r#"[12700039,12700100,12700900,"fill",0,1048576,"acked"]"#;
+    let line = OPENS[4] + 1;
+    assert_eq!(
+        refused(&replaced(line, refill)),
+        (line, Problem::BeforeCommand)
+    );
+    let at_command = r#"[12700040,12700100,12700900,"fill",0,1048576,"acked"]"#;
+    let samples = Samples::read(replaced(line, at_command).as_bytes())
+        .expect("a row intended at its command reads");
+    assert_eq!(samples.phases()[4].rows()[0].intended_us(), 12_700_040);
 }
 
 fn commanded(restart: [u64; 3], refill: [u64; 3]) -> String {
