@@ -4,7 +4,7 @@ use super::acceptance::{
 };
 use std::mem::offset_of;
 
-use super::identify::{AttachFacts, IdentifyMalformed, IdentifyRaw, IdentifySnapshot};
+use super::identify::{AttachFacts, BlockWrite, IdentifyMalformed, IdentifyRaw, IdentifySnapshot};
 use super::identify_fixture::{EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, SERIAL, facts};
 use super::profile::{AtomicsRefusal, DeriveRefusal, ProfileRefusal, UnitSource};
 use crate::bind::DeviceKind;
@@ -372,9 +372,6 @@ fn an_undecodable_snapshot_reads_undecodable_on_s1_to_s3_with_its_malformation()
     );
 }
 
-/// On `nvme` and `hdd` a derived unit below 4096 bytes reads `NoMechanism`
-/// on S2; `ebs` accepts S2 for the same units, and a record of a local kind
-/// stays unsupplied.
 #[test]
 fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_sealed_blocks_below_4096_bytes() {
     let derive = |refusal| SupplyVerdict::Refused(SupplyRefusal::Derive(refusal));
@@ -486,6 +483,15 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_sealed_blocks_below_4
                 }
             };
             assert_eq!(record.verdicts(), expected, "{name} on {kind}");
+            assert_eq!(
+                record.block_write() == BlockWrite::Sealed,
+                expected[1] == SEALED,
+                "{name} on {kind}"
+            );
+            assert!(
+                kind != DeviceKind::Ebs || record.block_write() == BlockWrite::Atomic,
+                "{name}: ebs never reads Sealed"
+            );
             assert_eq!(
                 record.unsupplied(),
                 kind != DeviceKind::Ebs,

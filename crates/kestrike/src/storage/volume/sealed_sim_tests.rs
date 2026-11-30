@@ -356,7 +356,8 @@ fn cold(store: &Media) -> (MetadataOutcome, usize) {
 #[test]
 fn a_torn_sealed_root_of_another_version_or_layout_recovers_and_a_whole_one_refuses_with_no_write()
 {
-    let edits: [(fn(&mut [u8]), MetadataOutcome, MetadataOutcome); 2] = [
+    type Edit = fn(&mut [u8]);
+    let edits: [(Edit, MetadataOutcome, MetadataOutcome); 2] = [
         (
             another_version,
             MetadataOutcome::Unsupported {

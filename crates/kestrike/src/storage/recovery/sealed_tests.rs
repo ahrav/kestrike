@@ -109,7 +109,11 @@ fn root_matrix(old: &[u8]) -> Result<[u32; 3], String> {
             }
             Ok(decoded) if Some(&decoded) == before.as_ref() && bytes == old => seen[0] += 1,
             Err(Undecodable::Invalid) => seen[2] += 1,
-            other => return Err(format!("root landing {mix}: {other:?}")),
+            other => {
+                return Err(format!(
+                    "a torn root landing decoded as a root: landing {mix}: {other:?}"
+                ));
+            }
         }
     }
     Ok(seen)
@@ -202,7 +206,9 @@ fn delta_matrix(zeroed: bool) -> Result<[u32; 2], String> {
                 Ok(parts) if torn == *image && Some(&parts) == whole.as_ref() => seen[0] += 1,
                 Err(BlockHole::Header(_) | BlockHole::Chunk) => seen[1] += 1,
                 other => {
-                    return Err(format!("delta landing {mix} read at LSN {lsn}: {other:?}"));
+                    return Err(format!(
+                        "a torn delta landing decoded as a block: landing {mix} read at LSN {lsn}: {other:?}"
+                    ));
                 }
             }
         }
@@ -297,7 +303,9 @@ fn area_table() -> Result<(), String> {
             .map(|area| area.layout().unit)
             .map_err(|refusal| *refusal);
         if got != expected {
-            return Err(format!("AWUPF {awupf} under {block_write:?}: {got:?}"));
+            return Err(format!(
+                "the area admitted a unit below 4096 bytes under Atomic or missed its cell: AWUPF {awupf} under {block_write:?}: {got:?}"
+            ));
         }
         let Ok(area) = built else { continue };
         let blocks = units * 4096 / u64::from(area.layout().unit);
@@ -430,19 +438,40 @@ fn the_area_admits_a_unit_below_4096_bytes_only_as_sealed_blocks() {
 fn a_block_opener_that_skips_its_crc_fails_the_root_matrix() {
     let _planted = Planted::arm(Plant::OpenSkipsCrc);
     let failed = root_matrix(&root_block(LAYOUT, &root(7), Slot::A)).unwrap_err();
-    assert!(failed.starts_with("root landing"), "{failed}");
+    assert!(
+        failed.starts_with("a torn root landing decoded as a root"),
+        "{failed}"
+    );
 }
 
 #[test]
 fn a_delta_decode_that_skips_its_chunk_crc_fails_the_delta_matrix() {
     let _planted = Planted::arm(Plant::DeltaSkipsChunk);
     let failed = delta_matrix(false).unwrap_err();
-    assert!(failed.starts_with("delta landing"), "{failed}");
+    assert!(
+        failed.starts_with("a torn delta landing decoded as a block"),
+        "{failed}"
+    );
 }
 
 #[test]
 fn an_area_that_admits_sealed_blocks_under_atomic_fails_the_area_table() {
     let _planted = Planted::arm(Plant::AtomicAdmitsSealed);
     let failed = area_table().unwrap_err();
-    assert!(failed.starts_with("AWUPF 0 under Atomic"), "{failed}");
+    assert!(
+        failed.starts_with("the area admitted a unit below 4096 bytes under Atomic")
+            && failed.contains("AWUPF 0 under Atomic"),
+        "{failed}"
+    );
+}
+
+#[test]
+fn area_refusal_sealed_unit_refuses_the_sealed_verdict_on_a_unit_of_4096_bytes_or_more() {
+    for (awupf, unit) in [(7, 4096), (15, 8192), (31, 16_384), (63, 32_768)] {
+        assert_eq!(
+            Area::new(profile(awupf), LAYOUT.metadata_units, BlockWrite::Sealed),
+            Err(AreaRefusal::SealedUnit { unit }),
+        );
+    }
+    assert!(Area::new(profile(3), LAYOUT.metadata_units, BlockWrite::Sealed).is_ok());
 }
