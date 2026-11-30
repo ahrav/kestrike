@@ -2,7 +2,8 @@
 //! `Sources` value.
 
 use std::collections::BTreeSet;
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -71,10 +72,15 @@ const LAUNCHERS: [&str; 2] = ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"];
 /// `does not parse as Python: <message>`. `<message>` contains the text after the header's line,
 /// excluding the final line feed. The function returns [`Refusal::fault`] before any start where the
 /// environment of `sources` sets `PYTHONEXECUTABLE` or `__PYVENV_LAUNCHER__` to a value that is not
-/// empty, and where `located` finds no command. It returns a fault for a child that did not start,
-/// passed the limit or exited unsuccessfully; for SIGCHLD ignored or carrying `SA_NOCLDWAIT` at the
-/// start; for a failed poll, read or write of a pipe, output that cannot be held in memory, a failed
-/// kill or a failed wait; and for a reply that `replied` faults.
+/// empty, and where `located` finds no command. For a command named without a slash, a relative
+/// build directory beside a relative or empty entry of the `PATH` is such a fault, and so is a
+/// directory of the file found that does not resolve; the child starts by that directory's resolved
+/// path and the file's own name. A regular file whose access probe fails with an error other than a
+/// denial or a failed lookup remains the candidate. The launch attempt reports any execution error.
+/// `python_declarations` returns a fault for a child that did not start, passed the limit or exited
+/// unsuccessfully; for SIGCHLD ignored or carrying `SA_NOCLDWAIT` at the start; for a failed poll,
+/// read or write of a pipe, output that cannot be held in memory, a failed kill or a failed wait; and
+/// for a reply that `replied` faults.
 pub fn python_declarations(sources: &Sources, content: &str) -> Result<BTreeSet<Text>, Refusal> {
     let named = Text::from_os(sources.python());
     let fault = |tail: Text| Refusal::fault(text!("`", named, "` ", tail));
@@ -123,33 +129,82 @@ pub fn python_declarations(sources: &Sources, content: &str) -> Result<BTreeSet<
 }
 
 /// `located` returns the path the child starts: the Python command of `sources` where it holds a
-/// slash, and otherwise the first regular file of that name that this process may execute in a
-/// directory of the environment's `PATH`, with an empty or relative entry taken under the build
-/// directory, where the child starts. The interpreter places its installation by this path, its
-/// `argv[0]`.
-fn located(sources: &Sources) -> Result<PathBuf, &'static str> {
+/// slash, and otherwise the first file of that name that `executable` accepts in a directory of the
+/// environment's `PATH`, with an empty or relative entry taken under the build directory, where the
+/// child starts. `located` rejects a relative build directory paired with such an entry before
+/// testing any file. For the first match, `located` returns the path from `physical`. The
+/// interpreter places its installation by this path, its `argv[0]`.
+fn located(sources: &Sources) -> Result<PathBuf, Text> {
     let python = sources.python();
     if python.as_bytes().contains(&b'/') {
         return Ok(PathBuf::from(python));
     }
     let path = get(sources.environ(), "PATH")
         .ok_or("a command named without a slash needs a PATH in the environment")?;
-    std::env::split_paths(path)
-        .map(|entry| sources.build().join(entry).join(python))
-        .find(|candidate| executable(candidate))
-        .ok_or("no directory of the PATH in the environment holds an executable file of that name")
+    let build = sources.build();
+    if build.is_relative() && std::env::split_paths(path).any(|entry| entry.is_relative()) {
+        return Err(Text::from(
+            "the build directory is relative, and a relative or empty entry of the PATH in the environment is taken under it",
+        ));
+    }
+    let directory = std::env::split_paths(path)
+        .map(|entry| build.join(entry))
+        .find(|directory| executable(&directory.join(python)))
+        .ok_or(
+            "no directory of the PATH in the environment holds an executable file of that name",
+        )?;
+    physical(&directory, python)
 }
 
-/// `executable` holds where `path` names a regular file that this process may execute by its
-/// effective user and groups, which the kernel checks at the start.
+/// `physical` returns `name` under the path `directory` resolves to in the file system, which is
+/// absolute and holds no `..` and no link. `name` stays as given: an interpreter that is a link
+/// places its installation by the link.
+fn physical(directory: &Path, name: &OsStr) -> Result<PathBuf, Text> {
+    match directory.canonicalize() {
+        Ok(resolved) => Ok(resolved.join(name)),
+        Err(error) => Err(text!(
+            "the directory ",
+            Text::from_os(directory.as_os_str()).repr(),
+            " of the file found on the PATH does not resolve: ",
+            error.to_string()
+        )),
+    }
+}
+
+/// `executable` returns true when `path` names a regular file and `admitted` accepts the result of
+/// the probe for execution by this process's effective user and groups, which the kernel checks at
+/// the start.
 fn executable(path: &Path) -> bool {
     let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
-    path.metadata().is_ok_and(|status| status.is_file())
-        // SAFETY: `name` is a NUL-terminated string that outlives the call, and `faccessat` takes
-        // its other three arguments by value.
-        && unsafe { libc::faccessat(libc::AT_FDCWD, name.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0 }
+    if !path.metadata().is_ok_and(|status| status.is_file()) {
+        return false;
+    }
+    // SAFETY: `name` is a NUL-terminated string that outlives the call, and `faccessat` takes its
+    // other three arguments by value.
+    let probed =
+        unsafe { libc::faccessat(libc::AT_FDCWD, name.as_ptr(), libc::X_OK, libc::AT_EACCESS) };
+    admitted(if probed == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    })
+}
+
+/// `admitted` holds where the probe of a regular file succeeded, and where it failed with an error
+/// other than a denial (`EACCES`) and a failed lookup (`ENOENT`, `ENOTDIR`, `ELOOP`,
+/// `ENAMETOOLONG`). Such an error, `EPERM` or `ENOSYS` from a host that refuses the probe itself,
+/// leaves execute permission unknown. The file remains a candidate, and the start attempt reports
+/// any execution error.
+fn admitted(probe: io::Result<()>) -> bool {
+    match probe {
+        Ok(()) => true,
+        Err(error) => !matches!(
+            error.raw_os_error(),
+            Some(libc::EACCES | libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::ENAMETOOLONG)
+        ),
+    }
 }
 
 /// `replied` reads the reply of the child: `declared` and one row for each declaration, or `refused`

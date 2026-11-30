@@ -57,10 +57,12 @@ const STARTED: &str = "KESTRIKE_WEAKEN_EXECUTE_STARTED";
 
 struct Ended(Child);
 
+/// The drop sends SIGKILL to the role and waits for its end for at most the grace of a stop, so an
+/// unwinding case returns where the kill has failed or the role's end is late.
 impl Drop for Ended {
     fn drop(&mut self) {
         let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = crate::process::exited_within(&mut self.0, crate::process::GRACE, None);
     }
 }
 
@@ -157,7 +159,8 @@ fn the_run_roles_run_only_with_the_token_of_their_start() {
 
 /// A deadline ends the wait with no exit code, the stop ends the worker that ignores SIGTERM, and the
 /// loom judgment of a run with no exit code is a timeout. The group stands before the wait's first poll,
-/// and the deadline counts from before the start.
+/// and the deadline counts from before the start. The leader takes SIGTERM at its default action,
+/// whatever disposition this process inherited, so the stop's first signal ends it.
 #[test]
 fn a_deadline_ends_the_whole_process_group() {
     let scratch = Scratch::new("weaken-deadline");
@@ -169,12 +172,14 @@ fn a_deadline_ends_the_whole_process_group() {
         wait_for(&leader_file);
         worker.replace(Some(watched(&scratch.0, started)));
     };
+    let mut argv = words(&["/usr/bin/env", "--default-signal=TERM"]);
+    argv.extend(group(&scratch.0, false));
     let (code, seconds) = execute(
         &Launch {
             started: &on_start,
             ..Launch::new(&interrupt)
         },
-        &group(&scratch.0, false),
+        &argv,
         Path::new("."),
         None,
         Duration::from_secs(2),
@@ -243,42 +248,73 @@ fn a_second_signal_during_the_grace_still_kills_the_group() {
     worker.assert_gone("the worker");
 }
 
-/// A signal recorded just after the child starts ends the wait at once: the child is stopped and reaped,
-/// the run ends by the signal and its hold is released.
+/// `execute` stops and reaps the child and returns within 10 seconds of the start hook recording
+/// SIGTERM. `execute` releases the interrupt hold and returns `Err(Halt::Interrupted(libc::SIGTERM))`.
+/// The start hook records SIGTERM once the child has written its marker, which the shell does after
+/// `env` has set SIGTERM to its default action, or once `WATCH_BEGINS` has passed without the
+/// marker. After `execute` returns, the test asserts that the start hook observed a nonempty marker
+/// before recording SIGTERM.
 #[test]
 fn a_signal_while_a_child_starts_stops_that_child() {
     let scratch = Scratch::new("weaken-spawn");
     let interrupt = Interrupt::new();
     let started = std::cell::RefCell::new(None);
+    let ready = scratch.0.join("ready");
+    let written = || std::fs::metadata(&ready).is_ok_and(|status| status.len() > 0);
+    let readied = std::cell::Cell::new(false);
+    let sent = std::cell::Cell::new(None);
     let on_start = |child: &Child| {
         *started.borrow_mut() = Some(open_record(pid_of(child)));
+        let begun = Instant::now();
+        while !written() && begun.elapsed() < WATCH_BEGINS {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        readied.set(written());
         interrupt.record(libc::SIGTERM);
+        sent.set(Some(Instant::now()));
     };
     let launch = Launch {
         started: &on_start,
         ..Launch::new(&interrupt)
     };
-    let start = Instant::now();
+    let mut argv = words(&["/usr/bin/env", "--default-signal=TERM", "sh", "-c"]);
+    argv.extend(words(&["echo ready > \"$1\" && exec sleep 60", "sh"]));
+    argv.push(ready.clone().into_os_string());
     let ran = execute(
         &launch,
-        &words(&["sleep", "60"]),
+        &argv,
         Path::new("."),
         None,
         Duration::from_secs(120),
         &scratch.0.join("out"),
     );
     assert!(
+        readied.get(),
+        "the child wrote its marker within {WATCH_BEGINS:?}"
+    );
+    assert!(
         matches!(ran, Err(Halt::Interrupted(libc::SIGTERM))),
         "{ran:?}"
     );
+    let took = sent.get().expect("the child started").elapsed();
     assert!(
-        start.elapsed() < Duration::from_secs(10),
-        "the wait ended at once: {:?}",
-        start.elapsed()
+        took < Duration::from_secs(10),
+        "the wait ended at once: {took:?}"
     );
     assert!(!interrupt.held());
     let kept = started.take().expect("the child started");
     assert!(released(&kept), "the stop reaped the child");
+}
+
+#[test]
+fn the_signal_cases_pass_where_the_runner_ignores_sigterm_and_blocks_sigxfsz() {
+    for name in [
+        "a_signal_while_a_child_starts_stops_that_child",
+        "a_deadline_ends_the_whole_process_group",
+    ] {
+        let options = ["--ignore-signal=TERM", "--block-signal=XFSZ"];
+        crate::restart::passes_under(module_path!(), name, &options);
+    }
 }
 
 /// A signal recorded after a test's group has ended still ends the run, and the hold is released; a

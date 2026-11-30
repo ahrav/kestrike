@@ -50,24 +50,24 @@ impl Bound {
     }
 }
 
-pub(super) fn got<'a>(object: &'a Object, key: &str) -> &'a Value {
+pub(crate) fn got<'a>(object: &'a Object, key: &str) -> &'a Value {
     object.get(key).unwrap_or(&Value::Null)
 }
 
-pub(super) fn member<'a>(object: &'a Object, key: &str, path: &str) -> Result<&'a Value, Refusal> {
+pub(crate) fn member<'a>(object: &'a Object, key: &str, path: &str) -> Result<&'a Value, Refusal> {
     object
         .get(key)
         .ok_or_else(|| fault(format!("{path}.{key} is missing")))
 }
 
-pub(super) fn object<'a>(value: &'a Value, path: &str) -> Result<&'a Object, Refusal> {
+pub(crate) fn object<'a>(value: &'a Value, path: &str) -> Result<&'a Object, Refusal> {
     match value {
         Value::Object(object) => Ok(object),
         other => Err(fault(format!("{path} is no object: {}", shown(other)))),
     }
 }
 
-pub(super) fn under<'a>(value: &'a Value, path: &str) -> Result<Option<&'a Object>, Refusal> {
+pub(crate) fn under<'a>(value: &'a Value, path: &str) -> Result<Option<&'a Object>, Refusal> {
     if python::truthy(value) {
         object(value, path).map(Some)
     } else {
@@ -75,7 +75,7 @@ pub(super) fn under<'a>(value: &'a Value, path: &str) -> Result<Option<&'a Objec
     }
 }
 
-pub(super) fn within<'a>(object: Option<&'a Object>, key: &str) -> &'a Value {
+pub(crate) fn within<'a>(object: Option<&'a Object>, key: &str) -> &'a Value {
     object.map_or(&Value::Null, |object| got(object, key))
 }
 
@@ -86,7 +86,7 @@ fn whole(value: &Value) -> Option<u64> {
     }
 }
 
-pub(super) fn read_named(path: &Value, what: &str) -> Result<Vec<u8>, Refusal> {
+pub(crate) fn read_named(path: &Value, what: &str) -> Result<Vec<u8>, Refusal> {
     let unreadable = |reason: &str| {
         Refusal::refused(text!(
             what,
@@ -190,7 +190,7 @@ pub fn bound_samples(
     })
 }
 
-pub(super) fn listed<'a>(value: Option<&'a Value>, path: &str) -> Result<&'a [Value], Refusal> {
+pub(crate) fn listed<'a>(value: Option<&'a Value>, path: &str) -> Result<&'a [Value], Refusal> {
     match value {
         None => Ok(&[]),
         Some(Value::Array(items)) => Ok(items),
@@ -206,7 +206,7 @@ pub(super) fn listed<'a>(value: Option<&'a Value>, path: &str) -> Result<&'a [Va
     }
 }
 
-pub(super) fn item<'a>(value: &'a Value, path: &str, at: usize) -> Result<&'a Object, Refusal> {
+pub(crate) fn item<'a>(value: &'a Value, path: &str, at: usize) -> Result<&'a Object, Refusal> {
     object(value, &format!("{path}[{at}]"))
 }
 
