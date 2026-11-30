@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
@@ -6306,6 +6307,47 @@ fn a_crate_source_with_a_lone_carriage_return_is_refused_where_its_tokens_are_re
         [searching("\r"), searching("\n"), searching("\r\n")],
         [0, 1, 1]
     );
+}
+
+#[test]
+fn a_path_holder_lends_the_name_its_bytes_hold_where_its_path_holds_a_lone_carriage_return() {
+    let holder = "crates/kestrike/src/failover/reconcile_tests.rs";
+    let expected = checked(vec![]);
+    assert_eq!(expected.1, 0, "{:?}", expected.0);
+    let file = |end: &str| format!("crates/kestrike/src/storage/ju{end}nk.rs");
+    let lending = |end: &str, standing: &str| {
+        let lender = format!(
+            "{}#[path = \"ju{end}nk.rs\"]\nmod junk;\n",
+            committed(holder)
+        );
+        let standing = file(standing);
+        let read = reader(vec![
+            (holder, text(lender)),
+            (&standing, text(String::new())),
+        ]);
+        let asked = RefCell::new(BTreeSet::new());
+        let recording = |path: &str| {
+            asked.borrow_mut().insert(path.to_owned());
+            read(path)
+        };
+        let found = check(&recording, &top(), &top(), EXTERNAL, &package_sources);
+        (found, asked.into_inner())
+    };
+    let (found, asked) = lending("\r", "\n");
+    assert_eq!(found, expected);
+    assert!(!asked.contains(&file("\n")), "{asked:?}");
+    let ((report, code), _) = lending("\r", "\r");
+    assert_eq!(code, 1, "{report:?}");
+    let line = committed(holder).matches('\n').count() + 1;
+    assert_eq!(
+        messages_of(&report, "scope file"),
+        [format!("{holder}:{line}: {LONE}")]
+    );
+    for end in ["\r\n", "\n"] {
+        let (found, asked) = lending(end, "\n");
+        assert_eq!(found, expected, "{end:?}");
+        assert!(asked.contains(&file("\n")), "{end:?}: {asked:?}");
+    }
 }
 
 #[test]

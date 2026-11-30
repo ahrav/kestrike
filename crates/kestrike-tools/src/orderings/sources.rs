@@ -1868,7 +1868,8 @@ impl Classifier<'_> {
         }
     }
 
-    /// `source` reads `module` once and normalizes `\r\n` and `\r` to `\n`.
+    /// `source` reads `module` once and keeps its text with each `\r\n` as `\n`. A lone `\r` stays in
+    /// the text, and `lone` holds its refusal.
     ///
     /// # Errors
     ///
@@ -1876,13 +1877,14 @@ impl Classifier<'_> {
     fn source(&mut self, module: &str) -> io::Result<Source> {
         if !self.texts.contains_key(module) {
             let source = match (self.read)(module) {
-                Ok(text) => {
-                    if let Some(line) = lone_return(&text) {
+                Ok(text) => Source::Text(match lone_return(&text) {
+                    Some(line) => {
                         let refusal = SourceRefusal::Return { line };
                         self.lone.insert(module.to_owned(), refusal);
+                        text.replace("\r\n", "\n")
                     }
-                    Source::Text(newlines(text))
-                }
+                    None => newlines(text),
+                }),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Source::Absent,
                 Err(error) if Outside::of(&error).is_some() => return Err(error),
                 Err(error) => Source::Failed(error.to_string()),
