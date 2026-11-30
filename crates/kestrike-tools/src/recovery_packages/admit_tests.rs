@@ -977,6 +977,18 @@ fn ordered() -> Vec<Case> {
         },
         Case {
             build: |run| {
+                run.edit = Some(|section| match entry(section).get_mut("start") {
+                    Some(Value::Object(start)) => {
+                        start.insert("profile", string("fis-read"));
+                        start.insert("ordinal", Value::Integer(3_u64.into()));
+                    }
+                    other => panic!("the start event is an object, not {other:?}"),
+                });
+            },
+            ..case_of("a start of another profile past the first event")
+        },
+        Case {
+            build: |run| {
                 run.edit = Some(|section| {
                     entry(section).insert("mappings_after", string(&"b".repeat(64)));
                     section.insert("host", object([]));
@@ -1114,6 +1126,7 @@ const FAULTS: [(&str, &str); 23] = [
 #[test]
 fn the_lane_judges_the_one_receipt_under_the_manifest_digest_and_revision_once() {
     let calls = std::cell::RefCell::new(Vec::new());
+    let answer = std::cell::Cell::new(vec![Text::from("first"), Text::from("second")]);
     let lane = |platforms: &Value,
                 name: &Text,
                 profile: &Value,
@@ -1128,7 +1141,7 @@ fn the_lane_judges_the_one_receipt_under_the_manifest_digest_and_revision_once()
             digest.clone(),
             revision.clone(),
         ));
-        Ok(vec![Text::from("first"), Text::from("second")])
+        Ok(answer.take())
     };
     let scratch = Scratch::new("recovery-admit");
     let written = write_run(&scratch.0, campaign("CR-1"), &Run::new("CR-1"));
@@ -1144,11 +1157,29 @@ fn the_lane_judges_the_one_receipt_under_the_manifest_digest_and_revision_once()
     )
     .expect_err("the lane's first reason refuses");
     assert_eq!(refusal.to_string(), "uncredited: first");
+    let admission = admit(
+        &lane,
+        &MANIFEST,
+        &Text::from(DIGEST),
+        &spec,
+        &Text::from(run_id("CR-1")),
+        &Text::from(written.receipt.display().to_string()),
+        &Text::from(REVISION),
+    );
+    assert!(admission.is_ok(), "{admission:?}");
+    assert_eq!(
+        calls.borrow().len(),
+        2,
+        "each admission calls the lane once"
+    );
     let data = std::fs::read(&written.receipt).expect("the receipt reads");
     let receipt = json::parse(std::str::from_utf8(&data).expect("UTF-8")).expect("JSON");
     let calls = calls.into_inner();
-    let [(platforms, name, profile, receipts, digest, revision)] = &calls[..] else {
-        panic!("the lane is called once, not {} times", calls.len());
+    let [(platforms, name, profile, receipts, digest, revision), _] = &calls[..] else {
+        panic!(
+            "the lane is called once by each admission, not {} times",
+            calls.len()
+        );
     };
     let manifest = |key: &str| member(&MANIFEST, key).expect("the manifest holds it");
     assert_eq!(json::line(platforms), json::line(manifest("platforms")));
