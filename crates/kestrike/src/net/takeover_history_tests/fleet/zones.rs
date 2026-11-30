@@ -443,9 +443,11 @@ impl Fleet<'_> {
     /// [`Fleet::rerun_refused`] runs the next incarnation through this restart again. An incarnation that ends with a
     /// rerun exit or a failed role read queues the next one under either record. A held process's next incarnation is
     /// queued once the device of the cell's volume completes commands again ([`Fleet::rerun_held`]), and its return
-    /// stays open across the hold ([`Fleet::held_returns`]). Under a record that names another owner each incarnation
-    /// appends its own entry to [`ZoneLog::deposed`]: the refusal's blocker or the read's error for the incarnation
-    /// that ended, and behind it the check of the next incarnation when the record still names another owner.
+    /// stays open across the hold ([`Fleet::held_returns`]); the restart a stall's end queues for the record's owner
+    /// ([`Fleet::restart_named`]) runs such a return through this restart too. Under a record that names another
+    /// owner each incarnation appends its own entry to [`ZoneLog::deposed`]: the refusal's blocker or the read's
+    /// error for the incarnation that ended, and behind it the check of the next incarnation when the record still
+    /// names another owner.
     pub(super) fn restart_returned<'w>(
         &mut self,
         live: &mut Live<'w>,

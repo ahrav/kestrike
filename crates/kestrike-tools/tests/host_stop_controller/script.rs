@@ -39,7 +39,7 @@ const DIRECTORIES: [&str; 4] = [
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Token {
+pub(crate) enum Token {
     Ident(String),
     Str(String),
     Punct(char),
@@ -58,7 +58,7 @@ fn package() -> PathBuf {
 
 /// The tokens of `text`: identifiers, the contents of string literals and every other character
 /// outside whitespace, comments, char literals and numbers.
-fn tokens(text: &str) -> Vec<Token> {
+pub(crate) fn tokens(text: &str) -> Vec<Token> {
     let mut found = Vec::new();
     let mut at = 0;
     for (kind, start, end) in lexemes(text) {

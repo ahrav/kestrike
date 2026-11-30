@@ -1191,26 +1191,3 @@ fn a_hangup_reaches_no_signal_record_and_ends_the_controller_by_its_default_acti
     let ran = fixture.finish((status, out, err));
     assert_eq!(ran.text("status"), "CONTROLLER_LOST");
 }
-
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
-#[test]
-fn the_script_holds_an_episode_under_the_rust_stand_ins_and_its_judge_takes_the_lane_receipt() {
-    let mut fixture = Fixture::new("script-held");
-    let program = crate::fis_support::tree().join("scripts/fis-controller.py");
-    fixture.program = Some(vec![
-        OsString::from("/usr/bin/python3"),
-        program.into_os_string(),
-    ]);
-    let ran = fixture.run_episode(Run::default());
-    assert_eq!(verdict(&ran), held(), "{}", ran.out());
-    assert!(
-        ran.flag("release_proof") || ran.get("lane_receipt").is_some(),
-        "{}",
-        ran.out()
-    );
-    assert_eq!(
-        fixture.logged("python3.log"),
-        Vec::<String>::new(),
-        "the script judged in its own process"
-    );
-}

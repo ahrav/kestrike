@@ -204,6 +204,7 @@ impl Fixture {
         symlink(INITIAL_USERNS, fixture.host.proc.join("self/ns/user")).unwrap();
         fixture.file("proc/swaps", "Filename Type Size Used Priority\n");
         fixture.file("proc/uptime", "100.00 400.00\n");
+        fixture.file("proc/stat", "processes 1\n");
         fixture.file("proc/self/status", &format!("Name:\ttest\n{TRACER}"));
         fixture.file("sys/kernel/uevent_seqnum", "7065\n");
         // procfs links `thread-self` to the calling thread's directory; a

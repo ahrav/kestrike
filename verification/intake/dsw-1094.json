@@ -4,7 +4,7 @@
   "class": "correctness bug",
   "site": {
     "path": "crates/kestrike/src/bind/walk.rs",
-    "function": "Walker::recheck through Walker::task_started_since"
+    "function": "Walker::threads through Walker::recheck"
   },
   "defect": "A thread counted after the walk's thread count, under an ID the host gave before the walk noted the last task ID, execs and leaves its table unread.",
   "property": {
