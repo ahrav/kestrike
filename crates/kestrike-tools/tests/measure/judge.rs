@@ -5,7 +5,30 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+use kestrike_tools::measure::samples::{Op, Outcome, Phase, PhaseName, Samples};
+use kestrike_tools::measure::workload::Workload;
+
 use super::{BINARY, golden, package, read};
+
+fn read_samples() -> Samples {
+    Samples::read(&read(&golden("samples.jsonl"))).expect("the golden samples file reads")
+}
+
+fn golden_workload() -> Workload {
+    Workload::read(&read(&golden("workload.json"))).expect("the made workload reads")
+}
+
+fn phase(samples: &Samples, name: PhaseName) -> &Phase {
+    samples
+        .phase(name)
+        .expect("the golden file holds each phase")
+}
+
+fn counted(phase: &Phase, op: Op, outcome: Outcome) -> usize {
+    let rows = phase.rows().iter();
+    rows.filter(|row| row.op() == op && row.outcome() == outcome)
+        .count()
+}
 
 fn path(name: &str) -> String {
     golden(name).to_str().expect("UTF-8").to_owned()
@@ -84,19 +107,62 @@ fn two_runs_on_the_golden_samples_file_print_the_golden_measure_lines() {
     }
     assert_eq!(first.stdout, second.stdout);
     assert_eq!(first.stdout, read(&golden("measures.txt")));
+    let (samples, workload) = (read_samples(), golden_workload());
+    let population = workload.population_objects();
+    let restart = phase(&samples, PhaseName::Restart);
+    let command = restart.command_us().expect("restart holds command_us");
+    let span_end = command + workload.restart_span_s() * 1_000_000;
+    let inside = |row: &&kestrike_tools::measure::samples::Row| row.end_us() <= span_end;
+    let fills = restart.rows().iter().filter(inside);
+    let origin_load = fills.filter(|row| row.op() == Op::Fill).count();
+    let hits = restart.rows().iter().filter(inside);
+    let first_hit = hits
+        .filter(|row| row.op() == Op::Get && row.outcome() == Outcome::Hit)
+        .filter(|row| row.key() < population)
+        .map(|row| row.end_us() - command)
+        .min()
+        .expect("restart holds a recovered hit");
+    let lines = String::from_utf8(first.stdout.clone()).expect("UTF-8");
+    let recovered = format!(
+        r#""value": {}.{:06}, "#,
+        first_hit / 1_000_000,
+        first_hit % 1_000_000
+    );
+    let line = |name: &str| {
+        let target = format!(r#""made.{name}""#);
+        lines
+            .lines()
+            .find(|line| line.contains(&target))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert!(line("first-recovered-hit").contains(&recovered), "{lines}");
+    let load = format!(r#""value": {origin_load}, "low": {origin_load}, "high": {origin_load}}}"#);
+    assert!(line("origin-load").ends_with(&load), "{lines}");
     let text = stderr(&first);
-    assert!(
-        text.contains("hit-latency-p50: 5 rows give no lower order rank"),
-        "{text}"
+    let steady_hits = counted(phase(&samples, PhaseName::Steady), Op::Get, Outcome::Hit);
+    let ranked = format!("hit-latency-p50: {steady_hits} rows give no lower order rank");
+    assert!(text.contains(&ranked), "{text}");
+    let refill = phase(&samples, PhaseName::Refill);
+    let mut keys: Vec<u64> = refill
+        .rows()
+        .iter()
+        .filter(|row| row.outcome() == Outcome::Acked && row.key() < population)
+        .map(|row| row.key())
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let held = format!(
+        "refill-time: the acknowledged fills hold {} of {population} keys",
+        keys.len()
     );
-    assert!(
-        text.contains("refill-time: the acknowledged fills hold 7 of 8 keys"),
-        "{text}"
+    assert!(text.contains(&held), "{text}");
+    let (refused, error) = (
+        counted(refill, Op::Fill, Outcome::Refused),
+        counted(refill, Op::Fill, Outcome::Error),
     );
-    assert!(
-        text.contains("phase refill: 1 refused and 1 error rows"),
-        "{text}"
-    );
+    let faults = format!("phase refill: {refused} refused and {error} error rows");
+    assert!(text.contains(&faults), "{text}");
 }
 
 #[test]
@@ -223,16 +289,32 @@ fn fio_job_to_a_pipe_with_no_reader_exits_3() {
 fn a_refused_input_exits_1_with_no_line() {
     let scratch = Scratch::new();
     let golden_samples = String::from_utf8(read(&golden("samples.jsonl"))).expect("UTF-8");
+    let saturation_end = golden_samples
+        .lines()
+        .position(|line| line.starts_with(r#"{"phase":"saturation","end_us""#))
+        .expect("the golden file closes saturation");
     let cut: String = golden_samples
         .lines()
-        .take(32)
+        .take(saturation_end + 1)
         .map(|line| format!("{line}\n"))
         .collect();
     let cut = scratch.file("cut.jsonl", cut.as_bytes());
     let other = golden_samples.replacen("\"seed\":6", "\"seed\":7", 1);
     let other = scratch.file("seed.jsonl", other.as_bytes());
     let broken = scratch.file("broken.jsonl", &read(&golden("samples.jsonl"))[..200]);
-    let steady = golden_samples.replacen("[6000100,6000104,", "[5999999,6000104,", 1);
+    let broken_line = format!("line {}", golden_samples[..200].matches('\n').count() + 1);
+    let steady_begin = phase(&read_samples(), PhaseName::Steady).begin_us();
+    let first_steady = golden_samples
+        .lines()
+        .skip_while(|line| !line.starts_with(r#"{"phase":"steady""#))
+        .nth(1)
+        .expect("steady holds a row");
+    let intended = first_steady[1..]
+        .split(',')
+        .next()
+        .expect("a row opens with intended_us");
+    let early_row = first_steady.replacen(intended, &(steady_begin - 1).to_string(), 1);
+    let steady = golden_samples.replacen(first_steady, &early_row, 1);
     assert_ne!(steady, golden_samples);
     let early = scratch.file("early.jsonl", steady.as_bytes());
     let ebs = scratch.file("ebs.json", br#"{"kind": "ebs", "targets": []}"#);
@@ -257,7 +339,7 @@ fn a_refused_input_exits_1_with_no_line() {
         ),
         (
             judge(&["samples", "--workload", &workload, "--samples", &broken]),
-            "line 3",
+            broken_line.as_str(),
         ),
         (
             judge(&[
@@ -372,4 +454,66 @@ fn samples_to_a_pipe_with_no_reader_exits_3() {
         .expect("the binary starts");
     assert_eq!(run.status.code(), Some(3));
     assert!(stderr(&run).contains("not written whole"));
+}
+
+#[cfg(target_os = "linux")]
+fn refused_unopened(name: &str, run: impl FnOnce(&str) -> Output) {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
+    let scratch = Scratch::new();
+    let fifo = super::fifo(&scratch.0, name);
+    let (sender, receiver) = mpsc::channel();
+    let opened = fifo.clone();
+    let writer = std::thread::spawn(move || {
+        let opened = fs::OpenOptions::new().write(true).open(&opened);
+        let _ = sender.send(opened.is_ok());
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    let run = run(fifo.to_str().expect("UTF-8"));
+    let released = receiver.recv_timeout(Duration::from_millis(500));
+    let mut reader = fs::OpenOptions::new();
+    let reader =
+        std::os::unix::fs::OpenOptionsExt::custom_flags(reader.read(true), libc::O_NONBLOCK)
+            .open(&fifo);
+    writer.join().expect("the writer ends");
+    drop(reader);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert!(run.stdout.is_empty());
+    assert!(
+        stderr(&run).contains("the path names no regular file"),
+        "{}",
+        stderr(&run)
+    );
+    assert_eq!(
+        released,
+        Err(RecvTimeoutError::Timeout),
+        "the run opened the fifo"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fifo_at_the_samples_path_is_refused_with_no_open_of_it() {
+    refused_unopened("samples.fifo", |named| {
+        judge(&[
+            "samples",
+            "--workload",
+            &path("workload.json"),
+            "--samples",
+            named,
+        ])
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fifo_at_the_fio_job_workload_path_is_refused_with_no_open_of_it() {
+    refused_unopened("workload.fifo", |named| {
+        Command::new(BINARY)
+            .arg(package().join("../.."))
+            .arg("measure-tape")
+            .args(["fio-job", "--workload", named])
+            .output()
+            .expect("the binary starts")
+    });
 }

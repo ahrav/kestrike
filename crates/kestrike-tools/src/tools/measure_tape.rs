@@ -4,8 +4,10 @@
 //!
 //! `run` returns the exit status: 0 once `tape::write` has written and flushed the whole tape.
 //! The status is 1 for a workload file `run` cannot read or refuses, and for a seed outside `seeds`.
-//! The status is 2 for a usage fault. A run that exits 1 or 2 leaves standard output empty.
-//! The status is 3 on an output error; standard output may then hold a partial tape.
+//! `run` supports Linux on x86-64 and aarch64. A usage fault or an unsupported target yields status 2.
+//! A run that exits 1 or 2 leaves standard output empty.
+//! The status is 3 where writing the tape or duplicating standard output returns an error; standard
+//! output may then hold a partial tape.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -25,14 +27,20 @@ const FILE_MAX_BYTES: u64 = 1 << 20;
 const USAGE: &str = "usage: measure-tape tape --workload FILE --seed N
        measure-tape fio-job --workload FILE";
 
-enum Word {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Word {
     Tape(Option<u64>),
     FioJob,
 }
 
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let mut err = io::stderr();
-    let (word, path) = match arguments(args) {
+    let (word, path) = match input::admit(
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        args,
+        arguments,
+    ) {
         Ok(found) => found,
         Err(reason) => {
             let _ = writeln!(err, "{NAME}: {reason}\n{USAGE}");
@@ -83,7 +91,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     }
 }
 
-fn arguments(args: &[OsString]) -> Result<(Word, PathBuf), String> {
+pub fn arguments(args: &[OsString]) -> Result<(Word, PathBuf), String> {
     match args.split_first() {
         Some((word, rest)) if word == "fio-job" => {
             let [workload] = input::flags(rest, ["--workload"])?;

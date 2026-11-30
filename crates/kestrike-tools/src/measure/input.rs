@@ -1,9 +1,18 @@
-//! The module parses paired command-line arguments and reads size-limited regular files.
+//! The module parses `--name value` pairs, gates argument parsing on Linux x86-64 or aarch64, and
+//! enforces byte limits on regular-file reads.
 
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+
+/// Opening a FIFO read-only with `O_NONBLOCK` lets `open_regular` check the file type before a
+/// writer connects.
+const O_NONBLOCK: i32 = 0o4000;
+
+/// Opening a terminal device with `O_NOCTTY` preserves the process's controlling-terminal state.
+const O_NOCTTY: i32 = 0o400;
 
 /// `flags` reads `args` as pairs `--name value` and returns one entry per name in `names` order,
 /// with `None` for an omitted flag. `flags` returns `Err` for a repeated flag, an unknown flag, or
@@ -29,25 +38,55 @@ pub fn flags<'a, const N: usize>(
     Ok(values)
 }
 
-/// `file` returns the bytes of the regular file at `path`, or `Err` when the file is longer than
-/// `limit` bytes. If `fs::metadata` identifies a FIFO, `file` returns `Err` before `File::open`
-/// can block. If the opened file reports a length above `limit`, `file` returns `Err` before
-/// reading. `file` then reads at most `limit.saturating_add(1)` bytes and returns `Err` if the
-/// byte count exceeds `limit`, for a file that grows after reporting its length.
-pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    let regular = |kind: fs::FileType| match kind.is_file() {
+pub fn supported(os: &str, arch: &str) -> bool {
+    os == "linux" && matches!(arch, "x86_64" | "aarch64")
+}
+
+/// `admit` calls `arguments(args)` on Linux for x86-64 and aarch64, and returns `Err` on every
+/// other target before `args` is read.
+pub fn admit<T>(
+    os: &str,
+    arch: &str,
+    args: &[OsString],
+    arguments: fn(&[OsString]) -> Result<T, String>,
+) -> Result<T, String> {
+    match supported(os, arch) {
+        true => arguments(args),
+        false => Err("the tool runs on Linux for x86-64 and aarch64 alone".to_owned()),
+    }
+}
+
+fn regular(meta: fs::Metadata, refusal: &'static str) -> io::Result<()> {
+    match meta.is_file() {
         true => Ok(()),
-        false => Err(io::Error::other("the path names no regular file")),
-    };
+        false => Err(io::Error::other(refusal)),
+    }
+}
+
+pub fn open_regular(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    let flags = O_NONBLOCK | O_NOCTTY;
+    let file = options.read(true).custom_flags(flags).open(path)?;
+    let opened = file.metadata();
+    opened
+        .and_then(|meta| regular(meta, "the opened file is no regular file"))
+        .map(|()| file)
+}
+
+/// `file` returns the bytes of the regular file at `path`, or `Err` when the file is longer than
+/// `limit` bytes. `file` attempts the open only if `path` resolves to a regular file during the
+/// metadata check, and `open_regular` checks the type of the opened file again. If the opened
+/// file reports a length above `limit`, `file` returns `Err` before reading. `file` then reads at
+/// most `limit.saturating_add(1)` bytes and returns `Err` if the byte count exceeds `limit`, for
+/// a file that grows after reporting its length.
+pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     let longer = || io::Error::other(format!("the file is longer than {limit} bytes"));
     let mut bytes = Vec::new();
     let read = fs::metadata(path)
-        .and_then(|meta| regular(meta.file_type()))
-        .and_then(|()| File::open(path))
+        .and_then(|meta| regular(meta, "the path names no regular file"))
+        .and_then(|()| open_regular(path))
         .and_then(|file| {
-            let meta = file.metadata()?;
-            regular(meta.file_type())?;
-            if meta.len() > limit {
+            if file.metadata()?.len() > limit {
                 return Err(longer());
             }
             let length = file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;

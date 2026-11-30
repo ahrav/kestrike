@@ -1,3 +1,8 @@
+#![cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+
 //! The `measure-tape tape` command must reproduce `tape.jsonl` byte for byte for `workload.json` at
 //! seed 6.
 
@@ -11,7 +16,10 @@ use kestrike_tools::measure::workload::Workload;
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::rust_tokens::{self, Bracket, Kind};
 
+mod impls;
 mod judge;
+mod names;
+mod samples;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const ROOTS: [&str; 2] = ["measure_judge.rs", "measure_tape.rs"];
@@ -68,10 +76,9 @@ fn draw(seed: u64, c: u64, i: u64) -> u64 {
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     };
-    splitmix(splitmix(seed).wrapping_add(c << 40).wrapping_add(i))
+    splitmix(splitmix((c << 40).wrapping_add(i)) ^ splitmix(seed))
 }
 
-#[cfg(target_os = "linux")]
 fn scratch() -> PathBuf {
     let parent = Path::new(env!("CARGO_TARGET_TMPDIR"));
     fs::create_dir_all(parent).expect("the build tree's temporary directory is made");
@@ -79,7 +86,7 @@ fn scratch() -> PathBuf {
     let shared = kestrike_tools::ownership::shared_directories(&parent).expect("the lineage reads");
     assert!(
         shared.is_empty(),
-        "another user owns or can write {shared:?}; move CARGO_TARGET_TMPDIR under a private directory"
+        "another user owns or can write {shared:?}; build under a target directory of your own"
     );
     kestrike_tools::temp_dir::make_temp_dir("kestrike-tools-measure-", &parent)
         .expect("the scratch directory is made")
@@ -135,6 +142,8 @@ fn the_golden_tape_follows_the_schedule_and_misses_exactly_where_the_draw_says()
     );
     let rows = rate * workload.steady_s().max(workload.restart_span_s());
     assert!(workload.restart_span_s() > workload.steady_s());
+    assert_eq!(member(&lines[1], "section"), &Value::Text("load".into()));
+    assert_eq!(integer(member(&lines[1], "rows")), population);
     let open_at = 2 + population as usize;
     assert_eq!(
         member(&lines[open_at], "section"),
@@ -184,6 +193,7 @@ fn the_golden_tape_follows_the_schedule_and_misses_exactly_where_the_draw_says()
         member(&lines[saturation_at], "section"),
         &Value::Text("saturation".into())
     );
+    assert_eq!(integer(member(&lines[saturation_at], "rows")), population);
     assert_eq!(lines.len(), saturation_at + 1 + population as usize);
     for (i, row) in lines[saturation_at + 1..].iter().enumerate() {
         let Value::Array(row) = row else {
@@ -236,7 +246,6 @@ fn a_refused_workload_or_a_seed_outside_its_seeds_exits_1_with_no_output() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn the_read_limit_admits_a_file_at_one_mebibyte_and_refuses_one_byte_more() {
     let scratch = scratch();
@@ -262,7 +271,19 @@ fn the_read_limit_admits_a_file_at_one_mebibyte_and_refuses_one_byte_more() {
         let text = String::from_utf8_lossy(&run.stderr);
         let refused = text.contains("longer than 1048576 bytes");
         assert_eq!(refused, status == 1, "{name}: {text}");
+        assert_eq!(run.stdout.is_empty(), status == 1, "{name}");
     }
+}
+
+#[test]
+fn the_roots_open_flags_are_libcs_on_the_target_of_this_build() {
+    let root = read(&package().join("src/measure/input.rs"));
+    let root = String::from_utf8(root).expect("UTF-8");
+    assert!(root.contains("const O_NONBLOCK: i32 = 0o4000;"));
+    assert_eq!(libc::O_NONBLOCK, 0o4000);
+    assert!(root.contains("const O_NOCTTY: i32 = 0o400;"));
+    assert_eq!(libc::O_NOCTTY, 0o400);
+    assert!(root.contains("let flags = O_NONBLOCK | O_NOCTTY;"));
 }
 
 fn tape_to(stdout: Stdio) -> Output {
@@ -274,6 +295,13 @@ fn tape_to(stdout: Stdio) -> Output {
 fn the_second_listed_seed_prints_its_own_tape() {
     let run = tape_of(&golden("workload.json"), "5");
     assert_eq!(run.status.code(), Some(0));
+    let workload = Workload::read(&read(&golden("workload.json"))).expect("the made file reads");
+    let mut library = Vec::new();
+    kestrike_tools::measure::tape::write(&workload, 5, &mut library).expect("the tape is written");
+    assert_eq!(
+        run.stdout, library,
+        "the tool prints the library's tape of seed 5"
+    );
     let text = String::from_utf8(run.stdout).expect("UTF-8");
     let golden = String::from_utf8(read(&golden("tape.jsonl"))).expect("UTF-8");
     let header = parse(text.lines().next().expect("a header").as_bytes()).expect("JSON");
@@ -289,11 +317,11 @@ fn the_second_listed_seed_prints_its_own_tape() {
         Value::Array(row) => integer(&row[2]),
         other => panic!("{other:?}"),
     };
-    assert_eq!(
-        key,
-        draw(5, 2, 0) % 8,
-        "the first open row draws from seed 5"
-    );
+    let expected = match draw(5, 1, 0) % 100 < 25 {
+        true => 8,
+        false => draw(5, 2, 0) % 8,
+    };
+    assert_eq!(key, expected, "the first open row draws from seed 5");
     assert_ne!(
         Some(first),
         open(&golden),
@@ -301,7 +329,6 @@ fn the_second_listed_seed_prints_its_own_tape() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_link_to_a_regular_workload_file_reads_as_its_target() {
     let scratch = scratch();
@@ -348,16 +375,97 @@ fn a_standard_output_open_for_reading_alone_exits_3_and_keeps_its_file() {
     assert_eq!(read(&path), before);
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn a_workload_path_that_names_a_fifo_with_no_writer_exits_1_at_once() {
-    use std::time::{Duration, Instant};
-    let scratch = scratch();
-    let fifo = scratch.join("workload.fifo");
+fn fifo(scratch: &Path, name: &str) -> PathBuf {
+    let fifo = scratch.join(name);
     let name = std::ffi::CString::new(fifo.to_str().expect("UTF-8")).expect("no NUL byte");
     // SAFETY: `name` is a NUL-terminated string that outlives the call.
     let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
     assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+    fifo
+}
+
+#[test]
+fn the_root_refuses_a_target_other_than_linux_on_x86_64_and_aarch64_ahead_of_its_arguments() {
+    use kestrike_tools::measure::input::{admit, supported};
+    use kestrike_tools::tools::measure_tape::{Word, arguments};
+    use std::ffi::OsString;
+    for (os, arch, admitted) in [
+        ("linux", "x86_64", true),
+        ("linux", "aarch64", true),
+        ("macos", "aarch64", false),
+        ("linux", "mips64", false),
+        ("linux", "riscv64", false),
+        ("windows", "x86_64", false),
+    ] {
+        assert_eq!(supported(os, arch), admitted, "{os} on {arch}");
+    }
+    let target = Err("the tool runs on Linux for x86-64 and aarch64 alone".to_owned());
+    let none: [OsString; 0] = [];
+    assert_eq!(admit("macos", "aarch64", &none, arguments), target);
+    assert_eq!(admit("linux", "riscv64", &none, arguments), target);
+    let usage = Err("the word is missing".to_owned());
+    assert_eq!(admit("linux", "aarch64", &none, arguments), usage);
+    let args = ["tape", "--workload", "w.json", "--seed", "6"].map(OsString::from);
+    let read = Ok((Word::Tape(Some(6)), PathBuf::from("w.json")));
+    assert_eq!(admit("linux", "x86_64", &args, arguments), read);
+    assert_eq!(admit("macos", "x86_64", &args, arguments), target);
+    let call = "matchinput::admit(std::env::consts::OS,std::env::consts::ARCH,args,arguments";
+    for root in ROOTS {
+        let text = fs::read_to_string(package().join("src/tools").join(root)).expect("UTF-8");
+        let run = text
+            .split_once("pub fn run(")
+            .expect("the root defines run")
+            .1;
+        let squeezed: String = run.chars().filter(|c| !c.is_whitespace()).collect();
+        let first = squeezed
+            .split_once("=io::stderr();let")
+            .and_then(|(_, rest)| rest.split_once('='))
+            .map(|(_, rest)| rest);
+        assert!(first.is_some_and(|rest| rest.starts_with(call)), "{root}");
+    }
+}
+
+const OPEN: &str = "KESTRIKE_MEASURE_OPEN";
+
+#[test]
+fn a_started_child_opens_the_path_its_variable_names() {
+    let Some(path) = std::env::var_os(OPEN) else {
+        return;
+    };
+    match kestrike_tools::measure::input::open_regular(Path::new(&path)) {
+        Ok(_) => println!("opened"),
+        Err(error) => println!("refused: {error}"),
+    }
+}
+
+#[test]
+fn the_open_of_a_fifo_with_no_writer_returns_a_refusal_within_five_seconds() {
+    let scratch = scratch();
+    let fifo = fifo(&scratch, "open.fifo");
+    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+    let case = "measure::a_started_child_opens_the_path_its_variable_names";
+    command
+        .args(["--exact", case, "--nocapture", "--test-threads", "1"])
+        .env(OPEN, &fifo);
+    let limit = std::time::Duration::from_secs(5);
+    let started = std::panic::AssertUnwindSafe(|| crate::restart::bounded(command, limit));
+    let ended = std::panic::catch_unwind(started);
+    fs::remove_file(&fifo).expect("the fifo is removed");
+    fs::remove_dir(&scratch).expect("the scratch directory is removed");
+    let output = ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    let shown = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{}: {shown}", output.status);
+    assert!(
+        shown.contains("refused: the opened file is no regular file"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_workload_path_that_names_a_fifo_with_no_writer_exits_1_at_once() {
+    use std::time::{Duration, Instant};
+    let scratch = scratch();
+    let fifo = fifo(&scratch, "workload.fifo");
     let capture = |name: &str| {
         let mut open = fs::OpenOptions::new();
         open.read(true).write(true).create_new(true);
@@ -395,11 +503,44 @@ fn a_workload_path_that_names_a_fifo_with_no_writer_exits_1_at_once() {
     assert!(text.contains("the path names no regular file"), "{text}");
 }
 
+/// Opening the FIFO for reading releases the blocked writer.
+#[test]
+fn a_fifo_at_the_workload_path_is_refused_with_no_open_of_it() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
+    let scratch = scratch();
+    let fifo = fifo(&scratch, "waited.fifo");
+    let (sender, receiver) = mpsc::channel();
+    let path = fifo.clone();
+    let writer = std::thread::spawn(move || {
+        let opened = fs::OpenOptions::new().write(true).open(&path);
+        let _ = sender.send(opened.is_ok());
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    let run = tape_of(&fifo, SEED);
+    let released = receiver.recv_timeout(Duration::from_millis(500));
+    let mut reader = fs::OpenOptions::new();
+    let reader = reader.read(true).custom_flags(libc::O_NONBLOCK).open(&fifo);
+    writer.join().expect("the writer ends");
+    drop(reader);
+    fs::remove_file(&fifo).expect("the fifo is removed");
+    fs::remove_dir(&scratch).expect("the scratch directory is removed");
+    assert_eq!(run.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&run.stderr);
+    assert!(text.contains("the path names no regular file"), "{text}");
+    assert_eq!(
+        released,
+        Err(RecvTimeoutError::Timeout),
+        "the run opened the fifo"
+    );
+}
+
 #[test]
 fn a_usage_fault_exits_2_with_no_output() {
     let workload = golden("workload.json");
     let workload = workload.to_str().expect("UTF-8");
-    let cases: [&[&str]; 14] = [
+    let cases: [&[&str]; 17] = [
         &[],
         &["fio-job", "--workload", workload, "--seed", SEED],
         &["tape", "--workload", workload],
@@ -438,6 +579,9 @@ fn a_usage_fault_exits_2_with_no_output() {
         &["tape", "--workload", workload, "--seed", ""],
         &["tape", &format!("--workload={workload}"), "--seed", SEED],
         &["tape", "--seed", SEED, "--workload", "--seed"],
+        &["tape", "extra", "--workload", workload, "--seed", SEED],
+        &["tape", "--workload", workload, "--seed", SEED, "extra"],
+        &["--workload", workload, "--seed", SEED],
     ];
     for args in cases {
         let run = tool(args);
@@ -484,54 +628,51 @@ fn sealed() -> Vec<String> {
     sealed_in(&package().join("src/measure")).expect("src/measure lists")
 }
 
-fn dependencies(manifest: &str) -> Result<Vec<String>, String> {
-    let mut names = vec!["kestrike_tools".to_owned()];
-    let mut listing = false;
-    for line in manifest.lines().map(str::trim) {
-        if !line.starts_with('[')
-            && !listing
-            && !line.starts_with('#')
-            && line.contains("dependencies")
-        {
-            return Err(format!(
-                "{line:?} declares dependencies outside a dependency table"
-            ));
-        }
-        if line.starts_with('[') {
-            listing = matches!(
-                line,
-                "[dependencies]" | "[dev-dependencies]" | "[build-dependencies]"
-            );
-            if !listing && line.contains("dependencies") {
-                return Err(format!("the table {line} is unread"));
-            }
-        } else if listing && !line.is_empty() && !line.starts_with('#') {
-            let name = line.split_once(" = ").map(|(name, _)| name).filter(|name| {
-                let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_';
-                let opened = line.matches(['{', '[']).count();
-                let closed = line.matches(['}', ']']).count();
-                !name.is_empty() && name.bytes().all(plain) && opened == closed
-            });
-            names.push(
-                name.ok_or(format!("{line:?} names no crate"))?
-                    .replace('-', "_"),
-            );
-        }
-    }
-    Ok(names)
-}
-
 const KEYWORDS: [&str; 22] = [
     "as", "break", "const", "continue", "dyn", "else", "for", "if", "impl", "in", "let", "loop",
     "match", "move", "mut", "pub", "ref", "return", "static", "use", "where", "while",
 ];
 
-fn scan(text: &str, file: &str, modules: &[String], outside: &[String]) -> Result<(), String> {
+/// `MACROS` lists the `std` macros and the module's `accessors` macro that `scan` permits by name.
+#[rustfmt::skip]
+const MACROS: [&str; 21] = [
+    "accessors", "assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq",
+    "debug_assert_ne", "eprint", "eprintln", "format", "format_args", "matches", "panic", "print",
+    "println", "todo", "unimplemented", "unreachable", "vec", "write", "writeln",
+];
+
+/// `scan` permits one exact copy of `ACCESSORS` in `src/measure/mod.rs`.
+const ACCESSORS: &str = "macro_rules! accessors {
+    (copied { $($name:ident: $type:ty),* $(,)? } borrowed { $($by:ident: $view:ty),* $(,)? }) => {
+        $(pub fn $name(&self) -> $type { self.$name })*
+        $(pub fn $by(&self) -> &$view { &self.$by })*
+    };
+}
+";
+
+/// The seal's cases read the tokens of the sealed files through `scan` and the impl headers of the
+/// crate's other source files through `impls::outside`. `scan` admits a path whose root is in
+/// `names::ROOTS` or is a name the file binds.
+/// `scan` counts a type parameter as bound from its list to the end of its item, items nested in
+/// that item included, although Rust resolves the parameter's name afresh inside a nested item.
+fn scan(text: &str, file: &str, modules: &[String]) -> Result<(), String> {
     let stem = file.strip_suffix(".rs").expect("a Rust file");
     let submodule = file != "mod.rs" && !ROOTS.contains(&file);
     let tokens = rust_tokens::read(text)
         .map_err(|refusal| format!("line {}: {}", refusal.line(), refusal.reason()))?;
     let entries = tokens.entries();
+    let (bound, uses, parameters) =
+        names::bound(text, entries).map_err(|fault| format!("{file}: {fault}"))?;
+    if text.matches(ACCESSORS).count() > usize::from(file == "mod.rs") {
+        return Err("the accessors macro stands once, in mod.rs".to_owned());
+    }
+    let held = text
+        .find(ACCESSORS)
+        .map(|start| start..start + ACCESSORS.len());
+    let held = |index: usize| {
+        let start = entries[index].range().start;
+        held.as_ref().is_some_and(|held| held.contains(&start))
+    };
     let places: HashMap<(Option<usize>, usize), usize> = entries
         .iter()
         .enumerate()
@@ -561,15 +702,6 @@ fn scan(text: &str, file: &str, modules: &[String], outside: &[String]) -> Resul
             && word(step(at, -2)) == "[cfg(test)]"
             && word(step(at, -3)) == "#"
             && [1, 2, 3].map(|by| word(step(at, by))) == ["mod", "tests", ";"]
-    };
-    let os_inside = |group: usize| {
-        let end = entries[group].range().end;
-        (group + 1..entries.len())
-            .take_while(|&inside| entries[inside].range().start < end)
-            .any(|inside| {
-                matches!(entries[inside].kind(), Kind::Ident { .. })
-                    && matches!(word(Some(inside)), "unix" | "windows")
-            })
     };
     let visibility = |index: usize| {
         let group = entries[index].group();
@@ -612,18 +744,27 @@ fn scan(text: &str, file: &str, modules: &[String], outside: &[String]) -> Resul
                     return Err(format!("line {line} names crate{named}"));
                 }
                 "super" => !submodule || word(before) == "::" || behind_path(index),
-                "core" | "alloc" => !(word(before) == "::" && word(step(before, -1)) == "std"),
                 "include" | "include_str" | "include_bytes" | "cfg_attr" | "cfg_select"
                 | "target_os" | "target_family" | "target_vendor" | "target_env" => true,
                 "cfg" => {
-                    let group = if word(after) == "!" {
+                    let predicate = if word(after) == "!" {
                         step(after, 1)
                     } else {
                         after
                     };
-                    group.is_some_and(|group| {
-                        matches!(entries[group].kind(), Kind::Group { .. }) && os_inside(group)
-                    })
+                    word(predicate) != "(test)"
+                }
+                "macro_rules" => !held(index),
+                "extern" => true,
+                name if word(after) == "!"
+                    && !KEYWORDS.contains(&name)
+                    && step(after, 1)
+                        .is_some_and(|next| matches!(entries[next].kind(), Kind::Group { .. })) =>
+                {
+                    !MACROS.contains(&name)
+                }
+                "mod" if word(step(after, 1)).starts_with('{') => {
+                    return Err(format!("{file}: line {line} holds a module with a body"));
                 }
                 "mod" if word(step(after, 1)) == ";" => {
                     let name = word(after);
@@ -631,21 +772,51 @@ fn scan(text: &str, file: &str, modules: &[String], outside: &[String]) -> Resul
                     let tests = name == "tests" && before.is_some_and(gated_tests);
                     !(listed || tests)
                 }
-                name => outside.iter().any(|crate_name| crate_name == name),
+                name if word(after) == "::"
+                    && !matches!(word(before), "::" | ".")
+                    && !uses.iter().any(|tree| tree.contains(&index)) =>
+                {
+                    let start = entry.range().start;
+                    let own = parameters
+                        .iter()
+                        .any(|(parameter, item)| parameter == name && item.contains(&start));
+                    let bound = own || bound.iter().any(|bound| bound == name);
+                    if !names::ROOTS.contains(&name) && !bound {
+                        return Err(format!("{file}: line {line} names {name}"));
+                    }
+                    false
+                }
+                _ => false,
             },
             Kind::Punct if word(at) == "::" => {
+                let closes_parameters = |close: usize| {
+                    let (mut at, mut depth) = (Some(close), 0);
+                    while let Some(index) = at {
+                        match word(at) {
+                            ">" => depth += 1,
+                            "<" if depth == 1 => {
+                                return matches!(word(step(at, -1)), "impl" | "for");
+                            }
+                            "<" => depth -= 1,
+                            _ => {}
+                        }
+                        at = step(Some(index), -1);
+                    }
+                    false
+                };
                 let root = before.is_none_or(|before| match entries[before].kind() {
                     Kind::Ident { .. } => KEYWORDS.contains(&word(Some(before))),
-                    Kind::Punct => word(Some(before)) != ">",
+                    Kind::Punct => word(Some(before)) != ">" || closes_parameters(before),
                     _ => true,
                 });
-                if root && word(after) != "std" {
+                if root {
                     return Err(format!(
                         "line {line} names a path from the root of the crates"
                     ));
                 }
                 false
             }
+            Kind::Punct => word(at) == "$" && !held(index),
             Kind::Group {
                 bracket: Bracket::Square,
                 ..
@@ -671,9 +842,6 @@ fn scan(text: &str, file: &str, modules: &[String], outside: &[String]) -> Resul
 #[test]
 fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     let top = package().join("../..");
-    let manifest = String::from_utf8(read(&package().join("Cargo.toml"))).expect("UTF-8");
-    let outside = dependencies(&manifest).expect("the manifest reads");
-    assert!(outside.iter().any(|name| name == "sha2"), "{outside:?}");
     let paths = sealed();
     let file = |path: &str| path.rsplit('/').next().expect("a file name").to_owned();
     let modules: Vec<String> = paths
@@ -681,7 +849,12 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         .filter(|path| path.contains("/src/measure/"))
         .map(|path| file(path).trim_end_matches(".rs").to_owned())
         .collect();
-    let scanned = |text: &str, name: &str| scan(text, name, &modules, &outside);
+    let scanned = |text: &str, name: &str| scan(text, name, &modules);
+    let own = String::from_utf8(read(&package().join("src/measure/mod.rs"))).expect("UTF-8");
+    assert!(
+        own.contains("macro_rules! accessors {"),
+        "mod.rs defines accessors"
+    );
     for path in &paths {
         let text = String::from_utf8(read(&top.join(path))).expect("UTF-8");
         assert_eq!(scanned(&text, &file(path)), Ok(()), "{path}");
@@ -738,6 +911,42 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "#[cfg(unix)]",
         "let w = cfg!(windows);",
         "#[cfg(any(\n    test,\n    all(\n        unix\n    )\n))]",
+        "#[cfg(debug_assertions)]",
+        "#[cfg(not(test))]",
+        "#[cfg(feature = \"x\")]",
+        "#[cfg(target_pointer_width = \"64\")]",
+        "#[cfg(any(test, target_arch = \"aarch64\"))]",
+        "let big = cfg!(target_endian = \"big\");",
+        "let checked = cfg!(overflow_checks);",
+        "macro_rules! root { ($v:tt ($c:tt)) => { $c::json::Value } }\npub type Outside = root!(pub(crate));",
+        "macro_rules! up { ($s:tt) => { $s::$s::json::Value } }\npub type Outside2 = up!(super);",
+        "macro_rules! ahead { ($c:ident) => { $c::json::Value } }",
+        "macro_rules! behind { ($c:ident) => { std::$c::Value } }",
+        "macro_rules! tokens { ($t:tt) => { $t } }",
+        "macro_rules! whole { ($p:path) => { $p } }",
+        "use ::std::io::Write;",
+        "let x = ::std::io::stdout();",
+        "fn f<T>() where ::std::io::Stdout: Sized {}",
+        "unsafe extern \"C\" {\n    safe fn getpid() -> i32;\n}",
+        "extern \"C\" fn callback() {}",
+        "let digest = outside_digest!(bytes);",
+        "tools!(tape);",
+        "let home = env!(\"HOME\");",
+        "impl<T> ::sha2::Digest for W<T> {}",
+        "impl<T: Into<u8>> ::sha2::Digest for W<T> {}",
+        "fn f<F: for<'a> ::sha2::Digest>() {}",
+        "let flag = libc::O_NONBLOCK;",
+        "let value = json::Value::Null;",
+        "use std::io::*;",
+        "use std::io::{self as stream};\nlet out = io::stdout();",
+        "fn f<T>() { let size = U::default(); let other = U::BITS; let third = V::new(); }",
+        "macro_rules! load { ($attr:ident, $name:ident) => { #[$attr = \"../ownership.rs\"] mod $name; } }",
+        "macro_rules! module { ($name:ident) => { mod $name; } }",
+        "macro_rules! attribute { ($attr:ident) => { #[$attr = \"../ownership.rs\"] mod tape; } }",
+        "macro_rules! gated { ($attr:ident (test)) => { #[$attr(unix)] const ONLY_ON_UNIX: bool = true; } }",
+        "macro_rules! typed { ($value:expr, $kind:ty) => { $value as $kind } }",
+        "macro_rules! empty { () => {}; }",
+        ACCESSORS,
     ] {
         assert!(rust_tokens::read(planted).is_ok(), "{planted} lexes");
         assert!(scanned(planted, "tape.rs").is_err(), "{planted}");
@@ -753,21 +962,38 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     assert!(scanned("pub mod json;", "mod.rs").is_err());
     assert!(scanned("pub mod foo; // note", "mod.rs").is_err());
     assert_eq!(scanned("pub mod tape;", "mod.rs"), Ok(()));
+    assert_eq!(scanned(ACCESSORS, "mod.rs"), Ok(()));
+    let twice = format!("{ACCESSORS}{ACCESSORS}");
+    let other = ACCESSORS.replacen("$type:ty", "$type:tt", 1);
+    let beside = format!("{ACCESSORS}macro_rules! empty {{ () => {{}}; }}");
+    for changed in [&twice, &other, &beside] {
+        assert!(rust_tokens::read(changed).is_ok(), "{changed} lexes");
+        assert!(scanned(changed, "mod.rs").is_err(), "{changed}");
+    }
     for redirected in ["#[cfg_attr(test, path = \"x.rs\")]", "#[r#path = \"x.rs\"]"] {
         let text = format!("{redirected}\npub mod tape;");
         assert!(rust_tokens::read(&text).is_ok(), "{redirected} lexes");
         assert!(scanned(&text, "mod.rs").is_err(), "{redirected}");
     }
-    for root in ["tape.rs", "mod.rs", "measure_tape.rs"] {
-        for text in [
-            "use ::std::io::Write;",
-            "let x = ::std::io::stdout();",
-            "fn f<T>() where ::std::io::Stdout: Sized {}",
-        ] {
-            assert_eq!(scanned(text, root), Ok(()), "{root}: {text}");
-        }
-    }
     for visible in [
+        "let tested = cfg!(test);",
+        "accessors!(copied {} borrowed {});",
+        "let rows = vec![format!(\"{}\", 1)];",
+        "if !(a && b) { return !(c); }",
+        "let differs = a != (b);",
+        "use std::io;\nlet out = io::stdout();",
+        "use std::io as stream;\nlet out = stream::stdout();",
+        "use std::io::{self, Write};\nlet out = io::stdout();",
+        "use std::{collections::HashSet, fmt};\nlet set = HashSet::<u8>::new();\nlet none = fmt::Error;",
+        "enum Kind { First }\nlet kind = Kind::First;",
+        "enum E { V }\nuse E::V;\nlet v = V;",
+        "use E::V;\nenum E { V }",
+        "let name = AsRef::<str>::as_ref(&text);",
+        "let all = IntoIterator::into_iter(rows);",
+        "fn first<T: Default, const N: usize>() -> T { T::default() }",
+        "impl<'v, V: Clone> Holder<V> { fn held() -> V { V::clone(&Self::one()) } }",
+        "fn each<F: Fn(u8) -> u8, T: Default>(f: F) -> T { T::default() }",
+        "let all = rows.iter().map(u64::from).collect::<Vec<u64>>();",
         "pub(crate) fn f() {}",
         "pub(crate) const N: u64 = 1;",
         "pub(in crate::measure) fn f() {}",
@@ -778,12 +1004,47 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     }
     let clean = concat!(
         "use super::reader;\nuse std::io;\nuse crate::measure::tape;\nlet n = u64::MAX;\n",
-        "let w = v.windows(2);\nlet t = Vec::<u8>::new();\nlet c = Caf\u{e9}::Item;\n",
+        "let w = v.windows(2);\nlet t = Vec::<u8>::new();\nenum Caf\u{e9} { Item }\nlet c = Caf\u{e9}::Item;\n",
         "/// The bound is \u{2264}u64::MAX.\n// Uses \u{201c}std::io::Write\u{201d}.\n",
         "let s = \"sha2::Sha256 and crate::json\";\n",
     );
     let gated = "#[cfg(test)]\n#[path = \"tape_tests.rs\"]\nmod tests;";
     assert_eq!(scanned(&format!("{clean}{gated}"), "tape.rs"), Ok(()));
+    for (planted, name) in [
+        ("let d = sha2::Sha256::digest(bytes);", "sha2"),
+        ("let flag = libc::O_NONBLOCK;", "libc"),
+        ("let value = json::Value::Null;", "json"),
+        ("use regex as re;", "regex"),
+    ] {
+        let refusal = Err(format!("tape.rs: line 1 names {name}"));
+        assert_eq!(scanned(planted, "tape.rs"), refusal, "{planted}");
+    }
+    let admitted: Vec<&str> = [
+        ("fn sha2() {}\nlet d = sha2::Sha256::digest(bytes);", "line 2 names sha2"),
+        ("const sha2: u8 = 0;\nlet d = sha2::Sha256::digest(bytes);", "line 2 names sha2"),
+        ("static libc: u8 = 0;\nlet flag = libc::O_NONBLOCK;", "line 2 names libc"),
+        ("fn f() { use std::io as toml; }\nlet t = toml::Value::Integer(1);", "line 2 names toml"),
+        ("fn f<const N: usize>() {}\nlet bits = N::BITS;", "line 2 names N"),
+        ("fn sha2() {}\ntype T = sha2::Sha256;", "line 2 names sha2"),
+        ("fn f() { struct libc; }\nlet flag = libc::O_NONBLOCK;", "line 2 names libc"),
+        ("fn f() { enum E { V } }\nuse E::V;", "line 2 names E"),
+        ("fn f<sha2>() {}\nfn g() { let _ = sha2::Sha256::new(); }", "line 2 names sha2"),
+        ("struct W<libc>(libc);\nlet flag = libc::O_NONBLOCK;", "line 2 names libc"),
+        ("impl<regex> W<regex> { fn f() {} }\nfn g() { let r = regex::Regex::new(\"a\"); }", "line 2 names regex"),
+        ("mod inner { use std::io as sha2; }\nlet d = sha2::Sha256::digest(bytes);", "line 1 holds a module with a body"),
+        ("mod inner { pub struct sha2; }\nlet d = sha2::Sha256::digest(bytes);", "line 1 holds a module with a body"),
+        ("mod sha2 { fn f() { let d = sha2::Sha256::digest(bytes); } }", "line 1 holds a module with a body"),
+        ("use std::io as sha2;\nmod inner { fn f() { let _ = sha2::Sha256::new(); } }", "line 2 holds a module with a body"),
+        ("pub use std::io as sha2;\nmod inner { fn f() { let d = sha2::Sha256::digest(bytes); } }", "line 2 holds a module with a body"),
+    ]
+    .into_iter()
+    .filter(|(planted, refusal)| {
+        assert!(rust_tokens::read(planted).is_ok(), "{planted} lexes");
+        scanned(planted, "tape.rs") != Err(format!("tape.rs: {refusal}"))
+    })
+    .map(|(planted, _)| planted)
+    .collect();
+    assert!(admitted.is_empty(), "the scan admits {admitted:?}");
     for ungated in [
         "#[path = \"tape_tests.rs\"]\nmod tests;",
         "#[cfg(test)]\nmod tests;",
@@ -795,25 +1056,99 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
 }
 
 #[test]
-fn the_dependency_reading_refuses_each_manifest_form_it_leaves_unread() {
-    for manifest in [
-        "[target.'cfg(unix)'.dependencies]\nlibc = \"1\"\n",
-        "[dependencies.foo]\nversion = \"1\"\n",
-        "[dependencies]\nfoo.workspace = true\n",
-        "[dependencies]\nfoo=\"1\"\n",
-        "[dependencies]\nfoo = { version = \"1\",\n  features = [\"a\"] }\n",
-        "dev-dependencies.x = \"1\"\n[package]\nname = \"x\"\n",
-        "[target.'cfg(unix)']\ndependencies.x = \"1\"\n",
-        "[target.'cfg(unix)']\ndependencies = { x = \"1\" }\n",
-    ] {
-        assert!(dependencies(manifest).is_err(), "{manifest}");
+fn no_source_file_outside_the_sealed_set_holds_an_impl_of_a_sealed_type() {
+    let top = package().join("../..");
+    let sealed = sealed();
+    let mut types = Vec::new();
+    for path in &sealed {
+        let text = String::from_utf8(read(&top.join(path))).expect("UTF-8");
+        types.extend(impls::declared(&text, &["struct", "enum"]).expect("the file lexes"));
     }
-    let manifest = "[package]\nname = \"x\"\n[dependencies]\nfoo-bar = \"1\"\n# a note\n\n[dev-dependencies]\nbaz = { version = \"1\" }\n";
-    let names = dependencies(manifest).expect("the manifest reads");
-    assert_eq!(names, ["kestrike_tools", "foo_bar", "baz"]);
+    assert!(types.iter().any(|name| name == "Workload"), "{types:?}");
+    let mut pending = vec![package().join("src")];
+    let mut files = 0;
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory).expect("the directory lists") {
+            let entry = entry.expect("the entry reads");
+            let path = entry.path();
+            if entry.file_type().expect("the entry's type reads").is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let inside = path.strip_prefix(package()).expect("a path of the package");
+            let name = format!("crates/kestrike-tools/{}", inside.display());
+            if !name.ends_with(".rs") || sealed.contains(&name) {
+                continue;
+            }
+            let text = String::from_utf8(read(&path)).expect("UTF-8");
+            if types.iter().any(|name| text.contains(name.as_str())) {
+                assert_eq!(impls::outside(&text, &types), Ok(()), "{name}");
+            }
+            files += 1;
+        }
+    }
+    assert!(files > sealed.len(), "{files} files read");
+    let json = String::from_utf8(read(&package().join("src/json.rs"))).expect("UTF-8");
+    let line = json.lines().count() + 1;
+    for (planted, at, name) in [
+        (
+            "impl crate::measure::workload::Workload { pub(crate) fn outside_rows(&self) -> u64 { 7 } }",
+            0,
+            "Workload",
+        ),
+        (
+            "impl std::fmt::Display for Workload { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) } }",
+            0,
+            "Workload",
+        ),
+        ("impl<T> Holder<T> for Share where T: Copy {}", 0, "Share"),
+        ("unsafe impl Send for TapeError {}", 0, "TapeError"),
+        ("impl Marker for &Workload {}", 0, "Workload"),
+        ("impl (Workload) {}", 0, "Workload"),
+        ("impl Marker for &(Workload) {}", 0, "Workload"),
+        (
+            "impl Marker for ((crate::measure::tape::TapeError)) {}",
+            0,
+            "TapeError",
+        ),
+        ("impl<'a> Marker for &'a mut Workload {}", 0, "Workload"),
+        (
+            "use crate::measure::workload::Workload as W;\nimpl W {}",
+            1,
+            "W",
+        ),
+        (
+            "type W = crate::measure::workload::Workload;\nimpl W {}",
+            1,
+            "W",
+        ),
+        (
+            "mod decoy { pub struct Workload; }\nimpl crate::measure::workload::Workload {}",
+            1,
+            "Workload",
+        ),
+    ] {
+        let text = format!("{json}{planted}\n");
+        let refusal = Err(format!("line {}: an impl of {name}", line + at));
+        assert_eq!(impls::outside(&text, &types), refusal, "{planted}");
+    }
+    for admitted in [
+        "impl From<&Workload> for Other {}",
+        "impl<T: Into<Workload>> Holder<T> for Other where T: AsRef<Workload> {}",
+        "fn rows() -> impl Iterator<Item = Workload> { std::iter::empty() }",
+        "fn take(workload: impl AsRef<Workload>) {}",
+        "struct Workload;\nimpl Workload {}",
+        "struct Local<T>(T);\nimpl Local<crate::measure::workload::Workload> {}",
+        "struct Local<T>(T);\nimpl<T: Into<Workload>> Local<T> {}",
+        "impl Marker for Vec<Workload> {}",
+        "impl Marker for (Workload, u8) {}",
+        "struct Local<T>(T);\ntype L = Local<Workload>;\nimpl L {}",
+    ] {
+        let text = format!("{json}{admitted}\n");
+        assert_eq!(impls::outside(&text, &types), Ok(()), "{admitted}");
+    }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_directory_beside_the_sealed_files_fails_their_listing() {
     let dir = scratch();
@@ -862,214 +1197,4 @@ fn the_made_workload_lists_every_sealed_file_by_path() {
         .collect();
     paths.sort();
     assert_eq!(paths, sealed());
-}
-
-#[test]
-fn the_golden_samples_file_names_the_made_workload_and_holds_the_five_phases_in_order() {
-    let bytes = read(&golden("samples.jsonl"));
-    assert!(bytes.ends_with(b"\n"));
-    let text = String::from_utf8(bytes).expect("UTF-8");
-    let lines: Vec<Value> = text
-        .lines()
-        .map(|line| parse(line.as_bytes()).expect("each line is JSON"))
-        .collect();
-    let made = read(&golden("workload.json"));
-    let digest = hexdigest(&made);
-    let workload = Workload::read(&made).expect("the made file reads");
-    let Value::Object(header) = &lines[0] else {
-        panic!("the header is no object");
-    };
-    let keys: Vec<&str> = header.iter().map(|(key, _)| key.as_str()).collect();
-    assert_eq!(keys, ["form", "kind", "seed", "workload_sha256", "run"]);
-    assert_eq!(member(&lines[0], "form"), &Value::Integer(1));
-    assert_eq!(member(&lines[0], "kind"), &Value::Text("made".into()));
-    assert_eq!(member(&lines[0], "seed"), &Value::Integer(6));
-    assert_eq!(member(&lines[0], "workload_sha256"), &Value::Text(digest));
-    assert!(matches!(member(&lines[0], "run"), Value::Text(_)));
-    let names = ["load", "steady", "saturation", "restart", "refill"];
-    let mut phases: Vec<(String, Vec<Vec<Value>>)> = Vec::new();
-    let mut open: Option<(String, u64)> = None;
-    for (at, line) in lines.iter().enumerate().skip(1) {
-        let number = at + 1;
-        match (line, open.take()) {
-            (Value::Object(members), None) => {
-                let Value::Text(name) = member(line, "phase") else {
-                    panic!("line {number} names no phase");
-                };
-                assert_eq!(
-                    name,
-                    names[phases.len()],
-                    "line {number} opens the next phase"
-                );
-                let commanded = name == "restart" || name == "refill";
-                assert_eq!(members.len(), 2 + usize::from(commanded), "line {number}");
-                if commanded {
-                    integer(member(line, "command_us"));
-                }
-                open = Some((name.clone(), integer(member(line, "begin_us"))));
-                phases.push((name.clone(), Vec::new()));
-            }
-            (Value::Object(members), Some((name, begin))) => {
-                assert_eq!(members.len(), 2, "line {number}");
-                assert_eq!(member(line, "phase"), &Value::Text(name), "line {number}");
-                let end = integer(member(line, "end_us"));
-                assert!(begin <= end, "line {number}");
-                let rows = &phases.last().expect("an open phase").1;
-                assert!(
-                    rows.iter().all(|row| integer(&row[2]) <= end),
-                    "line {number}"
-                );
-            }
-            (Value::Array(row), Some(phase)) => {
-                assert_eq!(row.len(), 7, "line {number}");
-                let [intended, start, end] = [0, 1, 2].map(|column| integer(&row[column]));
-                assert!(intended <= start && start <= end, "line {number}");
-                integer(&row[4]);
-                integer(&row[5]);
-                let words = [&row[3], &row[6]].map(|word| match word {
-                    Value::Text(word) => word.clone(),
-                    other => panic!("line {number}: {other:?} is no word"),
-                });
-                let outcomes: &[&str] = match words[0].as_str() {
-                    "get" => &["hit", "miss", "refused", "error"],
-                    "fill" => &["acked", "refused", "error"],
-                    other => panic!("line {number}: {other} is no op"),
-                };
-                assert!(outcomes.contains(&words[1].as_str()), "line {number}");
-                phases
-                    .last_mut()
-                    .expect("an open phase")
-                    .1
-                    .push(row.clone());
-                open = Some(phase);
-            }
-            (other, _) => panic!("line {number}: {other:?} stands outside a phase"),
-        }
-    }
-    assert!(open.is_none(), "the last phase is closed");
-    let got: Vec<&str> = phases.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(got, names);
-    let tape = String::from_utf8(read(&golden("tape.jsonl"))).expect("UTF-8");
-    let section = |name: &str| -> Vec<(Option<u64>, u64, u64)> {
-        let opener = format!("{{\"section\":\"{name}\"");
-        let rows = tape
-            .lines()
-            .skip_while(|line| !line.starts_with(&opener))
-            .skip(1);
-        rows.take_while(|line| line.starts_with('['))
-            .map(|line| match parse(line.as_bytes()).expect("JSON") {
-                Value::Array(row) if row.len() == 5 => {
-                    let offset = (row[0] != Value::Null).then(|| integer(&row[0]));
-                    (offset, integer(&row[2]), integer(&row[3]))
-                }
-                other => panic!("{name}: {other:?} is no tape row"),
-            })
-            .collect()
-    };
-    let mut class_of: HashMap<u64, u64> = HashMap::new();
-    for name in ["load", "open", "saturation"] {
-        for (_, key, class) in section(name) {
-            let first = *class_of.entry(key).or_insert(class);
-            assert_eq!(first, class, "key {key} holds one class in the tape");
-        }
-    }
-    let word = |row: &[Value], column: usize| match &row[column] {
-        Value::Text(word) => word.clone(),
-        other => panic!("{other:?} is no word"),
-    };
-    let population: Vec<u64> = (0..workload.population_objects()).collect();
-    for (name, rows) in &phases {
-        let closed = ["load", "saturation", "refill"].contains(&name.as_str());
-        let mut misses: Vec<(u64, u64, u64)> = Vec::new();
-        let mut fills = Vec::new();
-        for row in rows {
-            let (intended, start, key) = (integer(&row[0]), integer(&row[1]), integer(&row[4]));
-            let class = class_of[&key] as usize;
-            assert_eq!(
-                integer(&row[5]),
-                workload.object_bytes()[class],
-                "{name} key {key}"
-            );
-            if closed {
-                assert_eq!(
-                    intended, start,
-                    "{name}: a closed loop issues when it intends"
-                );
-            }
-            let op = word(row, 3);
-            let expected = match name.as_str() {
-                "load" | "refill" => Some("fill"),
-                "saturation" => Some("get"),
-                _ => None,
-            };
-            assert!(
-                expected.is_none_or(|expected| op == expected),
-                "{name}: op {op}"
-            );
-            match (op.as_str(), word(row, 6).as_str()) {
-                ("get", "miss") => misses.push((key, intended, integer(&row[2]))),
-                ("fill", _) if !closed => {
-                    let answered = misses
-                        .iter()
-                        .position(|miss| (miss.0, miss.1) == (key, intended));
-                    let answered =
-                        answered.unwrap_or_else(|| panic!("{name}: fill {key} answers no miss"));
-                    let (_, _, miss_end) = misses.remove(answered);
-                    assert!(
-                        miss_end <= start,
-                        "{name}: fill {key} starts after its miss ends"
-                    );
-                }
-                ("fill", _) => fills.push(key),
-                _ => {}
-            }
-        }
-        match name.as_str() {
-            "load" => assert_eq!(fills, population, "load fills each key once in order"),
-            "refill" => {
-                fills.dedup();
-                assert_eq!(
-                    fills, population,
-                    "refill attempts each key of the population"
-                );
-            }
-            _ => {}
-        }
-    }
-    let gets = |phase: usize| -> Vec<&Vec<Value>> {
-        let rows = phases[phase].1.iter();
-        rows.filter(|row| row[3] == Value::Text("get".into()))
-            .collect()
-    };
-    let open = section("open");
-    let rate = workload.requests_per_second();
-    for (phase, seconds) in [(1, workload.steady_s()), (3, workload.restart_span_s())] {
-        let rows = (rate * seconds) as usize;
-        let gets = gets(phase);
-        let got: Vec<u64> = gets.iter().map(|row| integer(&row[4])).collect();
-        let keys: Vec<u64> = open[..rows].iter().map(|row| row.1).collect();
-        assert_eq!(got, keys, "{} replays the open rows", phases[phase].0);
-        let origin = integer(&gets[0][0]);
-        let intended: Vec<u64> = gets
-            .iter()
-            .map(|row| {
-                integer(&row[0])
-                    .checked_sub(origin)
-                    .expect("a get follows its replay's first")
-            })
-            .collect();
-        let offsets: Vec<u64> = open[..rows]
-            .iter()
-            .map(|row| row.0.expect("an open offset"))
-            .collect();
-        assert_eq!(intended, offsets, "{} keeps the schedule", phases[phase].0);
-    }
-    let cycle: Vec<u64> = section("saturation").iter().map(|row| row.1).collect();
-    let got: Vec<u64> = gets(2).iter().map(|row| integer(&row[4])).collect();
-    assert!(
-        got.len() > cycle.len(),
-        "saturation passes the end of its section"
-    );
-    let expected: Vec<u64> = cycle.iter().cycle().take(got.len()).copied().collect();
-    assert_eq!(got, expected, "saturation reads its section in a cycle");
 }

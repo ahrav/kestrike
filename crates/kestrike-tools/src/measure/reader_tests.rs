@@ -100,6 +100,7 @@ fn malformed_strings_and_escapes_are_refused() {
     assert_eq!(fault(br#""\u12g4""#), (1, FaultKind::Escape));
     assert_eq!(fault(br#""\ud83d""#), (1, FaultKind::Escape));
     assert_eq!(fault(br#""\ud83dx""#), (1, FaultKind::Escape));
+    assert_eq!(fault(br#""\ud83dxxde00""#), (1, FaultKind::Escape));
     assert_eq!(fault(br#""\ud83d\u0041""#), (1, FaultKind::Escape));
     assert_eq!(fault(br#""\ude00""#), (1, FaultKind::Escape));
     assert_eq!(fault(b"\"abc"), (4, FaultKind::End));
@@ -155,4 +156,24 @@ fn a_control_character_below_space_is_refused_and_space_reads() {
 fn objects_nested_to_the_depth_read() {
     let objects = format!("{}1{}", "{\"k\":".repeat(DEPTH), "}".repeat(DEPTH));
     assert!(parse(objects.as_bytes()).is_ok());
+}
+
+#[test]
+fn white_space_is_space_tab_line_feed_and_carriage_return_alone() {
+    for byte in [0x0b, 0x0c] {
+        assert_eq!(fault(&[byte, b'1']), (0, FaultKind::Unexpected(byte)));
+        assert_eq!(fault(&[b'1', byte]), (1, FaultKind::Trailing));
+        assert_eq!(
+            fault(&[b'[', b'1', byte, b']']),
+            (2, FaultKind::Unexpected(byte))
+        );
+    }
+    assert_eq!(fault(b"\xef\xbb\xbf{}"), (0, FaultKind::Unexpected(0xef)));
+    assert_eq!(fault(b"\xc2\xa0{}"), (0, FaultKind::Unexpected(0xc2)));
+}
+
+#[test]
+fn a_unicode_escape_reads_hexadecimal_digits_of_either_case() {
+    let read = parse(br#""\u00E9\uD83D\uDE00\u00e9""#).expect("the escapes read");
+    assert_eq!(read, Value::Text("\u{e9}\u{1f600}\u{e9}".to_owned()));
 }
