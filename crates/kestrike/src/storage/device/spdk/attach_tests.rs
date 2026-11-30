@@ -1799,6 +1799,11 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
         max_transfer: 255 * 512,
         ..facts()
     };
+    let boundary_above_the_transfer = NamespaceFacts {
+        max_queue_size: 12,
+        boundary: 512,
+        ..facts()
+    };
     let mut wrong = Vec::new();
     for (registrants, commands, injected, fits) in [
         (2046, 7, facts(), true),
@@ -1813,6 +1818,8 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
         (1, 4, split_queue_of_32, false),
         (1982, 2, transfer_of_255_sectors, true),
         (1983, 2, transfer_of_255_sectors, false),
+        (1, 3, boundary_above_the_transfer, true),
+        (1, 4, boundary_above_the_transfer, false),
     ] {
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
@@ -2010,7 +2017,7 @@ fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
     SCRIPT.take();
     script_recorded(bdf, &ebs, 1 << 21);
     SCRIPT.with_borrow_mut(|script| {
-        script.list_namespaces(&[3, 7], 7);
+        script.list_namespaces(&[3, 7], 9);
     });
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
@@ -2052,18 +2059,17 @@ fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
     let nn = std::mem::offset_of!(spdk_sys::spdk_nvme_ctrlr_data, nn);
     assert_eq!(
         disk.attach_facts().unwrap().identify.raw().controller()[nn..nn + 4],
-        7u32.to_le_bytes(),
-        "the captured controller page holds the namespace count the lookup is bounded by"
+        9u32.to_le_bytes(),
+        "the captured controller page holds the namespace count, above the last active ID"
     );
     assert_eq!(disk.acceptance().verdicts(), ACCEPTED);
     let mut disk = disk;
     let reading = arena.acquire(PoolKind::ReadResponse).unwrap();
     let mut registering = arena.acquire(PoolKind::ReadResponse).unwrap();
-    disk.mark_verified(reading.range(4096).unwrap());
-    disk.mark_verified(registering.range(4096).unwrap());
+    let read = reading.range(4096).unwrap();
+    disk.mark_verified(read);
     let command = ReservationCommand::Register { new: own().key };
     command.encode(&mut registering.bytes_mut()[..16]);
-    let read = DmaRange::new(reading.range(4096).unwrap().addr(), reading.offset(), 4096);
     let register = DmaRange::new(
         registering.range(4096).unwrap().addr(),
         registering.offset(),

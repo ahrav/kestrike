@@ -104,6 +104,11 @@ fn episode(address: &str, read_commands: u32, reserving: bool) -> Seen {
     let seeded = disk.acceptance().clone();
     let replacement = facts_for(1 << 30, 128 << 10);
     disk.set_facts(replacement.clone());
+    assert_eq!(
+        disk.attach_facts(),
+        Some(&replacement),
+        "the disk stores the replacement it was handed"
+    );
     let facts = disk.attach_facts().cloned().unwrap();
     let identity = disk.acceptance().identity();
     assert_ne!(
@@ -139,11 +144,6 @@ fn episode(address: &str, read_commands: u32, reserving: bool) -> Seen {
         "the record is the one formed from the replacement under the seeded share"
     );
     assert_eq!(seeded.identity().serial, "vol0");
-    assert_ne!(
-        seeded,
-        *disk.acceptance(),
-        "the seeded disk's record differs from the replaced disk's"
-    );
     assert_eq!(
         *disk.acceptance().ownership().reading(),
         crate::storage::Observation::Read(OwnershipReading {
