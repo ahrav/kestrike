@@ -3345,8 +3345,9 @@ fn control_a_withheld_error_window_fails_the_device_error_witness() {
 /// drop of ended pairs: an exact-version replace that names a committed version and writes that version with one
 /// recorded pair or more removed, each pinning an `Ended` entry of it, and nothing else changed. The drop counts so
 /// whether it commits or loses its version to a later write. A removal of a live attach's pair, of an ended pair
-/// together with a live one, a write that removes nothing, and an ended-pair removal with another field changed
-/// count with the duties' shard-record and page writes, which the untouched-shard rule fails.
+/// together with a live one, a write that removes nothing, an ended-pair removal with another field changed, and
+/// one whose record fails to decode count with the duties' shard-record and page writes, which the untouched-shard
+/// rule fails.
 #[test]
 fn a_duty_volume_write_counts_as_a_drop_only_when_it_removes_pairs_of_ended_entries() {
     use crate::failover::records::EventKind;
@@ -3391,14 +3392,30 @@ fn a_duty_volume_write_counts_as_a_drop_only_when_it_removes_pairs_of_ended_entr
         fewer
     };
     let tail = ended.pairs.len() - 1;
-    // Writes that are no drop of ended pairs, each conditioned on a version the store never held so that none commits.
+    // Writes that are no drop of ended pairs, each conditioned on the version that holds the ended pair.
     let mut refenced = without(&ended, &[tail]);
-    refenced.fence = ended.fence + 1;
+    // A fence the codec admits, the activated session of generation 1 and epoch 2: the write decodes, and only its
+    // fence tells it from the drop.
+    refenced.fence = (1u64 << 32) | 2;
+    assert_ne!(refenced.fence, ended.fence);
+    assert_eq!(
+        VolumeRecord::decode(&refenced.encode()).as_ref(),
+        Ok(&refenced),
+        "the refenced record decodes"
+    );
+    // A fence the codec refuses, a nonzero one that is no activated session: the write does not decode.
+    let mut undecoded = without(&ended, &[tail]);
+    undecoded.fence = 1;
+    assert!(
+        VolumeRecord::decode(&undecoded.encode()).is_err(),
+        "the record under fence 1 fails to decode"
+    );
     let others = [
         ("a live attach's pair", without(&ended, &[0])),
         ("an ended pair with a live one", without(&ended, &[0, tail])),
         ("no pair", ended.clone()),
         ("an ended pair under another fence", refenced),
+        ("an ended pair in a record that fails to decode", undecoded),
     ];
     for (count, (what, value)) in others.iter().enumerate() {
         let refused = Store::write(&mut duties, &key, &exact(at, value));
@@ -3906,8 +3923,16 @@ fn control_a_later_attach_of_the_third_host_fails_the_attach_closed_witness() {
 /// H1's `End` log, its history cut before the version that ends H1's attach, with the last kept version followed by
 /// one in which the owner H0's live entry turns `Ended` at its own sequence number in place while H1 stays live. That
 /// version ends an attach in place, H0's, so the witness reads `Unrun` by its commit side alone.
+///
+/// The end the witness binds to H1 is one in place. A second history keeps every version of the run and holds,
+/// ahead of the one that ends H1's attach, a version in which H1's live entry reads `Detach` and H0's turns `Ended`
+/// in place. H1's entry then reads `Ended` only after it left the live state, so no version ends H1's attach in
+/// place, while the drop of H1's pair, the `Gone` mark of its entry and the loop's `End`, `Detach` and
+/// `ReleaseAttach` of H1 stand as the run left them. Of what the witness needs, only H1's in-place end is missing,
+/// and it reads `Unrun`.
 #[test]
 fn control_another_hosts_in_place_end_under_h1s_end_log_fails_the_attach_closed_witness() {
+    use super::reconcile::Reclaim;
     use crate::failover::records::{EventKind, Host, VolumeRecord};
     let closed = passing(&Config::attach_closed(1));
     assert_eq!(hosts::expected(&closed), Verdict::Pass);
@@ -3945,10 +3970,40 @@ fn control_another_hosts_in_place_end_under_h1s_end_log_fails_the_attach_closed_
     );
     // The reads of the versions the edit changed would fail their binding first; the edit judges the witness alone.
     swapped.evidence.pair_reads.clear();
-    assert_eq!(
-        hosts::expected(&swapped),
-        Verdict::Unrun("witness attach-reclaimed missing")
-    );
+    let unrun = Verdict::Unrun("witness attach-reclaimed missing");
+    assert_eq!(hosts::expected(&swapped), unrun);
+    let mut detoured = closed.clone();
+    let versions = &mut detoured.evidence.volume_histories[at].1;
+    let (version, mut between) = versions[h1_ends - 2].clone();
+    let own = between.live(h1).expect("H1's live attach");
+    let other = between.live(h0).expect("H0's live attach");
+    for event in &mut between.events {
+        if (event.host, event.seq) == (h1, own) {
+            event.kind = EventKind::Detach;
+        } else if (event.host, event.seq) == (h0, other) {
+            event.kind = EventKind::Ended;
+        }
+    }
+    // Every version from H1's end on stands one store version later, behind the added one.
+    for (later, _) in &mut versions[h1_ends - 1..] {
+        *later += 1;
+    }
+    versions.insert(h1_ends - 1, (version + 1, between));
+    let (_, records) = &closed.evidence.histories[hosts::ATTACH_CELL];
+    assert_eq!(oracles::third_attach(versions, &records[0]), Some(h1));
+    assert!(oracles::attach_ended(versions, h0));
+    assert!(!oracles::attach_ended(versions, h1));
+    assert!(oracles::ended_pair_dropped(versions, h1));
+    assert!(oracles::ended_entry_gone(versions, h1));
+    let phases: Vec<Reclaim> = (detoured.recon.reclaims.iter())
+        .filter(|&&(of, _, by)| (of, by) == (shard, h1.get()))
+        .map(|&(_, phase, _)| phase)
+        .collect();
+    assert_eq!(phases, [Reclaim::End, Reclaim::Detach, Reclaim::Release]);
+    // The reads of the versions the edit renumbered would fail their binding first; the edit judges the witness
+    // alone.
+    detoured.evidence.pair_reads.clear();
+    assert_eq!(hosts::expected(&detoured), unrun);
 }
 
 /// The attach-closed witness reads the committed history of s2's volume and the loop's log, both bound to the host
@@ -4493,19 +4548,25 @@ fn control_s2_s_duties_without_a_control_plane_leave_the_third_attach_unreclaime
 /// A tenure's control plane lists what the fleet published last: a listed volume's attachments, `Unlisted` for a
 /// volume no zone double lists and for a zone double whose listing fails, and `Unlisted` for every volume while its
 /// holder member is inside an outage window, whatever another member's plane reads. Each call counts by volume, as
-/// answered or failed, and a later publication replaces the listings and keeps the counts.
+/// answered or failed. A later publication replaces the listings and keeps the counts: a volume the earlier one
+/// listed and the later one omits reads `Unlisted`.
 #[test]
 fn a_tenure_s_plane_lists_the_published_attachments_and_fails_inside_its_holder_s_outage() {
     use crate::failover::attachments::{ControlPlane, Unlisted};
     use crate::failover::records::VolumeId;
-    let (listed, failed, unknown) = (
+    let (listed, failed, unknown, dropped) = (
         VolumeId::new("vol-0f000000000000aa1").unwrap(),
         VolumeId::new("vol-0f000000000000aa2").unwrap(),
         VolumeId::new("vol-0f000000000000aa3").unwrap(),
+        VolumeId::new("vol-0f000000000000aa4").unwrap(),
     );
     let listings = plane::Listings::default();
     let attached = vec!["i-00000001".to_owned(), "i-00000002".to_owned()];
-    let volumes = [(listed, Ok(attached.clone())), (failed, Err(Unlisted))];
+    let volumes = [
+        (listed, Ok(attached.clone())),
+        (failed, Err(Unlisted)),
+        (dropped, Ok(attached.clone())),
+    ];
     listings.publish(volumes.into_iter(), BTreeSet::from([1]));
     let (mut held, mut out, mut unscoped) = (
         listings.plane(Some(0)),
@@ -4516,13 +4577,18 @@ fn a_tenure_s_plane_lists_the_published_attachments_and_fails_inside_its_holder_
     assert_eq!(unscoped.attachments(&listed), Ok(attached.clone()));
     assert_eq!(held.attachments(&failed), Err(Unlisted));
     assert_eq!(held.attachments(&unknown), Err(Unlisted));
+    assert_eq!(held.attachments(&dropped), Ok(attached.clone()));
     assert_eq!(out.attachments(&listed), Err(Unlisted));
     listings.publish([(listed, Ok(Vec::new()))].into_iter(), BTreeSet::new());
     assert_eq!(out.attachments(&listed), Ok(Vec::new()));
     assert_eq!(held.attachments(&failed), Err(Unlisted));
+    assert_eq!(held.attachments(&dropped), Err(Unlisted));
     let calls = listings.calls();
-    assert_eq!(
-        calls,
-        [(listed, (3, 1)), (failed, (0, 2)), (unknown, (0, 1))]
-    );
+    let counted = [
+        (listed, (3, 1)),
+        (failed, (0, 2)),
+        (unknown, (0, 1)),
+        (dropped, (1, 1)),
+    ];
+    assert_eq!(calls, counted);
 }
