@@ -8,8 +8,8 @@ use crate::json::{Object, Value};
 use crate::python::{equal, iterated, repr, same, str_of, truthy, type_name};
 use crate::text::{Text, text};
 
-/// The pair `summarize_samples` returns: `None` or an object mapping each field to a `[summary,
-/// reasons]` array, and the reasons of the samples read.
+/// The pair the `summarize_samples` argument of [`judge_cell`] returns: `None` or an object mapping
+/// each field to a `[summary, reasons]` array, and the reasons of the samples read.
 pub type Summarized = (Option<Object>, Vec<Text>);
 
 /// `platform_problem` checks `row` against `platforms`, the manifest's object of platform rows. It
@@ -17,7 +17,8 @@ pub type Summarized = (Option<Object>, Vec<Text>);
 /// of [`COLUMNS`] for a named row with any other `supported` or none, and `platform row <repr(row)> is
 /// not in the manifest` for a non-null, non-string `row` or a string that `platforms` does not hold.
 /// A string `row` that `platforms` holds gives a fault unless `platforms` is an object whose member
-/// under `row` is an object.
+/// under `row` is an object, and a string `row` gives a fault where `platforms` is a number, a
+/// boolean or null.
 pub fn platform_problem(row: &Value, platforms: &Value) -> Result<Option<Text>, Refusal> {
     if matches!(row, Value::Null) {
         return Ok(None);
@@ -69,6 +70,10 @@ pub(super) fn member<'a>(value: &'a Value, key: &str, what: &str) -> Result<&'a 
     let Value::Object(object) = value else {
         return Err(not_object(what, value));
     };
+    lacking(object, key, what)
+}
+
+fn lacking<'a>(object: &'a Object, key: &str, what: &str) -> Result<&'a Value, Refusal> {
     object
         .get(key)
         .ok_or_else(|| Refusal::fault(text!(what, " lacks the member ", key)))
@@ -123,7 +128,7 @@ pub(super) fn contains(container: &Value, item: &Value, what: &str) -> Result<bo
     }
 }
 
-fn string(word: &str) -> Value {
+pub(super) fn string(word: &str) -> Value {
     Value::String(Text::from(word))
 }
 
@@ -150,40 +155,46 @@ pub fn judge_cell(
     bound: &Object,
     summarize_samples: impl FnOnce(&Value, &Value) -> Result<Summarized, Refusal>,
 ) -> Result<Object, Refusal> {
-    let kind = if matches!(term, Value::Null) || !is_class(member(cell, "class", CELL)?)? {
-        None
-    } else {
-        let evidence = member(cell, "evidence", CELL)?;
-        EVIDENCE
-            .into_iter()
-            .find(|kind| matches!(evidence, Value::String(named) if *named == *kind))
+    let fields = match (term, cell) {
+        (Value::Null, _) => None,
+        (_, Value::Object(fields)) => Some(fields),
+        (_, other) => return Err(not_object(CELL, other)),
     };
-    let Some(kind) = kind else {
-        return Ok(ended(vec![string(
+    let kind = match fields {
+        Some(fields) if is_class(lacking(fields, "class", CELL)?)? => {
+            let evidence = lacking(fields, "evidence", CELL)?;
+            EVIDENCE
+                .into_iter()
+                .find(|kind| matches!(evidence, Value::String(named) if *named == *kind))
+        }
+        _ => None,
+    };
+    let (Some(fields), Some(kind)) = (fields, kind) else {
+        return Ok(unjudged(string(
             "the cell names no frame field, class or evidence kind",
-        )]));
+        )));
     };
     if !contains(
         member(term, "evidence", "the term")?,
         &string(kind),
         "the term's evidence",
     )? {
-        let field = str_of(member(cell, "field", CELL)?);
-        return Ok(ended(vec![Value::String(text!(
+        let field = str_of(lacking(fields, "field", CELL)?);
+        return Ok(unjudged(Value::String(text!(
             "field ",
             field,
             " admits no ",
             kind,
             " evidence; a column credits only its own kind"
-        ))]));
+        ))));
     }
-    let named = || member(cell, "host", CELL).map(str_of);
+    let named = || lacking(fields, "host", CELL).map(str_of);
     let present = truthy(host);
     let mut reasons = Vec::new();
     if !present {
         reasons.push(text!(
             "the cell names an undeclared host ",
-            repr(member(cell, "host", CELL)?)
+            repr(lacking(fields, "host", CELL)?)
         ));
     }
     if present && !truthy(member(host, "admitted", "the host")?) {
@@ -197,7 +208,7 @@ pub fn judge_cell(
             "'s clock is untrusted, so its cells read degraded"
         ));
     }
-    let applicable = effective(cell, header, kind)?;
+    let applicable = effective(fields, header, kind)?;
     for key in keys_of(kind) {
         let value = applicable.get(key).unwrap_or(&Value::Null);
         if let Some(reason) = header_reason(key, value, kind, named, host, envelope, offered)? {
@@ -215,7 +226,15 @@ pub fn judge_cell(
     entry.insert("verdict", string("inconclusive"));
     reasons.extend(platform);
     let reasons: Vec<Value> = reasons.into_iter().map(Value::String).collect();
-    bound_entry(cell, named, host, bound, entry, reasons, summarize_samples)
+    bound_entry(
+        fields,
+        named,
+        host,
+        bound,
+        entry,
+        reasons,
+        summarize_samples,
+    )
 }
 
 fn is_class(class: &Value) -> Result<bool, Refusal> {
@@ -223,24 +242,20 @@ fn is_class(class: &Value) -> Result<bool, Refusal> {
         .is_some_and(|class| CLASSES.iter().any(|(name, _)| *class == *name)))
 }
 
-fn ended(reasons: Vec<Value>) -> Object {
+fn unjudged(reason: Value) -> Object {
     let mut entry = Object::new();
     entry.insert("verdict", string("inconclusive"));
-    entry.insert("reasons", Value::Array(reasons));
-    entry
+    with_reasons(entry, vec![reason])
 }
 
-fn ending(mut entry: Object, reasons: Vec<Value>) -> Object {
+fn with_reasons(mut entry: Object, reasons: Vec<Value>) -> Object {
     entry.insert("reasons", Value::Array(reasons));
     entry
 }
 
 const RUN: &str = "the bound run";
 
-fn effective(cell: &Value, header: &Value, kind: &str) -> Result<Object, Refusal> {
-    let Value::Object(fields) = cell else {
-        return Err(not_object(CELL, cell));
-    };
+fn effective(fields: &Object, header: &Value, kind: &str) -> Result<Object, Refusal> {
     let own = match fields.get("header") {
         None => None,
         Some(Value::Object(own)) => Some(own),
@@ -324,7 +339,7 @@ fn header_reason(
 }
 
 fn bound_entry(
-    cell: &Value,
+    fields: &Object,
     named: impl Fn() -> Result<Text, Refusal>,
     host: &Value,
     bound: &Object,
@@ -332,7 +347,7 @@ fn bound_entry(
     mut reasons: Vec<Value>,
     summarize_samples: impl FnOnce(&Value, &Value) -> Result<Summarized, Refusal>,
 ) -> Result<Object, Refusal> {
-    let field = member(cell, "field", CELL)?;
+    let field = lacking(fields, "field", CELL)?;
     let reader = match field {
         Value::String(name) if READERS.iter().any(|reader| *name == *reader) => Some(name),
         _ => None,
@@ -343,15 +358,14 @@ fn bound_entry(
             str_of(field),
             " evidence"
         )));
-        return Ok(ending(entry, reasons));
-    };
-    let Value::Object(fields) = cell else {
-        return Err(not_object(CELL, cell));
+        return Ok(with_reasons(entry, reasons));
     };
     let samples = fields.get("samples").unwrap_or(&Value::Null);
     let run = if truthy(samples) {
         let digest = member(samples, "sha256", "the cell's samples")?;
-        key_of(digest, "the samples' sha256")?.and_then(|digest| bound.get_text(digest))
+        key_of(digest, "the samples' sha256")?
+            .and_then(|digest| bound.get_text(digest))
+            .filter(|run| !matches!(run, Value::Null))
     } else {
         None
     };
@@ -359,7 +373,7 @@ fn bound_entry(
         reasons.push(string(
             "the hit gate admitted these samples for no non-null candidate-arm run of a decided cell",
         ));
-        return Ok(ending(entry, reasons));
+        return Ok(with_reasons(entry, reasons));
     };
     let id = member(run, "run", RUN)?;
     let workload = member(run, "workload", RUN)?;
@@ -367,7 +381,7 @@ fn bound_entry(
     identity.insert("id", id.clone());
     identity.insert("workload", workload.clone());
     entry.insert("run", Value::Object(identity));
-    let stratum = member(cell, "stratum", CELL)?;
+    let stratum = lacking(fields, "stratum", CELL)?;
     let phase = member(run, "phase", RUN)?;
     let mut mismatch = Vec::new();
     if !equal(stratum, phase) {
@@ -397,7 +411,7 @@ fn bound_entry(
     }
     if !mismatch.is_empty() {
         reasons.extend(mismatch.into_iter().map(Value::String));
-        return Ok(ending(entry, reasons));
+        return Ok(with_reasons(entry, reasons));
     }
     let (summaries, faults) = summarize_samples(samples, workload)?;
     reasons.extend(UNBOUND.map(string));
@@ -407,7 +421,7 @@ fn bound_entry(
         reasons.extend(more);
     }
     reasons.extend(faults.into_iter().map(Value::String));
-    Ok(ending(entry, reasons))
+    Ok(with_reasons(entry, reasons))
 }
 
 fn pair(summaries: &Object, field: &Text) -> Result<(Value, Vec<Value>), Refusal> {

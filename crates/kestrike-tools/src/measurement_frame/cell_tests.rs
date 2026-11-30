@@ -38,6 +38,12 @@ pub(crate) fn row(section: &str, name: &str) -> &'static Object {
         .unwrap_or_else(|| panic!("{section} holds a row named {name}"))
 }
 
+pub(crate) fn edits(name: &str) -> &'static Value {
+    row("judge_cell", name)
+        .get("edits")
+        .expect("a row holds its edits")
+}
+
 pub(crate) fn name(row: &Object) -> String {
     match row.get("name") {
         Some(Value::String(name)) => name.to_string(),
@@ -105,11 +111,7 @@ fn judged(edits: &Value) -> (Result<Object, Refusal>, Vec<Value>) {
 }
 
 fn entry_of(name: &str) -> Object {
-    let (entry, _) = judged(
-        row("judge_cell", name)
-            .get("edits")
-            .expect("a row holds its edits"),
-    );
+    let (entry, _) = judged(edits(name));
     entry.unwrap_or_else(|refusal| panic!("{name} gives an entry, not {refusal}"))
 }
 
@@ -158,85 +160,115 @@ fn every_recorded_platform_problem_is_the_scripts() {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Place {
+    Alone,
+    BeforeTheRun,
+    AfterTheRun,
+    With(&'static str),
+}
+
 #[test]
 fn each_way_out_and_reason_fires_alone_beside_the_taken_cell() {
+    use Place::{AfterTheRun, Alone, BeforeTheRun, With};
     let named = "the cell names no frame field, class or evidence kind";
     let unbound =
         "the hit gate admitted these samples for no non-null candidate-arm run of a decided cell";
     let cases = [
-        ("no term", named),
-        ("a class outside CLASSES", named),
-        ("an evidence outside EVIDENCE", named),
+        ("no term", named, Alone),
+        ("a class outside CLASSES", named, Alone),
+        ("an evidence outside EVIDENCE", named, Alone),
         (
             "a term without the cell's kind",
             "field hit_latency admits no hardware evidence; a column credits only its own kind",
+            Alone,
         ),
         (
             "an undeclared host",
             "the cell names an undeclared host 'h1'",
+            With("host h1 is not hit-gate run run-2's client instance i-h1"),
         ),
-        ("a host that is not admitted", "host h1 is not admitted"),
+        (
+            "a host that is not admitted",
+            "host h1 is not admitted",
+            BeforeTheRun,
+        ),
         (
             "an untrusted clock",
             "host h1's clock is untrusted, so its cells read degraded",
+            BeforeTheRun,
         ),
         (
             "a campaign header value that is null",
             "header iops is undeclared for hardware evidence",
+            BeforeTheRun,
         ),
         (
             "a header value off its type",
             "header rate 'fast' is off its type",
+            BeforeTheRun,
         ),
         (
             "a header value that differs from the envelope's",
             "header e_max is not the envelope's 2",
+            BeforeTheRun,
         ),
         (
             "a rate that differs from the offered rate",
             "header rate 1000 is not the qualification's offered rate 999",
+            BeforeTheRun,
         ),
         (
             "a CPU family other than the host's",
             "header cpu_family Graviton is not host h1's Intel",
+            BeforeTheRun,
         ),
         (
             "a platform row outside the manifest",
             "platform row 'riscv-ebs' is not in the manifest",
+            BeforeTheRun,
         ),
         (
             "a platform row supported as false",
             "Inconclusive: platform row unsupported",
+            BeforeTheRun,
         ),
         (
             "a field no judge reads",
             "no judge on this revision reads fill_latency evidence",
+            Alone,
         ),
-        ("no samples", unbound),
-        ("samples no run binds", unbound),
+        ("no samples", unbound, Alone),
+        ("samples no run binds", unbound, Alone),
+        ("a bound run that is null", unbound, Alone),
         (
             "a stratum other than the run's phase",
             "the cell's stratum publish is not hit-gate run run-2's phase idle",
+            Alone,
         ),
         (
             "a host other than the run's client",
             "host h1 is not hit-gate run run-2's client instance i-h1",
+            Alone,
         ),
         (
             "no summaries with a reason",
             "cell samples 'x' is unreadable",
+            AfterTheRun,
         ),
     ];
     let taken = reasons_of(TAKEN);
-    for (name, reason) in cases {
-        let edits = items(
-            row("judge_cell", name)
-                .get("edits")
-                .expect("a row holds its edits"),
-        );
-        assert_eq!(edits.len(), 1, "{name} changes one property");
-        assert!(reasons_of(name).iter().any(|got| got == reason), "{name}");
+    for (name, reason, place) in cases {
+        assert_eq!(items(edits(name)).len(), 1, "{name} changes one property");
         assert!(!taken.iter().any(|got| got == reason), "{name}");
+        let reason = reason.to_string();
+        let expected = match place {
+            Alone => vec![reason],
+            BeforeTheRun => [vec![reason], taken.clone()].concat(),
+            AfterTheRun => [taken.clone(), vec![reason]].concat(),
+            With(companion) => vec![reason, companion.to_string()],
+        };
+        assert_eq!(reasons_of(name), expected, "{name}");
     }
 }
 
@@ -259,7 +291,7 @@ fn the_summary_and_its_two_sentences_follow_a_matching_run_alone() {
             .iter()
             .any(|reason| unbound.contains(reason))
     );
-    let (_, calls) = judged(row("judge_cell", name).get("edits").expect("edits"));
+    let (_, calls) = judged(edits(name));
     assert!(calls.is_empty());
 }
 
@@ -321,17 +353,30 @@ fn the_samples_reasons_and_a_pairs_reasons_join_in_their_order() {
 
 #[test]
 fn the_effective_header_takes_the_cells_values_in_the_headers_order() {
-    let entry = entry_of("a cell header in another key order");
+    let name = "a cell header in another key order";
+    let entry = entry_of(name);
     let header = members(entry.get("header").expect("an entry holds its header"));
-    let keys: Vec<&str> = header.iter().filter_map(|(key, _)| key.to_str()).collect();
-    assert_eq!(keys, keys_of("hardware").collect::<Vec<_>>());
+    let outcome = members(row("judge_cell", name).get("outcome").expect("an outcome"));
+    let recorded = members(
+        members(outcome.get("value").expect("an entry"))
+            .get("header")
+            .expect("a header"),
+    );
+    let keys = |header: &Object| {
+        header
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(header), keys(recorded));
+    assert_ne!(keys(header).first(), Some(&Text::from("platform_row")));
     assert_eq!(
         header.get("b_pages"),
         Some(&Value::Integer(crate::json::Integer::from(3_u64)))
     );
 }
 
-const JUDGE_FAULTS: [(&str, &str); 26] = [
+const JUDGE_FAULTS: [(&str, &str); 31] = [
     (
         "a class that is a list",
         "the cell's class is of type list, which names no key",
@@ -351,6 +396,10 @@ const JUDGE_FAULTS: [(&str, &str); 26] = [
     ),
     ("a host without a clock", "the host lacks the member clock"),
     ("a cell without a host", "the cell lacks the member host"),
+    (
+        "a cell that is no object",
+        "the cell is of type list, not an object",
+    ),
     (
         "a host without a CPU family",
         "the host lacks the member cpu_family",
@@ -391,6 +440,22 @@ const JUDGE_FAULTS: [(&str, &str); 26] = [
     (
         "a bound run that is a text",
         "the bound run is of type str, not an object",
+    ),
+    (
+        "a bound run without a workload",
+        "the bound run lacks the member workload",
+    ),
+    (
+        "a bound run without a run",
+        "the bound run lacks the member run",
+    ),
+    (
+        "summaries whose pair is a number",
+        "the summary of field hit_latency is of type int, not a pair",
+    ),
+    (
+        "a campaign header that is a list",
+        "the campaign's header is of type list, not an object",
     ),
     (
         "summaries without the cell's field",
@@ -468,6 +533,19 @@ pub(crate) fn faults(section: &str) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn assert_fault<T: std::fmt::Debug>(
+    name: &str,
+    got: Result<T, Refusal>,
+    sentence: &str,
+) {
+    let refusal = got.expect_err(name);
+    assert_eq!(
+        (refusal.kind(), refusal.to_string()),
+        (Kind::Fault, sentence.to_string()),
+        "{name}"
+    );
+}
+
 /// For each recorded raise in `judge_cell` and `platform_problem`, the test requires `Kind::Fault`
 /// and the exact message from the corresponding table.
 #[test]
@@ -475,22 +553,40 @@ fn each_fault_names_the_value_read() {
     let named: Vec<&str> = JUDGE_FAULTS.iter().map(|(name, _)| *name).collect();
     assert_eq!(faults("judge_cell"), named);
     for (name, sentence) in JUDGE_FAULTS {
-        let (entry, _) = judged(row("judge_cell", name).get("edits").expect("edits"));
-        let refusal = entry.expect_err(name);
-        assert_eq!(
-            (refusal.kind(), refusal.to_string()),
-            (Kind::Fault, sentence.to_string())
-        );
+        assert_fault(name, judged(edits(name)).0, sentence);
     }
     let named: Vec<&str> = PLATFORM_FAULTS.iter().map(|(name, _)| *name).collect();
     assert_eq!(faults("platform_problem"), named);
     for (name, sentence) in PLATFORM_FAULTS {
         let recorded = row("platform_problem", name);
         let input = |key: &str| recorded.get(key).expect("a row holds its inputs");
-        let refusal = platform_problem(input("row"), input("platforms")).expect_err(name);
-        assert_eq!(
-            (refusal.kind(), refusal.to_string()),
-            (Kind::Fault, sentence.to_string())
+        assert_fault(
+            name,
+            platform_problem(input("row"), input("platforms")),
+            sentence,
         );
     }
+}
+
+#[test]
+fn a_refusal_of_the_samples_summary_reaches_the_caller() {
+    let inputs = members(RECORDED.get("base").expect("the document holds the base"));
+    let input = |key: &str| {
+        inputs
+            .get(key)
+            .unwrap_or_else(|| panic!("the base holds {key}"))
+    };
+    let entry = judge_cell(
+        input("cell"),
+        input("term"),
+        input("host"),
+        input("header"),
+        input("envelope"),
+        input("offered"),
+        input("platforms"),
+        members(input("bound")),
+        |_, _| Err(Refusal::fault(Text::from("the samples are unreadable"))),
+    );
+    assert_fault("a refused summary", entry, "the samples are unreadable");
+    assert!(judged(&Value::Array(Vec::new())).0.is_ok());
 }

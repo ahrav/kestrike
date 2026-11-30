@@ -1,6 +1,7 @@
 use super::*;
-use crate::hit_gate::Kind;
-use crate::measurement_frame::cell::tests::{assert_outcome, faults, name, recorded, row, rows};
+use crate::measurement_frame::cell::tests::{
+    assert_fault, assert_outcome, faults, name, recorded, row, rows,
+};
 use crate::measurement_frame::edits_support::apply;
 use crate::measurement_frame::test_support::{items, members};
 
@@ -40,9 +41,9 @@ fn deep(prefix: &str, levels: usize) -> Text {
 }
 
 /// The script reads values up to the level before `first`, where its interpreter's recursion limit
-/// stops the read; the library reads them up to [`json::MAX_DEPTH`] levels and gives an empty map
-/// past it. Building, reading and dropping a key of a thousand levels takes a stack deeper than a test
-/// thread's, so the reads run on a thread of 256 MiB.
+/// stops the read; the library reads the ten values and the nested eleventh up to
+/// [`READER_BOUND`] levels and gives an empty map past it. Building, reading and dropping a key of a
+/// thousand levels takes a stack deeper than a test thread's, so the reads run on a thread of 256 MiB.
 #[test]
 fn a_key_nested_between_the_recursion_limit_and_the_readers_bound_reads_its_values() {
     let depth = members(recorded().get("identity_depth").expect("the depth rows"));
@@ -70,34 +71,69 @@ fn a_key_nested_between_the_recursion_limit_and_the_readers_bound_reads_its_valu
             .iter()
             .any(|(levels, count)| *levels == first - 1 && *count == IDENTITY.len())
     );
+    let named = members(
+        row("identity_values", "a cell key")
+            .get("values")
+            .expect("values"),
+    )
+    .clone();
     let read = std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(move || {
-            recorded
+            let read: Vec<(usize, usize, Object)> = recorded
                 .iter()
-                .map(|(levels, count)| {
-                    (
-                        *levels,
-                        *count,
-                        identity_values(&deep(&prefix, *levels)).len(),
-                    )
-                })
-                .collect::<Vec<_>>()
+                .map(|(levels, count)| (*levels, *count, identity_values(&deep(&prefix, *levels))))
+                .collect();
+            let deepest = &read
+                .iter()
+                .find(|(levels, _, _)| *levels == READER_BOUND)
+                .expect("a row at the reader's bound")
+                .2;
+            let prefixed = deepest
+                .iter()
+                .zip(named.iter())
+                .take(IDENTITY.len() - 1)
+                .all(|((name, value), (expected, recorded))| name == expected && value == recorded);
+            let nested = deepest.get("n_max").map(nesting);
+            let counts: Vec<_> = read
+                .iter()
+                .map(|(levels, count, values)| (*levels, *count, values.len()))
+                .collect();
+            (counts, prefixed, nested)
         })
         .expect("the reading thread starts")
         .join()
         .expect("the reading thread returns");
+    let (read, prefixed, nested) = read;
+    assert_eq!(json::MAX_DEPTH, READER_BOUND);
+    assert!(prefixed);
+    assert_eq!(nested, Some(READER_BOUND - 1));
     for (levels, script, library) in read {
-        let expected = if levels <= json::MAX_DEPTH {
+        let expected = if levels <= READER_BOUND {
             IDENTITY.len()
         } else {
             0
         };
         assert_eq!(library, expected, "{levels}");
-        if levels < first || levels > json::MAX_DEPTH {
+        if levels < first || levels > READER_BOUND {
             assert_eq!(library, script, "{levels}");
         }
     }
+}
+
+const READER_BOUND: usize = 1000;
+
+fn nesting(value: &Value) -> usize {
+    let mut levels = 0;
+    let mut at = value;
+    while let Value::Array(items) = at {
+        levels += 1;
+        match items.as_slice() {
+            [inner] => at = inner,
+            _ => break,
+        }
+    }
+    levels
 }
 
 fn filled(edits: &Value) -> Result<Object, Refusal> {
@@ -246,7 +282,7 @@ fn a_hardware_entry_with_a_null_platform_row_keeps_the_hardware_label() {
     assert!(matches!(store, Value::String(_)));
 }
 
-const COLUMN_FAULTS: [(&str, &str); 13] = [
+const COLUMN_FAULTS: [(&str, &str); 21] = [
     (
         "a key whose evidence is a list",
         "a cell key's evidence is of type list, which names no key",
@@ -299,9 +335,41 @@ const COLUMN_FAULTS: [(&str, &str); 13] = [
         "frame fields that are a list",
         "a section of the frame's terms is of type list, not an object",
     ),
+    (
+        "a frame without a comparison",
+        "the frame lacks the member comparison",
+    ),
+    (
+        "a comparison without row classes",
+        "the comparison lacks the member row_classes",
+    ),
+    (
+        "comparison cells that are a list",
+        "the comparison's cells is of type list, not an object",
+    ),
+    (
+        "row classes that are a list",
+        "the comparison's row classes is of type list, not an object",
+    ),
+    (
+        "a campaign header that is a list",
+        "the campaign's header is of type list, not an object",
+    ),
+    (
+        "a term that is no object",
+        "a term is of type int, not an object",
+    ),
+    (
+        "a term whose evidence is a number",
+        "a term's evidence is of type int, which cannot hold a value of type str",
+    ),
+    (
+        "a later platform row that is no object",
+        "the manifest's platforms hold no object under platform row 'bad'",
+    ),
 ];
 
-const FRAME_FAULTS: [(&str, &str); 4] = [
+const FRAME_FAULTS: [(&str, &str); 6] = [
     (
         "an envelope that is a list",
         "the frame's envelope is of type list, not an object",
@@ -318,9 +386,17 @@ const FRAME_FAULTS: [(&str, &str); 4] = [
         "a population that is a list",
         "the frame's population is of type list, not an object",
     ),
+    (
+        "a frame that is a list",
+        "the frame is of type list, not an object",
+    ),
+    (
+        "a population that is null",
+        "the frame's population is of type NoneType, not an object",
+    ),
 ];
 
-const HARDWARE_FAULTS: [(&str, &str); 2] = [
+const HARDWARE_FAULTS: [(&str, &str); 3] = [
     (
         "a header without a hardware key",
         "the campaign's header lacks the member iops",
@@ -329,16 +405,11 @@ const HARDWARE_FAULTS: [(&str, &str); 2] = [
         "a platform row that is no object",
         "the manifest's platforms hold no object under platform row 'x86_64-nitro-ebs'",
     ),
+    (
+        "a header that is a list",
+        "the campaign's header is of type list, not an object",
+    ),
 ];
-
-fn assert_fault<T: std::fmt::Debug>(name: &str, got: Result<T, Refusal>, sentence: &str) {
-    let refusal = got.expect_err(name);
-    assert_eq!(
-        (refusal.kind(), refusal.to_string()),
-        (Kind::Fault, sentence.to_string()),
-        "{name}"
-    );
-}
 
 #[test]
 fn each_fault_of_the_columns_and_the_gaps_names_the_value_read() {

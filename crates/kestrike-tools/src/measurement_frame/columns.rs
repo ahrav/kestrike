@@ -1,7 +1,7 @@
 //! The four evidence columns of a receipt, filled from its judged cells, and the gaps a frame and a
 //! campaign header leave open.
 
-use super::cell::{contains, key_of, keys_of, label, member, not_object, platform_problem};
+use super::cell::{contains, key_of, keys_of, label, member, not_object, platform_problem, string};
 use super::vocabulary::{CLASSES, EVIDENCE, IDENTITY};
 use crate::hit_gate::{Refusal, worst};
 use crate::json::{self, Object, Value};
@@ -11,6 +11,7 @@ use crate::text::{Text, text};
 /// `identity_values` maps each name of [`IDENTITY`] to its value in the cell key `key`, in the order
 /// of [`IDENTITY`]. The map is empty if `key` contains a lone surrogate, [`json::parse`] fails, or the
 /// parsed value is anything other than an array of length `IDENTITY.len()`.
+#[must_use = "identity_values only computes the map"]
 pub fn identity_values(key: &Text) -> Object {
     let mut values = Object::new();
     let Some(Ok(Value::Array(named))) = key.to_str().map(json::parse) else {
@@ -26,9 +27,10 @@ pub fn identity_values(key: &Text) -> Object {
 
 /// `columns` returns, for each kind of [`EVIDENCE`] in order, an object of the campaign `header`'s
 /// values of that kind, the column's `label` and its `rows`: for each class, each required
-/// `<name>/<stratum>` of the frame's `comparison.cells` that the column takes, at `unrun`. The first
-/// matching cell of `cells` supplies the row's verdict, and each later one updates it to [`worst`] of
-/// the row's verdict and the cell's.
+/// `<name>/<stratum>` of the frame's `comparison.cells` whose term takes the column's kind and whose
+/// `comparison.row_classes` entry, where it has one, holds the class, at `unrun`. A cell of `cells`
+/// fills a row that reads `unrun` with its verdict, and a row with any other value with [`worst`] of
+/// the two.
 pub fn columns(
     frame: &Value,
     header: &Value,
@@ -49,7 +51,7 @@ pub fn columns(
         };
         let hardware = entry
             .get("evidence")
-            .is_some_and(|kind| equal(kind, &Value::String(Text::from("hardware"))));
+            .is_some_and(|kind| equal(kind, &string("hardware")));
         if let (true, Some(own)) = (hardware, entry.get("header")) {
             let Value::Object(own) = own else {
                 return Err(not_object("a judged cell's header", own));
@@ -76,7 +78,7 @@ pub fn columns(
         column.insert(
             "label",
             if labelled {
-                Value::String(Text::from(label(kind)))
+                string(label(kind))
             } else {
                 Value::Null
             },
@@ -108,10 +110,10 @@ fn unrun(kind: &str, terms: &Object, required: &Value, only: &Value) -> Result<O
     let Value::Object(required) = required else {
         return Err(not_object("the comparison's cells", required));
     };
-    let kind_value = Value::String(Text::from(kind));
+    let kind_value = string(kind);
     let mut rows = Object::new();
     for (class, _) in CLASSES {
-        let class_value = Value::String(Text::from(class));
+        let class_value = string(class);
         let mut keys = Object::new();
         for (name, strata) in required.iter() {
             let term = terms
@@ -141,10 +143,7 @@ fn unrun(kind: &str, terms: &Object, required: &Value, only: &Value) -> Result<O
                 ))
             })?;
             for stratum in strata.iter() {
-                keys.insert(
-                    text!(name, "/", str_of(stratum)),
-                    Value::String(Text::from("unrun")),
-                );
+                keys.insert(text!(name, "/", str_of(stratum)), string("unrun"));
             }
         }
         rows.insert(class, Value::Object(keys));
@@ -173,10 +172,10 @@ fn fill(out: &mut Object, key: &Text, cell: &Value) -> Result<(), Refusal> {
         return Ok(());
     };
     let verdict = member(cell, "verdict", "a judged cell")?;
-    let filled = if equal(held, &Value::String(Text::from("unrun"))) {
+    let filled = if equal(held, &string("unrun")) {
         verdict.clone()
     } else {
-        Value::String(Text::from(worst(&[held.clone(), verdict.clone()])))
+        string(worst(&[held.clone(), verdict.clone()]))
     };
     rows.insert(row, filled);
     Ok(())
