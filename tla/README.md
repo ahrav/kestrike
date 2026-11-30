@@ -762,7 +762,7 @@ moment as well; the rule's closed evidence is the generation change's own
 check. A label write is one step with the read it rests on, and a superseded
 enrollment cannot commit because it has become an old tenure. Sessions are
 outside the model, so `Resume` has no `StaleSession` refusal, and `Attach`
-writes no record: the returning owner's bump, which loses to a decider on one
+writes no record: the returning owner's bump, which races a decider on one
 read version, has no step, and a decider whose read precedes an attach may
 still commit. A root slot changes only by an enrollment's RESET root: a slot
 that turns invalid or unreadable beside a valid one and an operator who clears
