@@ -178,6 +178,7 @@ pub(crate) struct Writes {
     pub(crate) marker_refused_at: Option<usize>,
     pub(crate) unlstat: Option<PathBuf>,
     pub(crate) refused_paths: Vec<PathBuf>,
+    pub(crate) refusals: Rc<Cell<usize>>,
     pub(crate) log: RefCell<Vec<String>>,
     pub(crate) written: RefCell<usize>,
     pub(crate) last: RefCell<Option<PathBuf>>,
@@ -279,6 +280,7 @@ impl Files for Writes {
             .iter()
             .any(|refused| partial(refused) == path)
         {
+            self.refusals.set(self.refusals.get() + 1);
             return Err(io::Error::from_raw_os_error(libc::ENOSPC));
         }
         file.sync_all()

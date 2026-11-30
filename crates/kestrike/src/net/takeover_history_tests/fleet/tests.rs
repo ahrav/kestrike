@@ -521,8 +521,9 @@ fn verdict<'r>(report: &'r Report, name: &str) -> &'r Verdict {
 /// plant alters a run and judged again by its named check, with the credit naming the failure: a second owner of
 /// one of s2's attempts (`TwinTenure`), a generation change with no volume lost (`LossEvidence`), a sweep of s2's
 /// restored set one object short (`RestoredEntryMiss`), s2 ended unserved with no blocker (`SilentBlocker`), a share
-/// built over one owner on a host with two roles (`WholeShare`), one GET of s2 refused (`NeighborRefusal`), no crash
-/// episode (`NoCrashEpisode`) and a skipped sweep (`SkippedSweep`). The scheduled case runs the live profiles
+/// built over one owner on a host with two roles (`WholeShare`), one GET refused by the untouched shard that
+/// receives the first GET of s2's crash episode ([`FIRST_GET_OF_SHARD_3`], `NeighborRefusal`), no crash episode
+/// (`NoCrashEpisode`) and a skipped sweep (`SkippedSweep`). The scheduled case runs the live profiles
 /// ([`hostile_profiles_on`]) on root 1.
 #[test]
 fn each_hostile_profiles_alteration_of_the_legal_report_fails_or_reads_unrun_through_its_named_check()
@@ -637,30 +638,46 @@ fn each_hostile_profiles_alteration_of_the_legal_report_fails_or_reads_unrun_thr
         report.evidence.neighbour_gets.clear();
     };
     let skipped = |report: &mut Report| report.evidence.retention[0].sweeps[1] = None;
-    let unrun: [(Edit, &str, &str); 4] = [
-        (&uncrashed, "volume kept", "no crash episode ran"),
-        (&uncrashed, "settle or blocker", "no crash episode ran"),
+    // Each row ends with the credit's reason, that of the first open verdict in the order `Verdicts::named` lists
+    // the checks: the report with no crash holds three open verdicts, and the volume check's comes first.
+    let unrun: [(Edit, &str, &str, &str); 4] = [
+        (
+            &uncrashed,
+            "volume kept",
+            "no crash episode ran",
+            "no crash episode ran",
+        ),
+        (
+            &uncrashed,
+            "settle or blocker",
+            "no crash episode ran",
+            "no crash episode ran",
+        ),
         (
             &uncrashed,
             "untouched shards",
             "no request reached an untouched shard during a recovery",
+            "no crash episode ran",
         ),
         (
             &skipped,
             "retained set",
             "the retained-set sweep did not run",
+            "the retained-set sweep did not run",
         ),
     ];
-    for (edit, name, why) in unrun {
+    for (edit, name, why, credit) in unrun {
         let report = judged(edit);
         assert_eq!(verdict(&report, name), &Verdict::Unrun(why), "{name}");
-        assert!(matches!(report.credit(), Verdict::Unrun(_)), "{name}");
+        assert_eq!(report.credit(), Verdict::Unrun(credit), "{name}");
     }
 }
 
-/// The live hostile profiles on `root`: each plant fails or reads `Unrun` through its named check, and the credit and
-/// the summary name it.
+/// The live hostile profiles on root 1, the one root whose refusing shard [`FIRST_GET_OF_SHARD_3`] names: any other
+/// root is refused before a run. Each plant fails or reads `Unrun` through its named check, and the credit and the
+/// summary name it.
 pub(super) fn hostile_profiles_on(root: u64) {
+    assert_eq!(root, 1, "FIRST_GET_OF_SHARD_3 is root 1's refusing shard");
     let legal = passing(&Config::six(root));
     let shared = (legal.shards.iter())
         .position(|shard| shard.recoveries[0].share.owners > 1)
@@ -746,30 +763,39 @@ pub(super) fn hostile_profiles_on(root: u64) {
     assert_eq!(verdict(&report, "untouched shards"), &failed);
     assert_eq!(report.credit(), failed);
 
+    // Each row ends with the credit's reason, that of the run's first open verdict.
     let unrun = [
-        (Plant::NoCrashEpisode, "volume kept", "no crash episode ran"),
+        (
+            Plant::NoCrashEpisode,
+            "volume kept",
+            "no crash episode ran",
+            "no crash episode ran",
+        ),
         (
             Plant::NoCrashEpisode,
             "settle or blocker",
+            "no crash episode ran",
             "no crash episode ran",
         ),
         (
             Plant::NoCrashEpisode,
             "untouched shards",
             "no request reached an untouched shard during a recovery",
+            "no crash episode ran",
         ),
         (
             Plant::SkippedSweep,
             "retained set",
             "the retained-set sweep did not run",
+            "the retained-set sweep did not run",
         ),
     ];
-    for (plant, name, why) in unrun {
+    for (plant, name, why, credit) in unrun {
         // The three NoCrashEpisode checks read one run of the process.
         let report = run_shared(&Config::six(root).hostile(plant, 0)).unwrap();
         assert!(report.planted, "{plant:?} took effect");
         assert_eq!(verdict(&report, name), &Verdict::Unrun(why), "{plant:?}");
-        assert!(matches!(report.credit(), Verdict::Unrun(_)));
+        assert_eq!(report.credit(), Verdict::Unrun(credit), "{plant:?}");
         assert!(
             report
                 .summary()
@@ -3148,7 +3174,7 @@ fn a_due_fresh_activation_runs_past_an_earlier_one_that_waits_for_a_slot() {
 /// short tape on root 1, the impaired volume's replay with its short tape on root 1, and the live hostile profiles on
 /// root 1.
 #[test]
-#[ignore = "the restart run on roots 2 and 3, the host loss on root 2, and the host-loss, repair and volume replays and short tapes; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
+#[ignore = "the restart run on roots 2 and 3, the host loss on root 2, the host-loss, repair and volume replays and short tapes, and the live hostile profiles on root 1; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn the_restart_host_loss_and_replay_checks_pass_on_their_scheduled_roots() {
     type Check = (&'static str, u64, fn(u64));
     let checks: [Check; 7] = [
@@ -3322,9 +3348,11 @@ fn a_duty_volume_write_counts_as_a_drop_only_when_it_removes_pairs_of_ended_entr
 
 /// The evidence's volume-record histories hold each committed version of every volume record with its store version,
 /// and only those: an exact write and a timed-out write that committed each add a version, while a timed-out write
-/// that did not commit, a write the store acknowledged without applying it and a write at a stale version add none.
+/// that did not commit, a write the store acknowledged without applying it and a write at a stale version, which the
+/// store refuses on its condition, add none.
 #[test]
 fn the_volume_histories_hold_every_committed_volume_record_write_and_no_other() {
+    use crate::storage::store::Refusal;
     use crate::storage::store::sim::Arm;
     let config = Config::settle(1);
     let fleet = seeded(&config);
@@ -3366,7 +3394,7 @@ fn the_volume_histories_hold_every_committed_volume_record_write_and_no_other() 
     let unapplied = Store::write(&mut store, &key, &exact(version + 2, &fewer));
     assert!(matches!(unapplied, Outcome::Committed(_)), "{unapplied:?}");
     let stale = Store::write(&mut store, &key, &exact(version, &fewer));
-    assert!(!matches!(stale, Outcome::Committed(_)), "{stale:?}");
+    assert_eq!(stale, Outcome::NotCommitted(Refusal::Condition));
     let after = history(&fleet);
     let added: Vec<(u64, VolumeRecord)> = after[seeded.len()..].to_vec();
     assert_eq!(added, [(version + 1, fewer), (version + 2, record)]);
@@ -3553,8 +3581,8 @@ fn the_uncommitted_pairs_plant_fails_only_a_run_whose_credit_binds_a_read_it_alt
 /// the report, to a committed version: the no-fault settle run logs reads of every cell's volume record and passes.
 /// Control: under `UncommittedPairs` (code 97) the first read of s0's volume record returns the record without its
 /// last pair to its caller, on this run a wait step of the driver (`Fleet::unnamed_waits`) and no read of the report,
-/// and logs that record, and the host scenario's outcomes fail `UNCOMMITTED_PAIRS` naming s0's volume, as does the
-/// credit.
+/// and logs that record, the committed version at the read's store version less its last pair, and the host
+/// scenario's outcomes fail `UNCOMMITTED_PAIRS` at s0's shard, its volume and that store version, as does the credit.
 #[test]
 fn a_volume_record_read_that_no_committed_version_holds_fails_the_scenario_by_name() {
     let rule = "a judgment read a volume record that differs from its committed version at the read's store version";
@@ -3581,22 +3609,26 @@ fn a_volume_record_read_that_no_committed_version_holds_fails_the_scenario_by_na
     let committed = versions
         .iter()
         .find(|(version, _)| *version == altered.version);
-    let committed = &committed.expect("the read's committed version").1;
-    assert_eq!(altered.record.pairs.len() + 1, committed.pairs.len());
-    match hosts::expected(&planted) {
-        Verdict::Fail(failed, at) => {
-            assert_eq!(failed, rule);
-            let named = format!("shard 1 volume {} version ", volume.as_str());
-            assert!(at.starts_with(&named), "{at}");
-        }
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(planted.credit().rule(), Some(rule));
+    let mut short = committed.expect("the read's committed version").1.clone();
+    short.pairs.pop().expect("the pair the plant removed");
+    assert_eq!(altered.record, short, "the last pair alone is gone");
+    let at = format!(
+        "shard 1 volume {} version {}",
+        volume.as_str(),
+        altered.version
+    );
+    let failed = Verdict::Fail(rule, at);
+    assert_eq!(hosts::expected(&planted), failed);
+    assert_eq!(planted.credit(), failed);
 }
 
 /// The volume-record cap is judged over every committed version of every volume record: the attach-closed run
-/// passes it, and its evidence altered to hold, for a volume no shard names, a version with a fourth live attach
-/// fails `OVER_ATTACHED` naming that volume and version, while every shard's own peak stays at three.
+/// passes it, and its evidence altered to hold, for a volume no shard names, three versions of which the middle one
+/// alone has a fourth live attach fails `OVER_ATTACHED` naming that volume and that version's store version, which
+/// is not its position in the history, while every shard's own peak stays at three. A run reads each shard's peak
+/// from the same histories, so its report of a fourth live attach on a shard's volume holds that version beside the
+/// shard's peak of four: the evidence altered to hold both, a version after the volume's last and the peak, fails
+/// naming the volume and that version.
 #[test]
 fn a_fourth_live_attach_on_any_committed_volume_version_fails_the_attach_cap() {
     use crate::failover::records::{AttachmentEvent, EventKind, MAX_ATTACHED};
@@ -3611,6 +3643,7 @@ fn a_fourth_live_attach_on_any_committed_volume_version_fails_the_attach_cap() {
     assert_eq!(record.live_hosts().count(), MAX_ATTACHED);
     let spare = crate::failover::records::VolumeId::new("vol-0f000000000000bbb").unwrap();
     record.volume = spare;
+    let under = record.clone();
     let template = *(record.events.iter())
         .find(|event| event.kind == EventKind::Attach)
         .unwrap();
@@ -3621,10 +3654,8 @@ fn a_fourth_live_attach_on_any_committed_volume_version_fails_the_attach_cap() {
     });
     record.next += 1;
     assert_eq!(record.live_hosts().count(), MAX_ATTACHED + 1);
-    crowded
-        .evidence
-        .volume_histories
-        .push((spare, vec![(1, record)]));
+    let versions = vec![(1, under.clone()), (5, record), (6, under)];
+    crowded.evidence.volume_histories.push((spare, versions));
     assert!(
         crowded
             .evidence
@@ -3632,25 +3663,55 @@ fn a_fourth_live_attach_on_any_committed_volume_version_fails_the_attach_cap() {
             .iter()
             .all(|(_, peak)| *peak <= MAX_ATTACHED)
     );
-    let at = format!("volume {} version 1 holds 4", spare.as_str());
+    let at = format!("volume {} version 5 holds 4", spare.as_str());
     assert_eq!(
         hosts::expected(&crowded),
+        Verdict::Fail(hosts::OVER_ATTACHED, at)
+    );
+    let mut reported = closed.clone();
+    let (_, mut fourth) = most.clone();
+    let volume = fourth.volume;
+    fourth.events.push(AttachmentEvent {
+        seq: fourth.next,
+        host: Host::new(9_999).unwrap(),
+        ..template
+    });
+    fourth.next += 1;
+    let histories = &mut reported.evidence.volume_histories;
+    let history = histories.iter_mut().find(|(of, _)| *of == volume);
+    let versions = &mut history.expect("the volume's history").1;
+    let next = versions.last().expect("a committed version").0 + 1;
+    versions.push((next, fourth));
+    let cell = (closed.shards.iter()).position(|cell| cell.placement.volume == volume);
+    let cell = cell.expect("the shard on the volume");
+    let peak = oracles::most_attached(&reported.evidence.volume_histories, volume);
+    reported.evidence.attached[cell].1 = peak;
+    assert_eq!(
+        reported.evidence.attached[cell],
+        (closed.shards[cell].placement.shard, MAX_ATTACHED + 1)
+    );
+    let at = format!("volume {} version {next} holds 4", volume.as_str());
+    assert_eq!(
+        hosts::expected(&reported),
         Verdict::Fail(hosts::OVER_ATTACHED, at)
     );
 }
 
 /// The attach-closed witness binds the committed end to a host an `End` step of the loop named for the shard: s2's
-/// history cut at the version that ends the attach, with the ended entry given in every version to a host no `End`
-/// step names, reads the witness `Unrun`, though the log holds the shard's `End` steps and a committed version ends
-/// an attach in place.
+/// whole history with the reclaimed entry and its pair given in every version to a host no step of the loop names
+/// reads the witness `Unrun`. The commit side holds for that host, the seeded third attach: the history ends its
+/// attach in place, drops its pair and marks its entry `Gone`. The log holds the shard's `End`, `Detach` and
+/// `ReleaseAttach` steps under the host the run reclaimed, which ends no attach in the altered history.
 #[test]
 fn the_attach_closed_witness_needs_the_committed_end_of_a_host_the_loop_ended() {
+    use super::reconcile::Reclaim;
     use crate::failover::records::EventKind;
     let closed = passing(&Config::attach_closed(1));
     assert_eq!(hosts::expected(&closed), Verdict::Pass);
     let volume = closed.shards[hosts::ATTACH_CELL].placement.volume;
     let at = (closed.evidence.volume_histories.iter()).position(|(of, _)| *of == volume);
     let at = at.expect("s2's volume history");
+    let (_, records) = &closed.evidence.histories[hosts::ATTACH_CELL];
     let mut foreign = closed.clone();
     let versions = &mut foreign.evidence.volume_histories[at].1;
     let ended = |record: &VolumeRecord| {
@@ -3659,7 +3720,6 @@ fn the_attach_closed_witness_needs_the_committed_end_of_a_host_the_loop_ended() 
     };
     let ending = (versions.iter()).position(|(_, record)| ended(record).is_some());
     let ending = ending.expect("the version that ends the attach");
-    versions.truncate(ending + 1);
     let reclaimed = ended(&versions[ending].1).expect("the ended entry");
     let (host, seq) = {
         let event = &versions[ending].1.events[reclaimed];
@@ -3670,9 +3730,23 @@ fn the_attach_closed_witness_needs_the_committed_end_of_a_host_the_loop_ended() 
     for (_, record) in versions.iter_mut() {
         let own = record.events.iter_mut().filter(|event| event.host == host);
         own.for_each(|event| event.host = stranger);
+        let own = record.pairs.iter_mut().filter(|pair| pair.host == host);
+        own.for_each(|pair| pair.host = stranger);
     }
-    assert_eq!(versions[ending - 1].1.live(stranger), Some(seq));
-    assert_eq!(versions[ending].1.live(stranger), None);
+    assert_eq!(oracles::third_attach(versions, &records[0]), Some(stranger));
+    assert!(oracles::attach_ended(versions, stranger));
+    assert!(oracles::ended_pair_dropped(versions, stranger));
+    assert!(oracles::ended_entry_gone(versions, stranger));
+    assert!(!oracles::attach_ended(versions, host));
+    let shard = hosts::ATTACH_CELL as u32 + 1;
+    let logged = &foreign.recon.reclaims;
+    let own: Vec<Reclaim> = (logged.iter())
+        .filter(|&&(of, _, by)| (of, by) == (shard, host.get()))
+        .map(|&(_, phase, _)| phase)
+        .collect();
+    assert_eq!(own, [Reclaim::End, Reclaim::Detach, Reclaim::Release]);
+    let unnamed = logged.iter().all(|&(_, _, by)| by != stranger.get());
+    assert!(unnamed, "no step of the loop names the stranger");
     // The reads of the versions the edit changed would fail their binding first; the edit judges the witness alone.
     foreign.evidence.pair_reads.clear();
     let unrun = Verdict::Unrun("witness attach-reclaimed missing");
@@ -3793,10 +3867,11 @@ fn control_another_hosts_in_place_end_under_h1s_end_log_fails_the_attach_closed_
 
 /// The attach-closed witness reads the committed history of s2's volume and the loop's log, both bound to the host
 /// of the third attach, H1: the run's history ends H1's live attach in place and the loop logs its `End` of H1. The
-/// same versions with that entry detached, force-detached or gone instead end none; an owner or standby attach the
-/// loss ends later is no third attach; the report altered to that history up to the version before the one that
-/// ends it reads the witness `Unrun`, though the loop's log still holds its `End` step; and the report whose loop
-/// logs the `End` under another host reads it `Unrun` too.
+/// same versions with that entry detached, force-detached or gone instead, with it removed, or with H1's ended entry
+/// at another sequence number end none; an owner or standby attach the loss ends later is no third attach; the
+/// report altered to that history up to the version before the one that ends it reads the witness `Unrun`, though
+/// the loop's log still holds its `End` step; and the report whose loop logs the `End` under another host reads it
+/// `Unrun` too.
 #[test]
 fn the_attach_closed_witness_needs_a_committed_version_that_ends_the_third_attach() {
     use crate::failover::records::{EventKind, Host, VolumeRecord};
@@ -3832,6 +3907,29 @@ fn the_attach_closed_witness_needs_a_committed_version_that_ends_the_third_attac
         ended.for_each(|event| event.kind = kind);
         assert!(!oracles::attach_ended(&other, h1), "{kind:?}");
     }
+    let ended = |event: &crate::failover::records::AttachmentEvent| {
+        event.kind == EventKind::Ended && event.host == h1
+    };
+    // The ending version with H1's entry removed ends no attach of H1.
+    let mut removed = versions[..=ending].to_vec();
+    removed[ending].1.events.retain(|event| !ended(event));
+    assert!(!oracles::attach_ended(&removed, h1), "a removed entry");
+    // The ending version with H1's ended entry and its pair at the record's next sequence number, the live entry's
+    // number retired, ends no attach of H1.
+    let mut renumbered = versions[..=ending].to_vec();
+    let last = &mut renumbered[ending].1;
+    let own = last.events.iter().position(ended);
+    let mut entry = last.events.remove(own.expect("H1's ended entry"));
+    let pinned = last.pairs.iter_mut();
+    (pinned.filter(|pair| pair.host == h1 && pair.attach == entry.seq))
+        .for_each(|pair| pair.attach = last.next);
+    entry.seq = last.next;
+    last.events.push(entry);
+    last.next += 1;
+    assert!(
+        !oracles::attach_ended(&renumbered, h1),
+        "another sequence number"
+    );
     versions.truncate(ending);
     assert!(!oracles::attach_ended(versions, h1));
     // The reads of the versions the edit removed would fail their binding first; the edit judges the witness alone.

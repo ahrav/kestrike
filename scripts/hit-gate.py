@@ -259,8 +259,13 @@ def read_file(path, what, limit=None):
 
 def read_open(descriptor, path, what, limit=None):
     """The bytes of the regular file open on `descriptor`, read as `read_file` reads them, its refusals naming `what`
-    and `path`. The descriptor is closed once, on return and on every refusal or exception: the handle that reads it
-    leaves it open, so an exception raised while that handle is made or dropped reaches the caller as itself. A close
+    and `path`. A call whose own frame stands below the recursion limit closes the descriptor once, on return, on
+    every refusal and on every exception raised inside its `try`: the handle that reads it leaves it open, so an
+    exception raised while that handle is made or dropped reaches the caller as itself. An exception that a signal
+    handler raises in this frame outside that `try` leaves the descriptor open: before the `try` is entered, and in
+    the `finally` before `os.close` is called. A call whose own frame stands at the limit, the last depth
+    admitted, which `sys.getrecursionlimit()` returns, leaves the descriptor open on CPython 3.9.25: each call that
+    frame makes is refused, the close as the `os.fstat` before it, and the RecursionError reaches the caller. A close
     that fails changes no outcome, since the descriptor was only read."""
     if limit is None:
         limit = READ_LIMIT

@@ -21,28 +21,80 @@ compiler's lexer yields them, outside comments, literals and test-only
 elements: an ordering is `Ordering`, `::` and a variant, each name compared
 with its `r#` dropped, and its call is the parenthesis group that directly
 holds it, its method the identifier behind a `.` before the group. Fence
-calls are matched outside comments and literals. A
-fence call is a call of a path, a leading `::` included, whose last
-segment holds `fence`, declarations and definitions
-aside. An `r#` directly before the fence name, with `::` before it, is
-part of the name. A strict or reserved keyword other than `crate`,
-`self`, `super` and `Self` that begins the path and has `::` after it is
-no segment, so the call starts at that `::`. A hook of `HOOKS` mentioned as `S::NAME` is excluded by name while
-the file holds at least one definition of it with a body and every such
-body is empty; the rule reads only that file. An ordering passed directly
-to a fence call belongs to the fence; an ordering nested deeper in the
-fence's arguments is a site of its own. A scoped file's production text
-spells each ordering variant as part of an `Ordering::` path and names
-each fence path only in a path call whose callee the matcher delimits
-whole, a macro fragment, or a forwarder invocation
-`name!(<type>, std::sync::atomic::fence);`. Each `$fence` call sits in
-the body of a `macro_rules!` that is one arm
-`($name:ty, $fence:path) => {..}`. That macro's production invocations, at
-least one, all pass `std::sync::atomic::fence`, lie among no other macro's
-tokens and follow the definition with only blank text between, so each
-invocation expands that arm; no other macro receives the std fence. This
-binds each forwarder's source text to the std fence; the type argument
-stays free.
+calls are read from the same tokens. A fence name is an identifier whose
+name, its `r#` dropped, holds `fence`; a lifetime or a label is none. A
+fence name behind `fn`, or behind `fn $`, is a declaration or a
+definition and no site, one behind `$` and before `:` a matcher's
+fragment, and a hook of `HOOKS` called as `S::NAME` whose path the
+matcher delimits (no `$` stands before its first segment) is no site
+while the file defines that hook with at least one body and every such
+body holds no token but doc comments; a hook's body is the brace group
+directly behind `fn`, the name, a closed generic list where one follows
+and the parameter group, or the first brace group behind a return type
+or a `where` clause that follows them, outside angle signs and
+other than a macro's input `name!{..}`, before a `;`, so `fn NAME();`,
+`stringify!(fn NAME)` and `stringify!(fn NAME, {})` define none. An
+`fn NAME` among the tokens of a macro invocation or of a matcher, the
+group directly before an arm's `=>` in a `macro_rules!` definition, or
+one whose parameter group or whose header's end the reader cannot find,
+as in `fn NAME $params {..}` and `fn NAME() $body fn other() {}`, ends
+the exemption for that hook in the file, so
+each `S::NAME` call of the file is a site. A
+fence name before a parenthesis group is a call. Its path runs back over
+`::`, names, raw ones included, a turbofish, generic arguments behind a
+name, a `$` directly before the fence name, a leading `::` and a leading
+qualified group `<..>`. A
+strict or reserved keyword other than `crate`, `self`, `super` and
+`Self`, or `_`, written without `r#` before a rooted `::` is no
+segment, so the call starts at that `::`. A leading `<` opens a qualified
+group where the angle rules below read a qualified path: where an operand
+may start, which also holds behind a label that follows `break`, behind
+an outer or inner attribute, behind a doc comment and behind a brace
+group that ends a statement of a statement list (the file's top level or
+a brace group other than a macro's input): a block, a `loop`'s block,
+the body of an `if` with its `else` chain, of a `match`, a `while` or a
+`for`, which is the first brace group of the header behind a name, a
+literal, a group, `?`, `..`, `_` behind `as` or a turbofish's `>`, and
+outside a `let` or `for` pattern, an `if`, `match`, `while`, `for` or
+`loop` inside the header being one operand read to its last block, an
+item's body, or a braced macro invocation, its path plain, rooted or
+behind `$crate`, at a statement's start. Inside a macro's input,
+`name!{..}` where the name is no plain keyword, and inside parentheses
+and brackets, a block is an operand. A call whose path starts at `<` or
+at a rooted `::`, in a flow statement whose header holds brace groups
+and none of them reads as its body, is a callee the matcher cannot
+delimit. So is a call, in any group, whose path starts at a `<` directly
+behind a brace group, or at a rooted `::` behind an angle list whose `<`
+stands directly behind a brace group.
+In each of these places a leading `<` opens a qualified group
+only where its `>` has `::` behind it. Any other
+leading angle group is a comparison or a shift, and
+the path starts at the rooted `::` behind it. The site spans from the
+path's first token to the call's closing bracket and a `;` whose token
+starts where that bracket ends. A `.` before the path makes a fence
+called as a method; a `$` directly before the path or before its leading
+keyword, and a name directly before the path, make a callee the matcher
+cannot delimit. An ordering passed directly to a fence call belongs to
+the fence; an ordering nested deeper in the fence's arguments is a site
+of its own. A scoped file's production text spells each ordering variant
+as part of an `Ordering::` path and names each fence path only in a path
+call whose callee the matcher delimits, a matcher's fragment, or a
+forwarder invocation `name!(<type>, std::sync::atomic::fence);` whose
+type holds names, `::`, `:`, `<` and `>`. Each `$fence` call, a fence
+call whose path starts with a `$` directly before a fence name, sits in
+the brace group of a `macro_rules!` definition that is one arm
+`($name:ty, $fence:path) => {..}` and an optional `;`. That macro's
+production invocations, at least one, all pass
+`std::sync::atomic::fence`, lie in no other invocation's or
+definition's group and follow the definition in its group with no token
+between; no other macro receives the std fence. Macro names compare by
+their ASCII form, `K` for U+212A. Where a forwarder's name and another
+macro's name differ and neither has an ASCII form, the reading draws a
+defect that names both and joins neither: the compiler joins such names
+by NFC, and the check holds no normalizer. The check reads source
+spelling and placement; it does not
+resolve the macro. This binds each forwarder's source text to the std
+fence; the type argument stays free.
 
 A step is one level of weakening: `SeqCst` goes to `Acquire` for a `load`,
 `Release` for a `store` and `AcqRel` for an `rmw`; `AcqRel` goes to
@@ -78,7 +130,9 @@ than `::`, `for` or a name, and at the group's end, and its `<` is then an
 operator. A `|` where an operand may start, judged in front of the outer attributes (`#[..]`) directly
 before it, and outside a pattern (from `let` or a loop's `for` to the next comma or an `=` other than that of `..=`),
 opens a closure's parameter list, which the next
-`|` of the group closes, `||` being an empty one; where `->` follows the
+`|` of the group closes where no `=>`, `;` or `if` of the group stands
+between the two, `||` being an empty one; a `|` with no such closing `|`
+is an operator; where `->` follows the
 list, the return type passes over each angle list whole to the first `{..}` group, the closure's body,
 or to the closing `|` where a list ends unclosed; no comma among
 them splits an argument. Every other `|` is an operator, and `||` behind
@@ -302,7 +356,17 @@ around it, holds a character outside letters, numbers and `_`, or U+212A.
   directly follow, or a macro that receives `std::sync::atomic::fence`
   and holds no `$fence` call;
 - `scope file`: a scoped file or a model source that is no Rust, once for
-  each file, with its line and the token reader's reason; a production file the kernel package includes by `#[path]`
+  each file, with its line and the token reader's reason; a scoped file,
+  or a module file read for its live declarations, that the token reader
+  and the test-only reading lex differently, once,
+  with the line of the first span or token that differs, or whose first
+  `#!` line, which the token reader drops, the test-only reading blanks or
+  cuts, at line 1 ahead of any other difference, or a span of the
+  test-only reading crosses, at line 1 where no other difference stands;
+  a quoted literal differs where no span of the test-only reading equals
+  its range from its quote or raw opener through its closing quote and
+  hashes;
+  a production file the kernel package includes by `#[path]`
   from any of its Rust sources, one named `.rs` included, that `files` lacks, a listed file the package does not include as
   production, a listed file that cannot be read, a file the package
   includes from outside the repository, an included file that no module
@@ -527,8 +591,18 @@ repository's own objects, with replace entries off.
 It refuses a copy whose
 catalog `check` refuses, with the crate sources walked in the copy, or
 whose workflow names no `STABLE`, `NIGHTLY` or `LOOM` pin, bare or in
-matched quotes. It refuses a planted file whose bytes a text restore cannot
-reproduce, such as CR LF line endings. It reads the merged Cargo
+matched quotes. From that check on, the catalog, the GenMC declaration
+the run keeps, each scoped file's text and digest and the model source of
+each loom test of a `kill` or an `unrun` entry are those `check` read in
+the copy, each from the one read of its path: a file that changes in the
+copy behind the check changes none of them. The run still reads the copy
+by name where it compares each scoped file with that digest, lists the
+kernel package, looks up the model of a loom test `check` held to none,
+and judges a GenMC case, whose judge reads the declaration's package, the
+kernel file and the declared files in the copy. It refuses scoped files
+whose bytes differ from the bytes `check` read, and a planted file whose
+bytes a text restore cannot reproduce, such as CR LF line endings. It
+reads the merged Cargo
 configuration with `cargo +NIGHTLY config get` in the copy, and in the
 kernel package when a GenMC case is selected, and refuses an entry the
 GenMC judge's `check_config` refuses, a `LOOM_*` environment entry when a

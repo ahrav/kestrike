@@ -904,6 +904,59 @@ pub(super) fn scheduled_controls_on(root: u64) {
     assert_eq!(judged(&report), Some(oracles::TAKEOVER_UNRECOVERED));
 }
 
+/// The Report the `DeviceAhead` plant logs after a refused incarnation carries that incarnation's pair, as each
+/// command its own device double logged does. s3's reservation table shows a foreign pair holding, so H3's restart
+/// issues its Report #1 and refuses; the plant then logs one more Report, and the tally by issuing pair counts both
+/// for H3's pair. An incarnation of s3's named standby that ends unread logs the plant's Report under the standby's
+/// pair, and the table holds an issuer for each logged command.
+#[test]
+fn the_report_logged_after_a_refused_incarnation_carries_the_incarnations_pair() {
+    use crate::failover::fresh::tests::registrant;
+    const AT: usize = hosts::FAULTED;
+    let config = Config::restart(1, Cell::Outage).hostile(Plant::DeviceAhead, 0);
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    fleet.start_hosts();
+    let _inline = Inline::set();
+    let (member, pair) = (fleet.cells[AT].placement.owner, fleet.cells[AT].pair);
+    let foreign = fleet.cells[(AT + 1) % fleet.cells.len()].pair;
+    fleet.cells[AT].world.reservation.borrow_mut().entries =
+        vec![registrant(foreign, 1, true), registrant(pair, 2, false)];
+
+    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let pools = [Pools::new(&grounds[0])];
+    let mut slots = Slots {
+        grounds: &grounds,
+        pools: &pools,
+        members: vec![member],
+        used: vec![false],
+    };
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let restarted = fleet.restart_by(&mut live, &mut slots, (AT, false, false), member);
+    assert!(matches!(restarted, Ok(super::volumes::Restarted::Held)));
+    assert_eq!(fleet.cells[AT].blockers, ["NotHolding"]);
+    assert!(fleet.planted, "the plant logged its Report");
+
+    let table = std::rc::Rc::clone(&fleet.cells[AT].world.reservation);
+    let logged = super::owners::commands_since(&table, 0);
+    assert_eq!(logged, ["report", "report"], "Report #1, then the plant's");
+    assert_eq!(table.borrow().reports_by(pair), 2);
+
+    let (standby, standby_pair) = (
+        fleet.cells[AT].placement.standby,
+        fleet.cells[AT].standby_pair,
+    );
+    assert_ne!(standby_pair, pair);
+    let start = fleet.restart_start((AT, standby), false);
+    let closed = fleet.restart_close(AT, start);
+    let unread = Ending::Unread {
+        store: StoreClass::Unavailable,
+    };
+    fleet.restart_end(AT, closed, unread);
+    assert_eq!(table.borrow().reports_by(standby_pair), 1);
+    assert_eq!(table.borrow().issuers, [pair, pair, standby_pair]);
+}
+
 #[test]
 fn each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event() {
     let texts = [

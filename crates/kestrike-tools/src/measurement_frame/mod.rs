@@ -6,9 +6,13 @@ mod comparison;
 pub(crate) mod edits_support;
 mod floors;
 mod gates;
+mod level;
 mod lister;
 mod log;
 mod manifest;
+mod numbers;
+#[cfg(test)]
+pub(crate) mod numbers_support;
 mod patterns;
 mod policy;
 mod records;
@@ -29,9 +33,14 @@ pub use crate::hit_gate::{Kind, Refusal};
 pub use comparison::check_comparison;
 pub use floors::floor_kind;
 pub use gates::parent_gates;
+pub use level::{level, wilson};
 pub use lister::{Declaration, rust_declarations};
 pub use log::check_log;
 pub use manifest::{Roots, manifest_roots};
+pub use numbers::{
+    Contrast, Observation, Ranks, block_contrast, finite, observation, order_bound, order_rank,
+    ranks, term_drift, tolerance_of,
+};
 pub use patterns::{BytesPattern, COMMIT, DECLARATION, PATHED, Pattern, SNAKE, TICKET, VARIANT};
 pub use policy::{check_policy, outcome};
 pub use records::{

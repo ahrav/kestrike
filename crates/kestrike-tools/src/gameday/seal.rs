@@ -1,11 +1,12 @@
 //! `injection/collected.json` must name every collected file, `coverage.json`, and every present mark
-//! except a restoration whose time ends no observation, must name only files that stand, and must hold
-//! the SHA-256 of every collected file, every sealed mark, and `coverage.json`.
+//! except a restoration dated at or after the run window's end plus `clock_error_seconds`, must name
+//! only files that stand, and must hold the SHA-256 of every collected file, every sealed mark, and
+//! `coverage.json`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::constants::MARKS;
-use super::order::ends_observation;
+use super::package::number;
 use super::refusal::{Refusal, need, said};
 use super::schema::{checked_field, checked_member, checked_object, checked_text};
 use crate::json::{Object, Value};
@@ -15,15 +16,17 @@ use crate::text::Text;
 const RESTORATION: &str = "injection/restoration.json";
 
 /// `observed` identifies the collected files in `files`; `values` holds each file parsed. A restoration
-/// that ends no observation ([`ends_observation`]) may stand unsealed, since the restore may run after
-/// the seal.
+/// may stand unsealed when its time less the package's `clock_error_seconds` is at or after the run
+/// window's end, since the restore may run after the seal. `check_seal` refuses an unsealed restoration
+/// dated earlier.
 ///
 /// # Errors
 ///
 /// `check_seal` returns the first refusal, in this order: for each collected file and `coverage.json`
 /// in sorted order, `injection/collected.json seals no <rel>`; for each sealed name in sorted order,
 /// `injection/collected.json seals <rel>, which is missing`; for each unsealed mark in the layout's
-/// order, a refusal unless it is a restoration that ends no observation; then for each collected file
+/// order, a refusal of each mark before `injection/restoration.json` and of a restoration whose time
+/// less `clock_error_seconds` is before the run window's end; then for each collected file
 /// in sorted order, each sealed mark in the layout's order and `coverage.json`,
 /// `<rel> differs from the bytes injection/collected.json seals: it holds SHA-256 <held>, the seal
 /// <digest>`.
@@ -31,7 +34,8 @@ const RESTORATION: &str = "injection/restoration.json";
 /// # Panics
 ///
 /// `check_seal` panics if `values` lacks `injection/collected.json` or if it reaches a present,
-/// unsealed `injection/restoration.json` that `values` lacks.
+/// unsealed `injection/restoration.json` that `values` lacks, whose `time` is no finite JSON number, or
+/// whose package lacks its run window's end or `clock_error_seconds`.
 pub(super) fn check_seal(
     p: &Object,
     values: &BTreeMap<Text, Value>,
@@ -72,15 +76,16 @@ pub(super) fn check_seal(
         })?;
         let restoration = values.get(&rel).expect("a mark that stands is parsed");
         let at = checked_field(restoration, "time");
-        need(!ends_observation(p, Some(at)), || {
-            let end = checked_field(checked_member(p, "run"), "end");
+        let end = checked_field(checked_member(p, "run"), "end");
+        let error = number(checked_member(p, "clock_error_seconds"));
+        need(&number(at) - &error >= number(end), || {
             said!(
                 rel,
                 " stands unsealed and dates ",
                 repr(at),
                 ", less than the clock error after the run window's end ",
                 repr(end),
-                ", so it may end observation",
+                ", so the seal must name it",
             )
         })?;
     }
