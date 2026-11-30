@@ -1,4 +1,3 @@
-use std::ffi::CStr;
 use std::sync::LazyLock;
 
 use super::*;
@@ -6,6 +5,7 @@ use crate::decimal::Decimal;
 use crate::heap::asked;
 use crate::hit_gate::Kind;
 use crate::json::{self, Integer};
+use crate::measurement_frame::numbers_support::{Comparison, comparison, fewest, meets, release};
 use crate::measurement_frame::vocabulary::FAMILY;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
@@ -84,53 +84,6 @@ fn fault<T: std::fmt::Debug>(result: Result<T, Refusal>) -> Text {
     let refusal = result.expect_err("a fault");
     assert_eq!(refusal.kind(), Kind::Fault);
     refusal.sentence().clone()
-}
-
-/// How a case compares a recorded value of `tolerance_of` with the value of the running host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Comparison {
-    Bits,
-    OneUnit,
-}
-
-pub(crate) fn comparison(first: &Value) -> Comparison {
-    let recorded = object(first);
-    let machine = word(recorded.get("machine").expect("the machine is recorded"));
-    let library = row(recorded.get("libc").expect("the C library is recorded"));
-    let [name, release] = library else {
-        panic!("the C library is a name and a release, not {library:?}");
-    };
-    if machine == std::env::consts::ARCH && word(name) == "glibc" && running(word(release)) {
-        Comparison::Bits
-    } else {
-        Comparison::OneUnit
-    }
-}
-
-#[cfg(target_env = "gnu")]
-fn release() -> Option<&'static [u8]> {
-    // SAFETY: `gnu_get_libc_version` has no precondition and returns a pointer to a static
-    // NUL-terminated string, which `CStr::from_ptr` may read for the process's life.
-    let running = unsafe { CStr::from_ptr(libc::gnu_get_libc_version()) };
-    Some(running.to_bytes())
-}
-
-#[cfg(not(target_env = "gnu"))]
-fn release() -> Option<&'static [u8]> {
-    None
-}
-
-fn running(release_of_record: &str) -> bool {
-    release() == Some(release_of_record.as_bytes())
-}
-
-const ONE_UNIT: u64 = 1;
-
-fn meets(expected: Option<u64>, got: Option<f64>, arm: Comparison) -> bool {
-    match (expected, read(got), arm) {
-        (Some(expected), Some(got), Comparison::OneUnit) => expected.abs_diff(got) <= ONE_UNIT,
-        (expected, got, _) => expected == got,
-    }
 }
 
 #[test]
@@ -372,12 +325,6 @@ fn censoring_bounds_only_the_side_its_censoring_keeps() {
         arms[2].1 = value;
         assert_eq!(contrast(&arms), None, "{value}");
     }
-}
-
-fn fewest(tail: f64) -> u64 {
-    (1..4097)
-        .find(|&n| (0..n).fold(1.0f64, |power, _| power / 2.0) <= tail)
-        .expect("a count to 4096 serves")
 }
 
 fn whole(value: u64) -> Decimal {

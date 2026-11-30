@@ -8,6 +8,8 @@ mod floors;
 mod lister;
 mod log;
 mod numbers;
+#[cfg(test)]
+pub(crate) mod numbers_support;
 mod patterns;
 mod policy;
 mod records;
