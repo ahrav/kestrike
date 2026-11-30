@@ -370,6 +370,24 @@ fn non_utf8_paths_and_valid_requests_pass_argument_validation() {
             "--state-dir".as_ref(),
             state.as_os_str(),
         ],
+        vec![
+            "--wc-manifest".as_ref(),
+            manifest.as_os_str(),
+            "--volume".as_ref(),
+            "vol-0123456789abcdef01".as_ref(),
+            "--state-dir".as_ref(),
+            state.as_os_str(),
+        ],
+        vec![
+            "--wc-manifest".as_ref(),
+            manifest.as_os_str(),
+            "--volume".as_ref(),
+            "vol-0123456789ABCDEF0".as_ref(),
+            "--kind".as_ref(),
+            "hdd".as_ref(),
+            "--state-dir".as_ref(),
+            state.as_os_str(),
+        ],
     ] {
         let output = bind(&args);
         let stderr = String::from_utf8_lossy(&output.stderr);
