@@ -6,6 +6,7 @@ use crate::hook::members::{Members, link_inputs, verus_sources};
 use crate::hook::reads::spans;
 use crate::hook::table::{Check, Held, LAUNCHER, ORDER, checks_for};
 use crate::hook::{Plan, account_number, ignored_tests, record_values, shown};
+use crate::restart::{Start, started_again};
 use crate::rust_text::FUNCTION;
 use crate::text::Text;
 
@@ -533,7 +534,7 @@ const PLAN_ROLE: &str = "KESTRIKE_HOOK_PLAN_ROLE";
 #[test]
 fn a_plan_holds_the_push_environment_and_debug_leaves_it_out() {
     const MARK: &str = "a-value-the-plan-holds";
-    if std::env::var_os(PLAN_ROLE).is_some() {
+    if let Some(place) = started_again(PLAN_ROLE) {
         let plan =
             Plan::new(OsStr::new(""), || Ok(())).expect("an empty destination reads no remote");
         let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
@@ -541,7 +542,7 @@ fn a_plan_holds_the_push_environment_and_debug_leaves_it_out() {
             plan.environ(),
             &vec![
                 pair("A", MARK),
-                pair(PLAN_ROLE, "1"),
+                (OsString::from(PLAN_ROLE), place.into_os_string()),
                 pair("GIT_NO_REPLACE_OBJECTS", "1"),
             ]
         );
@@ -554,15 +555,15 @@ fn a_plan_holds_the_push_environment_and_debug_leaves_it_out() {
         .split_once("::")
         .expect("the module lies under the crate");
     let name = format!("{module}::a_plan_holds_the_push_environment_and_debug_leaves_it_out");
-    let output = Command::new(std::env::current_exe().expect("the test executable"))
+    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+    command
         .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
         .env_clear()
         .env("A", MARK)
         .env("GIT_GLOB_PATHSPECS", "1")
-        .env(PLAN_ROLE, "1")
-        .stdin(Stdio::null())
-        .output()
-        .expect("the role starts");
+        .stdin(Stdio::null());
+    let start = Start::of(&mut command, PLAN_ROLE);
+    let output = command.output().expect("the role starts");
     let shown = format!(
         "{}\n{}{}",
         output.status,
@@ -571,4 +572,5 @@ fn a_plan_holds_the_push_environment_and_debug_leaves_it_out() {
     );
     assert!(output.status.success(), "{shown}");
     assert!(shown.contains("1 passed"), "{shown}");
+    start.expect_taken();
 }

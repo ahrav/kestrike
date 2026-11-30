@@ -517,8 +517,8 @@ fn orphaned_stand_ins() {
     orphaned(&row(&place, "late"), true);
 }
 
-/// Whether this process is the one a case started for `name` alone: [`WINDOW`] holds the name, and the
-/// arguments run that test and no other.
+/// Whether this process claimed the start token that [`STARTED`] names.
+/// A claiming process panics unless [`WINDOW`] holds `name` and its arguments hold `--exact` and `name`.
 fn plays(name: &str) -> bool {
     if started_again(STARTED).is_none() {
         return false;

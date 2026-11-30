@@ -10,6 +10,7 @@ use crate::process::tests::{Member, WATCH_BEGINS, group_script};
 use crate::process::{
     GroupStopped, INTERRUPT, Interrupt, Leader, install_handlers, leader_left_within,
 };
+use crate::restart::{Start, started_again};
 use crate::tools::weaken_orderings::halt::Halt;
 
 /// `watched` begins the watch of the worker of the [`group`] whose marker directory is `marker`, once
@@ -50,6 +51,7 @@ fn wait_for(path: &Path) {
 }
 
 const ROLE: &str = "KESTRIKE_WEAKEN_EXECUTE_ROLE";
+const STARTED: &str = "KESTRIKE_WEAKEN_EXECUTE_STARTED";
 
 /// A run whose handlers stand gets SIGTERM while its test runs; the test's group is stopped before the
 /// run ends, so no process of it stays, its worker that ignores SIGTERM included. The run is this test
@@ -57,7 +59,8 @@ const ROLE: &str = "KESTRIKE_WEAKEN_EXECUTE_ROLE";
 /// prints the start of a result line there and the role exits before the line ends.
 #[test]
 fn an_interrupted_command_leaves_no_process_behind() {
-    if let Some(marker) = std::env::var_os(ROLE) {
+    if started_again(STARTED).is_some() {
+        let marker = std::env::var_os(ROLE).expect("the role is given a directory");
         let marker = PathBuf::from(marker);
         install_handlers().expect("the handlers stand");
         let argv = group(&marker, false);
@@ -82,12 +85,13 @@ fn an_interrupted_command_leaves_no_process_behind() {
         .to_owned()
         + "::an_interrupted_command_leaves_no_process_behind";
     let started = Instant::now();
-    let mut child = Command::new(std::env::current_exe().expect("the test executable"))
+    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+    command
         .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
         .env(ROLE, &scratch.0)
-        .stdout(Stdio::null())
-        .spawn()
-        .expect("the role starts");
+        .stdout(Stdio::null());
+    let token = Start::of(&mut command, STARTED);
+    let mut child = command.spawn().expect("the role starts");
     wait_for(&scratch.0.join("leader"));
     let pid = read(&scratch.0.join("leader"));
     let (leader, worker) = (
@@ -113,6 +117,7 @@ fn an_interrupted_command_leaves_no_process_behind() {
         Some(0),
         "the run ended by its signal's interruption"
     );
+    token.expect_taken();
     leader.assert_gone("the test's leader");
     worker.assert_gone("the test's worker, which ignores SIGTERM,");
 }
@@ -525,6 +530,7 @@ fn a_test_that_its_own_signal_ends_gives_the_negated_number() {
 }
 
 const FSIZE_ROLE: &str = "KESTRIKE_WEAKEN_CHILD_FSIZE_ROLE";
+const FSIZE_STARTED: &str = "KESTRIKE_WEAKEN_CHILD_FSIZE_STARTED";
 
 /// A child started through the run's launch hook takes SIGXFSZ at its default action, though the run
 /// ignores it: past the soft file size limit the child's write ends it by SIGXFSZ. The run is this test
@@ -532,7 +538,8 @@ const FSIZE_ROLE: &str = "KESTRIKE_WEAKEN_CHILD_FSIZE_ROLE";
 #[test]
 fn a_child_takes_sigxfsz_at_its_default_action() {
     use std::os::unix::process::ExitStatusExt;
-    if let Some(at) = std::env::var_os(FSIZE_ROLE) {
+    if started_again(FSIZE_STARTED).is_some() {
+        let at = std::env::var_os(FSIZE_ROLE).expect("the role is given a directory");
         let at = PathBuf::from(at);
         // SAFETY: `signal` takes a signal number and a disposition constant; `getrlimit` and `setrlimit`
         // read and write a local record that outlives the calls.
@@ -563,15 +570,17 @@ fn a_child_takes_sigxfsz_at_its_default_action() {
         .map_or("", |(_, rest)| rest)
         .to_owned()
         + "::a_child_takes_sigxfsz_at_its_default_action";
-    let status = Command::new(std::env::current_exe().expect("the test executable"))
+    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+    command
         .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
-        .env(FSIZE_ROLE, &scratch.0)
-        .output()
-        .expect("the role runs");
+        .env(FSIZE_ROLE, &scratch.0);
+    let token = Start::of(&mut command, FSIZE_STARTED);
+    let status = command.output().expect("the role runs");
     assert_eq!(
         status.status.code(),
         Some(0),
         "{}",
         String::from_utf8_lossy(&status.stderr)
     );
+    token.expect_taken();
 }

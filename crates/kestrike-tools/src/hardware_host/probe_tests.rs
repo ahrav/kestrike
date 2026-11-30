@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use super::within::Opens;
 use crate::process::{Interrupt, captured_within};
+use crate::restart::{Start, started_again};
 
 /// `Reaped` attempts to kill its child and then waits for it on drop, including during assertion
 /// unwinding.
@@ -22,6 +23,7 @@ impl Drop for Reaped {
 }
 
 const DIRECTORY: &str = "KESTRIKE_TOOLS_HARDWARE_HOST_PROBE";
+const STARTED: &str = "KESTRIKE_TOOLS_HARDWARE_HOST_PROBE_STARTED";
 
 const LIMIT: Duration = Duration::from_secs(120);
 
@@ -31,13 +33,13 @@ fn arguments(case: &str) -> [&str; 3] {
 }
 
 /// [`chosen`] returns the probe directory only when the process arguments exactly match
-/// [`arguments`] for `case`.
+/// the [`arguments`] that [`alone`] uses to launch `case` and `started_again(STARTED)` returns `Some`.
 pub(crate) fn chosen(case: &str) -> Option<PathBuf> {
     let directory = std::env::var_os(DIRECTORY)?;
-    std::env::args()
+    let named = std::env::args()
         .skip(1)
-        .eq(arguments(case).map(str::to_owned))
-        .then(|| PathBuf::from(directory))
+        .eq(arguments(case).map(str::to_owned));
+    (named && started_again(STARTED).is_some()).then(|| PathBuf::from(directory))
 }
 
 /// Writes `<directory>/ran`, which [`alone`] requires: a filter that matches no case exits 0.
@@ -62,14 +64,14 @@ fn alone_within(limit: Duration, case: &str, directory: &Path, setup: Option<&st
         }
         None => Command::new(&executable),
     };
-    let child = command
+    command
         .args(arguments(case))
         .env(DIRECTORY, directory)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the probe starts");
+        .stderr(Stdio::piped());
+    let start = Start::of(&mut command, STARTED);
+    let child = command.spawn().expect("the probe starts");
     let output = match captured_within(child, limit, &Interrupt::new()) {
         Ok(Ok(Some(output))) => output,
         Ok(Ok(None)) => panic!("the probe {case} did not end within {limit:?}"),
@@ -82,6 +84,7 @@ fn alone_within(limit: Duration, case: &str, directory: &Path, setup: Option<&st
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
+    start.expect_taken();
 }
 
 /// [`program`] confines writable descriptors for `path` to the writer subprocesses to prevent

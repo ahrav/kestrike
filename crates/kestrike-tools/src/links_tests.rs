@@ -19,6 +19,7 @@ use super::{Definitions, ENDING, Failed, Failure, Half, Links, Source, Started, 
 use crate::environ::Environ;
 use crate::json::Value;
 use crate::paths::tests::Scratch;
+use crate::restart::{Start, started_again};
 use crate::text::Text;
 
 /// The stand-in's first lines.
@@ -1084,10 +1085,12 @@ fn the_close_refuses_bytes_past_the_last_answer() {
 }
 
 const SIGCHLD_ROLE: &str = "KESTRIKE_LINKS_SIGCHLD_ROLE";
+const SIGCHLD_STARTED: &str = "KESTRIKE_LINKS_SIGCHLD_STARTED";
 
 #[test]
 fn a_start_under_an_auto_reaped_sigchld_is_refused_before_any_child() {
-    if let Some(role) = std::env::var_os(SIGCHLD_ROLE) {
+    if started_again(SIGCHLD_STARTED).is_some() {
+        let role = std::env::var_os(SIGCHLD_ROLE).expect("the role is given a mode");
         let (mode, dir) = role.as_bytes().split_at(
             role.as_bytes()
                 .iter()
@@ -1128,24 +1131,25 @@ fn a_start_under_an_auto_reaped_sigchld_is_refused_before_any_child() {
         let stand = Stand::new("links-sigchld", ANSWERS, &[LOADED]);
         let mut role = std::ffi::OsString::from(format!("{mode}:"));
         role.push(&stand.scratch.0);
-        let output = std::process::Command::new(
-            std::env::current_exe().expect("the test executable"),
-        )
-        .args([
-            "links::tests::a_start_under_an_auto_reaped_sigchld_is_refused_before_any_child",
-            "--exact",
-            "--test-threads=1",
-            "-q",
-        ])
-        .env(SIGCHLD_ROLE, role)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("the role runs");
+        let mut command =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"));
+        command
+            .args([
+                "links::tests::a_start_under_an_auto_reaped_sigchld_is_refused_before_any_child",
+                "--exact",
+                "--test-threads=1",
+                "-q",
+            ])
+            .env(SIGCHLD_ROLE, role)
+            .stdin(std::process::Stdio::null());
+        let started = Start::of(&mut command, SIGCHLD_STARTED);
+        let output = command.output().expect("the role runs");
         assert!(
             output.status.success(),
             "{mode}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        started.expect_taken();
         assert!(
             stand.scratch.0.join(format!("ran.{mode}")).exists(),
             "{mode}: the role ran"

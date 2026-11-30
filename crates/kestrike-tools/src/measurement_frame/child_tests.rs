@@ -13,10 +13,12 @@ use super::{Ended, Pipes, milliseconds, nonblocking, output_within, read, within
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::paths::tests::Scratch;
+use crate::restart::{Start, started_again};
 
 const LONG: Duration = Duration::from_secs(60);
 
 const ROLE: &str = "KESTRIKE_MEASUREMENT_CHILD_ROLE";
+const STARTED: &str = "KESTRIKE_MEASUREMENT_CHILD_STARTED";
 
 fn caller() -> Environ {
     std::env::vars_os().collect()
@@ -784,7 +786,11 @@ fn a_child_stopped_under_trace_is_no_exit_and_ends_by_signal_9_at_the_limit() {
         let scratch = Scratch::new("child-traced");
         fs::write(scratch.0.join("mode"), mode).expect("the mode is written");
         let recorded = scratch.0.join("pid");
-        let mut environ: Environ = vec![(ROLE.into(), scratch.0.clone().into_os_string())];
+        let start = Start::new(STARTED);
+        let mut environ: Environ = vec![
+            (STARTED.into(), start.place().into()),
+            (ROLE.into(), scratch.0.clone().into_os_string()),
+        ];
         environ.extend(caller());
         let ended = within(
             std::env::current_exe()
@@ -806,6 +812,7 @@ fn a_child_stopped_under_trace_is_no_exit_and_ends_by_signal_9_at_the_limit() {
             Ended::Passed(status) => assert_eq!(status.signal(), Some(libc::SIGKILL), "{mode}"),
             other => panic!("{mode}: the limit passed, not {other:?}"),
         }
+        start.expect_taken();
         assert!(
             !unreaped(read_pid(&recorded)),
             "{mode}: the killed child was reaped"
@@ -821,7 +828,8 @@ fn in_role(mode: &str, stdin: Stdio) -> (Scratch, std::process::Output) {
         &scratch.0.join("program"),
         &format!("#!/bin/sh\necho started > '{}'\n", marker.display()),
     );
-    let output = Command::new(std::env::current_exe().expect("the test executable is named"))
+    let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
+    command
         .args([
             "--exact",
             "measurement_frame::child::tests::role_of_the_isolated_cases",
@@ -830,14 +838,15 @@ fn in_role(mode: &str, stdin: Stdio) -> (Scratch, std::process::Output) {
         .env(ROLE, &scratch.0)
         .stdin(stdin)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .expect("the role starts");
+        .stderr(Stdio::piped());
+    let start = Start::of(&mut command, STARTED);
+    let output = command.output().expect("the role starts");
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
+    start.expect_taken();
     (scratch, output)
 }
 
@@ -847,9 +856,10 @@ fn result(scratch: &Scratch) -> String {
 
 #[test]
 fn role_of_the_isolated_cases() {
-    let Some(directory) = std::env::var_os(ROLE) else {
+    if started_again(STARTED).is_none() {
         return;
-    };
+    }
+    let directory = std::env::var_os(ROLE).expect("the role is given a directory");
     let directory = PathBuf::from(directory);
     let mode = fs::read_to_string(directory.join("mode")).expect("the mode is read");
     let outcome = match mode.as_str() {
