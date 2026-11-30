@@ -179,7 +179,24 @@ fn the_judges_start_with_the_tools_own_environment() {
         })
         .collect();
     given.sort();
-    assert_eq!(seen, given);
+    let shown = |pairs: &[(Vec<u8>, Vec<u8>)]| -> Vec<String> {
+        pairs
+            .iter()
+            .map(|(name, value)| {
+                format!(
+                    "{}={}",
+                    String::from_utf8_lossy(name),
+                    String::from_utf8_lossy(value)
+                )
+            })
+            .collect()
+    };
+    assert!(
+        seen == given,
+        "the tool starts python3 with {:?} and was itself started with {:?}",
+        shown(&seen),
+        shown(&given)
+    );
 }
 
 #[test]

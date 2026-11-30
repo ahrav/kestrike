@@ -845,6 +845,7 @@ impl Stalling {
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = stall as extern "C" fn(libc::c_int) as usize;
+            action.sa_flags = libc::SA_RESTART;
             libc::sigemptyset(&mut action.sa_mask);
             let mut found: libc::sigaction = std::mem::zeroed();
             assert_eq!(libc::sigaction(libc::SIGUSR2, &action, &mut found), 0);
@@ -876,6 +877,19 @@ fn exited(pid: u32, start: &str) -> bool {
     })
 }
 
+/// `pausing` holds while the thread `thread` of this process is inside a sleep system call, by the
+/// kernel's record of the call the thread is in.
+fn pausing(thread: libc::pid_t) -> bool {
+    fs::read_to_string(format!("/proc/self/task/{thread}/syscall")).is_ok_and(|call| {
+        call.split_whitespace()
+            .next()
+            .and_then(|number| number.parse::<libc::c_long>().ok())
+            .is_some_and(|number| {
+                number == libc::SYS_nanosleep || number == libc::SYS_clock_nanosleep
+            })
+    })
+}
+
 fn until(what: &str, mut holds: impl FnMut() -> bool) {
     let begun = Instant::now();
     while !holds() {
@@ -884,17 +898,18 @@ fn until(what: &str, mut holds: impl FnMut() -> bool) {
     }
 }
 
-/// The replay's thread is held in a signal handler from a time at which its judge runs until the limit
-/// has passed, so its next turn comes behind the limit whatever the host's load. In the first row the
-/// judge writes its receipt and exits while the thread is held and the limit has most of its time left:
-/// both streams end inside the limit, the turn behind it reads the exit, and the receipt is compared.
-/// The second row differs in the time of the judge's release alone, which comes once the limit has
-/// passed: the same receipt is written, both streams end behind the limit, and the row gets the limit's
-/// line.
+/// The replaying thread is held in a signal handler across the limit, so its next turn comes behind
+/// the limit whatever the host's load. The hold starts once the judge has published its record and
+/// the thread is seen inside a sleep, which behind the judge's start is a pause of its capture, so the
+/// limit is counted by then. In the first row the judge is released at once: it writes its receipt and
+/// exits with most of the limit left, both streams end inside the limit, the turn behind the limit
+/// reads the exit, and the receipt is compared. The second row differs in the time of the judge's
+/// release alone, which comes once the limit has passed: the same receipt is written, both streams end
+/// behind the limit, and the row gets the limit's line.
 #[test]
 fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_behind_it_is_not() {
     use std::sync::atomic::Ordering;
-    const LIMIT: Duration = Duration::from_secs(2);
+    const LIMIT: Duration = Duration::from_secs(4);
     for inside in [true, false] {
         let tree = Tree::new("replay-last-pause");
         tree.stored(&held());
@@ -902,13 +917,15 @@ fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_
         STALLED.store(false, Ordering::SeqCst);
         RESUMED.store(false, Ordering::SeqCst);
         let stalling = Stalling::installed();
-        // SAFETY: `pthread_self` takes no argument and names the calling thread.
-        let replayer = unsafe { libc::pthread_self() };
+        // SAFETY: `pthread_self` and `gettid` take no argument and name the calling thread.
+        let (replayer, thread) = unsafe { (libc::pthread_self(), libc::gettid()) };
         let lines = std::thread::scope(|scope| {
             scope.spawn(|| {
                 until("the judge starts", || started(&tree).is_some());
                 let (pid, start) = started(&tree).expect("the judge started");
-                std::thread::sleep(Duration::from_millis(100));
+                until("the replaying thread pauses in its capture", || {
+                    pausing(thread)
+                });
                 // SAFETY: the scope joins this thread before the replaying thread, which is blocked in
                 // the scope, can end, so `replayer` names a live thread.
                 assert_eq!(unsafe { libc::pthread_kill(replayer, libc::SIGUSR2) }, 0);
@@ -935,7 +952,7 @@ fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_
         let expected = if inside {
             Vec::new()
         } else {
-            vec![path_of(" cannot be replayed: the judge ran past 2 seconds")]
+            vec![path_of(" cannot be replayed: the judge ran past 4 seconds")]
         };
         assert_eq!(lines, Ok(expected), "{inside}");
         let (pid, start) = started(&tree).expect("the judge started");
