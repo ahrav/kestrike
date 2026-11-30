@@ -237,19 +237,31 @@ pub(crate) fn claimed(state: &Path, line: &str) -> io::Result<bool> {
 }
 
 pub(crate) fn admitted(state: &Path, line: &str, step: Binding) -> Result<(), String> {
+    admitted_by(state, line, step, || claimed(state, line))
+}
+
+pub(crate) fn admitted_by(
+    state: &Path,
+    line: &str,
+    step: Binding,
+    claim: impl FnOnce() -> io::Result<bool>,
+) -> Result<(), String> {
     let failed = |error: io::Error| format!("KESTRIKE_CELL_STATE: {error}");
+    let synced = || state::sync_directory(state).map_err(failed);
     let held = || state::read_bounded(state, super::record::IDENTITY, line.len()).map_err(failed);
     let other = || Err("the state directory is of another run, cycle, size or device".to_owned());
     match held()? {
-        Some(held) if held == line.as_bytes() => state::sync_directory(state).map_err(failed),
+        Some(held) if held == line.as_bytes() => synced(),
         Some(_) => other(),
         None if step == Binding::Reuse => {
             Err("the state directory holds a bound volume and no identity record".to_owned())
         }
-        None if claimed(state, line).map_err(failed)? => Ok(()),
-        None => match held()? {
-            Some(held) if held == line.as_bytes() => Ok(()),
-            _ => other(),
+        None => match claim().map_err(failed)? {
+            true => Ok(()),
+            false => match held()? {
+                Some(held) if held == line.as_bytes() => synced(),
+                _ => other(),
+            },
         },
     }
 }
@@ -750,7 +762,10 @@ pub(crate) fn guarded(
 }
 
 pub(crate) fn persisted(dir: &Path) -> io::Result<()> {
-    (dir.ancestors().skip(1)).try_for_each(|above| File::open(above)?.sync_all())
+    (dir.ancestors().skip(1)).try_for_each(|above| match above.as_os_str().is_empty() {
+        true => File::open(".")?.sync_all(),
+        false => File::open(above)?.sync_all(),
+    })
 }
 
 pub(crate) fn pinned(inputs: &mut Inputs) -> Result<(File, String), String> {

@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 
 use super::inputs::Inputs;
 use super::measure::{
-    Device, Stopped, admit, admitted, advanced, awaited, checked, claimed, cleared, concluded,
-    custody_begun, custody_ended, device as probed, mark, marked, node_entry, node_serial,
-    outside_run, persisted, pinned, placed, published, read_label, redrawn, retired, sealed,
-    sealed_by, settled, staged, stale_step, unchanged,
+    Device, Stopped, admit, admitted, admitted_by, advanced, awaited, checked, claimed, cleared,
+    concluded, custody_begun, custody_ended, device as probed, mark, marked, node_entry,
+    node_serial, outside_run, persisted, pinned, placed, published, read_label, redrawn, retired,
+    sealed, sealed_by, settled, staged, stale_step, unchanged,
 };
 use super::measure_tests::{clock, inputs, provenance, released, stand_in, whole};
 use super::owner::Refused;
@@ -106,7 +106,31 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
         "{two}"
     );
     assert!(!state.join("cell-identity").exists());
-    assert!(crate::bind::mappings_path(&state).exists());
+    let path = crate::bind::mappings_path(&state);
+    assert!(path.exists());
+
+    let lock =
+        freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned())).unwrap();
+    let aside = scratch.path().join("mappings-aside");
+    std::fs::rename(&path, &aside).unwrap();
+    symlink(&aside, &path).unwrap();
+    let linked = probed(&inputs, &host, &lock).unwrap_err();
+    assert!(linked.starts_with("the mappings file: "), "{linked}");
+    std::fs::remove_file(&path).unwrap();
+    let mut mkfifo = std::process::Command::new("mkfifo");
+    let made = crate::bind::fixture::output_quiet(mkfifo.arg(&path)).unwrap();
+    assert!(made.status.success());
+    let piped = probed(&inputs, &host, &lock).unwrap_err();
+    assert!(piped.starts_with("the mappings file: "), "{piped}");
+    let pair = (mappings.instance.as_str(), mappings.boot.as_str());
+    let refused = super::device::admitted_volume(&lock, pair, "vol0123456789abcdef0", None);
+    assert_eq!(refused, Err(Refused::new("mappings")));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir_all(&node).unwrap();
+    assert_eq!(
+        probed(&inputs, &host, &lock).unwrap_err(),
+        "the serial is unreadable"
+    );
 }
 
 #[test]
@@ -216,6 +240,9 @@ fn a_reused_binding_needs_its_identity_record_and_a_fresh_bind_writes_one() {
     assert_eq!(refused, "KESTRIKE_CELL_BYTES");
     assert_eq!(held().as_deref(), Some(line.as_str()));
 
+    std::fs::write(dir.join("cell-identity"), format!("{line}x")).unwrap();
+    let extra = freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Bind))));
+    assert!(extra.err().unwrap().contains("of another run"));
     std::fs::write(dir.join("cell-identity"), format!("{line}{line}")).unwrap();
     let longer = freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Bind))));
     assert!(longer.err().unwrap().contains("of another run"));
@@ -593,6 +620,7 @@ fn the_samples_are_published_under_the_owner_lock_with_their_digest() {
     drop(lock);
     assert!(persisted(dir).is_ok());
     assert!(persisted(&dir.join("absent/below")).is_err());
+    assert!(persisted(Path::new("state")).is_ok());
 }
 
 #[test]
@@ -670,6 +698,22 @@ fn the_second_of_two_first_claimants_is_refused_and_the_first_identity_stands() 
     let held = state::read(dir, "cell-identity").unwrap();
     assert_eq!(held.as_deref(), Some(first.as_str()));
     assert_eq!(admitted(dir, &first, Binding::Reuse), Ok(()));
+
+    let identity = dir.join("cell-identity");
+    std::fs::remove_file(&identity).unwrap();
+    let other_wins = || {
+        std::fs::write(&identity, &first).unwrap();
+        Ok(false)
+    };
+    assert_eq!(admitted_by(dir, &first, Binding::Bind, other_wins), Ok(()));
+    std::fs::remove_file(&identity).unwrap();
+    let collided = admitted_by(dir, &second, Binding::Bind, other_wins).unwrap_err();
+    assert!(collided.contains("of another run"), "{collided}");
+    let held = state::read(dir, "cell-identity").unwrap();
+    assert_eq!(held.as_deref(), Some(first.as_str()));
+    std::fs::remove_file(&identity).unwrap();
+    let vanished = admitted_by(dir, &first, Binding::Bind, || Ok(false)).unwrap_err();
+    assert!(vanished.contains("of another run"), "{vanished}");
 }
 
 #[test]
