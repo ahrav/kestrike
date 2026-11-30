@@ -551,7 +551,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// only on this thread; `expected.address` is marked attached for it, and
     /// no bind or release runs on `expected.address` for `'l`; `attach` borrows
     /// the owner lock for `'l` to guarantee that. Only a successful
-    /// confirmation by Get Features shows the controller holds that ID.
+    /// confirmation by Get Features shows the controller holds that ID. The
+    /// caller must keep `ctrlr` exclusive through the call: active-list
+    /// walks, namespace lookups and polls of `ctrlr` run on this thread alone.
     pub(super) unsafe fn configured(
         ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
         kind: DeviceKind,
@@ -640,7 +642,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// `exhid`, with no qpair allocated and no callback registered, and is
     /// polled only on this thread. `request` meets the contract of
     /// [`confirm_host_id`], whose success alone shows the controller holds
-    /// `exhid`.
+    /// `exhid`. The caller must keep `ctrlr` exclusive through the call:
+    /// active-list walks, namespace lookups and polls of `ctrlr` run on this
+    /// thread alone.
     unsafe fn configure(
         ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
         kind: DeviceKind,
@@ -674,7 +678,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::ExtendedReportUnsupported);
         }
         let mut qopts = sys::spdk_nvme_io_qpair_opts::default();
-        // SAFETY: `ns` belongs to the attached controller.
+        // SAFETY: The active-list walk found `expected.nsid` on `ctrlr`, and `ns` points to that namespace. Only this thread polls `ctrlr`.
         let facts = unsafe { N::namespace_facts(ctrlr.as_ptr(), ns.as_ptr(), &mut qopts) };
         let limits = facts
             .limits(config.queue_depth)
