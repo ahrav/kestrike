@@ -142,6 +142,11 @@ fn pid_in(file: &Path) -> Option<u32> {
     text.strip_suffix('\n')?.parse().ok()
 }
 
+fn state(pid: u32) -> Option<char> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(") ")?.1.chars().next()
+}
+
 #[test]
 fn a_child_past_its_limit_is_ended_and_reaped() {
     let scratch = Scratch::new("declarations");
@@ -197,6 +202,14 @@ fn a_child_past_its_limit_is_ended_and_reaped() {
     assert_eq!(own, held.id());
     let live = reaped(own);
     held.kill().expect("the held stand-in is ended");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while state(own) != Some('Z') {
+        assert!(
+            Instant::now() < deadline,
+            "the killed stand-in becomes a zombie"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let unwaited = reaped(own);
     held.wait().expect("the held stand-in is reaped");
     assert!(!live, "a held stand-in has its entry");
@@ -329,7 +342,7 @@ fn the_program_lists_declarations_and_refuses_a_malformed_source_under_the_host_
 
 #[test]
 fn the_recorded_replies_were_recorded_from_this_program() {
-    let Some(Value::Object(recorded)) = Some(sources_support::recorded("recorded")) else {
+    let Value::Object(recorded) = sources_support::recorded("recorded") else {
         panic!("the recorded document names its recording");
     };
     let Some(Value::String(digest)) = recorded.get("program_sha256") else {
