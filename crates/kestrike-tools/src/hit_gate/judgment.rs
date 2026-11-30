@@ -50,6 +50,10 @@ struct Coordinates<'r> {
     repeat: u64,
 }
 
+fn found(what: impl std::fmt::Display, value: &Value) -> Refusal {
+    fault(format!("{what}: {}", shown(value)))
+}
+
 fn word(value: &str) -> Value {
     Value::String(Text::from(value))
 }
@@ -189,20 +193,14 @@ fn run_identity(template: &Text, campaign: &Text, at: &Coordinates<'_>) -> Resul
 fn manifest_qualification(document: &Value) -> Result<&Value, Refusal> {
     match document {
         Value::Object(document) => member(document, "qualification", "manifest"),
-        other => Err(fault(format!(
-            "the manifest is no object: {}",
-            shown(other)
-        ))),
+        other => Err(found("the manifest is no object", other)),
     }
 }
 
 fn qualification(document: &Value) -> Result<(&Value, &Object), Refusal> {
     match manifest_qualification(document)? {
         value @ Value::Object(q) => Ok((value, q)),
-        other => Err(fault(format!(
-            "manifest.qualification is no object: {}",
-            shown(other)
-        ))),
+        other => Err(found("manifest.qualification is no object", other)),
     }
 }
 
@@ -210,20 +208,17 @@ fn template(q: &Object) -> Result<&Text, Refusal> {
     let interface = section(q, "interface", "qualification")?;
     match member(interface, "run_identity", "qualification.interface")? {
         Value::String(template) => Ok(template),
-        other => Err(fault(format!(
-            "qualification.interface.run_identity is no text: {}",
-            shown(other)
-        ))),
+        other => Err(found(
+            "qualification.interface.run_identity is no text",
+            other,
+        )),
     }
 }
 
 fn judged_object(value: &Value) -> Result<&Object, Refusal> {
     match value {
         Value::Object(result) => Ok(result),
-        other => Err(fault(format!(
-            "a cell's judgment is no object: {}",
-            shown(other)
-        ))),
+        other => Err(found("a cell's judgment is no object", other)),
     }
 }
 
@@ -250,7 +245,7 @@ fn cell_key((workload, phase, share): &Cell) -> Text {
 }
 
 fn blocked(q: &Object, (workload, phase, _): &Cell) -> Result<Vec<Value>, Refusal> {
-    let mut found = Vec::new();
+    let mut reasons = Vec::new();
     for (key, name) in [("workloads", workload), ("phases", phase)] {
         let entry = section(q, key, "qualification")?
             .get_text(name)
@@ -260,16 +255,16 @@ fn blocked(q: &Object, (workload, phase, _): &Cell) -> Result<Vec<Value>, Refusa
                 ))
             })?;
         let Value::Object(entry) = entry else {
-            return Err(fault(format!(
-                "an entry of qualification.{key} is no object: {}",
-                shown(entry)
-            )));
+            return Err(found(
+                format_args!("an entry of qualification.{key} is no object"),
+                entry,
+            ));
         };
         if let Some(reason) = entry.get("blocked").filter(|reason| python::truthy(reason)) {
-            found.push(reason.clone());
+            reasons.push(reason.clone());
         }
     }
-    Ok(found)
+    Ok(reasons)
 }
 
 pub fn judge(
@@ -560,10 +555,7 @@ fn bound_of(cells: &Object) -> Result<BTreeSet<Text>, Refusal> {
             continue;
         };
         let Some(ids) = python::iterated(ids) else {
-            return Err(fault(format!(
-                "a cell's bound hardware cannot be iterated: {}",
-                shown(ids)
-            )));
+            return Err(found("a cell's bound hardware cannot be iterated", ids));
         };
         for id in ids.iter() {
             match id {
@@ -571,10 +563,10 @@ fn bound_of(cells: &Object) -> Result<BTreeSet<Text>, Refusal> {
                     bound.insert(id.clone());
                 }
                 other => {
-                    return Err(fault(format!(
-                        "a cell's bound hardware holds an id that is no text: {}",
-                        shown(other)
-                    )));
+                    return Err(found(
+                        "a cell's bound hardware holds an id that is no text",
+                        other,
+                    ));
                 }
             }
         }
@@ -590,16 +582,13 @@ fn paced(q: &Object, publish: &Value, cells: &Object) -> Result<Value, Refusal> 
         path,
     )?;
     let Value::Array(ladder) = ladder else {
-        return Err(fault(format!(
-            "qualification.pacing.ladder_permille is no list: {}",
-            shown(ladder)
-        )));
+        return Err(found(
+            "qualification.pacing.ladder_permille is no list",
+            ladder,
+        ));
     };
     let Value::String(publish) = publish else {
-        return Err(fault(format!(
-            "qualification.pacing.phase is no text: {}",
-            shown(publish)
-        )));
+        return Err(found("qualification.pacing.phase is no text", publish));
     };
     let workloads = section(q, "workloads", "qualification")?;
     let mut shares = Vec::new();
@@ -727,10 +716,7 @@ fn judge_runs(
             result
         }
         Ok((other, _, _)) => {
-            return Err(fault(format!(
-                "a cell's judgment is no object: {}",
-                shown(&other)
-            )));
+            return Err(found("a cell's judgment is no object", &other));
         }
         Err(refusal) => unjudged(vec![reason(&refusal)]),
     };
@@ -743,10 +729,10 @@ fn identity_object(entry: &Admitted) -> Result<Object, Refusal> {
     let mut identity = Object::new();
     for (key, value) in entry.identity() {
         let Value::String(key) = key else {
-            return Err(fault(format!(
-                "an admitted run's identity holds a role key that is no text: {}",
-                shown(key)
-            )));
+            return Err(found(
+                "an admitted run's identity holds a role key that is no text",
+                key,
+            ));
         };
         identity.insert(key.clone(), value.clone());
     }
@@ -766,18 +752,18 @@ fn bind(
         )));
     };
     let Value::Object(identity) = identity else {
-        return Err(fault(format!(
-            "the identity entry of {path} is no object: {}",
-            shown(identity)
-        )));
+        return Err(found(
+            format_args!("the identity entry of {path} is no object"),
+            identity,
+        ));
     };
     let instance = member(identity, "instance", "the identity entry")?;
     let volumes = member(identity, "volumes", "the identity entry")?;
     let Some(volumes) = python::iterated(volumes) else {
-        return Err(fault(format!(
-            "the identity entry of {path} holds volumes that cannot be iterated: {}",
-            shown(volumes)
-        )));
+        return Err(found(
+            format_args!("the identity entry of {path} holds volumes that cannot be iterated"),
+            volumes,
+        ));
     };
     let mut ids = Vec::new();
     for id in std::iter::once(instance).chain(volumes.iter()) {
@@ -785,10 +771,10 @@ fn bind(
             Value::String(id) if !id.is_empty() => ids.push(id.clone()),
             other if !python::truthy(other) => {}
             other => {
-                return Err(fault(format!(
-                    "the identity entry of {path} holds hardware that is no text: {}",
-                    shown(other)
-                )));
+                return Err(found(
+                    format_args!("the identity entry of {path} holds hardware that is no text"),
+                    other,
+                ));
             }
         }
     }
@@ -842,10 +828,10 @@ fn admitted(
         let interface = section(q, "interface", "qualification")?;
         let roles = member(interface, "roles", "qualification.interface")?;
         let Some(roles) = python::iterated(roles) else {
-            return Err(fault(format!(
-                "qualification.interface.roles cannot be iterated: {}",
-                shown(roles)
-            )));
+            return Err(found(
+                "qualification.interface.roles cannot be iterated",
+                roles,
+            ));
         };
         for (place, role) in roles.iter().enumerate() {
             bind(&entry, role, place, bound)?;

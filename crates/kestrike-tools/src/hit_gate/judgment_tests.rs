@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use super::{Cell, Placed, Revisions, judge, judged, render, shaped};
+use super::{Cell, Placed, Revisions, judge, judge_runs, judged, render, shaped};
 use crate::hit_gate::run_support::{
     Arranged, address, as_object, as_object_mut, as_text, at, at_mut, body, integer_value, parsed,
     stand_in, text, weights,
@@ -1140,6 +1140,10 @@ impl Default for Inner<'_> {
 }
 
 fn inner(arguments: &Inner<'_>) -> Value {
+    inner_judged(arguments).unwrap_or_else(|refusal| panic!("the judgment refused: {refusal}"))
+}
+
+fn inner_judged(arguments: &Inner<'_>) -> Result<Value, Refusal> {
     let mut document = filled();
     let q = as_object_mut(at_mut(&mut document, "qualification"));
     let pacing = q.get("pacing").expect("a pacing section");
@@ -1192,7 +1196,6 @@ fn inner(arguments: &Inner<'_>) -> Value {
         None,
         &Text::from(JUDGE),
     )
-    .unwrap_or_else(|refusal| panic!("the judgment refused: {refusal}"))
 }
 
 fn texts_or_numbers(value: &Value) -> Vec<u64> {
@@ -1782,4 +1785,66 @@ fn each_campaign_level_reason_stands_alone_beside_the_recovery() {
         assert_eq!(as_text(at(&receipt, "verdict")), expected, "{row}");
         agreed(name, row, &receipt, None);
     }
+}
+
+#[test]
+fn an_empty_pacing_ladder_is_a_fault_of_the_judgment() {
+    let edit_q = |q: &mut Object| {
+        let pacing = as_object_mut(q.get_mut("pacing").expect("a pacing section"));
+        pacing.insert("ladder_permille", Value::Array(Vec::new()));
+    };
+    let refusal = inner_judged(&Inner {
+        edit_q: &edit_q,
+        ..Inner::default()
+    })
+    .expect_err("the judgment refuses an empty ladder");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(
+        refusal.sentence().to_string(),
+        "qualification.pacing.ladder_permille is empty, so no publish share is selected"
+    );
+    let outcome = as_object(recorded(
+        "an_empty_pacing_ladder_is_a_fault_of_the_judgment",
+        "receipt",
+    ));
+    assert!(
+        outcome.get("raises").is_some(),
+        "the gate raises on an empty ladder"
+    );
+}
+
+#[test]
+fn roles_that_hold_no_cell_case_are_the_cells_one_fault() {
+    let mut arranged = Arranged::new();
+    let campaign = campaign(&arranged);
+    let roles = as_object_mut(at_mut(at_mut(arranged.q_mut(), "interface"), "roles"));
+    roles.insert("client", parsed(r#"["another case"]"#));
+    let document = arranged.document.clone();
+    let digest = Text::from(DIGEST);
+    let cells = |cell: &Cell, runs: &[Placed<'_>], pair: &Revisions<'_>| {
+        judge_runs(&stand_in, &document, &digest, cell, runs, pair)
+    };
+    let shaped = shaped(&campaign).unwrap_or_else(|refusal| panic!("a shaped campaign: {refusal}"));
+    let receipt = judged(
+        &document,
+        &digest,
+        &shaped,
+        Vec::new(),
+        &cells,
+        None,
+        &Text::from(JUDGE),
+    )
+    .unwrap_or_else(|refusal| panic!("the judgment refused: {refusal}"));
+    let idle = cell(&receipt, IDLE);
+    assert_eq!(
+        texts(at(idle, "reasons")),
+        ["no role of qualification.interface.roles holds the cell"]
+    );
+    assert_eq!(texts(at(idle, "bound")), Vec::<String>::new());
+    let name = "roles_that_hold_no_cell_case_are_the_cells_one_fault";
+    let outcome = as_object(recorded(name, "receipt"));
+    assert!(
+        outcome.get("raises").is_some(),
+        "the gate raises where no role holds the cell"
+    );
 }
