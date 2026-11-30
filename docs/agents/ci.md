@@ -886,9 +886,10 @@ unconfirmed. It admits the tool's record only at the exit the record's verdict
 gives, 0 for `HELD` and 1 for any other verdict; a record at the other exit
 leaves the record unconfirmed with
 `the game-day judge's exit <code> contradicts its record's verdict <verdict>`.
-At exit 2 it passes on the tool's refusal from the last line of standard error
-that starts with `gameday-judge: ` to the end, since a name the refusal quotes
-can hold a line feed. Either seal refusal reads MISSING; a record that differs
+At exit 2 it passes on the tool's refusal from the first line of standard error
+that starts with `gameday-judge: ` to the end: a name the refusal quotes can
+hold a line feed, and the tool writes its refusal and nothing else there, so
+no name moves the place where the refusal starts. Either seal refusal reads MISSING; a record that differs
 from the rerun's reads FAILED when the rerun reads DISPROVEN and MISSING
 otherwise. Absent evidence, or evidence the game-day judge refuses, leaves a
 HELD record UNVERIFIED with that reason. For every other package `judge` reads

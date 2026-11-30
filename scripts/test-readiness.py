@@ -6237,7 +6237,7 @@ class Admission(unittest.TestCase):
                 "exit 2 with an earlier refusal line before the last": (
                     "echo 'gameday-judge: an earlier sentence; no record written' >&2\n"
                     "echo 'gameday-judge: the last sentence; no record written' >&2\nexit 2\n", "UNVERIFIED", "refuses",
-                    "the last sentence", None),
+                    "an earlier sentence; no record written\ngameday-judge: the last sentence", None),
                 "exit 2 with a refusal that holds a line separator": (
                     "printf 'gameday-judge: notes\\342\\200\\250old is no file of the layout; no record written\\n' >&2\n"
                     "exit 2\n", "UNVERIFIED", "refuses", "notes\u2028old is no file of the layout", None),
@@ -6306,7 +6306,7 @@ class Admission(unittest.TestCase):
     def test_a_refusal_that_names_an_entry_with_a_line_feed_is_passed_on_whole(self):
         """The tool's refusal of a stray entry quotes its name, so a name with a line feed spans two lines of
         standard error. The control is a name with a space in the line feed's place."""
-        for at, name in enumerate(("notes\nold", "notes old")):
+        for at, name in enumerate(("notes\nold", "notes\ngameday-judge: old", "notes old")):
             def stray(directory, name=name):
                 (directory / name).write_bytes(b"")
 

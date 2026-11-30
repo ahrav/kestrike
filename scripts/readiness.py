@@ -569,6 +569,7 @@ GAMEDAY_TOOL = "gameday-judge"
 GAMEDAY_COMMAND = ("bash", str(HERE / "tool.sh"))
 IMAGE_LINE = re.compile(rb"sha256 ([0-9a-f]{64})\n")
 REFUSAL_LINE = re.compile(r"gameday-judge: (.*); no record written", re.DOTALL)
+REFUSAL_START = re.compile(r"^gameday-judge: ", re.MULTILINE)
 GAMEDAY_JUDGES = {RERUN: GAMEDAY_TOOL}
 if not all(name in (*OWNING, GAMEDAY_TOOL) for name in GAMEDAY_JUDGES.values()):
     raise SystemExit("an owning judge of a game-day package is not a key of the receipt's owning judges: a package "
@@ -2516,8 +2517,9 @@ def rerun(evidence, catalog, fis):
     fault-injection profiles, as {record, identity, image_sha256}; or {missing: reason} when `evidence` is None or
     absent, and {missing: reason, image_sha256} when the judge refuses the directory, fails on it or exits against its
     record's verdict. The tool exits 0 on a HELD record and 1 on any other, and a record is admitted at that pair
-    alone. At exit 2 the refusal passed on is the standard error from the last line that starts with
-    `gameday-judge: ` to its end, since a name the tool quotes can hold a line feed. The rerun starts GAMEDAY_COMMAND
+    alone. At exit 2 the refusal passed on is the standard error from the first line that starts with
+    `gameday-judge: ` to its end: a name the tool quotes can hold a line feed, and the tool writes nothing else
+    there, so no name moves the refusal's start. The rerun starts GAMEDAY_COMMAND
     with no standard input, no BASH_ENV and no deadline and reads the child's
     wait status itself: a wait that finds no child gives {missing: reason, image_sha256: None}. The launcher builds the
     tool for this call alone, in a directory inside the scratch directory of mode 0700 that this call makes under the
@@ -2564,8 +2566,8 @@ def rerun(evidence, catalog, fis):
         said = said[:-1] if said.endswith("\n") else said
         last = said[said.rfind("\n") + 1:]
         if code == 2:
-            at = said.rfind("\ngameday-judge: ") + 1
-            whole = said[at:] if at or said.startswith("gameday-judge: ") else last
+            start = REFUSAL_START.search(said)
+            whole = said[start.start():] if start else last
             refused = REFUSAL_LINE.fullmatch(whole)
             return {"missing": f"the game-day judge refuses the evidence directory {evidence!r}: "
                                f"{refused.group(1) if refused else whole}", **image}
