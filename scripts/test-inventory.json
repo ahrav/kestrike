@@ -960,6 +960,8 @@
             "zone wave-refused root 2",
             "zone wave-apart root 1",
             "zone wave-apart root 2",
+            "zone wave-retried root 1",
+            "zone wave-retried root 2",
             "zone control wave-order root 1",
             "zone planned-handoff root 2",
             "zone control planned-handoff-request-removed root 1",
@@ -1162,6 +1164,7 @@
             "alarms-wave-apart root 1",
             "alarms-wave-unenrolled root 1",
             "alarms-wave-refused root 1",
+            "alarms-wave-retried root 1",
             "alarms-planned-handoff root 1",
             "alarms-planned-handoff-ended root 1",
             "alarms-handoff-refused root 1",
@@ -1242,10 +1245,10 @@
           ],
           "witnesses": [
             "^fleet: scheduled volume: 12 checks and 21 crash cells passed$",
-            "^fleet: scheduled zone: 37 checks passed$",
+            "^fleet: scheduled zone: 39 checks passed$",
             "^fleet: scheduled repair-and-host: 90 checks and 25 crash cells passed$",
             "^fleet: scheduled roots-and-replays: 7 checks passed$",
-            "^fleet: scheduled alarms: 121 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule$"
+            "^fleet: scheduled alarms: 122 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule$"
           ]
         }
       ]

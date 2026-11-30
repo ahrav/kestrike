@@ -246,7 +246,7 @@ fn scenarios() -> Vec<(String, Config)> {
     use super::hosts::WaveCase;
     use super::reconcile::CrashCell;
     use super::volumes::ReplaceCell;
-    let named: [(&str, Config); 51] = [
+    let named: [(&str, Config); 52] = [
         ("restarts", Config::six(1)),
         ("host-loss", Config::host_loss(1)),
         ("partition-loss", Config::partition_loss(1)),
@@ -299,6 +299,7 @@ fn scenarios() -> Vec<(String, Config)> {
             Config::wave_case(1, WaveCase::Unenrolled),
         ),
         ("wave-refused", Config::wave_case(1, WaveCase::Refused)),
+        ("wave-retried", Config::wave_case(1, WaveCase::Retried)),
         ("planned-handoff", Config::planned_handoff(1)),
         ("planned-handoff-ended", Config::planned_handoff_ended(1)),
     ];
@@ -526,7 +527,7 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
         Verdict::Unrun(alarms::INCOMPLETE)
     );
     assert_eq!(alarms::fleet_verdict(&passed), Verdict::Pass);
-    assert_eq!((passed.len(), not_run, not_judged), (121, 1, 24));
+    assert_eq!((passed.len(), not_run, not_judged), (122, 1, 24));
     // A wrong expected set fails by the rule text: a fault scenario's set with a row its run does not fire, and the
     // clean scenario's empty set over a settle whose census cap lies below its shard count.
     let text = "the fired alarm rows differ from the scenario's expected set";

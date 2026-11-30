@@ -282,6 +282,11 @@ pub(crate) enum WaveCase {
     /// s0's volume stalls once the boot tenure of s0 has ended its planned exit, so H0's restart of s0 holds at its
     /// first Report and H0 reports the admitted shard held.
     Refused,
+    /// The first request of zone 1's deploy phase, the restart of s0, its canary shard, carries a deadline of one
+    /// microsecond, so the planned exit of s0's boot tenure resumes in place on its deadline. The gate holds for the
+    /// resumed exit and admits its one retry, on H0 and s0's unchanged tenure, once the retry backoff has passed; the
+    /// retry's request carries the phase's deadline.
+    Retried,
 }
 
 impl WaveCase {
@@ -290,6 +295,7 @@ impl WaveCase {
             Self::Apart => 1,
             Self::Unenrolled => 2,
             Self::Refused => 3,
+            Self::Retried => 4,
         }
     }
 
@@ -297,7 +303,7 @@ impl WaveCase {
     pub(crate) fn hosts(self) -> u8 {
         match self {
             Self::Apart => 3,
-            Self::Unenrolled | Self::Refused => 1,
+            Self::Unenrolled | Self::Refused | Self::Retried => 1,
         }
     }
 }
@@ -780,7 +786,7 @@ impl Scenario {
             }
             Self::HandoffFault(_) => Vec::new(),
             Self::WaveCase(WaveCase::Apart) => Vec::new(),
-            Self::WaveCase(WaveCase::Unenrolled) => Vec::new(),
+            Self::WaveCase(WaveCase::Unenrolled | WaveCase::Retried) => Vec::new(),
             Self::WaveCase(WaveCase::Refused) => vec![Episode {
                 trigger: Trigger::When(|fleet| fleet.planned_exit(SHARED)),
                 scope: Vec::new(),
@@ -1772,6 +1778,7 @@ pub(crate) const COLOR_ADVANCED: &str = "witness color-advanced missing";
 pub(crate) const PARTNER_IN_FLIGHT: &str = "witness partner-in-flight missing";
 pub(crate) const WAVE_HELD_UNPROTECTED: &str = "witness wave-held-by-an-unprotected-shard missing";
 pub(crate) const WAVE_HALTED_REFUSED: &str = "witness wave-halted-by-a-refused-restart missing";
+pub(crate) const WAVE_RETRIED: &str = "witness wave-canary-retried missing";
 pub(crate) const WAVE_DONE: &str = "witness wave-done-in-every-zone missing";
 pub(crate) const HANDOFF_ADMITTED: &str = "witness planned-handoff-stopped-on-its-transfer missing";
 pub(crate) const HANDOFF_TARGET_SERVED: &str = "witness planned-handoff-target-served missing";
