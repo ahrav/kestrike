@@ -2,8 +2,11 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-use super::{MAPPINGS_BYTES, fill, read_closing, record};
+use super::{
+    LISTED_BYTES, LISTED_VALUES, MAPPINGS_BYTES, VOLUME_ID_BINDINGS, fill, read_closing, record,
+};
 use crate::fixtures::close;
+use crate::json::{self, Value};
 
 fn scratch() -> PathBuf {
     let parent = std::env::var_os("TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
@@ -235,4 +238,85 @@ fn the_read_stops_one_byte_past_the_bound() {
             "the mappings file is larger than {MAPPINGS_BYTES} bytes"
         ))
     );
+}
+
+fn refusal(data: &[u8]) -> String {
+    record(data).expect_err("the record is refused").to_string()
+}
+
+/// Line counts keep the refusal short even when a damaged mappings file contains long or repeated
+/// values.
+#[test]
+fn a_refusal_of_long_or_many_values_states_the_counts_of_the_lines() {
+    let long = [
+        b"nvme.volume=vol-0123456789abcdef0\nnvme.kind=".as_slice(),
+        &vec![0; 1 << 20],
+        b"\nnvme.pci=1d0f:8061\n",
+    ]
+    .concat();
+    assert_eq!(
+        refusal(&long),
+        "the mappings record 1 nvme.kind and 1 nvme.pci lines, which is no EBS volume"
+    );
+    let many = [EBS, "nvme.kind=\n".repeat(100_000).as_bytes()].concat();
+    assert_eq!(
+        refusal(&many),
+        "the mappings record 100001 nvme.kind and 1 nvme.pci lines, which is no EBS volume"
+    );
+    let filled = "x".repeat(LISTED_BYTES - "1d0f:8061".len());
+    let at = format!("nvme.volume=vol-0123456789abcdef0\nnvme.kind={filled}\nnvme.pci=1d0f:8061\n");
+    assert_eq!(
+        refusal(at.as_bytes()),
+        format!("the mappings record kind ['{filled}'] on ['1d0f:8061'], which is no EBS volume"),
+        "values of LISTED_BYTES bytes are listed"
+    );
+    assert_eq!(
+        refusal(at.replacen("nvme.kind=", "nvme.kind=x", 1).as_bytes()),
+        "the mappings record 1 nvme.kind and 1 nvme.pci lines, which is no EBS volume",
+        "one byte past LISTED_BYTES"
+    );
+    let repeated = |kinds: usize| [EBS, "nvme.kind=\n".repeat(kinds - 1).as_bytes()].concat();
+    assert_eq!(
+        refusal(&repeated(LISTED_VALUES - 1)),
+        format!(
+            "the mappings record kind ['ebs'{}] on ['1d0f:8061'], which is no EBS volume",
+            ", ''".repeat(LISTED_VALUES - 2)
+        ),
+        "LISTED_VALUES values are listed"
+    );
+    assert_eq!(
+        refusal(&repeated(LISTED_VALUES)),
+        format!(
+            "the mappings record {LISTED_VALUES} nvme.kind and 1 nvme.pci lines, which is no EBS volume"
+        ),
+        "one value past LISTED_VALUES"
+    );
+}
+
+/// The kind and PCI pair that the binder records for each of its identity rows whose serial is the
+/// volume ID.
+const RECORDED_BINDINGS: &str = include_str!("../../../kestrike/src/bind/volume_id_bindings.json");
+
+#[test]
+fn the_admitted_bindings_are_the_binder_s_recorded_volume_id_pairs() {
+    let Ok(Value::Array(rows)) = json::parse(RECORDED_BINDINGS) else {
+        panic!("the recorded pairs are a JSON array");
+    };
+    let mut recorded: Vec<(String, String)> = rows
+        .iter()
+        .map(|row| match row {
+            Value::Array(pair) => match pair.as_slice() {
+                [Value::String(kind), Value::String(pci)] => (kind.to_string(), pci.to_string()),
+                other => panic!("a recorded pair is a kind and a PCI pair: {other:?}"),
+            },
+            other => panic!("a recorded pair is an array: {other:?}"),
+        })
+        .collect();
+    let mut admitted: Vec<(String, String)> = VOLUME_ID_BINDINGS
+        .iter()
+        .map(|(kind, pci)| ((*kind).to_owned(), (*pci).to_owned()))
+        .collect();
+    recorded.sort();
+    admitted.sort();
+    assert_eq!(admitted, recorded);
 }

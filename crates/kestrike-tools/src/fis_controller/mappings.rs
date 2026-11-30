@@ -20,6 +20,13 @@ pub const MAPPINGS_BYTES: usize = 65535 * 34 + (1 << 20);
 /// `VOLUME_ID_BINDINGS` accepts `ebs` and `hdd` on the EBS controller `1d0f:8061`.
 const VOLUME_ID_BINDINGS: [(&str, &str); 2] = [("ebs", "1d0f:8061"), ("hdd", "1d0f:8061")];
 
+/// The most `nvme.kind` and `nvme.pci` values, counted together, that a refusal lists.
+const LISTED_VALUES: usize = 8;
+
+/// Combined byte limit for listed `nvme.kind` and `nvme.pci` values. If a record exceeds this limit
+/// or [`LISTED_VALUES`], the refusal reports its line counts.
+const LISTED_BYTES: usize = 256;
+
 /// `mapped_volume` checks the binding against the same bounded read that supplies the volume.
 /// The first `=` separates key and value; a line with no `=` yields an empty value.
 /// The reader counts `nvme.kind` and `nvme.pci` keys only at the start of the input or immediately
@@ -42,6 +49,9 @@ const VOLUME_ID_BINDINGS: [(&str, &str); 2] = [("ebs", "1d0f:8061"), ("hdd", "1d
 /// which is no EBS volume` if either of `nvme.kind` and `nvme.pci` occurs other than once or the two
 /// values match no `VOLUME_ID_BINDINGS` entry.
 /// `<kinds>` contains the `nvme.kind` values; `<pairs>` contains the `nvme.pci` values.
+/// When the two lists hold more than [`LISTED_VALUES`] values or more than [`LISTED_BYTES`] bytes,
+/// `mapped_volume` reports `the mappings record <k> nvme.kind and <p> nvme.pci lines, which is no
+/// EBS volume`, where `<k>` and `<p>` count the lines.
 pub fn mapped_volume(mappings: Option<&OsStr>) -> Result<Text, Rejected> {
     let Some(path) = mappings.filter(|path| !path.is_empty()) else {
         return Err(Rejected::new(Text::from(
@@ -96,6 +106,20 @@ fn record(data: &[u8]) -> Result<Text, Rejected> {
         _ => false,
     };
     if !bound {
+        let bytes: usize = kinds
+            .iter()
+            .chain(&pairs)
+            .map(|value| value.as_bytes().len())
+            .sum();
+        if kinds.len() + pairs.len() > LISTED_VALUES || bytes > LISTED_BYTES {
+            return Err(Rejected::new(text!(
+                "the mappings record ",
+                kinds.len(),
+                " nvme.kind and ",
+                pairs.len(),
+                " nvme.pci lines, which is no EBS volume"
+            )));
+        }
         return Err(Rejected::new(text!(
             "the mappings record kind ",
             list_repr(&kinds),
