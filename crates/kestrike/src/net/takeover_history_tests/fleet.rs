@@ -320,8 +320,8 @@ pub(crate) enum Plant {
     /// The restart of the shard at the index whose incarnation ended with a parking exit issues one extended Report
     /// through its host's device double before it parks, and its park issues one more in its first view period.
     ParkedCommand,
-    /// The parked process of the shard at the index publishes a `Withdrawn` status with no volume entry in each
-    /// report period while it parks.
+    /// The parked process of the shard at the index publishes a `Withdrawn` status with no volume entry while it
+    /// parks, at each turn of its host's agent, one a round.
     ParkedWithdraws,
     /// The first read through `Fleet::volume_now` of the volume record of the shard at the index that holds a pair
     /// returns to its caller, and logs, the record without its last pair, as a read of a write that never committed

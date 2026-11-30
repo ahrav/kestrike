@@ -733,12 +733,13 @@ impl Fleet<'_> {
     /// the member's host a refusal is the cell's blocker: an incarnation that ended `Exit::Held` holds as
     /// [`Fleet::restart_named`] states. Under that record an incarnation that ended with a parking exit
     /// (`host::Exit::parks`) parks ([`Fleet::park`]): the process keeps its tenure slot until a view period of its
-    /// park reads another role or its host crashes, so the host has one slot fewer for a later incarnation
-    /// meanwhile. Under [`super::Plant::ParkedCommand`] that incarnation first issues one extended Report through
-    /// the host's device double. Every other ended incarnation gives its slot back. An exit that names a rerun and
-    /// a failed role read queue the next incarnation under either record ([`Fleet::queue_rerun`]). A tenure it
-    /// acquires rises ([`Restarted::Rising`]) with `after_loss` and `returned`, a returning host's restart, carried
-    /// to its accounting.
+    /// park (`host::serve::wait`) ends it, on another role or on a failed role read of a withdrawn client, or its
+    /// host crashes, so the host has one slot fewer for a later incarnation meanwhile. Under
+    /// [`super::Plant::ParkedCommand`] that incarnation first issues one extended Report through the host's device
+    /// double. Every other ended incarnation gives its slot back. An exit that names a rerun and a failed role read
+    /// queue the next incarnation under either record ([`Fleet::queue_rerun`]). A tenure it acquires rises
+    /// ([`Restarted::Rising`]) with `after_loss` and `returned`, a returning host's restart, carried to its
+    /// accounting.
     pub(super) fn restart_by<'w>(
         &mut self,
         live: &mut Live<'w>,
