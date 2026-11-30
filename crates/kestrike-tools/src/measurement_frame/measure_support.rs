@@ -145,7 +145,6 @@ pub(crate) struct Comparison<'a> {
     directory: &'a Path,
     frame: &'a Value,
     seed: Text,
-    cold: bool,
     runs: u64,
     value: Object,
 }
@@ -197,7 +196,6 @@ impl<'a> Comparison<'a> {
             directory,
             frame,
             seed: seed.clone(),
-            cold: contrast == "class",
             runs: 0,
             value,
         }
@@ -224,7 +222,7 @@ impl<'a> Comparison<'a> {
         };
         let plan = schedule(&self.seed, [&cell[0], &cell[1], &cell[2]], counts)
             .expect("the seed and the cell hold no lone surrogate");
-        let cold = self.cold || class == COLD;
+        let cold = class == COLD || self.value.get("contrast") == Some(&word("class"));
         for (i, slots) in plan.as_chunks::<4>().0.iter().enumerate() {
             let order: String = slots.iter().map(|slot| slot.arm.name()).collect();
             let mut positions = Vec::new();

@@ -21,7 +21,7 @@ use crate::text::{Text, text};
 const ONE_BUILD: &str = "the baseline is the campaign's own revision, so both arms run one build and no \
                          bound is a revision effect";
 
-const NULL: &str = SETS[0];
+const NULL_SET: &str = SETS[0];
 
 const HELD_OUT: &str = SETS[2];
 
@@ -346,7 +346,7 @@ fn judge_blocks<'a>(
             let mut faults = Vec::new();
             if !known(class) {
                 faults.push(text!(name, " names no class"));
-            } else if class_contrast && *set != NULL && *class == COLD {
+            } else if class_contrast && *set != NULL_SET && *class == COLD {
                 faults.push(text!(
                     name,
                     " runs the cold control as arm B, which a class contrast keeps for a treatment"

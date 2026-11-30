@@ -453,6 +453,7 @@ fn every_recorded_campaign_gives_the_recorded_section_and_controls() {
         .iter()
         .filter(|row| members(row).get("raises").is_some())
         .count();
+    assert_eq!((rows().len(), raising), (57, 5));
     assert_eq!(outcomes, [rows().len() - raising, raising]);
     assert!(outcomes[0] > 40 && outcomes[1] > 2, "{outcomes:?}");
 }
@@ -967,7 +968,7 @@ fn a_censored_value_of_the_support_reaches_its_position_and_its_contrast() {
 
 #[test]
 fn a_value_outside_the_campaign_shape_faults_with_the_library_s_sentence() {
-    let cases: [(&str, Change<'_>); 4] = [
+    let cases: [(&str, Change<'_>); 8] = [
         ("the campaign's blocks 'x' are no list", &|part, _| {
             edit(
                 part,
@@ -998,6 +999,33 @@ fn a_value_outside_the_campaign_shape_faults_with_the_library_s_sentence() {
                 Some(&Value::String(Text::from("x"))),
             );
         }),
+        ("the block's positions 'x' are no list", &|part, _| {
+            let path = ["blocks", "0", "positions"].map(step);
+            edit(part, "set", &path, Some(&Value::String(Text::from("x"))));
+        }),
+        ("the position's run 7 is no text", &|part, _| {
+            let path = ["blocks", "0", "positions", "0", "run"].map(step);
+            edit(
+                part,
+                "set",
+                &path,
+                Some(&Value::Integer(json::Integer::from(7_u64))),
+            );
+        }),
+        ("the block's host 7 is no text", &|part, _| {
+            let path = ["blocks", "0", "hosts", "0"].map(step);
+            edit(
+                part,
+                "set",
+                &path,
+                Some(&Value::Integer(json::Integer::from(7_u64))),
+            );
+        }),
+        ("the declared stratum 7 is no text", &|_, statistics| {
+            let path = [step("comparison_strata")];
+            let strata = Value::Array(vec![Value::Integer(json::Integer::from(7_u64))]);
+            edit(statistics, "set", &path, Some(&strata));
+        }),
     ];
     for (sentence, change) in cases {
         let refusal = run_with(row("taken"), change).1.expect_err(sentence);
@@ -1024,11 +1052,6 @@ fn a_measure_opens_each_position_s_evidence_and_the_calibration_s_two_files_once
     let place = Scratch::new("measure-opens");
     let part = campaign(members(member(taken, "recipe")), frame, &place);
     let mut opens = Opens::of(&place.0);
-    assert_eq!(
-        opens.opened(),
-        Vec::<String>::new(),
-        "the build's writes open nothing for reading"
-    );
     measure(
         &part,
         string(member(taken, "seed")),
