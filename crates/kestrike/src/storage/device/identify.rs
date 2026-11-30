@@ -351,12 +351,16 @@ pub struct AttachedIdentity {
 pub struct AttachFacts {
     pub identity: AttachedIdentity,
     pub identify: IdentifySnapshot,
+    /// `block_write` determines how the metadata prefix is divided into blocks and how each block qualifies for a write.
     pub block_write: BlockWrite,
 }
 
+/// `BlockWrite` specifies the metadata block size and write qualification rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockWrite {
+    /// The persistence profile sets the metadata block size to its unit and qualifies each whole-block write.
     Atomic,
+    /// `Sealed` sets the metadata block size to 4096 bytes and qualifies each whole-block write by its range.
     Sealed,
 }
 

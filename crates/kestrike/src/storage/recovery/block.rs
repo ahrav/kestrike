@@ -164,7 +164,7 @@ pub(crate) fn open(
 }
 
 /// `Fold` processes a root wider than the reader's `layout.unit` in `layout.unit`-byte pieces and compares the whole-root crc32c with the stored crc.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(crate) struct Fold {
     running: RunningCrc,
     stored: u32,
@@ -175,7 +175,7 @@ pub(crate) struct Fold {
 }
 
 /// What [`Fold::piece`] returns: the fold with pieces still to read, or the root's verdict.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(crate) enum Folded {
     More(Fold),
     Whole(Undecodable),
