@@ -150,6 +150,12 @@ fn a_closed_loop_fills_its_slots_and_a_cycle_ends_at_its_instant() {
     assert_eq!((ended, most), (Ok(()), 2));
     assert!(samples.len() > gets.len(), "the section repeats");
     assert!(samples.iter().all(|sample| sample.start_us < 1_500));
+    let mut issued: Vec<_> = (samples.iter())
+        .map(|sample| (sample.start_us, sample.key))
+        .collect();
+    issued.sort_unstable();
+    let cycled = (issued.iter().enumerate()).all(|(at, &(_, key))| key == at as u64 % 2);
+    assert!(cycled, "the rows start in the section's order, cycled");
     assert!(
         samples.iter().any(|sample| sample.start_us >= 1_400),
         "rows are issued up to the end"
