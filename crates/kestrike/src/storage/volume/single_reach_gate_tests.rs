@@ -24,7 +24,7 @@ fn gated() -> Ungated {
 
 fn single_reach() -> (SimDisk, SimControl) {
     let (disk, control) = device_with(7, BUFFER);
-    control.state_single_reach();
+    control.state_single_reach(super::gate_fixture::own());
     (disk, control)
 }
 

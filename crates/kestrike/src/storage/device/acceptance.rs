@@ -75,64 +75,14 @@ pub enum Mechanism {
     IdentifyAtomicUnit,
     /// S3: NVMe reservations under extended host identifiers.
     NvmeReservations,
-    /// S3: one host alone reaches the device, on the facts of [`REACH_FACTS`].
+    /// S3: exactly one host can reach the device.
     SingleReach,
     /// S4: the control plane's listing of the volume.
     ControlPlaneListing,
 }
 
-impl Mechanism {
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::CompletionWithoutVolatileCache => "completion-without-volatile-cache",
-            Self::IdentifyAtomicUnit => "identify-atomic-unit",
-            Self::NvmeReservations => "nvme-reservations",
-            Self::SingleReach => "single-reach",
-            Self::ControlPlaneListing => "control-plane-listing",
-        }
-    }
-}
-
-/// A fact of the [`Mechanism::SingleReach`] verdict of S3.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReachFact {
-    /// The attach establishes the live controller's identity.
-    Identity,
-    /// The controller's function is bound to `vfio-pci`.
-    VfioPci,
-    /// The attach establishes that the driver holds the device lock.
-    DeviceLock,
-    /// The driver runs on the connect of its own attach.
-    Connect,
-    /// The controller's enable and ready bits read set.
-    Ready,
-}
-
-impl ReachFact {
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::Identity => "identity",
-            Self::VfioPci => "vfio-pci",
-            Self::DeviceLock => "device-lock",
-            Self::Connect => "connect",
-            Self::Ready => "ready",
-        }
-    }
-
-    /// `true` for a fact the attach establishes ahead of the record, `false` for the ready read of each statement.
-    pub const fn at_attach(self) -> bool {
-        !matches!(self, Self::Ready)
-    }
-}
-
-/// A `SingleReach` verdict requires every fact in `REACH_FACTS`.
-pub const REACH_FACTS: [ReachFact; 5] = [
-    ReachFact::Identity,
-    ReachFact::VfioPci,
-    ReachFact::DeviceLock,
-    ReachFact::Connect,
-    ReachFact::Ready,
-];
+const REACH_FACTS: &str =
+    "attach_facts=identity,vfio-pci,device-lock,connect statement_facts=ready";
 
 /// Why a supply is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,18 +227,17 @@ const fn assumed(_: DeviceKind) -> bool {
     false
 }
 
-/// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread. Dropping the guard clears the
-/// selection on the thread that drops it.
+/// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread.
 #[cfg(test)]
+#[must_use]
 pub(crate) fn assume_supplies(kind: DeviceKind) -> impl Drop {
-    struct Assumed;
+    struct Assumed(Option<DeviceKind>);
     impl Drop for Assumed {
         fn drop(&mut self) {
-            ASSUMED.set(None);
+            ASSUMED.set(self.0);
         }
     }
-    ASSUMED.set(Some(kind));
-    Assumed
+    Assumed(ASSUMED.replace(Some(kind)))
 }
 
 pub fn mechanism(kind: DeviceKind, supply: Supply) -> Option<Mechanism> {
@@ -508,20 +457,8 @@ impl fmt::Display for AcceptanceReport<'_> {
         slot(f, "S1", record.durable.verdict, &record.durable.reading)?;
         slot(f, "S2", record.atomic.verdict, &record.atomic.reading)?;
         if record.ownership.verdict == SupplyVerdict::Accepted(Mechanism::SingleReach) {
-            let facts = |at_attach: bool| {
-                let named = REACH_FACTS
-                    .iter()
-                    .filter(move |fact| fact.at_attach() == at_attach);
-                named.map(|fact| fact.code()).collect::<Vec<_>>().join(",")
-            };
-            writeln!(
-                f,
-                "S3 {} {} attach_facts={} statement_facts={}",
-                record.ownership.verdict,
-                record.ownership.reading,
-                facts(true),
-                facts(false)
-            )?;
+            let (verdict, reading) = (record.ownership.verdict, &record.ownership.reading);
+            writeln!(f, "S3 {verdict} {reading} {REACH_FACTS}")?;
         } else {
             slot(f, "S3", record.ownership.verdict, &record.ownership.reading)?;
         }

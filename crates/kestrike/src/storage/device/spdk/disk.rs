@@ -320,8 +320,6 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     acceptance: DeviceAcceptance,
     /// The device lock of `address`, held from attach until a successful detach or the driver's drop.
     device: Option<DeviceLock>,
-    /// The attach-time facts of [`Disk::single_reach`] that `connect_locked` sets.
-    established: Established,
     /// A pause the next quiesce takes after the disable started and before it reads the registers.
     #[cfg(test)]
     stall: Option<Box<dyn FnOnce()>>,
@@ -559,21 +557,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             )
         }?;
         disk.hold(device);
-        disk.established = Established {
-            identity: true,
-            vfio_pci: true,
-            connect: true,
-        };
         Ok(disk)
     }
-}
-
-/// `Established` records the attach-time facts for a single-reach statement.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Established {
-    pub(crate) identity: bool,
-    pub(crate) vfio_pci: bool,
-    pub(crate) connect: bool,
 }
 
 /// What configuring a connected controller produced.
@@ -673,7 +658,6 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             stop: None,
             event: None,
             device: None,
-            established: Established::default(),
             facts: configured.facts,
             acceptance: configured.acceptance,
             #[cfg(test)]
@@ -1017,7 +1001,6 @@ impl<N: Native> SpdkDisk<'_, N> {
             stop: None,
             event: None,
             device: None,
-            established: Established::default(),
             facts,
             acceptance,
             stall: None,
@@ -1041,11 +1024,6 @@ impl<N: Native> SpdkDisk<'_, N> {
     #[cfg(test)]
     pub(crate) fn set_authority(&mut self, authority: AttachAuthority) {
         self.install_authority(authority);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_established(&mut self, established: Established) {
-        self.established = established;
     }
 
     #[cfg(test)]
@@ -1500,15 +1478,10 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     }
 
     fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
-        let Established {
-            identity,
-            vfio_pci,
-            connect,
-        } = self.established;
         let single = self.acceptance.ownership().verdict()
             == SupplyVerdict::Accepted(Mechanism::SingleReach);
-        (single && identity && vfio_pci && connect && self.device.is_some() && self.ready())
-            .then(crate::storage::SingleReach::stated)
+        (single && self.device.is_some() && self.ready())
+            .then(|| crate::storage::SingleReach::stated(self.own))
     }
 
     /// Installs the page-verified arena range `enable_reservations` recorded as the data range, on any driver that

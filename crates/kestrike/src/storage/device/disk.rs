@@ -172,6 +172,7 @@ pub enum QuiesceStatus {
 /// - **I8.** The driver performs no device access outside an accepted command's range and keeps no host-side accounting of buffer ownership. Holding the arena's registration borrow is allowed.
 /// - **I9.** Each value of the implementing type owns its command queue: a command accepted through one value is reported only through that value, and never through another value or a later borrow of the same device after the first is dropped. A handle type that shares a device, such as `&mut Driver`, cannot uphold this.
 /// - **I10.** A submit that unwinds leaves its command possibly accepted: the device may still access its memory and a later pick may report its token, and a `quiesce` that returns `Stopped` ends that access as I6 ends an accepted command's. The driver stays usable for later picks and quiesce calls.
+/// - **I11.** [`single_reach`](Self::single_reach) returns `Some` only from the value that owns the command queue its submits use (I9), at a call when one host alone reaches the device those submits address, and only for the pair its medium admission opens for.
 ///
 /// A `quiesce` that returns `Stopped` proves that device access has ended (I6). A driver whose `Drop` frees device resources resets the controller first, or documents that outstanding commands may write the arena until the process exits.
 ///

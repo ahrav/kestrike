@@ -633,9 +633,8 @@ struct Core {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reach {
     Unstated,
-    Withheld,
-    Admitted,
-    Quiesced,
+    Withheld(crate::failover::evidence::Pair),
+    Admitted(crate::failover::evidence::Pair),
 }
 
 /// The disk half, owned by the code under test, with the attach facts it reports.
@@ -1087,7 +1086,7 @@ impl Core {
         let model = |reason| (SubmitRefusal { reason, code: None }, Origin::Model);
         let refused = if self.gone {
             Some(model(RefusalReason::DeviceGone))
-        } else if self.reach == Reach::Withheld {
+        } else if matches!(self.reach, Reach::Withheld(_)) {
             Some(model(RefusalReason::NotVerified))
         } else if let Some(scripted) = self.refusals.pop_front() {
             self.gone = scripted.reason == RefusalReason::DeviceGone;
@@ -1490,15 +1489,19 @@ unsafe impl Disk for SimDisk {
     fn admit_medium(&mut self, _gate: &crate::storage::Fenced) {
         let mut core = self.0.borrow_mut();
         core.calls += 1;
-        if core.reach == Reach::Withheld {
-            core.reach = Reach::Admitted;
+        if let Reach::Withheld(own) = core.reach {
+            core.reach = Reach::Admitted(own);
         }
     }
 
     fn single_reach(&self) -> Option<super::SingleReach<'_>> {
         let core = self.0.borrow();
-        (matches!(core.reach, Reach::Withheld | Reach::Admitted) && !core.gone)
-            .then(super::SingleReach::stated)
+        match core.reach {
+            Reach::Withheld(own) | Reach::Admitted(own) if !core.gone => {
+                Some(super::SingleReach::stated(own))
+            }
+            _ => None,
+        }
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
@@ -1508,9 +1511,7 @@ unsafe impl Disk for SimDisk {
     fn quiesce(&mut self) -> QuiesceStatus {
         let mut core = self.0.borrow_mut();
         core.calls += 1;
-        if core.reach != Reach::Unstated {
-            core.reach = Reach::Quiesced;
-        }
+        core.reach = Reach::Unstated;
         match core.quiesce {
             QuiesceMode::AllReturned => QuiesceStatus::Pending,
             QuiesceMode::Unproven => {
@@ -2098,8 +2099,8 @@ impl SimControl {
 
     /// While the device is present, `Reach::Withheld` makes each submit fail with `NotVerified` before it consumes
     /// a scripted refusal.
-    pub(crate) fn state_single_reach(&self) {
-        self.0.borrow_mut().reach = Reach::Withheld;
+    pub(crate) fn state_single_reach(&self, own: crate::failover::evidence::Pair) {
+        self.0.borrow_mut().reach = Reach::Withheld(own);
     }
 
     /// # Panics

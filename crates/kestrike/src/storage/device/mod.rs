@@ -146,8 +146,8 @@ mod torn_write;
 pub(crate) use acceptance::assume_supplies;
 pub use acceptance::{
     AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
-    Mechanism, Observation, OwnershipReading, Provenance, REACH_FACTS, ReachFact, Supply,
-    SupplyRefusal, SupplySlot, SupplyVerdict, mechanism,
+    Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal, SupplySlot,
+    SupplyVerdict, mechanism,
 };
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,

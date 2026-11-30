@@ -1,6 +1,6 @@
 use super::super::acceptance::{DeviceAcceptance, Mechanism, SupplyVerdict, assume_supplies};
 use super::attach_tests::{CONFIG, bind_driver};
-use super::disk::{Established, SpdkAttachError, SpdkDisk, attached};
+use super::disk::{SpdkAttachError, SpdkDisk, attached};
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, ready_masks};
 use crate::bind::authority_tests::Setup;
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, OwnerLock};
@@ -161,83 +161,162 @@ fn the_statement_s_gate_value_opens_the_medium_for_the_driver_s_own_pair_alone()
 enum Falsified {
     Nothing,
     Verdict,
-    Identity,
-    VfioPci,
     DeviceLock,
-    Connect,
     Ready,
-    Running,
+    Foreign,
+}
+
+struct Ungated;
+
+impl Drop for Ungated {
+    fn drop(&mut self) {
+        crate::storage::volume::UNGATED.set(true);
+    }
+}
+
+fn gate_arena() -> crate::storage::BufferArena<crate::storage::test_platform::TestPlatform> {
+    let pools = [
+        PoolKind::ReadResponse,
+        PoolKind::ReceiveWrite,
+        PoolKind::Maintenance,
+    ]
+    .map(|kind| crate::storage::PoolSpec {
+        kind,
+        count: 8,
+        buffer_len: 16384,
+    });
+    let config = crate::storage::BufferConfig {
+        hugepage: crate::storage::HugepageSize::TwoMiB,
+        nodes: crate::storage::NodeMask::from_nodes(&[0]).unwrap(),
+        pools: &pools,
+    }
+    .validate()
+    .unwrap();
+    crate::storage::BufferArena::initialize(
+        &config,
+        crate::storage::test_platform::TestPlatform::heap(4096),
+        &mut crate::storage::EngineBudget::new(usize::MAX),
+    )
+    .unwrap()
+}
+
+fn gate_over(falsified: Falsified, index: usize) -> (crate::storage::MetadataOutcome, Vec<Call>) {
+    use crate::storage::portable::scripted::ScriptedClock;
+    use crate::storage::{ServingAuthority, Volume};
+    let bdf = format!("0000:5d:1c.{index}");
+    let setup = recorded_attach(1, Live::Recorded, &bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let _ungated = Ungated;
+    crate::storage::volume::UNGATED.set(false);
+    let (env, arena) = (Environment::detached(), gate_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    disk.enable_reservations(&registration).unwrap();
+    let geometry = disk.geometry();
+    disk.set_facts(crate::storage::volume_fixture::facts_for(
+        geometry.capacity,
+        geometry.max_transfer,
+    ));
+    let mut pair = disk.own();
+    match falsified {
+        Falsified::Nothing => {}
+        Falsified::Verdict => {
+            let record = disk.acceptance();
+            let row = [
+                Some(Mechanism::CompletionWithoutVolatileCache),
+                Some(Mechanism::IdentifyAtomicUnit),
+                None,
+                Some(Mechanism::ControlPlaneListing),
+            ];
+            let (identity, facts) = (record.identity().clone(), disk.attach_facts().cloned());
+            let refused =
+                DeviceAcceptance::with_row(DeviceKind::Nvme, row, identity, &facts.unwrap(), true);
+            disk.set_acceptance(refused);
+        }
+        Falsified::DeviceLock => drop(disk.take_device_lock().expect("the attach holds the lock")),
+        Falsified::Ready => {}
+        Falsified::Foreign => pair = crate::storage::gate_fixture::foreign(),
+    }
+    if falsified == Falsified::Ready {
+        SCRIPT.with_borrow_mut(|script| script.registers.clear());
+    } else {
+        ready_reads(512);
+    }
+    let before = calls().len();
+    let storage = crate::storage::owner_fixture::hardware_storage_on(512 << 10, 3 * 16384, 64);
+    let authority = ServingAuthority::fixture_pair_under(
+        crate::storage::gate_fixture::limits(),
+        crate::storage::next_session(),
+        pair,
+    );
+    let mut volume = Volume::attach(
+        &storage,
+        &arena,
+        disk,
+        ScriptedClock::trusted(),
+        authority,
+        8,
+        crate::storage::volume_fixture::TICK,
+        &mut crate::storage::EngineBudget::new(usize::MAX),
+    )
+    .map_err(|(error, _)| error)
+    .expect("attach");
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..32 {
+        let _ = volume.poll_storage(0, &mut out);
+        out.clear();
+    }
+    let outcome = volume.metadata_outcome();
+    (outcome, calls()[before..].to_vec())
+}
+
+#[test]
+fn the_single_reach_gate_over_the_native_driver_opens_the_medium_for_the_driver_s_own_pair() {
+    let (outcome, log) = gate_over(Falsified::Nothing, 0);
+    assert!(
+        !matches!(outcome, crate::storage::MetadataOutcome::Unfenced(_)),
+        "{outcome:?}"
+    );
+    assert!(
+        log.contains(&Call::Submit),
+        "the probes follow the gate: {log:?}"
+    );
+    let commands = [Call::Register, Call::Report, Call::Acquire];
+    assert!(!commands.iter().any(|call| log.contains(call)), "{log:?}");
 }
 
 #[test]
 fn each_of_the_five_facts_made_false_alone_leaves_no_statement_and_no_medium_command() {
-    use Falsified::*;
-    let established = Established {
-        identity: true,
-        vfio_pci: true,
-        connect: true,
-    };
+    use crate::storage::{GateRefusal, MetadataOutcome};
     let cases = [
-        Nothing, Verdict, Identity, VfioPci, DeviceLock, Connect, Ready, Running,
+        (Falsified::Verdict, GateRefusal::Unsupported),
+        (Falsified::DeviceLock, GateRefusal::Unsupported),
+        (Falsified::Ready, GateRefusal::Unsupported),
+        (Falsified::Foreign, GateRefusal::NotHolder),
     ];
-    for (index, falsified) in cases.into_iter().enumerate() {
-        let bdf = format!("0000:5d:1c.{index}");
-        let setup = recorded_attach(1, Live::Recorded, &bdf);
-        let _assumed = assume_supplies(DeviceKind::Nvme);
-        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-        let mut registration = registration_tests::ready(&env, &arena);
-        let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
-        disk.enable_reservations(&registration).unwrap();
-        match falsified {
-            Nothing | Ready | Running => {}
-            Verdict => {
-                let record = disk.acceptance();
-                let row = [
-                    Some(Mechanism::CompletionWithoutVolatileCache),
-                    Some(Mechanism::IdentifyAtomicUnit),
-                    None,
-                    Some(Mechanism::ControlPlaneListing),
-                ];
-                let (identity, facts) = (record.identity().clone(), disk.attach_facts().cloned());
-                let refused = DeviceAcceptance::with_row(
-                    DeviceKind::Nvme,
-                    row,
-                    identity,
-                    &facts.unwrap(),
-                    true,
-                );
-                disk.set_acceptance(refused);
-            }
-            Identity => disk.set_established(Established {
-                identity: false,
-                ..established
-            }),
-            VfioPci => disk.set_established(Established {
-                vfio_pci: false,
-                ..established
-            }),
-            Connect => disk.set_established(Established {
-                connect: false,
-                ..established
-            }),
-            DeviceLock => drop(disk.take_device_lock().expect("the attach holds the lock")),
-        }
-        if falsified == Running {
-            assert_eq!(disk.quiesce(), crate::storage::QuiesceStatus::Pending);
-        }
-        if falsified != Ready {
-            ready_reads(1);
-        }
-        let stated = disk.single_reach().is_some();
-        assert_eq!(stated, falsified == Nothing, "{falsified:?}");
-        if falsified != Running {
-            let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
-            let refused = read(&mut disk, buffer.range(LEN).unwrap());
-            assert_eq!(refused, Err(RefusalReason::NotVerified), "{falsified:?}");
-        }
-        assert_eq!(device_commands(&calls()), 0, "{falsified:?}");
-        finish(disk, registration);
+    for (index, (falsified, refusal)) in cases.into_iter().enumerate() {
+        let (outcome, log) = gate_over(falsified, index + 1);
+        assert_eq!(outcome, MetadataOutcome::Unfenced(refusal), "{falsified:?}");
+        assert_eq!(device_commands(&log), 0, "{falsified:?}: {log:?}");
     }
+    let bdf = "0000:5d:1c.6";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    ready_reads(2);
+    assert!(
+        disk.single_reach().is_some(),
+        "premise: the driver states single reach"
+    );
+    assert_eq!(disk.quiesce(), crate::storage::QuiesceStatus::Pending);
+    assert!(
+        disk.single_reach().is_none(),
+        "a quiesce ends the statement"
+    );
+    assert_eq!(device_commands(&calls()), 0);
+    finish(disk, registration);
 }
 
 #[test]

@@ -184,6 +184,16 @@ impl From<NotSole> for GateRefusal {
     }
 }
 
+/// `ReachArm` records the single-reach decision for one gate step.
+enum ReachArm {
+    Unstated,
+    Wait,
+    Pending,
+    Minted(Fenced),
+    /// The pending value or the serving token names a pair other than the stating driver's own.
+    Foreign,
+}
+
 /// One reservation command of the gate's sequence, in issue order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateStep {
@@ -195,7 +205,7 @@ pub enum GateStep {
 impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// An authority carrying [`Fenced::restarted`] immediately satisfies the attach gate on a reservation-capable driver.
     ///
-    /// A full table or device queue, an unavailable clock sample or exhausted ordinals return zero and leave the step for a later tick; a refusal for the device's loss loses the volume; any other refusal ends the attach `Unfenced(CommandFailed)`. A driver that states reservation limits and single reach, or neither, ends `Unfenced(Unsupported)`; while [`UNGATED`] holds, test builds instead pass a driver that states neither through [`Fenced::assumed`], so simulated-device fixtures without reservation commands run the bootstrap after the gate. On a driver that states single reach alone, the gate passes a pending value, or mints [`Fenced::single_reach`] for the held token's pair, with no gate command.
+    /// A full table or device queue, an unavailable clock sample or exhausted ordinals return zero and leave the step for a later tick; a refusal for the device's loss loses the volume; any other refusal ends the attach `Unfenced(CommandFailed)`. A driver that states reservation limits and single reach, or neither, ends `Unfenced(Unsupported)`; while [`UNGATED`] holds, test builds instead pass a driver that states neither through [`Fenced::assumed`], so simulated-device fixtures without reservation commands run the bootstrap after the gate. On a driver that states single reach alone, the gate passes a pending value, or mints [`Fenced::single_reach`] for the held token's pair, with no gate command; a pending value or token of a pair other than the driver's ends `Unfenced(NotHolder)`.
     pub(super) fn gate_step(&mut self) -> u32 {
         let Phase::Gate {
             step,
@@ -205,9 +215,22 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             return 0;
         };
         if self.table.reservation_limits().is_none() {
-            if self.table.single_reach().is_some() {
-                self.single_reach_step();
-                return 0;
+            match self.single_reach_arm() {
+                ReachArm::Unstated => {}
+                ReachArm::Wait => return 0,
+                ReachArm::Pending => {
+                    let fenced = self.authority.pending_fence.take();
+                    self.pass_gate(fenced.expect("the arm read a pending value"));
+                    return 0;
+                }
+                ReachArm::Minted(fenced) => {
+                    self.pass_gate(fenced);
+                    return 0;
+                }
+                ReachArm::Foreign => {
+                    self.end(MetadataOutcome::Unfenced(GateRefusal::NotHolder));
+                    return 0;
+                }
             }
             #[cfg(test)]
             if UNGATED.get() {
@@ -262,31 +285,33 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         1
     }
 
-    fn single_reach_step(&mut self) {
-        if let Some(fenced) = self.authority.pending_fence.take() {
-            self.pass_gate(fenced);
-            return;
+    fn single_reach_arm(&self) -> ReachArm {
+        let Some(reach) = self.table.single_reach() else {
+            return ReachArm::Unstated;
+        };
+        let own = reach.own();
+        if let Some(pending) = &self.authority.pending_fence {
+            return if pending.own() == own {
+                ReachArm::Pending
+            } else {
+                ReachArm::Foreign
+            };
         }
-        let Some(token) = self.serving_token() else {
-            return;
-        };
-        let own = Pair {
-            exhid: token.exhid,
-            key: token.key,
-        };
-        let Some(fenced) =
-            (self.table.single_reach()).map(|reach| Fenced::single_reach(&reach, own))
-        else {
-            return;
-        };
-        self.pass_gate(fenced);
+        match self.serving_token() {
+            Some(token) if token.exhid == own.exhid && token.key == own.key => {
+                ReachArm::Minted(Fenced::single_reach(&reach, own))
+            }
+            Some(_) => ReachArm::Foreign,
+            None => ReachArm::Wait,
+        }
     }
 
     pub(super) fn gate_admitted(&self) -> bool {
         self.authority_state() == State::PreBoundary
             && (self.authority.pending_fence.is_some()
                 || self.serving_token().is_some()
-                || self.table.reservation_limits().is_none())
+                || (self.table.reservation_limits().is_none()
+                    && self.table.single_reach().is_none()))
     }
 
     /// Whether the serving machine withdrew, closed or reached its window's end while the gate runs. A gated machine

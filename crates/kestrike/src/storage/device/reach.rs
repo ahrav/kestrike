@@ -3,38 +3,59 @@
 //!
 //! - A [`SingleReach`] value borrows the driver that stated it ([`Disk::single_reach`](super::Disk::single_reach)).
 //!   The driver borrow bounds the statement's lifetime, so a later attach reads a statement of its own.
-//! - A driver under the device modules constructs one: the field is private and the constructor is visible to
-//!   `storage::device` alone. The gate's test fixtures assume one for driver doubles.
+//! - Drivers in `storage::device` issue `SingleReach` statements. Gate tests assume them for driver doubles.
+//! - A statement names the pair the stating driver admits medium commands for.
 //!
 //! ```compile_fail,E0451
 //! # use kestrike::storage::SingleReach;
-//! let forged = SingleReach { stated: std::marker::PhantomData };
+//! let forged = SingleReach { own: todo!(), stated: std::marker::PhantomData };
 //! ```
 //!
 //! ```compile_fail,E0599
 //! # use kestrike::storage::SingleReach;
-//! let assumed = SingleReach::assumed();
+//! let assumed = SingleReach::assumed(todo!());
+//! ```
+//!
+//! ```compile_fail,E0624
+//! # use kestrike::storage::SingleReach;
+//! let forged = SingleReach::stated(todo!());
+//! ```
+//!
+//! ```compile_fail,E0515
+//! # use kestrike::storage::{Disk, SingleReach};
+//! fn kept<D: Disk>(disk: D) -> Option<SingleReach<'static>> {
+//!     disk.single_reach()
+//! }
 //! ```
 
 use std::marker::PhantomData;
 
+use crate::failover::evidence::Pair;
+
 /// The driver's claim, at call time, that exactly one host reaches its device.
 #[derive(Debug)]
 pub struct SingleReach<'d> {
+    own: Pair,
     stated: PhantomData<&'d ()>,
 }
 
 impl SingleReach<'_> {
-    /// A driver under the device modules calls `stated` while exactly one host reaches its device.
-    pub(super) fn stated() -> Self {
+    /// A driver under the device modules calls `stated` with its own pair while exactly one host reaches its device.
+    pub(super) fn stated(own: Pair) -> Self {
         Self {
+            own,
             stated: PhantomData,
         }
     }
 
+    /// The pair the stating driver admits medium commands for.
+    pub(crate) fn own(&self) -> Pair {
+        self.own
+    }
+
     /// Gate tests use `assumed()` for driver doubles. The second doctest above guards its test-only visibility.
     #[cfg(test)]
-    pub fn assumed() -> Self {
-        Self::stated()
+    pub fn assumed(own: Pair) -> Self {
+        Self::stated(own)
     }
 }

@@ -86,6 +86,8 @@ mod ended_read_sweep_tests;
 mod expired_report_tests;
 mod fence;
 #[cfg(test)]
+pub(crate) use fence::UNGATED;
+#[cfg(test)]
 mod fenced_invalidation_tests;
 #[cfg(test)]
 pub(crate) mod gate_fixture;
