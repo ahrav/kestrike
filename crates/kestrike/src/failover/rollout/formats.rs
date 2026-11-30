@@ -201,10 +201,16 @@ impl FormatSet {
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {
-            Family::ShardRecord => Versions::both(
-                version(records::SHARD_VERSION),
-                version(records::STANDBY_VERSION),
-            ),
+            Family::ShardRecord => Versions {
+                reads: (
+                    version(records::SHARD_VERSION),
+                    version(records::REACH_VERSION),
+                ),
+                writes: (
+                    version(records::SHARD_VERSION),
+                    version(records::STANDBY_VERSION),
+                ),
+            },
             Family::VolumeRecord => Versions::both(
                 version(records::VOLUME_VERSION),
                 version(records::ENTRY_VERSION),

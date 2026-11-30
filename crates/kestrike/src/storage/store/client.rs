@@ -379,6 +379,15 @@ impl Tracked for ShardRecord {
         *key == Key::Shard(self.shard)
     }
 
+    fn encoded(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
+        let bytes = self.encode();
+        match Self::decode(&bytes) {
+            Ok(decoded) if decoded == *self && decoded.names(key) => Ok(bytes),
+            Ok(_) => Err(CodecError::Field),
+            Err(error) => Err(error),
+        }
+    }
+
     fn namespace(&self) -> Option<Namespace> {
         Some(self.namespace)
     }

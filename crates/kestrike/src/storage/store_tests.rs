@@ -60,6 +60,9 @@ pub(crate) fn record() -> ShardRecord {
 
         ancestry: Default::default(),
         standby: None,
+        reach: crate::failover::records::Reach::Shared,
+        label: None,
+        binding: None,
     }
 }
 
@@ -2901,7 +2904,7 @@ fn immutable_manifest_fields_refuse_before_any_request() {
     assert_eq!(store.0.borrow().commit_count(&key), commits + 1);
 }
 
-/// The maximal shard record, which names a standby, and the maximal volume record commit; a successor of the full
+/// The longest `Shared` shard record, which names a standby, and the maximal volume record commit; a successor of the full
 /// chain that drops its oldest suffix to append a fifth refuses with `Ancestry` before any request and keeps the
 /// stored record; and a store whose limit is one byte short of the shard record rejects the write.
 #[test]

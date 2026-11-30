@@ -9,6 +9,11 @@
 //! and format-3 records at its length check. Shard format 3 is format 2 followed by the standby host, and the encoder
 //! writes it only for a record that names a standby, so a format-2 reader reads every record without one.
 //!
+//! Shard format 4 is the format-3 layout followed by a reach byte, the label's state byte and format ID, and the
+//! binding's instance field and execution bytes: [`REACH_LEN`] bytes. The encoder writes format 4 for a record whose
+//! reach is [`Reach::Instance`] or [`Reach::Attached`], and the decoder reads formats 2 and 3 as [`Reach::Shared`]
+//! with both label and binding unset. The format-4 decoder returns `Field` for a spare or a nonzero standby.
+//!
 //! The volume record tracks the next unused attachment-event sequence number across the volume's lifetime. Format 2
 //! stores the first retained number, numbers the rest consecutively, and holds attach, detach and force-detach
 //! events without an instance. Format 3 stores each event's number, kind (including ended and gone), and bound
@@ -63,7 +68,9 @@
 //!   pair under another key stays readable and replays.
 //!   If a retained pair holds a later entry's epoch-1 key, [`VolumeRecord::enroll`] refuses the later entry
 //!   `Shared` while the pair is recorded and admits it once a write drops the pair.
-//! - A shard record's spare is a volume other than its active volume, and its standby a host other than its owner.
+//! - A shard record's spare is a volume other than its active volume, and its standby a host other than its owner. A
+//!   record whose reach is not [`Reach::Shared`] names no spare and no standby, and a replacement keeps the record's
+//!   reach, label and binding ([`SuccessorRule::Tenure`]).
 //! - The attempt counter `E` stays at or below [`ATTEMPTS_MAX`], so the activated epoch `2E` fits its type.
 //! - BOUNDED-MANIFEST: a shard record's cut is zero without a checkpoint and at most `LSN_LIMIT + 1`, one past
 //!   [`LSN_LIMIT`], the last LSN a journal issues. Its ancestry holds at most [`MAX_CHAIN`] suffixes, each of an
@@ -73,7 +80,8 @@
 //!   pairs, each naming a retained attach or ended entry of its host, at most [`MAX_EVENTS`] events, each of era
 //!   [`MIN_ERA`] or later, numbered in increasing order below the next sequence number, with an instance only on an
 //!   attach, ended or gone entry, and a fence that is zero or an activated session. The encoded shard record
-//!   occupies at most [`SHARD_MAX`] bytes and the encoded volume record at most [`VOLUME_MAX`] bytes.
+//!   occupies at most [`REACH_LEN`] bytes, a [`Reach::Shared`] record at most [`SHARD_MAX`], and the encoded volume
+//!   record at most [`VOLUME_MAX`] bytes.
 //! - PREFIX-FLOOR: a layout [`Layout::check_floor`] admits records at least [`MIN_SLOTS`] slots of exactly
 //!   `1 + ⌈N_max / q⌉` units and a prefix of at least `9 + K·S` units: [`ROOT_UNITS`] for the root blocks, one for
 //!   the activation record, and the slots.
@@ -158,8 +166,8 @@ pub enum SuccessorRule {
     Modification,
     Fence,
     Saturation,
-    /// The shard record's `(g, active volume, owner, E)` or standby, which only the flip, the `E` bump, the takeover,
-    /// the planned transfer and the designation change.
+    /// The shard record's `(g, active volume, owner, E)`, standby, reach, label or binding, which only the flip, the
+    /// `E` bump, the takeover, the planned transfer and the designation change.
     Tenure,
     /// The named checkpoint or its cut was cleared or moved without a strictly later `(session, capture)`, or the
     /// cut was lowered.
@@ -375,6 +383,37 @@ pub struct ShardRecord {
     pub namespace: Namespace,
     pub ancestry: Ancestry,
     pub standby: Option<Host>,
+    pub reach: Reach,
+    pub label: Option<Label>,
+    pub binding: Option<TenureBinding>,
+}
+
+/// `Reach` identifies which hosts can access the shard's device: several for `Shared`, and one for `Instance` and
+/// `Attached`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    Shared,
+    Instance,
+    Attached,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelState {
+    Pending,
+    Committed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Label {
+    pub state: LabelState,
+    pub id: [u8; LABEL_ID],
+}
+
+/// The instance and the execution incarnation a single-reach tenure runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TenureBinding {
+    pub instance: InstanceId,
+    pub execution: [u8; EXECUTION],
 }
 
 /// A volume's lifecycle state, in the order a volume moves through them.
@@ -629,6 +668,7 @@ pub struct CoveragePage {
 
 pub(crate) const SHARD_VERSION: u16 = 2;
 pub(crate) const STANDBY_VERSION: u16 = 3;
+pub(crate) const REACH_VERSION: u16 = 4;
 pub(crate) const VOLUME_VERSION: u16 = 2;
 pub(crate) const ENTRY_VERSION: u16 = 3;
 pub(crate) const PAGE_VERSION: u16 = 1;
@@ -643,6 +683,13 @@ pub const SHARD_LEN: usize =
     HEAD + 8 + VOLUME + 12 + 1 + VOLUME + 8 + 1 + CHECKPOINT + 8 + 6 + 16 + ANCESTRY;
 /// A format-3 shard record's encoded length, 267 bytes: format 2 and the standby host.
 pub const SHARD_MAX: usize = SHARD_LEN + 8;
+const LABEL_ID: usize = 16;
+const EXECUTION: usize = 8;
+const BINDING: usize = INSTANCE_FIELD + EXECUTION;
+/// A format-4 shard record's encoded length, 313 bytes: format 3, the reach byte, the label and the binding.
+pub const REACH_LEN: usize = SHARD_MAX + 1 + 1 + LABEL_ID + BINDING;
+
+const _: () = assert!(SHARD_LEN == 259 && SHARD_MAX == 267 && REACH_LEN == 313);
 const VOLUME_FIXED: usize = HEAD + VOLUME + 4 + 20 + 15;
 const PAIR: usize = 36;
 const EVENT: usize = 13;
@@ -748,6 +795,39 @@ impl<'a> Reader<'a> {
             .get(usize::from(self.u8()?))
             .copied()
             .ok_or(CodecError::Flag)
+    }
+
+    /// `label` returns `None` when the state byte selects `None` from [`LABEL_STATES`] and the ID is zero. It returns
+    /// `Flag` for a state byte outside [`LABEL_STATES`] or a nonzero ID under the `None` state.
+    #[inline(always)]
+    fn label(&mut self) -> Result<Option<Label>, CodecError> {
+        let (state, id) = (self.pick(&LABEL_STATES)?, self.take::<LABEL_ID>()?);
+        match state {
+            Some(state) => Ok(Some(Label { state, id })),
+            None if id == [0; LABEL_ID] => Ok(None),
+            None => Err(CodecError::Flag),
+        }
+    }
+
+    /// `binding` returns `None` for an all-zero binding. It returns `Flag` for nonzero bytes behind a zero first byte
+    /// and `Field` when [`InstanceId::from_field`] rejects the instance field.
+    #[inline(always)]
+    fn binding(&mut self) -> Result<Option<TenureBinding>, CodecError> {
+        let (field, execution) = (self.take::<INSTANCE_FIELD>()?, self.take::<EXECUTION>()?);
+        match field {
+            [0, rest @ ..] if rest == [0; INSTANCE_FIELD - 1] && execution == [0; EXECUTION] => {
+                Ok(None)
+            }
+            [0, ..] => Err(CodecError::Flag),
+            _ => InstanceId::from_field(&field)
+                .map(|instance| {
+                    Some(TenureBinding {
+                        instance,
+                        execution,
+                    })
+                })
+                .ok_or(CodecError::Field),
+        }
     }
 
     /// The ancestry field of a shard record at generation `generation`, attempt counter `attempts` and cut `cut`,
@@ -894,6 +974,16 @@ pub(crate) fn put_checkpoint(out: &mut impl Sink, checkpoint: Option<NamedCheckp
     out.put(ck.units.to_be_bytes());
 }
 
+fn put_label(out: &mut impl Sink, label: Option<Label>) {
+    out.put([index(&LABEL_STATES, &label.map(|label| label.state))]);
+    out.put(label.map_or([0; LABEL_ID], |label| label.id));
+}
+
+fn put_binding(out: &mut impl Sink, binding: Option<TenureBinding>) {
+    out.put(binding.map_or([0; INSTANCE_FIELD], |binding| binding.instance.field()));
+    out.put(binding.map_or([0; EXECUTION], |binding| binding.execution));
+}
+
 fn put_ancestry(out: &mut impl Sink, ancestry: &Ancestry) {
     out.put([ancestry.len]);
     for suffix in &ancestry.suffixes {
@@ -933,15 +1023,19 @@ const MODIFIED: [Option<Modification>; 3] = [
     Some(Modification::InProgress),
     Some(Modification::Completed),
 ];
+const REACHES: [Reach; 3] = [Reach::Shared, Reach::Instance, Reach::Attached];
+const LABEL_STATES: [Option<LabelState>; 3] =
+    [None, Some(LabelState::Pending), Some(LabelState::Committed)];
 
 impl Record for ShardRecord {
     fn encode(&self) -> Vec<u8> {
-        let mut out = [0; SHARD_MAX];
+        let mut out = [0; REACH_LEN];
         let mut w = Writer(&mut out);
         w.put(*b"SHRD");
-        let (version, len) = match self.standby {
-            None => (SHARD_VERSION, SHARD_LEN),
-            Some(_) => (STANDBY_VERSION, SHARD_MAX),
+        let (version, len) = match (self.reach, self.standby) {
+            (Reach::Shared, None) => (SHARD_VERSION, SHARD_LEN),
+            (Reach::Shared, Some(_)) => (STANDBY_VERSION, SHARD_MAX),
+            (Reach::Instance | Reach::Attached, _) => (REACH_VERSION, REACH_LEN),
         };
         w.put(version.to_be_bytes());
         w.put(self.shard.get().to_be_bytes());
@@ -960,6 +1054,9 @@ impl Record for ShardRecord {
         w.put(self.namespace.bytes());
         put_ancestry(&mut w, &self.ancestry);
         w.put(self.standby.map_or(0, Host::get).to_be_bytes());
+        w.put([index(&REACHES, &self.reach)]);
+        put_label(&mut w, self.label);
+        put_binding(&mut w, self.binding);
         debug_assert!(w.0.is_empty());
         out[..len].to_vec()
     }
@@ -970,6 +1067,7 @@ impl Record for ShardRecord {
         let version = match bytes.len() {
             SHARD_LEN => SHARD_VERSION,
             SHARD_MAX => STANDBY_VERSION,
+            REACH_LEN => REACH_VERSION,
             _ => return Err(CodecError::Length),
         };
         let mut r = Reader::open(bytes, b"SHRD", version)?;
@@ -983,6 +1081,10 @@ impl Record for ShardRecord {
             return Err(CodecError::Field);
         }
         let spare = r.spare(active_field)?;
+        let single = version == REACH_VERSION;
+        if single && spare.is_some() {
+            return Err(CodecError::Field);
+        }
         let checkpoint = r.checkpoint()?;
         let cut = r.u64()?;
         if (checkpoint.is_none() && cut != 0) || cut > LSN_LIMIT + 1 {
@@ -992,10 +1094,22 @@ impl Record for ShardRecord {
         let page_cap = NonZeroU32::new(r.u32()?).ok_or(CodecError::Field)?;
         let namespace = Namespace::new(r.take()?).ok_or(CodecError::Field)?;
         let ancestry = r.ancestry(raw_generation, attempts, cut)?;
-        let standby = (version == STANDBY_VERSION).then(|| r.host()).transpose()?;
+        let standby = match version {
+            SHARD_VERSION => None,
+            STANDBY_VERSION => Some(r.host()?),
+            _ if r.u64()? == 0 => None,
+            _ => return Err(CodecError::Field),
+        };
         if standby == Some(owner) {
             return Err(CodecError::Field);
         }
+        let (reach, label, binding) = match single {
+            true => match r.pick(&REACHES)? {
+                Reach::Shared => return Err(CodecError::Flag),
+                reach => (reach, r.label()?, r.binding()?),
+            },
+            false => (Reach::Shared, None, None),
+        };
         Ok(Self {
             shard,
             generation,
@@ -1010,6 +1124,9 @@ impl Record for ShardRecord {
             namespace,
             ancestry,
             standby,
+            reach,
+            label,
+            binding,
         })
     }
 
@@ -1018,7 +1135,10 @@ impl Record for ShardRecord {
             || self.active != prior.active
             || self.owner != prior.owner
             || self.attempts != prior.attempts
-            || self.standby != prior.standby;
+            || self.standby != prior.standby
+            || self.reach != prior.reach
+            || self.label != prior.label
+            || self.binding != prior.binding;
         let named = |r: &Self| r.checkpoint.map(|ck| (ck.session, ck.capture));
         let changed = self.checkpoint != prior.checkpoint || self.cut != prior.cut;
         // `None` orders below every checkpoint, so a successor that clears the checkpoint refuses.
@@ -1843,7 +1963,7 @@ mod tests {
         Ancestry::new(suffixes).unwrap()
     }
 
-    fn shard() -> ShardRecord {
+    pub(super) fn shard() -> ShardRecord {
         ShardRecord {
             shard: Shard::new(7).unwrap(),
             generation: ShardGeneration::new(G).unwrap(),
@@ -1863,10 +1983,13 @@ mod tests {
             namespace: NAMESPACE,
             ancestry: chain(&[suffix(8, 90, 140, 140), suffix(10, 140, 150, 160)]),
             standby: None,
+            reach: Reach::Shared,
+            label: None,
+            binding: None,
         }
     }
 
-    fn host(value: u64) -> Host {
+    pub(super) fn host(value: u64) -> Host {
         Host::new(value).unwrap()
     }
 
@@ -1963,18 +2086,18 @@ mod tests {
         }
     }
 
-    fn hex(bytes: &[u8]) -> String {
+    pub(super) fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
-    fn unhex(text: &str) -> Vec<u8> {
+    pub(super) fn unhex(text: &str) -> Vec<u8> {
         (0..text.len())
             .step_by(2)
             .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
             .collect()
     }
 
-    const SHARD_GOLDEN: &str = concat!(
+    pub(super) const SHARD_GOLDEN: &str = concat!(
         "53485244",
         "0002",
         "00000007",
@@ -5378,6 +5501,10 @@ mod tests {
         assert_eq!(VolumeRecord::decode(&record.encode()), Ok(record));
     }
 }
+
+#[cfg(test)]
+#[path = "records_reach_tests.rs"]
+mod reach_tests;
 
 #[cfg(kani)]
 mod verification {

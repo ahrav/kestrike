@@ -281,7 +281,7 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     let volume = current.versions(Family::VolumeRecord);
     assert_eq!((volume.reads, volume.writes), ((2, 3), (2, 3)));
     let shard = current.versions(Family::ShardRecord);
-    assert_eq!((shard.reads, shard.writes), ((2, 3), (2, 3)));
+    assert_eq!((shard.reads, shard.writes), ((2, 4), (2, 3)));
     let one = |family| current.versions(family).writes;
     let probe = u32::from(crate::failover::detect::probe::VERSION);
     assert_eq!(one(Family::Probe), (probe, probe));
@@ -320,7 +320,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::ShardRecord,
             (
                 u32::from(records::SHARD_VERSION),
-                u32::from(records::STANDBY_VERSION),
+                u32::from(records::REACH_VERSION),
             ),
         ),
         (
@@ -377,9 +377,16 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
     for (at, (family, range)) in expected.into_iter().enumerate() {
         assert_eq!(Family::ALL[at], family);
         let versions = current.versions(family);
+        let writes = match family {
+            Family::ShardRecord => (
+                u32::from(records::SHARD_VERSION),
+                u32::from(records::STANDBY_VERSION),
+            ),
+            _ => range,
+        };
         assert_eq!(
             (versions.reads, versions.writes),
-            (range, range),
+            (range, writes),
             "{family:?}"
         );
     }
@@ -392,7 +399,7 @@ fn a_build_one_version_ahead_in_any_one_family_is_incompatible_in_both_direction
     for family in versioned {
         let mut rows = Family::ALL.map(|at| current.versions(at));
         let row = &mut rows[family.position()];
-        let next = row.writes.1 + 1;
+        let next = row.reads.1 + 1;
         *row = Versions {
             reads: (row.reads.0, next),
             writes: (next, next),
@@ -408,6 +415,48 @@ fn a_build_one_version_ahead_in_any_one_family_is_incompatible_in_both_direction
             Err(FormatRefusal::TargetReads(family)),
             "{family:?}"
         );
+    }
+    let mut rows = Family::ALL.map(|at| current.versions(at));
+    rows[Family::ShardRecord.position()] = Versions {
+        reads: (2, 4),
+        writes: (4, 4),
+    };
+    let writer = FormatSet::new(rows).unwrap();
+    assert_eq!(compatible(&current, &writer), Ok(()));
+    assert_eq!(compatible(&writer, &current), Ok(()));
+}
+
+/// Both builds write `ShardRecord` versions 2 to 3. The baseline reads versions 2 to 3 and the current build reads
+/// versions 2 to 4, so the gate accepts a rollback toward either build with the other one present.
+#[test]
+fn a_baseline_build_is_admitted_beside_this_one_in_both_directions() {
+    let current = FormatSet::current();
+    let mut rows = Family::ALL.map(|family| current.versions(family));
+    rows[Family::ShardRecord.position()] = Versions::both(2, 3);
+    let baseline = FormatSet::new(rows).unwrap();
+    for (id, (present, target)) in [(baseline, current), (current, baseline)]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(compatible(&present, &target), Ok(()));
+        let mut world = solo();
+        let mut gate = gate();
+        let mut release = release(id as u64 + 2, NEW);
+        release.formats = vec![(OLD, present), (NEW, target)];
+        let command = Command::Rollback {
+            authorization: Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target: NEW,
+                until_us: u64::MAX,
+            },
+            release,
+        };
+        let outcome = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(outcome.decisions, [Decision::Accepted], "case {id}");
+        assert!(!outcome.admitted.is_empty(), "case {id}");
     }
 }
 

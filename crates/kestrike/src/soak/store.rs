@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::bind::{Mappings, OwnerLock};
-use crate::failover::records::{Ancestry, Host, Namespace, ShardRecord, VolumeId};
+use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::Session;
 use crate::storage::store::{
@@ -334,6 +334,9 @@ pub(super) fn session(lock: &mut OwnerLock, volume: &str) -> Result<Session, Str
                 namespace: NAMESPACE,
                 ancestry: Ancestry::default(),
                 standby: None,
+                reach: Reach::Shared,
+                label: None,
+                binding: None,
             })
             .map_err(failed)?
     } else {

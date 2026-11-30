@@ -9,7 +9,7 @@
 use core::num::NonZeroU64;
 
 use crate::failover::loss::RECEIPT_LEN;
-use crate::failover::records::{Namespace, SHARD_MAX, VOLUME_MAX, VolumeId};
+use crate::failover::records::{Namespace, REACH_LEN, VOLUME_MAX, VolumeId};
 use crate::failover::standbys::{CENSUS_MAX, Zone};
 use crate::net::ownership::Shard;
 
@@ -81,7 +81,7 @@ pub const ITEM_LIMIT: usize = 400 * 1024;
 // The codec lengths stand in for the class's item size; the store qualification measures the production item's
 // stored form against this limit.
 const _: () = assert!(
-    SHARD_MAX <= ITEM_LIMIT
+    REACH_LEN <= ITEM_LIMIT
         && VOLUME_MAX <= ITEM_LIMIT
         && CENSUS_MAX <= ITEM_LIMIT
         && RECEIPT_LEN <= ITEM_LIMIT
