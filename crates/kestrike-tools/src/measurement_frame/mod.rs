@@ -21,6 +21,9 @@ pub(crate) mod records_support;
 #[cfg(test)]
 pub(crate) mod replay;
 mod repository;
+mod samples;
+#[cfg(test)]
+pub(crate) mod samples_support;
 mod statistics;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -48,6 +51,7 @@ pub use records::{
     retired,
 };
 pub use repository::{Sources, Tracked, git_show, prior_log, test_code, tracked};
+pub use samples::{parse_samples, per_request, summarize};
 pub use statistics::check_statistics;
 pub use values::{
     VALUES, ValueTest, Values, digest, fraction, is_pin, is_ref, malformed, text, texts,
