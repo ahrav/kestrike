@@ -139,13 +139,15 @@ fn begin(
         .enumerate()
         .map(|(at, name)| (OsString::from(name), OsString::from(format!("value {at}"))))
         .collect();
+    let base: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     let launch = Launch {
         words: &words,
+        base: &base,
         environment: &environment,
         log: &file,
         reservation,
     };
-    let case = LaneStart::new(std::env::vars_os().collect()).start(&launch);
+    let case = LaneStart.start(&launch);
     drop(file);
     (case, state, log)
 }
@@ -305,13 +307,14 @@ fn start_under(
         .expect("the log opens");
     let launch = Launch {
         words,
+        base: &base,
         environment: added,
         log: &file,
         reservation,
     };
     let begun = Instant::now();
     loop {
-        match LaneStart::new(base.clone()).start(&launch) {
+        match LaneStart.start(&launch) {
             Err(error)
                 if error.raw_os_error() == Some(libc::ETXTBSY)
                     && begun.elapsed() < Duration::from_secs(20) =>
@@ -808,16 +811,24 @@ fn the_real_case_receives_an_empty_added_name_and_the_last_entry_of_a_name() {
     }
 }
 
-/// A start's debug text names how many variables it holds and none of their values.
 #[test]
 fn a_start_s_debug_text_holds_no_value_of_its_environment() {
-    let start = LaneStart::new(vec![(
+    let base = vec![(
         OsString::from("AWS_SECRET_ACCESS_KEY"),
         OsString::from("sentinel-value-4711"),
-    )]);
+    )];
+    let log = fs::File::open("/dev/null").expect("the log opens");
+    let start = Launch {
+        words: &[],
+        base: &base,
+        environment: &base,
+        log: &log,
+        reservation: None,
+    };
     let text = format!("{start:?}");
     assert!(!text.contains("sentinel-value-4711"), "{text}");
-    assert!(text.contains("variables: 1"), "{text}");
+    assert!(text.contains("base_variables: 1"), "{text}");
+    assert!(text.contains(" variables: 1"), "{text}");
 }
 
 /// An invocation's debug text names how many variables its environment holds and none of their

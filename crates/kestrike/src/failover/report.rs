@@ -440,8 +440,10 @@ labels! {
 
 labels! {
     /// The sequence the last recovery attempt ran: a same-host restart, a takeover, a fresh first acquisition, or
-    /// a restart that took the lineage arm after its own bump, which reached its fencing boundary through the arm or
-    /// refused at one of the arm's device commands.
+    /// a restart that took the lineage arm and completed through it, or that the arm refused at its full-table check,
+    /// its Register, its preempt, its Report #2 command or a Report #2 it refused as unreadable
+    /// ([`NotSole::Unreadable`]). Any other refusal inside the arm, a Report #2 refused on what it shows included,
+    /// reads as a same-host restart.
     RecoveryKind, KINDS, [Restart, Takeover, Fresh, Lineage]
 }
 

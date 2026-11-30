@@ -259,7 +259,9 @@ def read_file(path, what, limit=None):
 
 def read_open(descriptor, path, what, limit=None):
     """The bytes of the regular file open on `descriptor`, read as `read_file` reads them, its refusals naming `what`
-    and `path`; the descriptor is closed on return."""
+    and `path`. The descriptor is closed once, on return and on every refusal or exception: the handle that reads it
+    leaves it open, so an exception raised while that handle is made or dropped reaches the caller as itself. A close
+    that fails changes no outcome, since the descriptor was only read."""
     if limit is None:
         limit = READ_LIMIT
     try:
@@ -268,12 +270,15 @@ def read_open(descriptor, path, what, limit=None):
             raise Refusal(f"{what} {path!r} is not a regular file")
         if info.st_size > limit:
             raise Refusal(f"{what} {path!r} exceeds {limit} bytes")
-        with os.fdopen(descriptor, "rb") as file:
-            descriptor = None
+        with os.fdopen(descriptor, "rb", closefd=False) as file:
             data = file.read(info.st_size + 1)
     finally:
-        if descriptor is not None:
+        # The close is called with no other call before it: one that failed, at the recursion limit or for memory,
+        # would leave the descriptor open.
+        try:
             os.close(descriptor)
+        except OSError:
+            pass
     if len(data) > info.st_size:
         raise Refusal(f"{what} {path!r} grew while it was read")
     return data

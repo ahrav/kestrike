@@ -287,8 +287,8 @@ fn requests_retirement(entry: &VolumeEntry) -> bool {
 }
 
 /// A recorded-holder hold: a withdrawal for a recorded holder, or a held restart refused `recorded-holder`. A held
-/// attempt of kind `lineage` refused `recorded-holder` failed a device command of the lineage arm, which is a device
-/// hold.
+/// attempt of kind `lineage` refused `recorded-holder` failed a device command of the lineage arm or met a full
+/// registrant table before the arm's bump, which is a device hold.
 fn recorded_holder(entry: &VolumeEntry) -> bool {
     withdrawn(entry.withdrawal) == Withdrawn::RecordedHolder
         || (entry.phase == Some(OwnerPhase::Held)
