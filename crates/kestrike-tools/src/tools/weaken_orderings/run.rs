@@ -10,17 +10,16 @@ use std::process::Command;
 use std::time::Instant;
 
 use super::execute::{Launch, holding, seconds, with_defaults};
-use super::files::{fresh_write, regular_digest, save, save_through};
+use super::files::{fresh_write, regular_digest, save, save_through, sha256};
 use super::halt::Halt;
 use super::pins::{lane_env, pin};
 use super::runner::{
-    Checked, Failure, Runner, Runs, json_path, os_of, replayed, replaying, text_of,
+    Checked, Failure, Runner, Runs, Source, json_path, os_of, recorded, replaying, text_of,
 };
 use crate::genmc::package_sources;
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::orderings::check::{CATALOG, Models, check_models, row_entries};
 use crate::orderings::sites::EXTERNAL;
-use crate::orderings::sources::Reader;
 use crate::ownership::status;
 use crate::plants::{Gate, UNANNOUNCED};
 use crate::process::{
@@ -28,7 +27,7 @@ use crate::process::{
 };
 use crate::production_text::blanked;
 use crate::python::{hexdigest, repr, returncode, str_of, truthy};
-use crate::text::{newlines, text};
+use crate::text::text;
 
 /// The paths whose difference from `HEAD` refuses a run: the tools crate, which holds the judgments the
 /// run makes, the build's configuration, the launcher and the workflow whose `STABLE` pin it builds
@@ -531,22 +530,23 @@ struct Selection {
 }
 
 /// `selection` reads `catalog`: every row, or each row `selected` names, each row's label from
-/// its catalog position, and the scoped files with their texts and digests. A scoped file's text is
-/// the one `read` gives, for which the run passes the reader of the texts the copy's check read. Its
-/// digest is that of the bytes the copy holds, read once here and held to that text: they are the
-/// text, or decode to it once `\r\n` and a lone `\r` are read as `\n`.
+/// its catalog position, and the scoped files with their texts and digests. A scoped file's text, its
+/// digest and whether a text restore reproduces its bytes are those of the one read `checked` holds
+/// for it, the read the copy's check made. The bytes the copy holds for the file at the selection are
+/// compared with that digest and give no part of it.
 ///
 /// # Errors
 ///
-/// A refusal of exit 2 for a `--row` that names no row, a scoped file whose bytes no longer decode to
-/// the text `read` gives, or a planted file whose bytes a text restore cannot reproduce. `selection`
-/// requires `catalog` to be an object with a `rows` array of objects. It returns a failure on a schema
-/// mismatch or a scoped-file read error.
+/// A refusal of exit 2 for a `--row` that names no row, for scoped files whose bytes in the copy
+/// differ from the bytes `checked` holds, named in code point order, or for a planted file whose bytes
+/// a text restore cannot reproduce. `selection` requires `catalog` to be an object with a `rows` array
+/// of objects. It returns a failure on a schema mismatch, a scoped file `checked` holds no read or a
+/// failed read for, or a scoped file of the copy that cannot be read.
 fn selection(
     runner: &Runner<'_>,
     catalog: &Value,
     selected: &[Text],
-    read: Reader<'_>,
+    checked: &Checked,
 ) -> Result<(Selection, Scoped), Halt> {
     let catalog = object_of(catalog)?;
     let all: Vec<Object> = match catalog.get("rows") {
@@ -594,31 +594,30 @@ fn selection(
         originals: BTreeMap::new(),
         digests: BTreeMap::new(),
     };
+    let mut inexact = BTreeSet::new();
     for name in &files {
-        let text = read(&name.to_string()).map_err(Halt::failed)?;
-        scoped.originals.insert(name.clone(), text);
-    }
-    let (mut changed, mut inexact) = (Vec::new(), BTreeSet::new());
-    for name in &files {
-        let bytes = fs::read(scoped.path(name)?).map_err(Halt::failed)?;
-        let text = scoped.originals.get(name).map_or("", String::as_str);
-        if bytes != text.as_bytes() {
-            let decoded = String::from_utf8(bytes.clone()).map(newlines);
-            if decoded.is_ok_and(|decoded| decoded == text) {
-                inexact.insert(name.clone());
-            } else {
-                changed.push(name.clone());
-            }
+        let source = recorded(checked, &name.to_string()).map_err(Halt::failed)?;
+        scoped.originals.insert(name.clone(), source.text.clone());
+        scoped.digests.insert(name.clone(), source.digest.clone());
+        if !source.exact {
+            inexact.insert(name.clone());
         }
-        scoped.digests.insert(name.clone(), hexdigest(&bytes));
+    }
+    let mut changed = Vec::new();
+    for name in &files {
+        let held = sha256(&scoped.path(name)?).map_err(Halt::failed)?;
+        if scoped.digests.get(name) != Some(&held) {
+            changed.push(name.clone());
+        }
     }
     if !changed.is_empty() {
+        changed.sort();
         return Err(Halt::stop(
             2,
             text!(
                 "the scoped files ",
                 texts(&changed),
-                " differ from the texts the copy's check read"
+                " differ from the bytes the copy's check read"
             ),
         ));
     }
@@ -658,38 +657,41 @@ fn selection(
 }
 
 struct Recorded<'r> {
-    read: &'r dyn Fn(&str) -> io::Result<String>,
+    read: &'r dyn Fn(&str) -> io::Result<Source>,
     seen: std::cell::RefCell<Checked>,
 }
 
 impl Recorded<'_> {
-    /// `read` gives the result of the one backing read of `path`, made at its first request, as
-    /// [`replayed`] gives it at that request and at each later one.
+    /// `read` gives the text or the failure of the one backing read of `path`, made at its first
+    /// request, as [`recorded`] gives them at that request and at each later one.
     fn read(&self, path: &str) -> io::Result<String> {
         let mut seen = self.seen.borrow_mut();
-        let result = seen
-            .entry(path.to_owned())
-            .or_insert_with(|| (self.read)(path).map_err(Failure::of));
-        replayed(result)
+        if !seen.contains_key(path) {
+            seen.insert(path.to_owned(), (self.read)(path).map_err(Failure::of));
+        }
+        recorded(&seen, path).map(|source| source.text.clone())
     }
 }
 
 /// `checked_catalog` runs the catalog check on `copy`, as its own checkout root and crate tree, with
-/// each of the check's reads made once through `read`, and returns the catalog the check accepted,
-/// each path the check read with the result of that one read, and the model source the check held each
-/// loom test of a `kill` or an `unrun` entry to.
+/// each path the check asks its reader for read once through `read`, and returns the catalog the check
+/// accepted, each of those paths with the result of its one read, and the model source the check held
+/// each loom test of a `kill` or an `unrun` entry to.
 ///
 /// # Errors
 ///
 /// A refusal of exit 2 that quotes the check's refusals or its error; a failure where the check read
 /// no catalog or the catalog it read does not parse.
-fn checked_catalog(read: Reader<'_>, copy: &Path) -> Result<(Value, Checked, Models), Halt> {
-    let recorded = Recorded {
+fn checked_catalog(
+    read: &dyn Fn(&str) -> io::Result<Source>,
+    copy: &Path,
+) -> Result<(Value, Checked, Models), Halt> {
+    let reads = Recorded {
         read,
         seen: std::cell::RefCell::new(Checked::new()),
     };
     let (checked, code, models) = check_models(
-        &|path| recorded.read(path),
+        &|path| reads.read(path),
         copy,
         copy,
         EXTERNAL,
@@ -708,13 +710,34 @@ fn checked_catalog(read: Reader<'_>, copy: &Path) -> Result<(Value, Checked, Mod
             text!("check refuses the copy's catalog: ", str_of(&shown)),
         ));
     }
-    let seen = recorded.seen.into_inner();
-    let source = seen
-        .get(CATALOG)
-        .and_then(|result| result.clone().ok())
-        .ok_or_else(|| Halt::failed("the check read no catalog"))?;
-    let catalog = json::parse(&source).map_err(Halt::failed)?;
+    let seen = reads.seen.into_inner();
+    let source = match seen.get(CATALOG) {
+        Some(Ok(source)) => &source.text,
+        _ => return Err(Halt::failed("the check read no catalog")),
+    };
+    let catalog = json::parse(source).map_err(Halt::failed)?;
     Ok((catalog, seen, models))
+}
+
+/// `selected_from` is the run's steps behind its copy's check, whose catalog, recorded reads and model
+/// sources `checked` holds: it remembers the checked model sources, prepares the runner with the
+/// declaration the check read, and selects the rows with the scoped files as the check read them. The
+/// runner reads no checked text from the copy here.
+///
+/// # Errors
+///
+/// A recorded signal, and the halts of [`Runner::remember_models`], [`Runner::prepare`] and
+/// [`selection`].
+fn selected_from(
+    runner: &mut Runner<'_>,
+    checked: &(Value, Checked, Models),
+    selected: &[Text],
+) -> Result<(Selection, Scoped), Halt> {
+    let (catalog, reads, models) = checked;
+    runner.remember_models(catalog, models)?;
+    runner.launch.interrupt.check()?;
+    runner.prepare(&replaying(reads))?;
+    selection(runner, catalog, selected, reads)
 }
 
 /// `run` runs the baseline, then each selected row's plant, and returns the report and the exit code:
@@ -742,12 +765,8 @@ fn run(
     let _ = err.flush();
     launch.interrupt.check()?;
     let (selection, scoped) = {
-        let (catalog, checked, models) = checked_catalog(&|path| runner.read(path), &runner.copy)?;
-        runner.remember_models(&catalog, &models)?;
-        launch.interrupt.check()?;
-        let read = replaying(&checked);
-        runner.prepare(&read)?;
-        selection(&runner, &catalog, selected, &read)?
+        let checked = checked_catalog(&|path| runner.source(path), &runner.copy)?;
+        selected_from(&mut runner, &checked, selected)?
     };
     let lanes: BTreeSet<&str> = selection
         .baseline

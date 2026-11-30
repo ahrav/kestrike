@@ -1553,6 +1553,66 @@ fn the_walk_of_path_holders_reads_each_crate_source_once_through_its_reader() {
         let read_to = if wanted.is_ok() { 3 } else { 2 };
         assert_eq!(*asked.borrow(), sources[..read_to], "row {at}");
     }
+    use std::os::unix::ffi::OsStrExt;
+    let unnamed = crate_dir.join(std::ffi::OsStr::from_bytes(b"\xff.rs"));
+    for (text, wanted) in [
+        (
+            "mod plain;\n",
+            Ok(vec![sources[0].clone(), sources[1].clone()]),
+        ),
+        (holder, Err(io::ErrorKind::InvalidData)),
+    ] {
+        fs::write(&unnamed, text).expect("the source is written");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let holders = super::path_holders(&tree.0, &spying(&tree.0, &asked));
+        assert_eq!(holders.map_err(|error| error.kind()), wanted, "{text:?}");
+        assert_eq!(
+            *asked.borrow(),
+            sources,
+            "the reader is asked for the named sources"
+        );
+    }
+}
+
+/// The walk of the crate's path holders lists the crate's sources under the tree and reads each where
+/// it stands under the checkout root: a source that is a plain file of the tree and, under the root, a
+/// link to a file outside the root ends the classification with the refusal that names it, and the
+/// reader is never asked for it. In the control the link leads to a file inside the root, the reader
+/// is asked for the source and the classification completes.
+#[test]
+fn a_crate_source_the_walk_lists_is_held_to_the_checkout_root_before_it_is_read() {
+    let scratch = Scratch::new("sources-walk-root");
+    let (root, tree) = (scratch.0.join("root"), scratch.0.join("tree"));
+    let source = "crates/kestrike/src/plain.rs";
+    for top in [&root, &tree] {
+        fs::create_dir_all(top.join(super::CRATE)).expect("the crate is made");
+    }
+    fs::create_dir(root.join("package")).expect("the package is made");
+    fs::write(tree.join(source), "mod plain;\n").expect("the source is written");
+    fs::write(scratch.0.join("outside.rs"), "").expect("the file is written");
+    fs::write(root.join("inside.rs"), "").expect("the file is written");
+    let classify = |target: &Path| {
+        let _ = fs::remove_file(root.join(source));
+        symlink(target, root.join(source)).expect("the link is made");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = spying(&tree, &asked);
+        let walk = |_: &Path, _: &Path| Ok(Vec::new());
+        let scope = scope_files(&root.join("package"), &root, &read, &tree, &walk);
+        let scope = scope.map(|_| ()).map_err(|error| {
+            assert!(crate::paths::Outside::of(&error).is_some(), "{error}");
+            error.to_string()
+        });
+        (scope, asked.borrow().clone())
+    };
+    let (scope, asked) = classify(&scratch.0.join("outside.rs"));
+    assert_eq!(
+        scope,
+        Err(format!("{source} leaves the checkout through a link"))
+    );
+    assert_eq!(asked, Vec::<String>::new(), "the source is not read");
+    let (scope, asked) = classify(&root.join("inside.rs"));
+    assert_eq!(scope, Ok(()));
+    assert!(asked.iter().any(|path| path == source), "{asked:?}");
 }
 
 /// A module's `name.rs` that exists and cannot be read is passed over for `name/mod.rs`, which becomes
@@ -2850,7 +2910,11 @@ fn a_crate_link_out_of_the_tree_ends_the_classification_unread() {
     assert_eq!(holders, Ok(vec![ahead.to_owned(), link.to_owned()]));
     assert!(opened.iter().any(|path| path == link), "{opened:?}");
     assert_eq!(scope, Ok(()));
-    assert!(asked.iter().any(|path| path == link), "{asked:?}");
+    assert_eq!(
+        asked.iter().filter(|path| *path == link).count(),
+        2,
+        "the walk and the classification each read the holder: {asked:?}"
+    );
 }
 
 /// The crate's source directory and the kernel package are held to the checkout before they are listed:
@@ -2901,7 +2965,8 @@ fn a_linked_source_directory_out_of_the_checkout_is_refused_before_it_is_listed(
 /// that directory ends with the refusal of the link, the reader never asked for it. In the control the
 /// link names a file inside the checkout, the reader is asked for it and the classification completes.
 /// The classification ends at that refusal: the package's walk, which would fail, is not reached where a
-/// holder is refused first.
+/// holder is refused first, at the request the walk of the crate's sources makes for it or at the one
+/// the classification makes once that walk has read it.
 #[test]
 fn a_module_file_the_classification_names_is_refused_outside_the_checkout() {
     let scratch = Scratch::new("sources-outside-module");
@@ -2955,19 +3020,26 @@ fn a_module_file_the_classification_names_is_refused_outside_the_checkout() {
         .expect_err("an absolute path")
         .into_error()
         .to_string();
-    let refusing = |path: &str| {
-        if path == "crates/kestrike/src/mod.rs" {
-            Err(crate::paths::confined(&root, Path::new("/elsewhere"))
-                .expect_err("an absolute path")
-                .into_error())
-        } else {
-            read_source(&root, path)
-        }
-    };
-    let error = scope_files(&root.join("package"), &root, &refusing, &root, &failing)
-        .expect_err("the holder is refused");
-    assert_eq!(error.to_string(), refused);
-    assert!(!walked.get(), "the classification ended at the refusal");
+    for from in [1, 2] {
+        let requests = std::cell::Cell::new(0);
+        let refusing = |path: &str| {
+            if path == "crates/kestrike/src/mod.rs" {
+                requests.set(requests.get() + 1);
+            }
+            if path == "crates/kestrike/src/mod.rs" && requests.get() >= from {
+                Err(crate::paths::confined(&root, Path::new("/elsewhere"))
+                    .expect_err("an absolute path")
+                    .into_error())
+            } else {
+                read_source(&root, path)
+            }
+        };
+        let error = scope_files(&root.join("package"), &root, &refusing, &root, &failing)
+            .expect_err("the holder is refused");
+        assert_eq!(error.to_string(), refused, "from request {from}");
+        assert_eq!(requests.get(), from, "the refusal ends the classification");
+        assert!(!walked.get(), "the classification ended at the refusal");
+    }
 }
 
 /// A path attribute whose target ends in `..` names no module file: the classification asks for no

@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use super::{Launch, execute, stop};
 use crate::orderings::verdicts::{Verdict, loom_result};
 use crate::paths::tests::Scratch;
-use crate::process::tests::{Held, Member, WATCH_BEGINS, group_script, waitable};
+use crate::process::tests::{
+    Held, Member, WATCH_BEGINS, group_script, open_record, pid_of, released,
+};
 use crate::process::{
     GroupStopped, INTERRUPT, Interrupt, Leader, install_handlers, leader_left_within,
 };
@@ -213,7 +215,7 @@ fn a_signal_while_a_child_starts_stops_that_child() {
     let interrupt = Interrupt::new();
     let started = std::cell::RefCell::new(None);
     let on_start = |child: &Child| {
-        *started.borrow_mut() = Some(child.id());
+        *started.borrow_mut() = Some(open_record(pid_of(child)));
         interrupt.record(libc::SIGTERM);
     };
     let launch = Launch {
@@ -239,13 +241,8 @@ fn a_signal_while_a_child_starts_stops_that_child() {
         start.elapsed()
     );
     assert!(!interrupt.held());
-    let pid = started.borrow().expect("the child started");
-    let pid = libc::pid_t::try_from(pid).expect("a pid");
-    assert_eq!(
-        waitable(pid, false),
-        None,
-        "the stop reaped the child {pid}, so this process has no such child to wait for"
-    );
+    let kept = started.take().expect("the child started");
+    assert!(released(&kept), "the stop reaped the child");
 }
 
 /// A signal recorded after a test's group has ended still ends the run, and the hold is released; a

@@ -132,15 +132,19 @@ fn reap_outside(pid: libc::pid_t) {
     assert_eq!(reaped, pid, "the leader is reaped outside the stop");
 }
 
-fn pid_of(child: &std::process::Child) -> libc::pid_t {
+pub(crate) fn pid_of(child: &std::process::Child) -> libc::pid_t {
     libc::pid_t::try_from(child.id()).expect("a process id fits pid_t")
 }
 
 /// A child a case started, killed and reaped where the case drops it while it still runs unreaped, as
 /// a panic between its spawn and its stop does. The drop sends SIGKILL to the group the child's id
 /// names, the one it leads where the case started it as a leader, and to the child, and then waits
-/// for it: the child is this process's own and unreaped, so its id names no other process. Once a
-/// wait through the child's handle has reaped it, as the stop under test does, the drop sends nothing.
+/// for it: the child is this process's own and unreaped, so its id names no other process. That holds
+/// while SIGCHLD is neither ignored nor set with `SA_NOCLDWAIT` and the handle is the child's only
+/// waiter, which every case of this executable needs of its children. Once a wait through the child's
+/// handle has reaped it, as the stop under test does, the drop sends nothing. A leader that has ended
+/// by the drop is reaped and its group gets no signal: the group's members end with the case's
+/// scratch directory.
 pub(crate) struct Held(pub(crate) std::process::Child);
 
 impl std::ops::Deref for Held {
@@ -195,21 +199,43 @@ pub(crate) fn waitable(pid: libc::pid_t, ended: bool) -> Option<bool> {
     None
 }
 
-/// A child a case drops while it runs is killed and reaped by its guard: this process then has no such
-/// child. In the control a child killed with no wait behind it has ended and is held unreaped, which
-/// the same question shows, and has gone once it is waited for.
+/// `open_record` opens the `/proc/<pid>/stat` record of this process's child `pid`, which is held unreaped.
+/// The open record names that one process, whatever process holds its id later.
+pub(crate) fn open_record(pid: libc::pid_t) -> std::fs::File {
+    let path = format!("/proc/{pid}/stat");
+    std::fs::File::open(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+/// `released` holds where the process of the open `record` has been reaped, so that a read of the
+/// record fails with `ESRCH`. A process that has ended and is held unreaped still reads.
+///
+/// # Panics
+///
+/// The read fails with another error.
+pub(crate) fn released(record: &std::fs::File) -> bool {
+    use std::os::unix::fs::FileExt;
+    match record.read_at(&mut [0], 0) {
+        Ok(_) => false,
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => true,
+        Err(error) => panic!("the record of a child: {error}"),
+    }
+}
+
+/// A child a case drops while it runs is killed and reaped by its guard, and so is the group it leads:
+/// the dropped leader's record reads as released, and its worker, which ignores SIGTERM and runs while
+/// the case's scratch directory stands, is gone. In the control a child killed with no wait behind it
+/// has ended and is held unreaped, by a wait that leaves its status in place and by its record, and
+/// its record reads as released once it is waited for.
 #[test]
 fn a_child_dropped_before_its_stop_is_killed_and_reaped() {
     use std::os::unix::process::CommandExt;
     let spawn = || {
-        Command::new("sleep")
-            .arg("120")
-            .process_group(0)
-            .spawn()
-            .expect("the child starts")
+        let child = Command::new("sleep").arg("120").process_group(0).spawn();
+        Held(child.expect("the child starts"))
     };
     let mut control = spawn();
     let pid = pid_of(&control);
+    let kept = open_record(pid);
     assert_eq!(waitable(pid, false), Some(false), "the child {pid} runs");
     control.kill().expect("killed");
     assert_eq!(
@@ -217,20 +243,24 @@ fn a_child_dropped_before_its_stop_is_killed_and_reaped() {
         Some(true),
         "the child {pid} is unreaped"
     );
+    assert!(!released(&kept), "the child {pid} is unreaped");
     control.wait().expect("reaped");
-    assert_eq!(waitable(pid, false), None, "the child {pid} is reaped");
-    let held = Held(spawn());
-    let pid = pid_of(&held);
+    assert!(released(&kept), "the child {pid} is reaped");
+    let held = spawn();
+    let (pid, kept) = (pid_of(&held), open_record(pid_of(&held)));
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let _held = held;
         std::panic::resume_unwind(Box::new("a case that fails behind its spawn"));
     }));
     assert!(failed.is_err(), "the case failed");
-    assert_eq!(
-        waitable(pid, false),
-        None,
-        "the guard reaped the child {pid}"
-    );
+    assert!(released(&kept), "the guard reaped the child {pid}");
+    let scratch = crate::paths::tests::Scratch::new("held-group");
+    let (leader, worker) = worker_group(&scratch.0, true);
+    let kept = open_record(pid_of(&leader));
+    drop(leader);
+    assert!(released(&kept), "the guard reaped the leader");
+    worker.assert_gone("the worker of a dropped leader, which ignores SIGTERM,");
+    assert!(scratch.0.is_dir(), "the worker's directory stands");
 }
 
 const WAIT: Duration = Duration::from_secs(30);

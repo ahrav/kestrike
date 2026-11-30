@@ -358,13 +358,18 @@ repository's own objects, with replace entries off.
 It refuses a copy whose
 catalog `check` refuses, with the crate sources walked in the copy, or
 whose workflow names no `STABLE`, `NIGHTLY` or `LOOM` pin, bare or in
-matched quotes. From that check on, the catalog, the GenMC declaration,
-each scoped file's text and the model source of each loom test of a `kill`
-or an `unrun` entry are the texts `check` read in the copy, each file read
-once: a file that changes in the copy behind the check changes none of
-them. It refuses a scoped file whose bytes no longer decode to the text
-`check` read, and a planted file whose bytes a text restore cannot
-reproduce, such as CR LF line endings. It reads the merged Cargo
+matched quotes. From that check on, the catalog, the GenMC declaration
+the run keeps, each scoped file's text and digest and the model source of
+each loom test of a `kill` or an `unrun` entry are those `check` read in
+the copy, each from the one read of its path: a file that changes in the
+copy behind the check changes none of them. The run still reads the copy
+by name where it compares each scoped file with that digest, lists the
+kernel package, looks up the model of a loom test `check` held to none,
+and judges a GenMC case, whose judge reads the declaration's package, the
+kernel file and the declared files in the copy. It refuses scoped files
+whose bytes differ from the bytes `check` read, and a planted file whose
+bytes a text restore cannot reproduce, such as CR LF line endings. It
+reads the merged Cargo
 configuration with `cargo +NIGHTLY config get` in the copy, and in the
 kernel package when a GenMC case is selected, and refuses an entry the
 GenMC judge's `check_config` refuses, a `LOOM_*` environment entry when a

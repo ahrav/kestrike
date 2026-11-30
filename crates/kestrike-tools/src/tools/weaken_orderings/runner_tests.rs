@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::time::Duration;
 
 use super::super::execute::{Launch, POLL};
@@ -14,7 +13,7 @@ use crate::orderings::sources::kernel_texts;
 use crate::orderings::verdicts::tests::Lane;
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
-use crate::process::tests::{Held, waitable};
+use crate::process::tests::{Held, open_record, pid_of, released, waitable};
 
 thread_local! {
     static DEADLINE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
@@ -1148,9 +1147,10 @@ fn the_copy_is_compared_with_the_tree_at_the_checkouts_top() {
 
 /// A signal recorded while the copy's two children run makes their wait kill and reap both and return
 /// that signal's interruption. `waited` returns `Halt::Interrupted(SIGTERM)`, but each child's cached
-/// status identifies SIGKILL as the terminating signal. That the wait reaped a child is asked with a
-/// wait that leaves a child's status in place, which names no child of this process once it is reaped;
-/// in the control a child killed with no wait behind it has ended and is held unreaped.
+/// status identifies SIGKILL as the terminating signal. That the wait reaped a child is read from the
+/// child's own process record, opened while the child ran, which reads as released once the child is
+/// reaped; in the control a child killed with no wait behind it has ended, is held unreaped and its
+/// record still reads.
 #[test]
 fn a_signal_during_the_copy_kills_and_reaps_both_children() {
     use std::os::unix::process::ExitStatusExt;
@@ -1160,26 +1160,25 @@ fn a_signal_during_the_copy_kills_and_reaps_both_children() {
             .spawn()
             .expect("the child starts")
     };
-    let pid_of = |child: &Child| libc::pid_t::try_from(child.id()).expect("a pid");
     let mut control = Held(spawn());
+    let kept = open_record(pid_of(&control));
     control.kill().expect("killed");
     assert_eq!(waitable(pid_of(&control), true), Some(true));
+    assert!(!released(&kept), "the control is unreaped");
     drop(control);
     let mut children = [spawn(), spawn()];
+    let records = children.each_ref().map(|child| open_record(pid_of(child)));
     let interrupt = Interrupt::new();
     interrupt.record(libc::SIGTERM);
     let waited = super::waited(&mut children, &interrupt);
+    let children = children.map(Held);
     assert!(
         matches!(waited, Err(Halt::Interrupted(libc::SIGTERM))),
         "{waited:?}"
     );
-    for child in &mut children {
-        let pid = pid_of(child);
-        assert_eq!(
-            waitable(pid, false),
-            None,
-            "the wait reaped the child {pid}"
-        );
+    for (mut child, kept) in children.into_iter().zip(records) {
+        let pid = pid_of(&child);
+        assert!(released(&kept), "the wait reaped the child {pid}");
         let ended = child.try_wait().expect("the kept status reads");
         assert_eq!(
             ended.and_then(|status| status.signal()),
@@ -1190,10 +1189,11 @@ fn a_signal_during_the_copy_kills_and_reaps_both_children() {
 }
 
 /// The models the run remembers are the ones the check held its tests to, and no file of the copy is
-/// read for them: the copy's model file holds a line more than the text the check read, so a panic at
-/// the line of the check's text kills and one at the line of the copy's file gives no verdict. A test
-/// the check held to no model ends the remembering with the refusal that names it, and nothing is
-/// remembered.
+/// read for them: the copy's model file holds a line more than the text the check read, and the cache
+/// holds that file's text for the test ahead of the hand-over, which the checked model replaces. A
+/// panic at the line of the check's text then kills and one at the line of the copy's file gives no
+/// verdict. A test the check held to no model ends the remembering with the refusal that names it, and
+/// nothing is remembered.
 #[test]
 fn the_models_remembered_come_from_the_texts_the_check_read() {
     let interrupt = Interrupt::new();
@@ -1207,6 +1207,11 @@ fn the_models_remembered_come_from_the_texts_the_check_read() {
     let test = Text::from("m::t");
     let scratch = Scratch::new("weaken-checked-models");
     let mut runner = modeled(&scratch, &launch, &shifted);
+    assert_eq!(
+        runner.model(&test).expect("the copy's model"),
+        Some((MODEL.to_owned(), shifted.clone())),
+        "the cache holds the copy's model ahead of the hand-over"
+    );
     runner
         .remember_models(&catalog, &held(&[&test], MODEL, WITH_LITERAL))
         .expect("remembered");
@@ -1222,6 +1227,48 @@ fn the_models_remembered_come_from_the_texts_the_check_read() {
         "the copy's check held the loom test 'm::t' to no model source"
     );
     assert!(lacking.models.borrow().is_empty(), "nothing is remembered");
+}
+
+/// One read of a file gives its text with `\r\n` and a lone `\r` read as `\n`, the digest of its bytes,
+/// and whether the text is those bytes; bytes that are no UTF-8 fail with the kind and the text a read
+/// of the file as text fails with.
+#[test]
+fn a_source_holds_the_text_the_digest_and_the_exactness_of_one_read() {
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let scratch = Scratch::new("weaken-source");
+    let runner = modeled(&scratch, &launch, "");
+    let rows: [(&[u8], &str, bool); 3] = [
+        (b"a\nb\n", "a\nb\n", true),
+        (b"a\r\nb\rc\n", "a\nb\nc\n", false),
+        (b"", "", true),
+    ];
+    for (bytes, text, exact) in rows {
+        std::fs::write(runner.copy.join(MODEL), bytes).expect("written");
+        let source = runner.source(MODEL).expect("reads");
+        assert_eq!(source.text, runner.read(MODEL).expect("reads"));
+        assert_eq!(
+            (source.text.as_str(), source.exact, source.digest),
+            (text, exact, crate::python::hexdigest(bytes))
+        );
+    }
+    let failed = |result: std::io::Result<String>| {
+        let error = result.expect_err("the read fails");
+        (error.kind(), error.to_string())
+    };
+    std::fs::write(runner.copy.join(MODEL), b"a\xff\n").expect("written");
+    let as_source = failed(runner.source(MODEL).map(|source| source.text));
+    assert_eq!(as_source.0, std::io::ErrorKind::InvalidData);
+    assert_eq!(as_source, failed(runner.read(MODEL)));
+    let absent = "crates/kestrike/src/absent.rs";
+    let as_source = failed(runner.source(absent).map(|source| source.text));
+    assert_eq!(as_source.0, std::io::ErrorKind::NotFound);
+    assert_eq!(as_source, failed(runner.read(absent)));
+    std::fs::write(runner.copy.join(MODEL), "spelled\n").expect("written");
+    let spelled = "./crates//kestrike/src/./mod.rs";
+    let source = runner.source(spelled).expect("reads");
+    assert_eq!(source.text, "spelled\n");
+    assert_eq!(source.text, runner.read(spelled).expect("reads"));
 }
 
 /// The reader of the check's recorded reads gives a failed read again as the failure it was, with its

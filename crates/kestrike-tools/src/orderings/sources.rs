@@ -1361,15 +1361,18 @@ impl Classifier<'_> {
 /// lists them, classified by the declarations that load each one, relative to the checkout `root`.
 ///
 /// `package_walk` lists the sources that the scope rule classifies. The path holders are the crate
-/// sources under `tree` whose text holds a path attribute; each crate source, by its path relative to
-/// `tree`, and each module file is read through `read`. A source of the package that resolves inside
-/// it is passed over, one outside `root` is refused, and each other is production, excluded, refused
-/// as declared only by a path attribute elsewhere, refused as declared by no module file. A module
-/// file of its directory that cannot be read is refused by name, and the file takes the standing its
-/// other declarations give it, in neither list when they give none. A crate source `read` fails on
-/// holds no path attribute. Each module file and holder is read where [`confined_text`] finds it
-/// under `root`. The crate's source directory or a crate source that leaves `tree` through a link,
-/// and a module file or a holder outside the checkout, end the classification at once, unread.
+/// sources under `tree` whose text holds a path attribute. Each crate source is listed under `tree`
+/// and read through `read` by its path relative to `tree`, and each module file is read through
+/// `read`, both where [`confined_text`] finds the path under `root`; a crate source whose path is no
+/// UTF-8, which `read` cannot name, is read where it stands under `tree`. A source of the package
+/// that resolves inside it is passed over, one outside `root` is refused, and each other is
+/// production, excluded, refused as declared only by a path attribute elsewhere, refused as declared
+/// by no module file. A module file of its directory that cannot be read is refused by name, and the
+/// file takes the standing its other declarations give it, in neither list when they give none. A
+/// crate source whose read fails holds no path attribute, unless the read is refused as outside the
+/// checkout. The crate's source directory or a crate source that leaves `tree` through a link, and a
+/// crate source, a module file or a holder outside the checkout, end the classification at once,
+/// unread.
 ///
 /// # Errors
 ///
@@ -1377,7 +1380,7 @@ impl Classifier<'_> {
 /// for a source, the package or `root`, an error of kind [`io::ErrorKind::InvalidData`] for a path that is no
 /// UTF-8, an error for an included file at the top of the checkout whose standing depends on a
 /// sibling named after the top's own empty name, and the error of [`Outside::into_error`] for the first
-/// source outside the checkout.
+/// source outside the checkout, a crate source that [`confined_text`] or `read` refuses included.
 pub fn scope_files(
     package: &Path,
     root: &Path,
@@ -1398,7 +1401,7 @@ pub fn scope_files(
         scope: Scope::default(),
         depth: 0,
     };
-    for holder in path_holders(tree, read)? {
+    for holder in path_holders(tree, &confining)? {
         if let Source::Text(text) = classifier.source(&holder)? {
             classifier.pathed.extend(declared_names(&text));
             classifier.holders.push(holder);

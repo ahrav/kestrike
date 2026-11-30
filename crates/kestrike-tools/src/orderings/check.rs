@@ -412,8 +412,9 @@ fn loaders(code: &str) -> Vec<(usize, usize)> {
 /// What makes an accepted row's checks stop short: the reason a value they read has another shape.
 struct Malformed(&'static str);
 
-/// The model source the check held each loom test of a `kill` or an `unrun` entry to, under the test's
-/// full name: the file's name as [`module_file`] gives it, and the text the check read for it.
+/// The model source the check found for each loom test of a `kill` or an `unrun` entry, under the
+/// test's full name: the file's name as [`module_file`] gives it, and the text the check read for it.
+/// A test keeps the first source found for it, which every entry that names the test is held to.
 pub type Models = BTreeMap<Text, (String, String)>;
 
 /// Where a row's checks read a loom test's model source: the checkout root each module file stands
@@ -672,7 +673,9 @@ fn check_disposition(
 /// Refuses each of `tests`, the positive tests of a `kill` or `unrun` entry of `row` in `lane`, whose
 /// model source or kernel file cannot be found, and an entry `failure` that those sources do not hold:
 /// for `loom` as a message literal of each, or held by more than one of a source's literals, for `genmc`
-/// as one `check!` message of each.
+/// as one `check!` message of each. The first model source found for a loom test is kept in
+/// `reading.models` under the test's full name, and a later entry that names the test is held to that
+/// source with no second lookup.
 fn check_failure(
     row: &Row<'_>,
     entry: &Object,
@@ -688,9 +691,14 @@ fn check_failure(
     let mut unread = false;
     for test in tests {
         if lane == "loom" {
-            let source = match lookup_name(test)
-                .map(|test| module_file(&test, reading.root, reading.read))
-            {
+            let held = reading.models.borrow().get(*test).cloned();
+            let found = match held {
+                Some(held) => Some(Ok(Some(held))),
+                None => {
+                    lookup_name(test).map(|test| module_file(&test, reading.root, reading.read))
+                }
+            };
+            let source = match found {
                 Some(Ok(source)) => source,
                 Some(Err(Unread::Outside(outside))) => {
                     refusals.leave(&outside);
@@ -1293,7 +1301,8 @@ fn kernel_walk(
 /// files, the crate's sources and module files, and each loom test's model source come from `read`,
 /// the kernel package is walked under the checkout `root`, and the crate sources, of which those that
 /// hold a path attribute can declare an included file, are listed under `tree` and read by their
-/// paths relative to it. The scope rule classifies the sources
+/// paths relative to it, each held to `root` first. A crate source whose path is no UTF-8, which
+/// `read` cannot name, is read where it stands. The scope rule classifies the sources
 /// `package_walk` lists and each `#[path]` include of a kernel text; the kernel texts and the include
 /// defects are read on disk under `root`. A strength
 /// constant with no `S::NAME` mention in its file takes its op from its pin in `pins`.
@@ -1314,9 +1323,10 @@ pub fn check(
     (report, code)
 }
 
-/// The report and the exit code of [`check`], and the model source it held each loom test of a `kill`
-/// or an `unrun` entry to. A check that exits 0 held every such test of the catalog to one, so a
-/// caller that judges those tests later reads their model sources here, as the check validated them.
+/// The report and the exit code of [`check`], and the model sources it found for the loom tests of the
+/// `kill` and `unrun` entries. A check that exits 0 held every such test of the catalog to the one
+/// source kept for it, so a caller that judges those tests later reads their model sources here, as
+/// the check validated them. A check that refuses may have found a source for some tests alone.
 pub fn check_models(
     read: Reader<'_>,
     root: &Path,
