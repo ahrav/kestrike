@@ -9,7 +9,7 @@ use super::acceptance::{
     CHANGED, Judged, Stepped, UNREAD, attach, concluded, exit_status, limits, moved, step,
 };
 use super::bound::{Recorded, names_mappings, recorded};
-use crate::bind::{DeviceKind, NvmeBinding, format_pci};
+use crate::bind::{DeviceKind, Host, NvmeBinding, format_pci};
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
 use crate::native::{Environment, registration_tests};
@@ -686,6 +686,13 @@ fn the_current_cpu_is_field_39_of_a_stat_file_within_its_bound() {
     assert_eq!(super::bound::cpu_in(padded.as_bytes()), Some(39));
     let oversized = format!("{padded} ");
     assert_eq!(super::bound::cpu_in(oversized.as_bytes()), None);
+    let mut named = b"1234 (soak\xff) \xfe) ".to_vec();
+    named.extend_from_slice(fields.join(" ").as_bytes());
+    assert!(std::str::from_utf8(&named).is_err());
+    assert_eq!(super::bound::cpu_in(&named[..]), Some(39));
+    let mut torn = stat.clone().into_bytes();
+    torn.push(0xff);
+    assert_eq!(super::bound::cpu_in(&torn[..]), None);
     let mut endless = Endless(0);
     assert_eq!(super::bound::cpu_in(&mut endless), None);
     assert_eq!(endless.0, 4097, "the read stops one byte past the bound");
@@ -1207,6 +1214,59 @@ fn the_owner_lock_refuses_a_supplied_path_through_a_link_under_proc() {
     for dir in [&state, &base] {
         std::fs::remove_dir(dir).unwrap();
     }
+}
+
+#[test]
+fn the_owner_lock_refuses_a_supplied_path_through_a_proc_mount_at_another_path() {
+    let base = owner_lock_scratch("proc-mount");
+    let state = state_dir(&base, 0o700);
+    let mount = base.join("else where");
+    std::fs::create_dir_all(mount.join("self/fd")).unwrap();
+    let through = mount.join("self/fd/7");
+    std::os::unix::fs::symlink(&state, &through).unwrap();
+    std::os::unix::fs::symlink(&through, base.join("link")).unwrap();
+    let host = |table: String| {
+        let proc = base.join(format!("proc-{}", table.len()));
+        std::fs::create_dir_all(proc.join("self")).unwrap();
+        std::fs::write(proc.join("self/mounts"), table).unwrap();
+        Host {
+            proc,
+            ..Host::system()
+        }
+    };
+    let own = "proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n";
+    let row = format!(
+        "proc {} proc rw,relatime 0 0\n",
+        mount.to_str().unwrap().replace(' ', "\\040")
+    );
+    let (plain, mounted) = (host(own.to_owned()), host(format!("{own}{row}")));
+    for (path, read) in [
+        (through.join("mappings"), through.as_path()),
+        (base.join("link/mappings"), mount.as_path()),
+    ] {
+        assert_eq!(
+            super::bound::owner_lock_on(&mounted, &path).map(|_| ()),
+            Err(format!(
+                "state directory: a path that reads no entry of a proc file system: {read:?}"
+            )),
+            "{path:?}"
+        );
+        assert!(!state.join("bind.lock").exists(), "{path:?}: a lock file");
+        let lock = super::bound::owner_lock_on(&plain, &path).unwrap();
+        assert_eq!(lock.state_dir(), state.canonicalize().unwrap());
+        drop(lock);
+        std::fs::remove_file(state.join("bind.lock")).unwrap();
+    }
+    let torn = host("proc /torn\\04 proc rw 0 0\n".to_owned());
+    let refused = super::bound::owner_lock_on(&torn, &state.join("mappings")).map(|_| ());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|error| error.starts_with("state directory: the mount table: ")),
+        "{refused:?}"
+    );
+    assert!(!state.join("bind.lock").exists(), "a lock file");
+    std::fs::remove_dir_all(&base).unwrap();
 }
 
 #[test]

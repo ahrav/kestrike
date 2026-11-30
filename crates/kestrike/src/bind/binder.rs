@@ -260,9 +260,12 @@ pub(crate) fn private_canonical(state_dir: &Path, owner: u32) -> Result<PathBuf,
 pub(crate) fn private_canonical_outside_proc(
     state_dir: &Path,
     owner: u32,
+    proc_mounts: &[PathBuf],
 ) -> Result<PathBuf, PathBuf> {
     canonical_where(state_dir, |component| {
-        if component.starts_with("/proc") {
+        if component.starts_with("/proc")
+            || proc_mounts.iter().any(|mount| component.starts_with(mount))
+        {
             return Err(component.to_owned());
         }
         private(component, owner)

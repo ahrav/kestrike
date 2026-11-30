@@ -206,19 +206,20 @@ fn frame_address(entry: u64, va: usize, base_page: usize) -> Option<u64> {
 
 /// When the status read exceeds `STATUS_BYTES`, `thread_status` returns an empty string and `lock_limit` retains the
 /// soft limit.
-fn thread_status(source: impl std::io::Read) -> String {
-    Host::bounded(source, STATUS_BYTES).unwrap_or_default()
+fn thread_status(source: impl std::io::Read) -> Vec<u8> {
+    Host::bytes_within(source, STATUS_BYTES)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 /// The locked-memory ceiling VFIO enforces on a mapping thread with soft
 /// `RLIMIT_MEMLOCK` `soft` and `/proc` status `status`. The kernel lifts the
 /// ceiling when the thread holds `CAP_IPC_LOCK` effective in the initial user
 /// namespace, which `initial_user_ns` reports; otherwise the soft limit applies.
-fn lock_limit(soft: u64, status: &str, initial_user_ns: bool) -> u64 {
+fn lock_limit(soft: u64, status: &[u8], initial_user_ns: bool) -> u64 {
     const CAP_IPC_LOCK: u32 = 14;
-    let ipc_lock = status
-        .lines()
-        .find_map(|line| line.strip_prefix("CapEff:"))
+    let ipc_lock = Host::status_field(status, "CapEff:")
         .and_then(|caps| u64::from_str_radix(caps.trim(), 16).ok())
         .is_some_and(|caps| caps & (1 << CAP_IPC_LOCK) != 0);
     if initial_user_ns && ipc_lock {
@@ -659,18 +660,24 @@ mod tests {
 
     #[test]
     fn an_effective_ipc_lock_capability_lifts_the_lock_limit() {
-        assert_eq!(lock_limit(8 << 20, &status(1 << 14), true), u64::MAX);
         assert_eq!(
-            lock_limit(8 << 20, &status(0x1ff_ffff_ffff), true),
+            lock_limit(8 << 20, status(1 << 14).as_bytes(), true),
+            u64::MAX
+        );
+        assert_eq!(
+            lock_limit(8 << 20, status(0x1ff_ffff_ffff).as_bytes(), true),
             u64::MAX
         );
     }
 
     #[test]
     fn without_ipc_lock_the_soft_limit_bounds_locked_memory() {
-        assert_eq!(lock_limit(8 << 20, &status(!(1 << 14)), true), 8 << 20);
-        assert_eq!(lock_limit(8 << 20, "", true), 8 << 20);
-        assert_eq!(lock_limit(8 << 20, "CapEff:\tnot-hex\n", true), 8 << 20);
+        assert_eq!(
+            lock_limit(8 << 20, status(!(1 << 14)).as_bytes(), true),
+            8 << 20
+        );
+        assert_eq!(lock_limit(8 << 20, b"", true), 8 << 20);
+        assert_eq!(lock_limit(8 << 20, b"CapEff:\tnot-hex\n", true), 8 << 20);
     }
 
     #[test]
@@ -681,7 +688,7 @@ mod tests {
             1u64 << 14
         );
         assert!(status.len() > 720_896 && status.len() < 1 << 20);
-        assert_eq!(thread_status(status.as_bytes()), status);
+        assert_eq!(thread_status(status.as_bytes()), status.as_bytes());
         assert_eq!(
             lock_limit(8 << 20, &thread_status(status.as_bytes()), true),
             u64::MAX
@@ -692,13 +699,13 @@ mod tests {
     fn a_thread_status_one_byte_past_its_bound_keeps_the_soft_limit() {
         let status = status(1 << 14);
         let fits = format!("{status}{}", " ".repeat((1 << 20) - status.len()));
-        assert_eq!(thread_status(fits.as_bytes()), fits);
+        assert_eq!(thread_status(fits.as_bytes()), fits.as_bytes());
         assert_eq!(
             lock_limit(8 << 20, &thread_status(fits.as_bytes()), true),
             u64::MAX
         );
         let oversized = format!("{fits} ");
-        assert_eq!(thread_status(oversized.as_bytes()), "");
+        assert_eq!(thread_status(oversized.as_bytes()), b"");
         assert_eq!(
             lock_limit(8 << 20, &thread_status(oversized.as_bytes()), true),
             8 << 20
@@ -706,7 +713,27 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_status_whose_name_holds_bytes_outside_utf8_reads_the_capability() {
+        let mut named = b"Name:\tcache\xff\xfe\n".to_vec();
+        named.extend_from_slice(status(1 << 14).as_bytes());
+        assert!(std::str::from_utf8(&named).is_err());
+        assert_eq!(thread_status(&named[..]), named);
+        assert_eq!(
+            lock_limit(8 << 20, &thread_status(&named[..]), true),
+            u64::MAX
+        );
+        let mut unheld = b"Name:\tcache\xff\n".to_vec();
+        unheld.extend_from_slice(status(0).as_bytes());
+        assert_eq!(lock_limit(8 << 20, &unheld, true), 8 << 20);
+        let torn = b"Name:\tcache\nCapEff:\t0000000000004000\xff\n";
+        assert_eq!(lock_limit(8 << 20, torn, true), 8 << 20);
+    }
+
+    #[test]
     fn ipc_lock_in_a_child_user_namespace_keeps_the_soft_limit() {
-        assert_eq!(lock_limit(8 << 20, &status(1 << 14), false), 8 << 20);
+        assert_eq!(
+            lock_limit(8 << 20, status(1 << 14).as_bytes(), false),
+            8 << 20
+        );
     }
 }

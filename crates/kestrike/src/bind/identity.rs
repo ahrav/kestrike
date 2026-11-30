@@ -2357,7 +2357,7 @@ fn walk_names(
 /// A mount table path with its `\ooo` octal escapes, which stand for a space,
 /// tab, newline or backslash, replaced by the bytes they name. `None` for a
 /// malformed escape or a path outside UTF-8.
-fn unescaped(path: &str) -> Option<Cow<'_, str>> {
+pub(super) fn unescaped(path: &str) -> Option<Cow<'_, str>> {
     if !path.contains('\\') {
         return Some(Cow::Borrowed(path));
     }

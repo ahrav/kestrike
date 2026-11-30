@@ -7020,6 +7020,24 @@ fn the_mount_table_read_refuses_a_file_one_byte_past_its_bound() {
         refused,
         Err("the mount table exceeds 67108864 bytes".to_owned())
     );
+    std::os::unix::fs::FileExt::write_all_at(
+        &mounts,
+        "\u{e9}".as_bytes(),
+        super::host::MOUNT_TABLE_BYTES,
+    )
+    .unwrap();
+    assert_eq!(
+        mounts.metadata().unwrap().len(),
+        super::host::MOUNT_TABLE_BYTES + 2
+    );
+    let cut = fixture
+        .host
+        .mount_table()
+        .map_err(|error| error.to_string());
+    assert_eq!(
+        cut,
+        Err("the mount table exceeds 67108864 bytes".to_owned())
+    );
     fs::remove_file(fixture.host.proc.join("self/mounts")).unwrap();
     let absent = fixture
         .host
@@ -7028,16 +7046,83 @@ fn the_mount_table_read_refuses_a_file_one_byte_past_its_bound() {
     assert_eq!(absent, Err("the mount table is unreadable".to_owned()));
 }
 
+fn own_thread_status(fixture: &Fixture) {
+    let thread = fixture.host.proc.join("thread-self");
+    fs::remove_file(&thread).unwrap();
+    fs::create_dir(&thread).unwrap();
+}
+
 #[test]
 fn the_walk_s_status_reads_refuse_a_file_one_byte_past_their_bound() {
     let fixture = Fixture::new(512);
+    own_thread_status(&fixture);
     let limit = usize::try_from(super::host::STATUS_BYTES).unwrap();
-    let status = format!("Name:\ttest\nNStgid:\t{}\n{TRACER}", std::process::id());
-    let fits = format!("{status}{}", " ".repeat(limit - status.len()));
-    fixture.file("proc/self/status", &fits);
+    let padded = |status: String| format!("{status}{}", " ".repeat(limit - status.len()));
+    let leader = padded(format!(
+        "Name:\ttest\nNStgid:\t{}\nCapEff:\t0000000000000000\n",
+        std::process::id()
+    ));
+    let thread = padded(format!("Name:\ttest\n{TRACER}"));
+    fixture.file("proc/self/status", &leader);
+    fixture.file("proc/thread-self/status", &thread);
     assert!(super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
     assert!(fixture.host.opened(|_| true).is_some());
-    fixture.file("proc/self/status", &format!("{fits} "));
+    fixture.file("proc/thread-self/status", &format!("{thread} "));
+    assert!(super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
+    assert_eq!(fixture.host.opened(|_| true), None);
+    fixture.file("proc/thread-self/status", &thread);
+    fixture.file("proc/self/status", &format!("{leader} "));
+    assert!(!super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
+    fixture.file("proc/self/status", &leader);
+    assert!(fixture.host.opened(|_| true).is_some());
+    fixture.file("proc/self/status", &thread);
+    fixture.file("proc/thread-self/status", &leader);
     assert!(!super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
     assert_eq!(fixture.host.opened(|_| true), None);
+}
+
+#[test]
+fn the_walk_s_status_reads_find_their_fields_beside_a_name_outside_utf8() {
+    let fixture = Fixture::new(512);
+    own_thread_status(&fixture);
+    let proc = &fixture.host.proc;
+    let named = |fields: String| {
+        let mut status = b"Name:\tcache\xff\xfe\n".to_vec();
+        status.extend_from_slice(fields.as_bytes());
+        assert!(std::str::from_utf8(&status).is_err());
+        status
+    };
+    let leader = named(format!("NStgid:\t{}\n", std::process::id()));
+    fs::write(proc.join("self/status"), &leader).unwrap();
+    fs::write(proc.join("thread-self/status"), named(TRACER.to_owned())).unwrap();
+    assert!(super::walk::numbers_tasks_as_kcmp(proc));
+    assert!(fixture.host.opened(|_| true).is_some());
+    let mut torn = named(String::new());
+    torn.extend_from_slice(b"CapEff:\t000001ffffffffff\xff\n");
+    fs::write(proc.join("thread-self/status"), torn).unwrap();
+    assert_eq!(fixture.host.opened(|_| true), None);
+    let mut other = leader.clone();
+    other.truncate(leader.len() - 1);
+    other.extend_from_slice(b"\xff\n");
+    fs::write(proc.join("self/status"), other).unwrap();
+    assert!(!super::walk::numbers_tasks_as_kcmp(proc));
+}
+
+#[test]
+fn a_bounded_read_counts_its_bytes_ahead_of_decoding_them() {
+    let cut = "a\u{e9}".as_bytes();
+    assert_eq!(cut.len(), 3);
+    assert_eq!(Host::fitting(cut, 1).unwrap(), None);
+    assert_eq!(Host::fitting(cut, 2).unwrap(), None);
+    assert_eq!(Host::fitting(cut, 3).unwrap().as_deref(), Some("a\u{e9}"));
+    let outside = Host::fitting(&b"a\xff"[..], 2);
+    assert_eq!(
+        outside.map_err(|error| error.kind()),
+        Err(io::ErrorKind::InvalidData)
+    );
+    assert_eq!(Host::fitting(&b"a\xff"[..], 1).unwrap(), None);
+    assert_eq!(
+        Host::bytes_within(&b"a\xff"[..], 2).unwrap().as_deref(),
+        Some(&b"a\xff"[..])
+    );
 }
