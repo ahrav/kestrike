@@ -1,4 +1,6 @@
-use super::{EXTERNAL, Kind, Op, Site, Table, View, fence_calls, line_of, ordered_sites, read};
+use super::{
+    EXTERNAL, Kind, Op, Site, SourceRefusal, Table, View, fence_calls, line_of, ordered_sites, read,
+};
 use crate::rust_tokens;
 
 const FILL: &str = "crates/kestrike/src/storage/fill.rs";
@@ -158,7 +160,10 @@ fn each_planted_source_that_is_no_rust_is_refused_whole() {
         let refusal = reading.refusal().map(|refusal| refusal.line());
         assert_eq!(
             reading.refusal(),
-            rust_tokens::read(source).err().as_ref(),
+            rust_tokens::read(source)
+                .err()
+                .map(SourceRefusal::Tokens)
+                .as_ref(),
             "{case}"
         );
         assert_eq!(
@@ -167,6 +172,43 @@ fn each_planted_source_that_is_no_rust_is_refused_whole() {
             "{case}: {source:?}"
         );
     }
+}
+
+#[test]
+fn a_scoped_file_the_two_readings_lex_apart_is_refused_whole() {
+    let live = "pub fn live(s: &AtomicU64) -> u64 {\n    s.load(Ordering::Acquire)\n}\n";
+    let probe = |literal: &str, tail: &str| {
+        format!(
+            "#[cfg(test)]\nfn probe() {{\n    let _ = stringify!({literal});\n}}\n{live}// */ {tail}\n"
+        )
+    };
+    let shebang = |first: &str| {
+        format!(
+            "#!{first}\nconst NOTE: &str = \"*/ #[cfg(test)] fn probe() {{\";\n{live}const END: &str = \"}}\"; // \"\n"
+        )
+    };
+    let cases = [
+        (probe("\"a\"r\"\\\" /* \"", "); }"), Some(3), 0),
+        (probe("\"a\" r\"\\\" /* \"", "); }"), None, 0),
+        (probe("r#x\u{301}r\"\\\" /* \"", "}"), Some(3), 0),
+        (probe("r#xr\"\\\" /* \"", "}"), None, 1),
+        (shebang("/*"), Some(2), 0),
+        (shebang("/ *"), None, 1),
+    ];
+    for (text, line, sites) in cases {
+        let reading = read(FILL, &text, EXTERNAL);
+        assert!(rust_tokens::read(&text).is_ok(), "{text:?}");
+        let refusal = line.map(|line| SourceRefusal::Apart { line });
+        assert_eq!(
+            (reading.refusal(), reading.sites().len(), reading.defects()),
+            (refusal.as_ref(), sites, &[][..]),
+            "{text:?}"
+        );
+    }
+    assert_eq!(
+        SourceRefusal::Apart { line: 3 }.to_string(),
+        "the token reader and the test-only reading lex this file differently"
+    );
 }
 
 #[test]
@@ -181,7 +223,13 @@ fn a_refused_text_keeps_its_two_texts() {
         )
     );
     assert_eq!(reading.refusal().map(|refusal| refusal.line()), Some(4));
-    assert_eq!(reading.refusal(), rust_tokens::read(text).err().as_ref());
+    assert_eq!(
+        reading.refusal(),
+        rust_tokens::read(text)
+            .err()
+            .map(SourceRefusal::Tokens)
+            .as_ref()
+    );
     assert_eq!((reading.sites(), reading.defects()), (&[][..], &[][..]));
     let rust = read(FILL, &text.replace('\u{a0}', " "), EXTERNAL);
     assert_eq!(rust.refusal(), None);
@@ -378,7 +426,13 @@ fn a_window_spans_its_count_of_code_points() {
     };
     let refused = |text: &str| {
         let reading = read(FILL, text, EXTERNAL);
-        assert_eq!(reading.refusal(), rust_tokens::read(text).err().as_ref());
+        assert_eq!(
+            reading.refusal(),
+            rust_tokens::read(text)
+                .err()
+                .map(SourceRefusal::Tokens)
+                .as_ref()
+        );
         assert_eq!((reading.sites(), reading.defects()), (&[][..], &[][..]));
         reading.refusal().map(|refusal| refusal.line())
     };

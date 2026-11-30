@@ -802,6 +802,28 @@ fn a_scoped_file_that_is_no_rust_is_refused_once() {
 }
 
 #[test]
+fn a_scoped_file_the_two_readings_lex_apart_is_refused_once() {
+    let line = committed(FILL)
+        .split(ANCHOR)
+        .next()
+        .expect("the anchor stands")
+        .matches('\n')
+        .count()
+        + 1;
+    let planted = |literal: &str| {
+        format!("fn stray() {{ let _ = stringify!({literal}); }} // */ ); }}\n{ANCHOR}")
+    };
+    let apart = source(FILL, ANCHOR, &planted("\"a\"r\"\\\" /* \""));
+    let sentence = format!(
+        "{FILL}:{line}: the token reader and the test-only reading lex this file differently"
+    );
+    let report = refused(vec![(FILL, text(apart))], "scope file", &sentence);
+    assert_eq!(messages_of(&report, "scope file"), [sentence.clone()]);
+    assert_eq!(items(member(&report, "refusals")).len(), 1);
+    accepted(with_source(FILL, ANCHOR, &planted("\"a\" r\"\\\" /* \"")));
+}
+
+#[test]
 fn a_forwarder_that_passes_another_fence_is_refused() {
     let invocation = "forward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);";
     let swapped = "forward_fill_word!(std::sync::atomic::AtomicU64, settle);";
@@ -4924,7 +4946,10 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
         let reading = crate::orderings::sites::read(FILL, &text, EXTERNAL);
         assert_eq!(
             reading.refusal(),
-            crate::rust_tokens::read(&text).err().as_ref(),
+            crate::rust_tokens::read(&text)
+                .err()
+                .map(crate::orderings::sites::SourceRefusal::Tokens)
+                .as_ref(),
             "{first}"
         );
         assert_eq!(

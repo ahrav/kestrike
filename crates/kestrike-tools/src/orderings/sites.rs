@@ -38,6 +38,7 @@
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -45,6 +46,7 @@ use regex::Regex;
 
 use crate::classes::{SPACE, WORD, compiled};
 use crate::production_text::analyzed;
+use crate::rust_text::{Lexeme, lexemes};
 use crate::rust_tokens::{self, Bracket, Entry, Kind as Token, Refusal, Tokens};
 
 /// The hooks a strength type defines, which a file mentions as `S::NAME`.
@@ -154,15 +156,14 @@ impl Site {
 }
 
 /// The reading of one scoped file. Each defect names the file and, where the defect has one place, its
-/// line. Where the token reader refuses the file, `refusal` holds its refusal and `sites` and `defects`
-/// are empty.
+/// line. Where `read` refuses the file, `refusal` holds its refusal and `sites` and `defects` are empty.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reading {
     production: String,
     scanned: String,
     sites: Vec<Site>,
     defects: Vec<String>,
-    refusal: Option<Refusal>,
+    refusal: Option<SourceRefusal>,
 }
 
 impl Reading {
@@ -183,8 +184,36 @@ impl Reading {
         &self.defects
     }
 
-    pub fn refusal(&self) -> Option<&Refusal> {
+    pub fn refusal(&self) -> Option<&SourceRefusal> {
         self.refusal.as_ref()
+    }
+}
+
+/// A scoped file's refusal: the token reader's, or the line where the token reader and the test-only
+/// reading lex the file differently.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SourceRefusal {
+    Tokens(Refusal),
+    Apart { line: usize },
+}
+
+impl SourceRefusal {
+    pub fn line(&self) -> usize {
+        match self {
+            Self::Tokens(refusal) => refusal.line(),
+            Self::Apart { line } => *line,
+        }
+    }
+}
+
+impl fmt::Display for SourceRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Tokens(refusal) => refusal.reason().fmt(f),
+            Self::Apart { .. } => {
+                f.write_str("the token reader and the test-only reading lex this file differently")
+            }
+        }
     }
 }
 
@@ -1367,6 +1396,56 @@ fn spellings(table: Table<'_>) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// `Err` holds the line of the earliest start offset among mismatching [`lexemes`] spans and `tokens`
+/// entries: a string or char span that no literal entry holds, a quoted literal's content that no such
+/// span holds, or an entry other than a doc comment that starts inside a comment span.
+pub(super) fn lexed_alike(source: &str, tokens: &Tokens) -> Result<(), usize> {
+    let spans = lexemes(source);
+    let (mut quoted, mut comments) = (Vec::new(), Vec::new());
+    for &(kind, start, end) in &spans {
+        match kind {
+            Lexeme::String | Lexeme::Char => quoted.push(start..end),
+            Lexeme::Comment | Lexeme::Unclosed => comments.push(start..end),
+        }
+    }
+    let literals: Vec<Range<usize>> = tokens
+        .entries()
+        .iter()
+        .filter(|entry| matches!(entry.kind(), Token::Literal { .. }))
+        .map(Entry::range)
+        .collect();
+    let holds = |ranges: &[Range<usize>], inner: &Range<usize>| {
+        let at = ranges.partition_point(|range| range.start <= inner.start);
+        at.checked_sub(1)
+            .is_some_and(|outer| inner.end <= ranges[outer].end)
+    };
+    let starts = |ranges: &[Range<usize>], offset: usize| {
+        let at = ranges.partition_point(|range| range.start <= offset);
+        at.checked_sub(1)
+            .is_some_and(|outer| offset < ranges[outer].end)
+    };
+    let spans_apart = quoted
+        .iter()
+        .filter(|span| !holds(&literals, span))
+        .map(|span| span.start);
+    let entries_apart = tokens.entries().iter().filter_map(|entry| {
+        let content = match entry.kind() {
+            Token::Literal {
+                content: Some(content),
+                ..
+            } => !holds(&quoted, content),
+            _ => false,
+        };
+        let commented =
+            !matches!(entry.kind(), Token::DocComment) && starts(&comments, entry.range().start);
+        (content || commented).then(|| entry.range().start)
+    });
+    match spans_apart.chain(entries_apart).min() {
+        Some(offset) => Err(line_of(source, offset)),
+        None => Ok(()),
+    }
+}
+
 /// The reading of the scoped file at `path`, the path relative to the checkout's top, whose text is
 /// `text`. A strength constant with no `S::NAME` mention takes its op from the pin in `pins` for `path`
 /// and its name.
@@ -1379,6 +1458,12 @@ pub fn read(path: &str, text: &str, pins: &[Pin]) -> Reading {
     };
     let scanned = view.scanned;
     let tokens = match rust_tokens::read(text) {
+        Ok(tokens) => lexed_alike(text, &tokens)
+            .map(|()| tokens)
+            .map_err(|line| SourceRefusal::Apart { line }),
+        Err(refusal) => Err(SourceRefusal::Tokens(refusal)),
+    };
+    let tokens = match tokens {
         Ok(tokens) => tokens,
         Err(refusal) => {
             return Reading {

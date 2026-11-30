@@ -217,7 +217,9 @@ keyword loads nothing. A module name may be a raw identifier.
   directly follow, or a macro that receives `std::sync::atomic::fence`
   and holds no `$fence` call;
 - `scope file`: a scoped file or a model source that is no Rust, once for
-  each file, with its line and the token reader's reason; a production file the kernel package includes by `#[path]`
+  each file, with its line and the token reader's reason; a scoped file
+  that the token reader and the test-only reading lex differently, once,
+  with the line of the first span or token that differs; a production file the kernel package includes by `#[path]`
   from any of its Rust sources, one named `.rs` included, that `files` lacks, a listed file the package does not include as
   production, a listed file that cannot be read, a file the package
   includes from outside the repository, an included file that no module
