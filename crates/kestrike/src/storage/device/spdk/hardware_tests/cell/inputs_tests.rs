@@ -252,6 +252,52 @@ fn a_workload_whose_rows_of_one_measure_pass_the_judges_cap_is_refused_before_an
 }
 
 #[test]
+fn a_workload_with_more_objects_above_one_extent_than_a_tenure_holds_is_refused() {
+    let sized = |population: u64, weights: &str| {
+        let text = changed(
+            "\"population_objects\":8",
+            &format!("\"population_objects\":{population}"),
+        );
+        text.replacen("\"weights\":[0,1]", &format!("\"weights\":{weights}"), 1)
+    };
+    let read = |population: u64, weights: &str| {
+        let workload = Workload::parse(sized(population, weights).as_bytes()).unwrap();
+        let plan = workload.plan("made-run-1", 1 << 26, u64::MAX).unwrap();
+        let held = plan.shape.large_objects().unwrap();
+        (workload.held(&plan.shape), held)
+    };
+    let (few, held) = read(8, "[0,1]");
+    assert_eq!((few, held), (Ok(()), 9));
+    let over = |objects: u64, held: u64| {
+        Err(format!(
+            "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: {objects} of its objects are above one extent, and a tenure holds {held}"
+        ))
+    };
+    let (most, held) = read(300, "[0,1]");
+    assert!((100..300).contains(&held), "{held}");
+    assert_eq!(most, over(300, held));
+    let (half, _) = read(300, "[1,1]");
+    assert_eq!(half, Ok(()));
+    let (half, held) = read(700, "[1,1]");
+    assert_eq!(half, over(350, held));
+    let (third, held) = read(1000, "[2,1]");
+    assert_eq!(third, over(333, held));
+    let (none, _) = read(3000, "[1,0]");
+    assert_eq!(none, Ok(()));
+
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let path = scratch.path().join("workload.json");
+    std::fs::write(&path, sized(4000, "[0,1]")).unwrap();
+    assert_eq!(refusal(&whole, &[]), None);
+    std::fs::write(&path, sized(5000, "[0,1]")).unwrap();
+    let refused = refusal(&whole, &[]).unwrap();
+    let named = "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: 5000 of its objects are above one extent, and a tenure holds 4";
+    assert!(refused.starts_with(named), "{refused}");
+    assert!(!scratch.path().join("state").exists());
+}
+
+#[test]
 fn a_tape_of_other_rows_than_the_workloads_is_refused() {
     let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
     let plan = workload.plan("made-run-1", 1 << 30, u64::MAX).unwrap();

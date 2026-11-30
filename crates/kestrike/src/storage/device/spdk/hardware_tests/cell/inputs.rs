@@ -9,6 +9,7 @@ use super::owner::Shape;
 use super::phases::Plan;
 use super::tape::Tape;
 use super::timed::Row;
+use crate::storage::EXTENT_PAYLOAD;
 
 pub(crate) const USAGE: &str = "\
 measure: one workload file against a bound EBS volume in five phases.
@@ -159,6 +160,7 @@ pub(crate) struct Workload {
     pub(crate) seeds: Vec<u64>,
     object_bytes: Vec<u64>,
     metadata_bytes: Vec<u64>,
+    weights: Vec<u64>,
     volume_gib: u64,
     population_objects: u64,
     concurrency: u32,
@@ -228,9 +230,8 @@ impl Workload {
             }
         };
         let metadata_bytes = per_class(&metadata)?;
-        let sum: u128 = (per_class(&weights)?.iter())
-            .map(|&weight| u128::from(weight))
-            .sum();
+        let weights_read = per_class(&weights)?;
+        let sum: u128 = weights_read.iter().map(|&weight| u128::from(weight)).sum();
         if sum == 0 || sum > u128::from(WEIGHT_SUM_MAX) {
             return Err(weights.refuse("do not sum to a value from 1 to 4294967296"));
         }
@@ -310,6 +311,7 @@ impl Workload {
             seeds: read_seeds,
             object_bytes,
             metadata_bytes,
+            weights: weights_read,
             volume_gib,
             population_objects,
             concurrency: u32::try_from(concurrency_read).unwrap_or(CONCURRENCY_MAX),
@@ -330,6 +332,29 @@ impl Workload {
             .saturating_add(open);
         rows.saturating_mul(TAPE_ROW_BYTES)
             .saturating_add(TAPE_HEAD_BYTES)
+    }
+
+    pub(crate) fn held(&self, shape: &Shape) -> Result<(), String> {
+        let held =
+            (shape.large_objects()).map_err(|error| format!("KESTRIKE_CELL_BYTES: {error}"))?;
+        let records = self.object_bytes.iter().zip(&self.metadata_bytes);
+        let weighed = records
+            .zip(&self.weights)
+            .map(|((&body, &metadata), &weight)| {
+                let large = body.saturating_add(metadata) > EXTENT_PAYLOAD;
+                (u128::from(weight) * u128::from(large), u128::from(weight))
+            });
+        let (large, sum) = weighed.fold((0, 0), |(large, sum), (above, weight)| {
+            (large + above, sum + weight)
+        });
+        let share = u128::from(self.population_objects) * large;
+        let objects = share.checked_div(sum).unwrap_or(0);
+        match objects > u128::from(held) {
+            true => Err(format!(
+                "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: {objects} of its objects are above one extent, and a tenure holds {held}"
+            )),
+            false => Ok(()),
+        }
     }
 
     pub(crate) fn volume_bytes(&self) -> u64 {
