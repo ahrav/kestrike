@@ -17,7 +17,7 @@ const RULE_LINE: &str = "| --- | --- | --- |";
 #[derive(Debug, PartialEq, Eq)]
 enum Fault {
     NoHeading,
-    /// The heading of line `first` stands again at `line`.
+    /// `HEADING` stands at line `first` and again at `line`.
     SecondHeading {
         line: usize,
         first: usize,
@@ -28,8 +28,8 @@ enum Fault {
     NoTable {
         line: usize,
     },
-    /// `line` stands directly under the table's last line and is neither blank, a heading nor a row
-    /// that starts with `|`, so the rows from it on are unread.
+    /// `line` is the first nonblank line after the table. It starts with `|` behind blank lines, or
+    /// it stands directly under the table and `is_heading` is false for it.
     Unread {
         line: usize,
     },
@@ -40,7 +40,7 @@ enum Fault {
         cell: String,
         above: String,
     },
-    /// The row at `line` equals the row at `first` byte for byte.
+    /// The rows at `first` and `line` are equal as whole lines; `cell` is their first cell.
     Equal {
         line: usize,
         cell: String,
@@ -62,8 +62,8 @@ impl fmt::Display for Fault {
             ),
             Self::Unread { line } => write!(
                 f,
-                "line {line}: the line under the table is neither blank, a heading nor a row that \
-                 starts with `|`"
+                "line {line}: the table ends above this line, which stands directly under it and is \
+                 neither a heading nor a row that starts with `|`, or starts with `|` behind blank lines"
             ),
             Self::Order { line, cell, above } => write!(
                 f,
@@ -105,7 +105,8 @@ fn first_cell(row: &str) -> &str {
 /// is the run of consecutive lines that start with `|` at the section's first such line, which must
 /// stand ahead of the section's next heading, code fence and comment opening: the run's first line is
 /// the header, its second is `RULE_LINE`, and each further line is a row. The run ends at a blank
-/// line, a heading or the guide's end; any other line under it is the fault `Unread`.
+/// line, a heading or the guide's end. The first nonblank line behind the run gives `Unread` where
+/// it starts with `|`, or where it stands directly under the run and `is_heading` is false for it.
 fn faults(guide: &str) -> Vec<Fault> {
     let guide = guide.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<(usize, &str)> = (1..).zip(guide.lines()).collect();
@@ -155,10 +156,12 @@ fn faults(guide: &str) -> Vec<Fault> {
         }
         above = Some(cell);
     }
-    let under = section.get(start + run);
-    if let Some(&(line, _)) = under.filter(|(_, text)| !text.trim().is_empty() && !is_heading(text))
-    {
-        found.push(Fault::Unread { line });
+    let rest = &section[start + run..];
+    if let Some(at) = rest.iter().position(|(_, text)| !text.trim().is_empty()) {
+        let (line, text) = rest[at];
+        if (at == 0 && !is_heading(text)) || (at > 0 && text.starts_with('|')) {
+            found.push(Fault::Unread { line });
+        }
     }
     found
 }
@@ -233,11 +236,11 @@ fn a_row_under_a_greater_first_cell_gives_the_order_fault_at_its_line() {
     assert_eq!(swapped, [order(11, CELL_B, CELL_C)]);
     let swapped = planted(|lines| lines.swap(8, 9));
     assert_eq!(swapped, [order(10, CELL_A, CELL_B)]);
-    // `C` moved above `A`: `B` at line 11 stands under the smaller `A`.
+    // `A` at line 10 follows the greater `C`, and `B` follows the smaller `A`.
     let moved = planted(|lines| lines[8..11].rotate_right(1));
     assert_eq!(moved, [order(10, CELL_A, CELL_C)]);
-    // The cell at line 10 starts with the cell of `B` and names a second module, so it is greater
-    // than the cell of `B` at line 11.
+    // `both` starts with the cell of `B` and is longer, so it is the greater: `B` at line 11
+    // follows it.
     let both = "`crates/kestrike-tools/src/b/` and `crates/kestrike-tools/src/d.rs`";
     let row = "| `crates/kestrike-tools/src/b/` and `crates/kestrike-tools/src/d.rs` | `scripts/d.py` | The rule `D`. |";
     let found = planted(|lines| lines.insert(9, row));
@@ -246,11 +249,11 @@ fn a_row_under_a_greater_first_cell_gives_the_order_fault_at_its_line() {
 
 #[test]
 fn first_cells_compare_by_their_bytes_without_the_spaces_around_them() {
-    // `Z` is a smaller byte than `b`, so the cell at line 9 stands in order above the cell of `B`.
+    // `Z` is byte 0x5A and `b` is byte 0x62, so the cell at line 9 sorts ahead of the cell of `B`.
     let upper = "| `crates/kestrike-tools/src/Z.rs` | `scripts/a.py` | The rule `A`. |";
     assert_eq!(planted(|lines| lines[8] = upper), []);
-    // The row at line 11 has three spaces on each side of the cell of `C`. Its second byte is a
-    // space, a smaller byte than the backquote that `B` has there.
+    // Untrimmed, the cell of `wide` starts with three spaces and sorts ahead of the cell of `B`,
+    // whose second byte is a backquote. The trimmed cell equals `CELL_C` and sorts after the cell of `B`.
     let wide = "|   `crates/kestrike-tools/src/c.rs`   | `scripts/c.py` | The rule `C`. |";
     assert_eq!(first_cell(wide), CELL_C);
     assert_eq!(planted(|lines| lines[10] = wide), []);
@@ -276,7 +279,8 @@ fn a_row_written_twice_gives_the_equal_rows_fault_at_the_second_line() {
 
 #[test]
 fn two_rows_with_one_first_cell_and_different_second_cells_give_no_fault() {
-    // The row under `B` has its first cell and a smaller second cell: second cells keep no order.
+    // `row` at line 11 shares the first cell of `B` and has a smaller second cell: the order rule
+    // reads first cells alone.
     let row = "| `crates/kestrike-tools/src/b/` | `scripts/a.py` | The rule `B`. |";
     assert_eq!(planted(|lines| lines.insert(10, row)), []);
 }
@@ -290,7 +294,7 @@ fn whitespace_at_the_end_of_the_heading_and_of_the_rule_line_is_no_part_of_them(
 #[test]
 fn a_carriage_return_ends_a_line_alone_and_ahead_of_a_line_feed() {
     assert_eq!(faults(&PLANTED.join("\r\n")), []);
-    // The copy of `C` behind a lone carriage return is the row at line 12.
+    // A lone carriage return ends line 11, placing the second `C` on line 12.
     let guide = PLANTED.join("\n").replace(C, &format!("{C}\r{C}"));
     assert_eq!(faults(&guide), [equal(12, CELL_C, 11)]);
 }
@@ -307,7 +311,7 @@ fn a_guide_without_the_heading_gives_the_missing_heading_fault() {
 fn a_guide_with_the_heading_twice_gives_the_repeat_fault_alone_at_the_second_line() {
     let repeat = |line| [Fault::SecondHeading { line, first: 3 }];
     assert_eq!(planted(|lines| lines.push(HEADING)), repeat(18));
-    // The repeat at line 5 ends the first heading's section ahead of the table.
+    // The second heading at line 5 ends the first heading's section before the table.
     assert_eq!(planted(|lines| lines.insert(4, HEADING)), repeat(5));
 }
 
@@ -315,9 +319,9 @@ fn a_guide_with_the_heading_twice_gives_the_repeat_fault_alone_at_the_second_lin
 fn a_section_without_a_table_ahead_of_its_next_heading_gives_the_missing_table_fault() {
     let missing = [Fault::NoTable { line: 3 }];
     assert_eq!(planted(|lines| drop(lines.drain(6..11))), missing);
-    // Without the rule line, the run's second line is the row `A`.
+    // With `RULE_LINE` removed, the row `A` is the run's second line.
     assert_eq!(planted(|lines| lines.remove(7)), missing);
-    // Each line is a heading at line 7, between the section's sentence and the table.
+    // Each heading goes in at line 7, between the section's sentence and the table.
     let headings = [
         "## Adding a tool",
         "### Adding a tool",
@@ -368,8 +372,23 @@ fn a_line_under_the_table_that_is_no_row_gives_the_unread_fault_at_its_line() {
 }
 
 #[test]
+fn a_row_behind_a_blank_line_under_the_table_gives_the_unread_fault_at_its_line() {
+    // A blank line at line 11 ends the table behind `B`, so `C` at line 12 is a row outside it.
+    let split = planted(|lines| lines.insert(10, ""));
+    assert_eq!(split, [Fault::Unread { line: 12 }]);
+    // The blank line ends the table, so the repeated `B` at line 12 gives `Fault::Unread` alone.
+    let copy = planted(|lines| drop(lines.splice(10..10, ["", B])));
+    assert_eq!(copy, [Fault::Unread { line: 12 }]);
+    // The line of two spaces counts as blank, so `C` at line 13 is the first unread row.
+    let apart = planted(|lines| drop(lines.splice(10..10, ["", "  "])));
+    assert_eq!(apart, [Fault::Unread { line: 13 }]);
+    let heading_behind_the_blank_line = planted(|lines| lines[12] = "## Adding a tool");
+    assert_eq!(heading_behind_the_blank_line, []);
+}
+
+#[test]
 fn a_table_outside_the_first_of_the_section_is_not_read() {
-    // Read as rows, `C`, `A`, `A` give an order fault and an equal-rows fault.
+    // Read as rows, `C`, `A`, `A` would give an order fault and an equal-rows fault.
     let table = [HEADER, RULE_LINE, C, A, A, ""];
     // Lines 15 to 19, behind the sentence under the first table and ahead of the next heading.
     assert_eq!(planted(|lines| drop(lines.splice(14..14, table))), []);
@@ -393,5 +412,10 @@ fn a_fault_reads_as_a_sentence_with_its_lines_and_its_quoted_cells() {
     assert_eq!(
         repeat.to_string(),
         "line 18: `## Rules held twice` of line 3 stands again"
+    );
+    assert_eq!(
+        Fault::Unread { line: 12 }.to_string(),
+        "line 12: the table ends above this line, which stands directly under it and is neither a \
+         heading nor a row that starts with `|`, or starts with `|` behind blank lines"
     );
 }
