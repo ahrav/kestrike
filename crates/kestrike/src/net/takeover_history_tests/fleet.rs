@@ -150,6 +150,8 @@ mod handoff_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod owner_tests;
+#[cfg(test)]
 mod planned_handoff_tests;
 #[cfg(test)]
 mod repair_tests;
@@ -1425,7 +1427,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v68-wait-exit-places";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v69-rises-one-pass";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2971,7 +2973,7 @@ impl Cell {
     /// page, read with no store request, carries `tenure`'s own fence, is a value the warm loader's coverage accepts
     /// for that page (its entries decode and each names a key of the page), and either holds an entry of the
     /// object's key or is saturated: the warm loader excludes version 0 of a key while any interval of the key is
-    /// held (`CoverageIndex::excludes`), and a saturated page excludes every key on it. A version the coverage
+    /// held (`Coverage::excludes`), and a saturated page excludes every key on it. A version the coverage
     /// refuses is no evidence. A later version, such as a successor's fence, does not hide an earlier one. Each object
     /// such a version excludes leaves the retained set, and the history records its invalidation; an INVALIDATE no
     /// version covers leaves its object retained.
@@ -4308,9 +4310,7 @@ impl<'c> Fleet<'c> {
                     beside: purpose == Purpose::Beside,
                     loss,
                 });
-                let beside = (self.takeover_loads())
-                    .any(|load| load != at && self.cells[load].holder == self.cells[at].holder);
-                self.log.served_beside_load += u32::from(served && beside);
+                self.log.served_beside_load += u32::from(served && self.loads_beside(at));
             }
         }
     }

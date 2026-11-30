@@ -9051,54 +9051,6 @@ fn a_phase_that_ended_after_its_wait_stalls_however_late_the_host_loop_looks() {
     assert_eq!(stall.waited, "the client session");
 }
 
-/// `overlapped` counts a takeover load that starts while another takeover load of the same member is in progress,
-/// by the member that started each rise. A restart's load beside a takeover's, and a takeover load of a cell that
-/// another member has since taken, are no two takeover loads of one host.
-#[test]
-fn the_overlap_count_needs_two_takeover_loads_started_by_one_member() {
-    use super::owners::Then;
-    let config = Config::host_loss(1);
-    let tenure = |a| Tenure { g: 1, a };
-    let take = |member| Then::TakeOver {
-        member,
-        lost_at: 0,
-        lineage: false,
-    };
-    let queued = |rises: &[(usize, usize, Then)]| {
-        let (mut fleet, _draws) = hosted(&config);
-        let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
-        for (n, &(at, member, then)) in rises.iter().enumerate() {
-            // The caller of `queue_rise` sets the cell's holder first, as `take_over` and `restart_by` do.
-            fleet.cells[at].holder = member;
-            let rise = (Some(tenure(10 + n as u64)), Source::Named);
-            fleet
-                .queue_rise(&mut live, at, rise, then)
-                .expect("a queued rise");
-        }
-        fleet.log.overlapped
-    };
-    assert_eq!(queued(&[(0, 3, take(3)), (1, 3, take(3))]), 1);
-    let restart = Then::Restart {
-        member: 3,
-        lost_at: 0,
-        after_loss: true,
-        lineage: false,
-        from: 0,
-        returned: false,
-    };
-    assert_eq!(
-        queued(&[(0, 3, restart), (1, 3, take(3))]),
-        0,
-        "a restart's load beside a takeover's"
-    );
-    // Member 5 takes cell 0 while member 3's takeover load of it is still listed.
-    assert_eq!(
-        queued(&[(0, 3, take(3)), (0, 5, take(5))]),
-        0,
-        "a load of a cell another member has since taken"
-    );
-}
-
 /// A recovery's rounds end when its client session becomes active, also when the host loop accounts for it later:
 /// on the host loss of root 1, H3's two takeover loads and H5's start in one round and their sessions become
 /// active together, so the three report the same rounds. A recovery accounted behind another's sweep of eight GETs
