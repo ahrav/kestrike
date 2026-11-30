@@ -3918,8 +3918,8 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
     let mut agent = synced(&records, &[held]);
     assert!(latched(&mut agent, REPORT_US, &[held], None));
     // A sync at the read target and at one attempt above it keeps the latch; another owner, another active volume,
-    // a target two above, a record of another shard older than the read, or a record of a later generation at the
-    // read's attempts clears it.
+    // a target two above, a record of another shard older than the read, a record of a later generation at the
+    // read's attempts, or the record a flip of the read writes, the next generation at no attempt, clears it.
     let other_shard = ShardRecord {
         attempts: 1,
         ..record(2, OWN, None)
@@ -3929,6 +3929,7 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
         generation: ShardGeneration::new(generation).unwrap(),
         ..records[0]
     };
+    let flipped = crate::failover::flip::flipped(&records[0]).expect("the read names a spare");
     let bumped = ShardRecord {
         attempts: records[0].attempts + 1,
         ..records[0]
@@ -3950,6 +3951,7 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
         },
         other_shard,
         later_generation,
+        flipped,
     ] {
         let mut agent = synced(&records, &[held]);
         assert!(
@@ -3965,6 +3967,25 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
     };
     let mut agent = synced(&records, &[held]);
     assert!(latched(&mut agent, REPORT_US, &[], Some(&[older])));
+    // The generation orders ahead of the attempts: a record of the generation before the read's is older at the
+    // read's attempts and at two above them, where the same record at the read's generation clears the latch.
+    let before = ShardGeneration::new(records[0].generation.get() - 1).unwrap();
+    for (attempts, case) in [
+        (records[0].attempts, "at the read's attempts"),
+        (records[0].attempts + 2, "two attempts above the read's"),
+    ] {
+        let earlier = ShardRecord {
+            generation: before,
+            attempts,
+            owner: host(11),
+            ..records[0]
+        };
+        let mut agent = synced(&records, &[held]);
+        assert!(
+            latched(&mut agent, REPORT_US, &[], Some(&[earlier])),
+            "a record of an earlier generation {case}"
+        );
+    }
     // A sync that lists no record of the shard ends the host's role in it and clears the latch, and a later sync
     // that lists the record again sets none.
     let mut agent = synced(&records, &[held]);
@@ -3987,6 +4008,7 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
         },
         other_shard,
         later_generation,
+        flipped,
     ] {
         let mut agent = synced(&[moved], &[]);
         assert!(
