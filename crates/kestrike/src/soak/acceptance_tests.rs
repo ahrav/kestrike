@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 use super::SMOKE;
 use super::acceptance::{
     CHANGED, Judged, Stepped, UNREAD, attach, concluded, drawn, exit_status, inspection_pair,
-    limits, step,
+    limits, moved, step,
 };
 use super::bound::{Recorded, names_mappings, recorded};
-use crate::bind::{DeviceKind, NvmeBinding};
+use crate::bind::{DeviceKind, NvmeBinding, format_pci};
 use crate::entropy::EntropyError;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
@@ -22,6 +22,7 @@ use crate::storage::device::{
 };
 use crate::storage::{
     CommandToken, DeviceRange, Disk, DmaRange, Provenance, RefusalReason, ReservationCommand,
+    SpdkAttachError,
 };
 
 /// The scripted controller's Get Features reads back this host identifier.
@@ -843,6 +844,19 @@ fn the_soak_s_owner_lock_refuses_a_sibling_of_mappings_before_it_takes_the_lock(
     std::fs::remove_dir(&state).unwrap();
 }
 
+fn bound(nvme: &NvmeBinding) -> String {
+    format!(
+        "{} kind={} serial={} nsid={} pci={} sector_size={} capacity={}",
+        nvme.bdf,
+        nvme.kind,
+        nvme.serial,
+        nvme.nsid,
+        format_pci(nvme.pci),
+        nvme.sector_size,
+        nvme.capacity
+    )
+}
+
 fn stepping(
     setup: &crate::bind::authority_tests::Setup,
     provenance: Provenance<'_>,
@@ -882,6 +896,61 @@ fn differing() -> [(&'static str, Differ); 8] {
         ("sector size", |nvme| nvme.sector_size = 4096),
         ("capacity", |nvme| nvme.capacity += 512),
     ]
+}
+
+#[test]
+fn the_attached_record_is_held_to_each_field_of_the_checked_binding() {
+    child(
+        "the_attached_record_is_held_to_each_field_of_the_checked_binding",
+        || {
+            for row in [0, 1] {
+                let setup = recorded_attach(row, Live::Recorded, &format!("0000:5c:14.{row}"));
+                let Recorded {
+                    instance,
+                    boot,
+                    nvme,
+                } = recorded(setup.host(), &setup.lock).unwrap();
+                let provenance = Provenance {
+                    instance: &instance,
+                    boot: &boot,
+                    own: own(),
+                };
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let (mut registration, _) = registration_tests::registered_counted(&env, &arena);
+                let attached = attach::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    &mut registration,
+                    provenance,
+                    &nvme,
+                    limits().unwrap(),
+                );
+                let record = match attached {
+                    Ok(disk) => {
+                        let record = disk.acceptance().clone();
+                        disk.stop(registration, SMOKE.patience).unwrap();
+                        record
+                    }
+                    Err(SpdkAttachError::Unsupplied(record)) => *record,
+                    Err(error) => panic!("row {row}: {error}"),
+                };
+                assert_eq!(moved(&record, &nvme), Ok(()), "row {row}");
+                for (name, differ) in differing() {
+                    let mut checked = nvme.clone();
+                    differ(&mut checked);
+                    assert_eq!(
+                        moved(&record, &checked),
+                        Err(format!(
+                            "mappings: the attach connected {}, the checked read records {}",
+                            bound(&nvme),
+                            bound(&checked)
+                        )),
+                        "row {row}, {name}"
+                    );
+                }
+            }
+        },
+    );
 }
 
 #[test]
