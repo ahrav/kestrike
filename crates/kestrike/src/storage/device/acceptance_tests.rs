@@ -1,6 +1,6 @@
 use super::acceptance::{
     AtomicReading, CacheReading, DeviceAcceptance, LossReading, Mechanism, Observation,
-    OwnershipReading, Supply, SupplyRefusal, SupplyVerdict, mechanism,
+    OwnershipReading, Supply, SupplyRefusal, SupplyVerdict, attaches_kind, mechanism,
 };
 use std::mem::offset_of;
 
@@ -72,6 +72,14 @@ fn no_mechanism_is_every_verdict_of_nvme_and_hdd_and_none_of_ebs() {
     let record = form(DeviceKind::Ebs, EBS);
     assert!(!record.verdicts().contains(&NO_MECHANISM));
     assert!(!record.unsupplied());
+}
+
+#[test]
+fn a_kind_attaches_exactly_when_its_record_is_supplied() {
+    for kind in KINDS {
+        assert_eq!(attaches_kind(kind), !form(kind, EBS).unsupplied(), "{kind}");
+    }
+    assert!(attaches_kind(DeviceKind::Ebs));
 }
 
 #[test]

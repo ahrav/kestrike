@@ -231,6 +231,10 @@ pub(super) fn mechanism(kind: DeviceKind, supply: Supply) -> Option<Mechanism> {
     mechanisms(kind)[supply.index()]
 }
 
+pub(crate) fn attaches_kind(kind: DeviceKind) -> bool {
+    mechanisms(kind).iter().all(Option::is_some)
+}
+
 fn observe<T>(
     decoded: Result<&IdentifyFacts, IdentifyMalformed>,
     read: impl FnOnce(&IdentifyFacts) -> T,

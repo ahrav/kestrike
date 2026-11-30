@@ -141,6 +141,7 @@ mod table_tests;
 mod table_unaligned_tests;
 mod torn_write;
 
+pub(crate) use acceptance::attaches_kind;
 pub use acceptance::{
     AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading, Mechanism,
     Observation, OwnershipReading, Supply, SupplyRefusal, SupplySlot, SupplyVerdict,
