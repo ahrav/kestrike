@@ -1657,24 +1657,36 @@ fn an_episode_with_a_heal_of_zero_rounds_heals_in_the_step_it_fires_in() {
     assert_eq!(faults.step(2, due), []);
 }
 
-/// Each return of a shard in the drawn cycles acknowledges an INVALIDATE of an object of its own, and the next
-/// recovery's sweep or a GET needs an object outside them. On `large` the slot ledger admits one shard ten returns:
-/// three on H2 or H4, which own two shards and have six free slots, and seven on the standby that takes it alone
-/// with seven slots left. A shape below the twelve objects of `cycles::objects` is refused before any draw, whether
-/// or not the run draws a GET.
+/// In the drawn cycles a shard's boot tenure acknowledges an INVALIDATE of object 1, each return of the shard does so
+/// for an object of its own, and the next recovery's sweep or a GET needs an object outside them. On `large` the slot
+/// ledger admits one shard ten returns: three on H2 or H4, which own two shards and have six free slots, and seven
+/// on the standby that takes it alone with seven slots left. Object 1, the ten returns' objects and the one outside
+/// them are the twelve of `cycles::objects`. A shape below them is refused before any draw, whether or not the run
+/// draws a GET, and a shape of twelve passes the check: its replay of an empty tape is refused at the first decision.
 #[test]
 fn a_cycles_shape_below_the_ledgers_object_floor_is_refused_before_any_draw() {
+    use crate::sim::choice::ChoiceError;
     let floor = super::cycles::objects();
     assert_eq!(floor, 12);
     assert!(Config::large(1).shape.objects >= floor);
     for requests in [Config::large(1).requests, 0] {
-        for objects in [1, 2, 3, floor - 1] {
+        for objects in 1..floor {
             let mut config = Config::large(1);
             (config.shape.objects, config.requests) = (objects, requests);
-            let refused = run(&config).map(|report| report.summary());
+            let refused = play(&config, || panic!("a draw preceded the object check"));
+            let refused = refused.map(|report| report.summary());
             let expected = Err(Stopped::Shape(bounds::Refused::Objects(objects)));
             assert_eq!(refused, expected, "{objects} objects, {requests} requests");
         }
+        let mut config = Config::large(1);
+        (config.shape.objects, config.requests) = (floor, requests);
+        let drawn = play(&config, || Draws::replay(Vec::new())).map(|report| report.summary());
+        let short = Refusal {
+            applied: 0,
+            error: ChoiceError::Short,
+        };
+        let expected = Err(Stopped::Choice(short));
+        assert_eq!(drawn, expected, "{floor} objects, {requests} requests");
     }
 }
 
@@ -1762,13 +1774,24 @@ fn the_two_reconciler_row_draws_every_drawn_kind_but_the_reconciler_crash() {
 }
 
 /// A host scenario's owners each acknowledge an INVALIDATE of object 1, so a shape of one object leaves a GET
-/// draw no object and is refused before any draw. The same shape runs when the scenario draws no GET.
+/// draw no object and is refused before any draw, and a shape of two passes the check: its replay of an empty tape
+/// is refused at the first decision. The shape of one object runs when the scenario draws no GET.
 #[test]
 fn a_host_scenario_of_one_object_is_refused_before_any_draw() {
+    use crate::sim::choice::ChoiceError;
     let mut config = Config::host_loss(1);
     config.shape.objects = 1;
-    let refused = run(&config).map(|report| report.summary());
+    let refused = play(&config, || panic!("a draw preceded the object check"));
+    let refused = refused.map(|report| report.summary());
     assert_eq!(refused, Err(Stopped::Shape(bounds::Refused::Objects(1))));
+    let mut two = config;
+    two.shape.objects = 2;
+    let drawn = play(&two, || Draws::replay(Vec::new())).map(|report| report.summary());
+    let short = Refusal {
+        applied: 0,
+        error: ChoiceError::Short,
+    };
+    assert_eq!(drawn, Err(Stopped::Choice(short)), "two objects");
     config.requests = 0;
     assert!(run(&config).is_ok(), "a run with no request draws no GET");
     let planted = run(&config.hostile(Plant::RestoredEntryMiss, 1));

@@ -6299,7 +6299,8 @@ pub(crate) type Runner = fn(&Config) -> Result<Report, Stopped>;
 ///
 /// # Errors
 ///
-/// The run's report lines when it earns no credit, and the replay's result when it differs from the run.
+/// The name, the root and the `Stopped` value when the run returns no report, the run's report lines when it earns
+/// no credit, and the name, the root and the replay's result when the replay stops or differs from the run.
 fn credited_replay(name: &str, config: &Config, first: Runner) -> Result<Report, String> {
     let root = config.root;
     let report = first(config).map_err(|stopped| format!("{name} root {root}: {stopped:?}"))?;
@@ -6325,7 +6326,8 @@ pub(crate) fn pins(only: Option<u64>) -> impl Iterator<Item = Pinned> {
 /// # Errors
 ///
 /// The pin's name and root with the `Stopped` value when a run returns no report, the run's report lines when
-/// it earns no credit, and the replay's result when it differs from the run.
+/// it earns no credit, and the pin's name and root with the replay's result when the replay stops or differs from
+/// the run.
 pub(crate) fn pinned_runs(only: Option<u64>, first: Runner) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     for (name, config, root) in pins(only) {
@@ -6355,7 +6357,8 @@ pub(crate) const CRASH_TABLE_ROOT: u64 = 1;
 ///
 /// # Errors
 ///
-/// As [`pinned_runs`], for the first cell that earns no credit or replays to another report.
+/// As [`pinned_runs`], for the first cell that returns no report, earns no credit, or has a replay that stops or
+/// differs from its run.
 pub(crate) fn crash_table(
     root: u64,
     cells: &[reconcile::CrashCell],
