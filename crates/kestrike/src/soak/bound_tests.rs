@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::bound::{
-    BoundConfig, SMOKE_BOUND, admit, arena, conclude, drain, drive, early_exit, recovery, session,
-    storage, storage_config,
+    BoundConfig, SMOKE_BOUND, admit, arena, conclude, drain, drive, early_exit, recovery, storage,
+    storage_config,
 };
+use super::store::session;
 use super::store::tests::{remove, state};
 use super::{Closed, SMOKE, STORE_DIR, Soak, SoakConfig, SoakFailure};
 use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
@@ -864,9 +865,21 @@ fn binding(kind: DeviceKind, device: u16, serial: &str) -> NvmeBinding {
 
 /// The name and bytes of each file in the state directory's soak store, in
 /// name order; `None` while the store directory is absent.
+///
+/// # Panics
+///
+/// `store_files` panics if the store path names a symlink or another
+/// non-directory entry, or if reading the metadata of an existing path, the
+/// listing or a file fails.
 fn store_files(state: &Path) -> Option<Vec<(OsString, Vec<u8>)>> {
-    let mut files: Vec<_> = fs::read_dir(state.join(STORE_DIR))
-        .ok()?
+    let dir = state.join(STORE_DIR);
+    match fs::symlink_metadata(&dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => panic!("{}: {error}", dir.display()),
+        Ok(meta) => assert!(meta.is_dir(), "{} is no directory", dir.display()),
+    }
+    let mut files: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
         .map(|entry| {
             let entry = entry.unwrap();
             (entry.file_name(), fs::read(entry.path()).unwrap())
@@ -874,6 +887,39 @@ fn store_files(state: &Path) -> Option<Vec<(OsString, Vec<u8>)>> {
         .collect();
     files.sort();
     Some(files)
+}
+
+#[test]
+fn the_store_listing_reads_none_for_an_absent_store_alone() {
+    let state = state("store-listing");
+    let store = state.join(STORE_DIR);
+    let absent = store_files(&state);
+    fs::create_dir(&store).unwrap();
+    let empty = store_files(&state);
+    fs::write(store.join("b"), b"two").unwrap();
+    fs::write(store.join("a"), b"one").unwrap();
+    let held = store_files(&state);
+    fs::remove_file(store.join("a")).unwrap();
+    fs::remove_file(store.join("b")).unwrap();
+    fs::remove_dir(&store).unwrap();
+    fs::write(&store, b"a file").unwrap();
+    let file = std::panic::catch_unwind(|| store_files(&state)).is_err();
+    fs::remove_file(&store).unwrap();
+    std::os::unix::fs::symlink(&state, &store).unwrap();
+    let link = std::panic::catch_unwind(|| store_files(&state)).is_err();
+    fs::remove_file(&store).unwrap();
+    remove(&state);
+    assert_eq!(absent, None);
+    assert_eq!(empty, Some(Vec::new()));
+    assert_eq!(
+        held,
+        Some(vec![
+            (OsString::from("a"), b"one".to_vec()),
+            (OsString::from("b"), b"two".to_vec()),
+        ])
+    );
+    assert!(file, "a store path that is a file panics");
+    assert!(link, "a store path that is a symbolic link panics");
 }
 
 /// The driver attaches an `ebs` binding alone, so the attach of an `nvme` or
