@@ -111,12 +111,20 @@ fn every_rule_returns_each_recorded_value_or_a_fault_where_the_script_raised() {
                 assert_eq!(value, &as_written(returned), "{function} {arguments:?}");
             }
             (None, Some(Value::String(class)), Err(fault)) => {
-                let absent = fault.to_string().contains(" holds no `");
-                assert_eq!(
-                    absent,
-                    *class == "KeyError",
-                    "{function} {arguments:?}: {fault}"
-                );
+                let fault = fault.to_string();
+                match row.get("key") {
+                    Some(key) if *class == "KeyError" => {
+                        let absent = format!(" holds no `{}`", text(key));
+                        assert!(
+                            fault.ends_with(&absent),
+                            "{function} {arguments:?}: {fault}"
+                        );
+                    }
+                    _ => assert!(
+                        fault.contains(" stand") && !fault.contains(" holds no `"),
+                        "{function} {arguments:?}: {fault}"
+                    ),
+                }
             }
             _ => panic!("{function} {arguments:?} gives {result:?} against {row:?}"),
         }
