@@ -24,11 +24,8 @@ fn splitmix(state: u64) -> u64 {
 
 /// The inner `splitmix` makes the offset between adjacent seeds' stream starts seed-dependent.
 pub fn draw(seed: u64, c: u64, i: u64) -> u64 {
-    splitmix(
-        splitmix(seed)
-            .wrapping_add(c.wrapping_shl(STREAM_BITS))
-            .wrapping_add(i),
-    )
+    let start = splitmix(seed).wrapping_add(c << STREAM_BITS);
+    splitmix(start.wrapping_add(i))
 }
 
 #[derive(Debug)]
@@ -44,8 +41,7 @@ impl From<io::Error> for TapeError {
     }
 }
 
-/// `weights` has a positive sum. A sum of 2^64 or more exceeds every draw, so the draw itself is the
-/// point.
+/// `weights` has a positive sum.
 fn classes(weights: &[u64]) -> impl Fn(u64, u64) -> usize {
     let running: Vec<u128> = weights
         .iter()
@@ -54,10 +50,9 @@ fn classes(weights: &[u64]) -> impl Fn(u64, u64) -> usize {
             Some(*sum)
         })
         .collect();
-    let total = u64::try_from(running[running.len() - 1]).ok();
+    let total = running[running.len() - 1];
     move |seed, key| {
-        let draw = draw(seed, 4, key);
-        let point = u128::from(total.map_or(draw, |total| draw % total));
+        let point = u128::from(draw(seed, 4, key)) % total;
         running.partition_point(|&sum| sum <= point)
     }
 }

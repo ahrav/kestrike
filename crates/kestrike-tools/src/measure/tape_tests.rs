@@ -6,6 +6,11 @@ use crate::measure::reader::{Value, parse};
 use crate::measure::workload::Workload;
 
 fn workload(population: u64, weights: &str, rate: u64, share: &str, seeds: &str) -> Workload {
+    let text = workload_text(population, weights, rate, share, seeds);
+    Workload::read(text.as_bytes()).expect("the made workload reads")
+}
+
+fn workload_text(population: u64, weights: &str, rate: u64, share: &str, seeds: &str) -> String {
     let count = weights.split(',').count();
     let sizes = vec!["4096"; count].join(",");
     let text = format!(
@@ -23,7 +28,7 @@ fn workload(population: u64, weights: &str, rate: u64, share: &str, seeds: &str)
         share = share,
         seeds = seeds,
     );
-    Workload::read(text.as_bytes()).expect("the made workload reads")
+    text
 }
 
 fn tape(workload: &Workload, seed: u64) -> String {
@@ -172,8 +177,19 @@ fn the_second_listed_seed_draws_its_rows_from_its_own_streams_with_a_share_of_te
         "a key tells the class stream from the saturation stream"
     );
     for (i, row) in sections["saturation"].iter().enumerate() {
-        assert_eq!(integer(&row[2]), reference(seed, 3, i as u64) % population);
+        let key = reference(seed, 3, i as u64) % population;
+        assert_eq!(integer(&row[2]), key, "saturation row {i}");
+        assert_eq!(integer(&row[3]), class(key), "saturation row {i}");
     }
+    assert_eq!(sections["load"].len(), 40);
+    for (key, row) in sections["load"].iter().enumerate() {
+        assert_eq!(integer(&row[3]), class(key as u64), "load row {key}");
+    }
+    let first_seed = |key: u64| u64::from(reference(4, 4, key) % 3 >= 1);
+    assert!(
+        (0..population).any(|key| class(key) != first_seed(key)),
+        "a key tells the requested seed from the first listed one"
+    );
 }
 
 #[test]
@@ -194,9 +210,9 @@ fn weights_whose_sum_reaches_2_to_the_64_take_the_draw_itself_as_the_point() {
 
 #[test]
 fn the_header_escapes_a_quote_a_backslash_and_control_characters_of_the_kind() {
-    let kind = "a\"b\\c\nd\u{1}e";
+    let kind = "a\"b\\c\nd\u{1}e\u{1f} f";
     let escaped = quoted(kind);
-    assert_eq!(escaped, r#""a\"b\\c\u000ad\u0001e""#);
+    assert_eq!(escaped, r#""a\"b\\c\u000ad\u0001e\u001f f""#);
     assert!(!escaped.contains('\n'));
     assert_eq!(parse(escaped.as_bytes()), Ok(Value::Text(kind.to_owned())));
 }
@@ -216,6 +232,33 @@ fn the_header_and_section_lines_hold_their_keys_in_order() {
     assert_eq!(lines[29], "{\"section\":\"saturation\",\"rows\":5}");
     assert_eq!(lines.len(), 35);
     assert!(text.ends_with('\n') && !text.contains(' ') && !text.contains("\n\n"));
+}
+
+#[test]
+fn the_written_header_carries_an_escaped_kind_on_one_line() {
+    let text = workload_text(5, "1,2", 7, "0.3", "4,9");
+    let text = text.replacen(r#""kind":"k\"1""#, r#""kind":"a\"b\\c\nd\u0001e""#, 1);
+    let made = Workload::read(text.as_bytes()).expect("the workload reads");
+    let written = tape(&made, 9);
+    let lines: Vec<&str> = written.lines().collect();
+    let header = format!(
+        r#"{{"form":1,"kind":"a\"b\\c\u000ad\u0001e","seed":9,"workload_sha256":"{}"}}"#,
+        made.sha256()
+    );
+    assert_eq!(lines[0], header);
+    let kind = parse(lines[0].as_bytes()).expect("the header is JSON");
+    let Value::Object(members) = kind else {
+        panic!("the header is an object");
+    };
+    assert_eq!(
+        members[1],
+        (
+            "kind".to_owned(),
+            Value::Text("a\"b\\c\nd\u{1}e".to_owned())
+        )
+    );
+    assert_eq!(lines[1], "{\"section\":\"load\",\"rows\":5}");
+    assert_eq!(lines.len(), 35);
 }
 
 #[test]
@@ -295,7 +338,10 @@ fn a_key_has_one_class_in_every_section_and_no_row_takes_a_class_of_weight_zero(
     let made = workload(200, "0,5,0,1", 50, "0.2", "12");
     let mut class_of_key: BTreeMap<u64, u64> = BTreeMap::new();
     let mut seen = BTreeSet::new();
-    for rows in sections(&tape(&made, 12)).values() {
+    let sections = sections(&tape(&made, 12));
+    let lengths = ["load", "open", "saturation"].map(|name| sections[name].len());
+    assert_eq!(lengths, [200, 150, 200]);
+    for rows in sections.values() {
         for row in rows {
             let (key, class) = (integer(&row[2]), integer(&row[3]));
             assert_eq!(
