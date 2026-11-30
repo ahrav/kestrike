@@ -189,12 +189,11 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
 impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     pub(crate) fn new(
         rig: &'t mut R,
-        dir: &'t Path,
         tenure: &'t mut Tenure<'s, 'a, R::Disk>,
         seed: u64,
         classes: &'t [Class],
     ) -> Option<Self> {
-        let storage = tenure.storage;
+        let storage = tenure.volume.storage();
         let fits = |class: &Class| {
             let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
             !matches!(decision, Decision::Ineligible(_))
@@ -202,11 +201,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         classes.iter().all(fits).then_some(())?;
         Some(Self {
             rig,
-            dir,
-            storage: tenure.storage,
+            dir: &tenure.dir,
+            storage,
             volume: &mut tenure.volume,
             marks: &mut tenure.marks,
-            reader: tenure.storage.register().ok()?,
+            reader: storage.register().ok()?,
             seed,
             classes,
             fills: Vec::new(),
@@ -230,10 +229,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     fn retire(&mut self) -> bool {
-        if !self.marks.retired {
-            self.marks.retired = super::state::retire(self.dir, super::state::OWNER).is_ok();
-        }
-        self.marks.retired
+        self.marks.retire(self.dir)
     }
 
     fn get(&mut self, id: u64, key: u64, class: Class) -> Option<Outcome> {
