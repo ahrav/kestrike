@@ -6,18 +6,19 @@ use std::path::Path;
 
 use super::SMOKE;
 use super::bound::{Recorded, SPDK, arena, current_cpu, owner_lock, recorded, release, torn_down};
-use crate::bind::{Host, NvmeBinding, OwnerLock, format_pci};
+use crate::bind::{Host, NvmeBinding, OwnerLock};
 use crate::entropy::{EntropyError, os_entropy};
 use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
+use crate::failover::restart::LocalSource as _;
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
 use crate::net::serving::Serving;
 use crate::storage::device::Spdk;
 use crate::storage::device::connect::{Inspected, attach_or_hold};
 use crate::storage::{
-    BufferArena, DeviceAcceptance, EngineBudget, LinuxPlatform, Native, Provenance,
-    ReservationLimits, SpdkAttachError, SpdkDisk,
+    BufferArena, EngineBudget, LinuxPlatform, Native, Provenance, ReservationLimits,
+    SpdkAttachError, SpdkDisk,
 };
 
 /// `Accepted` means the driver attached and every supply verdict of its record is accepted. `Refused` covers both an
@@ -82,6 +83,24 @@ pub(super) fn drawn(
     Err(format!("host identifier: {DRAWS} draws read zero"))
 }
 
+/// The local record stores the host identifier the owner's attach sets on the controller. Attach returns
+/// `HostIdMismatch` if Get Features reads back a different host identifier than the one supplied at connect.
+pub(super) fn inspection_pair(
+    lock: &OwnerLock,
+    instance: &str,
+    volume: &str,
+    fill: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
+) -> Result<Pair, String> {
+    match lock.local() {
+        Ok(record)
+            if record.binding().instance == instance && record.binding().volume == volume =>
+        {
+            Ok(record.pair())
+        }
+        _ => drawn(fill),
+    }
+}
+
 fn released(error: String, arena: BufferArena<LinuxPlatform>) -> String {
     match release(arena) {
         Ok(()) => error,
@@ -102,7 +121,7 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
     let provenance = Provenance {
         instance: &instance,
         boot: &boot,
-        own: drawn(os_entropy)?,
+        own: inspection_pair(&lock, &instance, &nvme.volume, os_entropy)?,
     };
     let limits = limits()?;
     let arena = arena(LinuxPlatform, &mut EngineBudget::new(usize::MAX), limits)?;
@@ -170,9 +189,7 @@ pub(super) fn step<N: Native>(
     let disk = match attach::<N>(host, lock, &mut registration, provenance, nvme, limits) {
         Ok(disk) => disk,
         Err(SpdkAttachError::Unsupplied(record)) => {
-            let printed =
-                moved(&record, nvme).and_then(|()| printed(out, &record.report(provenance)));
-            return Ok(refused(printed));
+            return Ok(refused(printed(out, &record.report(provenance))));
         }
         Err(SpdkAttachError::Authority(AdmissionError::Binding)) => {
             return Ok(refused(Err(CHANGED.to_owned())));
@@ -189,7 +206,7 @@ pub(super) fn step<N: Native>(
     } else {
         Judged::Refused
     };
-    let printed = moved(record, nvme).and_then(|()| printed(out, &record.report(provenance)));
+    let printed = printed(out, &record.report(provenance));
     let watchdog = disk
         .stop(registration, SMOKE.patience)
         .map_err(|error| match &printed {
@@ -214,54 +231,6 @@ pub(super) fn attach<'l, N: Native>(
     attach_or_hold(registration, |registration| {
         SpdkDisk::<N>::inspect(host, lock, registration, SPDK, provenance, nvme, limits)
     })
-}
-
-fn bound(
-    address: &str,
-    kind: impl Display,
-    serial: &str,
-    nsid: u32,
-    pci: (u16, u16),
-    geometry: (u32, u64),
-) -> String {
-    let (sector_size, capacity) = geometry;
-    format!(
-        "{address} kind={kind} serial={serial} nsid={nsid} pci={} sector_size={sector_size} capacity={capacity}",
-        format_pci(pci)
-    )
-}
-
-pub(super) fn moved(record: &DeviceAcceptance, nvme: &NvmeBinding) -> Result<(), String> {
-    let connected = record.identity();
-    let same = connected.address == nvme.bdf
-        && record.kind() == nvme.kind
-        && connected.serial == nvme.serial
-        && connected.nsid == nvme.nsid
-        && connected.pci == nvme.pci
-        && connected.sector_size == nvme.sector_size
-        && connected.capacity == nvme.capacity;
-    if same {
-        return Ok(());
-    }
-    Err(format!(
-        "mappings: the attach connected {}, the checked read records {}",
-        bound(
-            &connected.address,
-            record.kind(),
-            &connected.serial,
-            connected.nsid,
-            connected.pci,
-            (connected.sector_size, connected.capacity),
-        ),
-        bound(
-            &nvme.bdf,
-            nvme.kind,
-            &nvme.serial,
-            nvme.nsid,
-            nvme.pci,
-            (nvme.sector_size, nvme.capacity),
-        ),
-    ))
 }
 
 fn printed(out: &mut dyn Write, text: &dyn Display) -> Result<(), String> {

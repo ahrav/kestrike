@@ -6,10 +6,11 @@ use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::acceptance::{
-    CHANGED, Judged, Stepped, UNREAD, attach, concluded, drawn, exit_status, limits, moved, step,
+    CHANGED, Judged, Stepped, UNREAD, attach, concluded, drawn, exit_status, inspection_pair,
+    limits, step,
 };
 use super::bound::{Recorded, names_mappings, recorded};
-use crate::bind::{DeviceKind, NvmeBinding, format_pci};
+use crate::bind::{DeviceKind, NvmeBinding};
 use crate::entropy::EntropyError;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
@@ -21,7 +22,6 @@ use crate::storage::device::{
 };
 use crate::storage::{
     CommandToken, DeviceRange, Disk, DmaRange, Provenance, RefusalReason, ReservationCommand,
-    SpdkAttachError,
 };
 
 /// The scripted controller's Get Features reads back this host identifier.
@@ -681,6 +681,91 @@ fn the_host_identifier_is_redrawn_while_zero_and_a_failed_draw_refuses() {
     );
 }
 
+/// The scripted controller models an earlier attach: Get Features returns `own().exhid` regardless of the host
+/// identifier supplied at connect. A record matching the instance and volume supplies that identifier; a drawn
+/// identifier triggers `host-id-mismatch`.
+#[test]
+fn the_mode_connects_under_the_local_record_s_pair_and_draws_only_without_one() {
+    child(
+        "the_mode_connects_under_the_local_record_s_pair_and_draws_only_without_one",
+        || {
+            use crate::failover::record::{Binding, LocalRecord};
+            let seeded = crate::failover::assignment_tests::record();
+            let bound = |binding: Binding| {
+                let exhid = own().exhid.bytes();
+                LocalRecord::fresh(binding, seeded.pair().key, || Some(exhid)).unwrap()
+            };
+            let held = bound(seeded.binding().clone());
+            let cases = [
+                ("a record of this instance and volume", Some(held.clone())),
+                (
+                    "a record of another volume",
+                    Some(bound(Binding {
+                        volume: "vol-0fedcba9876543210".to_owned(),
+                        ..seeded.binding().clone()
+                    })),
+                ),
+                (
+                    "a record of another instance",
+                    Some(bound(Binding {
+                        instance: "i-0fedcba9876543210".to_owned(),
+                        ..seeded.binding().clone()
+                    })),
+                ),
+                ("no record", None),
+            ];
+            for (function, (name, record)) in cases.into_iter().enumerate() {
+                let bdf = format!("0000:5c:16.{function}");
+                let mut setup = recorded_attach(0, Live::Recorded, &bdf);
+                match &record {
+                    Some(record) => setup.lock.persist_local(record).unwrap(),
+                    None => std::fs::remove_file(setup.state.join("authority")).unwrap(),
+                }
+                let Recorded {
+                    instance,
+                    boot,
+                    nvme,
+                } = recorded(setup.host(), &setup.lock).unwrap();
+                let mut draws = 0;
+                let pair = inspection_pair(&setup.lock, &instance, &nvme.volume, |bytes| {
+                    draws += 1;
+                    bytes.fill(0x5a);
+                    Ok(())
+                })
+                .unwrap();
+                let provenance = Provenance {
+                    instance: &instance,
+                    boot: &boot,
+                    own: pair,
+                };
+                let (out, stepped) = stepping(&setup, provenance, &nvme);
+                let out = String::from_utf8(out).unwrap();
+                if record.as_ref() == Some(&held) {
+                    assert_eq!((pair, draws), (held.pair(), 0), "{name}");
+                    assert_eq!(
+                        out.lines().nth(2),
+                        Some("host_id=7065727369737465642d657868696421 key=0000000100000002"),
+                        "{name}"
+                    );
+                    assert_eq!(
+                        (stepped.judged, out.lines().last()),
+                        (Judged::Accepted, Some("verdict=accepted")),
+                        "{name}"
+                    );
+                } else {
+                    let drawn = Pair {
+                        exhid: Exhid::new([0x5a; 16]).unwrap(),
+                        key: own().key,
+                    };
+                    assert_eq!((pair, draws), (drawn, 1), "{name}");
+                    assert_eq!(out, "kestrike-soak: attach: host-id-mismatch\n", "{name}");
+                    assert_eq!(stepped.judged, Judged::Refused, "{name}");
+                }
+            }
+        },
+    );
+}
+
 #[test]
 fn the_conclusion_joins_the_output_error_ahead_of_the_cleanup_error() {
     let stepped = |printed: Result<(), String>| Stepped {
@@ -758,19 +843,6 @@ fn the_soak_s_owner_lock_refuses_a_sibling_of_mappings_before_it_takes_the_lock(
     std::fs::remove_dir(&state).unwrap();
 }
 
-fn bound(nvme: &NvmeBinding) -> String {
-    format!(
-        "{} kind={} serial={} nsid={} pci={} sector_size={} capacity={}",
-        nvme.bdf,
-        nvme.kind,
-        nvme.serial,
-        nvme.nsid,
-        format_pci(nvme.pci),
-        nvme.sector_size,
-        nvme.capacity
-    )
-}
-
 fn stepping(
     setup: &crate::bind::authority_tests::Setup,
     provenance: Provenance<'_>,
@@ -810,61 +882,6 @@ fn differing() -> [(&'static str, Differ); 8] {
         ("sector size", |nvme| nvme.sector_size = 4096),
         ("capacity", |nvme| nvme.capacity += 512),
     ]
-}
-
-#[test]
-fn the_attached_record_is_held_to_each_field_of_the_checked_binding() {
-    child(
-        "the_attached_record_is_held_to_each_field_of_the_checked_binding",
-        || {
-            for row in [0, 1] {
-                let setup = recorded_attach(row, Live::Recorded, &format!("0000:5c:14.{row}"));
-                let Recorded {
-                    instance,
-                    boot,
-                    nvme,
-                } = recorded(setup.host(), &setup.lock).unwrap();
-                let provenance = Provenance {
-                    instance: &instance,
-                    boot: &boot,
-                    own: own(),
-                };
-                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-                let (mut registration, _) = registration_tests::registered_counted(&env, &arena);
-                let attached = attach::<Scripted>(
-                    setup.host(),
-                    &setup.lock,
-                    &mut registration,
-                    provenance,
-                    &nvme,
-                    limits().unwrap(),
-                );
-                let record = match attached {
-                    Ok(disk) => {
-                        let record = disk.acceptance().clone();
-                        disk.stop(registration, SMOKE.patience).unwrap();
-                        record
-                    }
-                    Err(SpdkAttachError::Unsupplied(record)) => *record,
-                    Err(error) => panic!("row {row}: {error}"),
-                };
-                assert_eq!(moved(&record, &nvme), Ok(()), "row {row}");
-                for (name, differ) in differing() {
-                    let mut checked = nvme.clone();
-                    differ(&mut checked);
-                    assert_eq!(
-                        moved(&record, &checked),
-                        Err(format!(
-                            "mappings: the attach connected {}, the checked read records {}",
-                            bound(&nvme),
-                            bound(&checked)
-                        )),
-                        "row {row}, {name}"
-                    );
-                }
-            }
-        },
-    );
 }
 
 #[test]
