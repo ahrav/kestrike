@@ -341,6 +341,11 @@ impl<N: Native> std::fmt::Debug for SpdkDisk<'_, N> {
 impl<N: Native> Drop for SpdkDisk<'_, N> {
     fn drop(&mut self) {
         if self.state != State::Detached {
+            // The controller stays attached to this process, so its host-wide device lock stays held until the
+            // process exits and the kernel closes the descriptor.
+            if let Some(device) = self.device.take() {
+                std::mem::forget(device);
+            }
             return;
         }
         if let Some(slots) = self.slots.take() {
@@ -352,6 +357,10 @@ impl<N: Native> Drop for SpdkDisk<'_, N> {
             drop(unsafe { Box::from_raw(request.as_ptr()) });
         }
     }
+}
+
+fn reserves(kind: DeviceKind) -> bool {
+    mechanism(kind, Supply::Ownership) == Some(Mechanism::NvmeReservations)
 }
 
 fn refusal(reason: RefusalReason, code: Option<i32>) -> SubmitRefusal {
@@ -527,9 +536,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::AlreadyAttached);
         }
         let mut opts = sys::spdk_nvme_ctrlr_opts::default();
-        let host_id = match mechanism(binding.kind, Supply::Ownership) {
-            Some(Mechanism::SingleReach) => [0; 16],
-            _ => own.exhid.bytes(),
+        let host_id = if reserves(binding.kind) {
+            own.exhid.bytes()
+        } else {
+            [0; 16]
         };
         // SAFETY: `trid` and `opts` are valid, sized structures. `registration` borrows the process's one
         // environment, which stays on the thread that initialized it, so every connect runs on that thread. The held
@@ -544,7 +554,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::Connect);
         };
         // SAFETY: the controller is connected, no qpair or callback is registered on it yet, its address is marked attached, and `lock` is borrowed for `'l`, so no bind or release runs while the driver lives.
-        let mut disk = unsafe {
+        let configured = unsafe {
             Self::configured(
                 ctrlr,
                 binding.kind,
@@ -554,7 +564,18 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 own,
                 registration,
             )
-        }?;
+        };
+        let mut disk = match configured {
+            Ok(disk) => disk,
+            Err(error) => {
+                // A refused rollback detach leaves the controller attached and its address reserved, so the device
+                // lock stays held until the process exits.
+                if attached().contains(&binding.bdf) {
+                    std::mem::forget(device);
+                }
+                return Err(error);
+            }
+        };
         disk.hold(device);
         Ok(disk)
     }
@@ -584,8 +605,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// # Safety
     ///
     /// `ctrlr` was connected with options that carry `own`'s extended host
-    /// ID, with no qpair allocated and no callback registered, and is polled
-    /// only on this thread; `expected.address` is marked attached for it, and
+    /// ID when `kind`'s S3 mechanism is `NvmeReservations`, and with a zero host ID when it is `SingleReach`.
+    /// The caller invokes this function before allocating a qpair or registering a callback, and only this thread
+    /// polls `ctrlr`; `expected.address` is marked attached for it, and
     /// no bind or release runs on `expected.address` for `'l`; `attach` borrows
     /// the owner lock for `'l` to guarantee that. Only a successful
     /// confirmation by Get Features shows the controller holds that ID.
@@ -641,9 +663,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             qpair: configured.qpair,
             slots: Some(configured.slots),
             limits: configured.limits,
-            reservation_limits: (mechanism(kind, Supply::Ownership)
-                == Some(Mechanism::NvmeReservations))
-            .then_some(reservation_limits),
+            reservation_limits: reserves(kind).then_some(reservation_limits),
             own,
             state: State::Running,
             registered: None,
@@ -702,7 +722,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             (ns, raw)
         };
         let raw = raw.ok_or(SpdkAttachError::Capture)?;
-        let reserves = mechanism(kind, Supply::Ownership) == Some(Mechanism::NvmeReservations);
+        let reserves = reserves(kind);
         if reserves && raw.ctratt() & 1 == 0 {
             return Err(SpdkAttachError::ExtendedReportUnsupported);
         }
@@ -1504,9 +1524,9 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         &self,
         bytes: &[u8],
     ) -> Result<(), super::super::reservation::ReportError> {
-        let limits = self
-            .reservation_limits
-            .expect("reservation Reports have validated limits");
+        let Some(limits) = self.reservation_limits else {
+            return Err(super::super::reservation::ReportError::Unchecked);
+        };
         check_report_identity(bytes, limits, self.own)
     }
 

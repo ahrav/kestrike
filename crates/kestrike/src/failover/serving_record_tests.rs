@@ -27,7 +27,7 @@ fn record() -> Fenced {
     let reach = disk
         .single_reach()
         .expect("premise: the disk states single reach");
-    Fenced::single_reach(&reach, own())
+    Fenced::single_reach(&reach, own()).expect("premise: the statement names own()")
 }
 
 fn issued() -> (Machine, Token) {

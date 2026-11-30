@@ -100,6 +100,11 @@ fn a_single_reach_attach_accepts_s3_on_its_five_facts_with_no_host_identifier_or
         let host_id = SCRIPT.with_borrow(|script| script.connected.as_ref().map(|(id, _)| *id));
         assert_eq!(host_id, Some([0; 16]), "row {row}");
         assert_eq!(disk.reservation_limits(), None, "row {row}");
+        assert_eq!(
+            disk.check_reservation_report(&[]),
+            Err(crate::storage::ReportError::Unchecked),
+            "row {row}"
+        );
         assert!(disk.medium_withheld(), "row {row}");
         ready_reads(1);
         assert!(disk.single_reach().is_some(), "row {row}");
@@ -122,18 +127,22 @@ fn the_statement_s_gate_value_opens_the_medium_for_the_driver_s_own_pair_alone()
     assert_eq!(read(&mut disk, memory), Err(RefusalReason::NotVerified));
     let foreign = crate::storage::gate_fixture::foreign();
     assert_ne!(foreign, disk.own());
-    ready_reads(2);
-    let minted = disk
+    ready_reads(3);
+    let refused = disk
         .single_reach()
         .map(|reach| Fenced::single_reach(&reach, foreign));
-    disk.admit_medium(&minted.expect("the driver states single reach"));
+    assert!(
+        matches!(refused, Some(None)),
+        "the statement mints no gate value for another pair"
+    );
+    disk.admit_medium(&Fenced::assumed_for(foreign));
     assert!(disk.medium_withheld());
     assert_eq!(read(&mut disk, memory), Err(RefusalReason::NotVerified));
     assert_eq!(device_commands(&calls()), 0);
     let own = disk.own();
     let minted = disk
         .single_reach()
-        .map(|reach| Fenced::single_reach(&reach, own));
+        .and_then(|reach| Fenced::single_reach(&reach, own));
     disk.admit_medium(&minted.expect("the driver states single reach"));
     assert!(!disk.medium_withheld());
     let register = crate::storage::ReservationCommand::Register { new: own.key };
@@ -164,14 +173,6 @@ enum Falsified {
     DeviceLock,
     Ready,
     Foreign,
-}
-
-struct Ungated;
-
-impl Drop for Ungated {
-    fn drop(&mut self) {
-        crate::storage::volume::UNGATED.set(true);
-    }
 }
 
 fn gate_arena() -> crate::storage::BufferArena<crate::storage::test_platform::TestPlatform> {
@@ -209,8 +210,7 @@ fn gate_over(
     let bdf = format!("0000:5d:1c.{index}");
     let setup = recorded_attach(1, Live::Recorded, &bdf);
     let _assumed = assume_supplies(DeviceKind::Nvme);
-    let _ungated = Ungated;
-    crate::storage::volume::UNGATED.set(false);
+    let _gated = crate::storage::volume::gated();
     let (env, arena) = (Environment::detached(), gate_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
@@ -439,4 +439,60 @@ fn a_second_open_ends_at_the_owner_lock_or_the_device_lock_with_no_device_comman
 #[should_panic(expected = "the second open passed the device lock")]
 fn negative_control_a_device_lock_under_another_host_root_lets_the_second_open_through() {
     second_open("0000:5d:1e.1", true);
+}
+
+/// `relocked` takes `bdf`'s device lock under `setup`'s host root again and returns the error kind of a refusal.
+fn relocked(setup: &Setup, bdf: &str) -> Result<(), std::io::ErrorKind> {
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    DeviceLock::acquire(&locks, bdf)
+        .map(drop)
+        .map_err(|error| error.kind())
+}
+
+#[test]
+fn the_device_lock_stays_held_while_the_process_keeps_the_controller_attached() {
+    let bdf = "0000:5d:1f.0";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    drop(disk);
+    assert!(attached().contains(bdf));
+    assert_eq!(
+        relocked(&setup, bdf),
+        Err(std::io::ErrorKind::WouldBlock),
+        "a dropped running driver keeps its device lock"
+    );
+
+    let bdf = "0000:5d:1f.1";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    SCRIPT.with_borrow_mut(|script| {
+        script.namespace_data = None;
+        script.detach.push_back(-libc::ENOMEM);
+    });
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let refused = attach(&setup, &setup.lock, &mut registration).err();
+    assert_eq!(refused, Some(SpdkAttachError::Capture));
+    assert!(attached().contains(bdf));
+    assert_eq!(
+        relocked(&setup, bdf),
+        Err(std::io::ErrorKind::WouldBlock),
+        "a refused rollback detach keeps the device lock"
+    );
+
+    let bdf = "0000:5d:1f.2";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    SCRIPT.with_borrow_mut(|script| script.namespace_data = None);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let refused = attach(&setup, &setup.lock, &mut registration).err();
+    assert_eq!(refused, Some(SpdkAttachError::Capture));
+    assert!(!attached().contains(bdf));
+    assert_eq!(
+        relocked(&setup, bdf),
+        Ok(()),
+        "a rollback that detaches releases the device lock"
+    );
 }

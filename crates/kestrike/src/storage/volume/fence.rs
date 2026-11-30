@@ -117,13 +117,12 @@ impl Fenced {
         Self::restarted(report, own, &[], bounds)
     }
 
-    /// The `SingleReach` borrow witnesses eligibility for a [`Basis::Record`] gate.
-    pub(crate) fn single_reach(evidence: &SingleReach<'_>, own: Pair) -> Self {
-        let _ = evidence;
-        Self {
+    /// The `SingleReach` borrow witnesses eligibility for a [`Basis::Record`] gate only for `evidence.own()`.
+    pub(crate) fn single_reach(evidence: &SingleReach<'_>, own: Pair) -> Option<Self> {
+        (evidence.own() == own).then_some(Self {
             own,
             basis: Basis::Record,
-        }
+        })
     }
 
     pub(crate) fn own(&self) -> Pair {
@@ -173,6 +172,23 @@ pub(super) fn judge(
 thread_local! {
     /// Test builds pass a driver without reservation commands through the gate while this holds, its default; a test clears it to reach the `Unsupported` refusal.
     pub(crate) static UNGATED: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// `Ungated` restores the previous [`UNGATED`] value on drop, an assertion's unwinding included.
+#[cfg(test)]
+pub(crate) struct Ungated(bool);
+
+#[cfg(test)]
+impl Drop for Ungated {
+    fn drop(&mut self) {
+        UNGATED.set(self.0);
+    }
+}
+
+/// Clears the test-only ungated pass on this thread until the returned guard drops.
+#[cfg(test)]
+pub(crate) fn gated() -> Ungated {
+    Ungated(UNGATED.replace(false))
 }
 
 /// Why the attach refused at its gate, with no medium command issued.
@@ -326,7 +342,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         }
         match self.serving_token() {
             Some(token) if token.exhid == own.exhid && token.key == own.key => {
-                ReachArm::Minted(Fenced::single_reach(&reach, own))
+                Fenced::single_reach(&reach, own).map_or(ReachArm::Foreign, ReachArm::Minted)
             }
             Some(_) => ReachArm::Foreign,
             None => ReachArm::Wait,
@@ -338,7 +354,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             && (self.authority.pending_fence.is_some()
                 || self.serving_token().is_some()
                 || (self.table.reservation_limits().is_none()
-                    && self.table.single_reach().is_none()))
+                    == self.table.single_reach().is_none()))
     }
 
     pub(crate) fn window_basis(&self) -> Option<Basis> {

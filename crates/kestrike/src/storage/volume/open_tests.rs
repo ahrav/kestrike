@@ -119,7 +119,7 @@ fn gate_refusal_authority_lost() {
 
 #[test]
 fn gate_refusal_not_holder() {
-    let _gated = super::super::single_reach_gate_tests::gated();
+    let _gated = super::super::gated();
     let (arena, storage) = (arena(), plain(2));
     let (disk, control) = device_with(7, BUFFER);
     control.state_single_reach(super::super::gate_fixture::foreign());
