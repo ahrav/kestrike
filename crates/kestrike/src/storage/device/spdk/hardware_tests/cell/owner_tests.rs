@@ -629,3 +629,55 @@ fn an_owner_file_longer_than_the_bound_opens_cold_as_the_fallback() {
         stop(&mut rig, tenure).unwrap();
     }
 }
+
+#[test]
+fn a_tenure_fills_as_many_objects_above_one_extent_as_its_shape_counts() {
+    let body = crate::storage::EXTENT_PAYLOAD as usize;
+    let large = Shape {
+        bytes: 320 << 20,
+        keys: 1100,
+        classes: vec![Class { metadata: 64, body }],
+        concurrency: 2,
+    };
+    assert_eq!(large.large_objects(), Ok(1101));
+    let scratch = Scratch::new();
+    let arena = large.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, large.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &large, &storages);
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let fills: Vec<_> = (0..1100)
+        .map(|key| Request {
+            class: 0,
+            ..request(Op::Fill, key)
+        })
+        .collect();
+    let mut ops = Local::new(&mut rig, scratch.path(), &mut tenure, SEED, &large.classes).unwrap();
+    let mut ended = Vec::new();
+    for (id, fill) in fills.iter().enumerate() {
+        let mut outcome = ops.start(id as u64, *fill);
+        while outcome.is_none() {
+            ops.step(&mut ended);
+            outcome = ended.pop().map(|(_, outcome)| outcome);
+        }
+        assert_eq!(outcome, Some(Outcome::Acked), "fill {id}");
+    }
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+    let one = Shape {
+        classes: vec![Class {
+            metadata: 64,
+            body: body - 64,
+        }],
+        ..large.clone()
+    };
+    assert_eq!(one.large_objects(), Ok(0));
+    let short = Shape {
+        bytes: 64 << 20,
+        ..large
+    };
+    let prefix = short.layout().unwrap().units * crate::storage::IO_UNIT as u64;
+    let held = (short.bytes - prefix) / crate::storage::EXTENT_PAYLOAD;
+    assert!(held < 1101);
+    assert_eq!(short.large_objects(), Ok(held));
+}

@@ -11,6 +11,7 @@ use crate::failover::records::{
 };
 use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::net::ownership::ShardGeneration;
+use crate::storage::block_order::{ROOT_BYTES, block_bytes, block_order};
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::capture_tests::drain;
@@ -118,7 +119,13 @@ impl Shape {
             crate::storage::work_bound((payload / IO_UNIT) as u64, slots, record_units.min(64));
         volume.read_ops = self.concurrency.max(2);
         volume.read_commands = 4;
-        volume.block_roots = usize::from(largest as u64 > EXTENT_PAYLOAD);
+        let block = block_bytes(block_order(
+            (largest as u64).div_ceil(EXTENT_PAYLOAD).max(2),
+        ));
+        let roots = (self.large_objects()?.checked_mul(block))
+            .map(|bytes| bytes.div_ceil(ROOT_BYTES))
+            .and_then(|roots| usize::try_from(roots).ok());
+        volume.block_roots = roots.ok_or("classes: the sequence arena")?;
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
         let config = StorageConfig {
