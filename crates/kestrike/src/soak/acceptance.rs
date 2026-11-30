@@ -106,7 +106,10 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
         Ok(env) => env,
         Err(error) => return Err(released(format!("environment: {error:?}"), arena)),
     };
-    let _serving = Serving::installed();
+    let _serving = match Serving::try_installed() {
+        Ok(serving) => serving,
+        Err(error) => return Err(released(format!("SIGTERM: {error:?}"), arena)),
+    };
     let registration = match ArenaRegistration::register(&env, &arena, DmaPolicy { allow_no_iommu })
     {
         Ok(registration) => registration,

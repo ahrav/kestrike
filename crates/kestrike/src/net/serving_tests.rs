@@ -8,7 +8,7 @@
 use std::panic::catch_unwind;
 use std::time::Duration;
 
-use super::serving::Serving;
+use super::serving::{InstallError, Serving};
 
 /// The libtest ID of `a_second_start_beside_a_live_serving_panics_and_leaves_sigterm_as_it_was`, under which a child process runs that test's body.
 const ID: &str =
@@ -16,6 +16,7 @@ const ID: &str =
 /// The libtest ID of `a_live_serving_that_took_sigterm_keeps_it_until_its_drop`, under which a child process runs that test's body.
 const CONTROL: &str =
     "net::serving_tests::a_live_serving_that_took_sigterm_keeps_it_until_its_drop";
+const REFUSED: &str = "net::serving_tests::a_refused_install_returns_its_errno_and_leaves_sigterm_for_a_later_install";
 const OWNERSHIP: &str = "one serving loop owns SIGTERM at a time";
 /// Far past a child's deadline, so only a close request ends a loop.
 const LIMIT: Duration = Duration::from_secs(600);
@@ -204,5 +205,23 @@ fn a_live_serving_that_took_sigterm_keeps_it_until_its_drop() {
             inherited,
             "the later Serving's drop restores the inherited action"
         );
+    });
+}
+
+#[test]
+fn a_refused_install_returns_its_errno_and_leaves_sigterm_for_a_later_install() {
+    crate::exact_child::run(REFUSED, DEADLINE, || {
+        reinstall_inherited();
+        let inherited = sigterm_action();
+        let refused = Serving::installed_on(libc::SIGKILL).map(drop);
+        assert_eq!(refused, Err(InstallError::Sigaction(libc::EINVAL)));
+        assert_eq!(sigterm_action(), inherited);
+        let later = Serving::try_installed().expect("the refused install released SIGTERM");
+        let held = sigterm_action();
+        assert_ne!(held.0, inherited.0, "the later install holds SIGTERM");
+        assert_eq!(Serving::try_installed().map(drop), Err(InstallError::Held));
+        assert_eq!(sigterm_action(), held);
+        drop(later);
+        assert_eq!(sigterm_action(), inherited);
     });
 }

@@ -27,6 +27,15 @@ pub(crate) struct Serving {
     previous: libc::sigaction,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InstallError {
+    /// Another [`Serving`] holds the SIGTERM disposition and keeps its close request.
+    Held,
+    /// `sigaction` set `errno` to this value. The previous disposition remains in effect, and `installed_on`
+    /// releases `ACTIVE` so another caller can retry.
+    Sigaction(i32),
+}
+
 impl Serving {
     pub(crate) fn start(limit: Duration) -> Self {
         #[cfg_attr(
@@ -44,10 +53,21 @@ impl Serving {
     }
 
     pub(crate) fn installed() -> Self {
-        assert!(
-            !ACTIVE.swap(true, Ordering::Relaxed),
-            "one serving loop owns SIGTERM at a time"
-        );
+        match Self::try_installed() {
+            Ok(serving) => serving,
+            Err(InstallError::Held) => panic!("one serving loop owns SIGTERM at a time"),
+            Err(InstallError::Sigaction(_)) => panic!("SIGTERM accepts the close handler"),
+        }
+    }
+
+    pub(crate) fn try_installed() -> Result<Self, InstallError> {
+        Self::installed_on(libc::SIGTERM)
+    }
+
+    pub(super) fn installed_on(signal: libc::c_int) -> Result<Self, InstallError> {
+        if ACTIVE.swap(true, Ordering::Relaxed) {
+            return Err(InstallError::Held);
+        }
         REQUESTED.store(false, Ordering::Relaxed);
         // SAFETY: the handler performs one atomic store, which is async-signal-safe; a zeroed
         // `sigaction` is a valid value to fill, and `previous` receives the action replaced.
@@ -57,17 +77,15 @@ impl Serving {
             action.sa_flags = libc::SA_RESTART;
             libc::sigemptyset(&mut action.sa_mask);
             let mut previous: libc::sigaction = std::mem::zeroed();
-            (
-                libc::sigaction(libc::SIGTERM, &action, &mut previous),
-                previous,
-            )
+            (libc::sigaction(signal, &action, &mut previous), previous)
         };
         if installed != 0 {
+            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
             // No `Serving` exists yet to release the flag from `Drop`.
             ACTIVE.store(false, Ordering::Relaxed);
-            panic!("SIGTERM accepts the close handler");
+            return Err(InstallError::Sigaction(errno));
         }
-        Self {
+        Ok(Self {
             #[cfg(test)]
             start: Instant::now(),
             #[cfg(test)]
@@ -75,7 +93,7 @@ impl Serving {
             #[cfg(test)]
             reported: false,
             previous,
-        }
+        })
     }
 
     /// Whether a SIGTERM ended the loop: `keep` saw the request and printed the
