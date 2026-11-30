@@ -24,11 +24,8 @@ fn splitmix(state: u64) -> u64 {
 
 /// The inner `splitmix` makes the offset between adjacent seeds' stream starts seed-dependent.
 pub fn draw(seed: u64, c: u64, i: u64) -> u64 {
-    splitmix(
-        splitmix(seed)
-            .wrapping_add(c.wrapping_shl(STREAM_BITS))
-            .wrapping_add(i),
-    )
+    let start = splitmix(seed).wrapping_add(c << STREAM_BITS);
+    splitmix(start.wrapping_add(i))
 }
 
 #[derive(Debug)]
