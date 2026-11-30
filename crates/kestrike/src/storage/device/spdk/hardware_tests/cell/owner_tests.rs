@@ -172,7 +172,7 @@ fn a_clean_stop_opens_warm_and_serves_every_filled_key() {
     stop(&mut rig, tenure).unwrap();
 }
 
-/// A cold tenure that opened beside a standing owner file removes it before its first acknowledgment. Behind that tenure's clean stop the opens are warm for as long as a tenure only reads; a warm tenure's fill is refused for the history a warm load requires, yet its start removes the owner file, so the open behind that tenure finds no owner file and is cold.
+/// A cold open beside a standing owner file removes the file before it attaches, so the file is gone ahead of any acknowledgment. Behind that tenure's clean stop the opens are warm for as long as a tenure only reads; a warm tenure's fill is refused for the history a warm load requires, yet its start removes the owner file, so the open behind that tenure finds no owner file and is cold.
 #[test]
 fn a_tenure_dropped_behind_an_acknowledgment_opens_cold() {
     let scratch = Scratch::new();
@@ -199,7 +199,7 @@ fn a_tenure_dropped_behind_an_acknowledgment_opens_cold() {
         [Outcome::Miss],
         "a cold open trusts nothing the device holds"
     );
-    assert!(state::read(scratch.path(), state::OWNER).unwrap().is_some());
+    assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
     let acked = drive(&mut rig, scratch.path(), &mut tenure, &fresh);
     assert_eq!(acked, [Outcome::Acked]);
     assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
@@ -400,32 +400,34 @@ fn a_get_of_other_bytes_or_of_a_damaged_record_reads_error() {
     stop(&mut rig, tenure).unwrap();
 }
 
-/// While the owner file's name cannot be removed, a fill and an invalidation read `error` at their start and write nothing; once the removal succeeds the fill is acknowledged.
+/// An owner file's name that holds a directory reads `refused` with the code `owner-file`, with no tenure and no byte written; a failed read is never taken for an absent file. Once the name is free the open is cold with the file's removal already done.
 #[test]
-fn a_failed_removal_of_the_owner_file_withholds_every_acknowledgment() {
+fn an_owner_file_that_cannot_be_read_or_removed_refuses_the_open() {
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
-    let storages = Storages::default();
-    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
     let entry = scratch.path().join(state::OWNER);
     std::fs::create_dir(&entry).unwrap();
-    let fill = [request(Op::Fill, 0)];
-    let refused = drive(&mut rig, scratch.path(), &mut tenure, &fill);
-    assert_eq!(refused, [Outcome::Error]);
-    let invalidated = [request(Op::Invalidate, 0)];
-    let refused = drive(&mut rig, scratch.path(), &mut tenure, &invalidated);
-    assert_eq!(refused, [Outcome::Error]);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape(), &storages);
+    assert!(tenure.is_none());
+    assert_eq!(
+        (record.open, record.reason_code.as_str()),
+        (Opened::Refused, "owner-file")
+    );
     assert!(entry.is_dir());
-    let missed = drive(
+    assert!(rig.media.borrow().iter().all(|&byte| byte == 0));
+    std::fs::remove_dir(&entry).unwrap();
+    let storages = Storages::default();
+    let (record, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(record.open, Opened::Cold);
+    assert!(tenure.marks.retired);
+    let acked = drive(
         &mut rig,
         scratch.path(),
         &mut tenure,
-        &[request(Op::Get, 0)],
+        &[request(Op::Fill, 0)],
     );
-    assert_eq!(missed, [Outcome::Miss], "the refused fill wrote nothing");
-    std::fs::remove_dir(&entry).unwrap();
-    let acked = drive(&mut rig, scratch.path(), &mut tenure, &fill);
     assert_eq!(acked, [Outcome::Acked]);
     stop(&mut rig, tenure).unwrap();
 }
