@@ -4033,9 +4033,14 @@ impl<'c> Fleet<'c> {
         let before: Vec<_> = (0..self.cells.len())
             .filter(|&at| {
                 let holder = self.cells[at].holder;
-                // A tenure whose serving duties ended at an exit serves through no loss.
-                let serving =
-                    (live[at].as_ref()).is_some_and(|serving| serving.duty_exit.is_none());
+                // A tenure whose serving duties ended at an exit serves through no loss, and neither does one whose
+                // authority left `Serving`: a planned transfer's withdrawal closes the owner, which then answers no
+                // GET, at least one turn before the duties name the tenure's exit.
+                let serving = (live[at].as_ref()).is_some_and(|serving| {
+                    serving.duty_exit.is_none()
+                        && serving.owner.authority_state()
+                            == crate::failover::serving::State::Serving
+                });
                 // A cell that holds a background INVALIDATE of the drawn cycles writes its own coverage page during
                 // the loss, and the loss does not watch it.
                 let holding = self.holding(live, at);

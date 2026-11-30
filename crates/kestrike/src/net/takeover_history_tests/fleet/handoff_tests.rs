@@ -287,6 +287,48 @@ fn a_handoff_of_a_tenure_whose_authority_closed_issues_no_transfer_and_leaves_it
     });
 }
 
+/// A loss watches the shards that serve when it opens, and draws its GETs among them. It leaves out a tenure whose
+/// serving duties named an exit while its authority still reads `Serving`, as after a stop request. It also leaves
+/// out a tenure whose authority withdrew while its duties have named no exit, as in the turns between a planned
+/// transfer's withdrawal, which closes the owner, and the `Stopped` exit of its committed transfer.
+#[test]
+fn a_loss_watches_no_shard_whose_duties_named_an_exit_or_whose_authority_withdrew() {
+    use crate::failover::serving::{Cause, Event, State};
+    const EXITED: usize = 0;
+    const WITHDRAWN: usize = 1;
+    at_the_handoff(&Config::handoff(1), |fleet, live, _| {
+        let exited = live[EXITED].as_mut().expect("a serving tenure");
+        exited.duty_exit = Some(Exit::Stopped);
+        assert_eq!(exited.owner.authority_state(), State::Serving);
+        let withdrawn = live[WITHDRAWN].as_mut().expect("a serving tenure");
+        let now = withdrawn.turn * ROUND_US;
+        (withdrawn.owner).authority_event(Event::Withdraw(Cause::Planned), now);
+        assert_eq!(withdrawn.owner.authority_state(), State::Withdrawn);
+        assert_eq!(withdrawn.duty_exit, None);
+        let opened = fleet.open_loss(live, Vec::new(), hosts::Ends::Hosts);
+        opened.expect("a loss inside the limits");
+        let episode = &fleet.losses.last().expect("the opened loss").episode;
+        let watched: Vec<usize> = episode.before.iter().map(|sampled| sampled.at).collect();
+        assert!(
+            !watched.contains(&EXITED),
+            "the loss watches a tenure whose duties named an exit: {watched:?}"
+        );
+        assert!(
+            !watched.contains(&WITHDRAWN),
+            "the loss watches a tenure whose authority withdrew: {watched:?}"
+        );
+        let serving: Vec<usize> = (0..fleet.cells.len())
+            .filter(|at| ![EXITED, WITHDRAWN].contains(at))
+            .collect();
+        assert_eq!(watched, serving, "every other shard serves and is watched");
+        assert!(!episode.due.is_empty(), "the loss draws its GETs");
+        assert!(
+            episode.due.iter().all(|due| watched.contains(&due.at)),
+            "each GET is drawn for a watched shard"
+        );
+    });
+}
+
 /// The ended-target form ends the target's attach on the volume the shard record names active, on whose record the
 /// episode found the target's live enrolled pair. The test hands off the first cell whose named standby holds a
 /// live attach on a second volume and holds the cell's own volume apart from the record's by pointing the cell at
