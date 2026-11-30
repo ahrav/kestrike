@@ -187,7 +187,7 @@ pub use spdk::{
     EbsStatistics, HostIdFailure, LatencyBin, LatencyHistogram, LimitsError, Reading,
     SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
 };
-pub(crate) use spdk::{Native, Spdk};
+pub(crate) use spdk::{Native, Spdk, attaches_kind};
 #[cfg(test)]
 pub(crate) use spdk::{
     scripted_attached, scripted_device_commanded, scripted_reserving, scripted_silent,

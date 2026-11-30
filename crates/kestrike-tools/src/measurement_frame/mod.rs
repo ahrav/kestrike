@@ -2,7 +2,10 @@
 
 mod bound;
 mod calibration;
+mod campaign;
+mod cell;
 pub(crate) mod child;
+mod columns;
 mod comparison;
 #[cfg(test)]
 pub(crate) mod edits_support;
@@ -41,6 +44,9 @@ pub use bound::{
     outcome_keys, timed,
 };
 pub use calibration::{RESERVATION, calibrate};
+pub use campaign::{admit_hosts, campaign_id, check_shape, is_revision, registration};
+pub use cell::{Summarized, judge_cell, platform_problem};
+pub use columns::{columns, frame_gaps, hardware_gaps, identity_values};
 pub use comparison::check_comparison;
 pub use floors::floor_kind;
 pub use gates::parent_gates;
