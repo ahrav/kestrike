@@ -459,10 +459,12 @@ fn cold<'s, 'a, R: CellRig<'a>>(
         Some(Err(code)) => code,
         None => "Bootstrapping".to_owned(),
     };
-    let unproven = shut(rig, volume).is_err_and(|cut| cut.unproven);
-    Err(Refused {
-        code: refusal,
-        unproven,
+    Err(match shut(rig, volume) {
+        Ok(()) => Refused::new(refusal),
+        Err(cut) => Refused {
+            code: format!("{refusal}; stop {}", cut.what),
+            unproven: cut.unproven,
+        },
     })
 }
 
