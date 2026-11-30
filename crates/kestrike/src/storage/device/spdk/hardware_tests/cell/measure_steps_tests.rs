@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use super::inputs::Inputs;
 use super::measure::{
     Device, Stopped, admit, admitted, advanced, awaited, checked, claimed, cleared, concluded,
-    device as probed, in_custody, mark, marked, node_entry, node_serial, outside_run, persisted,
-    pinned, placed, published, read_label, redrawn, retired, sealed, sealed_by, settled, staged,
-    stale_step, unchanged,
+    custody_begun, custody_ended, device as probed, mark, marked, node_entry, node_serial,
+    outside_run, persisted, pinned, placed, published, read_label, redrawn, retired, sealed,
+    sealed_by, settled, staged, stale_step, unchanged,
 };
 use super::measure_tests::{clock, inputs, provenance, released, stand_in, whole};
 use super::owner::Refused;
@@ -94,6 +94,19 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     assert_eq!(marked(&state, "the boot behind a reboot"), Ok(()));
     assert!(!state.join("cell-unstopped").exists());
     assert_eq!(probed(&inputs, &host, &lock).unwrap().step, Binding::Reuse);
+    drop(lock);
+
+    std::fs::create_dir_all(&node).unwrap();
+    std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();
+    let user = owner(&state);
+    let two = freed(|| admit(&inputs, user, |lock| probed(&inputs, &host, lock)));
+    let two = two.err().unwrap();
+    assert!(
+        two.starts_with("KESTRIKE_CELL_DEVICE: ") && two.contains("a live node"),
+        "{two}"
+    );
+    assert!(!state.join("cell-identity").exists());
+    assert!(crate::bind::mappings_path(&state).exists());
 }
 
 #[test]
@@ -103,7 +116,7 @@ fn the_store_is_advanced_past_the_last_session_of_the_run() {
         next.set(next.get() + 1);
         Some(next.get())
     };
-    assert!(advanced(rising, 2, 8));
+    assert!(advanced(rising, 2, 4));
     assert_eq!(next.get(), 3);
     assert!(!advanced(|| Some(2), 2, 8));
     assert!(!advanced(|| None, 2, 8));
@@ -562,10 +575,16 @@ fn the_samples_are_published_under_the_owner_lock_with_their_digest() {
     let scratch = Scratch::new();
     let dir = scratch.path();
     let other = OwnerLock::acquire(dir).unwrap();
-    assert!(published(dir, SAMPLES).is_none());
+    let (unlocked, unwritten) = published(dir, SAMPLES, None);
+    assert!(unlocked.is_none() && unwritten.is_none());
     assert!(!dir.join("cell-samples").exists());
-    drop(other);
-    let written = freed(|| published(dir, SAMPLES).ok_or("the owner lock".to_owned()));
+    let (kept, digest) = published(dir, SAMPLES, Some(other));
+    assert_eq!(digest, Some(sha256_of(SAMPLES.as_bytes())));
+    assert!(kept.is_some() && OwnerLock::acquire(dir).is_err());
+    drop(kept);
+    std::fs::remove_file(dir.join("cell-samples")).unwrap();
+    let taken = |(lock, digest): (Option<OwnerLock>, Option<String>)| lock.zip(digest);
+    let written = freed(|| taken(published(dir, SAMPLES, None)).ok_or("the owner lock".to_owned()));
     let (lock, digest) = written.unwrap();
     assert_eq!(digest, sha256_of(SAMPLES.as_bytes()));
     let held = state::read(dir, "cell-samples").unwrap();
@@ -658,46 +677,46 @@ fn the_tenures_run_under_the_boot_marker_where_a_kill_proves_no_stop() {
     let scratch = Scratch::new();
     let dir = scratch.path();
     let marker = dir.join("cell-unstopped");
-    let seen = Cell::new(false);
-    let clean = || {
-        seen.set(marker.exists());
-        Ok((7, Stopped::Clean))
-    };
-    assert_eq!(in_custody(dir, "b1", true, clean), Ok((7, Stopped::Clean)));
-    assert!(seen.get() && !marker.exists());
-    assert_eq!(in_custody(dir, "b1", false, clean), Ok((7, Stopped::Clean)));
-    assert!(!seen.get() && !marker.exists());
-
-    let unproven = || {
+    let clean = || -> Result<(u8, Stopped), String> { Ok((7, Stopped::Clean)) };
+    let unproven = || -> Result<(u8, Stopped), String> {
         Ok((
             7,
             Stopped::Unproven("a driver's stop is unproven".to_owned()),
         ))
     };
+    assert_eq!(custody_begun(dir, "b1", false), Ok(()));
+    assert!(!marker.exists());
+    assert_eq!(custody_ended(dir, "b1", false, clean()), clean());
+    assert!(!marker.exists());
+    assert_eq!(custody_begun(dir, "b1", true), Ok(()));
+    assert!(marked(dir, "b1").unwrap_err().contains("reboot the host"));
+    assert_eq!(custody_ended(dir, "b1", true, clean()), clean());
+    assert!(!marker.exists());
+
     for early in [false, true] {
-        let ended = in_custody(dir, "b1", early, unproven).unwrap();
-        assert_eq!(
-            ended.1,
-            Stopped::Unproven("a driver's stop is unproven".to_owned())
-        );
+        assert_eq!(custody_begun(dir, "b1", early), Ok(()));
+        assert_eq!(custody_ended(dir, "b1", early, unproven()), unproven());
         assert!(marked(dir, "b1").unwrap_err().contains("reboot the host"));
         std::fs::remove_file(&marker).unwrap();
     }
-    let refused = || -> Result<(u8, Stopped), String> { Err("mappings".to_owned()) };
-    assert_eq!(
-        in_custody(dir, "b1", true, refused),
-        Err("mappings".to_owned())
-    );
+    assert_eq!(custody_begun(dir, "b1", true), Ok(()));
+    let refused: Result<(u8, Stopped), String> = Err("arena".to_owned());
+    assert_eq!(custody_ended(dir, "b1", true, refused.clone()), refused);
     assert!(!marker.exists());
 
     std::fs::create_dir(&marker).unwrap();
-    let unstarted = || -> Result<(u8, Stopped), String> { panic!("a tenure with no marker") };
-    assert!(in_custody(dir, "b1", true, unstarted).is_err());
-    let unmarked = in_custody(dir, "b1", false, unproven).unwrap().1;
+    assert!(
+        custody_begun(dir, "b1", true)
+            .unwrap_err()
+            .starts_with("cell-unstopped: ")
+    );
+    let unmarked = custody_ended(dir, "b1", false, unproven()).unwrap().1;
     let Stopped::Unproven(what) = unmarked else {
         panic!("the stop reads proven")
     };
     assert!(what.contains("cell-unstopped: "), "{what}");
+    let kept = custody_ended(dir, "b1", true, clean()).unwrap().1;
+    assert!(matches!(kept, Stopped::Unfinished(_)), "{kept:?}");
 }
 
 #[test]
@@ -728,6 +747,11 @@ fn a_refused_session_draw_resets_the_store_once_and_draws_again() {
         || Err("soak-store PermissionDenied".to_owned()),
     );
     assert_eq!(unremoved, Err("soak-store PermissionDenied".to_owned()));
+    let refusing = redrawn(
+        || std::collections::VecDeque::from([Err::<u64, _>(Refused::new("store"))]),
+        || Ok(()),
+    );
+    assert_eq!(refusing, Err("the soak store refuses a session".to_owned()));
     assert_eq!(
         node_entry(Path::new("/sys"), libc::makedev(259, 3)),
         PathBuf::from("/sys/dev/block/259:3")

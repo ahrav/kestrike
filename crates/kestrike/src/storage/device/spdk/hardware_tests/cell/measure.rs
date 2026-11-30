@@ -23,6 +23,7 @@ use crate::bind::{
     BindError, BindRequest, Binder, DeviceRequest, Host, Mappings, MappingsError, NvmeBinding,
     OwnerLock, SysfsKernel, VfioPosture, WcManifest, mappings_path, prepare_state_dir,
 };
+use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
 
 const KERNEL_DRIVER: &str = "nvme";
@@ -314,7 +315,14 @@ fn bind(
     binder: &Binder<SysfsKernel>,
     lock: OwnerLock,
     (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
+    inputs: &Inputs,
 ) -> Result<NvmeBinding, (String, Standing)> {
+    let standing = standing_of(device.step);
+    let again = self::device(inputs, &binder.host, &lock).map_err(|why| (why, standing))?;
+    if again != *device {
+        let why = "the device changed behind its admission".to_owned();
+        return Err((why, standing));
+    }
     match device.step {
         Binding::Reuse => {
             let held = device.bound.clone();
@@ -377,17 +385,20 @@ fn standing_of(step: Binding) -> Standing {
     }
 }
 
-pub(crate) fn in_custody<T>(
+pub(crate) fn custody_begun(state: &Path, boot: &str, early: bool) -> Result<(), String> {
+    match early {
+        true => mark(state, boot).map_err(|error| format!("{UNSTOPPED}: {:?}", error.kind())),
+        false => Ok(()),
+    }
+}
+
+pub(crate) fn custody_ended<T>(
     state: &Path,
     boot: &str,
     early: bool,
-    tenures: impl FnOnce() -> Result<(T, Stopped), String>,
+    ended: Result<(T, Stopped), String>,
 ) -> Result<(T, Stopped), String> {
     let unwritten = |error: io::Error| format!("{UNSTOPPED}: {:?}", error.kind());
-    if early {
-        mark(state, boot).map_err(unwritten)?;
-    }
-    let ended = tenures();
     let unproven = matches!(&ended, Ok((_, Stopped::Unproven(_))));
     let kept = match (unproven, early) {
         (true, _) => mark(state, boot),
@@ -413,7 +424,11 @@ pub(crate) fn redrawn<T>(
         return Ok(first);
     }
     reset()?;
-    Ok(draw())
+    let second = draw();
+    match second.iter().all(Result::is_ok) {
+        true => Ok(second),
+        false => Err("the soak store refuses a session".to_owned()),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -433,8 +448,32 @@ fn tenures(
     plan: &Plan,
     tape: &Tape,
     io: &mut Option<serde_json::Value>,
+    boot: &str,
+    custody: &mut Option<OwnerLock>,
 ) -> Result<(Ran, Stopped), String> {
-    let (mut lock, env) = bound(&inputs.state, binding).map_err(|refused| refused.code)?;
+    if !clock_us().is_some_and(|now| now < plan.limit_us) {
+        return Err("the limit passed ahead of the first tenure".to_owned());
+    }
+    let (lock, env) = bound(&inputs.state, binding).map_err(|refused| refused.code)?;
+    let early = no_iommu_allowed();
+    if let Err(why) = custody_begun(&inputs.state, boot, early) {
+        return Err(match unbound(env) {
+            Ok(()) => why,
+            Err(unfinished) => format!("{why}; {unfinished}"),
+        });
+    }
+    let ended = driven(inputs, binding, (plan, tape), io, (lock, env), custody);
+    custody_ended(&inputs.state, boot, early, ended)
+}
+
+fn driven(
+    inputs: &Inputs,
+    binding: &NvmeBinding,
+    (plan, tape): (&Plan, &Tape),
+    io: &mut Option<serde_json::Value>,
+    (mut lock, env): (OwnerLock, Environment),
+    custody: &mut Option<OwnerLock>,
+) -> Result<(Ran, Stopped), String> {
     // A session draw borrows the owner lock exclusively and every driver borrows it shared, so the two sessions an open can take are drawn for all opens ahead of the rig.
     let sessions = redrawn(
         || authorities(&mut lock, 2 * OPENS),
@@ -477,14 +516,18 @@ fn tenures(
     drop(guard);
     if !idle {
         // A driver whose stop is unproven may still reach the arena, so the environment stays unfinished and the arena mapped until the process ends.
-        std::mem::forget((env, arena, lock));
+        std::mem::forget((env, arena));
+        *custody = Some(lock);
         return Ok((
             ran,
             Stopped::Unproven("a driver's stop is unproven".to_owned()),
         ));
     }
     let last = ran.opens.iter().filter_map(|open| open.session).max();
-    let behind = last.is_some_and(|last| !advanced(|| drawn(&mut lock), last, 2 * OPENS + 2));
+    let behind = last.is_some_and(|last| {
+        let tries = usize::try_from(last).map_or(usize::MAX, |last| last.saturating_add(2));
+        !advanced(|| drawn(&mut lock), last, tries)
+    });
     let stopped = match finish(env, arena) {
         Ok(()) if behind => {
             Stopped::Unfinished("the soak store stayed behind the run's sessions".to_owned())
@@ -679,10 +722,15 @@ pub(crate) fn finished(inputs: &Inputs, ended: Ended, locked: bool, out: &mut im
     ended.exit
 }
 
-pub(crate) fn published(state: &Path, text: &str) -> Option<(OwnerLock, String)> {
-    let lock = OwnerLock::acquire(state).ok()?;
-    state::publish(state, super::record::SAMPLES, text.as_bytes()).ok()?;
-    Some((lock, sha256_of(text.as_bytes())))
+pub(crate) fn published(
+    state: &Path,
+    text: &str,
+    held: Option<OwnerLock>,
+) -> (Option<OwnerLock>, Option<String>) {
+    let lock = held.or_else(|| OwnerLock::acquire(state).ok());
+    let written = (lock.as_ref())
+        .and_then(|_| state::publish(state, super::record::SAMPLES, text.as_bytes()).ok());
+    (lock, written.map(|()| sha256_of(text.as_bytes())))
 }
 
 pub(crate) fn guarded(
@@ -834,6 +882,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         state_dir: inputs.state.clone(),
     };
     let mut now = clock_us;
+    let mut custody: Option<OwnerLock> = None;
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
         released: match standing {
@@ -851,13 +900,13 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         released,
         teardown,
         unstopped,
-    } = match timely(&mut now, limit_us, &device, lock)
-        .and_then(|lock| match retired(&inputs.state) {
-            Ok(()) => Ok(lock),
-            Err(why) => Err((why, standing_of(device.step))),
-        })
-        .and_then(|lock| bind(&device, &manifest, &binder, lock, (&mut now, limit_us)))
-    {
+    } = match retired(&inputs.state)
+        .map_err(|why| (why, standing_of(device.step)))
+        .and_then(|()| timely(&mut now, limit_us, &device, lock))
+        .and_then(|lock| {
+            let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, limit_us);
+            bind(&device, &manifest, &binder, lock, clock, &inputs)
+        }) {
         Ok(binding) => {
             let tape = taped(
                 &inputs,
@@ -868,9 +917,16 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
             let tape = tape.and_then(|tape| unchanged(&tools, &tools_sha256).map(|()| tape));
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape)?;
-                in_custody(&inputs.state, &device.boot, no_iommu_allowed(), || {
-                    tenures(&inputs, &binding, &plan, tape, &mut provenance.io)
-                })
+                let io = &mut provenance.io;
+                tenures(
+                    &inputs,
+                    &binding,
+                    &plan,
+                    tape,
+                    io,
+                    &device.boot,
+                    &mut custody,
+                )
             });
             concluded(ran, || {
                 release(&device.serial, Some(&binding), &binder, limit_us)
@@ -880,10 +936,14 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     };
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
     let samples = inputs.state.join(super::record::SAMPLES);
-    let held = (ran.as_ref().ok()).and_then(|ran| published(&inputs.state, ran.samples.text()));
-    let (held, digest) = held.unzip();
+    let (sealing, digest) = match &ran {
+        Ok(ran) => published(&inputs.state, ran.samples.text(), custody),
+        Err(_) => (
+            custody.or_else(|| OwnerLock::acquire(&inputs.state).ok()),
+            None,
+        ),
+    };
     provenance.samples_sha256 = digest;
-    let sealing = held.or_else(|| OwnerLock::acquire(&inputs.state).ok());
     provenance.load_end = load();
     provenance.limit_reached = clock_us().is_none_or(|now| now >= limit_us);
     let kept = provenance.samples_sha256.is_some();
