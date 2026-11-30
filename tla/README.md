@@ -757,7 +757,9 @@ without it.
 
 I5 is checked under the provider's statement: every serve in the checked
 model is the owner's, under the record's generation at that serve. Where the
-statement is false, the old owner serves until its next record read. The
+statement is false, the old owner serves until its next record read; the
+model has no step for that read, so under the false statement an old tenure
+can serve until its device is attached again. The
 case `provider-statement-false` carries that limit: it sets
 `PredecessorEnded` false, and the old tenure's serve violates
 `ServedWhereWritten`.
