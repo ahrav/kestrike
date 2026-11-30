@@ -23,12 +23,14 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         }
     };
     let mut bytes = Vec::new();
-    let read = fs::metadata(&path).and_then(|meta| match meta.is_file() {
-        true => File::open(&path)?
-            .take(FILE_MAX_BYTES + 1)
-            .read_to_end(&mut bytes),
+    let regular = |meta: io::Result<fs::Metadata>| match meta?.is_file() {
+        true => Ok(()),
         false => Err(io::Error::other("the path names no regular file")),
-    });
+    };
+    let read = regular(fs::metadata(&path))
+        .and_then(|()| File::open(&path))
+        .and_then(|file| regular(file.metadata()).map(|()| file))
+        .and_then(|file| file.take(FILE_MAX_BYTES + 1).read_to_end(&mut bytes));
     let workload = match read {
         Ok(length) if length as u64 > FILE_MAX_BYTES => {
             Err(format!("the file is longer than {FILE_MAX_BYTES} bytes"))
