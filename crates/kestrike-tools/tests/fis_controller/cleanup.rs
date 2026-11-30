@@ -2608,7 +2608,6 @@ fn cleanup_abandons_a_case_whose_log_failed_to_close_behind_its_start() {
         passed("shut", &window(&name, "shut", &[], &[]));
         return;
     }
-    let whole = |number: u64| Value::Integer(json::Integer::from(number));
     for ignores in [false, true] {
         let mut scene = Scene::new("clean-shut-log", LATENCY);
         scene.plane.starts.shuts = true;
@@ -2633,12 +2632,10 @@ fn cleanup_abandons_a_case_whose_log_failed_to_close_behind_its_start() {
         assert!(held, "the episode holds the started case behind the run");
         settled(&cleaned);
         assert_eq!(
-            cleaned.waits.first(),
-            Some(&Some(Duration::from_secs(2))),
-            "the abandon wait has the effect allowance: {:?}",
-            cleaned.waits
+            cleaned.waits,
+            [Some(Duration::from_secs(2)), Some(Duration::from_secs(100))],
+            "the abandon wait has the effect allowance and the next wait the lane's close seconds"
         );
-        assert_eq!(cleaned.waits.len(), 2, "then the close wait");
         let handle = scene.handle.clone().expect("the scene held the case");
         assert_eq!(
             handle.output(b"").map_err(|error| error.raw_os_error()),
@@ -2651,20 +2648,15 @@ fn cleanup_abandons_a_case_whose_log_failed_to_close_behind_its_start() {
             !scene.mark("abandoned").exists(),
             "a case whose custody is known loses its abandon mark"
         );
-        assert_eq!(
-            cleaned.calls,
-            ["ec2 describe-volumes"],
-            "{:?}",
-            cleaned.calls
-        );
+        assert_eq!(cleaned.calls, ["ec2 describe-volumes"]);
         if ignores {
             assert_eq!(handle.signals(), ["SIGTERM"]);
-            assert_eq!(cleaned.get("case_exit"), Some(&whole(4)));
+            assert_eq!(cleaned.get("case_exit"), Some(&value("4")));
             assert_eq!(cleaned.get("lane_receipt"), Some(&Value::Null));
             assert_eq!(cleaned.text("first_failure"), "the case left custody held");
         } else {
             assert!(handle.signals().is_empty(), "{:?}", handle.signals());
-            assert_eq!(cleaned.get("case_exit"), Some(&whole(1)));
+            assert_eq!(cleaned.get("case_exit"), Some(&value("1")));
             assert_eq!(
                 cleaned.text("lane_receipt"),
                 scene.receipt().display().to_string()

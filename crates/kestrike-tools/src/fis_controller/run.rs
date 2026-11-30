@@ -606,9 +606,11 @@ fn behind_close<C>(
     started: Result<C, Failure>,
     closed: io::Result<()>,
 ) -> Result<(), Failure> {
+    if let Err(interrupted @ Failure::Interrupted(_)) = started {
+        return Err(interrupted);
+    }
     let closed = closed.map_err(|error| Failure::System(SystemError::of(&error, &[])));
     match started {
-        Err(interrupted @ Failure::Interrupted(_)) => Err(interrupted),
         Ok(case) => {
             *held = Some(case);
             closed

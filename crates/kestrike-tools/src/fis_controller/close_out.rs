@@ -194,10 +194,26 @@ impl<C: Case> Closing<'_, '_, C> {
         if cut && progress.lost_creation.is_some() {
             episode.insert("fault_end_unconfirmed", Value::Bool(true));
         }
-        let running = episode.case.as_mut().is_some_and(running);
-        if running {
-            let reason = "cleanup failed before the case ended; it may still hold the devices";
-            episode.insert("custody_unknown", Value::String(Text::from(reason)));
+        let settled =
+            episode.section.contains("case_exit") || episode.section.contains("custody_unknown");
+        let reason = match episode.case.as_mut().map(look) {
+            None => None,
+            Some(None) => Some(Text::from(
+                "cleanup failed before the case ended; it may still hold the devices",
+            )),
+            Some(Some(_)) if settled => None,
+            Some(Some(code)) if code < 0 => Some(text!(
+                "cleanup failed and the lane's supervisor died by signal ",
+                Text::from(code.unsigned_abs().to_string()),
+                "; its case group may still hold the devices"
+            )),
+            Some(Some(code)) if code == i32::from(HELD) => {
+                Some(Text::from("cleanup failed and the case left custody held"))
+            }
+            Some(Some(_)) => None,
+        };
+        if let Some(reason) = reason {
+            episode.insert("custody_unknown", Value::String(reason));
         }
     }
 
@@ -388,12 +404,14 @@ impl<C: Case> Closing<'_, '_, C> {
     }
 }
 
-fn running<C: Case>(case: &mut C) -> bool {
-    match catch_unwind(AssertUnwindSafe(|| !matches!(case.ended(), Ok(Some(_))))) {
-        Ok(running) => running,
+/// `look` returns `Some(code)` when `Case::ended` reports an exit code. It returns `None` when the
+/// case is running or `Case::ended` returns an error or panics.
+fn look<C: Case>(case: &mut C) -> Option<i32> {
+    match catch_unwind(AssertUnwindSafe(|| case.ended().ok().flatten())) {
+        Ok(code) => code,
         Err(payload) => {
             panicked(payload);
-            true
+            None
         }
     }
 }
