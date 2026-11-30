@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use super::inputs::Inputs;
 use super::measure::{
-    Device, Stopped, admit, awaited, checked, concluded, node_serial, outside_run, persisted,
-    pinned, published, read_label, sealed_by, staged,
+    Device, Stopped, admit, awaited, checked, claimed, concluded, node_serial, outside_run,
+    persisted, pinned, published, read_label, sealed_by, staged,
 };
 use super::measure_tests::{clock, inputs, provenance, released, stand_in, whole};
 use super::owner_tests::Scratch;
@@ -364,4 +364,19 @@ fn the_samples_are_published_under_the_owner_lock_with_their_digest() {
     drop(lock);
     assert!(persisted(dir).is_ok());
     assert!(persisted(&dir.join("absent/below")).is_err());
+}
+
+#[test]
+fn the_first_identity_record_is_claimed_and_a_second_claim_leaves_it() {
+    let scratch = Scratch::new();
+    let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
+    let first = identity(&inputs, "vol0abc", "nvme1n1");
+    let second = identity(&inputs, "vol0abd", "nvme1n1");
+    assert!(claimed(dir, &first).unwrap());
+    assert!(!claimed(dir, &second).unwrap());
+    assert!(!claimed(dir, &first).unwrap());
+    let held = state::read(dir, "cell-identity").unwrap();
+    assert_eq!(held.as_deref(), Some(first.as_str()));
+    let entries = std::fs::read_dir(dir).unwrap().count();
+    assert_eq!(entries, 1);
 }

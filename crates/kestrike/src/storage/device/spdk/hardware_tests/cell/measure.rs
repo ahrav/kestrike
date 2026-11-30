@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
-use super::device::{Spdk, arena, authorities, bound, finish, no_iommu_allowed, standing, unbound};
+use super::device::{
+    Spdk, admitted_volume, arena, authorities, bound, finish, no_iommu_allowed, standing, unbound,
+};
 use super::inputs::{Inputs, USAGE, Workload};
 use super::phases::{Plan, Ran, five_phases};
 use super::record::{Binding, Ended, Provenance, Released, binding, ended, identity};
@@ -147,15 +149,42 @@ pub(crate) fn fits(bytes: u64, size: u64) -> bool {
         .is_some_and(|end| end <= size)
 }
 
+pub(crate) fn claimed(state: &Path, line: &str) -> io::Result<bool> {
+    let name = super::record::IDENTITY;
+    let (process, ticks) = (std::process::id(), clock_us().unwrap_or(0));
+    let staged = state.join(format!(".{name}.{process}.{ticks}.claim"));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&staged)?;
+    let linked = file
+        .write_all(line.as_bytes())
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::hard_link(&staged, state.join(name)));
+    let _ = fs::remove_file(&staged);
+    match linked {
+        Ok(()) => state::sync_directory(state).map(|()| true),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn admitted(state: &Path, line: &str, step: Binding) -> Result<(), String> {
     let failed = |error: io::Error| format!("KESTRIKE_CELL_STATE: {error}");
-    match state::read_bounded(state, super::record::IDENTITY, line.len()).map_err(failed)? {
+    let held = || state::read_bounded(state, super::record::IDENTITY, line.len()).map_err(failed);
+    let other = || Err("the state directory is of another run, cycle, size or device".to_owned());
+    match held()? {
         Some(held) if held == line.as_bytes() => Ok(()),
-        Some(_) => Err("the state directory is of another run, cycle, size or device".to_owned()),
+        Some(_) => other(),
         None if step == Binding::Reuse => {
             Err("the state directory holds a bound volume and no identity record".to_owned())
         }
-        None => state::publish(state, super::record::IDENTITY, line.as_bytes()).map_err(failed),
+        None if claimed(state, line).map_err(failed)? => Ok(()),
+        None => match held()? {
+            Some(held) if held == line.as_bytes() => Ok(()),
+            _ => other(),
+        },
     }
 }
 
@@ -363,11 +392,14 @@ fn kernel_read(host: &Host, serial: &str) -> Option<String> {
     let controller = host.resolve(serial).ok()?;
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_DIRECT)
+        .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(host.dev.join(&controller.namespace))
         .ok()?;
     let meta = file.metadata().ok()?;
+    let number = format!("{}:{}", libc::major(meta.rdev()), libc::minor(meta.rdev()));
+    let named = (host.sys.join("block")).join(&controller.namespace);
     if !meta.file_type().is_block_device()
+        || attribute(&named.join("dev")) != Some(number)
         || attribute(&node_serial(&host.sys, meta.rdev())).as_deref() != Some(serial)
     {
         return None;
@@ -379,11 +411,23 @@ fn kernel_read(host: &Host, serial: &str) -> Option<String> {
 }
 
 fn release(serial: &str, binder: &Binder<SysfsKernel>, limit_us: u64) -> Released {
+    let refused = |why: String| Released {
+        release: Err(format!("release: {why}")),
+        kernel_read: None,
+    };
+    let recorded = OwnerLock::acquire(&binder.state_dir)
+        .map_err(|error| format!("the owner lock: {:?}", error.kind()))
+        .and_then(|lock| {
+            let (instance, boot) =
+                (binder.host.instance_and_boot()).ok_or("the host's identity")?;
+            admitted_volume(&lock, (&instance, &boot), serial)
+                .map_err(|refused| format!("the mappings file: {}", refused.code))
+        });
+    if let Err(why) = recorded {
+        return refused(why);
+    }
     if let Err(error) = binder.release(&[]) {
-        return Released {
-            release: Err(format!("release: {error}")),
-            kernel_read: None,
-        };
+        return refused(error.to_string());
     }
     let mut now = clock_us;
     let read = awaited(
