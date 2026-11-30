@@ -5312,6 +5312,7 @@ fn checked_with_paused_backend(
             let _reader = release(pause);
             thread::sleep(Duration::from_millis(10));
         }
+        writer.join().unwrap();
         checked
     })
 }

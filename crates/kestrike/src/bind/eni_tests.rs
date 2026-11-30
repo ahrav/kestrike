@@ -2911,6 +2911,9 @@ fn a_device_that_holds_the_eni_name_only_while_the_function_is_read_does_not_len
         hold_readers(&[&assigned, &counter], || {
             (renamer.borrow().as_ref()).is_none_or(|spawned| spawned.is_finished())
         });
+        if let Some(spawned) = renamer.into_inner() {
+            spawned.join().unwrap();
+        }
         resolved
     });
     assert_eq!(
