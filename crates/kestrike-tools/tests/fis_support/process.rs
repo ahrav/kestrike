@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use kestrike_tools::json::{self, Object, Text, Value};
 use regex::Regex;
 
-use super::lane_shape::{BDF, approved_envelope};
+use super::lane_shape::{BDF, approved_envelope, mappings_format};
 use super::role::{FAILED, plant};
 use super::role_aws::{get, object, string};
 use super::{Scratch, VOLUME, hardware_manifest, operator, value};
@@ -281,7 +281,11 @@ impl Fixture {
         plant(&bin.join("python3"), "python3", &starts);
         scratch.file(
             "mappings",
-            format!("format=4\nnvme.volume={VOLUME}\nnvme.bdf={BDF}\n").as_bytes(),
+            format!(
+                "format={}\nnvme.volume={VOLUME}\nnvme.bdf={BDF}\n",
+                mappings_format()
+            )
+            .as_bytes(),
         );
         let mut hardware =
             value(&fs::read_to_string(hardware_manifest()).expect("the manifest reads"));
