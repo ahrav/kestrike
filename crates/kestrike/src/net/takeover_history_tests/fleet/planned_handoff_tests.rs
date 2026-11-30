@@ -770,6 +770,29 @@ fn control_a_planned_run_whose_record_drops_or_misnames_its_checkpoint_fails_the
     );
 }
 
+/// `Plant::TargetUnwaited` reads unplanted on a run in which it withholds no period. The standby-changed fault cell
+/// clears the record's standby while the named standby's process waits, and the outgoing owner keeps the shard: the
+/// cell's next view period meets a waiting process, no named standby and no handoff target. With the plant on that
+/// cell the run counts the same wait periods and role changes as the run without it and does not read planted.
+#[test]
+fn the_unwaited_target_plant_reads_unplanted_on_a_run_whose_cleared_standby_leaves_no_target() {
+    use super::handoff_faults::HandoffFault;
+    let config = Config::handoff_fault(1, HandoffFault::StandbyChanged);
+    let legal = passing(&config);
+    let (_, versions) = &legal.evidence.histories[HANDED];
+    let cleared = versions.windows(2).any(|pair| {
+        pair[0].owner == pair[1].owner && pair[0].standby.is_some() && pair[1].standby.is_none()
+    });
+    assert!(cleared, "{versions:?}");
+    let waited = &legal.shards[HANDED].waits;
+    assert!(!waited.is_empty(), "the named standby waited");
+    let planted = config.hostile(Plant::TargetUnwaited, HANDED as u32);
+    let planted = run_shared(&planted).expect("a run inside the limits");
+    assert_eq!(&planted.shards[HANDED].waits, waited);
+    assert_eq!(planted.hosts.role_changes, legal.hosts.role_changes);
+    assert!(!planted.planted, "{}", planted.summary());
+}
+
 /// A fault cell's crash or store loss stops the duty store of the armed cell alone: the stores of the other cells its
 /// host serves, and a store that serves no cell, keep answering.
 #[test]

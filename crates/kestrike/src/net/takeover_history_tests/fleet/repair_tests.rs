@@ -741,10 +741,17 @@ fn a_foreign_registrant_raises_retirement_requested_with_no_flip_and_no_create_o
             .ends_with("; profile hostile:foreign-registrant")
     );
     assert_eq!(report.credit().rule(), Some(oracles::FLIP_REQUEST));
-    // The catalog's entry requires the flip-request failure and the retirement blocker of the same run: a copy
-    // whose log names no such blocker keeps the failure as its credit and does not meet the entry.
+    // The catalog's entry, whose configuration on this root is the run's, requires the flip-request failure and the
+    // retirement blocker of the same run: a copy whose log names no such blocker keeps the failure as its credit and
+    // does not meet the entry, and the entry's credit of the copy names the witness it missed. A copy whose credit
+    // fails by another rule names that credit.
     let entry = (super::catalog::catalog().into_iter()).find(|entry| entry.name == "foreign");
     let entry = entry.expect("the catalog's foreign entry");
+    assert_eq!(
+        entry.on(root),
+        Config::foreign(root),
+        "the shared run is of the entry's own configuration"
+    );
     assert_eq!(
         entry.required,
         super::catalog::Required::Fails(oracles::FLIP_REQUEST)
@@ -758,6 +765,13 @@ fn a_foreign_registrant_raises_retirement_requested_with_no_flip_and_no_create_o
         Verdict::Unrun(hosts::RETIREMENT)
     );
     assert!(!entry.met(&unrequested));
+    let missed = entry.credited(&unrequested, &Ok(unrequested.clone()));
+    assert_eq!(missed, Err(format!("unrun [{}]", hosts::RETIREMENT)));
+    let mut owned_twice = report.clone();
+    owned_twice.verdicts.one_owner = Verdict::Fail(oracles::TWO_OWNERS, "shard 1".into());
+    let other = entry.credited(&owned_twice, &Ok(owned_twice.clone()));
+    let credit = format!("FAIL [{}] at shard 1", oracles::TWO_OWNERS);
+    assert_eq!(other, Err(credit));
     // s0's serving tenure ends `Retire` through its teardown, with its owner's parts returned, and its process parks
     // with that exit; the parked process publishes the status that carries the flip request.
     let (shard, tenure, exit, _) = report.duties.exits.first().expect("s0's exit").clone();
@@ -796,6 +810,7 @@ fn retired_park_run(root: u64, knob: fn(&mut Fleet<'_>)) -> Report {
     let mut fleet = seeded.expect("a recorded topology");
     knob(&mut fleet);
     fleet.alarms.scripted = true;
+    let _inline = Inline::set();
     fleet.play_script(draws).expect("a run inside the limits")
 }
 
@@ -835,20 +850,6 @@ fn a_retired_park_that_sent_its_statuses_fails_the_unpublished_park_check() {
     let unsettled = Verdict::Fail(oracles::UNSETTLED, "shard 1".into());
     assert_eq!((blocker, settles), (None, unsettled));
     assert!(published.is_some_and(|rounds| rounds > 0), "{published:?}");
-}
-
-#[test]
-fn the_catalogs_foreign_entry_is_met_by_its_flip_request_failure_only_with_its_witness() {
-    let mut catalog = super::catalog::catalog().into_iter();
-    let entry = catalog.find(|entry| entry.name == "foreign");
-    let entry = entry.expect("the catalog's foreign entry");
-    let mut report = run(&entry.on(1)).expect("a run inside the limits");
-    assert!(entry.met(&report), "{}", report.summary());
-    let retirement = Blocker::RetirementRequested;
-    (report.recon.blockers).retain(|(_, _, blocker, _)| *blocker != retirement);
-    assert_eq!(report.credit().rule(), Some(oracles::FLIP_REQUEST));
-    assert_eq!(hosts::expected(&report), Verdict::Unrun(hosts::RETIREMENT));
-    assert!(!entry.met(&report), "{}", report.summary());
 }
 
 /// The catalog's zone-paused entry is met on root 1 by its required outcome, a legal pass with every witness reached.
@@ -2215,8 +2216,10 @@ fn a_replayed_forced_decision_holds_the_recorded_index() {
 /// retention, host-share and twin-start controls); the pinned runs of root 2; on root 1 the committed sibling of the
 /// takeover whose swap reply is unknown; the planned handoff and its ended-target form on root 2; on root 1 the
 /// unplanted siblings of three fast tests (the `EmitOnce` and role-read controls, and the actor decision's equal
-/// replay with its sibling) and the Held status in a host scenario, a whole test with no planted control; and the two
-/// declared-hold cases with their controls on root 1. The reconciler's and the control plane's dependency faults:
+/// replay with its sibling) and the Held status in a host scenario, a whole test with no planted control; on root 1
+/// the live `UnrefusedHold` control of the restart that succeeds with a kept command, under which the fleet keeps no
+/// hold and the run stalls at the settle; and the two declared-hold cases with their controls on root 1.
+/// The reconciler's and the control plane's dependency faults:
 /// root 2 of the control-plane outage, of the reconciler's store outage and of its store latency, whose fast-tier
 /// cases run root 1, the control of a call sent during the control-plane outage on root 1, and the stuck enrollment
 /// whose attach the loop ends and detaches, with its controls, on root 1. The serving phase under a store outage,

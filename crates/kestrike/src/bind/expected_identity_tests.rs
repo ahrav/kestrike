@@ -18,6 +18,7 @@ use super::binder_tests::{GUEST, guest_binder, guest_fixture, new_binder, observ
 use super::fixture::{BDF, FakeKernel, Fixture, VOLUME};
 use super::host::Kernel;
 use super::identity::{ControllerIdentity, IdentityError};
+use super::kind::{DeviceKind, DeviceRequest};
 use super::mappings::{Mappings, NvmeBinding};
 
 /// Writes the record of the fixture's controller as a host expecting `controller` resolves it, and moves
@@ -29,7 +30,7 @@ pub(super) fn recorded_on_vfio(
 ) -> Result<Vec<u8>, String> {
     let host = fixture.host.clone().expecting(controller);
     let resolved = host
-        .resolve(VOLUME)
+        .resolve(&DeviceRequest::ebs(VOLUME))
         .map_err(|error| format!("premise: the expecting host resolves the volume: {error:?}"))?;
     let (instance, boot) = host
         .shown_instance_and_boot()
@@ -47,6 +48,9 @@ pub(super) fn recorded_on_vfio(
             capacity: resolved.capacity,
             original_driver: driver.ok_or("premise: the controller starts on a driver")?,
             original_override,
+            kind: resolved.kind,
+            serial: resolved.serial.clone(),
+            pci: resolved.pci,
         }),
         eni: None,
     };
@@ -104,7 +108,7 @@ fn release(fixture: &Fixture, binder: &Binder<FakeKernel>) -> Outcome {
 }
 
 /// A controller of the test identity. Resolution: the host expecting the test identity resolves
-/// the volume and the host expecting the EBS identity refuses it as `NotEbs`. Release, over a record of that
+/// the volume and the host expecting the EBS identity refuses it as `KindModel`. Release, over a record of that
 /// controller with the controller on `vfio-pci`: the binder whose host expects the EBS identity refuses
 /// `NotRecorded`, writes nothing and keeps the record's bytes; the binder whose host expects the test
 /// identity then restores the controller to `nvme` and removes the record. The same expected identity
@@ -116,11 +120,11 @@ fn the_expected_identity_that_resolves_a_test_controller_is_the_one_that_release
         .host
         .clone()
         .expecting(GUEST)
-        .resolve(VOLUME)
+        .resolve(&DeviceRequest::ebs(VOLUME))
         .map(|controller| controller.bdf);
     let resolves_default = fixture
         .host
-        .resolve(VOLUME)
+        .resolve(&DeviceRequest::ebs(VOLUME))
         .map(|controller| controller.bdf);
     let written = recorded_on_vfio(&fixture, GUEST);
     let refused = release(&fixture, &guest_binder(&fixture, ControllerIdentity::EBS));
@@ -128,7 +132,13 @@ fn the_expected_identity_that_resolves_a_test_controller_is_the_one_that_release
     drop(fixture);
 
     assert_eq!(resolves_expected, Ok(BDF.to_owned()));
-    assert_eq!(resolves_default, Err(IdentityError::NotEbs));
+    assert_eq!(
+        resolves_default,
+        Err(IdentityError::KindModel {
+            kind: DeviceKind::Ebs,
+            read: Some(GUEST.model.to_owned())
+        })
+    );
     let written = written.expect("the test's premises hold");
     assert_eq!(
         refused,
@@ -152,8 +162,9 @@ fn the_expected_identity_that_resolves_a_test_controller_is_the_one_that_release
 }
 
 /// The counterpart on an EBS controller: the same steps with the identities exchanged. The default host
-/// resolves the volume and a host expecting the test identity refuses it as `NotEbs`; over the record of
-/// the EBS controller on `vfio-pci`, the binder whose host expects the test identity refuses `NotRecorded`,
+/// resolves `VOLUME`; a host expecting `GUEST` returns `IdentityError::KindModel` with the EBS
+/// controller's model. When the record identifies the EBS controller on `vfio-pci`, a binder whose
+/// host expects `GUEST` returns `NotRecorded`,
 /// writes nothing, runs no command and keeps the record, and the default binder restores the controller and
 /// removes the record. The record itself, written for an EBS controller, grants the test host no release.
 #[test]
@@ -161,13 +172,13 @@ fn a_host_expecting_a_test_identity_releases_no_ebs_controller() {
     let fixture = Fixture::new(4096);
     let resolves_default = fixture
         .host
-        .resolve(VOLUME)
+        .resolve(&DeviceRequest::ebs(VOLUME))
         .map(|controller| controller.bdf);
     let resolves_test = fixture
         .host
         .clone()
         .expecting(GUEST)
-        .resolve(VOLUME)
+        .resolve(&DeviceRequest::ebs(VOLUME))
         .map(|controller| controller.bdf);
     let written = recorded_on_vfio(&fixture, ControllerIdentity::EBS);
     let pci = fixture.host.pci_id(BDF);
@@ -184,7 +195,13 @@ fn a_host_expecting_a_test_identity_releases_no_ebs_controller() {
         "premise: the test identity differs from the EBS controller's"
     );
     assert_eq!(resolves_default, Ok(BDF.to_owned()));
-    assert_eq!(resolves_test, Err(IdentityError::NotEbs));
+    assert_eq!(
+        resolves_test,
+        Err(IdentityError::KindModel {
+            kind: DeviceKind::Ebs,
+            read: Some(ControllerIdentity::EBS.model.to_owned())
+        })
+    );
     let written = written.expect("the test's premises hold");
     assert_eq!(
         pci,

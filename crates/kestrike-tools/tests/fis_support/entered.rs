@@ -6,7 +6,7 @@ use kestrike_tools::hardware_lane::episode_name;
 use kestrike_tools::json::{self, Text};
 use kestrike_tools::python::repr_float;
 
-use super::process::{Fixture, LIMIT};
+use super::process::Fixture;
 use super::rejections::Row;
 use super::{Inputs, delivered, tree};
 
@@ -39,23 +39,6 @@ pub(crate) fn enter(args: &[OsString], environ: &[(OsString, OsString)]) -> Ente
         code: Some(i32::from(code)),
         out: String::from_utf8(out).expect("the lines are UTF-8"),
         err: String::from_utf8(err).expect("the lines are UTF-8"),
-    }
-}
-
-pub(crate) fn script(
-    fixture: &mut Fixture,
-    args: &[OsString],
-    environ: &[(OsString, OsString)],
-) -> Entered {
-    let python = OsString::from("/usr/bin/python3");
-    let program = tree().join("scripts/fis-controller.py").into_os_string();
-    fixture.program = Some(vec![python, program]);
-    let (status, out, err) = fixture.start(args, environ).wait(LIMIT);
-    fixture.program = None;
-    Entered {
-        code: status.code(),
-        out,
-        err,
     }
 }
 

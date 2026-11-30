@@ -328,7 +328,14 @@ fn a_probe_started_alone_claims_its_start() {
 
 #[test]
 fn a_probe_runs_only_with_the_token_of_its_start() {
-    crate::restart::role_needs_its_token(module_path!(), "claiming_probe", STARTED, &[DIRECTORY]);
+    crate::restart::role_needs_its_token(
+        module_path!(),
+        "claiming_probe",
+        STARTED,
+        &[DIRECTORY],
+        &|_| {},
+        "the probe records its run",
+    );
     crate::restart::runs_its_own_rows(
         module_path!(),
         "a_probe_started_alone_claims_its_start",
