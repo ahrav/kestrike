@@ -3995,3 +3995,306 @@ fn a_tick_under_an_actor_of_no_reconciler_of_its_zone_credits_no_witness() {
     }
     assert_eq!(judged(&relogged(&plane, reserves, second)), None);
 }
+
+/// An outage stops every request of an actor it reaches, so a faulted reconciler's fault span holds no request
+/// that passed its reach. The store-outage report with the reconciler's census reads of the outage counted as
+/// passed, in its ticks and in the window's counts alike, still holds one read a tick and the same requests in its
+/// ticks as in its window, and fails the fault bound by the requests that passed; so does the report with one such
+/// read passed. The check reads the rows of an outage's faulted reconcilers alone: the passing report holds other
+/// actors' requests that passed inside the outage, and the store-latency report holds its reconciler's.
+#[test]
+fn a_faulted_reconciler_s_request_that_passed_its_store_outage_fails_the_fault_bound() {
+    let store = passing(&Config::store_outage(1));
+    let window = &store.degraded.windows[0];
+    assert_eq!(
+        (&window.action, &window.reach),
+        (&Action::Outage, &Reach::Listed(vec![reconciler()]))
+    );
+    let (rounds, during) = window.during().expect("a healed window");
+    let of_loop = |((actor, _), _): &&((u32, Key), Sent)| *actor == reconciler();
+    let (own, others): (Vec<_>, Vec<_>) = during.iter().partition(of_loop);
+    assert!(!own.is_empty());
+    assert!(own.iter().all(|(_, sent)| sent.passed() == 0), "{own:?}");
+    assert!(others.iter().any(|(_, sent)| sent.passed() > 0));
+    assert_eq!(judged(&store), None);
+    // The reconciler's first `passing` stopped reads of the outage, in tick order, counted as passed.
+    let passed = |passing: u64| {
+        let mut report = store.clone();
+        let mut left = passing;
+        let Close::Healed { counts, after, .. } = &mut report.degraded.windows[0].close else {
+            panic!("a healed window");
+        };
+        let ticks = report.degraded.ticks.iter_mut();
+        let ticks = ticks.filter(|tick| tick.actor == reconciler() && rounds.contains(&tick.round));
+        for (key, sent) in ticks.flat_map(|tick| tick.sent.iter_mut()) {
+            let lowered = sent.stopped.min(left);
+            (sent.stopped, left) = (sent.stopped - lowered, left - lowered);
+            for counts in [Some(&mut *counts), after.as_mut()].into_iter().flatten() {
+                let count = counts.get_mut(&(reconciler(), *key));
+                count.expect("the tick's count").stopped -= lowered;
+            }
+        }
+        assert_eq!(left, 0, "{passing} stopped reads of the outage");
+        report
+    };
+    let stopped: u64 = own.iter().map(|(_, sent)| sent.stopped).sum();
+    assert!(stopped >= 2);
+    for passing in [stopped, 1] {
+        let (rule, place) = failed_at(&passed(passing));
+        assert_eq!(rule, oracles::FAULT_BOUND, "{passing} of {stopped}");
+        assert!(place.ends_with("a request passed the outage"), "{place}");
+    }
+    let latency = passing(&Config::store_latency(1));
+    let window = &latency.degraded.windows[0];
+    assert!(matches!(window.action, Action::Latency(_)));
+    let (_, during) = window.during().expect("a healed window");
+    let mut charged = during.iter();
+    assert!(charged.any(|((actor, _), sent)| *actor == reconciler() && sent.passed() > 0));
+    assert_eq!(judged(&latency), None);
+}
+
+/// A stopped request is one of its row's reads and writes, and the judgments take a span's passed requests row by
+/// row as the reads and writes less the stopped ones, which reads zero for a row with more stopped requests than
+/// requests. On the stuck-enrollment report, whose judgment and whose held-enrollment witness read the stuck host's
+/// rows of the outage, such a row in the fault span fails the uncounted rule, and so does one in the first recovery
+/// window, which no judgment of that run reads; a row with as many stopped requests as requests passes.
+#[test]
+fn a_span_row_with_more_stopped_requests_than_reads_and_writes_fails_the_uncounted_rule() {
+    let enroll = passing(&Config::enroll_outage(1));
+    let actor = super::degraded::STUCK_HOST as u32;
+    let window = &enroll.degraded.windows[0];
+    assert_eq!(window.reach, Reach::Listed(vec![actor]));
+    let (_, during) = window.during().expect("a healed window");
+    let (_, first) = window.first().expect("a closed first recovery window");
+    let mut stopped = during.iter().filter(|((of, _), _)| *of == actor);
+    let ((_, key), sent) = *stopped.next().expect("a stopped request of the stuck host");
+    assert_eq!(sent.stopped, sent.reads + sent.writes, "{sent:?}");
+    assert_eq!(judged(&enroll), None);
+    // `more` stopped requests added to the stuck host's count of the key at the close of the first recovery window,
+    // which puts them in that window's row, or with `during` at the heal too, which puts them in the fault span's
+    // row and leaves the first recovery window's as it was.
+    let stop = |more: u64, during: bool| {
+        let mut report = enroll.clone();
+        let Close::Healed { counts, after, .. } = &mut report.degraded.windows[0].close else {
+            panic!("a healed window");
+        };
+        let after = after.as_mut().expect("a closed first recovery window");
+        let snapshots = [Some(after), during.then_some(counts)];
+        for snapshot in snapshots.into_iter().flatten() {
+            snapshot.entry((actor, key)).or_default().stopped += more;
+        }
+        report
+    };
+    let reason = "more stopped requests than reads and writes";
+    let (rule, place) = failed_at(&stop(1, true));
+    assert_eq!(rule, oracles::UNCOUNTED);
+    assert!(place.ends_with(reason), "{place}");
+    // The first recovery window's row of the key holds the requests the host sent there, none of them stopped.
+    let sent = (first.iter()).find(|(at, _)| *at == (actor, key));
+    let sent = sent.map_or(0, |(_, sent)| sent.reads + sent.writes);
+    assert_eq!(judged(&stop(sent, false)), None);
+    let (rule, place) = failed_at(&stop(sent + 1, false));
+    assert_eq!(rule, oracles::UNCOUNTED);
+    assert!(place.ends_with(reason), "{place}");
+}
+
+/// The fleet writes a blocker's run of status rows and its entry in the blocker log from one status row, so a run
+/// counts for a witness only with an entry of its shard and blocker. The store-outage report with every
+/// `StoreUnavailable` entry out of the blocker log, and the control-plane report with every `LossUnconfirmed`
+/// entry out of it, each with the refusals behind those entries, keep their runs, pass the settle judgment and the
+/// dependency-fault judgment, and read their witness unrun. With the entries of one shard back, each at its place
+/// in the log, the runs name that shard alone, and with the first of them under another blocker they name none.
+#[test]
+fn a_blocker_s_run_with_no_entry_in_the_blocker_log_reads_its_witness_unrun() {
+    let cases = [
+        (
+            Config::store_outage(1),
+            Blocker::StoreUnavailable,
+            oracles::STORE_BLOCKED,
+        ),
+        (
+            Config::plane_outage(1),
+            Blocker::LossUnconfirmed,
+            oracles::ATTACH_DEFERRED,
+        ),
+    ];
+    for (config, blocker, witness) in cases {
+        let report = passing(&config);
+        assert_eq!(hosts::expected(&report), Verdict::Pass);
+        let named = |report: &Report| oracles::named(report, blocker, 0..u64::MAX);
+        assert!(!named(&report).is_empty(), "{blocker:?}");
+        let entries = report.recon.blockers.iter();
+        let entries: Vec<_> = entries.filter(|entry| entry.2 == blocker).collect();
+        let refusals: Vec<u64> = entries.iter().filter_map(|entry| entry.3).collect();
+        assert!(!entries.is_empty() && refusals.len() == entries.len());
+        let mut unlogged = report.clone();
+        unlogged.recon.blockers.retain(|entry| entry.2 != blocker);
+        let behind = |at: &u64| refusals.contains(at);
+        unlogged.recon.refusals.retain(|(at, ..)| !behind(at));
+        assert_eq!(unlogged.recon.runs, report.recon.runs);
+        assert_eq!(unlogged.judged().settles, Verdict::Pass, "{blocker:?}");
+        assert_eq!(judged(&unlogged), None, "{blocker:?}");
+        assert_eq!(unrun(&unlogged), Some(witness));
+        assert_eq!(named(&unlogged), BTreeSet::new(), "{blocker:?}");
+        // The log with the blocker's entries of one shard alone, each at its place.
+        let shard = entries[0].1;
+        let mut one = report.clone();
+        let kept =
+            |entry: &(u64, u32, Blocker, Option<u64>)| entry.2 != blocker || entry.1 == shard;
+        one.recon.blockers.retain(kept);
+        assert_eq!(named(&one), BTreeSet::from([shard]), "{blocker:?}");
+        let other = Blocker::CensusFull;
+        assert_ne!(other, blocker);
+        let mut entries = one.recon.blockers.iter_mut();
+        let first = entries.find(|entry| (entry.1, entry.2) == (shard, blocker));
+        first.expect("the shard's entry").2 = other;
+        assert_eq!(named(&one), BTreeSet::new(), "{blocker:?}");
+    }
+}
+
+/// A control-plane outage defers the attach of its own zone's shards, so the shard that stands for its
+/// attach-deferred witness is one the report places in the outage's zone. The passing report places every shard
+/// in zone 1, the outage's; the same report with its outage logged for zone 2, which places no shard, holds every
+/// `LossUnconfirmed` run and designation it held and reads the witness unreached.
+#[test]
+fn a_plane_outage_s_deferred_attach_is_of_a_shard_its_zone_places() {
+    let plane = passing(&Config::plane_outage(1));
+    let deferred = |report: &Report| {
+        let witnesses = oracles::plane_witnesses(report);
+        let mut named = witnesses.iter().map(|(_, name)| *name);
+        assert!(named.any(|name| name == oracles::ATTACH_DEFERRED));
+        witnesses.contains(&(true, oracles::ATTACH_DEFERRED))
+    };
+    let zone = plane.degraded.planes[0].zone;
+    let placed = plane.shards.iter().map(|shard| shard.placement.zone.0);
+    assert!(placed.clone().all(|of| of == zone));
+    assert!(deferred(&plane));
+    let mut elsewhere = plane.clone();
+    elsewhere.degraded.planes[0].zone = zone + 1;
+    assert!(!deferred(&elsewhere));
+}
+
+/// The fleet writes a blocker's run and its entry in the blocker log from one status row, so a shard's entries
+/// name the blockers of its runs, one entry a run, in the order of the runs. In the store-outage report and in the
+/// control-plane report a shard the blocker's run names holds as many entries as runs, blocker by blocker. With a
+/// second run of the blocker for that shard at the end of the run and its entry behind the shard's others, the
+/// shard's first run still counts. The same report with the first run's entry out, which keeps the later entry of
+/// the blocker, and the one with the second run's entry out, which holds a run more than entries, each name the
+/// shard for no run. The entries hold no round: the second run alone, moved onto the first run's rounds with its
+/// entry kept, names the shard as the first run did, which is the limit of what the two logs bind.
+#[test]
+fn a_blocker_s_run_counts_only_where_the_shard_s_entries_name_its_runs_one_entry_a_run() {
+    let cases = [
+        (Config::store_outage(1), Blocker::StoreUnavailable),
+        (Config::plane_outage(1), Blocker::LossUnconfirmed),
+    ];
+    for (config, blocker) in cases {
+        let report = passing(&config);
+        let named = |report: &Report| oracles::named(report, blocker, 0..u64::MAX);
+        let shard = *named(&report).first().expect("a shard the run names");
+        let runs = |report: &Report| {
+            let runs = report.recon.runs.iter().filter(|run| run.0 == shard);
+            runs.map(|run| run.1).collect::<Vec<_>>()
+        };
+        let entries = |report: &Report| {
+            let entries = report.recon.blockers.iter();
+            let entries = entries.filter(|entry| entry.1 == shard);
+            entries.map(|entry| entry.2).collect::<Vec<_>>()
+        };
+        assert_eq!(runs(&report), entries(&report), "{blocker:?}");
+        let mut first = report.recon.blockers.iter();
+        let first = first.position(|entry| (entry.1, entry.2) == (shard, blocker));
+        let first = first.expect("the entry of the shard's first run of the blocker");
+        // A second run of the blocker for the shard from the run's end on, behind the shard's last run, which
+        // ends there when it stood open, and its entry under the log's next sequence.
+        let mut again = report.clone();
+        let end = again.degraded.end;
+        let mut open = again.recon.runs.iter_mut();
+        if let Some(run) = open.find(|run| run.0 == shard && run.3.is_none()) {
+            run.3 = Some(end);
+        }
+        again.recon.runs.push((shard, blocker, end, None));
+        let next = again.recon.blockers.iter().map(|entry| entry.0).max();
+        let next = next.expect("an entry") + 1;
+        again.recon.blockers.push((next, shard, blocker, None));
+        assert_eq!(runs(&again), entries(&again), "{blocker:?}");
+        assert!(named(&again).contains(&shard), "{blocker:?}");
+        let mut retained = again.clone();
+        retained.recon.blockers.remove(first);
+        assert!(!named(&retained).contains(&shard), "{blocker:?}");
+        let mut added = again.clone();
+        added.recon.blockers.pop();
+        assert!(!named(&added).contains(&shard), "{blocker:?}");
+        // The two logs share no round and no sequence, so a run reads as it did wherever its rounds lie. With the
+        // second run and its entry alone of the shard's runs and entries of the blocker, the run holds no tick and
+        // names the shard for nothing; moved onto the rounds of the shard's first run of the blocker, with its
+        // entry as it was, it names the shard as that run did.
+        let of_blocker = |of: (u32, Blocker)| of == (shard, blocker);
+        let mut first = report.recon.runs.iter();
+        let first = first.find(|run| of_blocker((run.0, run.1)));
+        let &(.., from, to) = first.expect("the shard's first run of the blocker");
+        let mut late = again.clone();
+        let second = late.recon.runs.pop().expect("the second run");
+        let entry = late.recon.blockers.pop().expect("its entry");
+        late.recon.runs.retain(|run| !of_blocker((run.0, run.1)));
+        late.recon
+            .blockers
+            .retain(|entry| !of_blocker((entry.1, entry.2)));
+        late.recon.runs.push(second);
+        late.recon.blockers.push(entry);
+        assert_eq!(runs(&late), entries(&late), "{blocker:?}");
+        assert!(!named(&late).contains(&shard), "{blocker:?}");
+        let mut moved = late.clone();
+        let run = moved.recon.runs.last_mut().expect("the second run");
+        (run.2, run.3) = (from, to);
+        assert!(named(&moved).contains(&shard), "{blocker:?}");
+    }
+}
+
+/// A status row of a shard is one of a tick of its own zone's loop. The control-plane report on a shape of two
+/// zones, with its reconciler's ticks under zone 1's loop there, keeps the attach-deferred witness. With the ticks
+/// inside the outage unactuated, a copy of each, actuated, with no plan and no request, that names zone 2 under
+/// zone 2's loop and lists zone 1's shards carries no row of them, and the witness is unreached; the same copies
+/// under zone 1's loop carry the rows.
+#[test]
+fn a_status_row_of_a_shard_is_one_of_a_tick_of_its_own_zone_s_loop() {
+    let plane = passing(&Config::plane_outage(1));
+    let shape = plane.config.shape;
+    assert_eq!((shape.zones, shape.reconcilers), (1, 1));
+    let row = &plane.degraded.planes[0];
+    let down = row.fired..row.healed.expect("the heal");
+    let deferred = |report: &Report| {
+        let witnesses = oracles::plane_witnesses(report);
+        witnesses.contains(&(true, oracles::ATTACH_DEFERRED))
+    };
+    let mut wide = plane.clone();
+    wide.config.shape.zones = 2;
+    let first = wide.config.shape.members();
+    for tick in &mut wide.degraded.ticks {
+        assert_eq!((tick.actor, tick.zone), (reconciler(), row.zone));
+        tick.actor = first;
+    }
+    assert!(deferred(&wide));
+    // The ticks inside the outage unactuated, and their copies under `actor`, naming `zone`.
+    let rows = |(actor, zone): (u32, u16)| {
+        let mut forged = wide.clone();
+        let mut copies = Vec::new();
+        let inside = |tick: &&mut Tick| down.contains(&tick.round);
+        for tick in forged.degraded.ticks.iter_mut().filter(inside) {
+            tick.actuated = false;
+            copies.push(Tick {
+                actor,
+                zone,
+                actuated: true,
+                steps: Vec::new(),
+                sent: Vec::new(),
+                ..tick.clone()
+            });
+        }
+        assert!(!copies.is_empty());
+        forged.degraded.ticks.extend(copies);
+        forged
+    };
+    assert!(!deferred(&rows((first + 1, row.zone + 1))));
+    assert!(deferred(&rows((first, row.zone))));
+}

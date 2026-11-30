@@ -714,6 +714,22 @@ pub(super) fn kill_cells_on(root: u64) {
                     }
                 }
                 assert_eq!(judged(&unwritten), Some(oracles::RESTART_MINTED));
+                // A coverage hold follows the restart's bump. With the hold also lowered to the tenure of the
+                // record the restart read, the restart shows a hold at its coverage fencing with no bump before
+                // it, which the cell does not script, so the standby's tenure is one no incarnation returned and
+                // the takeover witness is unreached.
+                let mut lowered = unwritten.clone();
+                let ending = &mut lowered.degraded.restarts.incarnations[own].ending;
+                let Ending::Refused {
+                    held: Some(held), ..
+                } = ending
+                else {
+                    panic!("a held restart: {ending:?}");
+                };
+                held.a -= 2;
+                assert_eq!(judged(&lowered), Some(oracles::RESTART_MINTED));
+                let witnesses = oracles::restart_witnesses(&lowered, Cell::LostWrite);
+                assert!(witnesses.contains(&(false, hosts::RESTART_SUPERSEDED)));
             }
         }
         let refused = run(&config.arm_legal()).expect_err("a legal run holds no kill arm");
@@ -4275,4 +4291,233 @@ fn a_restart_report_with_a_shard_row_cut_or_repeated_fails_the_shard_rows_rule()
     let mut repeated = missed.clone();
     repeated.shards[last] = repeated.shards[last - 1].clone();
     assert_eq!(judged(&repeated), Some(oracles::SHARD_ROWS));
+}
+
+/// The outage cell's script crashes its host in the round the store window fires and returns it
+/// [`DOWN_ROUNDS`](super::restarting::DOWN_ROUNDS) rounds later, where the first refused restart runs, and the
+/// fleet reruns a refused restart a round later until the heal. A report that keeps the last refused restart
+/// alone, and one that keeps every refused restart but the first, each with the others out of the log, of the
+/// window's counts, of the whole-run counts and of the hosts' count of reruns, pass the cell's judgment and leave
+/// the refused-restart witness unreached.
+#[test]
+fn the_refused_restarts_of_an_outage_start_where_the_cell_s_host_returns() {
+    let outage = passing(&Config::restart(1, Cell::Outage));
+    let refused: Vec<usize> = (own_at(&outage).into_iter())
+        .filter(|&at| served(&incarnations(&outage)[at]).is_none())
+        .collect();
+    assert!(refused.len() >= 3, "{refused:?}");
+    let returned = window(&outage).fired + super::restarting::DOWN_ROUNDS;
+    assert_eq!(incarnations(&outage)[refused[0]].round, returned);
+    assert_eq!(unrun(&outage), None);
+    // The report with the refused restarts before the `from`th out of every record that holds them.
+    let kept_from = |from: usize| {
+        let mut report = outage.clone();
+        let mut cut = vec![refused[from]];
+        cut.extend(&refused[..from]);
+        keep_first(&mut report, &cut);
+        report.hosts.refused_reruns -= from as u32;
+        report
+    };
+    for from in [refused.len() - 1, 1] {
+        let late = kept_from(from);
+        let first = restarts(&late)[0].round;
+        assert_eq!(first, returned + from as u64);
+        assert_eq!(judged(&late), None, "from round {first}");
+        assert_eq!(unrun(&late), Some(hosts::RESTART_REFUSED), "{first}");
+    }
+}
+
+/// In the cell whose old host returns, an incarnation of H0 for a shard H3 took over, with the shard's two tenures
+/// at or below the record it read: the boot tenure on H0 and then H3's tenure.
+fn inheriting(returning: &Report) -> (&Incarnation, Tenure, Tenure) {
+    let below = |of: &Incarnation| {
+        let read = 2 * u64::from(of.from);
+        let rows = returning.evidence.activations.iter();
+        let rows = rows.filter(|(shard, at, _)| shard.get() == of.shard && at.a <= read);
+        let rows = rows.map(|(_, at, host)| (*at, host.get()));
+        rows.collect::<Vec<_>>()
+    };
+    let mut waits = incarnations(returning).iter();
+    let of = waits.find(|of| match below(of)[..] {
+        [(boot, own), (taken, other)] => own == of.host && other != own && boot.a < taken.a,
+        _ => false,
+    });
+    let of = of.expect("an incarnation of the old host for a shard another host took over");
+    let (boot, taken) = (below(of)[0].0, below(of)[1].0);
+    assert_eq!(boot.g, taken.g, "premise: one generation");
+    (of, boot, taken)
+}
+
+/// A restart inherits its shard from another host's session when the latest tenure the shard activated at or below
+/// the record it read ran on another host, by the tenures and whatever the order of the report's activation rows.
+/// In the cell whose old host returns, H0's incarnation for a shard H3 took over read the record of H3's tenure,
+/// and the shard's activations at or below it are its boot tenure on H0 and then H3's tenure: the incarnation
+/// inherits the shard, and it does so too in the report with the boot tenure's row moved behind H3's, which the
+/// cell's judgment passes.
+#[test]
+fn a_restart_inherits_from_the_latest_tenure_below_its_record_whatever_the_order_of_the_rows() {
+    let returning = passing(&Config::successive(1, successive::Cell::Returning));
+    let (of, boot, _) = inheriting(&returning);
+    assert!(oracles::inherits(&returning, of));
+    let mut reordered = returning.clone();
+    let rows = &mut reordered.evidence.activations;
+    let at = rows
+        .iter()
+        .position(|(shard, at, _)| shard.get() == of.shard && *at == boot);
+    let row = rows.remove(at.expect("the boot tenure's row"));
+    rows.push(row);
+    assert_eq!(judged(&reordered), None);
+    assert!(oracles::inherits(&reordered, of));
+}
+
+/// A tenure lies at or below the record a restart read by generation and then by attempt: the next generation
+/// starts its attempt count at zero, so a tenure of a later generation holds a low attempt and stands above the
+/// record. In the cell whose old host returns, with H3's tenure moved to the next generation at the boot tenure's
+/// attempt, the one tenure at or below the record H0's incarnation read is the boot tenure on H0, and the
+/// incarnation inherits nothing. With every record at the attempt count it read moved to that generation too,
+/// H3's tenure lies below the record again and the incarnation inherits the shard.
+#[test]
+fn a_restart_inherits_from_no_tenure_of_a_generation_above_the_record_it_read() {
+    let returning = passing(&Config::successive(1, successive::Cell::Returning));
+    let (of, boot, taken) = inheriting(&returning);
+    let next = Tenure {
+        g: taken.g + 1,
+        a: boot.a,
+    };
+    let mut later = returning.clone();
+    let mut rows = later.evidence.activations.iter_mut();
+    let row = rows.find(|(shard, at, _)| shard.get() == of.shard && *at == taken);
+    row.expect("the taking host's tenure").1 = next;
+    assert!(!oracles::inherits(&later, of));
+    let mut read = later.clone();
+    let mut histories = read.evidence.histories.iter_mut();
+    let (_, records) = histories
+        .find(|(shard, _)| shard.get() == of.shard)
+        .expect("the shard's history");
+    let records = records.iter_mut();
+    let records = records.filter(|record| record.attempts == of.from);
+    let generation = crate::net::ownership::ShardGeneration::new(next.g);
+    let generation = generation.expect("a generation");
+    let mut moved = 0;
+    for record in records {
+        record.generation = generation;
+        moved += 1;
+    }
+    assert!(moved >= 1, "the record the incarnation read");
+    assert!(oracles::inherits(&read, of));
+}
+
+/// A restart read a record of its shard's history that holds the attempt count it read with its own volume and
+/// page count, and it inherits by that record's generation. In the cell whose old host returns, with H3's tenure
+/// in the next generation at the boot tenure's attempt and the history holding the attempt count H0's incarnation
+/// read in both generations, the later one under another volume, the incarnation inherits nothing, and the same
+/// incarnation under that other volume inherits the shard from H3's tenure. Where the history holds the count in
+/// both generations under the incarnation's own volume, it names no one generation the incarnation read, and the
+/// incarnation inherits nothing in the report as the cell left its activations.
+#[test]
+fn a_restart_inherits_by_the_generation_of_the_record_that_holds_its_volume() {
+    let returning = passing(&Config::successive(1, successive::Cell::Returning));
+    let (of, boot, taken) = inheriting(&returning);
+    let next = crate::net::ownership::ShardGeneration::new(taken.g + 1).expect("a generation");
+    let mut placed = returning.shards.iter().map(|cell| cell.placement.volume);
+    let other = placed.find(|volume| *volume != of.volume);
+    let other = other.expect("another shard's volume");
+    // `report` with one more record at the attempt count the incarnation read, behind the first such record: that
+    // record in the next generation under `volume`.
+    let twice = |report: &Report, volume| {
+        let mut report = report.clone();
+        let mut histories = report.evidence.histories.iter_mut();
+        let (_, records) = histories
+            .find(|(shard, _)| shard.get() == of.shard)
+            .expect("the shard's history");
+        let at = records.iter().position(|record| record.attempts == of.from);
+        let at = at.expect("the record the incarnation read");
+        let read = (records[at].active, records[at].pages.get());
+        assert_eq!(read, (of.volume, of.pages));
+        let later = crate::failover::records::ShardRecord {
+            generation: next,
+            active: volume,
+            ..records[at]
+        };
+        records.insert(at + 1, later);
+        report
+    };
+    let mut later = returning.clone();
+    let mut rows = later.evidence.activations.iter_mut();
+    let row = rows.find(|(shard, at, _)| shard.get() == of.shard && *at == taken);
+    row.expect("the taking host's tenure").1 = Tenure {
+        g: next.get(),
+        a: boot.a,
+    };
+    let flipped = twice(&later, other);
+    assert!(!oracles::inherits(&flipped, of));
+    let moved = Incarnation {
+        volume: other,
+        ..of.clone()
+    };
+    assert!(oracles::inherits(&flipped, &moved));
+    assert!(oracles::inherits(&returning, of));
+    assert!(!oracles::inherits(&twice(&returning, of.volume), of));
+}
+
+/// A shard's boot tenure is of its first record's generation: the boot bumps that record's attempt count and keeps
+/// its generation, and the next generation starts its attempt count at zero. The report of the cell whose step-1
+/// record read fails, with every record of its last shard after the first and that shard's one activation moved to
+/// the next generation, holds no boot of the first record's generation and fails the others rule at that shard.
+#[test]
+fn a_boot_tenure_of_another_generation_than_the_shard_s_first_record_is_no_boot() {
+    let report = passing(&Config::restart(1, Cell::RecordReadFails));
+    let last = report.shards.len() - 1;
+    let shard = report.shards[last].placement.shard;
+    assert_ne!(shard.get(), SHARD);
+    let mut later = report.clone();
+    let mut histories = later.evidence.histories.iter_mut();
+    let (_, records) = histories
+        .find(|(of, _)| *of == shard)
+        .expect("the shard's history");
+    assert!(records.len() >= 2, "a record of the boot");
+    let next = records[0].generation.get() + 1;
+    let generation = crate::net::ownership::ShardGeneration::new(next).expect("a generation");
+    for record in &mut records[1..] {
+        record.generation = generation;
+    }
+    let activations = later.evidence.activations.iter_mut();
+    let mut activations = activations.filter(|(of, ..)| *of == shard);
+    let (_, tenure, _) = activations.next().expect("the boot tenure's activation");
+    tenure.g = next;
+    assert!(activations.next().is_none(), "one activation");
+    let place = format!("shard {}", shard.get());
+    assert_eq!(failed_at(&later), (oracles::RESTART_OTHERS, place));
+}
+
+/// The outage cell's host is down until [`DOWN_ROUNDS`](super::restarting::DOWN_ROUNDS) rounds after the window
+/// fires, so no restart of its shard runs ahead of that round. The report with one more refused restart a round
+/// ahead of the host's return, counted in the window's counts, in the whole-run counts and in the hosts' count of
+/// reruns, fails the rerun rule by its return, which lies behind that restart; with the return logged a round
+/// early too it passes the cell's judgment, and leaves the refused-restart witness unreached.
+#[test]
+fn a_refused_restart_ahead_of_the_host_s_return_leaves_the_refused_restart_witness_unreached() {
+    let outage = passing(&Config::restart(1, Cell::Outage));
+    let mut refused = own_at(&outage).into_iter();
+    let first = refused.find(|&at| served(&incarnations(&outage)[at]).is_none());
+    let first = first.expect("a refused restart");
+    let returned = window(&outage).fired + super::restarting::DOWN_ROUNDS;
+    assert_eq!(incarnations(&outage)[first].round, returned);
+    assert_eq!(outage.degraded.restarts.boots, [returned]);
+    let mut ahead = outage.clone();
+    let mut early = incarnations(&ahead)[first].clone();
+    let [(key, sent)] = early.sent[..] else {
+        panic!("one request: {:?}", early.sent);
+    };
+    assert_eq!((sent.reads, sent.writes, sent.stopped), (1, 0, 1));
+    early.round = returned - 1;
+    early.sent.clear();
+    ahead.degraded.restarts.incarnations.insert(first, early);
+    send_more(&mut ahead, first, key, (1, 0));
+    stop_more(&mut ahead, first, key);
+    ahead.hosts.refused_reruns += 1;
+    assert!(rerun_place(&ahead).starts_with("returns at rounds"));
+    ahead.degraded.restarts.boots[0] = returned - 1;
+    assert_eq!(judged(&ahead), None);
+    assert_eq!(unrun(&ahead), Some(hosts::RESTART_REFUSED));
 }
