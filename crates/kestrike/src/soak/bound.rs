@@ -538,11 +538,18 @@ pub fn soak_bound<W: Write>(
         &bound,
         receipt,
     )?;
-    let finished = env
-        .finish(&watchdog)
-        .map_err(|error| format!("environment finish: {error:?}"))
-        .and_then(|()| release(arena));
+    let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
     conclude(outcome, finished)
+}
+
+pub(super) fn torn_down<E: std::fmt::Debug>(
+    watchdog: Watchdog,
+    finish: impl FnOnce(&Watchdog) -> Result<(), E>,
+    release: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let finished = finish(&watchdog).map_err(|error| format!("environment finish: {error:?}"));
+    drop(watchdog);
+    finished.and_then(|()| release())
 }
 
 /// The returned lock guards the parent of `mappings`: a 0700 directory of the current user, outside `/run` and

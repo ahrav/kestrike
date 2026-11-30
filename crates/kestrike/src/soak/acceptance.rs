@@ -6,7 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::SMOKE;
-use super::bound::{Recorded, SPDK, arena, current_cpu, owner_lock, recorded, release};
+use super::bound::{Recorded, SPDK, arena, current_cpu, owner_lock, recorded, release, torn_down};
 use crate::bind::{Host, NvmeBinding, OwnerLock, format_pci};
 use crate::entropy::{EntropyError, os_entropy};
 use crate::failover::evidence::Pair;
@@ -117,7 +117,7 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
     };
     let host = Host::system();
     let mut out = std::io::stdout().lock();
-    let stepped = step::<Spdk>(
+    let mut stepped = step::<Spdk>(
         &host,
         &lock,
         registration,
@@ -126,11 +126,8 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
         limits,
         &mut out,
     )?;
-    let finished = stepped.watchdog.as_ref().map(|watchdog| {
-        env.finish(watchdog)
-            .map_err(|error| format!("environment finish: {error:?}"))
-            .and_then(|()| release(arena))
-    });
+    let finished = (stepped.watchdog.take())
+        .map(|watchdog| torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena)));
     concluded(stepped, finished)
 }
 

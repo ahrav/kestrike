@@ -823,3 +823,46 @@ fn the_acceptance_mode_refuses_a_sibling_of_mappings_before_it_takes_the_owner_l
     assert!(!state.join("bind.lock").exists(), "no owner lock was taken");
     std::fs::remove_dir_all(&state).unwrap();
 }
+
+#[derive(Default)]
+struct Contained(std::sync::atomic::AtomicUsize);
+
+impl crate::native::Supervisor for Contained {
+    fn contain(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn a_deadline_that_passes_during_the_arena_s_release_contains_no_finished_teardown() {
+    let supervisor = Arc::new(Contained::default());
+    let (watchdog, deadline) = crate::native::watchdog_tests::scripted(supervisor.clone());
+    let finished = super::bound::torn_down(
+        watchdog,
+        |watchdog| {
+            assert!(!watchdog.expired(), "the finish ran inside the deadline");
+            Ok::<(), ()>(())
+        },
+        || {
+            assert!(
+                !deadline.pass(),
+                "the deadline passed with the watchdog armed"
+            );
+            Ok(())
+        },
+    );
+    assert_eq!(finished, Ok(()));
+    assert_eq!(supervisor.0.load(Ordering::SeqCst), 0);
+    let (watchdog, deadline) = crate::native::watchdog_tests::scripted(supervisor.clone());
+    let expired = super::bound::torn_down(
+        watchdog,
+        |watchdog| {
+            assert!(deadline.pass(), "the deadline passed inside the finish");
+            assert!(watchdog.expired());
+            Err::<(), _>("Expired")
+        },
+        || panic!("an unfinished environment released its arena"),
+    );
+    assert_eq!(expired, Err("environment finish: \"Expired\"".to_owned()));
+    assert_eq!(supervisor.0.load(Ordering::SeqCst), 1);
+}
