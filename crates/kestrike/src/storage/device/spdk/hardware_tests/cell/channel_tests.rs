@@ -53,10 +53,10 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
         let largest = 200_256;
         let connect = |cycle: u64, session: u64| {
             let ids = (ids.run.as_str(), cycle, session);
-            Remote::connect(&there, ids, largest, (clock_us, limit)).unwrap()
+            Remote::connect(&there, ids, largest, (clock_us, limit))
         };
         let key = 5;
-        let mut remote = connect(ids.cycle, session);
+        let mut remote = connect(ids.cycle, session).unwrap();
         let acked = remote.call(asked(Op::Fill, key, 1)).unwrap();
         assert_eq!((acked.session, acked.replied), (session, Replied::Acked));
         let before = clock_us().unwrap();
@@ -89,14 +89,10 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
             Replied::Miss
         );
         drop(remote);
-        let mut foreign = connect(ids.cycle + 1, session);
-        let refused = foreign.call(asked(Op::Get, key, 0)).unwrap_err();
+        let refused = connect(ids.cycle + 1, session).err().unwrap();
         assert!(refused.contains("another run"), "{refused}");
-        drop(foreign);
-        let mut stale = connect(ids.cycle, session + 1);
-        let refused = stale.call(asked(Op::Get, key, 0)).unwrap_err();
+        let refused = connect(ids.cycle, session + 1).err().unwrap();
         assert!(refused.contains("session"), "{refused}");
-        drop(stale);
         use std::io::{Read, Write};
         let mut raw = std::os::unix::net::UnixStream::connect(there.join(SOCKET)).unwrap();
         raw.set_read_timeout(Some(std::time::Duration::from_secs(30)))
@@ -107,7 +103,7 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
             0,
             "a malformed line ends the connection"
         );
-        let mut again = connect(ids.cycle, session);
+        let mut again = connect(ids.cycle, session).unwrap();
         assert_eq!(
             again.call(asked(Op::Get, key, 0)).unwrap().replied,
             Replied::Miss
@@ -171,8 +167,11 @@ fn peer(dir: &Path, replies: Vec<Vec<u8>>) -> std::thread::JoinHandle<Vec<Vec<St
         for reply in replies {
             let (stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut lines = vec![String::new()];
-            if reader.read_line(&mut lines[0]).unwrap() > 0 {
+            let mut lines = vec![String::new(), String::new()];
+            let _ = reader.read_line(&mut lines[0]);
+            let session = format!("{}\n", told(u64::MAX, 9, "acked"));
+            let _ = (&stream).write_all(session.as_bytes());
+            if reader.read_line(&mut lines[1]).unwrap() > 0 {
                 let _ = (&stream).write_all(&reply);
                 lines.extend(reader.lines().map_while(Result::ok));
             }
@@ -230,7 +229,7 @@ fn a_second_start_before_its_step_sends_nothing_and_keeps_the_first() {
     assert_eq!(ended, [(0, Outcome::Acked)]);
     drop(remote);
     let heard = peer.join().unwrap();
-    assert_eq!(heard[0].len(), 1, "{heard:?}");
+    assert_eq!(heard[0].len(), 2, "{heard:?}");
 }
 
 #[test]
@@ -259,11 +258,9 @@ fn each_wait_of_a_remote_ends_at_its_limit() {
     let absent = Remote::connect(scratch.path(), ("run", 4, 9), 8, (ticking(1), 1));
     assert!(absent.is_err());
     let silent = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
-    let mut remote =
-        Remote::connect(scratch.path(), ("run", 4, 9), 8, (ticking(10), 1_000)).unwrap();
-    let called = remote.call(asked(Op::Get, 1, 0));
+    let called = Remote::connect(scratch.path(), ("run", 4, 9), 8, (ticking(10), 1_000)).err();
     assert!(
-        called.as_ref().is_err_and(|error| error.contains("limit")),
+        called.as_ref().is_some_and(|error| error.contains("limit")),
         "{called:?}"
     );
     drop(silent);
@@ -485,4 +482,29 @@ fn a_reply_for_a_client_that_left_reaches_only_that_client() {
         Replied::Acked
     );
     assert_eq!(held.1, [3, 4]);
+}
+
+#[test]
+fn a_client_of_another_session_starts_no_operation() {
+    let scratch = Scratch::new();
+    let mut server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let ended = Arc::clone(&done);
+    let owner = std::thread::spawn(move || {
+        let mut held = Held(Some(Outcome::Acked), Vec::new());
+        while !ended.load(Ordering::Relaxed) {
+            server.turn(&mut held);
+            std::thread::yield_now();
+        }
+        held.1
+    });
+    let limit = clock_us().unwrap() + LIMIT_US;
+    let stale = Remote::connect(scratch.path(), ("run", 4, 8), 8, (clock_us, limit))
+        .and_then(|mut remote| remote.call(filled()));
+    done.store(true, Ordering::Relaxed);
+    assert!(
+        stale.as_ref().is_err_and(|error| error.contains("session")),
+        "{stale:?}"
+    );
+    assert_eq!(owner.join().unwrap(), Vec::<u64>::new());
 }

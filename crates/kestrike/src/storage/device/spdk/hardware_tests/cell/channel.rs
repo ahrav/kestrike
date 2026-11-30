@@ -77,23 +77,30 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-pub(crate) fn request_line(id: u64, run: &str, cycle: u64, request: Request) -> String {
+/// `Remote::connect` checks the owner's session using the `acked` reply to `SESSION`. A session mismatch fails the connection before the client can issue a volume request.
+const SESSION: &str = "session";
+
+fn asked_line(id: u64, (run, cycle): (&str, u64), op: &str, request: Request) -> String {
     let asked = Asked {
         form: FORM,
         id,
         run: run.to_owned(),
         cycle,
-        op: match request.op {
-            Op::Fill => "fill",
-            Op::Invalidate => "invalidate",
-            Op::Get => "read",
-        }
-        .to_owned(),
+        op: op.to_owned(),
         key: request.key,
         version: request.version,
         class: request.class as u64,
     };
     format!("{}\n", serde_json::to_string(&asked).unwrap_or_default())
+}
+
+pub(crate) fn request_line(id: u64, run: &str, cycle: u64, request: Request) -> String {
+    let op = match request.op {
+        Op::Fill => "fill",
+        Op::Invalidate => "invalidate",
+        Op::Get => "read",
+    };
+    asked_line(id, (run, cycle), op, request)
 }
 
 pub(crate) fn parse_reply(line: &str, id: u64) -> Result<Reply, String> {
@@ -180,6 +187,7 @@ impl Desk {
             return Ok(Some(self.told(asked.id, "foreign", None)));
         }
         let op = match asked.op.as_str() {
+            SESSION => return Ok(Some(self.told(asked.id, "acked", None))),
             "fill" => Op::Fill,
             "invalidate" => Op::Invalidate,
             "read" => Op::Get,
@@ -412,7 +420,7 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
                 Err(error) => return Err(format!("the owner's socket: {:?}", error.kind())),
             }
         };
-        Ok(Self {
+        let mut remote = Self {
             stream,
             run: run.to_owned(),
             cycle,
@@ -425,7 +433,18 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
             span_us,
             end_us: limit_us,
             reply: None,
-        })
+        };
+        let probe = Request {
+            op: Op::Get,
+            key: 0,
+            version: 0,
+            class: 0,
+        };
+        remote.sent(asked_line(u64::MAX, (run, cycle), SESSION, probe).as_bytes())?;
+        match remote.received(u64::MAX)?.replied {
+            Replied::Acked => Ok(remote),
+            other => Err(format!("the owner answered {other:?} to the session check")),
+        }
     }
 
     fn sent(&mut self, line: &[u8]) -> Result<(), String> {
