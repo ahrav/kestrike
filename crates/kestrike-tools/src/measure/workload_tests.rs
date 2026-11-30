@@ -106,6 +106,9 @@ fn weights_read_up_to_a_sum_of_2_to_the_32_and_are_refused_above_it() {
         ),
     );
     assert_eq!(refused(&text), refusal);
+    let wrapping = "[9223372036854775808,9223372036854775808,5]";
+    let text = text.replacen(&format!("[{quarter},{quarter},{quarter}]"), wrapping, 1);
+    assert_eq!(refused(&text), refusal);
     let text = changed("\"weights\":[3,1]", "\"weights\":[18446744073709551615,1]");
     assert_eq!(refused(&text), refusal);
 }
