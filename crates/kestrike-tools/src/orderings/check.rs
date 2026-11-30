@@ -1156,20 +1156,24 @@ pub(crate) const STAND_IN_PLANES: [u32; 2] = [15, 16];
 /// test name, read up to the last `::` of a left-to-right split, or the empty name when it holds none.
 pub(crate) fn lookup_name(test: &Text) -> Option<String> {
     let codes: Vec<u32> = test.code_points().collect();
-    let (mut at, mut last) = (0, None);
+    let colon = u32::from(b':');
+    let mut name = String::new();
+    let (mut start, mut at) = (0, 0);
     while at + 1 < codes.len() {
-        if codes[at] == u32::from(b':') && codes[at + 1] == u32::from(b':') {
-            last = Some(at);
+        if codes[at] == colon && codes[at + 1] == colon {
+            let spelled: Option<String> = codes[start..at]
+                .iter()
+                .map(|&code| char::from_u32(code))
+                .collect();
+            name.push_str(spelled.as_deref().unwrap_or("\u{fffd}"));
+            name.push_str("::");
             at += 2;
+            start = at;
         } else {
             at += 1;
         }
     }
-    let Some(last) = last else {
-        return Some(String::new());
-    };
-    let modules = Text::from_code_points(codes[..last].iter().copied())?;
-    modules.to_str().map(|modules| format!("{modules}::"))
+    Some(name)
 }
 
 /// What leads the `error` of a catalog or a declaration that cannot be read or is misshapen.
@@ -1451,6 +1455,7 @@ fn judged(
     for refusal in scope.refusals() {
         refusals.refuse(refusal.name(), Text::from(refusal.message()));
     }
+    refusals.sources.extend(scope.unread().iter().cloned());
     let included: BTreeSet<&str> = scope.included().iter().map(String::as_str).collect();
     for path in &included {
         if !files.iter().any(|file| file == path) {
