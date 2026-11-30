@@ -27,4 +27,9 @@ fn the_open_refuses_another_target_before_it_opens_the_path() {
         assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported);
     }
     assert!(open_on(&path, "linux", "aarch64").is_ok());
+    let absent = path.with_file_name("no-such-file");
+    let refused = open_on(&absent, "macos", "aarch64").expect_err("refused");
+    assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported);
+    let opened = open_on(&absent, "linux", "aarch64").expect_err("no such file");
+    assert_eq!(opened.kind(), std::io::ErrorKind::NotFound);
 }

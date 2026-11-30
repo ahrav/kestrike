@@ -28,9 +28,9 @@ fn outer<'t>(
     entries: &[Entry],
     siblings: &[usize],
     depth: usize,
-) -> Result<Vec<&'t str>, usize> {
+) -> Result<Vec<&'t str>, ()> {
     if depth > NESTING_MAX {
-        return Err(siblings.first().map_or(0, |&first| entries[first].line()));
+        return Err(());
     }
     let word = |index: usize| match entries[index].kind() {
         Kind::Ident { .. } | Kind::Punct => text[entries[index].range()].trim_start_matches("r#"),
@@ -94,7 +94,8 @@ pub(crate) fn outside(text: &str, sealed: &[String]) -> Result<(), String> {
                 let value: Vec<usize> = equals
                     .map(|equals| (equals + 1..end.unwrap_or(at)).filter(own).collect())
                     .unwrap_or_default();
-                let path = outer(text, entries, &value, 0).map_err(deep)?;
+                let path =
+                    outer(text, entries, &value, 0).map_err(|()| deep(entries[at].line()))?;
                 let through = path.contains(&"measure");
                 let named = path.last().is_some_and(|name| {
                     names.contains(name) || through && sealed.iter().any(|sealed| sealed == *name)
@@ -157,7 +158,7 @@ pub(crate) fn outside(text: &str, sealed: &[String]) -> Result<(), String> {
             });
             header.drain(..closed.map_or(header.len(), |closed| closed + 1));
         }
-        let path = outer(text, entries, &header, 0).map_err(deep)?;
+        let path = outer(text, entries, &header, 0).map_err(|()| deep(entry.line()))?;
         let qualified = path.contains(&"measure");
         let named = path.last().filter(|name| {
             names.contains(name) || qualified && sealed.iter().any(|sealed| sealed == *name)

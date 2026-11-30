@@ -75,7 +75,7 @@ fn open_on(path: &Path, os: &str, arch: &str) -> io::Result<File> {
     if !supported(os, arch) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "the open flags are Linux's on x86-64 and aarch64 alone",
+            "the open flags are those of 64-bit Linux on x86-64 and aarch64 alone",
         ));
     }
     let mut options = OpenOptions::new();
@@ -104,7 +104,10 @@ pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
             if length > limit {
                 return Err(longer());
             }
-            bytes.reserve_exact(usize::try_from(length).map_err(|_| longer())? + 1);
+            let room = usize::try_from(length).map_err(|_| longer())? + 1;
+            bytes
+                .try_reserve_exact(room)
+                .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
             let length = file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
             match length as u64 > limit {
                 true => Err(longer()),
