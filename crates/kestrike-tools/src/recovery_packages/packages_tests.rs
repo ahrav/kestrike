@@ -2,12 +2,12 @@ use std::sync::LazyLock;
 
 use sha1::Sha1;
 
-use super::{KINDS, MAX_REPEATS, check, credit, gaps};
+use super::{KINDS, MAX_REPEATS, check, credit, gaps, string};
 use crate::classes;
 use crate::hardware_lane::MANIFEST;
 use crate::hit_gate::statistics::tests::member;
 use crate::hit_gate::test_support::{document, top};
-use crate::json::{self, Integer, Object, Value};
+use crate::json::{self, Object, Value};
 use crate::python;
 use crate::recovery_packages::filled::{CUSTODY, filled, open_filled};
 use crate::recovery_packages::test_support::lines;
@@ -277,10 +277,6 @@ fn unassigned(row: &Value) -> bool {
     field(row, "stated").is_some()
 }
 
-fn string(text: &str) -> Value {
-    Value::String(Text::from(text))
-}
-
 fn passing() -> Object {
     let mut kinds = Object::new();
     for kind in KINDS {
@@ -379,7 +375,6 @@ fn a_label_or_recovery_class_off_its_injection_is_refused() {
     assert_eq!(MAX_REPEATS, 64);
     for named in ["a repeat count of 1", "a repeat count of 64"] {
         let row = named_row(named);
-        assert!(check(&manifest(row)).is_ok(), "{named}");
         agrees(row, check(&manifest(row)));
     }
     let refusal = refused_as_recorded("a case without its residual witness");
@@ -421,7 +416,7 @@ fn new_each_row_of_check_and_gaps_gives_the_recorded_outcome() {
             counts[at] += 1;
         }
     }
-    assert_eq!(counts, [153, 25]);
+    assert_eq!(counts, [164, 25]);
 }
 
 #[test]
@@ -479,15 +474,16 @@ fn new_an_unassigned_code_point_is_written_as_it_is() {
     assert_eq!(count, 5);
 }
 
-/// `one_edit_apart` is true where `row` and `control` share their base and `row`'s edits are
-/// `control`'s with one edit replaced or one edit appended.
+/// `one_edit_apart` is true where `row` and `control` share their base and differ in one input: one
+/// edit replaced, one edit appended to `row`, or a different `package` field with identical edits.
 fn one_edit_apart(row: &Value, control: &Value) -> bool {
     let (edits, base) = (items(member(row, "edits")), items(member(control, "edits")));
     let differing = edits.iter().zip(base).filter(|(a, b)| a != b).count();
+    let renamed = field(row, "package") != field(control, "package");
     member(row, "base") == member(control, "base")
         && match edits.len().checked_sub(base.len()) {
-            Some(0) => differing == 1,
-            Some(1) => differing == 0,
+            Some(0) => differing == usize::from(!renamed),
+            Some(1) => differing == 0 && !renamed,
             _ => false,
         }
 }
@@ -512,7 +508,7 @@ fn new_each_row_that_fires_a_condition_differs_from_a_taken_control_in_one_edit(
         assert!(one_edit_apart(row, control), "{named:?}");
         count += 1;
     }
-    assert_eq!(count, 113);
+    assert_eq!(count, 125);
 }
 
 fn condition(row: &Value) -> Option<u64> {
@@ -581,10 +577,22 @@ fn new_of_two_defects_the_one_read_first_decides() {
             "{named:?}"
         );
         assert_eq!(condition(row), condition(first), "{named:?}");
-        let edits = items(member(row, "edits"));
+        let second = field(row, "second").expect("a row of two defects names its second");
+        let second = named_row(text(second).to_str().expect("a row name"));
+        let joined: Vec<Value> = items(member(first, "edits"))
+            .iter()
+            .chain(items(member(second, "edits")))
+            .cloned()
+            .collect();
+        assert_eq!(items(member(row, "edits")), joined, "{named:?}");
         assert!(
-            edits.len() > items(member(first, "edits")).len(),
-            "{named:?} adds a second defect"
+            !matches!(recorded(second), Recorded::Value(_)),
+            "the second defect of {named:?} refuses or faults alone"
+        );
+        assert_ne!(
+            member(second, "expected"),
+            member(first, "expected"),
+            "{named:?}"
         );
         match (run(row), run(first)) {
             (Err(both), Err(alone)) => assert_eq!(both, alone, "{named:?}"),
@@ -697,10 +705,6 @@ fn new_the_committed_manifest_lists_18_items_and_the_filled_one_5() {
             panic!("{named} is taken");
         };
         assert_eq!(items(value).len(), count, "{named}");
-        assert_eq!(
-            listed(check(&manifest(named_row(named))).expect(named)),
-            *value
-        );
     }
 }
 
@@ -709,7 +713,7 @@ fn new_every_list_of_gaps_ends_with_its_three_standing_items() {
     let native = Text::from("no native class and credit interface: ");
     let restoration = Text::from("binds no record of each repeat's restoration outcome");
     for row in all_rows().iter().filter(|row| function(row) == "gaps") {
-        let Recorded::Value(value) = recorded(row) else {
+        let Recorded::Value(_) = recorded(row) else {
             continue;
         };
         let found = run(row).expect("a taken row of gaps");
@@ -724,33 +728,46 @@ fn new_every_list_of_gaps_ends_with_its_three_standing_items() {
             .filter(|item| item.starts_with(&native))
             .count();
         assert_eq!(natives, 1, "{named:?}");
-        assert_eq!(listed(found.clone()), *value, "{named:?}");
     }
 }
 
-#[test]
-fn new_a_repeat_count_of_an_integer_type_alone_passes() {
-    let base = document();
-    for (repeats, taken) in [
-        (Value::Integer(Integer::from(2u64)), true),
-        (Value::Float(2.0), false),
-        (Value::Bool(true), false),
-        (string("2"), false),
-    ] {
-        let mut document = base.clone();
-        let Value::Object(manifest) = &mut document else {
-            panic!("the manifest is an object");
-        };
-        let p = object_of(
-            manifest
-                .get_mut("packages")
-                .expect("the manifest holds packages"),
-        );
-        let interface = object_of(
-            p.get_mut("interface")
-                .expect("the packages hold an interface"),
-        );
-        interface.insert("repeats", repeats.clone());
-        assert_eq!(check(&document).is_ok(), taken, "{repeats:?}");
+/// `written` is the path of an edit's member as a fault's sentence writes it: `the manifest`, then `.<key>`
+/// for each key and `[<index>]` for each index.
+fn written(path: &[Value]) -> String {
+    let mut written = String::from("the manifest");
+    for key in path {
+        match key {
+            Value::String(key) => written.push_str(&format!(".{key}")),
+            at => written.push_str(&format!("[{}]", index(at))),
+        }
     }
+    written
+}
+
+#[test]
+fn new_each_fault_names_the_member_its_last_edit_changed() {
+    let mut count = 0;
+    for row in all_rows() {
+        let (Recorded::Raised(_), Some(_)) = (recorded(row), field(row, "control")) else {
+            continue;
+        };
+        let named = name(row);
+        let Some(edit) = items(member(row, "edits")).last() else {
+            continue;
+        };
+        let path = written(items(&items(edit)[1]));
+        let refusal = run(row).expect_err("a row the script raised on");
+        let sentence = refusal
+            .sentence()
+            .to_str()
+            .expect("a fault's sentence is UTF-8");
+        assert!(
+            sentence.starts_with(&format!("{path} "))
+                || sentence.starts_with(&format!("{path}."))
+                || sentence.starts_with(&format!("{path}[")),
+            "{named:?}: {sentence} names {path}"
+        );
+        count += 1;
+    }
+    assert_eq!(count, 38);
 }

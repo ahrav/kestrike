@@ -125,8 +125,8 @@ pub fn check(document: &Value) -> Result<Vec<Text>, Refusal> {
 }
 
 /// `top` returns the first refusal among the conditions on the members of `packages`.
-fn top(packages: Option<&Value>) -> Result<Top<'_>, Refusal> {
-    let whole = packages.and_then(|value| keyed_object(value, &TOP_KEYS));
+fn top(section: Option<&Value>) -> Result<Top<'_>, Refusal> {
+    let whole = section.and_then(|value| keyed_object(value, &TOP_KEYS));
     let whole = whole.ok_or_else(|| malformed("top-level keys"))?;
     let interface = keyed_object(got(whole, "interface"), &INTERFACE_KEYS);
     let interface = interface.ok_or_else(|| malformed("interface keys"))?;
@@ -196,8 +196,8 @@ fn top(packages: Option<&Value>) -> Result<Top<'_>, Refusal> {
     })
 }
 
-fn legs(legs: &Value) -> bool {
-    match legs {
+fn legs(value: &Value) -> bool {
+    match value {
         Value::Null => true,
         Value::Object(words) => {
             keyed(words, &["authority", "coverage"])
@@ -268,13 +268,13 @@ fn package_items(
     need(top.excluded.get_text(name).is_none(), || {
         text!("package ", name, " is also excluded")
     })?;
-    let named = got(package, "injection");
-    let injection = match named {
-        Value::String(named) => Injection::named(named),
+    let given = got(package, "injection");
+    let injection = match given {
+        Value::String(given) => Injection::named(given),
         _ => None,
     };
     let injection = injection
-        .ok_or_else(|| malformed(text!("package ", name, " injection ", python::repr(named))))?;
+        .ok_or_else(|| malformed(text!("package ", name, " injection ", python::repr(given))))?;
     let label = Text::from(injection.label());
     let class = got(package, "class");
     need(python::equal(class, &Value::String(label.clone())), || {
@@ -282,7 +282,7 @@ fn package_items(
             "package ",
             name,
             " labels its ",
-            python::str_of(named),
+            python::str_of(given),
             " injection ",
             python::repr(class),
             ", not ",
@@ -322,7 +322,7 @@ fn package_items(
         Value::Object(authority) => {
             keyed(authority, &["approver", "injection"])
                 && filled_text(got(authority, "approver")).is_some()
-                && python::equal(got(authority, "injection"), named)
+                && python::equal(got(authority, "injection"), given)
         }
         _ => false,
     };
@@ -419,12 +419,9 @@ fn declares(witnesses: &Value, path: &str, injection: Injection) -> Result<bool,
     for line in WITNESS.into_iter().chain([injection.label()]) {
         let prefix = Text::from(format!("observe: {line} "));
         let mut found = false;
-        for (at, witness) in members.iter().enumerate() {
-            let Value::String(witness) = witness else {
-                return Err(fault(format!(
-                    "{path}[{at}] is no text: {}",
-                    shown(witness)
-                )));
+        for (at, entry) in members.iter().enumerate() {
+            let Value::String(witness) = entry else {
+                return Err(fault(format!("{path}[{at}] is no text: {}", shown(entry))));
             };
             if witness.starts_with(&prefix) {
                 found = true;
@@ -438,24 +435,25 @@ fn declares(witnesses: &Value, path: &str, injection: Injection) -> Result<bool,
     Ok(true)
 }
 
-/// `gaps` returns the open items that keep package `name` of the `packages` object of a manifest
-/// uncredited whatever its repeats show, in this order: a missing repeat count, missing legs, the native
-/// class and credit interface with the owners, a missing injection authority, the unbound restoration
-/// record, and the host's unbound custody. The third, fifth and sixth stand in every state. `gaps`
-/// returns a fault where a member it reads is missing, or is no object where it reads one.
-pub fn gaps(packages: &Value, name: &Text) -> Result<Vec<Text>, Refusal> {
-    package_gaps(object(packages, PACKAGES)?, name)
+/// `gaps` returns the open items that keep package `name` of `section`, the `packages` object of a
+/// manifest that [`check`] took, uncredited whatever its repeats show, in this order: a missing repeat
+/// count, missing legs, the native class and credit interface with the owners, a missing injection
+/// authority, the unbound restoration record, and the host's unbound custody. The third, fifth and sixth
+/// stand in every state. `gaps` returns a fault where a member it reads is missing, or is no object where
+/// it reads one.
+pub fn gaps(section: &Value, name: &Text) -> Result<Vec<Text>, Refusal> {
+    package_gaps(object(section, PACKAGES)?, name)
 }
 
-fn package_gaps(p: &Object, name: &Text) -> Result<Vec<Text>, Refusal> {
+fn package_gaps(section: &Object, name: &Text) -> Result<Vec<Text>, Refusal> {
     let packages_path = format!("{PACKAGES}.packages");
-    let packages = object(member(p, "packages", PACKAGES)?, &packages_path)?;
+    let packages = object(member(section, "packages", PACKAGES)?, &packages_path)?;
     let package_path = format!("{packages_path}.{name}");
     let package = packages
         .get_text(name)
         .ok_or_else(|| fault(format!("{package_path} is missing")))?;
     let interface_path = format!("{PACKAGES}.interface");
-    let interface = object(member(p, "interface", PACKAGES)?, &interface_path)?;
+    let interface = object(member(section, "interface", PACKAGES)?, &interface_path)?;
     let mut items = Vec::new();
     if *member(interface, "repeats", &interface_path)? == Value::Null {
         items.push(Text::from("the package interface declares no repeat count"));
@@ -466,7 +464,7 @@ fn package_gaps(p: &Object, name: &Text) -> Result<Vec<Text>, Refusal> {
              recovered under a fixture authority and harness-built coverage earns no credit",
         ));
     }
-    let owner = member(p, "owner", PACKAGES)?;
+    let owner = member(section, "owner", PACKAGES)?;
     items.push(text!(
         "no native class and credit interface: ",
         python::str_of(owner)
@@ -493,6 +491,8 @@ fn package_gaps(p: &Object, name: &Text) -> Result<Vec<Text>, Refusal> {
     Ok(items)
 }
 
+/// `kinds` holds the verdict of each kind, as [`verdicts`](super::verdicts) gives it; `credit` reads its
+/// values alone, so the caller supplies the members of [`KINDS`].
 #[must_use]
 pub fn credit(open: &[Text], reasons: &[Text], kinds: &Object) -> bool {
     let pass = string("pass");
