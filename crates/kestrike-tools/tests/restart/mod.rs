@@ -111,3 +111,7 @@ fn a_relative_directory_takes_no_token() {
     );
     assert!(fs::symlink_metadata("kestrike-tools-relative-start").is_err());
 }
+
+mod writer;
+
+pub(crate) use writer::executable;

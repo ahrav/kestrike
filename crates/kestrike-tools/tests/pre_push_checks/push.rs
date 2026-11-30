@@ -229,33 +229,7 @@ pub fn fresh(parent: &Path, prefix: &str) -> PathBuf {
     }
 }
 
-/// Opening `path` in the writer child keeps the writable descriptor out of the children of other test
-/// threads. `execve` fails with `ETXTBSY` while a child holds `path` open for writing.
-pub fn executable(path: &Path, text: &str) {
-    let mut writer = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the program's writer starts");
-    writer
-        .stdin
-        .take()
-        .expect("the writer's standard input is a pipe")
-        .write_all(text.as_bytes())
-        .expect("the program's text reaches the writer");
-    let written = writer
-        .wait_with_output()
-        .expect("the program's writer is reaped");
-    assert!(
-        written.status.success(),
-        "the program is written: {}: {}",
-        written.status,
-        String::from_utf8_lossy(&written.stderr)
-    );
-}
+pub(crate) use crate::restart::executable;
 
 /// The process umask masks `mode` at creation, so `set_permissions` applies `mode` itself to each
 /// directory `directory` made.

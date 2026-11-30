@@ -1344,9 +1344,8 @@ fn a_checkout_name_with_a_trailing_space_is_kept() {
 }
 
 fn copy_executable(from: &std::path::Path, to: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::copy(from, to).expect("the stand-in is copied");
-    fs::set_permissions(to, fs::Permissions::from_mode(0o755)).expect("the copy is executable");
+    let text = fs::read_to_string(from).expect("the stand-in reads");
+    crate::restart::executable(to, &text);
 }
 
 #[test]

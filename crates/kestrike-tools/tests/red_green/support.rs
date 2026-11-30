@@ -19,7 +19,7 @@ use kestrike_tools::process::INTERRUPT;
 use kestrike_tools::red_green::run::{Facts, run_with};
 use kestrike_tools::temp_dir::{TempDirError, make_temp_dir};
 
-pub use crate::pre_push_checks::push::executable;
+pub(crate) use crate::restart::executable;
 
 use super::standins;
 use crate::restart::{role_needs_its_token, shell_token, started_by_shell};

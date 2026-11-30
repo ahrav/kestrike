@@ -370,8 +370,8 @@ fn a_program_with_no_interpreter_line_starts_only_through_execvp() {
         } else {
             body.to_owned()
         };
-        let program = scratch.file("program", text.as_bytes());
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).expect("it runs");
+        let program = scratch.path().join("program");
+        crate::restart::executable(&program, &text);
         let first = if bare {
             OsString::from("program")
         } else {

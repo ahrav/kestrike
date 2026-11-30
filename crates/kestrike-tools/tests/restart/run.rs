@@ -210,14 +210,11 @@ fn with_shell_token(case: &str, variables: &[&str], token: &str) -> Ran {
 }
 
 pub(crate) fn wrapper_starts_its_role(wrapper: impl FnOnce(&Path) -> String, sentence: &str) {
-    use std::os::unix::fs::PermissionsExt;
     let scratch = Removed::new("wrapper");
     let starts = scratch.0.join("it's a \\ \"dir");
     fs::create_dir(&starts).expect("the directory is made");
     let file = starts.join("stand-in");
-    fs::write(&file, wrapper(&starts)).expect("the wrapper is written");
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o700))
-        .expect("the wrapper is made executable");
+    super::writer::executable(&file, &wrapper(&starts));
     let mut command = Command::new(&file);
     command.env_clear().env("TMPDIR", std::env::temp_dir());
     bound_the_chain();
@@ -346,27 +343,7 @@ pub(crate) fn bounded(mut command: Command, limit: Duration) -> Output {
     }
 }
 
-/// `waitable` rejects a `SIGCHLD` action with handler `SIG_IGN` or flag `SA_NOCLDWAIT` because the
-/// kernel reaps children on exit in either case.
-pub(crate) fn waitable() -> Result<(), String> {
-    // SAFETY: all-zero bytes are a valid `sigaction`. With a null new action, `sigaction` preserves
-    // the installed action and copies it into `current`, a local owned by the block.
-    let current = unsafe {
-        let mut current: libc::sigaction = std::mem::zeroed();
-        if libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut current) != 0 {
-            let error = std::io::Error::last_os_error();
-            return Err(format!("the action of SIGCHLD cannot be read: {error}"));
-        }
-        current
-    };
-    if current.sa_sigaction == libc::SIG_IGN {
-        Err("SIGCHLD is ignored, so the kernel reaps the child".to_owned())
-    } else if current.sa_flags & libc::SA_NOCLDWAIT != 0 {
-        Err("SIGCHLD carries SA_NOCLDWAIT, so the kernel reaps the child".to_owned())
-    } else {
-        Ok(())
-    }
-}
+pub(crate) use super::writer::waitable;
 
 #[test]
 fn a_start_s_directory_holds_the_token_until_it_is_claimed_and_goes_on_drop() {
