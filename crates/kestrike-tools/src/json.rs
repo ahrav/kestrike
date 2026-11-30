@@ -11,7 +11,8 @@
 //! The strict read also refuses the three constants and a fractional number whose decimal value is not
 //! the shortest form of a finite double, so each float it reads stands for the decimal the text spells.
 //! The reader refuses nesting past [`MAX_DEPTH`] and an integer
-//! token of more than [`MAX_INTEGER_DIGITS`] digits. The compact writers write non-finite floats as `NaN`,
+//! token of more than [`MAX_INTEGER_DIGITS`] digits. It keeps the containers it has entered on the heap, so
+//! the stack it uses is the same for every nesting it takes. The compact writers write non-finite floats as `NaN`,
 //! `Infinity` and `-Infinity`, which strict JSON readers refuse.
 //! [`indented_in_order`] and [`indented_unescaped`] write non-finite floats as `NaN`, `Infinity` and
 //! `-Infinity`. [`indented`] returns `Err(NonFinite)` for these values.

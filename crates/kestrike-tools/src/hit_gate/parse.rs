@@ -11,9 +11,8 @@ const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
 /// `data`, the byte order mark included. A number with a fraction or an exponent stands as the float
 /// nearest its exact decimal value, whatever the count of its digits and the size of its exponent.
 ///
-/// The reader recurses once for each level of nesting, so the stack the parse uses grows with the
-/// input's nesting, and a thread with a small stack can run out of it before the refusal past
-/// [`json::MAX_DEPTH`] levels.
+/// The reader keeps its open containers on the heap, so the stack the parse uses stays the same
+/// whatever the input's nesting, and the reader refuses inputs nested past [`json::MAX_DEPTH`] levels.
 ///
 /// # Errors
 ///
