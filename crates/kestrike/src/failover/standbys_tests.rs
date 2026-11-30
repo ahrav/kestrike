@@ -1019,4 +1019,12 @@ fn a_single_reach_record_needs_no_standby_and_no_fresh_host() {
     }
     let shared = shard_record(1, 11, None);
     assert_eq!(need(&shared, |h| h == host(11)), Some(Need::Fresh));
+    let active = ShardRecord {
+        active: volume.volume,
+        ..shared
+    };
+    assert_eq!(
+        need_of(&active, &volume, |h| h == host(11)),
+        Some(Need::Fresh)
+    );
 }

@@ -320,7 +320,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::ShardRecord,
             (
                 u32::from(records::SHARD_VERSION),
-                u32::from(records::REACH_VERSION),
+                u32::from(records::SINGLE_REACH_VERSION),
             ),
         ),
         (

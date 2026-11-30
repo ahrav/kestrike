@@ -2904,8 +2904,8 @@ fn immutable_manifest_fields_refuse_before_any_request() {
     assert_eq!(store.0.borrow().commit_count(&key), commits + 1);
 }
 
-/// The longest `Shared` shard record, which names a standby, and the maximal volume record commit; a successor of the full
-/// chain that drops its oldest suffix to append a fifth refuses with `Ancestry` before any request and keeps the
+/// The longest `Shared` shard record, which names a standby, and the maximal volume record commit; a successor of
+/// the full chain that drops its oldest suffix to append a fifth refuses with `Ancestry` before any request and keeps the
 /// stored record; and a store whose limit is one byte short of the shard record rejects the write.
 #[test]
 fn records_at_their_caps_commit_under_the_item_limit() {
@@ -4621,7 +4621,7 @@ fn single_reach(reach: crate::failover::records::Reach) -> ShardRecord {
 #[test]
 fn a_plain_replace_of_reach_label_or_binding_refuses_tenure_before_any_request() {
     use crate::failover::attachments::InstanceId;
-    use crate::failover::records::{Label, LabelState, Reach, TenureBinding};
+    use crate::failover::records::{Execution, FormatId, Label, LabelState, Reach, TenureBinding};
     let key = Key::Shard(shard());
     for reach in [Reach::Instance, Reach::Attached] {
         let store = Shared::new();
@@ -4633,11 +4633,11 @@ fn a_plain_replace_of_reach_label_or_binding_refuses_tenure_before_any_request()
         let commits = store.0.borrow().commit_count(&key);
         let label = Label {
             state: LabelState::Pending,
-            id: [7; 16],
+            id: FormatId::new([7; 16]),
         };
         let binding = TenureBinding {
             instance: InstanceId::new("i-0123456789abcdef0").unwrap(),
-            execution: [9; 8],
+            execution: Execution::new([9; 8]),
         };
         let changed = [
             ShardRecord {
@@ -4664,11 +4664,18 @@ fn a_plain_replace_of_reach_label_or_binding_refuses_tenure_before_any_request()
             );
         }
         assert_eq!(store.0.borrow().commit_count(&key), commits);
+        crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
+            label: Some(label),
+            binding: Some(binding),
+            ..record
+        });
+        let mut owner = client(&store);
+        let read = owner.read::<ShardRecord>(key).unwrap();
         let bumped = owner.bump(&read).unwrap();
         let kept = *bumped.committed().value();
         assert_eq!(
             (kept.reach, kept.label, kept.binding, kept.attempts),
-            (reach, None, None, 1)
+            (reach, Some(label), Some(binding), 1)
         );
     }
 }
@@ -4677,7 +4684,7 @@ fn a_plain_replace_of_reach_label_or_binding_refuses_tenure_before_any_request()
 /// the create before any request.
 #[test]
 fn a_record_with_no_encoding_refuses_its_codec_error_before_any_request() {
-    use crate::failover::records::{Label, LabelState, Reach};
+    use crate::failover::records::{Execution, FormatId, Label, LabelState, Reach, TenureBinding};
     let key = Key::Shard(shard());
     let designated = ShardRecord {
         standby: Some(Host::new(SPARE).unwrap()),
@@ -4690,11 +4697,18 @@ fn a_record_with_no_encoding_refuses_its_codec_error_before_any_request() {
     let labelled = ShardRecord {
         label: Some(Label {
             state: LabelState::Committed,
-            id: [3; 16],
+            id: FormatId::new([3; 16]),
         }),
         ..single_reach(Reach::Shared)
     };
-    for value in [designated, spared, labelled] {
+    let bound = ShardRecord {
+        binding: Some(TenureBinding {
+            instance: crate::failover::attachments::InstanceId::new("i-0123456789abcdef0").unwrap(),
+            execution: Execution::new([4; 8]),
+        }),
+        ..single_reach(Reach::Shared)
+    };
+    for value in [designated, spared, labelled, bound] {
         let store = Shared::new();
         store.schedule(Arm::Unavailable);
         assert_eq!(

@@ -2,7 +2,7 @@ mod actuate;
 mod charge;
 pub(crate) mod config;
 pub(crate) mod deploy;
-pub(crate) mod detach_guard;
+mod detach_guard;
 pub(crate) mod directory;
 mod evidence;
 mod fresh_first;

@@ -17,7 +17,8 @@
 //! - SINGLE-REACH-ONE-HOST: [`Reconciler::reserve`], [`Reconciler::designate`], [`Reconciler::add_spare`] and
 //!   [`Reconciler::replacement`] return [`ReconcileError::SingleReach`] directly behind their shard read,
 //!   [`enroll_standby`] and [`Reconciler::record_standby`] at their first shard read, and the flip read of
-//!   [`Reconciler::flip`] and [`Reconciler::flip_for`] on the read its caller checked, for a shard record of
+//!   [`Reconciler::flip`], [`Reconciler::flip_to`] and [`Reconciler::flip_for`] on the read its caller checked, for
+//!   a shard record of
 //!   `Instance` or `Attached` reach, each before any write.
 //! - END-RECORDED-FIRST: the end write precedes every other effect on the attach it ends. [`Reconciler::end_attach`]
 //!   ends only an attach of a host the shard record names neither owner nor standby at `E > 0`, keeps its pair
@@ -409,7 +410,7 @@ pub enum StandbyRefusal {
 ///
 /// # Errors
 ///
-/// In check order: `Records`, `Tenure`, `Enrollment(Unattached)`, `Binding` for a live attach entry bound to an
+/// In check order: `Records`, `SingleReach`, `Tenure`, `Enrollment(Unattached)`, `Binding` for a live attach entry bound to an
 /// instance other than the holder's, `Enrollment(Full)`, `Enrollment(Key)` for an unenrolled host whose key lookup
 /// returns `None`, `Enrollment(Shared)` for an unenrolled host whose derived key a recorded pair holds, `Persist`,
 /// `Binding` for a persisted record whose instance or volume differs from the holder's, the other `Enrollment`
@@ -1924,9 +1925,10 @@ fn standby_tenure(tenure: &ShardRecord, volume: VolumeId, host: Host) -> bool {
 
 /// Returns [`ReconcileError::SingleReach`] for a record of `Instance` or `Attached` reach.
 fn shared(record: &ShardRecord) -> Result<(), ReconcileError> {
-    (record.reach == Reach::Shared)
-        .then_some(())
-        .ok_or(ReconcileError::SingleReach)
+    match record.reach {
+        Reach::Shared => Ok(()),
+        Reach::Instance | Reach::Attached => Err(ReconcileError::SingleReach),
+    }
 }
 
 /// `standby_successor` builds a candidate successor to `held` for a standby attach of `host` at `era`. Each live
@@ -2024,8 +2026,9 @@ pub(crate) fn bindings_hold(held: &VolumeRecord) -> bool {
 
 /// What the shard record `tenure` and the volume record `held` decide of [`enroll_standby`]'s precondition for
 /// `host` with no further read: STANDBY-TENURE, and a reservable volume record that holds the owner's pair. When
-/// this is false, `enroll_standby` over the same two records refuses [`StandbyRefusal::Tenure`] after its volume
-/// read and its shard read, before `persist`. When it is true, the fence of coverage page 0 decides.
+/// this is false, `enroll_standby` over the same two records refuses [`StandbyRefusal::Tenure`], or
+/// [`StandbyRefusal::SingleReach`] for a record of `Instance` or `Attached` reach, after its volume read and its
+/// shard read, before `persist`. When it is true, the fence of coverage page 0 decides.
 pub(crate) fn records_admit_standby(tenure: &ShardRecord, held: &VolumeRecord, host: Host) -> bool {
     standby_tenure(tenure, held.volume, host) && owner_recorded(held, tenure)
 }

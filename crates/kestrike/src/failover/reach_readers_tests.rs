@@ -2,8 +2,7 @@
 //! `Reach::Attached`, `records::Reach` or `failover::Reach` only under the bind, storage device, failover, host and
 //! soak modules of `crates/kestrike/src`, so code differs by reach in those five modules alone.
 
-use crate::failover::zone_loop::tests::detach_guard::{test_source, workspace};
-use crate::oracle::guard_tests::tokens;
+use crate::oracle::guard_tests::{test_source, tokens, workspace};
 
 const READERS: [&str; 5] = [
     "crates/kestrike/src/bind/",
@@ -38,7 +37,7 @@ fn readers(sources: &[(String, String)]) -> Vec<String> {
 }
 
 #[test]
-fn reach_is_read_only_under_the_five_reader_modules() {
+fn reach_tokens_appear_only_under_the_five_reader_modules() {
     let sources = workspace();
     let records = "crates/kestrike/src/failover/records.rs";
     assert!(
@@ -65,6 +64,12 @@ fn reach_is_read_only_under_the_five_reader_modules() {
     ] {
         assert_eq!(readers(&plant(read)), [planted], "{read}");
     }
+    let grouped = "use crate::failover::records::{Reach, ShardRecord}; fn f(r: &ShardRecord) -> Reach { r.reach }";
+    assert_eq!(
+        readers(&plant(grouped)),
+        Vec::<String>::new(),
+        "a grouped import names no token the rule reads"
+    );
     for unread in [
         "// Reach::Shared in prose",
         "fn f() -> &'static str { \"Reach::Attached\" }",

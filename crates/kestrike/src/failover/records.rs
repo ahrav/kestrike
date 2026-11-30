@@ -10,7 +10,7 @@
 //! writes it only for a record that names a standby, so a format-2 reader reads every record without one.
 //!
 //! Shard format 4 is the format-3 layout followed by a reach byte, the label's state byte and format ID, and the
-//! binding's instance field and execution bytes: [`REACH_LEN`] bytes. The encoder writes format 4 for a record whose
+//! binding's instance field and execution bytes: [`SINGLE_REACH_LEN`] bytes. The encoder writes format 4 for a record whose
 //! reach is [`Reach::Instance`] or [`Reach::Attached`], and the decoder reads formats 2 and 3 as [`Reach::Shared`]
 //! with both label and binding unset. The format-4 decoder returns `Field` for a spare or a nonzero standby.
 //!
@@ -80,7 +80,7 @@
 //!   pairs, each naming a retained attach or ended entry of its host, at most [`MAX_EVENTS`] events, each of era
 //!   [`MIN_ERA`] or later, numbered in increasing order below the next sequence number, with an instance only on an
 //!   attach, ended or gone entry, and a fence that is zero or an activated session. The encoded shard record
-//!   occupies at most [`REACH_LEN`] bytes, a [`Reach::Shared`] record at most [`SHARD_MAX`], and the encoded volume
+//!   occupies at most [`SINGLE_REACH_LEN`] bytes, a [`Reach::Shared`] record at most [`SHARD_MAX`], and the encoded volume
 //!   record at most [`VOLUME_MAX`] bytes.
 //! - PREFIX-FLOOR: a layout [`Layout::check_floor`] admits records at least [`MIN_SLOTS`] slots of exactly
 //!   `1 + ⌈N_max / q⌉` units and a prefix of at least `9 + K·S` units: [`ROOT_UNITS`] for the root blocks, one for
@@ -406,14 +406,40 @@ pub enum LabelState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Label {
     pub state: LabelState,
-    pub id: [u8; LABEL_ID],
+    pub id: FormatId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FormatId([u8; LABEL_ID]);
+
+impl FormatId {
+    pub const fn new(bytes: [u8; LABEL_ID]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn bytes(self) -> [u8; LABEL_ID] {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Execution([u8; EXECUTION]);
+
+impl Execution {
+    pub const fn new(bytes: [u8; EXECUTION]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn bytes(self) -> [u8; EXECUTION] {
+        self.0
+    }
 }
 
 /// The instance and the execution incarnation a single-reach tenure runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TenureBinding {
     pub instance: InstanceId,
-    pub execution: [u8; EXECUTION],
+    pub execution: Execution,
 }
 
 /// A volume's lifecycle state, in the order a volume moves through them.
@@ -668,7 +694,7 @@ pub struct CoveragePage {
 
 pub(crate) const SHARD_VERSION: u16 = 2;
 pub(crate) const STANDBY_VERSION: u16 = 3;
-pub(crate) const REACH_VERSION: u16 = 4;
+pub(crate) const SINGLE_REACH_VERSION: u16 = 4;
 pub(crate) const VOLUME_VERSION: u16 = 2;
 pub(crate) const ENTRY_VERSION: u16 = 3;
 pub(crate) const PAGE_VERSION: u16 = 1;
@@ -683,13 +709,13 @@ pub const SHARD_LEN: usize =
     HEAD + 8 + VOLUME + 12 + 1 + VOLUME + 8 + 1 + CHECKPOINT + 8 + 6 + 16 + ANCESTRY;
 /// A format-3 shard record's encoded length, 267 bytes: format 2 and the standby host.
 pub const SHARD_MAX: usize = SHARD_LEN + 8;
-const LABEL_ID: usize = 16;
-const EXECUTION: usize = 8;
+pub const LABEL_ID: usize = 16;
+pub const EXECUTION: usize = 8;
 const BINDING: usize = INSTANCE_FIELD + EXECUTION;
 /// A format-4 shard record's encoded length, 313 bytes: format 3, the reach byte, the label and the binding.
-pub const REACH_LEN: usize = SHARD_MAX + 1 + 1 + LABEL_ID + BINDING;
+pub const SINGLE_REACH_LEN: usize = SHARD_MAX + 1 + 1 + LABEL_ID + BINDING;
 
-const _: () = assert!(SHARD_LEN == 259 && SHARD_MAX == 267 && REACH_LEN == 313);
+const _: () = assert!(SHARD_LEN == 259 && SHARD_MAX == 267 && SINGLE_REACH_LEN == 313);
 const VOLUME_FIXED: usize = HEAD + VOLUME + 4 + 20 + 15;
 const PAIR: usize = 36;
 const EVENT: usize = 13;
@@ -803,7 +829,10 @@ impl<'a> Reader<'a> {
     fn label(&mut self) -> Result<Option<Label>, CodecError> {
         let (state, id) = (self.pick(&LABEL_STATES)?, self.take::<LABEL_ID>()?);
         match state {
-            Some(state) => Ok(Some(Label { state, id })),
+            Some(state) => Ok(Some(Label {
+                state,
+                id: FormatId::new(id),
+            })),
             None if id == [0; LABEL_ID] => Ok(None),
             None => Err(CodecError::Flag),
         }
@@ -823,7 +852,7 @@ impl<'a> Reader<'a> {
                 .map(|instance| {
                     Some(TenureBinding {
                         instance,
-                        execution,
+                        execution: Execution::new(execution),
                     })
                 })
                 .ok_or(CodecError::Field),
@@ -976,12 +1005,12 @@ pub(crate) fn put_checkpoint(out: &mut impl Sink, checkpoint: Option<NamedCheckp
 
 fn put_label(out: &mut impl Sink, label: Option<Label>) {
     out.put([index(&LABEL_STATES, &label.map(|label| label.state))]);
-    out.put(label.map_or([0; LABEL_ID], |label| label.id));
+    out.put(label.map_or([0; LABEL_ID], |label| label.id.bytes()));
 }
 
 fn put_binding(out: &mut impl Sink, binding: Option<TenureBinding>) {
     out.put(binding.map_or([0; INSTANCE_FIELD], |binding| binding.instance.field()));
-    out.put(binding.map_or([0; EXECUTION], |binding| binding.execution));
+    out.put(binding.map_or([0; EXECUTION], |binding| binding.execution.bytes()));
 }
 
 fn put_ancestry(out: &mut impl Sink, ancestry: &Ancestry) {
@@ -1029,13 +1058,13 @@ const LABEL_STATES: [Option<LabelState>; 3] =
 
 impl Record for ShardRecord {
     fn encode(&self) -> Vec<u8> {
-        let mut out = [0; REACH_LEN];
+        let mut out = [0; SINGLE_REACH_LEN];
         let mut w = Writer(&mut out);
         w.put(*b"SHRD");
         let (version, len) = match (self.reach, self.standby) {
             (Reach::Shared, None) => (SHARD_VERSION, SHARD_LEN),
             (Reach::Shared, Some(_)) => (STANDBY_VERSION, SHARD_MAX),
-            (Reach::Instance | Reach::Attached, _) => (REACH_VERSION, REACH_LEN),
+            (Reach::Instance | Reach::Attached, _) => (SINGLE_REACH_VERSION, SINGLE_REACH_LEN),
         };
         w.put(version.to_be_bytes());
         w.put(self.shard.get().to_be_bytes());
@@ -1063,12 +1092,12 @@ impl Record for ShardRecord {
 
     /// The length selects the format: [`SHARD_LEN`] bytes decode as format 2 and [`SHARD_MAX`] as format 3, whose
     /// standby host is nonzero and other than the owner, both as [`Reach::Shared`] with no label and no binding, and
-    /// [`REACH_LEN`] as format 4, whose spare is absent, whose standby is zero and whose reach byte is 1 or 2.
+    /// [`SINGLE_REACH_LEN`] as format 4, whose spare is absent, whose standby is zero and whose reach byte is 1 or 2.
     fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
         let version = match bytes.len() {
             SHARD_LEN => SHARD_VERSION,
             SHARD_MAX => STANDBY_VERSION,
-            REACH_LEN => REACH_VERSION,
+            SINGLE_REACH_LEN => SINGLE_REACH_VERSION,
             _ => return Err(CodecError::Length),
         };
         let mut r = Reader::open(bytes, b"SHRD", version)?;
@@ -1082,8 +1111,7 @@ impl Record for ShardRecord {
             return Err(CodecError::Field);
         }
         let spare = r.spare(active_field)?;
-        let single = version == REACH_VERSION;
-        if single && spare.is_some() {
+        if version == SINGLE_REACH_VERSION && spare.is_some() {
             return Err(CodecError::Field);
         }
         let checkpoint = r.checkpoint()?;
@@ -1095,22 +1123,22 @@ impl Record for ShardRecord {
         let page_cap = NonZeroU32::new(r.u32()?).ok_or(CodecError::Field)?;
         let namespace = Namespace::new(r.take()?).ok_or(CodecError::Field)?;
         let ancestry = r.ancestry(raw_generation, attempts, cut)?;
-        let standby = match version {
-            SHARD_VERSION => None,
-            STANDBY_VERSION => Some(r.host()?),
-            _ if r.u64()? == 0 => None,
-            _ => return Err(CodecError::Field),
+        let (standby, reach, label, binding) = match version {
+            SHARD_VERSION => (None, Reach::Shared, None, None),
+            STANDBY_VERSION => (Some(r.host()?), Reach::Shared, None, None),
+            _ => {
+                if r.u64()? != 0 {
+                    return Err(CodecError::Field);
+                }
+                match r.pick(&REACHES)? {
+                    Reach::Shared => return Err(CodecError::Flag),
+                    reach => (None, reach, r.label()?, r.binding()?),
+                }
+            }
         };
         if standby == Some(owner) {
             return Err(CodecError::Field);
         }
-        let (reach, label, binding) = match single {
-            true => match r.pick(&REACHES)? {
-                Reach::Shared => return Err(CodecError::Flag),
-                reach => (reach, r.label()?, r.binding()?),
-            },
-            false => (Reach::Shared, None, None),
-        };
         Ok(Self {
             shard,
             generation,

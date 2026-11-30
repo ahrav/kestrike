@@ -4,31 +4,19 @@
 //! plans the replacement and writes its receipt.
 
 use crate::failover::loss::Phase;
-use crate::failover::records::{Reach, Record, ShardRecord};
+use crate::failover::records::{Reach, ShardRecord};
 use crate::failover::standbys::{Attach, Census, Population};
 use crate::failover::zone_loop::evidence::{VolumeJudgement, loss_run};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::status::ShardState;
-use crate::storage::store::sim::Shared;
-use crate::storage::store::{Key, Outcome, Store, Write};
+use crate::host::duties::tests::rewrite;
+use crate::storage::store::Key;
 
 use super::actuate::Cell;
 use super::observe::{ZONE, error, id, owner_of, volume};
 
 const HOSTS: u64 = 6;
 const TICKS: usize = 40;
-
-fn restate(store: &Shared, reach: Reach) {
-    let key = Key::Shard(id(1));
-    let held = store.0.borrow().current(&key).cloned().unwrap();
-    let read = ShardRecord::decode(&held.value).unwrap();
-    let write = Write::Exact {
-        expect: held.version,
-        value: ShardRecord { reach, ..read }.encode(),
-    };
-    let mut raw = store.clone();
-    assert!(matches!(raw.write(&key, &write), Outcome::Committed(_)));
-}
 
 fn keys(cell: &Cell) -> Vec<Key> {
     let record = cell.shard(1);
@@ -81,7 +69,10 @@ fn judgement(survey: &Survey) -> VolumeJudgement {
 
 fn lost_owner(reach: Reach, unlisted: bool) -> Cell {
     let mut cell = Cell::new(HOSTS, 1);
-    restate(cell.store(), reach);
+    rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
+        reach,
+        ..record
+    });
     assert_eq!(cell.shard(1).reach, reach);
     cell.lose(owner_of(1, HOSTS).get());
     match unlisted {
@@ -190,4 +181,37 @@ fn negative_control_a_planted_census_entry_trips_the_store_check() {
         Vec::<Key>::new(),
         "a single-reach shard takes no census entry"
     );
+}
+
+fn states(surveys: &[Survey]) -> Vec<ShardState> {
+    let row = |survey: &Survey| {
+        survey
+            .plan
+            .shards
+            .iter()
+            .find(|plan| plan.shard == id(1))
+            .map(|row| row.state)
+    };
+    surveys.iter().filter_map(row).collect()
+}
+
+#[test]
+fn an_unlisted_volume_leaves_a_shared_shard_its_fresh_need_and_a_single_reach_shard_none() {
+    let mut shared = lost_owner(Reach::Shared, true);
+    let (surveys, _) = run(&mut shared);
+    assert!(
+        states(&surveys).contains(&ShardState::NoCandidate),
+        "{:?}",
+        states(&surveys)
+    );
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut single = lost_owner(reach, true);
+        let (surveys, _) = run(&mut single);
+        let seen = states(&surveys);
+        assert!(
+            seen.iter()
+                .all(|state| *state == ShardState::StandbyUnknown),
+            "{reach:?}: {seen:?}"
+        );
+    }
 }

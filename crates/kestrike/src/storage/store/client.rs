@@ -918,8 +918,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// # Errors
     ///
     /// [`StoreError::Stale`] with [`Stale::Target`] before any request when `read` holds another `(g, owner, E)`
-    /// than `target`, holds `E = 0` or names `standby` as owner; otherwise the errors of [`Client::replace`] after its
-    /// request.
+    /// than `target`, holds `E = 0` or names `standby` as owner; [`StoreError::Codec`] before any request when the
+    /// designated record has no encoding, as for a record of `Instance` or `Attached` reach; otherwise the errors of
+    /// [`Client::replace`] after its request.
     pub(crate) fn designate(
         &mut self,
         read: &Read<ShardRecord>,

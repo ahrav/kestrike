@@ -205,7 +205,7 @@ impl FormatSet {
             Family::ShardRecord => Versions {
                 reads: (
                     version(records::SHARD_VERSION),
-                    version(records::REACH_VERSION),
+                    version(records::SINGLE_REACH_VERSION),
                 ),
                 writes: (
                     version(records::SHARD_VERSION),

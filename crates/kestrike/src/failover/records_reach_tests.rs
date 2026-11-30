@@ -25,7 +25,7 @@ fn single(reach: Reach, label: Option<Label>, binding: Option<TenureBinding>) ->
 fn labels() -> [Option<Label>; 3] {
     let label = |state| Label {
         state,
-        id: [0x5a; LABEL_ID],
+        id: FormatId::new([0x5a; LABEL_ID]),
     };
     [
         None,
@@ -37,7 +37,7 @@ fn labels() -> [Option<Label>; 3] {
 fn bindings() -> [Option<TenureBinding>; 2] {
     let binding = TenureBinding {
         instance: instance(),
-        execution: [0xc3; EXECUTION],
+        execution: Execution::new([0xc3; EXECUTION]),
     };
     [None, Some(binding)]
 }
@@ -63,13 +63,17 @@ fn expected(record: &ShardRecord) -> Vec<u8> {
         Some(LabelState::Pending) => 1,
         Some(LabelState::Committed) => 2,
     });
-    bytes.extend(record.label.map_or([0; LABEL_ID], |label| label.id));
+    bytes.extend(record.label.map_or([0; LABEL_ID], |label| label.id.bytes()));
     bytes.extend(
         record
             .binding
             .map_or([0; INSTANCE_FIELD], |b| b.instance.field()),
     );
-    bytes.extend(record.binding.map_or([0; EXECUTION], |b| b.execution));
+    bytes.extend(
+        record
+            .binding
+            .map_or([0; EXECUTION], |b| b.execution.bytes()),
+    );
     bytes
 }
 
@@ -80,7 +84,7 @@ fn a_single_reach_record_encodes_format_4_and_round_trips_for_both_reach_values(
             for binding in bindings() {
                 let record = single(reach, label, binding);
                 let bytes = record.encode();
-                assert_eq!((bytes.len(), REACH_LEN), (313, 313));
+                assert_eq!((bytes.len(), SINGLE_REACH_LEN), (313, 313));
                 assert_eq!(bytes, expected(&record), "{reach:?} {label:?} {binding:?}");
                 assert_eq!(ShardRecord::decode(&bytes), Ok(record));
             }
@@ -169,7 +173,7 @@ fn format_4_decoding_refuses_each_malformed_part() {
         assert_eq!(decoded, Err(error), "{why}");
     }
     let bytes = bound.encode();
-    for len in [REACH_LEN - 1, REACH_LEN + 1] {
+    for len in [SINGLE_REACH_LEN - 1, SINGLE_REACH_LEN + 1] {
         let mut resized = bytes.clone();
         resized.resize(len, 0);
         assert_eq!(
@@ -201,7 +205,7 @@ fn names_no_second_host(decode: impl Fn(&[u8]) -> Result<ShardRecord, CodecError
         };
         for (part, record) in [("spare", spared), ("standby", standby)] {
             let bytes = record.encode();
-            assert_eq!(bytes.len(), REACH_LEN);
+            assert_eq!(bytes.len(), SINGLE_REACH_LEN);
             assert_eq!(
                 decode(&bytes),
                 Err(CodecError::Field),
@@ -216,14 +220,21 @@ fn a_format_4_record_that_names_a_spare_or_a_standby_refuses_field() {
     names_no_second_host(ShardRecord::decode);
 }
 
-/// Negative control for the decoder's rule: a decoder that reads the spare and standby parts as absent admits the
-/// designated records.
 #[test]
-#[should_panic(expected = "a format-4 record that names a spare refuses")]
-fn negative_control_a_decoder_without_the_spare_and_standby_rule_admits_a_designated_record() {
+#[should_panic(expected = "a format-4 record that names a spare refuses\n  left: Ok(ShardRecord")]
+fn negative_control_a_decoder_without_the_spare_rule_admits_a_record_that_names_a_spare() {
     names_no_second_host(|bytes| {
         let mut cleared = bytes.to_vec();
         cleared[SPARE].fill(0);
+        ShardRecord::decode(&cleared)
+    });
+}
+
+#[test]
+#[should_panic(expected = "a format-4 record that names a standby refuses\n  left: Ok(ShardRecord")]
+fn negative_control_a_decoder_without_the_standby_rule_admits_a_record_that_names_a_standby() {
+    names_no_second_host(|bytes| {
+        let mut cleared = bytes.to_vec();
         cleared[SHARD_LEN..SHARD_MAX].fill(0);
         ShardRecord::decode(&cleared)
     });
@@ -269,4 +280,47 @@ fn a_reach_label_or_binding_change_breaks_the_tenure_rule() {
         );
     }
     assert_eq!(prior.succeeds(&prior), Ok(()));
+}
+
+const SINGLE_REACH_GOLDEN: &str = concat!(
+    "53485244",
+    "0004",
+    "00000007",
+    "00000003",
+    "06",
+    "766f6c2d3061",
+    "000000000000000000000000000000",
+    "000000000000000b",
+    "00000005",
+    "00",
+    "00000000000000000000000000000000000000000000",
+    "0000000000000000",
+    "01",
+    "00000002",
+    "000000030000000a",
+    "00000009",
+    "00000028",
+    "0000000000000064",
+    "0004",
+    "00010000",
+    "11111111111111111111111111111111",
+    "02",
+    "0000000300000008000000000000005a000000000000008c000000000000008c",
+    "000000030000000a000000000000008c000000000000009600000000000000a0",
+    "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "0000000000000000",
+    "02",
+    "02",
+    "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+    "13",
+    "692d3031323334353637383961626364656630",
+    "c3c3c3c3c3c3c3c3",
+);
+
+#[test]
+fn a_format_4_record_encodes_its_golden_bytes() {
+    let record = single(Reach::Attached, labels()[2], bindings()[1]);
+    let golden = SINGLE_REACH_GOLDEN;
+    assert_eq!(hex(&record.encode()), golden);
+    assert_eq!(ShardRecord::decode(&unhex(golden)), Ok(record));
 }

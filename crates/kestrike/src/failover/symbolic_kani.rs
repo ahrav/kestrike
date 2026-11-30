@@ -9,8 +9,8 @@ pub(super) mod values {
 
     use super::super::attachments::InstanceId;
     use super::super::records::{
-        Ancestry, Host, Label, LabelState, MAX_CHAIN, NamedCheckpoint, Namespace, Reach,
-        ShardRecord, Suffix, TenureBinding, VolumeId,
+        Ancestry, Execution, FormatId, Host, Label, LabelState, MAX_CHAIN, NamedCheckpoint,
+        Namespace, Reach, ShardRecord, Suffix, TenureBinding, VolumeId,
     };
     use super::super::retire::Target;
     use crate::net::ownership::{Shard, ShardGeneration};
@@ -119,14 +119,14 @@ pub(super) mod values {
         };
         Label {
             state,
-            id: kani::any(),
+            id: FormatId::new(kani::any()),
         }
     }
 
     fn binding() -> TenureBinding {
         TenureBinding {
             instance: InstanceId::new("i-0123456789abcdef0").unwrap(),
-            execution: kani::any(),
+            execution: Execution::new(kani::any()),
         }
     }
 }

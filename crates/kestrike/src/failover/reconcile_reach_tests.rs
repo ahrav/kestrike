@@ -1,32 +1,31 @@
 //! The guarded entries over a shard record of `Instance` or `Attached` reach, at `E = 0` and `E = 2`: each of
 //! `reserve`, `designate`, `add_spare`, `replacement`, `enroll_standby`, `record_standby`, `flip` and `flip_for`
-//! returns `SingleReach` with the store's commit count unchanged. The same fixture at `Shared` reach returns no
-//! `SingleReach` from any of them, and its flip commits.
+//! returns `SingleReach` behind its shard read, with no write request and the store's commits unchanged. The same
+//! fixture at `Shared` reach returns each entry's own answer past the guard.
 
 use super::*;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::{StandbyRefusal, enroll_standby};
-use crate::failover::records::Reach;
-use crate::storage::store::{Store, Write};
+use crate::failover::reconcile::{StandbyRefusal, enroll_standby, records_admit_standby};
+use crate::failover::records::{Enrollment, Execution, FormatId, Reach};
+use crate::failover::takeover::tests::rewrite;
+use crate::storage::store::sim::{Recorder, Request};
 
 const SINGLE: [Reach; 2] = [Reach::Instance, Reach::Attached];
+
+const ENTRIES: [&str; 8] = [
+    "reserve",
+    "designate",
+    "add_spare",
+    "replacement",
+    "enroll_standby",
+    "record_standby",
+    "flip",
+    "flip_for",
+];
 
 fn all_commits(store: &Shared) -> usize {
     let held = store.0.borrow();
     held.keys().map(|key| held.commit_count(key)).sum()
-}
-
-fn restate(store: &Shared, reach: Reach) {
-    let key = Key::Shard(sid());
-    let held = store.0.borrow().current(&key).cloned().unwrap();
-    let read = ShardRecord::decode(&held.value).unwrap();
-    let value = ShardRecord { reach, ..read }.encode();
-    let write = Write::Exact {
-        expect: held.version,
-        value,
-    };
-    let mut raw = store.clone();
-    assert!(matches!(raw.write(&key, &write), Outcome::Committed(_)));
 }
 
 struct Inputs {
@@ -46,7 +45,7 @@ fn fixture(reach: Reach, attempts: u32) -> (Shared, Inputs) {
         bump(&store);
     }
     let attached = attach(&mut reconciler(&store), vol("vol-0b"), SPARE);
-    restate(&store, reach);
+    rewrite(&store, |record| ShardRecord { reach, ..record });
     let stored = shard_held(&store);
     assert_eq!((stored.reach, stored.attempts), (reach, attempts));
     let active = stored.active;
@@ -70,7 +69,7 @@ fn fixture(reach: Reach, attempts: u32) -> (Shared, Inputs) {
     (store, inputs)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Answer {
     Step(Result<(), ReconcileError>),
     Standby(Result<(), StandbyRefusal>),
@@ -80,50 +79,61 @@ fn step<T>(result: Result<T, ReconcileError>) -> Answer {
     Answer::Step(result.map(drop))
 }
 
-fn answers(store: &Shared, inputs: &Inputs) -> Vec<(&'static str, Answer, usize, usize)> {
+/// The stored tenure with `E` raised by one.
+fn stale(store: &Shared) -> Target {
+    let target = crate::storage::store_tests::target_now(store, sid());
+    Target {
+        attempts: target.attempts + 1,
+        ..target
+    }
+}
+
+/// A guarded entry's answer, the store's commits before and after it, and the requests it made.
+struct Run {
+    answer: Answer,
+    commits: (usize, usize),
+    requests: Vec<Request>,
+}
+
+fn recorded(recorder: &Recorder) -> Reconciler<Recorder, MemLog> {
+    Reconciler::new(Client::open(recorder.clone(), MemLog::default()).unwrap())
+}
+
+fn run(store: &Shared, inputs: &Inputs, name: &str, stale_target: bool) -> Run {
     let gate = StandbyGate::qualified();
     let release = OperatorRelease::diagnosed();
     let active = record().active;
-    let target = || crate::storage::store_tests::target_now(store, sid());
-    let mut seen = Vec::new();
-    let mut run = |name: &'static str, entry: &mut dyn FnMut() -> Answer| {
-        let before = all_commits(store);
-        let answer = entry();
-        seen.push((name, answer, before, all_commits(store)));
+    let target = match stale_target {
+        true => stale(store),
+        false => crate::storage::store_tests::target_now(store, sid()),
     };
-    run("reserve", &mut || {
-        step(reconciler(store).reserve(
+    let recorder = Recorder::new(store);
+    let mut steps = recorded(&recorder);
+    let before = all_commits(store);
+    let answer = match name {
+        "reserve" => step(steps.reserve(
             &gate,
             &Population { cap: 8 },
             &wide(),
             ZONE,
             sid(),
-            target(),
+            target,
             &roomy(host(SPARE)),
             |_| None,
             |_| false,
-        ))
-    });
-    run("designate", &mut || {
-        step(reconciler(store).designate(&gate, &inputs.slot, active))
-    });
-    run("add_spare", &mut || {
-        step(reconciler(store).add_spare(sid(), target(), &inputs.attached))
-    });
-    run("replacement", &mut || {
-        step(reconciler(store).replacement(&gate, sid(), (active, Health::Lost), 0, layout()))
-    });
-    run("enroll_standby", &mut || {
-        let mut client = client(store);
-        Answer::Standby(
-            enroll_standby(&gate, sid(), &inputs.holder, &wide(), &mut client, |_| {
-                panic!("a refused enrollment persists nothing")
-            })
-            .map(drop),
-        )
-    });
-    run("record_standby", &mut || {
-        step(reconciler(store).record_standby(
+        )),
+        "designate" => step(steps.designate(&gate, &inputs.slot, active)),
+        "add_spare" => step(steps.add_spare(sid(), target, &inputs.attached)),
+        "replacement" => step(steps.replacement(&gate, sid(), (active, Health::Lost), 0, layout())),
+        "enroll_standby" => {
+            let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
+            let enrolled =
+                enroll_standby(&gate, sid(), &inputs.holder, &wide(), &mut client, |_| {
+                    panic!("a refused enrollment persists nothing")
+                });
+            Answer::Standby(enrolled.map(drop))
+        }
+        "record_standby" => step(steps.record_standby(
             &gate,
             sid(),
             active,
@@ -131,33 +141,55 @@ fn answers(store: &Shared, inputs: &Inputs) -> Vec<(&'static str, Answer, usize,
             ERA,
             &wide(),
             &crate::failover::sim::binding(host(SPARE)),
-        ))
-    });
-    run("flip", &mut || {
-        step(reconciler(store).flip(&gate, sid(), target()))
-    });
-    run("flip_for", &mut || {
-        step(reconciler(store).flip_for(&release, sid(), &inputs.request))
-    });
-    drop(run);
-    seen
+        )),
+        "flip" => step(steps.flip(&gate, sid(), target)),
+        "flip_for" => step(steps.flip_for(&release, sid(), &inputs.request)),
+        _ => unreachable!("{name} is no guarded entry"),
+    };
+    Run {
+        answer,
+        commits: (before, all_commits(store)),
+        requests: recorder.take(),
+    }
+}
+
+fn refused(name: &str) -> Answer {
+    match name {
+        "enroll_standby" => Answer::Standby(Err(StandbyRefusal::SingleReach)),
+        _ => Answer::Step(Err(ReconcileError::SingleReach)),
+    }
 }
 
 #[test]
-fn each_guarded_entry_refuses_a_single_reach_shard_with_no_commit() {
+fn each_guarded_entry_refuses_a_single_reach_shard_before_any_write() {
     for reach in SINGLE {
         for attempts in [0, 2] {
-            let (store, inputs) = fixture(reach, attempts);
-            let seen = answers(&store, &inputs);
-            assert_eq!(seen.len(), 8);
-            for (name, answer, before, after) in seen {
-                let refused = match name {
-                    "enroll_standby" => Answer::Standby(Err(StandbyRefusal::SingleReach)),
-                    _ => Answer::Step(Err(ReconcileError::SingleReach)),
+            for name in ENTRIES {
+                let stale_targets: &[bool] = match name {
+                    "reserve" | "add_spare" => &[false, true],
+                    _ => &[false],
                 };
-                assert_eq!(answer, refused, "{name} at {reach:?}, E = {attempts}");
-                assert_eq!(before, after, "{name} at {reach:?}, E = {attempts}");
+                for &stale_target in stale_targets {
+                    let (store, inputs) = fixture(reach, attempts);
+                    let seen = run(&store, &inputs, name, stale_target);
+                    let case = format!("{name} at {reach:?}, E = {attempts}, stale {stale_target}");
+                    assert_eq!(seen.answer, refused(name), "{case}");
+                    assert_eq!(seen.commits.0, seen.commits.1, "{case}");
+                    let writes = seen
+                        .requests
+                        .iter()
+                        .filter(|request| matches!(request, Request::Write(..)));
+                    assert_eq!(writes.count(), 0, "{case}: {:?}", seen.requests);
+                    assert!(
+                        matches!(seen.requests.last(), Some(Request::Read(Key::Shard(shard))) if *shard == sid()),
+                        "{case}: the refusal follows the shard read: {:?}",
+                        seen.requests
+                    );
+                }
             }
+            let (store, inputs) = fixture(reach, attempts);
+            let behind = run(&store, &inputs, "flip", true);
+            assert_eq!(behind.answer, Answer::Step(Err(ReconcileError::Stale)));
             let ready = reconciler(&store).standby_ready(sid(), record().active, host(SPARE));
             assert_eq!(ready, Ok(false), "{reach:?}, E = {attempts}");
         }
@@ -165,24 +197,72 @@ fn each_guarded_entry_refuses_a_single_reach_shard_with_no_commit() {
 }
 
 #[test]
-fn the_shared_fixture_passes_every_check_ahead_of_the_guard() {
+fn each_guarded_entry_over_the_shared_fixture_reaches_past_the_guard() {
+    use crate::failover::flip::FlipRefusal;
+    let no_spare = || {
+        Answer::Step(Err(ReconcileError::Store(StoreError::Flip(
+            FlipRefusal::NoSpare,
+        ))))
+    };
+    let ineligible = Answer::Step(Err(ReconcileError::Population(
+        PopulationRefusal::Ineligible,
+    )));
     for attempts in [0, 2] {
-        let (store, inputs) = fixture(Reach::Shared, attempts);
-        for (name, answer, _, _) in answers(&store, &inputs) {
-            let single = matches!(
-                answer,
-                Answer::Step(Err(ReconcileError::SingleReach))
-                    | Answer::Standby(Err(StandbyRefusal::SingleReach))
-            );
-            assert!(!single, "{name} at E = {attempts}: {answer:?}");
-            if name == "flip" {
-                assert_eq!(
-                    answer,
-                    Answer::Step(Ok(())),
-                    "the flip read commits the flip"
-                );
+        let expected = |name: &str| match (name, attempts) {
+            ("reserve", 0) => ineligible.clone(),
+            ("designate", 0) => Answer::Step(Err(ReconcileError::Stale)),
+            ("designate", _) => Answer::Step(Err(ReconcileError::Store(StoreError::Absent))),
+            ("enroll_standby", 0) => Answer::Standby(Err(StandbyRefusal::Tenure)),
+            ("enroll_standby", _) => {
+                Answer::Standby(Err(StandbyRefusal::Enrollment(Enrollment::Unattached)))
             }
+            ("record_standby", 0) => Answer::Step(Err(ReconcileError::Conflict)),
+            ("flip" | "flip_for", _) => no_spare(),
+            _ => Answer::Step(Ok(())),
+        };
+        for name in ENTRIES {
+            let (store, inputs) = fixture(Reach::Shared, attempts);
+            let seen = run(&store, &inputs, name, false);
+            assert_eq!(seen.answer, expected(name), "{name} at E = {attempts}");
+            let writes = seen.answer == Answer::Step(Ok(()));
+            assert_eq!(
+                seen.commits.1 > seen.commits.0,
+                writes,
+                "{name} at E = {attempts}"
+            );
         }
+        for name in ["reserve", "add_spare", "flip"] {
+            let (store, inputs) = fixture(Reach::Shared, attempts);
+            let seen = run(&store, &inputs, name, true);
+            assert_eq!(
+                seen.answer,
+                Answer::Step(Err(ReconcileError::Stale)),
+                "{name} stale at E = {attempts}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_records_part_of_the_standby_precondition_is_false_where_the_enrollment_refuses_single_reach()
+{
+    for reach in SINGLE {
+        let (store, inputs) = fixture(reach, 2);
+        let (_, tenure) = stored(&store);
+        let volume = stored_volume(&store, record().active);
+        assert!(
+            !records_admit_standby(&tenure, &volume, host(SPARE)),
+            "{reach:?}"
+        );
+        let seen = run(&store, &inputs, "enroll_standby", false);
+        assert_eq!(seen.answer, refused("enroll_standby"));
+        let read = |request: &Request| match request {
+            Request::Read(key) => Some(*key),
+            _ => None,
+        };
+        let reads: Vec<Key> = seen.requests.iter().filter_map(read).collect();
+        assert_eq!(reads, [Key::Volume(record().active), Key::Shard(sid())]);
+        assert_eq!(seen.requests.len(), 2);
     }
 }
 
@@ -191,11 +271,11 @@ fn create_shard_refuses_a_label_or_a_binding_and_compares_the_reach_it_finds() {
     use crate::failover::records::{Label, LabelState, TenureBinding};
     let label = Label {
         state: LabelState::Pending,
-        id: [1; 16],
+        id: FormatId::new([1; 16]),
     };
     let binding = TenureBinding {
         instance: crate::failover::sim::instance_of_host(host(OWNER)),
-        execution: [2; 8],
+        execution: Execution::new([2; 8]),
     };
     let single = ShardRecord {
         reach: Reach::Instance,
