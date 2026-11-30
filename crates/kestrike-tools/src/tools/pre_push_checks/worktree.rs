@@ -1626,6 +1626,7 @@ struct Hold<H> {
     held: H,
     found: Status,
     mount: Option<u64>,
+    writable: bool,
 }
 
 struct Walker<'a, E: Entries> {
@@ -1692,6 +1693,7 @@ impl<E: Entries> Walker<'_, E> {
             held,
             found,
             mount: None,
+            writable: writable(found.mode),
         });
         let entry = self.holds.len() - 1;
         if let Some(key) = key {
@@ -1750,7 +1752,8 @@ impl<E: Entries> Walker<'_, E> {
                 at.pop();
                 let parent_index = chain.len().saturating_sub(2);
                 if fresh {
-                    let above = &self.holds[chain[parent_index]];
+                    let parent = chain[parent_index];
+                    let above = &self.holds[parent];
                     let reached = &self.holds[entry];
                     let changed_mount =
                         matches!((reached.mount, above.mount), (Some(a), Some(b)) if a != b);
@@ -1760,11 +1763,12 @@ impl<E: Entries> Walker<'_, E> {
                             shown(&at)
                         ))));
                     }
+                    self.holds[parent].writable |= reached.writable;
                 }
                 chain.truncate(parent_index + 1);
                 continue;
             }
-            if writable(holder.mode) {
+            if self.holds[here].writable {
                 return Err(Ok(Walk::Foreign(at, Exposure::Writable)));
             }
             at.push(&name);

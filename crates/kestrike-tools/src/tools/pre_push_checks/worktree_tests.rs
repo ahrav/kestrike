@@ -3955,6 +3955,7 @@ struct Shifted {
     device: u64,
     inode: u64,
     parent_mount: u64,
+    parent_mode: Option<u32>,
 }
 
 impl Entries for Shifted {
@@ -3974,6 +3975,7 @@ impl Entries for Shifted {
         if held.1 {
             found.device += self.device;
             found.inode += self.inode;
+            found.mode = self.parent_mode.unwrap_or(found.mode);
         }
         Ok(found)
     }
@@ -4003,12 +4005,13 @@ fn a_parent_step_is_taken_only_where_its_device_and_inode_are_those_of_the_held_
     let me = crate::ownership::real_uid();
     let mounts = [mount_line(7, "rw"), mount_line(8, "rw")].concat();
     let path = private.join("../private");
-    let walk = |device: u64, inode: u64, parent_mount: u64| {
+    let walk = |device: u64, inode: u64, parent_mount: u64, parent_mode| {
         let listing = || Some(mounts.clone().into_bytes());
         let entries = Shifted {
             device,
             inode,
             parent_mount,
+            parent_mode,
         };
         walked(
             Some(&scratch.0),
@@ -4019,14 +4022,18 @@ fn a_parent_step_is_taken_only_where_its_device_and_inode_are_those_of_the_held_
             listing,
         )
     };
-    assert_eq!(walk(0, 0, 7), Ok(reached(&private)));
+    assert_eq!(walk(0, 0, 7, None), Ok(reached(&private)));
+    assert_eq!(
+        walk(0, 0, 7, Some(0o777)),
+        Ok(Walk::Foreign(scratch.0.clone(), Exposure::Writable))
+    );
     let changed = format!(
         "{}: the entry changed while it was read",
         scratch.0.display()
     );
     for (device, inode, mount) in [(1, 0, 7), (0, 1, 7), (0, 0, 8)] {
         assert_eq!(
-            walk(device, inode, mount),
+            walk(device, inode, mount, None),
             Err(Unusable::Fault(changed.clone())),
             "{device} {inode}"
         );

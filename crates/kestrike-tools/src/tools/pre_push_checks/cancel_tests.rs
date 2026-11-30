@@ -1010,10 +1010,15 @@ fn a_walk_reads_early_and_final_mount_listings_after_validating_the_path() {
     };
     let chosen = private.as_os_str();
     assert_eq!(check(Some(&ordinary), chosen), (Ok(private.clone()), 2));
-    if let Some(id) = mount_of(&private) {
-        let me = crate::ownership::real_uid();
-        let other = if me == 4242 { 4243 } else { 4242 };
-        let taken = fuse_listing(&scratch.0, id, &format!(",user_id={other},allow_other"));
+    let me = crate::ownership::real_uid();
+    let other = if me == 4242 { 4243 } else { 4242 };
+    let taken = mount_of(&private).map(|id| {
+        (
+            id,
+            fuse_listing(&scratch.0, id, &format!(",user_id={other},allow_other")),
+        )
+    });
+    if let Some((id, listed)) = &taken {
         let refused = |exposure| {
             Err(Unusable::Exposed {
                 parent: private.clone(),
@@ -1022,10 +1027,10 @@ fn a_walk_reads_early_and_final_mount_listings_after_validating_the_path() {
             })
         };
         let served = Exposure::Served {
-            mount: id,
+            mount: *id,
             maker: Some(other),
         };
-        assert_eq!(check(Some(&taken), chosen), (refused(served), 2));
+        assert_eq!(check(Some(listed), chosen), (refused(served), 2));
         assert_eq!(check(None, chosen), (refused(Exposure::Unlisted), 2));
     } else {
         assert_eq!(check(None, chosen), (Ok(private.clone()), 2));
@@ -1037,7 +1042,10 @@ fn a_walk_reads_early_and_final_mount_listings_after_validating_the_path() {
     );
     assert_eq!(readings, 0);
     RECORD.store(libc::SIGTERM, Ordering::SeqCst);
-    let recorded = check(Some(&ordinary), chosen);
+    let recorded = check(
+        Some(taken.as_ref().map_or(&ordinary, |(_, listed)| listed)),
+        chosen,
+    );
     RECORD.store(0, Ordering::SeqCst);
     assert_eq!(recorded, (Err(Unusable::Cancelled(128 + 15)), 2));
 }
