@@ -21,6 +21,6 @@
   ],
   "miss_cause": {
     "cause": "workload",
-    "evidence": "At commit 106b12643 a scratch trace at the planted check fired in none of 4,984,385 runs of the 21 live and 3 recovery profiles, with 542,907 control and 943,996 history runs, in two sweeps, and in 1,503,189 runs of one sweep of all 521 histories it fired in the 14 warm-load histories `wl1` to `wl5`, while a trace inside the check, at a payload whose chunk crc differs from the one its header records, fired in none of the runs of those three sweeps, so no run offers the decode a unit that fails its crc; the long-run case `cycles::seeded_warm_cycles_pass_on_seeds_1_to_16` exits 0 on the head and 0 on the plant."
+    "evidence": "At commit 106b12647 a scratch trace at the planted check fired in none of 4,984,385 runs of the 21 live and 3 recovery profiles, with 542,907 control and 943,996 history runs, in two sweeps, and in 1,503,189 runs of one sweep of all 521 histories it fired in the 14 warm-load histories `wl1` to `wl5`, the seven that expect a pass standing in `expected` and the seven that expect a violation staying out, while a trace inside the check, at a payload whose chunk crc differs from the one its header records, fired in none of the runs of those three sweeps, so no run offers the decode a unit that fails its crc; the long-run case `cycles::seeded_warm_cycles_pass_on_seeds_1_to_16` exits 0 on the head and 0 on the plant."
   }
 }
