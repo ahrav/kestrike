@@ -264,8 +264,10 @@ pub fn cited(target: &Value) -> Result<Result<Object, Text>, Refusal> {
 ///
 /// # Errors
 ///
-/// A fault when `h` or its `gate` is no object, when a revision lacks `patch_sha256`, and when a
-/// non-null `gate.main` meets a baseline without `commit`.
+/// `reader_verdicts` returns a fault when `h`, a present `gate` or either revision is not an object,
+/// when a revision lacks `patch_sha256`, when a non-null `gate.main` meets a baseline without
+/// `commit`, and when `h` lacks the `verdict` that [`H`] or its reason reads, or holds a list or an
+/// object there while `gate.main` is non-null and no reason stands.
 pub fn reader_verdicts(
     h: &Value,
     baseline: &Value,
@@ -331,8 +333,8 @@ pub fn reader_verdicts(
 ///
 /// # Errors
 ///
-/// A fault when `bounds`, the class's postures or a posture is no object where the walk reads its
-/// members, when `target` lacks `class`, `stratum` or `field`, when the class is a list or an object,
+/// `improvement` returns a fault when `bounds`, `target`, the class's postures or a posture is not an
+/// object where the function reads its members, when `target` lacks `class`, `stratum` or `field`, when the class is a list or an object,
 /// and when a row's `bound` lacks a second side or its non-null second side cannot be compared with 0.
 pub fn improvement(bounds: &Value, target: &Value) -> Result<Vec<Text>, Refusal> {
     if matches!(target, Value::Null) {

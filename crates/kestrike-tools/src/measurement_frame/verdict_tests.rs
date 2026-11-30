@@ -203,7 +203,7 @@ fn the_library_gives_every_recorded_row_its_recorded_result() {
         wrong.len(),
         wrong.join("\n")
     );
-    assert_eq!(count, 254, "the recorded document holds every row");
+    assert_eq!(count, 255, "the recorded document holds every row");
 }
 
 fn revision(commit: &str, patch: &str) -> Value {
