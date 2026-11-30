@@ -208,11 +208,9 @@ fn a_workload_whose_jobs_cannot_run_as_stated_is_refused_by_both_words() {
         sizes.join(", ")
     };
     let ones = |count: usize| vec!["1"; count].join(", ");
-    assert_eq!(fit(&weights(&sizes(63, 8192), &ones(63))), Ok(()));
-    let full = unfit(&weights(&sizes(64, 8192), &ones(64)));
+    assert_eq!(fit(&weights(&sizes(63, 4096), &ones(63))), Ok(()));
+    let full = unfit(&weights(&sizes(64, 4096), &ones(64)));
     assert!(full.contains("takes 64 entries"), "{full}");
-    let unaligned = format!("8192, {}", sizes(62, 12288));
-    assert_eq!(fit(&weights(&unaligned, &ones(63))), Ok(()));
 }
 
 #[test]
@@ -846,7 +844,10 @@ fn option_of(workload: &Workload, name: &str, key: &str) -> Option<String> {
 
 #[test]
 fn the_large_read_follows_large_object_bytes_where_it_is_not_the_last_class() {
-    let workload = workload_with(&[("[4096, 1048576]", "[1048576, 4096]"), ("[0, 1]", "[1, 1]")]);
+    let workload = workload_with(&[
+        ("[4096, 1048576]", "[1048576, 524288]"),
+        ("[0, 1]", "[1, 1]"),
+    ]);
     assert_eq!(fit(&workload), Ok(()));
     assert_eq!(
         option_of(&workload, "read-large", "bs").as_deref(),
@@ -972,4 +973,16 @@ fn each_rate_job_alone_is_refused_for_a_short_runtime_and_for_no_bytes() {
         );
         assert_eq!(refused(&empty), Refusal::NoBytes(job), "{job}");
     }
+}
+
+#[test]
+fn a_split_whose_tail_can_force_over_1_in_100_of_a_pass_is_refused_by_both_words() {
+    let skewed = weights("4096, 1048576", "1, 99");
+    assert_eq!(
+        unfit(&skewed),
+        "sizes: a pass over the span of 1073741824 bytes can write 256 of its about 1034 writes in sizes its end forces, more than 1 in 100"
+    );
+    let trial = weights("8192, 15743, 241011, 8076", "1, 1, 1, 1");
+    assert_eq!(fit(&trial), Ok(()));
+    assert_eq!(fit(&made()), Ok(()));
 }

@@ -123,6 +123,17 @@ pub fn fit(workload: &Workload) -> Result<(), Refusal> {
             "sizes: the large object's block of {large} bytes is larger than the span of {span} bytes"
         )));
     }
+    let smallest = kept.iter().map(|share| share.0).min().unwrap_or(BLOCK);
+    let largest = kept.iter().map(|share| share.0).max().unwrap_or(BLOCK);
+    let forced = largest.div_ceil(smallest);
+    let bytes: u128 = kept.iter().map(|(size, percent)| size * percent).sum();
+    if forced * bytes > span {
+        return Err(Refusal::Unfit(format!(
+            "sizes: a pass over the span of {span} bytes can write {forced} of its about {} \
+             writes in sizes its end forces, more than 1 in 100",
+            span * PERCENT / bytes
+        )));
+    }
     let first = kept[0].0;
     if kept.len() > SPLIT_MAX {
         return Err(Refusal::Unfit(format!(

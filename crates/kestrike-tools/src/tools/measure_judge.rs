@@ -25,8 +25,9 @@ holds no wait for a free slot of the queue depth. Under raw_flush, raw-write-p99
 alone and raw-write-rate holds the write and its sync; both write jobs then run at depth 1. In a job with a size split fio draws the
 offset before the size, so a block of L bytes starts only at an offset up to span - L; offsets past
 that take a smaller block. fio-job and measure-judge fio refuse a split block above 1/1024 of the
-span, so a class loses under 1/1024 of its whole-percent share to that, and a sequential write meets
-the span's end once a pass of at least 1,024 requests. A rated job with a size split is paced in
+span, so in the random reads a class loses under 1/1024 of its whole-percent share to that. In write
+and write-rate at most 1 in 100 of a pass's sequential writes is of a size the span's end forced;
+both words refuse a split that could pass that bound. A rated job with a size split is paced in
 bytes: rate caps the bytes a second, the gap after a request grows with its size, and the requests
 a second match requests_per_second on average alone.
 The job file writes the whole span of DEVICE, the prefill first; its data is lost.
@@ -34,7 +35,9 @@ raw-read-rate and raw-write-rate take low and high from fio's bw_min and bw_max,
 windows in which a byte completed.
 The fio output is the JSON file of
   fio --filename=DEVICE --size=BYTES --output-format=json --output=FILE JOBFILE
-where BYTES is sizes.volume_gib * 2^30 in decimal digits and JOBFILE is the fio-job text.
+where BYTES is sizes.volume_gib * 2^30 in decimal digits and JOBFILE is the fio-job text. DEVICE
+is one path: no colon unless a backslash stands right before it, no ';', '#' or control byte, no
+white space at either end, and not '-'; measure-judge fio refuses an output that names another.
 A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes, an fio output up to 16 MiB
 and a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread, with standard output
