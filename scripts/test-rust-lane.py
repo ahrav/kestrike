@@ -504,6 +504,10 @@ class LaneCancellation(unittest.TestCase):
         toolchains = controller.index("bash scripts/rust-lane.sh toolchains")
         self.assertGreater(controller.index(cases), toolchains, "the toolchains step runs before the cases")
         self.assertNotIn(cases, jobs["lane-script"])
+        ignored = sum(path.read_text().count('#[ignore = "a process case of the FIS controller')
+                      for path in (ROOT / "crates/kestrike-tools/tests/fis_controller").glob("*.rs"))
+        self.assertTrue((ROOT / "crates/kestrike-tools/tests/fis_controller/mod.rs").is_file())
+        self.assertGreater(ignored, 0, "the job's filter names the ignored process cases")
         for name, body in jobs.items():
             self.assertNotRegex(body, r"needs:.*fis-controller", f"{name} waits on the controller suite")
         self.assertIn("if: always()", jobs["rust-gate"])

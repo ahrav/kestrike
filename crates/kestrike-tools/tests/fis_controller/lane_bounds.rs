@@ -29,6 +29,10 @@ fn figures() -> Figures {
     let manifest = hardware_manifest();
     let (mut cleanup, mut least) = (f64::NEG_INFINITY, f64::INFINITY);
     let mut sums = vec![0.0; ATTACHMENT_MODES.len()];
+    assert!(
+        !declared.is_empty(),
+        "the checked-in file declares profiles"
+    );
     for (name, profile) in declared.iter() {
         let bound = cleanup_bound(profile, &operator, 60.0, &manifest)
             .unwrap_or_else(|error| panic!("{name}: {error:?}"));
@@ -37,12 +41,11 @@ fn figures() -> Figures {
             .unwrap_or_else(|error| panic!("{name}: {error:?}"));
         least = least.min(bound);
         let mode = member(profile, &["attachment"]);
-        if let Some(at) = ATTACHMENT_MODES
+        let at = ATTACHMENT_MODES
             .iter()
             .position(|known| mode == &Value::String((*known).into()))
-        {
-            sums[at] += bound;
-        }
+            .unwrap_or_else(|| panic!("{name}: the attachment {mode:?} is a known mode"));
+        sums[at] += bound;
     }
     Figures {
         cleanup,
@@ -115,17 +118,29 @@ fn the_fis_step_s_grace_budget_and_least_budget_hold_the_controller_s_bounds() {
     let workflow = fs::read_to_string(tree().join(".github/workflows/hardware.yml"))
         .expect("the hardware workflow reads");
     let figures = figures();
+    assert_eq!(
+        (
+            figures.cleanup + f64::from(CLOSE_OUT_SECONDS),
+            figures.largest,
+            figures.least
+        ),
+        (880.0, 12900.0, 3195.0)
+    );
     assert!(grace_holds(&workflow, &figures), "{}", figures.cleanup);
     assert!(step_holds(&lane, &figures), "{}", figures.largest);
     assert!(least_holds(&lane, &figures), "{}", figures.least);
 
     let kill = kill_after(&workflow);
     let short = (figures.cleanup + f64::from(CLOSE_OUT_SECONDS)).ceil() as u64 - 1;
-    let workflow = moved(
-        &workflow,
-        &format!("--kill-after={kill}s 225m\n          bash scripts/rust-lane.sh fis"),
-        &format!("--kill-after={short}s 225m\n          bash scripts/rust-lane.sh fis"),
+    let (head, job) = workflow
+        .split_once("\n  fis:\n")
+        .expect("the hardware workflow holds the job fis");
+    let job = moved(
+        job,
+        &format!("--kill-after={kill}s "),
+        &format!("--kill-after={short}s "),
     );
+    let workflow = format!("{head}\n  fis:\n{job}");
     assert!(
         !grace_holds(&workflow, &figures),
         "a grace of {short} s is refused"

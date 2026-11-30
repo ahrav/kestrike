@@ -7,6 +7,7 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use crate::environ::Environ;
     use crate::fis_controller::entry;
     use crate::host_stop::{DELIVERED, Signal, install_each};
+    use crate::process::ignore_file_size_signal;
 
     if let Err(error) = install_each(&DELIVERED, &[Signal::Terminate, Signal::Interrupt]) {
         let line =
@@ -21,25 +22,8 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     }
     let environ: Environ = std::env::vars_os().collect();
     let (mut out, mut err) = (io::stdout(), io::stderr());
+    std::panic::set_hook(Box::new(|_| {}));
     entry(top, args, &environ, &mut out, &mut err, &DELIVERED)
-}
-
-#[cfg(target_os = "linux")]
-fn ignore_file_size_signal() -> std::io::Result<()> {
-    // SAFETY: all-zero bytes are a valid `sigaction`, and `sigemptyset` initializes its mask.
-    // `SIG_IGN` selects the kernel's ignore disposition, `action` stays valid while `sigaction`
-    // reads it, and the null `oldact` tells `sigaction` to discard the previous disposition.
-    let status = unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = libc::SIG_IGN;
-        libc::sigemptyset(&mut action.sa_mask);
-        libc::sigaction(libc::SIGXFSZ, &action, std::ptr::null_mut())
-    };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
 }
 
 #[cfg(not(target_os = "linux"))]
