@@ -5,11 +5,11 @@ use super::super::AbortOnUnwind;
 use super::channel::{Call, Remote};
 use super::device::{Spdk, arena, authorities, bound, finish, no_iommu_allowed, unbound};
 use super::exercise::{
-    Exercise, Scene, USAGE, clean, end_record, last_start, open_record, opening, record_name,
-    serial_held, serve, start_record, started,
+    Exercise, Scene, USAGE, clean, end_record, end_status, last_start, open_record, opening,
+    record_name, serial_held, serve, start_record, started,
 };
 use super::inputs::{Base, Reader};
-use super::ledger::{Book, Ledger};
+use super::ledger::{Book, Header, Ledger};
 use super::measure::{
     Device, NODE_POLL, admit, bind, clock_us, device, kernel_read, manifest, persisted, release,
     state_rule, tagged,
@@ -62,12 +62,15 @@ fn renewed<C: FnMut() -> Option<u64>>(units: &mut Systemd<C>, limit_s: u64) -> R
     Ok(units.limit_us)
 }
 
+fn ruled(base: &Base) -> Result<(), String> {
+    state_rule(&base.state, 0).map_err(|why| format!("{}: {why}", Reader::name("STATE")))
+}
+
 /// `stated` requires a root-owned state directory of mode 0700 outside `/run` before any read of a record, the
 /// mappings, the socket or the ledger there.
 pub(crate) fn stated(var: Var<'_>) -> Result<Exercise, String> {
     let exercise = Exercise::read(var)?;
-    state_rule(&exercise.base.state, 0)
-        .map_err(|why| format!("{}: {why}", Reader::name("STATE")))?;
+    ruled(&exercise.base)?;
     Ok(exercise)
 }
 
@@ -170,6 +173,12 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
         Ok(bound) => bound,
         Err(refused) => {
             noted(&refusal(&refused.code));
+            let released = window(&mut clock_us, base.limit_s)
+                .ok_or_else(|| "the clock".to_owned())
+                .and_then(|limit| release(serial, &binder(base), limit));
+            if let Err(error) = released {
+                eprintln!("cell: {error}");
+            }
             return false;
         }
     };
@@ -260,7 +269,12 @@ fn owner_command(var: Var<'_>) -> i32 {
 }
 
 fn start_command(var: Var<'_>) -> i32 {
-    let first = clock_us();
+    let micros = |clock| clock_ticks(clock).map(|ticks| ticks / 1_000);
+    let (first, booted, wall) = (
+        clock_us(),
+        micros(libc::CLOCK_BOOTTIME),
+        micros(libc::CLOCK_REALTIME),
+    );
     let read = Exercise::read(var).and_then(|exercise| {
         exercise.loaded()?;
         let manifest = manifest(&exercise.base.wc_manifest)
@@ -282,10 +296,6 @@ fn start_command(var: Var<'_>) -> i32 {
     let Ok(executable) = std::env::current_exe() else {
         return failed("the test executable's path is unreadable");
     };
-    let (device, lock) = match held(base, &host) {
-        Ok(admitted) => admitted,
-        Err(reason) => return usage(&reason),
-    };
     let mut units = Systemd {
         clock: clock_us,
         limit_us: 0,
@@ -296,19 +306,17 @@ fn start_command(var: Var<'_>) -> i32 {
         Ok(live) => return usage(&format!("the unit {} is still active", live.join(" "))),
         Err(error) => return failed(&error),
     }
+    let (device, lock) = match held(base, &host) {
+        Ok(admitted) => admitted,
+        Err(reason) => return usage(&reason),
+    };
     let Ok(last) = last_start(dir) else {
         return usage("the state directory is unreadable");
     };
     let Some(ordinal) = last.checked_add(1) else {
         return usage("the cycle's starts are past u64");
     };
-    let micros = |clock| clock_ticks(clock).map(|ticks| ticks / 1_000);
-    let clocks = (
-        first,
-        micros(libc::CLOCK_BOOTTIME),
-        micros(libc::CLOCK_REALTIME),
-    );
-    let record = start_record(base, ordinal, &boot, clocks);
+    let record = start_record(base, ordinal, &boot, (first, booted, wall));
     if let Err(error) = state::publish(dir, &record_name("start", ordinal), record.as_bytes()) {
         return failed(&format!("the start record: {:?}", error.kind()));
     }
@@ -349,18 +357,19 @@ fn start_command(var: Var<'_>) -> i32 {
 }
 
 fn stop_command(var: Var<'_>) -> i32 {
-    let read = stated(var).and_then(|exercise| {
-        let serial = serial_held(&exercise.base.state, &exercise.base)?;
-        Ok((exercise, serial))
+    let read = Reader(var).base().and_then(|base| {
+        ruled(&base)?;
+        let serial = serial_held(&base.state, &base)?;
+        Ok((base, serial))
     });
-    let (exercise, serial) = match read {
+    let (base, serial) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
     if !rooted(&Host::system()) {
         return usage("the command runs as root in the host's PID namespace");
     }
-    let base = &exercise.base;
+    let base = &base;
     let mut units = Systemd {
         clock: clock_us,
         limit_us: 0,
@@ -374,6 +383,15 @@ fn stop_command(var: Var<'_>) -> i32 {
         Ok(exit) if freed => exit,
         Ok(_) => 1,
         Err(error) => failed(&error),
+    }
+}
+
+fn unended(base: &Base, last: u64) -> Result<(), String> {
+    match end_status(&base.state, last)? {
+        None => Ok(()),
+        Some(status) => Err(format!(
+            "the owner of start {last} has ended with status {status}"
+        )),
     }
 }
 
@@ -405,13 +423,19 @@ fn remote(exercise: &Exercise, pattern: &Pattern, opening: &Opening) -> Result<i
 fn fill_command(var: Var<'_>) -> i32 {
     let read = stated(var).and_then(|exercise| {
         let (pattern, _) = exercise.loaded()?;
-        let (_, opening) = last_open(&exercise)?;
-        Ok((exercise, pattern, opening))
+        let (last, opening) = last_open(&exercise)?;
+        Ok((exercise, pattern, last, opening))
     });
-    let (exercise, pattern, opening) = match read {
+    let (exercise, pattern, last, opening) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
+    if opening.open == Opened::Refused {
+        return failed("the last start's open was refused");
+    }
+    if let Err(why) = unended(&exercise.base, last) {
+        return failed(&why);
+    }
     let filled = remote(&exercise, &pattern, &opening).and_then(|mut call| {
         super::exercise::fill(
             &mut call,
@@ -426,24 +450,31 @@ fn fill_command(var: Var<'_>) -> i32 {
     }
 }
 
-fn peer(exercise: &Exercise) -> Result<Option<(Opening, Ledger)>, String> {
+pub(crate) fn peer(exercise: &Exercise) -> Result<Option<(Opening, Ledger)>, String> {
     let Some((open, ledger)) = &exercise.peer else {
         return Ok(None);
     };
-    let text = |path: &Path| {
+    let text = |path: &Path, short: &str| {
         let name = path.file_name().and_then(|name| name.to_str());
         let read = (path.parent().zip(name)).map(|(dir, name)| state::read(dir, name));
         match read {
             Some(Ok(Some(text))) => Ok(text),
-            _ => Err(format!("{} is unreadable", Reader::name("PEER_OPEN"))),
+            _ => Err(format!("{} is unreadable", Reader::name(short))),
         }
     };
-    let opening = Opening::parse(&text(open)?).ok_or("the peer's open record")?;
-    let ledger = Ledger::parse(&text(ledger)?, None)?;
+    let refused = || format!("{}: the peer's open record", Reader::name("PEER_OPEN"));
+    let open_text = text(open, "PEER_OPEN")?;
+    let opening = Opening::parse(&open_text).ok_or_else(refused)?;
+    let named: serde_json::Value = serde_json::from_str(&open_text).map_err(|_| refused())?;
+    let (Some(run), Some(cycle)) = (named["run"].as_str(), named["cycle"].as_u64()) else {
+        return Err(refused());
+    };
     let own = exercise.header();
-    if (ledger.header.seed, ledger.header.keys) != (own.seed, own.keys) {
-        return Err("the peer's ledger is of another seed or key count".to_owned());
-    }
+    let expected = Header::new(run, cycle, own.seed, own.keys);
+    let ledger = Ledger::parse(&text(ledger, "PEER_LEDGER")?, Some(&expected)).map_err(|error| {
+        let name = Reader::name("PEER_LEDGER");
+        format!("{name}: {error}; its header must name the peer open record's run and cycle and this seed and key count")
+    })?;
     Ok(Some((opening, ledger)))
 }
 
@@ -454,6 +485,7 @@ fn check_command(var: Var<'_>) -> i32 {
         let (last, opening) = last_open(&exercise)?;
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
+        let peer = peer(&exercise)?;
         let (ledger, book) = match Book::open(dir, &exercise.header())? {
             Some(held) => held,
             None => {
@@ -461,10 +493,12 @@ fn check_command(var: Var<'_>) -> i32 {
                 Book::open(dir, &exercise.header())?.ok_or("no ledger stands")?
             }
         };
-        let peer = peer(&exercise)?;
-        Ok((exercise, pattern, opening, start, clean, ledger, book, peer))
+        let ended = unended(base, last);
+        Ok((
+            exercise, pattern, opening, start, clean, ledger, book, peer, ended,
+        ))
     });
-    let (exercise, pattern, opening, start, clean, ledger, mut book, peer) = match read {
+    let (exercise, pattern, opening, start, clean, ledger, mut book, peer, ended) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
@@ -480,7 +514,7 @@ fn check_command(var: Var<'_>) -> i32 {
     };
     let mut call = match opening.open {
         Opened::Refused => None,
-        _ => match remote(&exercise, &pattern, &opening) {
+        _ => match ended.and_then(|()| remote(&exercise, &pattern, &opening)) {
             Ok(call) => Some(call),
             Err(error) => return failed(&error),
         },

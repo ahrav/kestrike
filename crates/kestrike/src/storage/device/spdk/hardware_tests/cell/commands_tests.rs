@@ -2,9 +2,14 @@ use std::collections::HashMap;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 
-use super::commands::{ceased, stated};
+use super::commands::{ceased, peer, stated};
+use super::exercise::{Exercise, open_record};
 use super::exercise_tests::base;
+use super::ledger::{Book, Header, LEDGER};
+use super::owner::{OpenRecord, Opened};
 use super::owner_tests::Scratch;
+use super::rules::Event;
+use super::state;
 use super::units::Units;
 
 struct Fake {
@@ -107,4 +112,54 @@ fn a_unit_that_outlives_the_cleanup_window_is_reported() {
     };
     let ceased = ceased(&mut units, &base, 3, &mut clock);
     assert!(ceased.is_err_and(|why| why.contains("made-run-1-4-3")));
+}
+
+fn successor(scratch: &Scratch, peer_run: &str, ledger_run: &str) -> Exercise {
+    let own = base(scratch.path());
+    let mut peer_base = own.clone();
+    peer_base.run = peer_run.to_owned();
+    let (open_dir, ledger_dir) = (scratch.path().join("open"), scratch.path().join("ledger"));
+    std::fs::create_dir(&open_dir).unwrap();
+    std::fs::create_dir(&ledger_dir).unwrap();
+    let record = OpenRecord {
+        open: Opened::Warm,
+        reason_code: "Open".to_owned(),
+        generation: Some(3),
+        session: Some(7),
+        owner_file: true,
+        fallback: false,
+        unproven: false,
+    };
+    let line = open_record(&peer_base, 1, &record);
+    state::publish(&open_dir, "open", line.as_bytes()).unwrap();
+    Book::create(&ledger_dir, &Header::new(ledger_run, own.cycle, 7, 12)).unwrap();
+    Exercise {
+        base: own,
+        workload: "/etc/kestrike/workload.json".into(),
+        seed: 7,
+        keys: 12,
+        event: Event::Successor,
+        peer: Some((open_dir.join("open"), ledger_dir.join(LEDGER))),
+    }
+}
+
+#[test]
+fn a_peer_ledger_of_another_run_than_its_open_record_is_refused() {
+    let scratch = Scratch::new();
+    let matched = successor(&scratch, "peer-run", "peer-run");
+    let (opening, ledger) = peer(&matched).unwrap().unwrap();
+    assert_eq!(
+        (opening.open, ledger.header.run.as_str()),
+        (Opened::Warm, "peer-run")
+    );
+    let scratch = Scratch::new();
+    let foreign = successor(&scratch, "peer-run", "other-run");
+    assert!(peer(&foreign).is_err_and(|why| why.starts_with("KESTRIKE_CELL_PEER_LEDGER: ")));
+    let scratch = Scratch::new();
+    let mut missing = successor(&scratch, "peer-run", "peer-run");
+    missing.peer.as_mut().unwrap().1 = scratch.path().join("absent");
+    assert_eq!(
+        peer(&missing).map(drop),
+        Err("KESTRIKE_CELL_PEER_LEDGER is unreadable".to_owned())
+    );
 }
