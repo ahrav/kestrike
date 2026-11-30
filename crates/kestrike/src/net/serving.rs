@@ -27,15 +27,6 @@ pub(crate) struct Serving {
     previous: libc::sigaction,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum InstallError {
-    /// Another [`Serving`] holds the SIGTERM disposition and keeps its close request.
-    Held,
-    /// `sigaction` set `errno` to this value. The previous disposition remains in effect, and `installed_on`
-    /// releases `ACTIVE` so another caller can retry.
-    Sigaction(i32),
-}
-
 impl Serving {
     pub(crate) fn start(limit: Duration) -> Self {
         #[cfg_attr(
@@ -55,18 +46,20 @@ impl Serving {
     pub(crate) fn installed() -> Self {
         match Self::try_installed() {
             Ok(serving) => serving,
-            Err(InstallError::Held) => panic!("one serving loop owns SIGTERM at a time"),
-            Err(InstallError::Sigaction(_)) => panic!("SIGTERM accepts the close handler"),
+            Err(held) if held.raw_os_error().is_none() => panic!("{held}"),
+            Err(_) => panic!("SIGTERM accepts the close handler"),
         }
     }
 
-    pub(crate) fn try_installed() -> Result<Self, InstallError> {
+    pub(crate) fn try_installed() -> std::io::Result<Self> {
         Self::installed_on(libc::SIGTERM)
     }
 
-    pub(super) fn installed_on(signal: libc::c_int) -> Result<Self, InstallError> {
+    pub(super) fn installed_on(signal: libc::c_int) -> std::io::Result<Self> {
         if ACTIVE.swap(true, Ordering::Relaxed) {
-            return Err(InstallError::Held);
+            return Err(std::io::Error::other(
+                "one serving loop owns SIGTERM at a time",
+            ));
         }
         REQUESTED.store(false, Ordering::Relaxed);
         // SAFETY: the handler performs one atomic store, which is async-signal-safe; a zeroed
@@ -80,10 +73,10 @@ impl Serving {
             (libc::sigaction(signal, &action, &mut previous), previous)
         };
         if installed != 0 {
-            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            let refused = std::io::Error::last_os_error();
             // No `Serving` exists yet to release the flag from `Drop`.
             ACTIVE.store(false, Ordering::Relaxed);
-            return Err(InstallError::Sigaction(errno));
+            return Err(refused);
         }
         Ok(Self {
             #[cfg(test)]
