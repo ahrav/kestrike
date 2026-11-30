@@ -821,11 +821,24 @@ pub struct Coverage {
     pub largest: Gauge,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// When true, [`Recovery::unknown_bump_hold`] reads every store class as `unknown`.
+    pub(crate) static ANY_STORE_CLASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Recovery {
     /// Whether this is the recovery part of a restart held after a bump whose reply is unknown: kind `restart`,
     /// outcome `refused`, check `bump`, next `hold` and store class `unknown`.
     pub fn unknown_bump_hold(&self) -> bool {
-        (self.kind, self.outcome, self.check, self.next, self.store)
+        #[cfg(test)]
+        let store = (self.store).map(|class| match ANY_STORE_CLASS.get() {
+            true => StoreClass::Unknown,
+            false => class,
+        });
+        #[cfg(not(test))]
+        let store = self.store;
+        (self.kind, self.outcome, self.check, self.next, store)
             == (
                 Some(RecoveryKind::Restart),
                 Some(RecoveryOutcome::Refused),
