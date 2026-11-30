@@ -350,7 +350,9 @@ pub(crate) enum Plant {
     UnrefusedHold,
     /// The zone loop's QUORUM-PREMISE counts hosts that read `Lost` among a standby's possible probers
     /// (`zone_loop::plan::LOST_PROBERS_COUNTED`) for the whole run, so its status names no `quorum-unreachable`
-    /// blocker for a lost owner whose standby cannot gather a quorum. The plant counts as planted for the whole run.
+    /// blocker for a lost owner whose standby cannot gather a quorum. The plant counts as planted for the whole run of
+    /// a fleet that runs a reconciler; a fleet that runs none runs no zone loop, so nothing reads the control and the
+    /// plant changes nothing.
     LostProbersCounted,
     /// The held process of the shard at the index publishes its `Held` entry with no recovery attempt, so no row that
     /// reads the entry's recovery fires for it.
@@ -1442,7 +1444,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v77-holds-follow-process";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v78-boundary-records-hold-healed";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2674,7 +2676,9 @@ struct Cell {
     blocker: Option<crate::failover::zone_loop::status::Blocker>,
     /// The state of the volume the cell runs, as the injector set it.
     device: volumes::Device,
-    /// The members whose restart or takeover held at a device step of the cell's volume.
+    /// The members whose restart or takeover held at a device step of the cell's volume: with a refusal other than
+    /// `RecordedHolder` over a stalled or lost volume, or with no refusal while its fencer kept a command
+    /// ([`Fleet::held`]).
     device_holds: BTreeSet<usize>,
     /// The windows of device errors in force on the cell's volume ([`Fleet::device_errors`]).
     erroring: u32,
@@ -5011,13 +5015,14 @@ impl<'c> Fleet<'c> {
 
     /// Publishes what the serving duties' control plane lists from now on: each zone double's volumes with their
     /// attachment records, or in a fleet with no zone double each cell's volume with its seeded attachments, and the
-    /// members inside an outage window of the fault script's current round.
+    /// members inside an outage window of the fault script's current round. The members are the topology's, so the
+    /// set agrees with [`HostOut`] for a tenure's holder whether or not the hosts have started.
     fn publish_listings(&self) {
         use crate::failover::attachments::Unlisted;
         let out: BTreeSet<u32> = match self.config.scenario.hosted() {
             true => {
                 let faults = self.faults.store.borrow();
-                (0..self.hosts.len() as u32)
+                (0..self.topology.members.len() as u32)
                     .filter(|&member| faults.out(member))
                     .collect()
             }
@@ -5488,12 +5493,13 @@ impl<'c> Fleet<'c> {
             crashes: self.crashes,
             rounds: self.round,
             reconciled: self.reconciled,
-            // `AckOnUnknown` counts as planted from the first unknown reply to a duty coverage write, an agent
-            // mutant from the first agent decision its hook changed, and `IgnoredShare` from the first charge the
-            // armed bypass admitted above its room.
+            // `LostProbersCounted` counts as planted where a reconciler runs the zone loop that reads its control,
+            // `AckOnUnknown` from the first unknown reply to a duty coverage write, an agent mutant from the first
+            // agent decision its hook changed, and `IgnoredShare` from the first charge the armed bypass admitted
+            // above its room.
             planted: self.planted
                 || self.uncommitted.get()
-                || self.config.planted(Plant::LostProbersCounted)
+                || (self.repairs() && self.config.planted(Plant::LostProbersCounted))
                 || (self.config.planted(Plant::AckOnUnknown)
                     && (self.duty_unknowns.borrow().iter())
                         .any(|(key, _)| matches!(key, Key::Page(..))))

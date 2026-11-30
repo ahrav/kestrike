@@ -20,9 +20,12 @@
 //! scripted driver saw a submit. It drops the volume, the arena and the storage before it
 //! returns, and each test asserts last.
 
+use super::super::acceptance::{AtomicReading, CacheReading, DeviceAcceptance, OwnershipReading};
+use super::super::profile::UnitSource;
 use super::disk::SpdkDisk;
 use super::disk_tests::{Call, Scripted, calls, limits};
 use super::reservation_tests::bounds;
+use crate::bind::DeviceKind;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume::AttachError;
@@ -99,6 +102,67 @@ fn episode(address: &str, read_commands: u32, reserving: bool) -> Seen {
         disk.set_reservation_limits(bounds());
     }
     disk.set_facts(facts_for(1 << 30, 128 << 10));
+    let facts = disk.attach_facts().cloned().unwrap();
+    let identity = disk.acceptance().identity();
+    assert_ne!(
+        facts.identity.serial, "vol0",
+        "the facts replace the seeded serial"
+    );
+    assert_eq!(
+        (
+            identity.serial.as_str(),
+            identity.nsid,
+            identity.sector_size,
+            identity.capacity,
+            identity.address.as_str(),
+        ),
+        (
+            facts.identity.serial.as_str(),
+            facts.identity.nsid,
+            facts.identity.sector_size,
+            facts.identity.capacity,
+            address,
+        )
+    );
+    assert_eq!(
+        *disk.acceptance(),
+        DeviceAcceptance::form(
+            DeviceKind::Ebs,
+            address.to_owned(),
+            String::new(),
+            (0, 0),
+            &facts,
+            true,
+        ),
+        "the record is the one formed from the replaced facts under the seeded share"
+    );
+    assert_eq!(
+        *disk.acceptance().ownership().reading(),
+        crate::storage::Observation::Read(OwnershipReading {
+            extended_host_id: false,
+            reservations: false,
+            share_fits: true,
+        }),
+        "the replaced pages clear CTRATT bit 0 and ONCS bit 5, and the seeded share fits"
+    );
+    assert_eq!(
+        *disk.acceptance().atomic().reading(),
+        crate::storage::Observation::Read(AtomicReading {
+            sector_size: 512,
+            awupf: 7,
+            nawupf: 0,
+            namespace_atomics: false,
+            unit: Some((8, UnitSource::Standard)),
+        }),
+        "the replaced pages report a controller-wide unit of eight 512-byte blocks"
+    );
+    assert_eq!(
+        *disk.acceptance().durable().reading(),
+        crate::storage::Observation::Read(CacheReading {
+            volatile_write_cache: false,
+        }),
+        "the replaced pages report no volatile write cache"
+    );
     let report_share = disk.reservation_limits().map(ReservationLimits::commands);
     let metadata_share = storage.metadata_commands;
     let free = || arena.report(PoolKind::Reservation).free;
