@@ -2,7 +2,6 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::FromRawFd;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use kestrike_tools::fis_controller::entry;
@@ -63,15 +62,31 @@ pub(crate) fn wrapper(role: &str, starts: &Path) -> String {
 }
 
 pub(crate) fn plant(path: &Path, role: &str, starts: &Path) -> PathBuf {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .open(path)
-        .and_then(|mut file| file.write_all(wrapper(role, starts).as_bytes()))
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-        .expect("the wrapper is executable");
+    let mut writer = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"set -C; umask 077; cat > "$1" && chmod 700 "$1""#,
+            "sh",
+        ])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the writer starts");
+    writer
+        .stdin
+        .take()
+        .expect("the writer's input is piped")
+        .write_all(wrapper(role, starts).as_bytes())
+        .expect("the wrapper reaches the writer");
+    let written = writer.wait_with_output().expect("the writer ends");
+    assert!(
+        written.status.success(),
+        "{} is written: {}",
+        path.display(),
+        String::from_utf8_lossy(&written.stderr)
+    );
     path.to_path_buf()
 }
 
@@ -120,7 +135,7 @@ fn role() {
     };
     let code = match role.as_str() {
         "aws" => super::role_aws::aws(&text(), &mut out),
-        "lane" => super::role_lane::lane(&text(), &mut err),
+        "lane" => super::role_lane::lane(&text(), &mut out, &mut err),
         "python3" => python(&starts, &args, &mut out),
         "controller" => controller(&args, &mut out, &mut err),
         other => panic!("no stand-in plays {other}"),

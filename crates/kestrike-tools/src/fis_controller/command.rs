@@ -145,10 +145,16 @@ fn seconds_check(text: &Text) -> Result<(), String> {
         .map_err(|error| refused(error, "finite_seconds", text))
 }
 
+fn budget(text: &Text) -> Result<Integer, String> {
+    let digits = text.to_str().map_or_else(
+        || text.clone(),
+        |spelled| Text::from(python::ascii_digits(spelled)),
+    );
+    python::int(&Value::String(digits)).map_err(|_| format!("invalid int value: {}", text.repr()))
+}
+
 fn int_check(text: &Text) -> Result<(), String> {
-    python::int(&Value::String(text.clone()))
-        .map(drop)
-        .map_err(|_| format!("invalid int value: {}", text.repr()))
+    budget(text).map(drop)
 }
 
 pub fn read(top: &Path, environ: &Environ, args: &[OsString]) -> Parsed<Command> {
@@ -159,7 +165,7 @@ pub fn read(top: &Path, environ: &Environ, args: &[OsString]) -> Parsed<Command>
         match head.reads(arg) {
             Ok(Reads::End) => {
                 if at + 1 < args.len() {
-                    word = Some(at + 1);
+                    word = Some(at);
                 }
                 break;
             }
@@ -250,7 +256,7 @@ fn command(top: &Path, environ: &Environ, word: Word, values: &Values) -> Comman
             Word::Episode => Integer::from(u64::from(DEFAULT_BUDGET_SECONDS)),
             Word::Campaign => text("--budget-seconds").map_or_else(
                 || Integer::from(u64::from(DEFAULT_BUDGET_SECONDS)),
-                |given| python::int(&Value::String(given)).expect("the reader admitted the budget"),
+                |given| budget(&given).expect("the reader admitted the budget"),
             ),
         },
     }

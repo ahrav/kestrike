@@ -18,7 +18,7 @@ use std::sync::{Mutex, PoisonError};
 #[cfg(target_os = "linux")]
 pub(crate) use run::{
     Start, bounded, own_proc, role_needs_its_token, shell_token, shell_word, started_by_shell,
-    without_token, without_token_with, wrapper_starts_its_role,
+    waitable, without_token, without_token_with, wrapper_starts_its_role,
 };
 
 /// The name of the token file in a start's directory.

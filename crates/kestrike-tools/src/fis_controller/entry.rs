@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::bounds::{check_grace, check_profiles, episode_bound};
 use super::close_out::episode;
-use super::command::{Command, Word, read};
+use super::command::{Command, TOOL, Word, read};
 use super::episode::{Invocation, Stopped};
 use super::error::{Error, Rejected};
 use super::failure::{Failure, SystemError};
@@ -15,7 +15,7 @@ use super::profiles::{Manifest, check_attachments, check_episode, check_manifest
 use super::seam::Seam;
 use super::seconds::Seconds;
 use super::system::Real;
-use super::whole::make_directory;
+use super::whole::{make_directory, pure};
 use crate::args::Parsed;
 use crate::environ::{self, Environ};
 use crate::hardware_host::{
@@ -34,6 +34,7 @@ const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
 enum Ended {
     Rejected(Text),
     Uncaught(Text),
+    Output(String),
 }
 
 pub fn entry(
@@ -46,8 +47,17 @@ pub fn entry(
 ) -> u8 {
     let command = match read(top, environ, arguments) {
         Parsed::Run(command) => command,
-        Parsed::Help(help) => return written(out.write_all(help.as_bytes()), 0),
-        Parsed::Refused { code, text } => return written(err.write_all(text.as_bytes()), code),
+        Parsed::Help(help) => {
+            return written(
+                out.write_all(help.as_bytes()).and_then(|()| out.flush()),
+                0,
+                err,
+            );
+        }
+        Parsed::Refused { code, text } => {
+            let refused = err.write_all(text.as_bytes()).and_then(|()| err.flush());
+            return if refused.is_ok() { code } else { STREAM_FAILED };
+        }
     };
     let mut seam = Real::new(&command.aws);
     run(
@@ -55,8 +65,16 @@ pub fn entry(
     )
 }
 
-fn written(result: io::Result<()>, code: u8) -> u8 {
-    if result.is_ok() { code } else { 1 }
+const STREAM_FAILED: u8 = 120;
+
+fn written(result: io::Result<()>, code: u8, err: &mut dyn Write) -> u8 {
+    match result {
+        Ok(()) => code,
+        Err(error) => {
+            let _ = writeln!(err, "{TOOL}: standard output: {error}");
+            STREAM_FAILED
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -71,10 +89,17 @@ pub fn run<S: Seam>(
     delivered: &Delivered,
 ) -> u8 {
     match checked(seam, files, top, command, environ, out, err, delivered) {
-        Ok(code) => code,
-        Err(Ended::Rejected(classed)) => written(writeln!(out, "rejected input: {classed}"), 2),
+        Ok(code) => written(out.flush(), code, err),
+        Err(Ended::Rejected(classed)) => {
+            let shown = writeln!(out, "rejected input: {classed}").and_then(|()| out.flush());
+            written(shown, 2, err)
+        }
+        Err(Ended::Output(error)) => {
+            let _ = writeln!(err, "{TOOL}: standard output: {error}");
+            STREAM_FAILED
+        }
         Err(Ended::Uncaught(shown)) => {
-            let _ = writeln!(err, "{shown}");
+            let _ = writeln!(err, "{TOOL}: {shown}");
             1
         }
     }
@@ -110,9 +135,9 @@ fn stopped(stopped: Stopped) -> Ended {
         Stopped::Failed(failure @ (Failure::System(_) | Failure::Unreadable(_))) => {
             Ended::Rejected(failure.classed())
         }
-        Stopped::Failed(failure @ (Failure::Refused(_) | Failure::Interrupted(_))) => {
-            Ended::Uncaught(failure.classed())
-        }
+        Stopped::Failed(
+            failure @ (Failure::Refused(_) | Failure::Overflow(_) | Failure::Interrupted(_)),
+        ) => Ended::Uncaught(failure.classed()),
     }
 }
 
@@ -131,8 +156,15 @@ fn decoded(bytes: &[u8]) -> Result<Value, Ended> {
     let skipped = if bytes.starts_with(UTF8_MARK) { 3 } else { 0 };
     let text = std::str::from_utf8(&bytes[skipped..])
         .map_err(|error| Ended::Rejected(text!("UnicodeDecodeError: ", error.to_string())))?;
-    json::parse(text)
-        .map_err(|error| Ended::Rejected(text!("JSONDecodeError: ", error.to_string())))
+    json::parse(text).map_err(|error| undecoded(&error))
+}
+
+fn undecoded(error: &json::Error) -> Ended {
+    if error.reason() == json::DEPTH_REASON {
+        Ended::Uncaught(text!("RecursionError: ", error.to_string()))
+    } else {
+        Ended::Rejected(text!("JSONDecodeError: ", error.to_string()))
+    }
 }
 
 fn utf8(bytes: &[u8]) -> Result<&str, Ended> {
@@ -173,24 +205,24 @@ fn checked<S: Seam>(
             format!("{nanoseconds:.0}")
         )
     });
-    let manifest_path = Path::new(&command.manifest);
+    let manifest_path = pure(Path::new(&command.manifest));
     let manifest_bytes =
-        fs::read(manifest_path).map_err(|error| system(&error, &[manifest_path]))?;
+        fs::read(&manifest_path).map_err(|error| system(&error, &[&manifest_path]))?;
     let document = decoded(&manifest_bytes)?;
     let profiles_sha256 = hexdigest(&manifest_bytes);
-    let operator_path = Path::new(&command.operator);
+    let operator_path = pure(Path::new(&command.operator));
     let operator_bytes =
-        fs::read(operator_path).map_err(|error| system(&error, &[operator_path]))?;
-    let operator_document = json::parse(utf8(&operator_bytes)?)
-        .map_err(|error| Ended::Rejected(text!("JSONDecodeError: ", error.to_string())))?;
+        fs::read(&operator_path).map_err(|error| system(&error, &[&operator_path]))?;
+    let operator_document =
+        json::parse(utf8(&operator_bytes)?).map_err(|error| undecoded(&error))?;
     let operator = check_operator(&operator_document).map_err(rejected)?;
     let manifest = check_manifest(&document).map_err(rejected)?;
     check_episode(&episode_name, &manifest).map_err(rejected)?;
-    let hardware_manifest = Path::new(&command.hardware_manifest);
-    let platforms = read_manifest(hardware_manifest).map_err(|error| {
+    let hardware_manifest = pure(Path::new(&command.hardware_manifest));
+    let platforms = read_manifest(&hardware_manifest).map_err(|error| {
         let reason = match error {
             hardware_lane::Error::System(cause) => {
-                SystemError::of(&cause, &[hardware_manifest]).to_string()
+                SystemError::of(&cause, &[&hardware_manifest]).to_string()
             }
             other => other.to_string(),
         };
@@ -219,8 +251,10 @@ fn checked<S: Seam>(
         ))
     };
     make_directory(files, custody).map_err(|error| unusable(error.to_string()))?;
-    fs::read_dir(custody)
-        .map_err(|error| unusable(SystemError::of(&error, &[custody]).to_string()))?;
+    let listing = |error: io::Error| unusable(SystemError::of(&error, &[custody]).to_string());
+    for entry in fs::read_dir(custody).map_err(listing)? {
+        entry.map_err(listing)?;
+    }
     if !writable_and_searchable(&command.custody) {
         return Err(sentence(text!(
             "the custody directory ",
@@ -229,13 +263,14 @@ fn checked<S: Seam>(
              leave no marker"
         )));
     }
-    let lock = custody.join("fis.lock");
+    let lock = pure(&custody.join("fis.lock"));
     let Some(reservation) = reserve_host(custody).map_err(|error| system(&error, &[&lock]))? else {
         let line = text!(
             "another sweep or FIS controller holds this host through ",
             shown(lock.as_os_str())
         );
-        return Ok(written(writeln!(out, "{line}"), HELD));
+        writeln!(out, "{line}").map_err(|error| Ended::Output(error.to_string()))?;
+        return Ok(HELD);
     };
     let held = held_custody(custody, Path::new("/proc"), Path::new(BOOT_ID))
         .map_err(|error| custody_failure(&error))?;
@@ -248,7 +283,8 @@ fn checked<S: Seam>(
             shown(&command.custody),
             " before any FIS profile runs here"
         );
-        return Ok(written(writeln!(out, "{line}"), HELD));
+        writeln!(out, "{line}").map_err(|error| Ended::Output(error.to_string()))?;
+        return Ok(HELD);
     }
     let admitted = Admitted {
         top,
@@ -295,7 +331,7 @@ impl Admitted<'_> {
             self.operator,
             command.aws_seconds,
             command.kill_grace_seconds,
-            Path::new(&command.hardware_manifest),
+            &pure(Path::new(&command.hardware_manifest)),
         )
         .map_err(bound)
     }
@@ -403,7 +439,7 @@ impl Admitted<'_> {
             )));
         }
         self.check_bounds(&chosen)?;
-        let hardware_manifest = Path::new(&command.hardware_manifest);
+        let hardware_manifest = pure(Path::new(&command.hardware_manifest));
         let mut needed = 0.0;
         for name in &chosen {
             let profile = self.manifest.profile(name).map_err(rejected)?;
@@ -411,7 +447,7 @@ impl Admitted<'_> {
                 profile,
                 self.operator,
                 command.aws_seconds,
-                hardware_manifest,
+                &hardware_manifest,
             )
             .map_err(bound)?;
         }
@@ -428,7 +464,16 @@ impl Admitted<'_> {
         let mut worst = 0;
         let mut stopped: Option<&str> = None;
         let mut unrun = 0usize;
+        let mut ran = false;
         for (name, _) in declared.iter() {
+            if ran
+                && stopped.is_none()
+                && chosen.contains(name)
+                && self.delivered.stored().is_some()
+            {
+                stopped = Some("the campaign was interrupted");
+                worst = worse(worst, INTERRUPTED);
+            }
             if !chosen.contains(name) || stopped.is_some() {
                 unrun += 1;
                 let reason = match stopped {
@@ -439,30 +484,32 @@ impl Admitted<'_> {
                 writeln!(out, "{line}").map_err(|error| system(&error, &[]))?;
                 continue;
             }
+            ran = true;
             let episode_name = text!(self.episode, "-", name);
-            let (mut code, unconfirmed) = self.one(seam, files, name, &episode_name, out, err)?;
+            let (code, unconfirmed) = self.one(seam, files, name, &episode_name, out, err)?;
+            let mut code = self.signalled(code);
             stopped = match code {
                 HELD => Some("custody is held"),
                 INTERRUPTED => Some("the campaign was interrupted"),
                 _ => None,
             };
-            if stopped.is_none() && self.delivered.stored().is_some() {
-                stopped = Some("the campaign was interrupted");
-                code = INTERRUPTED;
-            }
             if stopped.is_none() && unconfirmed {
                 stopped = Some("the previous fault's end is unconfirmed");
                 code = code.max(1);
             }
-            worst = if worst == HELD || code == HELD {
-                HELD
-            } else {
-                worst.max(code)
-            };
+            worst = worse(worst, code);
         }
         let line = format!("- the matrix credits only with every profile HELD; {unrun} unrun");
         writeln!(out, "{line}").map_err(|error| system(&error, &[]))?;
         Ok(worst)
+    }
+}
+
+fn worse(worst: u8, code: u8) -> u8 {
+    if worst == HELD || code == HELD {
+        HELD
+    } else {
+        worst.max(code)
     }
 }
 

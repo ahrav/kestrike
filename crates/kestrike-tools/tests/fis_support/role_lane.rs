@@ -171,7 +171,7 @@ fn holds_reservation() -> bool {
         .any(|target| target.to_string_lossy().ends_with("custody/fis.lock"))
 }
 
-pub(crate) fn lane(args: &[String], err: &mut dyn Write) -> i32 {
+pub(crate) fn lane(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let state = PathBuf::from(std::env::var_os("FAKE_STATE").expect("the case names FAKE_STATE"));
     let plan = json::parse(&read(&state.join("lane.json"))).expect("the plan is JSON");
     HOLD_BEFORE_READY.store(truthy(get(&plan, "hold_before_ready")), Ordering::SeqCst);
@@ -179,7 +179,6 @@ pub(crate) fn lane(args: &[String], err: &mut dyn Write) -> i32 {
     if let Some(bytes) =
         get(&plan, "chatter_bytes").filter(|bytes| kestrike_tools::python::truthy(bytes))
     {
-        let mut out = std::io::stdout();
         let chatter = "x".repeat(number(Some(bytes)) as usize);
         writeln!(out, "{chatter}").expect("the chatter is written");
         out.flush().expect("the chatter is flushed");

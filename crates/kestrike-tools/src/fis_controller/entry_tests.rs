@@ -40,6 +40,14 @@ fn each_error_of_an_episode_ends_the_run_as_the_script_s_handler_or_its_tracebac
             Ended::Uncaught(Text::from("Stop: a sleep past the clock's range")),
         ),
         (
+            Stopped::Failed(Failure::Overflow(Text::from(
+                "a sleep of 1e10 s passes the range of the clock's sleep",
+            ))),
+            Ended::Uncaught(Text::from(
+                "OverflowError: a sleep of 1e10 s passes the range of the clock's sleep",
+            )),
+        ),
+        (
             Stopped::Failed(Failure::Interrupted(Interrupted(Signal::Terminate))),
             Ended::Uncaught(Text::from("KeyboardInterrupt: SIGTERM arrived")),
         ),
