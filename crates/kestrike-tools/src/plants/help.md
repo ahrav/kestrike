@@ -1,15 +1,19 @@
 Run each stored plant through a sweep and write the share that sweeps catch.
 
 A plant is a directory `verification/plants/<id>/` that holds `plant.patch`,
-a diff against the head that restores a fixed defect, and `plant.json`:
+a diff against the head that restores a fixed defect or removes one condition
+the head holds, and `plant.json`:
 `id` (the directory's name), `row` (the defect's row in the table of fixed
-defects the store draws on), `fix` (`pull_request` and `commit`), `files`
-(the planted paths), `restores` (one sentence),
-`proof` (the fix's regression test, which passes at the head and fails on the
-plant), `expected` (the profiles the run sweeps for the plant, which the
-guide's rule selects) and `miss_cause` (null, or `cause`, one of
-`environment`, `workload`, `ordering` and `property`, with `evidence`, one
-sentence). `docs/agents/simulation.md` ("Score the planted defects") gives the
+defects the store draws on, or the next free row for a removed condition),
+`fix` (`pull_request` and `commit`: the fix, or for a removed condition the
+pull request that added the plant and the commit its branch was cut from),
+`files` (the planted paths), `restores` (one sentence, which says so where
+the patch restores no fixed defect),
+`proof` (the regression test of the fix or of the condition, which passes at
+the head and fails on the plant), `expected` (the profiles the run sweeps for
+the plant, which the guide's rule selects) and `miss_cause` (null, or `cause`,
+one of `environment`, `workload`, `ordering` and `property`, with `evidence`,
+one sentence). `docs/agents/simulation.md` ("Score the planted defects") gives the
 rule for `expected` and the meaning of each cause. Plants stay patch files:
 the runner applies them only in its scratch worktrees.
 
