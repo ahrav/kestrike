@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 5 |
+| Revision | 6 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -82,9 +82,12 @@
   instance listing needs `--include-all-instances`: the loop lists stopped instances too
   (`crates/kestrike-aws/src/ec2/instances.rs`), and the CLI leaves them out by default.
   These run under the read profile and show the provider's side. They do not show the reconciler role's or an
-  owner's own access: read the reconciler's error in the journal, and for `enumeration-unlisted` read the owner's
-  `entries.enumeration` ([reading a host report](README.md#reading-a-host-report)); the read of a principal's
-  denied calls is `TBD - BLOCKS EXECUTION`.
+  owner's own access. The reconciler's journal names no EC2 error: a failed call, a denial, a reply the loop
+  cannot use, the `pages` stop and the deadline each end the listing `Unlisted`, with no cause kept
+  (`ZoneListing`). The journal and `status.json` show such a listing only as `instances` or `volumes` absent from
+  the status line's `complete=` and false under `complete`. For `enumeration-unlisted` read the owner's
+  `entries.enumeration` ([reading a host report](README.md#reading-a-host-report)), which names no cause
+  either. The read of a principal's failed or denied calls is `TBD - BLOCKS EXECUTION`.
 - **Expected invariant:** no shard row changes `target` on control-plane evidence; a shard whose plan needs that
   evidence reads `StandbyUnknown` or `OwnerUnknown`, or carries the blocker `ControlPlaneUnavailable`; a shard
   whose plan needs none keeps its state, such as `Protected` for a live owner with a named standby
@@ -92,14 +95,20 @@
 - **Timeout:** `{control_plane_wait}`.
 - **Deviation:** a describe call fails with an access denial: the principal lost an action; escalate to
   `{escalation_owner}` with the error and the principal. The three full listings pass under the read profile
-  while the reconciler or an owner still cannot list: read the reconciler's error in the journal before naming a
-  cause. A denial names a principal that lost an action. A listing that ran past `pages` or its deadline names
-  the setting or the provider's pace: EC2 may return fewer items a page than it is asked for, and slow pages
-  spend the listing's one deadline, so the loop can fail where the CLI's listing and its counts pass. Escalate to
-  `{escalation_owner}` with the error and the counts.
+  while the reconciler or an owner still cannot list: the cause lies on that principal's side, a denial, a failed
+  credential read or connection, the `pages` stop or the listing's deadline, and neither the journal nor
+  `status.json` tells one from another, except that the tick's duration can rule the deadline out for the
+  reconciler's own listings: `status.json` reads it as `ended_us - observed_us`
+  ([the reconciler guide](../../agents/reconciler.md#tick-timing)), a listing that ended at its deadline ran
+  for the whole of it (10 s) inside its tick, and so a tick shorter than that deadline did not end a listing
+  there. A longer tick rules nothing out. A denial means the principal lost an action. A listing that ran past
+  `pages` or its deadline rests on the setting or the provider's pace: EC2 may return fewer items a page than it
+  is asked for, and slow pages spend the listing's one deadline, so the loop can fail where the CLI's listing and
+  its counts pass. Compare the counts with what `pages` covers, name no cause they do not show, and escalate to
+  `{escalation_owner}` with the counts and the status lines.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the documents and the call's error.
+- **Evidence:** the documents, the status lines and the CLI call's error.
 
 ### Step 3: Restart a stopped service
 
@@ -111,7 +120,19 @@
 - **Precondition:** the unit is inactive, failed, or restarting after an exit 1 or any other exit outside 2 to 4
   (`Restart=always`, `RestartSec=30`); or step 1 found a running unit whose loop refuses the directory file.
 - **Target proof:** the exit status from step 1.
-- **Action:** by exit status:
+- **Action:** first read whether
+  [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) recorded this
+  unit and still holds it. Its target is every unit whose configuration names the store table of a restore: a
+  unit that step stopped, one it stopped between two runs, and one it found stopped and left as it was. Each of
+  them is held stopped until one of two ends: the reopen step, which no runbook has on this tree, or step R1's
+  rollback, which returns the units before a planned restore that did not take place. For a unit under the hold
+  this step starts nothing and repairs nothing, whatever the exit status reads; the hold is
+  [the restore section's](RB-store-degraded.md#store-restore). Read the hold and its end from step R1's evidence,
+  which names each unit, its state before the stop and, where the rollback ran, its time and what it did with
+  each unit. A unit the rollback returned or left as it was is held no longer, and this step applies to it. The
+  unit's own fields show neither the hold nor its end: a clean stop exits 0 and leaves a `status.json` whose
+  `client` reads `Admitted`, and a unit stopped between two runs or found stopped keeps the exit status of its
+  last run. For every unit not under the hold, by exit status:
   - 1, or a stop: `sudo systemctl start kestrike-reconciler` (the unit restarts by itself after 30 s).
   - 2: the journal's line names the failed check after the path of `{config}`, and its prefix names the file. A
     line with the usage text under it is a command-line error: the unit's `ExecStart` is not the shipped one.
@@ -271,7 +292,11 @@
     content the loop admitted, which is the previous file where an edit broke it (the rules' last line: restore
     the previous content at a version above both). With no copy of an admitted content the repair has no
     target proof: stop and escalate to `{escalation_owner}`. The loop rereads the file at its next tick; the next
-    document reads the new `directory_version` and its `complete` flags read true again.
+    document reads the new `directory_version`, and `complete.instances`, `complete.volumes` and
+    `complete.store` read true again where no listing or store read fails. `complete.reports` stays false
+    while the admitted directory lists a host in the zone: the report source answers `Unreachable` for every host
+    on this tree ([the reconciler guide](../../agents/reconciler.md#status-output)), so a false
+    `complete.reports` does not show that the repair failed.
   - 3: read the alarm in the last line `ClientWithdrawn: the store client's alarm reads ...` of the stopped run
     (`journalctl -u kestrike-reconciler -n 50`); a `status.json` that disagrees is stale. `Regression`,
     `Checkpoint` or `Namespace`: do not start; follow [RB-store-degraded](RB-store-degraded.md#store-restore).
@@ -342,8 +367,11 @@
 - **Deviation:** a shard row reads `Replacing` with `phase` `Issued` for many ticks: its creates keep failing or
   returning an unknown outcome. A token EC2 dropped shows instead as two volumes under one token value; see the
   orphan cleanup procedure [RB-orphan-cleanup](RB-orphan-cleanup.md). With one volume or none under the token, no
-  step of this procedure repeats a create: escalate to `{escalation_provider}` with the create errors of the
-  journal and to `{escalation_owner}` with the rows, and stop.
+  step of this procedure repeats a create. The journal names no create error: a create that returns no volume
+  reads `CreateError::Unknown` to the loop, whatever the provider answered
+  (`crates/kestrike-aws/src/ec2/actions.rs`), and the read of the provider's create errors is
+  `TBD - BLOCKS EXECUTION`. Escalate to `{escalation_provider}` and to `{escalation_owner}` with the rows, and
+  stop.
 - **Retry or reconcile:** none for the operator.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the documents.

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 4 |
+| Revision | 5 |
 | Status | DRAFT |
 | Outcome | The stranded volume reads retired, the receipt its count latched is released, and the zone's later losses are judged on their own evidence again; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume recorded as it is. |
 | Applies to / excludes | A volume whose record is short of retired, which EC2 lists impaired or lost, and which no shard record names active or spare and no pending replacement receipt names created (a receipt is pending while its request's generation is above its shard record's): the displaced volume of a flip that committed and whose retirement did not finish. Excludes an orphan that no volume record holds (the orphan cleanup procedure [RB-orphan-cleanup](RB-orphan-cleanup.md)), and the volume of a replacement create still in flight: one whose `kestrike:create-token` names a generation above its shard record's, or the generation and attempt of a receipt that reads `Issued`. The retry of that create records the volume (`Reconciler::create_replacement`). |
@@ -72,6 +72,12 @@ production command calls, so the operator retires a stranded volume by the steps
   shard record's. Drop the listed candidates in that set, then read the volume record (`volume#<volume id>`) of
   each remaining candidate. A scan that fails or whose output is cut short (`NextToken`), an incomplete read or
   an undecodable record proves no volume unnamed.
+  Of the remaining candidates keep only those the loop counts (`count_unnamed` in `zone_loop/observe.rs`): those
+  whose record reads short of retired. Drop a candidate the store holds no volume record for. It is another
+  workload's volume, an orphan, or the volume of a create that has not written its record yet, and
+  [RB-orphan-cleanup](RB-orphan-cleanup.md) tells those apart by the volume's token tag and its shard's receipt.
+  Drop a candidate whose record reads retired or deleted: the loop does not count it, and RB-orphan-cleanup takes
+  a retired volume that EC2 still lists.
 - **Expected invariant:** at most as many candidates as `unnamed_volumes`, each with a record short of retired,
   named active or spare by no shard record and created by no receipt of a later generation than its shard record.
   The count is higher by each listed volume that the record of a shard the directory omits names, or that a
@@ -86,6 +92,8 @@ production command calls, so the operator retires a stranded volume by the steps
   of a shard the directory file omits, or the created volume of that shard's receipt of a later generation than
   its record: the scan's record or receipt of that shard names it, so it is in the named set and not stranded;
   the tick reads only the directory's shards, so the count includes it until the directory lists that shard.
+  The listed volumes outside the named set outnumber `unnamed_volumes`: the loop counts neither a volume with no
+  volume record nor one whose record reads retired or deleted; drop each as the Action states.
 - **Retry or reconcile:** read again on a later tick if the count changed.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the candidates and the records read.

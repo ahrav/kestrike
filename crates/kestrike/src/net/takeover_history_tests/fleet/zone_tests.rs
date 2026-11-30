@@ -854,6 +854,7 @@ fn an_outage_reads_an_ended_tenure_of_another_zone_as_changed() {
     let grounds = Grounds::over(storage_shared(1, fleet.share_on(owner)));
     let pools = Pools::new(&grounds);
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let _inline = Inline::set();
     let booted = fleet.recover(&mut live, (&grounds, &pools), (6, false), &mut draws);
     assert_eq!(booted, Ok(()));
     fleet.start_hosts();
@@ -885,6 +886,7 @@ fn a_first_admission_is_stamped_with_the_page_counts_at_its_submission() {
     let grounds = Grounds::over(storage_shared(1, fleet.share_on(owner)));
     let pools = Pools::new(&grounds);
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let _inline = Inline::set();
     let booted = fleet.recover(&mut live, (&grounds, &pools), (6, false), &mut draws);
     assert_eq!(booted, Ok(()));
     let shard = fleet.cells[6].placement.shard;
@@ -951,7 +953,8 @@ fn the_zone_scenarios_pass_on_their_scheduled_roots() {
     let apart = "an admission put a shard's owner host and standby host in flight together";
     let hold = "witness wave-held-by-an-unprotected-shard missing";
     let early = "an admitted restart came before the checkpoint of a new tenure it waits for: its zone's first admitted restart, or a restart of an earlier color";
-    let checks: [(&str, &dyn Fn()); 18] = [
+    let retried = "witness wave-canary-retried missing";
+    let checks: [(&str, &dyn Fn()); 20] = [
         ("loss root 2", &|| {
             let second = passing(&Config::zone_loss(2));
             keeps_its_volumes_and_returns_fenced_and_warm(&second);
@@ -987,6 +990,12 @@ fn the_zone_scenarios_pass_on_their_scheduled_roots() {
         }),
         ("wave-apart root 2", &|| {
             super::wave_tests::a_wave_holds_a_host_while_its_partner_exits_outside_the_gate_on(2);
+        }),
+        ("wave-retried root 1", &|| {
+            super::wave_tests::a_wave_retries_a_canary_restart_that_resumed_in_place_and_the_basic_canary_fails_the_order_check_by_name(early, retried)
+        }),
+        ("wave-retried root 2", &|| {
+            super::wave_tests::a_wave_retries_a_canary_restart_that_resumed_in_place_on(2);
         }),
         ("control wave-order root 1", &|| {
             super::wave_tests::a_wave_whose_gate_reads_basic_evidence_as_full_fails_the_order_check_by_name(early)

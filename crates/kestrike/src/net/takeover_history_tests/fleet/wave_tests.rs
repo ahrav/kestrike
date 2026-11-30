@@ -3,10 +3,14 @@
 
 use super::hosts::WaveCase;
 use super::oracles::{WAVE_APART, WAVE_ONE_LOAD, WAVE_UNRESTARTED};
-use super::volume_tests::passing;
+use super::volume_tests::{passing, passing_and_replayed};
 use super::waves::UNPROTECTED_HOLDS;
+use super::waves::{Met, Waves};
 use super::*;
-use crate::failover::rollout::State;
+use crate::failover::records::NamedCheckpoint;
+use crate::failover::rollout::tests as gate_tests;
+use crate::failover::rollout::tests::{A, B, NEW, release, start};
+use crate::failover::rollout::{Action, Command, State};
 
 const H0: u64 = 1001;
 const H2: u64 = 1003;
@@ -239,10 +243,13 @@ pub(super) fn a_wave_whose_gate_reads_basic_evidence_as_full_fails_the_order_che
 /// (`Plant::BothInFlight`) the gate still refuses H0 while H3 restarts, by s3's owner entry in its roll (`Roll`) and
 /// by H3's recovery slot (`Headroom`): in the `az` layout the partner of every owner that the wave can admit is
 /// itself the owner of a shard the candidate stands by, so the exclusion rule admits nothing the other two refuse,
-/// and the planted run passes the exclusion check.
+/// and the planted run passes the exclusion check. The unplanted run replays its tape to an equal report, and the
+/// check counts that replay.
 pub(super) fn a_wide_wave_holds_an_owner_while_its_standby_restarts_and_the_exclusion_plant_reaches_no_admission()
  {
-    let wide = passing(&Config::wave_wide(1));
+    let before = replays();
+    let wide = passing_and_replayed(&Config::wave_wide(1));
+    assert_eq!(replays(), before + 1, "the wide wave's replay");
     let log = &wide.waves;
     let reason = |log: &super::waves::WaveLog, label: &str| {
         (log.states.iter())
@@ -288,13 +295,6 @@ pub(super) fn a_wave_whose_requests_are_removed_halts_and_reads_unrun_by_its_res
         report.credit(),
         Verdict::Unrun("witness wave-restarts missing")
     );
-}
-
-/// `config`'s run with a passing credit, whose tape replays to an equal report.
-fn passing_and_replayed(config: &Config) -> Report {
-    let report = passing(config);
-    assert_eq!(replay(config, &report.recording()), Ok(report.clone()));
-    report
 }
 
 /// The first round at which zone `zone`'s gate read `state` with one of `reasons`.
@@ -454,6 +454,29 @@ pub(super) fn a_wave_halts_on_a_restart_that_holds_on(root: u64) {
         .map(|attempt| (attempt.shard, attempt.host))
         .collect();
     assert_eq!(moved, [(1, H3), (2, H3), (3, H5)]);
+    // The takeovers of s1 and s2 load the seeded checkpoint, whose cut captured no FILL, so each sweep counts the
+    // seven seeded objects outside the INVALIDATE. The filled object returns from the suffix the boot tenure's
+    // duties certified, which the World's history does not record: the sweep serves it and does not count it.
+    for (shard, host) in [(2, H3), (3, H5)] {
+        let recoveries = &report.shards[shard - 1].recoveries;
+        let taken = recoveries.last().expect("a takeover");
+        assert_eq!(
+            (taken.host.get(), taken.sweep),
+            (host, Some((7, 7))),
+            "shard {shard}"
+        );
+        // The record's first version names the seeded checkpoint, and the takeover's bump, the first version that
+        // names the taking host, carries the checkpoint the takeover loads.
+        let (_, versions) = &report.evidence.histories[shard - 1];
+        let taking = Host::new(host).expect("a host identity");
+        let bump = versions.iter().find(|version| version.owner == taking);
+        let loaded = bump.expect("the takeover's bump").checkpoint;
+        assert!(loaded.is_some(), "shard {shard} names a checkpoint");
+        assert_eq!(
+            loaded, versions[0].checkpoint,
+            "shard {shard} loads the seeded checkpoint"
+        );
+    }
     assert_eq!(placed(&admitted_in(log, 2)), [(H6, 7)]);
     let restarted =
         |&(zone, host, shard, _): &(u16, u64, u32, u64)| (zone, host, shard) == (2, H6, 7);
@@ -520,4 +543,477 @@ pub(super) fn a_wave_holds_a_host_while_its_partner_exits_outside_the_gate_on(ro
     let requests = (log.handed.iter()).filter(|handed| (handed.host, handed.shard) == (H0, 3));
     assert_eq!(requests.count(), 2);
     round_of(H3)
+}
+
+/// A wave whose canary restart resumes in place and is retried (`WaveCase::Retried`): the first request for s0, the
+/// first restart zone 1's gate admits, carries a deadline of one microsecond, so the planned exit of s0's boot tenure
+/// resumes in place. Zone 1's gate holds `Resumed`, admits H0 and s0 again as that restart's one retry, and the
+/// retry's request restarts the shard; the wave then restarts every shard of both colors as the plain wave does.
+/// The retry takes its parent's place in the wave checks: H0 runs one load at the retry (`WAVE_ONE_LOAD`), the retry
+/// waits for no tenure of its parent's, whose exit opened none (`WAVE_EARLY`), and the admissions after it wait for
+/// the retry's new tenure. The run replays its tape to an equal report.
+///
+/// Control: a gate whose canary frees the release's next action on basic evidence (`Plant::CanaryOnBasic`) admits
+/// H0's second shard after the retry and before the retry's new tenure names its checkpoint, and the run fails
+/// `WAVE_EARLY` by name against s0, whose only row left is the retry's.
+///
+/// Relabeling zone 1's `Resumed` holds in the passing run's log as `Stale`, moving them to the round of the first
+/// admission or to a round behind the second, logging a restart of s0 between the two admissions, or removing the
+/// second admission, makes the retry witness read `Unrun`.
+pub(super) fn a_wave_retries_a_canary_restart_that_resumed_in_place_and_the_basic_canary_fails_the_order_check_by_name(
+    early: &str,
+    retried: &'static str,
+) {
+    assert_eq!(super::oracles::WAVE_EARLY, early);
+    assert_eq!(hosts::WAVE_RETRIED, retried);
+    let passing = a_wave_retries_a_canary_restart_that_resumed_in_place_on(1);
+    let config = Config::wave_case(1, WaveCase::Retried).hostile(Plant::CanaryOnBasic, 0);
+    let planted = run(&config).expect("a run inside the limits");
+    assert_eq!(
+        planted.credit().rule(),
+        Some(early),
+        "{}",
+        planted.summary()
+    );
+    assert!(planted.planted, "the canary's branch changed a verdict");
+    let log = &planted.waves;
+    assert_eq!(placed(&admitted_in(log, 1))[..2], [(H0, 1), (H0, 1)]);
+    let first = log.early.first().expect("an early admission");
+    assert_eq!((first.1, first.2, first.3), (1, 2, 1), "{:?}", log.early);
+    assert!(first.0 > admitted_in(log, 1)[1].0, "{log:?}");
+    let mut stale = passing.clone();
+    for (_, zone, state, reason) in &mut stale.waves.states {
+        if *zone == 1 && *state == State::Held && reason.as_deref() == Some("Resumed") {
+            *reason = Some("Stale".into());
+        }
+    }
+    assert_eq!(hosts::expected(&stale), Verdict::Unrun(retried));
+    // A hold that is not between the two admissions shows no resumed exit the second admission answered.
+    let (first, retry) = (
+        admitted_in(&passing.waves, 1)[0].0,
+        admitted_in(&passing.waves, 1)[1].0,
+    );
+    for moved in [first, retry + 1] {
+        let mut unordered = passing.clone();
+        for (round, zone, state, reason) in &mut unordered.waves.states {
+            if *zone == 1 && *state == State::Held && reason.as_deref() == Some("Resumed") {
+                *round = moved;
+            }
+        }
+        assert_eq!(
+            hosts::expected(&unordered),
+            Verdict::Unrun(retried),
+            "a hold at round {moved}"
+        );
+    }
+    // A restart of s0 between the two admissions ended the tenure the first one restarted, so the second answers no
+    // resumed exit. The rows read such an admission as a load only while the first one's tenure stands.
+    let mut restarted = passing.clone();
+    (restarted.waves.restarted).push((1, H0, 1, retry - 1));
+    assert_eq!(hosts::expected(&restarted), Verdict::Unrun(retried));
+    let mut once = passing;
+    (once.waves.admitted).retain(|&(round, zone, ..)| (round, zone) != (retry, 1));
+    assert_eq!(hosts::expected(&once), Verdict::Unrun(retried));
+}
+
+/// The passing sibling's checks on `root`; returns the run's report.
+pub(super) fn a_wave_retries_a_canary_restart_that_resumed_in_place_on(root: u64) -> Report {
+    let report = passing_and_replayed(&Config::wave_case(root, WaveCase::Retried));
+    // The shortened deadline is the case's script: the sink withholds nothing and no plant is armed.
+    assert!(!report.planted, "{}", report.summary());
+    let log = &report.waves;
+    let admitted = admitted_in(log, 1);
+    assert_eq!(
+        placed(&admitted),
+        [(H0, 1), (H0, 1), (H0, 2), (H0, 3), (H2, 5), (H3, 4)]
+    );
+    let held = state_at(log, 1, State::Held, &["Resumed"]).expect("a hold");
+    assert!(admitted[0].0 < held && held < admitted[1].0, "{log:?}");
+    // One request for each admission: the sink handed H0 two for s0, both bound to its boot tenure, and each
+    // tenure's inbox took its request.
+    assert!(log.handed.iter().all(|handed| handed.taken), "{log:?}");
+    let mut requests: Vec<(u64, u32)> = (log.handed.iter())
+        .map(|handed| (handed.host, handed.shard))
+        .collect();
+    let mut admissions: Vec<(u64, u32)> = (log.admitted.iter())
+        .map(|&(_, _, host, shard)| (host, shard))
+        .collect();
+    requests.sort_unstable();
+    admissions.sort_unstable();
+    assert_eq!(requests, admissions, "{:?}", log.handed);
+    let canary: Vec<crate::oracle::Tenure> = (log.handed.iter())
+        .filter(|handed| (handed.host, handed.shard) == (H0, 1))
+        .map(|handed| handed.tenure)
+        .collect();
+    let boot = report.shards[0].recoveries[0].tenure;
+    assert_eq!(canary, [boot, boot]);
+    // The resumed exit ended no tenure: s0 restarted once, at the retry's request, and the retry restarted it after
+    // its own admission.
+    let recoveries = &report.shards[0].recoveries;
+    assert_eq!(recoveries.len(), 2, "{recoveries:?}");
+    assert_eq!(recoveries[1].tenure.a, boot.a + 2);
+    let exits: Vec<_> = (report.duties.exits.iter())
+        .filter(|(of, ..)| *of == 1)
+        .map(|(_, tenure, exit, _)| (*tenure, exit.clone()))
+        .collect();
+    let planned = crate::host::Exit::Rerun(crate::host::Rerun::Planned);
+    assert_eq!(exits, [(boot, planned)]);
+    let restarted: Vec<u64> = (log.restarted.iter())
+        .filter(|&&(zone, host, shard, _)| (zone, host, shard) == (1, H0, 1))
+        .map(|&(.., round)| round)
+        .collect();
+    assert!(
+        matches!(restarted[..], [round] if round > admitted[1].0),
+        "{log:?}"
+    );
+    assert_eq!(log.restarted.len() + 1, log.admitted.len(), "{log:?}");
+    assert!(log.loads.is_empty() && log.early.is_empty(), "{log:?}");
+    assert!(log.together.is_empty() && log.unrestarted.is_empty());
+    assert_eq!((report.takeovers, report.crashes), (0, 0));
+    report
+}
+
+/// The fixture zone of the deploy gate's own tests beside the wave's rows: a production gate over four hosts in two
+/// colors, H1 and H2 then H3 and H4, with five shards. Each tick hands the zone's records to `Waves::latch` and each
+/// action the gate admitted to `Waves::admit`, as `Fleet::log_wave` does. A shard's cell is its number, counted from
+/// `base`.
+struct Gated {
+    world: gate_tests::World,
+    gate: crate::failover::rollout::Gate,
+    zone: u16,
+    base: usize,
+}
+
+impl Gated {
+    fn new(zone: u16, base: usize) -> Self {
+        Self {
+            world: gate_tests::World::new(),
+            gate: gate_tests::gate(),
+            zone,
+            base,
+        }
+    }
+
+    fn cell(&self, shard: u32) -> usize {
+        self.base + shard as usize
+    }
+
+    /// One tick of the gate, under `plant` when one is named; returns each admitted action with what the rows met.
+    fn tick(
+        &mut self,
+        rows: &mut Waves,
+        commands: Vec<Command>,
+        plant: Option<gate_tests::Plant>,
+    ) -> Vec<(Action, Met)> {
+        let records: Vec<_> = (self.world.records.values())
+            .map(|record| (self.cell(record.shard.get()), *record))
+            .collect();
+        rows.latch(self.zone, &records);
+        let observation = self.world.observation();
+        let outcome = match plant {
+            Some(plant) => gate_tests::with_plant(plant, || self.gate.tick(&observation, commands)),
+            None => self.gate.tick(&observation, commands),
+        };
+        let mut met = Vec::new();
+        for action in outcome.admitted {
+            let placed = self.world.hosts[&action.host].placement.color;
+            let color = [A, B].iter().position(|of| *of == placed);
+            let cell = self.cell(action.shard.0.get());
+            met.push((action, rows.admit(self.zone, &action, cell, color)));
+        }
+        met
+    }
+
+    /// One tick of a gate whose canary frees its release's next action on basic evidence (`Plant::CanaryOnBasic`).
+    fn planted(&mut self, rows: &mut Waves) -> Vec<(Action, Met)> {
+        self.tick(rows, Vec::new(), Some(gate_tests::Plant::CanaryOnBasic))
+    }
+
+    /// Starts release `id` and returns its canary, H1's restart of shard 1, with what the rows met at it.
+    fn canary(&mut self, rows: &mut Waves, id: u64) -> (Action, Met) {
+        let mut first = self.tick(rows, vec![start(A, release(id, NEW))], None);
+        assert_eq!(first.len(), 1, "{first:?}");
+        let (canary, met) = first.remove(0);
+        let admitted = (canary.host.get(), canary.shard.0.get(), canary.retry);
+        assert_eq!((admitted, canary.release()), ((1, 1, 0), Some(id)));
+        (canary, met)
+    }
+
+    /// Has `parent`'s exit resume in place and returns the retry the gate admits once its backoff has passed, with
+    /// what the rows met at the retry.
+    fn retry_of(&mut self, rows: &mut Waves, parent: &Action) -> (Action, Met) {
+        self.world.later(1);
+        let resumed = gate_tests::exit(parent.id, gate_tests::resumed());
+        self.world.entry(parent.shard.0.get()).exit = resumed;
+        assert_eq!(self.tick(rows, Vec::new(), None), []);
+        self.world.later(100);
+        let mut admitted = self.tick(rows, Vec::new(), None);
+        assert_eq!(admitted.len(), 1, "{admitted:?}");
+        let (retry, met) = admitted.remove(0);
+        let tenure = (retry.host, retry.shard, retry.kind);
+        assert_eq!(tenure, (parent.host, parent.shard, parent.kind));
+        assert_eq!(retry.retry, 1);
+        (retry, met)
+    }
+
+    /// Restarts `action`'s shard on its host and returns the checkpoint of the new tenure, which the record names
+    /// only when `named` holds; without it the action reads basic evidence and no more.
+    fn restart(&mut self, action: &Action, named: bool) -> Option<NamedCheckpoint> {
+        self.world.later(20);
+        self.world.complete(action);
+        let record = self.world.records.get_mut(&action.shard.0);
+        let record = record.expect("the restarted shard's record");
+        let checkpoint = record.checkpoint;
+        if !named {
+            record.checkpoint = None;
+        }
+        checkpoint
+    }
+}
+
+/// The wave's rows over a production gate whose canary restart resumed in place. The retry the gate admits takes
+/// its parent's place: the rows meet no earlier load of its host and no tenure it waits for, though another zone's
+/// gate admitted a restart since the parent's admission. The same holds for the retry of H1's second shard, which is
+/// no canary. The release then runs both colors to their end with no second load and no early admission.
+#[test]
+fn the_wave_rows_take_a_gate_s_retry_in_its_parent_s_place() {
+    let mut rows = Waves::default();
+    let (mut zone, mut beside) = (Gated::new(1, 0), Gated::new(2, 10));
+    let (canary, first) = zone.canary(&mut rows, 1);
+    let (other, second) = beside.canary(&mut rows, 1);
+    assert_eq!((first, second), (Met::default(), Met::default()));
+    let (retry, met) = zone.retry_of(&mut rows, &canary);
+    assert_eq!(met, Met::default());
+    let mut order = vec![(1, 1), (1, 1)];
+    let mut pending = vec![retry];
+    for _ in 0..6 {
+        for action in pending.drain(..) {
+            zone.restart(&action, true);
+        }
+        let later = start(B, release(1, NEW));
+        for (mut action, met) in zone.tick(&mut rows, vec![later], None) {
+            assert_eq!(met, Met::default(), "{action:?}");
+            order.push((action.host.get(), action.shard.0.get()));
+            if order.len() == 3 {
+                let (again, met) = zone.retry_of(&mut rows, &action);
+                assert_eq!(met, Met::default());
+                order.push((again.host.get(), again.shard.0.get()));
+                action = again;
+            }
+            pending.push(action);
+        }
+    }
+    let admitted = [(1, 1), (1, 1), (1, 5), (1, 5), (2, 2), (3, 3), (4, 4)];
+    assert_eq!(order, admitted);
+    // The other zone's canary kept its rows: its restart frees its host, and its zone's next admission waits on it.
+    beside.restart(&other, false);
+    let planted = beside.planted(&mut rows);
+    let [(_, met)] = &planted[..] else {
+        panic!("one admission: {planted:?}");
+    };
+    let early = Met {
+        load: None,
+        early: vec![beside.cell(1)],
+    };
+    assert_eq!(*met, early);
+}
+
+/// The retry that replaced a canary is the canary: once the retry's restart holds basic evidence and its new tenure
+/// names no checkpoint, the gate admits nothing more of the release, and a gate whose canary frees the next action
+/// on basic evidence (`Plant::CanaryOnBasic`) admits H1's second shard, which the rows read early against the
+/// retry's shard.
+#[test]
+fn the_wave_rows_wait_for_the_retry_that_replaced_a_canary() {
+    let mut rows = Waves::default();
+    let mut zone = Gated::new(1, 0);
+    let (canary, _) = zone.canary(&mut rows, 1);
+    let (retry, _) = zone.retry_of(&mut rows, &canary);
+    zone.restart(&retry, false);
+    assert_eq!(zone.tick(&mut rows, Vec::new(), None), []);
+    let planted = zone.planted(&mut rows);
+    let [(action, met)] = &planted[..] else {
+        panic!("one admission: {planted:?}");
+    };
+    assert_eq!((action.host.get(), action.shard.0.get()), (1, 5));
+    let early = Met {
+        load: None,
+        early: vec![zone.cell(1)],
+    };
+    assert_eq!(*met, early);
+}
+
+/// Only a retry takes an earlier admission's place. A second admission of the canary's host, shard and tenure that
+/// is no retry, which no gate tick returns, is a second load of its host and comes before the first one's tenure.
+#[test]
+fn the_wave_rows_read_a_second_admission_of_a_tenure_that_is_no_retry_as_a_load_and_as_early() {
+    let mut rows = Waves::default();
+    let mut zone = Gated::new(1, 0);
+    let (canary, _) = zone.canary(&mut rows, 1);
+    assert_eq!(canary.retry, 0);
+    let cell = zone.cell(1);
+    let again = rows.admit(1, &canary, cell, Some(0));
+    let both = Met {
+        load: Some(cell),
+        early: vec![cell],
+    };
+    assert_eq!(again, both);
+}
+
+/// The rows scope the canary by release. A gate takes the start of a second release while the first release's
+/// canary holds basic evidence and its new tenure names no checkpoint; the second release's first admission is its
+/// own canary, and the rows meet nothing it waits for. Once the first release's tenure has named its checkpoint
+/// and the second release's canary holds basic evidence alone, a gate whose canary frees the next action on basic
+/// evidence (`Plant::CanaryOnBasic`) admits H1's second shard, which the rows read early against the second
+/// release's canary.
+#[test]
+fn the_wave_rows_read_each_release_s_own_canary() {
+    let mut rows = Waves::default();
+    let mut zone = Gated::new(1, 0);
+    let (first, _) = zone.canary(&mut rows, 1);
+    let named = zone.restart(&first, false);
+    assert_eq!(zone.tick(&mut rows, Vec::new(), None), []);
+    let (canary, met) = zone.canary(&mut rows, 2);
+    assert_eq!(met, Met::default());
+    let record = zone.world.records.get_mut(&first.shard.0);
+    record.expect("shard 1's record").checkpoint = named;
+    assert_eq!(zone.tick(&mut rows, Vec::new(), None), []);
+    zone.restart(&canary, false);
+    assert_eq!(zone.tick(&mut rows, Vec::new(), None), []);
+    let planted = zone.planted(&mut rows);
+    let [(action, met)] = &planted[..] else {
+        panic!("one admission: {planted:?}");
+    };
+    let admitted = (action.host.get(), action.shard.0.get(), action.release());
+    assert_eq!(admitted, (1, 5, Some(2)));
+    let early = Met {
+        load: None,
+        early: vec![zone.cell(1)],
+    };
+    assert_eq!(*met, early);
+}
+
+/// The wave, its cases and the planned handoff on root 1, each with the unplanted run's report.
+fn deploy_runs() -> [(&'static str, Report); 7] {
+    [
+        ("wave", Config::wave(1)),
+        ("wave-wide", Config::wave_wide(1)),
+        ("wave-apart", Config::wave_case(1, WaveCase::Apart)),
+        (
+            "wave-unenrolled",
+            Config::wave_case(1, WaveCase::Unenrolled),
+        ),
+        ("wave-refused", Config::wave_case(1, WaveCase::Refused)),
+        ("wave-retried", Config::wave_case(1, WaveCase::Retried)),
+        ("planned-handoff", Config::planned_handoff(1)),
+    ]
+    .map(|(name, config)| (name, passing(&config)))
+}
+
+/// Whether `planted`, a run of `unplanted`'s configuration under a plant, differs from it in more than its profile,
+/// its identity and its planted flag.
+fn differs(planted: &Report, unplanted: &Report) -> bool {
+    let alike = Report {
+        config: unplanted.config,
+        identity: unplanted.identity.clone(),
+        planted: unplanted.planted,
+        ..planted.clone()
+    };
+    alike != *unplanted
+}
+
+/// `Report::planted` under the six plants the fleet arms inside the deploy gate: a run reads planted from the first
+/// verdict of a gate rule that its plant's branch changed. Over the wave, its five cases and the planned handoff on
+/// root 1, the runs that read planted are the runs whose report differs from the unplanted run of their configuration,
+/// and the others equal it in everything but their profile and identity. The plain wave reads unplanted under
+/// `BothInFlight`, `StandbyUnchecked` and `RefusalUnread`: under caps of one the exclusion rule refuses nothing the
+/// caps admit, every standby is ready and no restart is refused, so no planted branch returns another verdict than its
+/// rule. The retried wave reads as the plain wave does under each of the six: its shortened deadline and its retry are
+/// the case's script, and they change no verdict of a planted branch. Each control run of the wave checks reads
+/// planted, and so does the planned handoff under `UnrestartedHealthy`. The refused wave under `UnrestartedHealthy`
+/// stalls and returns no report. Under `UnrestartedHealthy` the sink withholds requests as well. In the wave, the wide
+/// wave and the apart and unenrolled cases under it the sink comes to withhold none, so they read planted from the
+/// changed grade alone. In the planned handoff the sink withholds a request, so that row reads planted with or without
+/// the grade branch's reading, which the unrestarted-healthy case of `rollout_tests/changed.rs` holds.
+#[test]
+fn a_run_reads_planted_exactly_when_a_gate_plant_changed_a_verdict_of_its_rule() {
+    let plants = [
+        Plant::BothInFlight,
+        Plant::UnrestartedHealthy,
+        Plant::StandbyUnchecked,
+        Plant::RefusalUnread,
+        Plant::ColorOnBasic,
+        Plant::CanaryOnBasic,
+    ];
+    let (mut wrong, mut stalled) = (Vec::new(), Vec::new());
+    let (mut planted, mut unplanted) = (Vec::new(), Vec::new());
+    for (name, legal) in deploy_runs() {
+        assert!(!legal.planted, "{name}: no plant is armed");
+        for plant in plants {
+            let Ok(report) = run(&legal.config.hostile(plant, 0)) else {
+                stalled.push((name, plant));
+                continue;
+            };
+            if report.planted != differs(&report, &legal) {
+                wrong.push((name, plant, report.planted));
+            }
+            match report.planted {
+                true => planted.push((name, plant)),
+                false => unplanted.push((name, plant)),
+            }
+        }
+    }
+    assert_eq!(
+        wrong,
+        [],
+        "runs whose planted flag disagrees with their difference from the unplanted run"
+    );
+    assert_eq!(stalled, [("wave-refused", Plant::UnrestartedHealthy)]);
+    for changed in [
+        ("wave", Plant::UnrestartedHealthy),
+        ("wave", Plant::ColorOnBasic),
+        ("wave", Plant::CanaryOnBasic),
+        ("wave-wide", Plant::BothInFlight),
+        ("wave-apart", Plant::BothInFlight),
+        ("wave-unenrolled", Plant::StandbyUnchecked),
+        ("wave-refused", Plant::RefusalUnread),
+        ("wave-retried", Plant::UnrestartedHealthy),
+        ("wave-retried", Plant::ColorOnBasic),
+        ("wave-retried", Plant::CanaryOnBasic),
+        ("planned-handoff", Plant::UnrestartedHealthy),
+    ] {
+        assert!(planted.contains(&changed), "{changed:?}: {planted:?}");
+    }
+    for same in [
+        ("wave", Plant::BothInFlight),
+        ("wave", Plant::StandbyUnchecked),
+        ("wave", Plant::RefusalUnread),
+        ("wave-refused", Plant::CanaryOnBasic),
+        ("wave-retried", Plant::BothInFlight),
+        ("wave-retried", Plant::StandbyUnchecked),
+        ("wave-retried", Plant::RefusalUnread),
+        ("planned-handoff", Plant::StandbyUnchecked),
+    ] {
+        assert!(unplanted.contains(&same), "{same:?}: {unplanted:?}");
+    }
+    assert_eq!((planted.len(), unplanted.len()), (23, 18), "{unplanted:?}");
+}
+
+/// `Report::planted` under `RequestDropped`: a run reads planted from the first request its sink withheld. The wave
+/// and the planned handoff each read planted under the plant and differ from their unplanted run.
+#[test]
+fn a_run_whose_sink_withheld_a_request_reads_planted() {
+    for (name, config) in [
+        ("wave", Config::wave(1)),
+        ("planned-handoff", Config::planned_handoff(1)),
+    ] {
+        let legal = passing(&config);
+        let dropped = run_shared(&config.hostile(Plant::RequestDropped, 0));
+        let dropped = dropped.expect("a run inside the limits");
+        assert!(
+            dropped.planted && differs(&dropped, &legal),
+            "{name}: {}",
+            dropped.summary()
+        );
+        assert!(dropped.waves.handed.is_empty(), "{name}");
+    }
 }

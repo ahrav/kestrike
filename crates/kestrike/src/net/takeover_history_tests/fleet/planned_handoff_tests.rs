@@ -3,7 +3,7 @@
 
 use super::hosts::{self, HANDED, HANDOFF_ADMITTED};
 use super::oracles::REFUSED;
-use super::volume_tests::passing;
+use super::volume_tests::{passing, passing_and_replayed};
 use super::*;
 use crate::failover::rollout::State;
 
@@ -237,7 +237,8 @@ pub(super) fn a_planned_handoff_whose_request_is_removed_halts_and_reads_unrun_b
 
 /// Shard 3's transfer names H5 as owner while H5's attach entry is ended. H5 parks on `Local(Ended)`, the loop
 /// designates H0 for the fresh need because the planner ranks a host with a live attach first, and H0 takes the shard
-/// over warm. The gate halts with `Takeover`.
+/// over warm. The gate halts with `Takeover`. The run replays its tape to an equal report, and the checks count that
+/// replay.
 #[test]
 fn a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_outgoing_owner_takes_the_shard_over_warm()
  {
@@ -248,7 +249,9 @@ fn a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_outgoing_own
 pub(super) fn a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_outgoing_owner_takes_the_shard_over_warm_on(
     root: u64,
 ) {
-    let report = passing(&Config::planned_handoff_ended(root));
+    let before = replays();
+    let report = passing_and_replayed(&Config::planned_handoff_ended(root));
+    assert_eq!(replays(), before + 1, "the ended handoff's replay");
     assert_eq!(report.verdicts.settles, Verdict::Pass);
     assert_eq!(report.verdicts.untouched, Verdict::Pass);
     let [transfer] = report.waves.transfers[..] else {
@@ -375,7 +378,8 @@ fn control_a_planned_handoff_to_an_ended_target_under_the_production_grace_leave
 /// ends in H0's one same-host restart, and one after it in H5's restart through the lineage arm. When the target dies
 /// before its device steps, its crash's loss draws no GET for shard 3, whose owner withdrew, the loop designates H0
 /// by the fresh-host path and H0 takes the shard over warm; every surviving host then keeps live hosts in two
-/// partitions other than H5's, the detector's premise.
+/// partitions other than H5's, the detector's premise. The cell's run replays its tape to an equal report, and the
+/// check counts that replay.
 pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
     root: u64,
     fault: super::handoff_faults::HandoffFault,
@@ -383,8 +387,10 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
     use super::handoff_faults::{Answered, Boundary, HandoffFault, Reply, Step};
     use crate::failover::planned::Binding;
     use crate::failover::report::{ExitStatus, Resume};
-    let report = passing(&Config::handoff_fault(root, fault));
     let name = fault.name();
+    let before = replays();
+    let report = passing_and_replayed(&Config::handoff_fault(root, fault));
+    assert_eq!(replays(), before + 1, "{name}: the cell's replay");
     assert_eq!(report.verdicts.untouched, Verdict::Pass, "{name}");
     let (_, versions) = &report.evidence.histories[HANDED];
     let first = versions[0];
@@ -762,6 +768,29 @@ fn control_a_planned_run_whose_record_drops_or_misnames_its_checkpoint_fails_the
         hosts::CHECKPOINT,
         "a shard record dropped or replaced its named checkpoint"
     );
+}
+
+/// `Plant::TargetUnwaited` reads unplanted on a run in which it withholds no period. The standby-changed fault cell
+/// clears the record's standby while the named standby's process waits, and the outgoing owner keeps the shard: the
+/// cell's next view period meets a waiting process, no named standby and no handoff target. With the plant on that
+/// cell the run counts the same wait periods and role changes as the run without it and does not read planted.
+#[test]
+fn the_unwaited_target_plant_reads_unplanted_on_a_run_whose_cleared_standby_leaves_no_target() {
+    use super::handoff_faults::HandoffFault;
+    let config = Config::handoff_fault(1, HandoffFault::StandbyChanged);
+    let legal = passing(&config);
+    let (_, versions) = &legal.evidence.histories[HANDED];
+    let cleared = versions.windows(2).any(|pair| {
+        pair[0].owner == pair[1].owner && pair[0].standby.is_some() && pair[1].standby.is_none()
+    });
+    assert!(cleared, "{versions:?}");
+    let waited = &legal.shards[HANDED].waits;
+    assert!(!waited.is_empty(), "the named standby waited");
+    let planted = config.hostile(Plant::TargetUnwaited, HANDED as u32);
+    let planted = run_shared(&planted).expect("a run inside the limits");
+    assert_eq!(&planted.shards[HANDED].waits, waited);
+    assert_eq!(planted.hosts.role_changes, legal.hosts.role_changes);
+    assert!(!planted.planted, "{}", planted.summary());
 }
 
 /// A fault cell's crash or store loss stops the duty store of the armed cell alone: the stores of the other cells its
