@@ -1622,13 +1622,19 @@ filesystem and a link's text through that one descriptor: all of them
 belong to one object, whatever stands at the entry's name a moment later. The
 open asks for a directory first, with `O_DIRECTORY`, which mounts an
 automount point as a lookup of a name below it would; where the kernel
-answers `ENOTDIR`, a second open takes the link or the file as itself. So
-the walk asks for a directory at each automount point, which triggers the
-mount, and judges the mounted root. Where the second open returns a
-directory, as behind a mount request that the automount daemon ended with
-`ENOTDIR`, the push ends with exit 1 and
+answers `ENOTDIR`, a second open takes the link or the file as itself. An
+automount point on the scratch path is mounted by the walk's own
+directory-first open and held by the walk's descriptor through the final
+check; the final open triggers no mount at the last name, so where the
+mount has gone by then it reads the mount point underneath, whose device
+differs, and the push ends with exit 1, while the `mkdir` that follows
+resolves the path again and can bring up a mount the check did not read. A
+directory that the second open returns behind a directory attempt that
+answered `ENOTDIR`, as where the automount daemon ended the mount request
+with that error, is refused: the push ends with exit 1 and
 `pre-push-checks: ENTRY: the open that asks for a directory answered ENOTDIR for a directory, as a failed automount does`.
-The later `mkdir` resolves the pathname anew. A
+The walk's directory-first open of an automount point waits on the
+automount daemon with no bound of the tool's own (Refs #557). A
 name that the walk looks up a second time in one directory resolves to the
 entry it holds for that name. For a `..` the walk opens `..` in the
 directory it stands in and steps to the directory it holds above where the

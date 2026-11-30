@@ -4319,6 +4319,45 @@ fn the_mount_id_request_requires_its_mask_bit_and_probes_syscall_availability() 
     }
 }
 
+/// The directory open takes a directory and answers `ENOTDIR` for a regular file and for a link
+/// to a directory, which it leaves unfollowed. The probe returns each of the three as itself.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_directory_open_refuses_a_file_and_a_link_that_the_probe_returns_as_themselves() {
+    use super::Open::{Directory, Probe};
+    use std::os::unix::ffi::OsStrExt;
+
+    let scratch = crate::paths::tests::Scratch::new("open-kinds");
+    let at = |name: &str| scratch.0.join(name);
+    std::fs::create_dir(at("directory")).expect("the directory is made");
+    std::fs::write(at("file"), "").expect("the file is written");
+    std::os::unix::fs::symlink("directory", at("link")).expect("the link is made");
+    let open = |name: &str, kind| {
+        let path = std::ffi::CString::new(at(name).as_os_str().as_bytes()).expect("no NUL");
+        super::opened(None, &path, kind)
+            .map(|entry| Kernel.status(&Held::from(entry)).expect("the status reads"))
+            .map_err(|error| error.raw_os_error())
+    };
+    let found =
+        |name: &str| Status::of(&std::fs::symlink_metadata(at(name)).expect("the status reads"));
+    let kinds = ["directory", "file", "link"].map(|name| found(name).kind);
+    assert_eq!(
+        kinds,
+        [
+            super::Kind::Directory,
+            super::Kind::Other,
+            super::Kind::Link
+        ]
+    );
+    assert_eq!(open("directory", Directory), Ok(found("directory")));
+    for name in ["file", "link"] {
+        assert_eq!(open(name, Directory), Err(Some(libc::ENOTDIR)), "{name}");
+    }
+    for name in ["directory", "file", "link"] {
+        assert_eq!(open(name, Probe), Ok(found(name)), "{name}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn the_entry_open_uses_the_probe_only_after_enotdir() {
