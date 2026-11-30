@@ -582,24 +582,36 @@ fn fsize_role(at: &Path) -> (std::process::Output, Start) {
     (output, start)
 }
 
-/// When the directory named by `FSIZE_ROLE` already contains `copy/`, the role exits with code 101,
-/// preserving `copy/` and the contents of `sentinel.txt`.
+/// When the directory named by `FSIZE_ROLE` already contains `copy/`, the role exits with code 101
+/// where `create_dir` reports that the entry exists. `copy/` keeps its one file with its bytes, and
+/// `sentinel.txt` keeps its contents.
 #[test]
 fn the_plant_role_leaves_a_directory_it_did_not_make() {
     let scratch = Scratch::new("weaken-fsize-kept");
     let sentinel = scratch.0.join("sentinel.txt");
     fs::write(&sentinel, "kept\n").expect("written");
-    fs::create_dir(scratch.0.join("copy")).expect("made");
+    let copy = scratch.0.join("copy");
+    fs::create_dir(&copy).expect("made");
+    fs::write(copy.join("stood.txt"), "stood\n").expect("written");
     let (role, start) = fsize_role(&scratch.0);
+    let said = String::from_utf8_lossy(&role.stderr);
     assert_eq!(
         role.status.code(),
         Some(101),
-        "the role fails at the taken copy: {}",
-        String::from_utf8_lossy(&role.stderr)
+        "the role fails at the taken copy: {said}"
+    );
+    assert!(
+        said.contains("made: Os { code: 17, kind: AlreadyExists"),
+        "the role fails at the taken copy: {said}"
     );
     start.expect_taken();
     assert_eq!(fs::read_to_string(&sentinel).expect("reads"), "kept\n");
-    assert!(scratch.0.join("copy").is_dir());
+    assert_eq!(names_in(&scratch.0), ["copy", "sentinel.txt"]);
+    assert_eq!(names_in(&copy), ["stood.txt"]);
+    assert_eq!(
+        fs::read_to_string(copy.join("stood.txt")).expect("reads"),
+        "stood\n"
+    );
 }
 
 #[test]

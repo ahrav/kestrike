@@ -57,10 +57,12 @@ const STARTED: &str = "KESTRIKE_WEAKEN_EXECUTE_STARTED";
 
 struct Ended(Child);
 
+/// The drop sends SIGKILL to the role and waits for its end for at most the grace of a stop, so an
+/// unwinding case returns where the kill has failed or the role's end is late.
 impl Drop for Ended {
     fn drop(&mut self) {
         let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = crate::process::exited_within(&mut self.0, crate::process::GRACE, None);
     }
 }
 
@@ -246,25 +248,33 @@ fn a_second_signal_during_the_grace_still_kills_the_group() {
     worker.assert_gone("the worker");
 }
 
-/// A signal recorded just after the child starts ends the wait at once: the child is stopped and reaped,
-/// the run ends by the signal and its hold is released.
+/// `execute` stops and reaps the child and returns within 10 seconds of the start hook recording
+/// SIGTERM. `execute` releases the interrupt hold and returns `Err(Halt::Interrupted(libc::SIGTERM))`.
+/// The start hook records SIGTERM once the child has written its marker, which the shell does after
+/// `env` has set SIGTERM to its default action.
 #[test]
 fn a_signal_while_a_child_starts_stops_that_child() {
     let scratch = Scratch::new("weaken-spawn");
     let interrupt = Interrupt::new();
     let started = std::cell::RefCell::new(None);
+    let ready = scratch.0.join("ready");
+    let sent = std::cell::Cell::new(None);
     let on_start = |child: &Child| {
         *started.borrow_mut() = Some(open_record(pid_of(child)));
+        wait_for(&ready);
         interrupt.record(libc::SIGTERM);
+        sent.set(Some(Instant::now()));
     };
     let launch = Launch {
         started: &on_start,
         ..Launch::new(&interrupt)
     };
-    let start = Instant::now();
+    let mut argv = words(&["/usr/bin/env", "--default-signal=TERM", "sh", "-c"]);
+    argv.extend(words(&["echo ready > \"$1\"; exec sleep 60", "sh"]));
+    argv.push(ready.clone().into_os_string());
     let ran = execute(
         &launch,
-        &words(&["sleep", "60"]),
+        &argv,
         Path::new("."),
         None,
         Duration::from_secs(120),
@@ -274,10 +284,10 @@ fn a_signal_while_a_child_starts_stops_that_child() {
         matches!(ran, Err(Halt::Interrupted(libc::SIGTERM))),
         "{ran:?}"
     );
+    let took = sent.get().expect("the child started").elapsed();
     assert!(
-        start.elapsed() < Duration::from_secs(10),
-        "the wait ended at once: {:?}",
-        start.elapsed()
+        took < Duration::from_secs(10),
+        "the wait ended at once: {took:?}"
     );
     assert!(!interrupt.held());
     let kept = started.take().expect("the child started");
