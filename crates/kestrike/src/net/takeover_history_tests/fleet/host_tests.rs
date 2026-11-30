@@ -3696,11 +3696,50 @@ fn running(kind: crate::failover::report::RecoveryKind) -> hosts::HeldRecovery {
 }
 
 /// Whether s3's owner H0 holds a fresh activation of s3 and H0's last accepted report carries s3 in phase `Held`.
+/// The hold is member 0's own: another member's `Fresh` hold of s3 does not count.
 fn s3_fresh_held_by_h0(fleet: &Fleet<'_>) -> bool {
-    let fresh = |(_, held): &(usize, super::volumes::Held)| {
-        held.kind == crate::failover::report::RecoveryKind::Fresh
+    let fresh = |(of, held): &(usize, super::volumes::Held)| {
+        *of == 0 && held.kind == crate::failover::report::RecoveryKind::Fresh
     };
     fleet.cells[hosts::FAULTED].held.iter().any(fresh) && fleet.hosts[0].held.contains(&4)
+}
+
+/// [`s3_fresh_held_by_h0`] fires when H0 holds s3 with kind `Fresh` and H0's report carries s3, and in no case that
+/// alters one of the three conditions: the `Fresh` hold is H1's, H0's hold is a restart's, or H0's report carries
+/// s0 in place of s3. Two holds that meet the member and the kind between them fire nothing either: H1's `Fresh`
+/// hold beside H0's held restart.
+#[test]
+fn the_fresh_hold_trigger_fires_only_on_h0_s_own_fresh_hold_of_s3_in_its_report() {
+    use super::volumes::Held;
+    let (fresh, restart) = (Held::of_fresh(None), Held::of_restart(None));
+    // Each case: the members' holds of s3, the shard H0's report carries in phase `Held`, and whether the trigger
+    // fires.
+    let cases = [
+        ("H0's fresh hold in its report", vec![(0, fresh)], 4, true),
+        ("H1's fresh hold", vec![(1, fresh)], 4, false),
+        ("H0's held restart", vec![(0, restart)], 4, false),
+        (
+            "H0's fresh hold outside its report",
+            vec![(0, fresh)],
+            1,
+            false,
+        ),
+        (
+            "H1's fresh hold beside H0's held restart",
+            vec![(1, fresh), (0, restart)],
+            4,
+            false,
+        ),
+    ];
+    let config = Config::host_loss(1);
+    for (case, holds, reported, fires) in cases {
+        let (mut fleet, _draws) = hosted(&config);
+        for (member, hold) in holds {
+            fleet.held(hosts::FAULTED, member, hold);
+        }
+        fleet.hosts[0].held = vec![reported];
+        assert_eq!(s3_fresh_held_by_h0(&fleet), fires, "{case}");
+    }
 }
 
 /// A fresh activation that succeeds while its fencer keeps a command holds as a held restart does. s3's volume is
@@ -6157,37 +6196,63 @@ fn a_waiting_standby_turns_over_the_status_and_entry_the_production_wait_publish
     assert_eq!(publishers(&fleet), [other]);
 }
 
+/// The replies a role read of cell `at` returns from the store's current records, the volume record's and the shard
+/// record's by key, as `Fleet::publish_read` takes them.
+fn role_read(fleet: &Fleet<'_>, at: usize) -> std::cell::RefCell<super::owners::Returned> {
+    let store = fleet.store.0.borrow();
+    let placement = fleet.cells[at].placement;
+    let keys = [Key::Volume(placement.volume), Key::Shard(placement.shard)];
+    let items = keys.map(|key| (key, store.current(&key).cloned().expect("a stored record")));
+    std::cell::RefCell::new(items.into_iter().collect())
+}
+
+/// [`role_read`] of cell `at` whose reply for `key` carries `value` in place of the stored value, at the stored
+/// version.
+fn role_read_with(
+    fleet: &Fleet<'_>,
+    at: usize,
+    key: Key,
+    value: Vec<u8>,
+) -> std::cell::RefCell<super::owners::Returned> {
+    let returned = role_read(fleet, at);
+    let mut replies = returned.borrow_mut();
+    replies.get_mut(&key).expect("a key of the role read").value = value;
+    drop(replies);
+    returned
+}
+
 /// A role read whose returned shard reply does not decode as s0's record reads no role: `Fleet::publish_read` leaves
-/// the standby's `Standby` status and its target as they were, counts no unpublished period, and the next role read
-/// of a good reply renews the target.
+/// the standby's `Standby` status and its target as they were and counts no unpublished period. The call follows a
+/// period that published nothing, so a `publish_read` that read the standby role in spite of the reply would count
+/// that period. The next role read of a good reply renews the target: the store commits s0's record at one more
+/// attempt, and the next view period publishes that record's target and counts no unpublished period.
 #[test]
 fn a_malformed_shard_reply_leaves_the_standby_status_as_it_was() {
+    use crate::failover::retire::Target;
     let config = Config::host_loss(1);
     let (mut fleet, _draws) = hosted(&config);
     let at = 0;
-    let host = fleet.record_now(at).standby.expect("s0's standby");
+    let record = fleet.record_now(at);
+    let host = record.standby.expect("s0's standby");
     let standby = fleet.member_of(host).expect("s0's standby member");
     fleet.standby_waits();
     let waiting = fleet.cells[at].waiting;
-    assert!(waiting.is_some_and(|(of, ..)| of == standby));
-    let read = |fleet: &Fleet<'_>, malformed: bool| {
-        let store = fleet.store.0.borrow();
-        let placement = fleet.cells[at].placement;
-        let keys = [Key::Volume(placement.volume), Key::Shard(placement.shard)];
-        let mut items =
-            keys.map(|key| (key, store.current(&key).cloned().expect("a stored record")));
-        if malformed {
-            items[1].1.value = vec![0xFF; 3];
-        }
-        std::cell::RefCell::new(items.into_iter().collect::<super::owners::Returned>())
-    };
-    let returned = read(&fleet, true);
+    assert_eq!(waiting, Some((standby, Target::of(&record), record.active)));
+    let shard = Key::Shard(fleet.cells[at].placement.shard);
+    let returned = role_read_with(&fleet, at, shard, vec![0xFF; 3]);
+    fleet.cells[at].period_published.set(false);
     fleet.publish_read(at, standby, &returned);
     assert_eq!(fleet.cells[at].waiting, waiting);
     assert_eq!(fleet.log.unpublished_waits, 0);
-    let returned = read(&fleet, false);
-    fleet.publish_read(at, standby, &returned);
-    assert_eq!(fleet.cells[at].waiting, waiting);
+    let bumped = ShardRecord {
+        attempts: record.attempts + 1,
+        ..record
+    };
+    commit_shard(&fleet, &bumped);
+    let renewed = Some((standby, Target::of(&bumped), bumped.active));
+    assert_ne!(renewed, waiting);
+    fleet.standby_waits();
+    assert_eq!(fleet.cells[at].waiting, renewed);
     assert_eq!(fleet.log.unpublished_waits, 0);
 }
 
@@ -6196,7 +6261,6 @@ fn a_malformed_shard_reply_leaves_the_standby_status_as_it_was() {
 /// and its target as they were and counts no unpublished period.
 #[test]
 fn a_volume_reply_of_another_volume_leaves_the_standby_status_as_it_was() {
-    use crate::failover::records::{Record as _, VolumeRecord};
     let config = Config::host_loss(1);
     let (mut fleet, _draws) = hosted(&config);
     let at = 0;
@@ -6205,21 +6269,68 @@ fn a_volume_reply_of_another_volume_leaves_the_standby_status_as_it_was() {
     fleet.standby_waits();
     let waiting = fleet.cells[at].waiting;
     assert!(waiting.is_some_and(|(of, ..)| of == standby));
-    let returned = {
-        let store = fleet.store.0.borrow();
-        let placement = fleet.cells[at].placement;
-        let keys = [Key::Volume(placement.volume), Key::Shard(placement.shard)];
-        let mut items =
-            keys.map(|key| (key, store.current(&key).cloned().expect("a stored record")));
-        let own = VolumeRecord::decode(&items[0].1.value).expect("s0's volume record");
-        let other = VolumeRecord {
-            volume: fleet.cells[at + 1].placement.volume,
-            ..own
-        };
-        assert_ne!(other.volume, placement.volume);
-        items[0].1.value = other.encode();
-        std::cell::RefCell::new(items.into_iter().collect::<super::owners::Returned>())
+    let volume = fleet.cells[at].placement.volume;
+    let (_, own) = fleet.volume_read(at);
+    let other = VolumeRecord {
+        volume: fleet.cells[at + 1].placement.volume,
+        ..own
     };
+    assert_ne!(other.volume, volume);
+    let returned = role_read_with(&fleet, at, Key::Volume(volume), other.encode());
+    fleet.publish_read(at, standby, &returned);
+    assert_eq!(fleet.cells[at].waiting, waiting);
+    assert_eq!(fleet.log.unpublished_waits, 0);
+}
+
+/// A role read whose returned volume reply does not decode as s0's volume record reads no role:
+/// `Fleet::publish_read` leaves the standby's `Standby` status and its target as they were and counts no unpublished
+/// period. The call follows a period that published nothing, so a `publish_read` that read the standby role in spite
+/// of the reply would count that period.
+#[test]
+fn a_malformed_volume_reply_leaves_the_standby_status_as_it_was() {
+    let config = Config::host_loss(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let at = 0;
+    let host = fleet.record_now(at).standby.expect("s0's standby");
+    let standby = fleet.member_of(host).expect("s0's standby member");
+    fleet.standby_waits();
+    let waiting = fleet.cells[at].waiting;
+    assert!(waiting.is_some_and(|(of, ..)| of == standby));
+    let malformed = vec![0xFF; 3];
+    assert!(VolumeRecord::decode(&malformed).is_err());
+    let volume = Key::Volume(fleet.cells[at].placement.volume);
+    let returned = role_read_with(&fleet, at, volume, malformed);
+    fleet.cells[at].period_published.set(false);
+    fleet.publish_read(at, standby, &returned);
+    assert_eq!(fleet.cells[at].waiting, waiting);
+    assert_eq!(fleet.log.unpublished_waits, 0);
+}
+
+/// A role read whose returned shard reply is a well-formed record of another shard reads no role, as the store
+/// client refuses a record that does not name its key: `Fleet::publish_read` leaves the standby's `Standby` status
+/// and its target as they were and counts no unpublished period. The reply is s0's record under s1's shard at one
+/// more attempt, so it names s0's volume active and the standby's host standby: a read that took it would move the
+/// status to that attempt's target and count the period, which published nothing.
+#[test]
+fn a_shard_reply_of_another_shard_leaves_the_standby_status_as_it_was() {
+    use crate::failover::retire::Target;
+    let config = Config::host_loss(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let at = 0;
+    let own = fleet.record_now(at);
+    let host = own.standby.expect("s0's standby");
+    let standby = fleet.member_of(host).expect("s0's standby member");
+    fleet.standby_waits();
+    let waiting = fleet.cells[at].waiting;
+    assert_eq!(waiting, Some((standby, Target::of(&own), own.active)));
+    let other = ShardRecord {
+        shard: fleet.cells[at + 1].placement.shard,
+        attempts: own.attempts + 1,
+        ..own
+    };
+    assert_ne!(other.shard, own.shard);
+    let returned = role_read_with(&fleet, at, Key::Shard(own.shard), other.encode());
+    fleet.cells[at].period_published.set(false);
     fleet.publish_read(at, standby, &returned);
     assert_eq!(fleet.cells[at].waiting, waiting);
     assert_eq!(fleet.log.unpublished_waits, 0);
@@ -6240,21 +6351,14 @@ fn a_standby_period_that_publishes_no_status_for_its_read_fails_the_publication_
     fleet.standby_waits();
     assert!(fleet.cells[at].period_published.get());
     assert_eq!(fleet.log.unpublished_waits, 0);
-    let read = |fleet: &Fleet<'_>| {
-        let store = fleet.store.0.borrow();
-        let placement = fleet.cells[at].placement;
-        let keys = [Key::Volume(placement.volume), Key::Shard(placement.shard)];
-        let items = keys.map(|key| (key, store.current(&key).cloned().expect("a stored record")));
-        std::cell::RefCell::new(items.into_iter().collect::<super::owners::Returned>())
-    };
-    let returned = read(&fleet);
+    let returned = role_read(&fleet, at);
     fleet.publish_read(at, standby, &returned);
     assert_eq!(
         fleet.log.unpublished_waits, 0,
         "the period published its read"
     );
     fleet.cells[at].period_published.set(false);
-    let returned = read(&fleet);
+    let returned = role_read(&fleet, at);
     fleet.publish_read(at, standby, &returned);
     assert_eq!(fleet.log.unpublished_waits, 1);
     let mut report = passing(&config);
