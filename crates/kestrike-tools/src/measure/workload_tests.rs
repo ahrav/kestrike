@@ -105,6 +105,26 @@ fn large_object_bytes_names_any_one_of_object_bytes() {
     assert_eq!(workload.large_object_bytes(), 4096);
 }
 
+#[test]
+fn each_array_reads_in_the_order_the_file_holds() {
+    let text = changed(
+        "\"object_bytes\":[4096,65536],\"metadata_bytes\":[64,128],\"weights\":[3,1]",
+        "\"object_bytes\":[65536,4096],\"metadata_bytes\":[128,64],\"weights\":[1,3]",
+    );
+    let text = text.replacen("\"seeds\":[1,2]", "\"seeds\":[2,1]", 1);
+    let one = format!("{{\"path\":\"a.rs\",\"sha256\":\"{ZEROS}\"}}");
+    let two = format!("{one},{{\"path\":\"9.rs\",\"sha256\":\"{ZEROS}\"}}");
+    assert_eq!(text.matches(&one).count(), 1);
+    let text = text.replacen(&one, &two, 1);
+    let workload = Workload::read(text.as_bytes()).expect("the file reads");
+    assert_eq!(workload.object_bytes(), [65536, 4096]);
+    assert_eq!(workload.metadata_bytes(), [128, 64]);
+    assert_eq!(workload.weights(), [1, 3]);
+    assert_eq!(workload.seeds(), [2, 1]);
+    let paths: Vec<&str> = workload.inputs().iter().map(|input| input.path()).collect();
+    assert_eq!(paths, ["a.rs", "9.rs"]);
+}
+
 /// `miss_share` uses 10^d as its denominator, where d counts fractional digits, including trailing
 /// zeros.
 #[test]

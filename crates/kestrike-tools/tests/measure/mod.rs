@@ -446,6 +446,39 @@ fn a_workload_path_that_names_a_fifo_with_no_writer_exits_1_at_once() {
     assert!(text.contains("the path names no regular file"), "{text}");
 }
 
+/// Opening the FIFO for reading releases the blocked writer.
+#[test]
+fn a_fifo_at_the_workload_path_is_refused_with_no_open_of_it() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
+    let scratch = scratch();
+    let fifo = fifo(&scratch, "waited.fifo");
+    let (sender, receiver) = mpsc::channel();
+    let path = fifo.clone();
+    let writer = std::thread::spawn(move || {
+        let opened = fs::OpenOptions::new().write(true).open(&path);
+        let _ = sender.send(opened.is_ok());
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    let run = tape_of(&fifo, SEED);
+    let released = receiver.recv_timeout(Duration::from_millis(500));
+    let mut reader = fs::OpenOptions::new();
+    let reader = reader.read(true).custom_flags(libc::O_NONBLOCK).open(&fifo);
+    writer.join().expect("the writer ends");
+    drop(reader);
+    fs::remove_file(&fifo).expect("the fifo is removed");
+    fs::remove_dir(&scratch).expect("the scratch directory is removed");
+    assert_eq!(run.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&run.stderr);
+    assert!(text.contains("the path names no regular file"), "{text}");
+    assert_eq!(
+        released,
+        Err(RecvTimeoutError::Timeout),
+        "the run opened the fifo"
+    );
+}
+
 #[test]
 fn a_usage_fault_exits_2_with_no_output() {
     let workload = golden("workload.json");
@@ -613,7 +646,10 @@ fn resolved_dependencies() -> Vec<String> {
         .output()
         .expect("cargo starts");
     let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "cargo metadata: {stderr}");
+    assert!(
+        run.status.success(),
+        "cargo metadata needs the workspace's packages in Cargo's cache; build the workspace once: {stderr}"
+    );
     let printed = String::from_utf8(run.stdout).expect("UTF-8");
     let metadata = json::parse(&printed).expect("cargo metadata prints JSON");
     let member = |value: &Json, key: &str| match value {
