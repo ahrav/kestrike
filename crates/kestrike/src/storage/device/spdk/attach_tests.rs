@@ -1478,6 +1478,71 @@ fn attach_refuses_a_held_device_lock_before_connecting() {
 }
 
 #[test]
+fn an_inspection_refuses_a_file_that_differs_from_its_checked_read_before_the_driver_check() {
+    use crate::failover::admission::AdmissionError;
+    use crate::storage::Provenance;
+    let setup = crate::bind::authority_tests::Setup::new();
+    let bdf = "0000:ab:1f.6";
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().bdf = bdf.into();
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let host = setup.host().clone();
+    bind_driver(&host, bdf, "nvme");
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let mut inspected = |instance: &str, boot: &str, nvme: &NvmeBinding| {
+        SCRIPT.take();
+        let provenance = Provenance {
+            instance,
+            boot,
+            own: own(),
+        };
+        let refused = SpdkDisk::<Scripted>::inspect(
+            &host,
+            &setup.lock,
+            &mut registration,
+            CONFIG,
+            provenance,
+            nvme,
+            limits,
+        );
+        (refused.err(), calls(), attached().contains(bdf))
+    };
+    let (instance, boot) = (mappings.instance.as_str(), mappings.boot.as_str());
+    let nvme = mappings.nvme.as_ref().unwrap();
+    assert_eq!(
+        inspected(instance, boot, nvme),
+        (Some(SpdkAttachError::KernelBinding), vec![], false),
+        "the checked read reaches the driver check"
+    );
+    let renamed = NvmeBinding {
+        volume: "vol-0fedcba9876543210".into(),
+        ..nvme.clone()
+    };
+    for (name, instance, boot, nvme) in [
+        ("instance", "i-0fedcba9876543210", boot, nvme),
+        (
+            "boot",
+            instance,
+            "6f2a9a1c-0000-4000-8000-000000000002",
+            nvme,
+        ),
+        ("binding", instance, boot, &renamed),
+    ] {
+        assert_eq!(
+            inspected(instance, boot, nvme),
+            (
+                Some(SpdkAttachError::Authority(AdmissionError::Binding)),
+                vec![],
+                false
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn attach_restart_refuses_an_attached_address_and_a_record_of_another_volume_before_connecting() {
     use crate::failover::record::{Binding, LocalRecord};
     let setup = crate::bind::authority_tests::Setup::new();
