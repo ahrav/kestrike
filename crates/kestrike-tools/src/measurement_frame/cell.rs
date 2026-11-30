@@ -1,11 +1,14 @@
-//! A value outside the shapes a function states gives a [`Refusal::fault`] whose sentence names the
-//! value read.
+//! [`judge_cell`] turns one campaign cell into its receipt entry. A read that cannot take the value it
+//! needs (a member of a value that is no object or lacks that member, a membership in a number, a
+//! boolean or null, an array or an object used as a key) gives a [`Refusal::fault`] whose sentence
+//! names the value read. Membership tests and key lookups use the value's actual type, so a text or a
+//! list in place of an object can give a reason in place of a fault.
 
 use super::values::VALUES;
-use super::vocabulary::{CLASSES, COLUMNS, EVIDENCE, HEADER, READERS};
+use super::vocabulary::{CLASSES, COLUMNS, EVIDENCE, HEADER, READERS, string};
 use crate::hit_gate::Refusal;
 use crate::json::{Object, Value};
-use crate::python::{equal, iterated, repr, same, str_of, truthy, type_name};
+use crate::python::{equal, iterated, len, repr, str_of, truthy, type_name};
 use crate::text::{Text, text};
 
 /// The pair the `summarize_samples` argument of [`judge_cell`] returns: `None` or an object mapping
@@ -16,22 +19,31 @@ pub type Summarized = (Option<Object>, Vec<Text>);
 /// returns `None` for a null `row` and for a named row whose `supported` is `true`, the hardware label
 /// of [`COLUMNS`] for a named row with any other `supported` or none, and `platform row <repr(row)> is
 /// not in the manifest` for a non-null, non-string `row` or a string that `platforms` does not hold.
-/// A string `row` that `platforms` holds gives a fault unless `platforms` is an object whose member
-/// under `row` is an object, and a string `row` gives a fault where `platforms` is a number, a
-/// boolean or null.
+///
+/// # Errors
+///
+/// A [`Refusal::fault`] for a string `row` where `platforms` is a number, a boolean or null, and for a
+/// string `row` that `platforms` holds unless `platforms` is an object whose member under `row` is an
+/// object.
 pub fn platform_problem(row: &Value, platforms: &Value) -> Result<Option<Text>, Refusal> {
     if matches!(row, Value::Null) {
         return Ok(None);
     }
-    if !matches!(row, Value::String(_)) || !contains(platforms, row, "the manifest's platforms")? {
+    let held = match row {
+        Value::String(name) => {
+            contains(platforms, name, "the manifest's platforms")?.then_some(name)
+        }
+        _ => None,
+    };
+    let Some(name) = held else {
         return Ok(Some(text!(
             "platform row ",
             repr(row),
             " is not in the manifest"
         )));
-    }
-    let platform = match (platforms, row) {
-        (Value::Object(rows), Value::String(name)) => rows.get_text(name),
+    };
+    let platform = match platforms {
+        Value::Object(rows) => rows.get_text(name),
         _ => None,
     };
     let Some(Value::Object(platform)) = platform else {
@@ -44,11 +56,12 @@ pub fn platform_problem(row: &Value, platforms: &Value) -> Result<Option<Text>, 
     Ok((!supported).then(|| Text::from(label("hardware"))))
 }
 
+/// `label` is the label [`COLUMNS`] gives `kind`; every caller passes `hardware` or `store`.
 pub(super) fn label(kind: &str) -> &'static str {
     COLUMNS
         .iter()
         .find(|(name, _)| *name == kind)
-        .map_or("", |(_, label)| label)
+        .map_or_else(|| unreachable!("COLUMNS labels {kind}"), |(_, label)| label)
 }
 
 /// The keys of [`HEADER`] whose kinds hold `kind`, in the order of [`HEADER`].
@@ -65,27 +78,28 @@ pub(super) fn keys_of(kind: &str) -> impl Iterator<Item = &'static str> + '_ {
         .filter_map(|(key, _)| key.to_str())
 }
 
+/// `what` names `value` in the fault for a non-object `value`.
+pub(super) fn object<'a>(value: &'a Value, what: &str) -> Result<&'a Object, Refusal> {
+    match value {
+        Value::Object(object) => Ok(object),
+        other => Err(Refusal::fault(text!(
+            what,
+            " is of type ",
+            type_name(other),
+            ", not an object"
+        ))),
+    }
+}
+
 /// `what` names `value` in the fault for a non-object `value` or a missing `key`.
 pub(super) fn member<'a>(value: &'a Value, key: &str, what: &str) -> Result<&'a Value, Refusal> {
-    let Value::Object(object) = value else {
-        return Err(not_object(what, value));
-    };
-    member_of(object, key, what)
+    member_of(object(value, what)?, key, what)
 }
 
 fn member_of<'a>(object: &'a Object, key: &str, what: &str) -> Result<&'a Value, Refusal> {
     object
         .get(key)
         .ok_or_else(|| Refusal::fault(text!(what, " lacks the member ", key)))
-}
-
-pub(super) fn not_object(what: &str, value: &Value) -> Refusal {
-    Refusal::fault(text!(
-        what,
-        " is of type ",
-        type_name(value),
-        ", not an object"
-    ))
 }
 
 /// `key_of` returns the text of a string `value`, and `None` for a number, a boolean or null, so a
@@ -103,36 +117,27 @@ pub(super) fn key_of<'a>(value: &'a Value, what: &str) -> Result<Option<&'a Text
     }
 }
 
-/// `contains` is the membership `item in container`: an equal member of an array, a key of an object,
-/// or a substring of a text. A number, a boolean or null as `container`, an array or an object as the
-/// key of an object, and a non-text `item` in a text give a fault.
-pub(super) fn contains(container: &Value, item: &Value, what: &str) -> Result<bool, Refusal> {
-    match (container, item) {
-        (Value::Array(members), _) => Ok(members.iter().any(|member| same(member, item))),
-        (Value::Object(_), Value::Array(_) | Value::Object(_)) => Err(Refusal::fault(text!(
-            what,
-            " cannot hold a key of type ",
-            type_name(item)
-        ))),
-        (Value::Object(object), _) => {
-            Ok(matches!(item, Value::String(key) if object.get_text(key).is_some()))
-        }
-        (Value::String(whole), Value::String(part)) => Ok(whole.contains(part)),
+/// `contains` returns `true` when `item` is a text among the members of an array `container`, a key
+/// of an object, or a substring of a text. A number, a boolean or null as `container` gives a fault.
+pub(super) fn contains(container: &Value, item: &Text, what: &str) -> Result<bool, Refusal> {
+    match container {
+        Value::Array(members) => Ok(members
+            .iter()
+            .any(|member| matches!(member, Value::String(member) if member == item))),
+        Value::Object(object) => Ok(object.get_text(item).is_some()),
+        Value::String(whole) => Ok(whole.contains(item)),
         _ => Err(Refusal::fault(text!(
             what,
             " is of type ",
             type_name(container),
-            ", which cannot hold a value of type ",
-            type_name(item)
+            ", which cannot hold a value of type str"
         ))),
     }
 }
 
-pub(super) fn string(word: &str) -> Value {
-    Value::String(Text::from(word))
-}
-
 const CELL: &str = "the cell";
+
+const UNNAMED: &str = "the cell names no frame field, class or evidence kind";
 
 const UNBOUND: [&str; 2] = [
     "no hit-gate run binds a recovery class, so the cell's class is the campaign's statement",
@@ -140,9 +145,27 @@ const UNBOUND: [&str; 2] = [
      campaign's statement",
 ];
 
-/// `judge_cell` returns one cell's receipt entry, whose `verdict` is `inconclusive` and whose last
-/// member is `reasons`. `term`, `host` and `offered` are null where the caller has none, and `bound`
-/// maps a samples digest to its bound run.
+/// `judge_cell` returns one cell's receipt entry, whose `verdict` is `inconclusive` and whose
+/// `reasons` explain that verdict.
+///
+/// `term` is the frame's field or stage that the cell's `field` names, or null. `host` is the cell's
+/// host in the admitted hosts object, an object of `instance`, `cpu_family`, `clock`, `reasons` and
+/// `admitted`, or null. `header` is the campaign's header and holds each key of [`HEADER`] of the
+/// cell's evidence kind, including keys the cell's `header` overrides. `envelope` is the frame's
+/// envelope, `offered` the qualification's offered rate or null, `platforms` the manifest's object of
+/// platform rows, and `bound` maps a samples digest to its bound run, an object of `run`, `workload`,
+/// `phase` and `client`.
+///
+/// The entry holds `verdict` and `reasons` alone where `term` is null, the cell's class or evidence
+/// kind is unknown, or the term admits no evidence of that kind. Otherwise it holds `evidence`,
+/// `header`, `degraded` and `verdict`, then `run` where a run binds the cell's samples, then
+/// `summary` where `summarize_samples` gave summaries, then `reasons`.
+///
+/// `summarize_samples` runs at most once, with the cell's `samples` and the bound run's `workload`,
+/// where the cell's field has a reader, a run binds its samples, the run's `phase` is the cell's
+/// `stratum` and the run's `client` is the host's `instance`. The reasons of the pair under the cell's
+/// field precede the sample reasons from `summarize_samples`. `judge_cell` propagates a refusal from
+/// `summarize_samples`.
 #[allow(clippy::too_many_arguments)]
 pub fn judge_cell(
     cell: &Value,
@@ -155,28 +178,23 @@ pub fn judge_cell(
     bound: &Object,
     summarize_samples: impl FnOnce(&Value, &Value) -> Result<Summarized, Refusal>,
 ) -> Result<Object, Refusal> {
-    let fields = match (term, cell) {
-        (Value::Null, _) => None,
-        (_, Value::Object(fields)) => Some(fields),
-        (_, other) => return Err(not_object(CELL, other)),
-    };
-    let kind = match fields {
-        Some(fields) if is_class(member_of(fields, "class", CELL)?)? => {
-            let evidence = member_of(fields, "evidence", CELL)?;
-            EVIDENCE
-                .into_iter()
-                .find(|kind| matches!(evidence, Value::String(named) if *named == *kind))
-        }
-        _ => None,
-    };
-    let (Some(fields), Some(kind)) = (fields, kind) else {
-        return Ok(unjudged(string(
-            "the cell names no frame field, class or evidence kind",
-        )));
+    if matches!(term, Value::Null) {
+        return Ok(unjudged(string(UNNAMED)));
+    }
+    let fields = object(cell, CELL)?;
+    if !is_class(member_of(fields, "class", CELL)?)? {
+        return Ok(unjudged(string(UNNAMED)));
+    }
+    let evidence = member_of(fields, "evidence", CELL)?;
+    let Some(kind) = EVIDENCE
+        .into_iter()
+        .find(|kind| matches!(evidence, Value::String(named) if *named == *kind))
+    else {
+        return Ok(unjudged(string(UNNAMED)));
     };
     if !contains(
         member(term, "evidence", "the term")?,
-        &string(kind),
+        &Text::from(kind),
         "the term's evidence",
     )? {
         let field = str_of(member_of(fields, "field", CELL)?);
@@ -188,7 +206,6 @@ pub fn judge_cell(
             " evidence; a column credits only its own kind"
         ))));
     }
-    let named = || member_of(fields, "host", CELL).map(str_of);
     let present = truthy(host);
     let mut reasons = Vec::new();
     if !present {
@@ -198,20 +215,19 @@ pub fn judge_cell(
         ));
     }
     if present && !truthy(member(host, "admitted", "the host")?) {
-        reasons.push(text!("host ", named()?, " is not admitted"));
+        reasons.push(text!("host ", host_name(fields)?, " is not admitted"));
     }
     let degraded = present && equal(member(host, "clock", "the host")?, &string("untrusted"));
     if degraded {
         reasons.push(text!(
             "host ",
-            named()?,
+            host_name(fields)?,
             "'s clock is untrusted, so its cells read degraded"
         ));
     }
     let applicable = effective(fields, header, kind)?;
-    for key in keys_of(kind) {
-        let value = applicable.get(key).unwrap_or(&Value::Null);
-        if let Some(reason) = header_reason(key, value, kind, named, host, envelope, offered)? {
+    for (key, (_, value)) in keys_of(kind).zip(applicable.iter()) {
+        if let Some(reason) = header_reason(key, value, kind, fields, host, envelope, offered)? {
             reasons.push(reason);
         }
     }
@@ -226,15 +242,11 @@ pub fn judge_cell(
     entry.insert("verdict", string("inconclusive"));
     reasons.extend(platform);
     let reasons: Vec<Value> = reasons.into_iter().map(Value::String).collect();
-    bound_entry(
-        fields,
-        named,
-        host,
-        bound,
-        entry,
-        reasons,
-        summarize_samples,
-    )
+    bound_entry(fields, host, bound, entry, reasons, summarize_samples)
+}
+
+fn host_name(fields: &Object) -> Result<Text, Refusal> {
+    member_of(fields, "host", CELL).map(str_of)
 }
 
 fn is_class(class: &Value) -> Result<bool, Refusal> {
@@ -256,11 +268,10 @@ fn with_reasons(mut entry: Object, reasons: Vec<Value>) -> Object {
 const RUN: &str = "the bound run";
 
 fn effective(fields: &Object, header: &Value, kind: &str) -> Result<Object, Refusal> {
-    let own = match fields.get("header") {
-        None => None,
-        Some(Value::Object(own)) => Some(own),
-        Some(other) => return Err(not_object("the cell's header", other)),
-    };
+    let own = fields
+        .get("header")
+        .map(|own| object(own, "the cell's header"))
+        .transpose()?;
     let mut applicable = Object::new();
     for key in keys_of(kind) {
         let campaign = member(header, key, "the campaign's header")?;
@@ -274,7 +285,7 @@ fn header_reason(
     key: &str,
     value: &Value,
     kind: &str,
-    named: impl Fn() -> Result<Text, Refusal>,
+    fields: &Object,
     host: &Value,
     envelope: &Value,
     offered: &Value,
@@ -300,9 +311,7 @@ fn header_reason(
             " is off its type"
         )));
     }
-    let Value::Object(envelope) = envelope else {
-        return Err(not_object("the envelope", envelope));
-    };
+    let envelope = object(envelope, "the envelope")?;
     if let Some(declared) = envelope.get(key)
         && !matches!(declared, Value::Null)
         && !equal(value, declared)
@@ -329,7 +338,7 @@ fn header_reason(
                 "header cpu_family ",
                 str_of(value),
                 " is not host ",
-                named()?,
+                host_name(fields)?,
                 "'s ",
                 str_of(family)
             )));
@@ -340,7 +349,6 @@ fn header_reason(
 
 fn bound_entry(
     fields: &Object,
-    named: impl Fn() -> Result<Text, Refusal>,
     host: &Value,
     bound: &Object,
     mut entry: Object,
@@ -402,7 +410,7 @@ fn bound_entry(
     if elsewhere {
         mismatch.push(text!(
             "host ",
-            named()?,
+            host_name(fields)?,
             " is not hit-gate run ",
             str_of(id),
             "'s client instance ",
@@ -429,21 +437,22 @@ fn pair(summaries: &Object, field: &Text) -> Result<(Value, Vec<Value>), Refusal
     let pair = summaries
         .get_text(field)
         .ok_or_else(|| Refusal::fault(text!("the summaries hold no field ", field)))?;
-    let members = iterated(pair).ok_or_else(|| {
+    let unpaired = || {
         Refusal::fault(text!(
             &what,
             " is of type ",
             type_name(pair),
             ", not a pair"
         ))
-    })?;
+    };
+    let count = len(pair).ok_or_else(unpaired)?;
+    let miscounted = || Refusal::fault(text!(&what, " holds ", count, " members, not 2"));
+    if count != 2 {
+        return Err(miscounted());
+    }
+    let members = iterated(pair).ok_or_else(unpaired)?;
     let [summary, more] = &members[..] else {
-        return Err(Refusal::fault(text!(
-            &what,
-            " holds ",
-            members.len(),
-            " members, not 2"
-        )));
+        return Err(miscounted());
     };
     let more = iterated(more).ok_or_else(|| {
         Refusal::fault(text!(

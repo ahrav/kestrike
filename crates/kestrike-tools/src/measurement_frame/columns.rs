@@ -1,8 +1,8 @@
 //! The four evidence columns of a receipt, filled from its judged cells, and the gaps a frame and a
 //! campaign header leave open.
 
-use super::cell::{contains, key_of, keys_of, label, member, not_object, platform_problem, string};
-use super::vocabulary::{CLASSES, EVIDENCE, IDENTITY};
+use super::cell::{contains, key_of, keys_of, label, member, object, platform_problem};
+use super::vocabulary::{CLASSES, EVIDENCE, IDENTITY, string};
 use crate::hit_gate::{Refusal, worst};
 use crate::json::{self, Object, Value};
 use crate::python::{equal, iterated, str_of, type_name};
@@ -11,6 +11,10 @@ use crate::text::{Text, text};
 /// `identity_values` maps each name of [`IDENTITY`] to its value in the cell key `key`, in the order
 /// of [`IDENTITY`]. The map is empty if `key` contains a lone surrogate, [`json::parse`] fails, or the
 /// parsed value is anything other than an array of length `IDENTITY.len()`.
+///
+/// [`json::parse`] tracks open containers on the heap and refuses nesting past [`json::MAX_DEPTH`]
+/// levels, but dropping a parsed value recurses through its levels and can overflow a small thread
+/// stack on a key nested near that bound.
 #[must_use = "identity_values only computes the map"]
 pub fn identity_values(key: &Text) -> Object {
     let mut values = Object::new();
@@ -25,12 +29,28 @@ pub fn identity_values(key: &Text) -> Object {
     values
 }
 
-/// `columns` returns, for each kind of [`EVIDENCE`] in order, an object of the campaign `header`'s
-/// values of that kind, the column's `label` and its `rows`: for each class, each required
-/// `<name>/<stratum>` of the frame's `comparison.cells` whose term takes the column's kind and whose
-/// `comparison.row_classes` entry, where it has one, holds the class, at `unrun`. A cell of `cells`
-/// fills a row that reads `unrun` with its verdict, and a row with any other value with [`worst`] of
-/// the two.
+/// `columns` returns, for each kind of [`EVIDENCE`] in order, an object of `header`, `label` and
+/// `rows`. `header` holds the campaign `header`'s values of the [`HEADER`](super::HEADER) keys of
+/// that kind. `label` is the column's label of [`COLUMNS`](super::COLUMNS) for `store`, and for
+/// `hardware` unless the campaign's `platform_row` and that of each hardware entry of `cells` with a
+/// `header` are each non-null and without a [`platform_problem`] against `platforms`; it is null
+/// otherwise. `rows` holds each class of [`CLASSES`] in order, with one row `<name>/<stratum>` at
+/// `unrun` for each name and stratum of the frame's `comparison.cells` whose term takes the kind and
+/// whose `comparison.row_classes` entry, where it has one, holds the class. A term is the frame's
+/// stage of that name, else its field.
+///
+/// `cells` maps a cell key, the text of its [`IDENTITY`] values, to its judged entry. Each entry in
+/// order fills the row of its key's `evidence` and `class` whose name is its key's `field`, a slash
+/// and its `stratum`, if that row exists. A field containing a slash can therefore fill a row of
+/// another name. A row that reads `unrun` takes the entry's verdict and a row with any other value
+/// takes [`worst`] of the two.
+///
+/// # Errors
+///
+/// `columns` returns [`Refusal::fault`] for a key that [`identity_values`] maps to an empty object,
+/// for a key's `evidence` or `class` that is an array or an object, for an entry that fills a row and
+/// holds no `verdict`, or when the frame, header, entry, or platform row lacks a required member or
+/// supplies a value of the wrong type.
 pub fn columns(
     frame: &Value,
     header: &Value,
@@ -41,21 +61,15 @@ pub fn columns(
     let comparison = member(frame, "comparison", "the frame")?;
     let required = member(comparison, "cells", "the comparison")?;
     let only = member(comparison, "row_classes", "the comparison")?;
-    let Value::Object(campaign) = header else {
-        return Err(not_object("the campaign's header", header));
-    };
+    let campaign = object(header, "the campaign's header")?;
     let mut rows = vec![campaign.get("platform_row").unwrap_or(&Value::Null)];
     for (_, cell) in cells.iter() {
-        let Value::Object(entry) = cell else {
-            return Err(not_object("a judged cell", cell));
-        };
+        let entry = object(cell, "a judged cell")?;
         let hardware = entry
             .get("evidence")
             .is_some_and(|kind| equal(kind, &string("hardware")));
         if let (true, Some(own)) = (hardware, entry.get("header")) {
-            let Value::Object(own) = own else {
-                return Err(not_object("a judged cell's header", own));
-            };
+            let own = object(own, "a judged cell's header")?;
             rows.push(own.get("platform_row").unwrap_or(&Value::Null));
         }
     }
@@ -83,7 +97,7 @@ pub fn columns(
                 Value::Null
             },
         );
-        column.insert("rows", Value::Object(unrun(kind, &terms, required, only)?));
+        column.insert("rows", Value::Object(unrun(kind, terms, required, only)?));
         out.insert(kind, Value::Object(column));
     }
     for (key, cell) in cells.iter() {
@@ -92,45 +106,43 @@ pub fn columns(
     Ok(out)
 }
 
-fn terms(frame: &Value) -> Result<Object, Refusal> {
-    let mut terms = Object::new();
-    for section in ["fields", "stages"] {
-        let named = member(frame, section, "the frame")?;
-        let Value::Object(named) = named else {
-            return Err(not_object("a section of the frame's terms", named));
-        };
-        for (name, term) in named.iter() {
-            terms.insert(name.clone(), term.clone());
-        }
-    }
-    Ok(terms)
+fn terms(frame: &Value) -> Result<(&Object, &Object), Refusal> {
+    let section = |name: &str| {
+        object(
+            member(frame, name, "the frame")?,
+            "a section of the frame's terms",
+        )
+    };
+    Ok((section("fields")?, section("stages")?))
 }
 
-fn unrun(kind: &str, terms: &Object, required: &Value, only: &Value) -> Result<Object, Refusal> {
-    let Value::Object(required) = required else {
-        return Err(not_object("the comparison's cells", required));
-    };
-    let kind_value = string(kind);
+fn unrun(
+    kind: &str,
+    (fields, stages): (&Object, &Object),
+    required: &Value,
+    only: &Value,
+) -> Result<Object, Refusal> {
+    let required = object(required, "the comparison's cells")?;
+    let kind_text = Text::from(kind);
     let mut rows = Object::new();
     for (class, _) in CLASSES {
-        let class_value = string(class);
+        let class_text = Text::from(class);
         let mut keys = Object::new();
         for (name, strata) in required.iter() {
-            let term = terms
+            let term = stages
                 .get_text(name)
+                .or_else(|| fields.get_text(name))
                 .ok_or_else(|| Refusal::fault(text!("the frame names no term ", name)))?;
             if !contains(
                 member(term, "evidence", "a term")?,
-                &kind_value,
+                &kind_text,
                 "a term's evidence",
             )? {
                 continue;
             }
-            let Value::Object(only) = only else {
-                return Err(not_object("the comparison's row classes", only));
-            };
+            let only = object(only, "the comparison's row classes")?;
             if let Some(classes) = only.get_text(name)
-                && !contains(classes, &class_value, "a row's classes")?
+                && !contains(classes, &class_text, "a row's classes")?
             {
                 continue;
             }
@@ -196,11 +208,16 @@ fn rows_of<'a>(out: &'a mut Object, kind: &str, class: &str) -> Option<&'a mut O
 
 /// `frame_gaps` returns a sentence for each key of the frame's `envelope`, in its order, whose value
 /// is null, then one where `population.manifest` is null.
+///
+/// # Errors
+///
+/// `frame_gaps` returns [`Refusal::fault`] where `frame`, its `envelope` or its `population` is no
+/// object, `frame` lacks `envelope` or `population`, or `population` lacks `manifest`.
 pub fn frame_gaps(frame: &Value) -> Result<Vec<Text>, Refusal> {
-    let envelope = member(frame, "envelope", "the frame")?;
-    let Value::Object(envelope) = envelope else {
-        return Err(not_object("the frame's envelope", envelope));
-    };
+    let envelope = object(
+        member(frame, "envelope", "the frame")?,
+        "the frame's envelope",
+    )?;
     let mut gaps: Vec<Text> = envelope
         .iter()
         .filter(|(_, value)| matches!(value, Value::Null))
@@ -224,9 +241,15 @@ pub fn frame_gaps(frame: &Value) -> Result<Vec<Text>, Refusal> {
     Ok(gaps)
 }
 
-/// `hardware_gaps` returns a sentence for each key of `keys_of("hardware")`, in its order, that
-/// `header` leaves null, then the [`platform_problem`] of its `platform_row`, where it has one,
-/// followed by `, so no block bound decides`.
+/// `hardware_gaps` returns a sentence for each key of [`HEADER`](super::HEADER) whose kinds hold
+/// `hardware`, in its order, that `header` leaves null, then the [`platform_problem`] of its
+/// `platform_row`, if [`platform_problem`] reports a problem, followed by `, so no block bound
+/// decides`.
+///
+/// # Errors
+///
+/// `hardware_gaps` returns [`Refusal::fault`] where `header` is no object or lacks one of those keys,
+/// and the fault of [`platform_problem`].
 pub fn hardware_gaps(header: &Value, platforms: &Value) -> Result<Vec<Text>, Refusal> {
     let mut gaps = Vec::new();
     for key in keys_of("hardware") {
