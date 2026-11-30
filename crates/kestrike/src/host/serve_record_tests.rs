@@ -612,6 +612,45 @@ fn a_bare_refresh_on_a_record_basis_tenure_is_refused_and_a_naming_read_opens_th
         assert_eq!(owner.serving_window().1, Some(sent_at + DELTA));
     });
 }
+/// In `State::Serving`, a bare `Event::Refresh` preserves `window_start`, `window_end` and `expired_at` while the
+/// window is open. After expiry, it preserves the closed bounds and the expiry refusal.
+#[test]
+fn a_bare_refresh_in_serving_keeps_the_window_bounds_open_or_closed() {
+    use crate::failover::serving::Event;
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        assert_eq!(owner.authority_state(), State::Serving);
+        let open = owner.serving_window();
+        let at = world.serving();
+        owner.authority_event(Event::Refresh { at }, world.now());
+        assert_eq!(
+            owner.serving_window(),
+            open,
+            "an open window keeps its bounds"
+        );
+        advance(&mut owner, &world, 2 * DELTA);
+        assert_eq!(
+            owner.authority_report().refusal,
+            expired(),
+            "premise: closed"
+        );
+        let closed = owner.serving_window();
+        let at = world.serving();
+        owner.authority_event(Event::Refresh { at }, world.now());
+        assert_eq!(
+            owner.serving_window(),
+            closed,
+            "a closed window stays closed"
+        );
+        assert_eq!(owner.authority_report().refusal, expired());
+        assert_eq!(owner.authority_state(), State::Serving);
+    });
+}
+
 /// For the shard record the tenure's own bump committed, `Naming` requires an acknowledged read of that record.
 #[test]
 fn the_bump_s_own_committed_record_is_no_naming_read_and_a_read_of_it_is() {
