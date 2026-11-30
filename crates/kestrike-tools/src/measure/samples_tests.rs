@@ -1178,3 +1178,25 @@ fn a_saturation_fill_answers_an_earlier_miss_of_its_key_and_intent() {
         (fill_line, Problem::UnansweredFill)
     );
 }
+
+#[test]
+fn a_header_of_a_32_byte_kind_reads_at_4096_bytes_and_is_refused_at_4097() {
+    let digest = sha256::hex(WORKLOAD);
+    let kind = format!("ebs-{}", "a1".repeat(14));
+    assert_eq!(kind.len(), 32);
+    let header = |length: usize| {
+        let bare = format!(
+            r#"{{"form":1,"kind":"{kind}","seed":6,"workload_sha256":"{digest}","run":""}}"#
+        );
+        let run = "r".repeat(length - bare.len());
+        format!(
+            r#"{{"form":1,"kind":"{kind}","seed":6,"workload_sha256":"{digest}","run":"{run}"}}"#
+        )
+    };
+    let at_limit = header(super::LINE_MAX_BYTES);
+    assert_eq!(at_limit.len(), 4096);
+    let samples = Samples::read(replaced(1, &at_limit).as_bytes()).expect("the header reads");
+    assert_eq!(samples.header().kind(), kind);
+    let past = header(super::LINE_MAX_BYTES + 1);
+    assert_eq!(refused(&replaced(1, &past)), (1, Problem::LongLine));
+}
