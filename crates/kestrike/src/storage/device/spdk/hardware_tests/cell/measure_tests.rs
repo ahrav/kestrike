@@ -365,7 +365,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         &format!("echo '{}'; echo '{}'", lines[0], lines[1]),
     );
     let samples = scratch.path().join("samples");
-    let judge = || judged(&inputs, &samples, (&mut clock(), u64::MAX));
+    let judge = || judged(&inputs, "made", &samples, (&mut clock(), u64::MAX));
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     assert_eq!(
         (end.exit, end.measures.as_slice()),
@@ -409,7 +409,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     candidate.class = "candidate".to_owned();
     candidate.targets = Some(scratch.path().join("targets.json"));
     stand_in(&candidate, "exit 0");
-    let judge = || judged(&candidate, &samples, (&mut clock(), u64::MAX));
+    let judge = || judged(&candidate, "made", &samples, (&mut clock(), u64::MAX));
     let end = ended(
         (&candidate, "made"),
         Ok(&ran),
@@ -573,14 +573,16 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
     assert_eq!(end.record["exit"], 1);
 
     let samples = scratch.path().join("samples");
+    let line = "MEASURE {\"target\": \"made.origin-load\", \"value\": 1, \"low\": 1, \"high\": 1}";
     for body in [
-        "echo 'MEASURE {}'; exit 1",
-        "echo 'MEASURE {}'; echo other",
-        "echo 'MEASURE {}'; echo 'MEASURE {'",
-        "echo 'MEASURE {} x'",
+        format!("echo '{line}'; exit 1"),
+        format!("echo '{line}'; echo other"),
+        format!("echo '{line}'; echo 'MEASURE {{'"),
+        format!("echo '{line} x'"),
+        format!("echo '{line}'; echo '{line}'"),
     ] {
-        stand_in(&inputs, body);
-        let judge = || judged(&inputs, &samples, (&mut clock(), u64::MAX));
+        stand_in(&inputs, &body);
+        let judge = || judged(&inputs, "made", &samples, (&mut clock(), u64::MAX));
         let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
         assert_eq!((end.exit, end.measures.len()), (1, 0), "{body}");
         assert_eq!(

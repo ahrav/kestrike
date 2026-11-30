@@ -86,12 +86,11 @@ impl Inputs {
             (1..=64).contains(&run.len()) && run.bytes().all(word),
         )?;
         let cycle = number("CYCLE")?;
-        let device = path("DEVICE")?;
         let node = text("DEVICE")?;
-        let node = node.strip_prefix("/dev/");
         let plain =
             |node: &str| !node.is_empty() && node.bytes().all(|b| b.is_ascii_alphanumeric());
-        held("DEVICE", node.is_some_and(plain))?;
+        held("DEVICE", node.strip_prefix("/dev/").is_some_and(plain))?;
+        let device = PathBuf::from(node);
         let bytes = number("BYTES")?;
         held("BYTES", bytes > 0 && bytes.is_multiple_of(4096))?;
         let state = path("STATE")?;
@@ -105,10 +104,12 @@ impl Inputs {
         let (tools, top, class) = (path("TOOLS")?, path("TOP")?, text("CLASS")?);
         held("CLASS", CLASSES.contains(&class.as_str()))?;
         let targets = match (class == "candidate", var(&name("TARGETS"))) {
-            (true, Some(_)) => Some(path("TARGETS")?),
+            (true, Some(targets)) => Some(PathBuf::from(targets)),
             (false, None) => None,
             _ => return Err(name("TARGETS")),
         };
+        let absolute = |targets: &PathBuf| targets.is_absolute();
+        held("TARGETS", targets.as_ref().is_none_or(absolute))?;
         Ok(Self {
             run,
             cycle,

@@ -613,7 +613,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         if !kept {
             return Err("the samples file was not published".to_owned());
         }
-        let lines = judged(&inputs, &samples, (&mut now, limit_us))?;
+        let lines = judged(&inputs, &workload.kind, &samples, (&mut now, limit_us))?;
         match clock_us() {
             Some(now) if now < limit_us => Ok(lines),
             _ => Err("the judge ended past the limit".to_owned()),
