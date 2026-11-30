@@ -71,6 +71,9 @@ fn an_interrupted_command_leaves_no_process_behind() {
     if started_again(STARTED).is_some() {
         let marker = std::env::var_os(ROLE).expect("the role is given a directory");
         let marker = PathBuf::from(marker);
+        // SAFETY: `signal` accepts `SIG_DFL` as a disposition for `SIGTERM`.
+        let previous = unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) };
+        assert_ne!(previous, libc::SIG_ERR, "SIGTERM takes its default action");
         install_handlers().expect("the handlers stand");
         let argv = group(&marker, false);
         let ran = execute(
@@ -579,6 +582,14 @@ fn a_child_takes_sigxfsz_at_its_default_action() {
             libc::setrlimit(libc::RLIMIT_FSIZE, &limits)
         };
         assert_eq!(set, 0);
+        // SAFETY: `sigemptyset` initializes the set before `sigaddset` and `pthread_sigmask` read it.
+        let unblocked = unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGXFSZ);
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut())
+        };
+        assert_eq!(unblocked, 0, "SIGXFSZ is unblocked");
         let mut command = Command::new("sh");
         command
             .args(["-c", r#"exec head -c 200 /dev/zero > "$1""#, "sh"])

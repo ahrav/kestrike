@@ -160,26 +160,40 @@ fn sigchld(mode: &str) {
     assert_eq!(set, 0, "sigaction: {}", std::io::Error::last_os_error());
 }
 
-fn reaped_role(place: &Path) {
+fn reaped_role() {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
     let mode = std::env::var(REAPED_MODE).expect("the role is given a mode");
     sigchld(&mode);
-    let marker = place.join("marker");
-    let mut touch = Command::new("/usr/bin/touch");
-    touch.arg(&marker);
+    let (mut reader, writer) = std::io::pipe().expect("a pipe is made");
+    // SAFETY: `writer` is open, and `F_SETFD` with no flag clears its close-on-exec flag.
+    let kept = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFD, 0) };
+    assert_eq!(kept, 0, "fcntl: {}", std::io::Error::last_os_error());
+    let mut child = Command::new("/bin/sh");
+    child
+        .args(["-c", "echo started > \"/proc/self/fd/$1\"", "sh"])
+        .arg(writer.as_raw_fd().to_string());
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        bounded(touch, Duration::from_secs(60))
+        bounded(child, Duration::from_secs(60))
     }));
+    drop(writer);
+    // After `drop(writer)`, any started child keeps the pipe open until exit.
+    // `read_to_string` reaches EOF only after the child's write end closes.
+    let mut written = String::new();
+    reader
+        .read_to_string(&mut written)
+        .expect("the pipe reads to its end");
     match (mode.as_str(), ended) {
         ("default", Ok(output)) => {
             assert!(output.status.success(), "{output:?}");
-            assert!(marker.exists(), "the child made its marker");
+            assert_eq!(written, "started\n", "the child wrote to the inherited end");
         }
         ("ignored" | "nocldwait", Err(payload)) => {
             let message = payload
                 .downcast_ref::<String>()
                 .expect("the panic carries a formatted message");
             assert!(message.contains(" is not started: SIGCHLD "), "{message}");
-            assert!(!marker.exists(), "no child started");
+            assert_eq!(written, "", "no child inherited the write end");
         }
         (mode, ended) => panic!("{mode}: {:?}", ended.map(|output| output.status)),
     }
@@ -187,8 +201,8 @@ fn reaped_role(place: &Path) {
 
 #[test]
 fn a_bounded_run_is_refused_where_the_kernel_reaps_the_child() {
-    if let Some(place) = started_again(REAPED) {
-        reaped_role(&place);
+    if started_again(REAPED).is_some() {
+        reaped_role();
         return;
     }
     let id = case_id(
