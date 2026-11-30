@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::SMOKE;
-use super::acceptance::{Judged, Stepped, attach, concluded, drawn, limits, names_mappings, step};
+use super::acceptance::{Judged, Stepped, attach, concluded, drawn, limits, step};
+use super::bound::{Recorded, names_mappings, recorded};
 use crate::bind::{DeviceKind, NvmeBinding, format_pci};
 use crate::entropy::EntropyError;
 use crate::failover::evidence::Pair;
@@ -56,23 +57,39 @@ struct Ran {
     calls: Vec<Call>,
     commanded: bool,
     maps: usize,
+    state: (Vec<std::ffi::OsString>, Vec<std::ffi::OsString>),
+}
+
+fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    names
 }
 
 fn run(row: usize, live: Live, bdf: &str, out: &mut dyn std::io::Write) -> Ran {
     let setup = recorded_attach(row, live, bdf);
     let mappings = setup.lock.mappings().unwrap();
-    let nvme = mappings.nvme.clone().unwrap();
+    let file = mappings.nvme.clone().unwrap();
     let first_line = format!(
         "instance={} boot={} address={} kind={} serial={} nsid={}",
-        mappings.instance, mappings.boot, nvme.bdf, nvme.kind, nvme.serial, nvme.nsid
+        mappings.instance, mappings.boot, file.bdf, file.kind, file.serial, file.nsid
     );
+    let Recorded {
+        instance,
+        boot,
+        nvme,
+    } = recorded(setup.host(), &setup.lock).unwrap();
     let provenance = Provenance {
-        instance: &mappings.instance,
-        boot: &mappings.boot,
+        instance: &instance,
+        boot: &boot,
         own: own(),
     };
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let (registration, maps) = registration_tests::registered_counted(&env, &arena);
+    let before = entries(&setup.state);
     let stepped = step::<Scripted>(
         setup.host(),
         &setup.lock,
@@ -91,6 +108,7 @@ fn run(row: usize, live: Live, bdf: &str, out: &mut dyn std::io::Write) -> Ran {
         calls: calls(),
         commanded: scripted_device_commanded(),
         maps: maps(),
+        state: (before, entries(&setup.state)),
     }
 }
 
@@ -169,6 +187,7 @@ fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver(
             assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
             assert!(!ran.commanded, "{:?}", ran.calls);
             assert_eq!(ran.maps, 0, "the registration is never mapped");
+            assert_eq!(ran.state.0, ran.state.1, "no soak store and no receipt");
         },
     );
 }
@@ -231,6 +250,10 @@ fn the_nvme_and_each_hdd_step_print_every_supply_without_a_mechanism() {
                     ran.calls
                 );
                 assert_eq!(ran.maps, 0, "row {row}: the registration is never mapped");
+                assert_eq!(
+                    ran.state.0, ran.state.1,
+                    "row {row}: no soak store and no receipt"
+                );
             }
         },
     );
@@ -378,6 +401,88 @@ impl std::io::Write for Closed {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+struct Unflushed(Vec<u8>);
+
+impl std::io::Write for Unflushed {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::StorageFull.into())
+    }
+}
+
+#[test]
+fn a_record_whose_flush_fails_is_an_output_error_and_the_driver_still_stops() {
+    child(
+        "a_record_whose_flush_fails_is_an_output_error_and_the_driver_still_stops",
+        || {
+            let mut out = Unflushed(Vec::new());
+            let ran = run(0, Live::Recorded, "0000:5c:1a.1", &mut out);
+            assert!(out.0.ends_with(b"verdict=accepted\n"), "{:?}", out.0);
+            assert_eq!(
+                ran.printed,
+                Err("standard output: no storage space".to_owned())
+            );
+            assert_eq!((ran.judged, ran.stopped), (Judged::Accepted, true));
+            assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
+            assert_eq!(
+                concluded(
+                    Stepped {
+                        judged: ran.judged,
+                        watchdog: None,
+                        printed: ran.printed,
+                    },
+                    Some(Ok(()))
+                ),
+                Err("standard output: no storage space".to_owned())
+            );
+        },
+    );
+}
+
+#[test]
+fn the_checked_read_refuses_a_record_of_another_instance_or_boot_and_returns_the_file_s_own() {
+    child(
+        "the_checked_read_refuses_a_record_of_another_instance_or_boot_and_returns_the_file_s_own",
+        || {
+            let setup = recorded_attach(0, Live::Recorded, "0000:5c:1a.2");
+            let file = setup.lock.mappings().unwrap();
+            let read = recorded(setup.host(), &setup.lock).unwrap();
+            assert_eq!(
+                (read.instance, read.boot, Some(read.nvme)),
+                (file.instance.clone(), file.boot.clone(), file.nvme.clone())
+            );
+            let path = setup.state.join("mappings");
+            let other = |change: fn(&mut crate::bind::Mappings)| {
+                let mut changed = file.clone();
+                change(&mut changed);
+                changed.write(&path).unwrap();
+                recorded(setup.host(), &setup.lock).map(|_| ())
+            };
+            assert_eq!(
+                other(|mappings| mappings.instance.push('1')),
+                Err("mappings: Instance".to_owned())
+            );
+            assert_eq!(
+                other(|mappings| mappings.boot.push('1')),
+                Err("mappings: Boot".to_owned())
+            );
+            assert_eq!(other(|_| {}), Ok(()));
+            std::fs::remove_file(&path).unwrap();
+            let absent = recorded(setup.host(), &setup.lock).map(|_| ());
+            assert!(
+                absent
+                    .as_ref()
+                    .is_err_and(|error| error.starts_with("mappings: Io(")),
+                "{absent:?}"
+            );
+        },
+    );
 }
 
 #[test]

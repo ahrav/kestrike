@@ -154,6 +154,7 @@ pub(crate) fn attach_or_hold<D>(
 /// [`SpdkDisk::inspect`] connects the driver for inspection only. `Inspected` exposes the acceptance record and
 /// [`Inspected::stop`] while the registration remains unmapped, so its holder submits only the attach's own admin
 /// commands and the stop.
+#[must_use]
 pub(crate) struct Inspected<'l, N: Native>(SpdkDisk<'l, N>);
 
 impl<'l, N: Native> Inspected<'l, N> {

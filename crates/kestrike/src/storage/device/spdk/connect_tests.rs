@@ -79,6 +79,11 @@ pub(crate) fn isolated(id: &str, body: fn()) {
     if exact_child::is_child(id) {
         return exact_child::run(id, DEADLINE, body);
     }
+    assert_eq!(
+        std::thread::current().name(),
+        Some(id),
+        "the test on this thread declares another ID"
+    );
     let scratch = Scratch::new();
     let root = scratch.0.to_str().expect("the scratch path is UTF-8");
     let outcome = ExactChild::spawn(id, &[("HOME", root), ("TMPDIR", root)])
