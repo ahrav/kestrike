@@ -185,14 +185,11 @@ fn with_shell_token(case: &str, variables: &[&str], token: &str) -> Ran {
 }
 
 pub(crate) fn wrapper_starts_its_role(wrapper: impl FnOnce(&Path) -> String, sentence: &str) {
-    use std::os::unix::fs::PermissionsExt;
     let scratch = Removed::new("wrapper");
     let starts = scratch.0.join("it's a \\ \"dir");
     fs::create_dir(&starts).expect("the directory is made");
     let file = starts.join("stand-in");
-    fs::write(&file, wrapper(&starts)).expect("the wrapper is written");
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o700))
-        .expect("the wrapper is made executable");
+    super::writer::executable(&file, &wrapper(&starts));
     let mut command = Command::new(&file);
     command.env_clear().env("TMPDIR", std::env::temp_dir());
     bound_the_chain();

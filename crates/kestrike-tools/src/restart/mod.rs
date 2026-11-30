@@ -8,6 +8,9 @@ mod guard;
 #[cfg(target_os = "linux")]
 #[path = "../../tests/restart/ran.rs"]
 mod ran;
+#[cfg(target_os = "linux")]
+#[path = "../../tests/restart/sigchld.rs"]
+mod sigchld;
 #[path = "../../tests/restart/token.rs"]
 mod token;
 

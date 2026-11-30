@@ -12,6 +12,8 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{ChildStderr, ChildStdout, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use super::sigchld::waitable;
+
 /// The longest pause between two looks at the child.
 const PAUSE: Duration = Duration::from_millis(10);
 
@@ -311,27 +313,5 @@ impl fmt::Display for Cleanup {
             Ok(None) => write!(f, ", and the child stood unreaped after {REAP:?}"),
             Err(error) => write!(f, ", and the wait for the child failed: {error}"),
         }
-    }
-}
-
-/// `waitable` rejects a `SIGCHLD` action with handler `SIG_IGN` or flag `SA_NOCLDWAIT` because the
-/// kernel reaps children on exit in either case.
-pub(crate) fn waitable() -> Result<(), String> {
-    // SAFETY: all-zero bytes are a valid `sigaction`. With a null new action, `sigaction` preserves
-    // the installed action and copies it into `current`, a local owned by the block.
-    let current = unsafe {
-        let mut current: libc::sigaction = std::mem::zeroed();
-        if libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut current) != 0 {
-            let error = io::Error::last_os_error();
-            return Err(format!("the action of SIGCHLD cannot be read: {error}"));
-        }
-        current
-    };
-    if current.sa_sigaction == libc::SIG_IGN {
-        Err("SIGCHLD is ignored, so the kernel reaps the child".to_owned())
-    } else if current.sa_flags & libc::SA_NOCLDWAIT != 0 {
-        Err("SIGCHLD carries SA_NOCLDWAIT, so the kernel reaps the child".to_owned())
-    } else {
-        Ok(())
     }
 }

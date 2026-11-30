@@ -4,6 +4,8 @@
 //! names the directory in an environment variable of the process it starts. A started process
 //! whose parent has that id removes the token, and that removal makes it the child. A process
 //! whose variable names a directory without such a token runs the case's own rows.
+//!
+//! Test cases use [`executable`] to write executable stand-ins.
 
 #[cfg(target_os = "linux")]
 mod bounded;
@@ -13,21 +15,26 @@ mod limits;
 mod ran;
 #[cfg(target_os = "linux")]
 mod run;
+mod sigchld;
 mod token;
+mod writer;
 
 use std::fs;
 use std::path::Path;
 
 #[cfg(target_os = "linux")]
-pub(crate) use bounded::{bounded, waitable};
+pub(crate) use bounded::bounded;
 #[cfg(target_os = "linux")]
 pub(crate) use run::{
     Start, own_proc, role_needs_its_token, shell_token, shell_word, started_by_shell,
     without_token, without_token_with, wrapper_starts_its_role,
 };
 #[cfg(target_os = "linux")]
+pub(crate) use sigchld::waitable;
+#[cfg(target_os = "linux")]
 pub(crate) use token::{TOKEN, claimed, claimed_by};
 pub(crate) use token::{expect_child, started_again, unclaimed};
+pub use writer::executable;
 
 #[test]
 fn a_relative_directory_takes_no_token() {
