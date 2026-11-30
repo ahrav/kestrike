@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 
 use super::{parse_samples, per_request, summarize};
 use crate::decimal::Decimal;
-use crate::hit_gate::{Kind, Refusal, Sample, microseconds};
+use crate::hit_gate::{Kind, QUANTILES, Refusal, Sample, microseconds};
 use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::records_support::committed;
 use crate::measurement_frame::samples_support::{qualification, samples_file};
@@ -74,17 +74,17 @@ fn double(value: &Value) -> f64 {
     }
 }
 
-/// `typed` writes each float of `value` as the 16 hexadecimal digits of its bits, and every NaN as
-/// `nan`, the form of the recorded document.
-fn typed(value: Value) -> Value {
+/// `as_recorded` writes each float of `value` as the 16 hexadecimal digits of its bits, and every NaN
+/// as `nan`, the form of the recorded document.
+fn as_recorded(value: Value) -> Value {
     match value {
         Value::Float(float) if float.is_nan() => word("nan"),
         Value::Float(float) => word(&format!("{:016x}", float.to_bits())),
-        Value::Array(values) => Value::Array(values.into_iter().map(typed).collect()),
+        Value::Array(values) => Value::Array(values.into_iter().map(as_recorded).collect()),
         Value::Object(object) => {
             let mut out = Object::new();
             for (key, value) in object.iter() {
-                out.insert(key.clone(), typed(value.clone()));
+                out.insert(key.clone(), as_recorded(value.clone()));
             }
             Value::Object(out)
         }
@@ -203,7 +203,7 @@ fn run(row: &Object) -> Result<Value, Refusal> {
         }
         other => panic!("a call of parse_samples or per_request, not {other}"),
     };
-    Ok(typed(value))
+    Ok(as_recorded(value))
 }
 
 const NOT_JSON: &str = " is not JSON: ";
@@ -333,9 +333,11 @@ fn a_4000_request_stratum_reports_p99_and_a_wilson_edge_rate_not_a_p999_quantile
 
 #[test]
 fn expected_exceedances_decide_the_floor_kind_at_each_boundary() {
+    let (name, p999) = QUANTILES[3];
+    assert_eq!(name, "p999");
     let kinds: Vec<&str> = [999, 1000, 9999, 10_000]
         .into_iter()
-        .map(|requests| floor_kind(requests, (999, 1000)))
+        .map(|requests| floor_kind(requests, p999))
         .collect();
     assert_eq!(kinds, ["beyond the sample", "edge", "edge", "quantile"]);
     let summary = summarize(&[], 2.0, None).expect("a summary");
@@ -441,8 +443,14 @@ fn each_recorded_summary_gives_the_recorded_bits() {
         let [n, z, declared, outcome] = items(row) else {
             panic!("a row of four values, not {row:?}");
         };
-        let mut values: Vec<u64> = (0..count(n)).map(|i| 100 + (i * 7919) % 5003).collect();
-        values.sort_unstable();
+        let values: Vec<u64> = match n {
+            Value::Array(given) => given.iter().map(count).collect(),
+            n => {
+                let mut values: Vec<u64> = (0..count(n)).map(|i| 100 + (i * 7919) % 5003).collect();
+                values.sort_unstable();
+                values
+            }
+        };
         let declared = match declared {
             Value::Null => None,
             Value::Object(declared) => Some(
@@ -455,7 +463,7 @@ fn each_recorded_summary_gives_the_recorded_bits() {
         };
         let summary = summarize(&values, double(z), declared.as_ref()).expect("a summary");
         assert_eq!(
-            Some(&typed(Value::Object(summary))),
+            Some(&as_recorded(Value::Object(summary))),
             members(outcome).get("value"),
             "{row:?}"
         );
@@ -499,6 +507,7 @@ fn a_header_alone_of_requests_null_is_refused_and_one_of_requests_0_taken() {
 fn protocol_requests_take_the_count_of_samples_as_an_integer_or_a_float_and_refuse_another() {
     taken("the protocol's count of requests");
     taken("the protocol's count of requests as a float");
+    taken("the protocol's count of one request as true");
     assert_eq!(
         refused("one request past the protocol's count"),
         "the samples file holds another line count than a header and the protocol's 9 requests, at most 4194304"
@@ -521,7 +530,12 @@ fn a_first_line_that_is_no_json_is_refused_by_the_parse() {
 
 #[test]
 fn a_header_off_the_hit_gates_keys_is_refused() {
-    for name in ["a header key more", "a header key less"] {
+    for name in [
+        "a header key more",
+        "a header key less",
+        "a header key renamed",
+        "a header that is a list",
+    ] {
         assert_eq!(refused(name), HEADER, "{name}");
     }
     taken(GOOD);
@@ -606,6 +620,12 @@ fn a_sample_record_is_an_index_of_the_workloads_records() {
 }
 
 #[test]
+fn a_sample_time_is_an_integer_below_2_to_the_64() {
+    taken("a sample end of 2^64 - 1");
+    assert_eq!(refused("a sample end of 2^64"), SHAPE);
+}
+
+#[test]
 fn a_samples_times_ascend_from_intended_to_end() {
     for name in [
         "a sample attempted before intended",
@@ -650,8 +670,13 @@ fn a_workload_without_records_or_weights_is_a_fault_behind_the_headers_keys_and_
         fault("a workload without weights"),
         "the qualification's workload request-weighted holds no weights"
     );
+    assert_eq!(
+        fault("a workload without records under a header of another workload"),
+        "the qualification's workload request-weighted holds no records"
+    );
     for name in [
         "a workload without records behind the header's keys",
+        "a workload without records behind a header rate as a float",
         "a workload without records behind the header's previous",
     ] {
         assert_eq!(refused(name), HEADER, "{name}");
@@ -668,6 +693,10 @@ fn records_without_a_length_are_a_fault_at_the_first_sample_that_reaches_the_rec
     assert_eq!(
         refused("records without a length behind a malformed sample"),
         SHAPE
+    );
+    assert!(
+        refused("records without a length before a line that is no JSON")
+            .starts_with("a sample is not JSON: ")
     );
     taken("records without a length under a header alone");
 }
@@ -721,6 +750,10 @@ fn an_edge_limit_is_a_number_of_milliseconds_the_workload_holds() {
     assert_eq!(
         fault("an edge naming no member of the workload"),
         "the qualification's workload request-weighted holds no member 'p95_ms'"
+    );
+    assert_eq!(
+        fault("an edge whose member name is no text"),
+        "the qualification's workload request-weighted holds no member 5"
     );
     assert_eq!(
         stated("an edge naming a member that is a text"),

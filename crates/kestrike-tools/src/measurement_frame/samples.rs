@@ -64,8 +64,10 @@ fn edge(
     name: &str,
 ) -> Result<(), Refusal> {
     let n = values.len();
-    // `values` ascend, so every value from this index on is at or above `limit`.
-    let k = n - values.partition_point(|&value| exact_us(value) < *limit);
+    let k = values
+        .iter()
+        .filter(|&&value| exact_us(value) >= *limit)
+        .count();
     let (low, high) = wilson(k as u64, n as u64, z)?;
     let threshold = ms(limit).ok_or_else(|| {
         Refusal::fault(text!(
@@ -92,8 +94,9 @@ fn edge(
 /// `parse_samples` returns [`Refusal::refused`] if `data` lacks a final line feed, holds more than
 /// [`MAX_REQUESTS`] lines beside the header or another count than a non-null `protocol.requests`, or
 /// if the header or a sample violates the hit gate's samples format. It returns a fault if
-/// `qualification` lacks `protocol.requests` or the workload `workload`, or if that workload lacks
-/// `records` or `weights`.
+/// `qualification` lacks `protocol.requests` or the workload `workload`, if that workload lacks
+/// `records` or `weights`, if a sample check requires the length of `records` and `records` has
+/// none, or if the samples do not fit in memory.
 pub fn parse_samples(
     data: &[u8],
     workload: &Text,
@@ -119,8 +122,7 @@ pub fn parse_samples(
         .expect("the bytes end in a line feed");
     let header = parse(&data[..end], &Text::from("the samples header"))?;
     let spec = workload_spec(qualification, workload)?;
-    let header = checked_header(header, workload, spec)?;
-    let records = member(spec, "records", workload)?;
+    let (header, records) = checked_header(header, workload, spec)?;
     let samples = checked_samples(&data[end + 1..], beside, records, workload)?;
     Ok((header, samples))
 }
@@ -159,7 +161,11 @@ fn object_of(value: &Value) -> Option<&Object> {
     }
 }
 
-fn checked_header(header: Value, workload: &Text, spec: &Value) -> Result<Object, Refusal> {
+fn checked_header<'a>(
+    header: Value,
+    workload: &Text,
+    spec: &'a Value,
+) -> Result<(Object, &'a Value), Refusal> {
     let refused = || {
         Refusal::refused(text!(
             "the samples header is not the hit gate's header of workload ",
@@ -208,7 +214,7 @@ fn checked_header(header: Value, workload: &Text, spec: &Value) -> Result<Object
     {
         return Err(refused());
     }
-    Ok(header)
+    Ok((header, records))
 }
 
 fn checked_samples(
@@ -220,16 +226,16 @@ fn checked_samples(
     let what = Text::from("a sample");
     let mut samples = Vec::new();
     reserve(&mut samples, count, "the samples of the file")?;
-    let mut length = None;
+    let length = python::len(records);
     // The first sample-validation failure takes effect only if every line parses, so a later line that
     // is no JSON refuses the file with the parse's sentence.
     let mut failed = None;
     for line in body.split_inclusive(|&byte| byte == b'\n') {
-        let value = parse(&line[..line.len() - 1], &what)?;
+        let value = parse(line.strip_suffix(b"\n").unwrap_or(line), &what)?;
         if failed.is_some() {
             continue;
         }
-        match typed(&value, records, &mut length, workload) {
+        match typed(&value, records, length, workload) {
             Ok(Some(sample)) => samples.push(sample),
             Ok(None) => {
                 failed = Some(Refusal::refused(Text::from(
@@ -245,7 +251,7 @@ fn checked_samples(
 fn typed(
     value: &Value,
     records: &Value,
-    length: &mut Option<usize>,
+    length: Option<usize>,
     workload: &Text,
 ) -> Result<Option<Sample>, Refusal> {
     let Value::Array(fields) = value else {
@@ -264,17 +270,14 @@ fn typed(
     else {
         return Ok(None);
     };
-    let length = match *length {
-        Some(length) => length,
-        None => *length.insert(python::len(records).ok_or_else(|| {
-            Refusal::fault(text!(
-                "the qualification's workload ",
-                workload,
-                " holds records that have no length: ",
-                shown(records)
-            ))
-        })?),
-    };
+    let length = length.ok_or_else(|| {
+        Refusal::fault(text!(
+            "the qualification's workload ",
+            workload,
+            " holds records that have no length: ",
+            shown(records)
+        ))
+    })?;
     let record = match whole(&fields[RECORD]) {
         Some(record) if u128::from(record) < length as u128 => record,
         _ => return Ok(None),
@@ -306,7 +309,9 @@ fn typed(
 ///
 /// `per_request` propagates the refusals and faults of [`parse_samples`] and [`summarize`]. It returns
 /// a fault if a routed hit's record holds no size, if the policy holds no `h.edge` object or no
-/// `request_tail_edge_ms` object, or if an edge limit names no member of the workload or is no number.
+/// `request_tail_edge_ms` object, if an edge limit names no member of the workload, if the member an
+/// edge names or a `request_tail_edge_ms` value other than null is not numeric, or if latency
+/// allocation fails.
 pub fn per_request(
     data: &[u8],
     workload: &Text,
@@ -316,23 +321,28 @@ pub fn per_request(
 ) -> Result<BTreeMap<&'static str, (Object, Vec<Text>)>, Refusal> {
     let (header, samples) = parse_samples(data, workload, qualification)?;
     let spec = workload_spec(qualification, workload)?;
-    let source = header.get("source").and_then(whole);
-    let records = header.get("records").unwrap_or(&Value::Null);
-    let mut strata = [0_usize; 4];
+    let field = |key: &str| {
+        header
+            .get(key)
+            .expect("the header holds every key of HEADER_KEYS")
+    };
+    let source = whole(field("source")).expect("the header's source is an integer below 2^64");
+    let records = field("records");
+    let mut strata = [0_usize; STRATA.len()];
     for sample in &samples {
         strata[sample.stratum() as usize] += 1;
     }
-    let mut buckets: [Vec<u64>; 4] = Default::default();
+    let mut buckets: [Vec<u64>; STRATA.len()] = Default::default();
     for (bucket, count) in buckets.iter_mut().zip(strata) {
         reserve(bucket, count, "the latencies of a stratum")?;
     }
-    let mut routed = [0_usize; 4];
-    let mut residual = [0_usize; 4];
+    let mut routed = [0_usize; STRATA.len()];
+    let mut residual = [0_usize; STRATA.len()];
     let mut sizes: BTreeMap<Text, Vec<u64>> = BTreeMap::new();
     for sample in &samples {
         let (stratum, latency) = (sample.stratum(), latency_us(sample));
         buckets[stratum as usize].push(latency);
-        if Some(sample.source()) != source {
+        if sample.source() != source {
             residual[stratum as usize] += 1;
             continue;
         }
@@ -470,7 +480,7 @@ fn tail_limits(policy: &Value) -> Result<BTreeMap<Text, Decimal>, Refusal> {
     Ok(limits)
 }
 
-fn by_stratum(counts: [usize; 4]) -> Value {
+fn by_stratum(counts: [usize; STRATA.len()]) -> Value {
     let mut out = Object::new();
     for (name, n) in STRATA.into_iter().zip(counts) {
         out.insert(name, count(n));
