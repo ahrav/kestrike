@@ -768,14 +768,14 @@ impl Fleet<'_> {
     /// tenure. The fleet drops that incarnation unserved and leaves the cell unchanged. Under a record that names
     /// the member's host a refusal is the cell's blocker: an incarnation that ended `Exit::Held` holds as
     /// [`Fleet::restart_named`] states. Under that record an incarnation that ended with a parking exit
-    /// (`host::Exit::parks`) parks ([`Fleet::park`]): the process keeps its tenure slot until a view period of its
-    /// park (`host::serve::wait`) ends it, on another role or on a failed role read of a withdrawn client, or its
-    /// host crashes, so the host has one slot fewer for a later incarnation meanwhile. Under
-    /// [`super::Plant::ParkedCommand`] that incarnation first issues one extended Report through the host's device
-    /// double. Every other ended incarnation gives its slot back. An exit that names a rerun and a failed role read
-    /// queue the next incarnation under either record ([`Fleet::queue_rerun`]). A tenure it acquires rises
-    /// ([`Restarted::Rising`]) with `after_loss` and `returned`, a returning host's restart, carried to its
-    /// accounting.
+    /// (`host::Exit::parks`) parks ([`Fleet::park`]) and ends the hold an earlier incarnation of the process left on
+    /// the cell: the process keeps its tenure slot until a view period of its park (`host::serve::wait`) ends it, on
+    /// another role or on a failed role read of a withdrawn client, or its host crashes, so the host has one slot
+    /// fewer for a later incarnation meanwhile. Under [`super::Plant::ParkedCommand`] that incarnation first issues
+    /// one extended Report through the host's device double. Every other ended incarnation gives its slot back. An
+    /// exit that names a rerun and a failed role read queue the next incarnation under either record
+    /// ([`Fleet::queue_rerun`]). A tenure it acquires rises ([`Restarted::Rising`]) with `after_loss` and `returned`,
+    /// a returning host's restart, carried to its accounting.
     ///
     /// # Panics
     ///
@@ -815,8 +815,8 @@ impl Fleet<'_> {
         drop(client);
         // The mutant logs an activation at the tenure the role read named for this host as owner, the tenure the
         // record held ahead of this restart's bump. It appends that one entry to the log once the incarnation
-        // returned and starts no session. A role read that failed, or that returned a waiting or retired role,
-        // names no tenure.
+        // returned and starts no session. A role read that failed, or that returned a fresh, waiting or retired
+        // role, names no tenure.
         if let Some(named) = named
             && self.config.planted_at(super::Plant::RoleReadActivation, at)
         {
@@ -901,6 +901,11 @@ impl Fleet<'_> {
                             "a park began in the fresh role at {exit:?}, and its view periods wait in the restart \
                              role"
                         );
+                        // A hold belongs to the incarnation that returned `Exit::Held` and ends as this one parks:
+                        // a parked process publishes no `Held` status.
+                        let cell = &mut self.cells[at];
+                        cell.held.retain(|(of, _)| *of != member);
+                        cell.device_holds.remove(&member);
                         self.park(slots, (at, member, from), ground.0, &exit);
                     }
                     false => slots.put_back(member, ground.0),

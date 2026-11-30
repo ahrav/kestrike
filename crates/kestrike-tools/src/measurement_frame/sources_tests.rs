@@ -1,0 +1,447 @@
+use std::ffi::CString;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::symlink;
+use std::path::PathBuf;
+
+use super::{resolve, source_problem};
+use crate::hit_gate::{Kind, Refusal};
+use crate::json::{Object, Value};
+use crate::measurement_frame::Sources;
+use crate::measurement_frame::sources_support::{Replayed, recorded, replayed};
+use crate::measurement_frame::test_support::members;
+use crate::measurement_frame::tracked_tree::{environ, git, starts};
+use crate::paths::tests::Scratch;
+use crate::text::Text;
+
+fn items(value: Option<&Value>) -> &[Value] {
+    match value {
+        Some(Value::Array(items)) => items,
+        other => panic!("an array, not {other:?}"),
+    }
+}
+
+fn word(value: Option<&Value>) -> &str {
+    match value {
+        Some(Value::String(text)) => text.to_str().expect("a recorded text is UTF-8"),
+        other => panic!("a text, not {other:?}"),
+    }
+}
+
+fn pairs(tree: &'static Object, key: &str) -> Vec<(&'static str, &'static str)> {
+    items(tree.get(key))
+        .iter()
+        .map(|pair| match items(Some(pair)) {
+            [first, second] => (word(Some(first)), word(Some(second))),
+            other => panic!("{key} holds pairs, not {other:?}"),
+        })
+        .collect()
+}
+
+fn case(name: &str) -> &'static [Value] {
+    items(Some(recorded("cases")))
+        .iter()
+        .map(members)
+        .find(|case| word(case.get("name")) == name)
+        .map(|case| items(case.get("trees")))
+        .unwrap_or_else(|| panic!("the recorded cases hold {name}"))
+}
+
+/// One recorded tree, written under its own scratch directory: `root` is `<scratch>/<tree>`, and
+/// the replaying stand-ins stand beside it.
+struct Planted {
+    scratch: Scratch,
+    root: PathBuf,
+    stand_ins: Replayed,
+}
+
+fn planted(tree: &'static Object) -> Planted {
+    let scratch = Scratch::new("sources");
+    let root = scratch.0.join(word(tree.get("tree")));
+    fs::create_dir(&root).expect("the tree is made");
+    let stand_ins = replayed(&scratch.0);
+    let named = |text: &str| {
+        text.replace("<root>", root.to_str().expect("a scratch path is UTF-8"))
+            .replace(
+                "<above>",
+                scratch.0.to_str().expect("a scratch path is UTF-8"),
+            )
+    };
+    for (path, text) in pairs(tree, "above") {
+        fs::write(scratch.0.join(path), text).expect("the file above is written");
+    }
+    for (path, text) in pairs(tree, "files") {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().expect("a file has a directory")).expect("it is made");
+        fs::write(path, text).expect("the file is written");
+    }
+    for (link, target) in pairs(tree, "links") {
+        symlink(named(target), root.join(link)).expect("the link is made");
+    }
+    for fifo in items(tree.get("fifos")) {
+        let path = CString::new(root.join(word(Some(fifo))).as_os_str().as_bytes())
+            .expect("a scratch path holds no NUL");
+        // SAFETY: `path` is a NUL-terminated string that outlives the call.
+        let made = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
+        assert_eq!(
+            made,
+            0,
+            "the FIFO is made: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    git(&root, &["init", "--quiet"]);
+    git(&root, &["add", "--all"]);
+    for path in items(tree.get("untracked")) {
+        git(
+            &root,
+            &["rm", "--cached", "--quiet", "--", word(Some(path))],
+        );
+    }
+    Planted {
+        scratch,
+        root,
+        stand_ins,
+    }
+}
+
+impl Planted {
+    fn sources(&self, tree: &Object) -> Sources {
+        let sources = Sources::new(self.root.clone(), self.root.clone(), environ())
+            .with_cargo(self.stand_ins.cargo.clone().into())
+            .with_python(self.stand_ins.python.clone().into());
+        match tree.get("limit") {
+            Some(Value::Null) => sources,
+            Some(Value::Integer(limit)) => {
+                sources.with_blob_limit(limit.to_string().parse().expect("a limit fits"))
+            }
+            other => panic!("a limit is null or an integer, not {other:?}"),
+        }
+    }
+
+    fn shown(&self, problem: Option<Text>) -> Option<String> {
+        let root = self.root.to_str().expect("a scratch path is UTF-8");
+        problem.map(|problem| problem.to_string().replace(root, "<root>"))
+    }
+
+    /// `asked` returns the library's problem for the recorded `ask`, with the root written `<root>`.
+    fn asked(&self, sources: &mut Sources, ask: &Object) -> Result<Option<String>, Refusal> {
+        let source = ask.get("source").expect("an ask holds its source");
+        let found = match ask.get("resolve") {
+            Some(Value::Object(direct)) => {
+                let producer = matches!(direct.get("producer"), Some(Value::Bool(true)));
+                let content = word(direct.get("content")).as_bytes();
+                let target = match direct.get("target") {
+                    Some(Value::Null) => None,
+                    target => Some(self.root.join(word(target))),
+                };
+                resolve(sources, source, producer, Some(content), target.as_deref())?
+            }
+            _ => source_problem(sources, source)?,
+        };
+        Ok(self.shown(found))
+    }
+}
+
+/// `cut` keeps `problem` through the first occurrence of `upto` to omit the system's or the
+/// interpreter's own text behind it.
+fn cut(problem: Option<String>, upto: Option<&str>) -> Option<String> {
+    match (problem, upto) {
+        (Some(problem), Some(upto)) => {
+            let end = problem
+                .find(upto)
+                .unwrap_or_else(|| panic!("{problem:?} holds {upto:?}"));
+            Some(problem[..end + upto.len()].to_owned())
+        }
+        (problem, _) => problem,
+    }
+}
+
+/// `answers` plants each tree of the recorded case `name` and asserts that each of its asks gives
+/// the script's recorded result on the same tree, comparing problem text only through the first
+/// `upto` when the ask specifies one.
+fn answers(name: &str) {
+    for tree in case(name).iter().map(members) {
+        let label = word(tree.get("label"));
+        let planted = planted(tree);
+        let asks = items(tree.get("asks"));
+        let unrun = |ask: &Object| matches!(ask.get("unrun"), Some(Value::Bool(true)));
+        let absent = planted.scratch.0.join("absent-cargo");
+        let shown = absent.to_str().expect("a scratch path is UTF-8").to_owned();
+        let mut sources = planted.sources(tree);
+        if asks.iter().map(members).any(unrun) {
+            sources = sources.with_cargo(absent.clone().into());
+        }
+        for ask in asks.iter().map(members) {
+            let upto = ask.get("upto").map(|upto| word(Some(upto)));
+            let found = planted
+                .asked(&mut sources, ask)
+                .map(|found| found.map(|problem| problem.replace(&shown, "cargo")));
+            if unrun(ask) {
+                fs::hard_link(&planted.stand_ins.cargo, &absent)
+                    .expect("the working cargo takes the path that named no file");
+            }
+            let found = found.unwrap_or_else(|fault| panic!("{label}: {ask:?} faults: {fault:?}"));
+            let expected = match ask.get("problem") {
+                Some(Value::Null) => None,
+                problem => Some(word(problem).to_owned()),
+            };
+            assert_eq!(cut(found, upto), cut(expected, upto), "{label}: {ask:?}");
+        }
+    }
+}
+
+#[test]
+fn source_anchors_outside_the_repository_loops_fifos_and_docstrings_are_refused() {
+    answers("source_anchors_outside_the_repository_loops_fifos_and_docstrings_are_refused");
+}
+
+#[test]
+fn a_producer_inside_a_cfg_test_item_is_refused_and_the_item_after_it_resolves() {
+    answers("a_producer_inside_a_cfg_test_item_is_refused_and_the_item_after_it_resolves");
+}
+
+#[test]
+fn text_that_is_no_rust_declaration_is_refused_and_the_declaration_beside_it_resolves() {
+    answers("text_that_is_no_rust_declaration_is_refused_and_the_declaration_beside_it_resolves");
+}
+
+#[test]
+fn a_producer_in_a_module_its_parent_gates_is_refused() {
+    answers("a_producer_in_a_module_its_parent_gates_is_refused");
+}
+
+#[test]
+fn a_module_declared_with_a_path_attribute_is_placed_by_the_line_that_declares_it() {
+    answers("a_module_declared_with_a_path_attribute_is_placed_by_the_line_that_declares_it");
+}
+
+#[test]
+fn a_manifest_that_places_a_target_elsewhere_makes_no_root_of_the_default_file() {
+    answers("a_manifest_that_places_a_target_elsewhere_makes_no_root_of_the_default_file");
+}
+
+#[test]
+fn a_file_under_src_bin_is_a_root_only_where_its_manifest_builds_it() {
+    answers("a_file_under_src_bin_is_a_root_only_where_its_manifest_builds_it");
+}
+
+#[test]
+fn a_pathless_bin_is_a_root_only_where_one_tracked_file_gives_its_name() {
+    answers("a_pathless_bin_is_a_root_only_where_one_tracked_file_gives_its_name");
+}
+
+#[test]
+fn a_dot_named_file_under_src_bin_is_a_root_only_where_a_bin_names_its_path() {
+    answers("a_dot_named_file_under_src_bin_is_a_root_only_where_a_bin_names_its_path");
+}
+
+#[test]
+fn a_file_git_does_not_track_declares_no_module() {
+    answers("a_file_git_does_not_track_declares_no_module");
+}
+
+#[test]
+fn a_source_that_is_neither_rust_nor_python_is_refused() {
+    answers("a_source_that_is_neither_rust_nor_python_is_refused");
+}
+
+#[test]
+fn a_rust_source_is_refused_when_the_lister_does_not_run() {
+    answers("a_rust_source_is_refused_when_the_lister_does_not_run");
+}
+
+#[test]
+fn an_over_limit_source_file_is_refused() {
+    answers("an_over_limit_source_file_is_refused");
+}
+
+#[test]
+fn each_test_of_a_source_fires_alone_beside_a_source_that_resolves() {
+    answers("each_test_of_a_source_fires_alone_beside_a_source_that_resolves");
+}
+
+#[test]
+fn a_variant_is_found_among_variants_alone() {
+    answers("a_variant_is_found_among_variants_alone");
+}
+
+#[test]
+fn a_scoped_symbol_stands_for_each_visibility_of_its_row() {
+    answers("a_scoped_symbol_stands_for_each_visibility_of_its_row");
+}
+
+#[test]
+fn a_gated_row_fails_a_producer_and_serves_a_campaign() {
+    answers("a_gated_row_fails_a_producer_and_serves_a_campaign");
+}
+
+#[test]
+fn given_content_is_judged_in_the_given_target() {
+    answers("given_content_is_judged_in_the_given_target");
+}
+
+#[test]
+fn a_linked_or_untracked_source_resolves_by_its_target() {
+    answers("a_linked_or_untracked_source_resolves_by_its_target");
+}
+
+fn anchor(path: &str, symbol: &str) -> Value {
+    let mut anchor = Object::new();
+    anchor.insert("path", Value::String(Text::from(path)));
+    anchor.insert("symbol", Value::String(Text::from(symbol)));
+    Value::Object(anchor)
+}
+
+fn given() -> (Planted, Sources) {
+    let tree = members(&case("given_content_is_judged_in_the_given_target")[0]);
+    let planted = planted(tree);
+    let sources = planted.sources(tree);
+    (planted, sources)
+}
+
+#[test]
+fn empty_content_with_a_path_that_does_not_resolve_starts_no_lister() {
+    let (planted, mut sources) = given();
+    let gone = resolve(
+        &mut sources,
+        &anchor("gone.rs", "pub fn real"),
+        true,
+        Some(b""),
+        None,
+    )
+    .expect("the anchor resolves without a fault");
+    let gone = gone.map(|problem| problem.to_string());
+    assert!(
+        gone.as_deref()
+            .is_some_and(|problem| problem.starts_with("path gone.rs does not resolve: ")),
+        "{gone:?}"
+    );
+    assert_eq!(starts(&planted.stand_ins.rust_log), Vec::<String>::new());
+    let held = resolve(
+        &mut sources,
+        &anchor("src/lib.rs", "pub fn real"),
+        true,
+        Some(b""),
+        None,
+    )
+    .expect("the anchor resolves without a fault");
+    assert_eq!(
+        planted.shown(held).as_deref(),
+        Some("src/lib.rs declares no 'pub fn real' outside docstrings and test items")
+    );
+    assert_eq!(starts(&planted.stand_ins.rust_log).len(), 1);
+}
+
+#[test]
+fn an_anchor_that_is_no_object_is_a_fault() {
+    let (_planted, mut sources) = given();
+    let listed = Value::Array(vec![Value::String(Text::from("src/lib.rs"))]);
+    let fault = resolve(&mut sources, &listed, false, None, None).expect_err("a list faults");
+    assert_eq!(fault.kind(), Kind::Fault);
+    assert_eq!(
+        fault.sentence().to_string(),
+        "an anchor to resolve is no object"
+    );
+    let found = resolve(
+        &mut sources,
+        &anchor("src/lib.rs", "pub fn real"),
+        false,
+        None,
+        None,
+    );
+    assert_eq!(found.expect("an object resolves"), None);
+}
+
+#[test]
+fn a_campaign_target_outside_the_root_is_a_fault() {
+    let (planted, mut sources) = given();
+    let outside = planted.scratch.0.join("outside.rs");
+    fs::write(&outside, "pub fn real() {}\n").expect("the file outside is written");
+    let content: &[u8] = b"pub fn real() {}\n";
+    let source = anchor("src/lib.rs", "pub fn real");
+    let fault = resolve(&mut sources, &source, false, Some(content), Some(&outside))
+        .expect_err("a target outside the root faults");
+    assert_eq!(fault.kind(), Kind::Fault);
+    assert_eq!(
+        fault.sentence().to_string(),
+        format!("the source '{}' is not below the root", outside.display())
+    );
+    let inside = planted.root.join("src/lib.rs");
+    let found = resolve(&mut sources, &source, false, Some(content), Some(&inside));
+    assert_eq!(found.expect("a target below the root resolves"), None);
+}
+
+#[test]
+fn a_given_target_that_climbs_out_of_the_root_is_a_fault() {
+    let (planted, sources) = given();
+    let declaring = planted.scratch.0.join("declaring");
+    crate::fixtures::tests::script(
+        &declaring,
+        "#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf 'declared\\ndef real\\n'\n",
+    );
+    let mut sources = sources.with_python(declaring.into());
+    let outside = planted.scratch.0.join("outside.py");
+    fs::write(&outside, "def real():\n    pass\n").expect("the file outside is written");
+    let climbing = planted.root.join("..").join("outside.py");
+    let content: &[u8] = b"def real():\n    pass\n";
+    let source = anchor("tool.py", "def real");
+    let fault = resolve(&mut sources, &source, false, Some(content), Some(&climbing))
+        .expect_err("a target that climbs out of the root faults");
+    assert_eq!(fault.kind(), Kind::Fault);
+    assert_eq!(
+        fault.sentence().to_string(),
+        format!("the source '{}' is not below the root", climbing.display())
+    );
+    let inside = planted.root.join("tool.py");
+    let found = resolve(&mut sources, &source, false, Some(content), Some(&inside));
+    assert_eq!(found.expect("a target below the root resolves"), None);
+}
+
+#[test]
+fn a_fault_of_the_python_child_passes_through_resolve() {
+    let (planted, sources) = given();
+    let ended = planted.scratch.0.join("ended");
+    crate::fixtures::tests::script(
+        &ended,
+        "#!/bin/sh\n/usr/bin/cat > /dev/null\necho 'the child failed' >&2\nexit 3\n",
+    );
+    let mut faulted = sources.with_python(ended.into());
+    let source = anchor("tool.py", "def real");
+    let fault = resolve(&mut faulted, &source, false, None, None).expect_err("the child faults");
+    assert_eq!(fault.kind(), Kind::Fault);
+    assert!(
+        fault
+            .sentence()
+            .to_string()
+            .ends_with(" exited 3: the child failed"),
+        "{fault:?}"
+    );
+    let refusing = planted.scratch.0.join("refusing");
+    crate::fixtures::tests::script(
+        &refusing,
+        "#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf 'refused\\ninvalid syntax\\n'\n",
+    );
+    let mut refused = planted
+        .sources(members(
+            &case("given_content_is_judged_in_the_given_target")[0],
+        ))
+        .with_python(refusing.into());
+    assert_eq!(
+        resolve(&mut refused, &source, false, None, None).expect("a refusal is a problem"),
+        Some(Text::from(
+            "source tool.py does not parse as Python: invalid syntax"
+        ))
+    );
+}
+
+#[test]
+fn each_resolve_of_a_python_source_starts_its_own_child() {
+    let (planted, mut sources) = given();
+    let source = anchor("tool.py", "def real");
+    for started in 1..=2 {
+        let found = resolve(&mut sources, &source, false, None, None);
+        assert_eq!(found.expect("the source resolves"), None);
+        assert_eq!(starts(&planted.stand_ins.python_log).len(), started);
+    }
+}

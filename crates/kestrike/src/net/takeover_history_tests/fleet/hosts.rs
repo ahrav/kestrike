@@ -1677,6 +1677,8 @@ pub(crate) const FRESH_DESIGNATED: &str = "witness fresh-host-designated missing
 pub(crate) const DESIGNATED_RECOVERED: &str = "witness designated-host-recovered missing";
 pub(crate) const PARKED_DEVICE: &str =
     "a restart that refused its ended attach issued a reservation command";
+pub(crate) const PARKED_PERIOD: &str =
+    "a parked process issued a reservation command in a view period";
 pub(crate) const PARKED_STATUS: &str = "a parked process published a status";
 
 /// The outcomes every zone scenario requires of its [`ZoneLog`](super::zones::ZoneLog): each commit the down zone
@@ -2084,6 +2086,8 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     let ended = crate::host::Exit::Refused(crate::host::Refusal::Restart(
         crate::failover::restart::Check::Local(crate::failover::restart::Local::Ended),
     ));
+    // A restart that refused at its ended attach refused ahead of its device step; a restart that parked at
+    // another exit may have refused after that step, so its own commands are not judged here.
     if let Some(park) =
         (log.parks.iter()).find(|park| park.exit == ended && !park.commands.is_empty())
     {
@@ -2092,6 +2096,14 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             park.shard, park.host, park.commands
         );
         return Err(Verdict::Fail(PARKED_DEVICE, at));
+    }
+    // A parked process holds no device, whichever exit parked it.
+    if let Some(park) = (log.parks.iter()).find(|park| !park.in_periods.is_empty()) {
+        let at = format!(
+            "shard {} host {}: {:?}",
+            park.shard, park.host, park.in_periods
+        );
+        return Err(Verdict::Fail(PARKED_PERIOD, at));
     }
     if let Some((round, host, shard)) = log.parked_published.first() {
         let at = format!("shard {shard} host {host} round {round}");
@@ -5056,14 +5068,10 @@ impl<'c> Fleet<'c> {
             None
         } else {
             let objects: Vec<u8> = self.cells[at].world.objects.iter().map(|o| o.n).collect();
-            // A planned scenario's duties publish their checkpoint after the tenure's fill, so a recovery from that
-            // checkpoint retains the filled object too.
-            let filled = self.config.scenario.plans() && self.cells[at].acknowledged && {
-                let history = self.cells[at].history(&self.store);
-                let seed = history.first().map(|record| record.checkpoint);
-                history.last().map(|record| record.checkpoint) != seed
-            };
+            // A recovery from a checkpoint that captured the workload's filled object retains that object too: the
+            // cut its activation names holds the object's `Captured` row.
             let fill = self.config.shape.objects + 1;
+            let filled = self.cells[at].activated_capture(tenure, fill);
             let mut eligible = 0;
             self.swept = 0;
             let from = self.round - self.host_start;
