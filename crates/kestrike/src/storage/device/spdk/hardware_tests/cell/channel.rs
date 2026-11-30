@@ -1,3 +1,7 @@
+//! The owner's socket channel: one JSON line per request and per reply between the exercise commands and the serving owner.
+//!
+//! The owner serves one connection and one operation at a time; while an operation is in flight it reads no further request. Every reply names the owner's session and the request's id, and the client accepts a reply of its own id and session alone.
+
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -119,6 +123,7 @@ pub(crate) fn parse_reply(line: &str, id: u64) -> Result<Reply, String> {
     })
 }
 
+/// `Desk` checks each request's form, run, and cycle before starting the requested operation.
 pub(crate) struct Desk {
     run: String,
     cycle: u64,
@@ -192,6 +197,7 @@ impl Desk {
             .map(|outcome| self.ended(outcome, None, None)))
     }
 
+    /// A read that ends `Complete` under the requested key returns `hit` when `verified` and `at_us` are present, whether Local judged the read `Hit` or `Error`. `verified` supplies the version and bytes; the check compares the returned bytes with the pattern. All other reads return `error`.
     pub(crate) fn ended(
         &mut self,
         outcome: Outcome,
@@ -215,11 +221,11 @@ pub(crate) struct Server {
     stream: Option<UnixStream>,
     inbox: Vec<u8>,
     outbox: Vec<u8>,
-    orphaned: bool,
     desk: Desk,
 }
 
 impl Server {
+    /// Binds `owner.sock` in `dir` at mode 0600. The caller holds the state directory's owner lock from before the bind until the server drops, so a socket entry found at the name is a dead owner's and is replaced; any other entry fails with `AlreadyExists`.
     pub(crate) fn bind(dir: &Path, desk: Desk) -> std::io::Result<Self> {
         let path = dir.join(SOCKET);
         match std::fs::symlink_metadata(&path) {
@@ -237,18 +243,17 @@ impl Server {
             stream: None,
             inbox: Vec::with_capacity(MAX_REQUEST),
             outbox: Vec::new(),
-            orphaned: false,
             desk,
         })
     }
 
     fn hang_up(&mut self) {
-        self.orphaned = self.desk.busy();
         self.stream = None;
         self.inbox.clear();
         self.outbox.clear();
     }
 
+    /// Queues the reply of the operation in flight on the connection that asked it. Where that client left, the write fails and `hang_up` drops the reply.
     pub(crate) fn ended(
         &mut self,
         outcome: Outcome,
@@ -256,7 +261,7 @@ impl Server {
         at_us: Option<u64>,
     ) {
         let reply = self.desk.ended(outcome, verified, at_us);
-        if !std::mem::take(&mut self.orphaned) && self.stream.is_some() {
+        if self.stream.is_some() {
             self.outbox = reply.into_bytes();
         }
     }

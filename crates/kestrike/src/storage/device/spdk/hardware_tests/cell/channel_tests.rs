@@ -5,11 +5,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::channel::{Call, Remote, Replied, SOCKET, parse_reply};
+use super::channel::{Call, Desk, Remote, Replied, SOCKET, Server, parse_reply, request_line};
 use super::exercise::serve;
 use super::exercise_tests::{base, shape};
 use super::measure::clock_us;
-use super::ops::{Op, Ops, Outcome, Request};
+use super::ops::{Op, Ops, Outcome, Request, Verified};
 use super::owner::{FORM, Opened, Storages, open};
 use super::owner_tests::Scratch;
 use super::rules_tests::{SEED, pattern};
@@ -307,4 +307,182 @@ fn a_connect_to_a_full_backlog_ends_at_its_limit() {
         "{error:?}"
     );
     drop(listener);
+}
+
+struct Held(Option<Outcome>, Vec<u64>);
+
+impl Ops for Held {
+    fn start(&mut self, id: u64, _: Request) -> Option<Outcome> {
+        self.1.push(id);
+        self.0
+    }
+
+    fn step(&mut self, _: &mut Vec<(u64, Outcome)>) {}
+}
+
+fn filled() -> Request {
+    Request {
+        op: Op::Fill,
+        key: 5,
+        version: 6,
+        class: 1,
+    }
+}
+
+#[test]
+fn the_request_and_reply_lines_keep_their_bytes() {
+    let line =
+        r#"{"form":1,"id":3,"run":"run","cycle":4,"op":"fill","key":5,"version":6,"class":1}"#;
+    assert_eq!(request_line(3, "run", 4, filled()), format!("{line}\n"));
+    let mut desk = Desk::new("run", 4, 9);
+    let acked = desk.request(line, &mut Held(Some(Outcome::Acked), Vec::new()));
+    let told = r#"{"form":1,"id":3,"session":9,"outcome":"acked","version":null,"at_us":null,"bytes":null}"#;
+    assert_eq!(acked, Ok(Some(format!("{told}\n"))));
+    assert_eq!(parse_reply(told, 3).unwrap().replied, Replied::Acked);
+    let read = line.replace("\"fill\"", "\"read\"");
+    assert_eq!(desk.request(&read, &mut Held(None, Vec::new())), Ok(None));
+    let verified = Verified {
+        version: 6,
+        bytes: vec![0x01, 0xab],
+    };
+    let hit =
+        r#"{"form":1,"id":3,"session":9,"outcome":"hit","version":6,"at_us":7,"bytes":"01ab"}"#;
+    assert_eq!(
+        desk.ended(Outcome::Hit, Some(verified), Some(7)),
+        format!("{hit}\n")
+    );
+}
+
+#[test]
+fn a_read_that_ended_complete_under_its_key_answers_hit_and_any_other_answers_error() {
+    let mut desk = Desk::new("run", 4, 9);
+    let read = request_line(3, "run", 4, asked(Op::Get, 1, 0));
+    let mut held = Held(None, Vec::new());
+    let verified = Verified {
+        version: 2,
+        bytes: vec![1, 2],
+    };
+    assert_eq!(desk.request(read.trim_end(), &mut held), Ok(None));
+    let mismatched = desk.ended(Outcome::Error, Some(verified), Some(7));
+    let hit = Replied::Hit {
+        version: 2,
+        bytes: vec![1, 2],
+        at_us: 7,
+    };
+    assert_eq!(parse_reply(mismatched.trim_end(), 3).unwrap().replied, hit);
+    assert_eq!(desk.request(read.trim_end(), &mut held), Ok(None));
+    let unverified = desk.ended(Outcome::Hit, None, Some(7));
+    assert_eq!(
+        parse_reply(unverified.trim_end(), 3).unwrap().replied,
+        Replied::Error
+    );
+}
+
+#[test]
+fn the_owner_answers_another_run_or_cycle_foreign_and_refuses_another_form_or_op() {
+    let mut desk = Desk::new("run", 4, 9);
+    let mut held = Held(Some(Outcome::Acked), Vec::new());
+    for line in [
+        request_line(3, "other", 4, filled()),
+        request_line(3, "run", 5, filled()),
+    ] {
+        let told = desk.request(line.trim_end(), &mut held).unwrap().unwrap();
+        assert_eq!(
+            parse_reply(told.trim_end(), 3).unwrap().replied,
+            Replied::Foreign
+        );
+    }
+    let line = request_line(3, "run", 4, filled());
+    assert!(
+        desk.request(&line.replace("\"form\":1", "\"form\":2"), &mut held)
+            .is_err()
+    );
+    assert!(
+        desk.request(&line.replace("\"fill\"", "\"served\""), &mut held)
+            .is_err()
+    );
+    assert!(held.1.is_empty());
+    let mut busy = Held(None, Vec::new());
+    assert_eq!(desk.request(line.trim_end(), &mut busy), Ok(None));
+    assert!(desk.request(line.trim_end(), &mut busy).is_err());
+    assert_eq!(busy.1, [3]);
+}
+
+#[test]
+fn bind_replaces_a_stale_socket_and_keeps_any_other_entry() {
+    let scratch = Scratch::new();
+    drop(UnixListener::bind(scratch.path().join(SOCKET)).unwrap());
+    let server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
+    drop(server);
+    std::fs::write(scratch.path().join(SOCKET), b"kept").unwrap();
+    let refused = Server::bind(scratch.path(), Desk::new("run", 4, 9)).err();
+    assert_eq!(
+        refused.map(|error| error.kind()),
+        Some(std::io::ErrorKind::AlreadyExists)
+    );
+    assert_eq!(std::fs::read(scratch.path().join(SOCKET)).unwrap(), b"kept");
+}
+
+fn turns(server: &mut Server, ops: &mut Held) {
+    for _ in 0..64 {
+        server.turn(ops);
+    }
+}
+
+fn client(dir: &Path) -> UnixStream {
+    let stream = UnixStream::connect(dir.join(SOCKET)).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .unwrap();
+    stream
+}
+
+#[test]
+fn a_request_of_its_bound_is_served_and_one_past_it_ends_the_connection() {
+    let scratch = Scratch::new();
+    let mut server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
+    let mut held = Held(Some(Outcome::Acked), Vec::new());
+    let line = request_line(3, "run", 4, filled());
+    let padded = format!("{:1024}\n", line.trim_end());
+    let mut fits = client(scratch.path());
+    fits.write_all(padded.as_bytes()).unwrap();
+    turns(&mut server, &mut held);
+    let mut reply = String::new();
+    BufReader::new(&fits).read_line(&mut reply).unwrap();
+    assert_eq!(
+        parse_reply(reply.trim_end(), 3).unwrap().replied,
+        Replied::Acked
+    );
+    drop(fits);
+    turns(&mut server, &mut held);
+    let mut over = client(scratch.path());
+    over.write_all(&[b' '; 1025]).unwrap();
+    turns(&mut server, &mut held);
+    assert_eq!(std::io::Read::read(&mut over, &mut [0u8; 8]).unwrap(), 0);
+}
+
+#[test]
+fn a_reply_for_a_client_that_left_reaches_only_that_client() {
+    let scratch = Scratch::new();
+    let mut server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
+    let mut held = Held(None, Vec::new());
+    let mut left = client(scratch.path());
+    left.write_all(request_line(3, "run", 4, filled()).as_bytes())
+        .unwrap();
+    turns(&mut server, &mut held);
+    drop(left);
+    let mut next = client(scratch.path());
+    next.write_all(request_line(4, "run", 4, filled()).as_bytes())
+        .unwrap();
+    server.ended(Outcome::Acked, None, None);
+    turns(&mut server, &mut held);
+    server.ended(Outcome::Acked, None, None);
+    turns(&mut server, &mut held);
+    let mut reply = String::new();
+    BufReader::new(&next).read_line(&mut reply).unwrap();
+    assert_eq!(
+        parse_reply(reply.trim_end(), 4).unwrap().replied,
+        Replied::Acked
+    );
+    assert_eq!(held.1, [3, 4]);
 }
