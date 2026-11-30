@@ -113,11 +113,10 @@ fn is_row(row: &Object) -> bool {
 }
 
 fn ceilings_are_r6(h: &Object) -> bool {
-    let mut named = Object::new();
-    for (key, _) in r6().iter() {
-        named.insert(key.clone(), h.get_text(key).cloned().unwrap_or(Value::Null));
-    }
-    json::line_sorted(&Value::Object(named)) == json::line_sorted(&R6)
+    r6().iter().all(|(key, ceiling)| {
+        h.get_text(key)
+            .is_some_and(|found| json::line_sorted(found) == json::line_sorted(ceiling))
+    })
 }
 
 fn h_keys() -> Vec<&'static str> {
@@ -441,24 +440,25 @@ pub fn outcome(policy: &Value, class: &str, member: &str) -> Result<&'static str
         return Ok(INCONCLUSIVE);
     }
     let policy = object(policy);
-    let (path, budget) = if member == F {
-        (
-            text!("f.budget_ms"),
-            policy
-                .and_then(|policy| object(at(policy, "f")))
-                .and_then(|f| f.get("budget_ms")),
-        )
+    let budget = if member == F {
+        policy
+            .and_then(|policy| object(at(policy, "f")))
+            .and_then(|f| f.get("budget_ms"))
+            .ok_or_else(|| Refusal::fault(text!("the policy record holds no f.budget_ms")))
     } else {
-        (
-            text!("budgets.", class, ".", member),
-            policy
-                .and_then(|policy| object(at(policy, "budgets")))
-                .and_then(|budgets| object(at(budgets, class)))
-                .and_then(|rows| rows.get(member)),
-        )
-    };
-    let budget =
-        budget.ok_or_else(|| Refusal::fault(text!("the policy record holds no ", path)))?;
+        policy
+            .and_then(|policy| object(at(policy, "budgets")))
+            .and_then(|budgets| object(at(budgets, class)))
+            .and_then(|rows| rows.get(member))
+            .ok_or_else(|| {
+                Refusal::fault(text!(
+                    "the policy record holds no budgets.",
+                    class,
+                    ".",
+                    member
+                ))
+            })
+    }?;
     Ok(if is_null(budget) {
         UNSCORED
     } else {

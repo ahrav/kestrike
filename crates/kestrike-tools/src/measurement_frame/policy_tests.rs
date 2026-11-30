@@ -40,7 +40,7 @@ fn boolean(value: &Value) -> bool {
     }
 }
 
-fn apply(document: &mut Value, operations: &[Value]) {
+fn apply(document: &mut Value, operations: &[Value], frame: &Value) {
     for operation in operations {
         let parts = items(operation);
         let path: Vec<&str> = items(&parts[1]).iter().map(string).collect();
@@ -86,6 +86,19 @@ fn apply(document: &mut Value, operations: &[Value]) {
                     .expect("an integer reads as a float");
                 target.insert(*last, Value::Float(float));
             }
+            "unit" => {
+                let field = members(
+                    members(
+                        members(frame)
+                            .get("fields")
+                            .expect("the frame holds fields"),
+                    )
+                    .get(last)
+                    .unwrap_or_else(|| panic!("the frame holds {last}")),
+                );
+                let unit = field.get("unit").expect("the field holds a unit").clone();
+                object_mut(target.get_mut(last).expect("the row stands")).insert("unit", unit);
+            }
             other => panic!("no operation {other}"),
         }
     }
@@ -93,9 +106,12 @@ fn apply(document: &mut Value, operations: &[Value]) {
 
 fn built(edits: &Value, relog: bool) -> Records {
     let edits = members(edits);
-    let editing = |kind: &'static str| {
-        move |document: &mut Value| apply(document, edits.get(kind).map_or(&[][..], items))
-    };
+    let operations = |kind: &str| edits.get(kind).map_or(&[][..], items);
+    let mut frame = committed().0.get(RecordKind::Frame).document().clone();
+    apply(&mut frame, operations("frame"), &Value::Null);
+    let frame = &frame;
+    let editing =
+        |kind: &'static str| move |document: &mut Value| apply(document, operations(kind), frame);
     let (frame, statistics, policy) = (editing("frame"), editing("statistics"), editing("policy"));
     build(Some(&frame), Some(&statistics), Some(&policy), relog).0
 }
@@ -292,6 +308,21 @@ fn a_pin_writes_a_float_version_and_a_null_version_as_python_does() {
     );
 }
 
+#[test]
+fn the_sentence_literals_write_the_vocabulary_as_python_does() {
+    let tuple = |items: &[&str]| {
+        let list = repr(&texts(items));
+        format!("({})", &list[1..list.len() - 1])
+    };
+    assert_eq!(FAMILY_TEXT, tuple(&FAMILY));
+    assert_eq!(READINESS_TEXT, tuple(&READINESS));
+    assert_eq!(R6_TEXT, repr(&R6));
+    assert_eq!(CLASSES_TEXT, repr(&texts(&classes().collect::<Vec<_>>())));
+    let mut cold = Object::new();
+    cold.insert(COLD, Value::Integer(Integer::from(0_u64)));
+    assert_eq!(COLD_TEXT, repr(&Value::Object(cold)));
+}
+
 fn member<'a>(object: &'a Object, key: &str) -> &'a Value {
     object
         .get(key)
@@ -324,57 +355,86 @@ fn unscored_pairs(policy: &Object) -> usize {
         .sum()
 }
 
-fn expected_open(records: &Records) -> Vec<String> {
-    let policy = members(records.get(RecordKind::Policy).document());
+type Input = (Vec<String>, Value, String);
+
+fn null_inputs(policy: &Object) -> Vec<Input> {
+    let mut inputs = Vec::new();
+    let mut add = |path: &[&str], value: Value, item: String| {
+        let path = path.iter().map(|part| (*part).to_owned()).collect();
+        inputs.push((path, value, item));
+    };
     let f = members(member(policy, "f"));
-    let h = members(member(policy, "h"));
-    let mut open = Vec::new();
     for key in ["percentile", "budget_ms"] {
         if matches!(member(f, key), Value::Null) {
-            open.push(format!("F declares no accepted {key}"));
+            add(
+                &["f", key],
+                number(0.5),
+                format!("F declares no accepted {key}"),
+            );
         }
     }
-    open.extend(
-        null_keys(member(policy, "readiness"))
-            .into_iter()
-            .map(|key| format!("the policy declares no {key}")),
+    for key in null_keys(member(policy, "readiness")) {
+        let item = format!("the policy declares no {key}");
+        add(&["readiness", &key], number(1.5), item);
+    }
+    for name in null_keys(member(members(member(policy, "h")), "edge")) {
+        let item = format!("H declares no edge threshold for {name}");
+        add(&["h", "edge", &name], Value::String("p90_ms".into()), item);
+    }
+    for name in null_keys(member(policy, "request_tail_edge_ms")) {
+        let item = format!("the request tail declares no edge threshold for {name}");
+        add(&["request_tail_edge_ms", &name], number(2.0), item);
+    }
+    let classes = Value::Array(
+        CLASSES
+            .iter()
+            .map(|(class, _)| Value::String((*class).into()))
+            .collect(),
     );
-    open.extend(
-        null_keys(member(h, "edge"))
-            .into_iter()
-            .map(|name| format!("H declares no edge threshold for {name}")),
-    );
-    open.extend(
-        null_keys(member(policy, "request_tail_edge_ms"))
-            .into_iter()
-            .map(|name| format!("the request tail declares no edge threshold for {name}")),
-    );
-    for (key, item) in [
+    let authority = json::parse(r#"{"approver": "owner", "budget_usd": 100, "host_hours": 10}"#)
+        .expect("the authority is JSON");
+    for (key, value, item) in [
         (
             "class_list",
+            classes,
             "the policy names no readiness-review class list",
         ),
         (
             "foreground_reservation",
+            number(0.5),
             "the policy declares no foreground reservation for the calibration's worker slots",
         ),
         (
             "campaign_authority",
+            authority,
             "the policy names no campaign authority, budget or host-hour limit",
         ),
     ] {
         if matches!(member(policy, key), Value::Null) {
-            open.push(item.to_owned());
+            add(&[key], value, item.to_owned());
         }
     }
     let outcomes = members(member(policy, "outcomes"));
     for name in FAMILY.iter().filter(|name| **name != H) {
-        open.extend(
-            null_keys(member(outcomes, name))
-                .into_iter()
-                .map(|key| format!("{name} declares no {key}")),
-        );
+        for key in null_keys(member(outcomes, name)) {
+            let value = if key == "smallest_effect" {
+                number(1.0)
+            } else {
+                Value::String("given".into())
+            };
+            let item = format!("{name} declares no {key}");
+            add(&["outcomes", name, &key], value, item);
+        }
     }
+    inputs
+}
+
+fn expected_open(records: &Records) -> Vec<String> {
+    let policy = members(records.get(RecordKind::Policy).document());
+    let mut open: Vec<String> = null_inputs(policy)
+        .into_iter()
+        .map(|(_, _, item)| item)
+        .collect();
     let unscored = unscored_pairs(policy);
     if unscored > 0 {
         open.push(format!(
@@ -395,12 +455,7 @@ fn open_items(records: &Records) -> Vec<String> {
 #[test]
 fn the_committed_policy_lists_the_open_items_its_nulls_give() {
     let records = &committed().0;
-    let open = open_items(records);
-    assert_eq!(open, expected_open(records));
-    let policy = members(records.get(RecordKind::Policy).document());
-    let unscored = unscored_pairs(policy);
-    let count = format!("{unscored} budget rows hold no accepted budget and read unscored");
-    assert_eq!(open.last() == Some(&count), unscored > 0, "{open:?}");
+    assert_eq!(open_items(records), expected_open(records));
 }
 
 #[test]
@@ -426,7 +481,13 @@ fn filling_each_input_removes_the_recorded_items_and_adds_the_recorded_count() {
         let row = items(row);
         let name = string(&row[0]);
         let (before, after) = (built(&row[1], false), built(&row[2], false));
-        let (before, after) = (open_items(&before), open_items(&after));
+        let (before, after) = (
+            (open_items(&before), expected_open(&before)),
+            (open_items(&after), expected_open(&after)),
+        );
+        assert_eq!(before.0, before.1, "{name}");
+        assert_eq!(after.0, after.1, "{name}");
+        let (before, after) = (before.0, after.0);
         let strings = |at: usize| items(&row[at]).iter().map(string).collect::<Vec<_>>();
         assert_eq!(difference(&before, &after), strings(3), "{name}");
         assert_eq!(difference(&after, &before), strings(4), "{name}");
@@ -476,83 +537,7 @@ fn number(value: f64) -> Value {
 fn filling_one_null_input_removes_exactly_its_open_item() {
     let records = &committed().0;
     let open = open_items(records);
-    let policy = members(records.get(RecordKind::Policy).document());
-    let mut fills: Vec<(Vec<String>, Value, String)> = Vec::new();
-    let path = |parts: &[&str]| {
-        parts
-            .iter()
-            .map(|part| (*part).to_owned())
-            .collect::<Vec<_>>()
-    };
-    for key in ["percentile", "budget_ms"] {
-        if matches!(member(members(member(policy, "f")), key), Value::Null) {
-            fills.push((
-                path(&["f", key]),
-                number(0.5),
-                format!("F declares no accepted {key}"),
-            ));
-        }
-    }
-    for key in null_keys(member(policy, "readiness")) {
-        let item = format!("the policy declares no {key}");
-        fills.push((path(&["readiness", &key]), number(1.5), item));
-    }
-    for name in null_keys(member(members(member(policy, "h")), "edge")) {
-        let item = format!("H declares no edge threshold for {name}");
-        fills.push((
-            path(&["h", "edge", &name]),
-            Value::String("p90_ms".into()),
-            item,
-        ));
-    }
-    for name in null_keys(member(policy, "request_tail_edge_ms")) {
-        let item = format!("the request tail declares no edge threshold for {name}");
-        fills.push((path(&["request_tail_edge_ms", &name]), number(2.0), item));
-    }
-    let classes = Value::Array(
-        CLASSES
-            .iter()
-            .map(|(class, _)| Value::String((*class).into()))
-            .collect(),
-    );
-    let authority = json::parse(r#"{"approver": "owner", "budget_usd": 100, "host_hours": 10}"#)
-        .expect("the authority is JSON");
-    for (key, value, item) in [
-        (
-            "class_list",
-            classes,
-            "the policy names no readiness-review class list",
-        ),
-        (
-            "foreground_reservation",
-            number(0.5),
-            "the policy declares no foreground reservation for the calibration's worker slots",
-        ),
-        (
-            "campaign_authority",
-            authority,
-            "the policy names no campaign authority, budget or host-hour limit",
-        ),
-    ] {
-        if matches!(member(policy, key), Value::Null) {
-            fills.push((path(&[key]), value, item.to_owned()));
-        }
-    }
-    let outcomes = members(member(policy, "outcomes"));
-    for name in FAMILY.iter().filter(|name| **name != H) {
-        for key in null_keys(member(outcomes, name)) {
-            let value = if key == "smallest_effect" {
-                number(1.0)
-            } else {
-                Value::String("given".into())
-            };
-            fills.push((
-                path(&["outcomes", name, &key]),
-                value,
-                format!("{name} declares no {key}"),
-            ));
-        }
-    }
+    let fills = null_inputs(members(records.get(RecordKind::Policy).document()));
     let counted = usize::from(
         open.last()
             .is_some_and(|item| item.ends_with(" read unscored")),
@@ -582,36 +567,44 @@ fn filling_one_null_input_removes_exactly_its_open_item() {
 
 #[test]
 fn a_row_in_another_key_order_lists_its_nulls_in_that_order() {
-    let nulled = |policy: &mut Object| {
+    let unit = members(
+        members(
+            members(committed().0.get(RecordKind::Frame).document())
+                .get("fields")
+                .expect("the frame holds fields"),
+        )
+        .get("rto")
+        .expect("the frame holds rto"),
+    )
+    .get("unit")
+    .expect("the field holds a unit")
+    .clone();
+    let arranged = move |policy: &mut Object, order: [&str; 3]| {
         let row = inner(inner(policy, "outcomes"), "rto");
-        for key in ["normalization", "boundary", "smallest_effect"] {
+        row.remove("unit");
+        row.insert("unit", unit.clone());
+        for key in order {
+            row.remove(key);
             row.insert(key, Value::Null);
         }
     };
+    let document = ["normalization", "boundary", "smallest_effect"];
     let rto = |open: &[String]| {
         open.iter()
             .filter(|item| item.starts_with("rto declares no "))
             .cloned()
             .collect::<Vec<_>>()
     };
-    let before = rto(&open_items(&edited(&nulled)));
-    assert_eq!(
-        before,
-        ["normalization", "boundary", "smallest_effect"]
-            .map(|key| format!("rto declares no {key}"))
-    );
-    let records = edited(&|policy| {
-        nulled(policy);
-        let row = inner(inner(policy, "outcomes"), "rto");
-        for key in ["smallest_effect", "boundary", "normalization", "unit"] {
-            let value = row.remove(key).expect("the row holds the key");
-            row.insert(key, value);
-        }
-    });
-    let found = open_items(&records);
-    let mut reversed = before;
+    let before = rto(&open_items(&edited(&|policy| arranged(policy, document))));
+    assert_eq!(before, document.map(|key| format!("rto declares no {key}")));
+    let mut reversed = document;
     reversed.reverse();
-    assert_eq!(rto(&found), reversed);
+    let records = edited(&|policy| arranged(policy, reversed));
+    let found = open_items(&records);
+    assert_eq!(
+        rto(&found),
+        reversed.map(|key| format!("rto declares no {key}"))
+    );
     assert_eq!(found, expected_open(&records));
 }
 
@@ -630,6 +623,16 @@ fn outcome_gives_the_recorded_verdict_of_each_class_and_member() {
                 Value::Null => {
                     let fault = found.expect_err(name);
                     assert_eq!(fault.kind(), Kind::Fault, "{name} {class} {member}");
+                    let path = if member == F {
+                        "f.budget_ms".to_owned()
+                    } else {
+                        format!("budgets.{class}.{member}")
+                    };
+                    assert_eq!(
+                        fault.sentence().to_str(),
+                        Some(format!("the policy record holds no {path}").as_str()),
+                        "{name} {class} {member}"
+                    );
                 }
                 verdict => assert_eq!(found.ok(), Some(string(verdict)), "{name} {class} {member}"),
             }
@@ -759,6 +762,19 @@ fn outcome_faults_on_a_policy_without_the_budget_it_reads() {
         "the policy record holds no f.budget_ms"
     );
     assert!(outcome(&no_f, WARM, "rto").is_ok());
+    let mut no_budget_ms = policy.clone();
+    inner(object_mut(&mut no_budget_ms), "f").remove("budget_ms");
+    assert_eq!(
+        sentence(outcome(&no_budget_ms, WARM, F)),
+        "the policy record holds no f.budget_ms"
+    );
+    let mut no_rto = policy.clone();
+    inner(inner(object_mut(&mut no_rto), "budgets"), WARM).remove("rto");
+    assert_eq!(
+        sentence(outcome(&no_rto, WARM, "rto")),
+        format!("the policy record holds no budgets.{WARM}.rto")
+    );
+    assert!(outcome(&no_rto, WARM, "goodput").is_ok());
     assert_eq!(
         sentence(outcome(&Value::Array(Vec::new()), WARM, "rto")),
         format!("the policy record holds no budgets.{WARM}.rto")
