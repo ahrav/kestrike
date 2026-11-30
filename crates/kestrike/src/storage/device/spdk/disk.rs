@@ -584,8 +584,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// # Safety
     ///
     /// `ctrlr` was connected with options that carry `own`'s extended host
-    /// ID, with no qpair allocated and no callback registered, and is polled
-    /// only on this thread; `expected.address` is marked attached for it, and
+    /// ID when `kind`'s S3 mechanism is `NvmeReservations`, and with a zero host ID when it is `SingleReach`.
+    /// The caller invokes this function before allocating a qpair or registering a callback, and only this thread
+    /// polls `ctrlr`; `expected.address` is marked attached for it, and
     /// no bind or release runs on `expected.address` for `'l`; `attach` borrows
     /// the owner lock for `'l` to guarantee that. Only a successful
     /// confirmation by Get Features shows the controller holds that ID.
