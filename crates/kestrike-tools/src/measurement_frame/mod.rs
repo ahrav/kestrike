@@ -16,6 +16,9 @@ mod level;
 mod lister;
 mod log;
 mod manifest;
+mod measure;
+#[cfg(test)]
+pub(crate) mod measure_support;
 mod moments;
 mod numbers;
 #[cfg(test)]
@@ -62,6 +65,7 @@ pub use level::{level, wilson};
 pub use lister::{Declaration, rust_declarations};
 pub use log::check_log;
 pub use manifest::{Roots, manifest_roots};
+pub use measure::{Derived, measure};
 pub use moments::{median, stdev};
 pub use numbers::{
     Contrast, Observation, Ranks, block_contrast, finite, observation, order_bound, order_rank,
