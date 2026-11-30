@@ -12,7 +12,7 @@ use std::process::{Command, Output};
 mod scratch;
 
 fn scratch(name: &str) -> PathBuf {
-    scratch::own_dir(&std::env::temp_dir(), &format!("bind-cli-{name}"), 0o777)
+    scratch::own_dir(&std::env::temp_dir(), &format!("bind-cli-{name}"), 0o700)
 }
 
 fn bind(args: &[&OsStr]) -> Output {
@@ -236,6 +236,12 @@ fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_e
             .chain([OsString::from_vec(b"\xff".to_vec())])
             .collect(),
     );
+    cases.push(
+        bind_volume(&["--kind"])
+            .into_iter()
+            .chain([OsString::from_vec(b"\xff".to_vec())])
+            .collect(),
+    );
     let state_arg = || ["--state-dir".into(), state.clone().into_os_string()];
     for extra in [
         &["--release", "--kind", "ebs"][..],
@@ -267,6 +273,44 @@ fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_e
             "--kind",
             "ebs",
         ],
+        &[
+            "--wc-manifest",
+            "m",
+            "--serial",
+            "AWS1",
+            "--volume",
+            "vol-0123456789ABCDEF0",
+        ],
+        &[
+            "--wc-manifest",
+            "m",
+            "--volume",
+            "vol-0123456789abcdef01",
+            "--kind",
+            "nvme",
+            "--serial",
+            "AWS1",
+        ],
+        &[
+            "--wc-manifest",
+            "m",
+            "--volume",
+            "vol0123456789abcdef01",
+            "--kind",
+            "nvme",
+            "--serial",
+            "AWS1",
+        ],
+        &[
+            "--wc-manifest",
+            "m",
+            "--kind",
+            "hdd",
+            "--serial",
+            "AWS1F2E3D4C5B6A7980",
+            "--volume",
+            "vol-0123456789abcdef01",
+        ],
     ] {
         cases.push(
             state_arg()
@@ -289,6 +333,24 @@ fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_e
         if case.iter().any(|arg| arg == "--eni") {
             assert!(
                 stderr.contains("--kind and --serial need --volume"),
+                "{case:?}: {stderr}"
+            );
+        }
+        if case.len() >= 2
+            && case[case.len() - 2] == "--kind"
+            && case[case.len() - 1].to_str().is_none()
+        {
+            assert!(stderr.contains("--kind needs UTF-8"), "{case:?}: {stderr}");
+        }
+        if case.iter().any(|arg| {
+            arg == "vol-0123456789ABCDEF0"
+                || arg == "vol-0123456789abcdef01"
+                || arg == "vol0123456789abcdef01"
+        }) {
+            assert!(
+                stderr.contains(
+                    "--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits"
+                ),
                 "{case:?}: {stderr}"
             );
         }
@@ -328,6 +390,48 @@ fn non_utf8_paths_and_valid_requests_pass_argument_validation() {
             "nvme".as_ref(),
             "--serial".as_ref(),
             "AWS1F2E3D4C5B6A7980".as_ref(),
+            "--state-dir".as_ref(),
+            state.as_os_str(),
+        ],
+        vec![
+            "--wc-manifest".as_ref(),
+            manifest.as_os_str(),
+            "--volume".as_ref(),
+            "vol0123456789abcdef0".as_ref(),
+            "--kind".as_ref(),
+            "nvme".as_ref(),
+            "--serial".as_ref(),
+            "AWS1F2E3D4C5B6A7980".as_ref(),
+            "--state-dir".as_ref(),
+            state.as_os_str(),
+        ],
+        vec![
+            "--wc-manifest".as_ref(),
+            manifest.as_os_str(),
+            "--volume".as_ref(),
+            "vol-0".as_ref(),
+            "--kind".as_ref(),
+            "nvme".as_ref(),
+            "--serial".as_ref(),
+            "AWS1F2E3D4C5B6A7980".as_ref(),
+            "--state-dir".as_ref(),
+            state.as_os_str(),
+        ],
+        vec![
+            "--wc-manifest".as_ref(),
+            manifest.as_os_str(),
+            "--volume".as_ref(),
+            "vol-0123456789abcdef01".as_ref(),
+            "--state-dir".as_ref(),
+            state.as_os_str(),
+        ],
+        vec![
+            "--wc-manifest".as_ref(),
+            manifest.as_os_str(),
+            "--volume".as_ref(),
+            "vol-0123456789ABCDEF0".as_ref(),
+            "--kind".as_ref(),
+            "hdd".as_ref(),
             "--state-dir".as_ref(),
             state.as_os_str(),
         ],

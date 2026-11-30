@@ -1137,8 +1137,9 @@ pub(crate) use device::Native;
 pub(crate) use device::{AboveBound, held_by_recorded, parse_above_bound, unheld_among_recorded};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
-    AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading, Mechanism,
-    Observation, OwnershipReading, Supply, SupplyRefusal, SupplySlot, SupplyVerdict,
+    AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
+    Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal, SupplySlot,
+    SupplyVerdict,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
@@ -1259,6 +1260,8 @@ pub(crate) use recovery::checkpoint::{
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta_replay::{PLANT as DELTA_REPLAY_PLANT, Plant as DeltaReplayPlant};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::io_share::BYPASSED as BYPASSED_SHARE;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::io_share::IGNORE as IGNORE_SHARE;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

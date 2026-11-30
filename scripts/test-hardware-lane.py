@@ -3545,8 +3545,9 @@ class Lane(unittest.TestCase):
 
     @staticmethod
     def mappings_file(path):
-        """A mappings file a case could read, binding the PCI function the envelope fixture declares: the lane
-        records its path, digest, format and bound functions in the receipt."""
+        """A partial format 4 mappings file for the lane's field projection, binding the PCI function the envelope
+        fixture declares: the lane records its path, digest, format and bound functions in the receipt. The Rust
+        mappings reader would refuse it for its missing keys."""
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"format=4\nnvme.bdf={pci_function()}\nnvme.kind=ebs\nnvme.serial=vol0abc\n"
                         "nvme.pci=1d0f:8061\n")

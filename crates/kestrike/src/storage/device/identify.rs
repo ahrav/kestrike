@@ -210,6 +210,16 @@ pub enum IdentifyMalformed {
     SectorSize(u8),
 }
 
+impl std::fmt::Display for IdentifyMalformed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text => f.write_str("text"),
+            Self::LbaFormat { index, last } => write!(f, "lba-format index={index} last={last}"),
+            Self::SectorSize(exponent) => write!(f, "sector-size exponent={exponent}"),
+        }
+    }
+}
+
 /// The text of a fixed-width ASCII Identify field, without trailing NULs and
 /// padding spaces. Attach matches the serial and model through this rule, and
 /// decoding derives every text fact through it.
@@ -336,7 +346,9 @@ pub struct TransferLimits {
 /// verified it against the live controller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachedIdentity {
-    /// The controller serial, the volume ID's `vol` form.
+    /// The controller serial: the volume ID's `vol` form under
+    /// `SerialRule::VolumeId`, the operator's stated serial under
+    /// `SerialRule::Stated`.
     pub serial: String,
     pub nsid: u32,
     pub sector_size: u32,

@@ -26,6 +26,13 @@
 //! directory above it, the manifest and each approved module file must be
 //! root-owned and writable by root only.
 //!
+//! A bind of a volume ends each of its two checks for open descriptors only
+//! once the host has started no process or thread through one further
+//! listing of the process table and the 100 ms behind it. On a host that
+//! keeps starting them the bind refuses with
+//! `Identity(Unverifiable("processes"))` before any driver write; run it
+//! again once the starts have stopped.
+//!
 //! A bind admits the ENI's network state only inside the domain release
 //! restores: its MTU, link state, global IPv4 addresses and main-table IPv4
 //! routes (see [`Host::net_state`]). A route of the ENI in a table other
@@ -123,7 +130,8 @@ use std::process::ExitCode;
 
 use kestrike::bind::{
     BindRequest, Binder, DeviceKind, DeviceRequest, EniRequest, Host, Imds, SysfsKernel,
-    VfioPosture, WcManifest, is_eni_id, is_serial, is_volume_id, prepare_state_dir,
+    VfioPosture, WcManifest, is_cache_volume, is_eni_id, is_serial, is_volume_id,
+    prepare_state_dir,
 };
 
 /// Seconds the metadata session token stays valid: past the slowest bind, whose next-hop solicitations run five rounds of one second.
@@ -254,6 +262,11 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
     }
     if stated && volume.is_none() {
         return Err(usage("--kind and --serial need --volume"));
+    }
+    if serial.is_some() && !volume.as_deref().is_some_and(is_cache_volume) {
+        return Err(usage(
+            "--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits",
+        ));
     }
     // Every argument is checked before the privilege check and any effect.
     let action = match manifest {

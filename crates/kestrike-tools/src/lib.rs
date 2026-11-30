@@ -31,8 +31,12 @@ pub mod host_stop_controller;
 pub mod json;
 #[cfg(target_os = "linux")]
 pub mod links;
+pub mod measure;
 #[cfg(target_os = "linux")]
 pub mod measurement_frame;
+#[cfg(target_os = "linux")]
+pub mod natural;
+pub mod normal;
 pub mod orderings;
 pub mod ownership;
 pub mod paths;
@@ -40,9 +44,16 @@ pub mod paths;
 pub mod plants;
 #[cfg(target_os = "linux")]
 pub mod process;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/process_support/mod.rs"]
+mod process_support;
 pub mod production_text;
 pub mod python;
+#[cfg(target_os = "linux")]
+pub mod recovery_packages;
 pub mod red_green;
+#[cfg(test)]
+mod restart;
 pub mod rust_text;
 pub mod rust_tokens;
 pub mod shell;

@@ -531,7 +531,7 @@ pub(crate) fn pure_os(path: &[u8]) -> Vec<u8> {
     assembled_os(root, &names)
 }
 
-fn parts_os(path: &[u8]) -> (&'static [u8], Vec<&[u8]>) {
+pub(crate) fn parts_os(path: &[u8]) -> (&'static [u8], Vec<&[u8]>) {
     let root: &[u8] = if path.starts_with(b"//") && !path.starts_with(b"///") {
         b"//"
     } else if path.starts_with(b"/") {

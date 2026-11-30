@@ -62,6 +62,24 @@ fn set_mode(path: &Path, mode: u32) {
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
+/// A parent directory's default ACL filters the child directory's requested mode in place of the
+/// umask.
+fn clear_default_list(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+
+    let at = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
+    let name = c"system.posix_acl_default";
+    // SAFETY: both names are NUL-terminated and outlive the call.
+    let removed = unsafe { libc::lremovexattr(at.as_ptr(), name.as_ptr()) };
+    let error = std::io::Error::last_os_error();
+    let absent = [libc::ENODATA, libc::ENOTSUP, libc::EOPNOTSUPP].map(Some);
+    assert!(
+        removed == 0 || absent.contains(&error.raw_os_error()),
+        "{}: {error}",
+        path.display()
+    );
+}
+
 fn refused(fx: &Fixture, head: &str, held: &str, reason: &str) {
     let stderr = refused_with(fx, head, held);
     assert!(
@@ -135,8 +153,25 @@ fn built(fx: &Fixture, build: &Path) {
     assert_eq!(fx.builds(), [format!("{build} 0 checkout")]);
 }
 
+fn overflow_group(top: &Path) -> Option<String> {
+    let group = fs::metadata(top).expect("the top reads").gid();
+    match fs::read_to_string("/proc/sys/kernel/overflowgid") {
+        Err(error) => Some(format!(
+            "/proc/sys/kernel/overflowgid cannot be read: {error}"
+        )),
+        Ok(text) if text.trim_end().parse() == Ok(group) => Some(format!(
+            "the checkout's group id {group} is the kernel's overflow group id"
+        )),
+        Ok(_) => None,
+    }
+}
+
 fn unreported(path: &Path) -> Option<String> {
     use std::os::unix::ffi::OsStrExt;
+
+    if let Some(reason) = overflow_group(path) {
+        return Some(reason);
+    }
 
     let at = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
     let probe = |name: &std::ffi::CStr| {
@@ -576,6 +611,11 @@ fn a_configuration_file_above_a_linked_target_is_named_and_the_top_s_is_not() {
 fn a_checkout_whose_top_and_target_its_group_can_write_runs_the_row() {
     let mut fx = Fixture::new();
     let (held, head) = row(&fx);
+    if let Some(reason) = overflow_group(&fx.top) {
+        eprintln!("skipped: the row passes no group write bit here: {reason}");
+        return;
+    }
+    clear_default_list(&fx.top);
     set_mode(&fx.top, 0o775);
     fx.umask = 0o002;
     let mut expected = vec![
@@ -622,6 +662,10 @@ fn a_build_directory_that_cannot_be_made_ends_the_push_with_exit_1_and_its_path(
 fn a_target_or_a_build_directory_with_a_write_bit_the_top_lacks_fails_the_row() {
     let fx = Fixture::new();
     let (held, head) = row(&fx);
+    if let Some(reason) = overflow_group(&fx.top) {
+        eprintln!("skipped: the row passes no group write bit here: {reason}");
+        return;
+    }
     set_mode(&fx.top, 0o755);
     let target = fx.top.join("target");
     let tools = target.join("tools");
@@ -705,6 +749,10 @@ fn a_top_that_other_users_can_write_fails_the_row() {
 fn a_directory_above_the_top_that_its_group_can_write_fails_the_row() {
     let mut fx = Fixture::new();
     let (held, head) = row(&fx);
+    if let Some(reason) = overflow_group(&fx.top) {
+        eprintln!("skipped: the row passes no group write bit here: {reason}");
+        return;
+    }
     let above = fx.temp.join("above");
     fx.top = above.join("top");
     directory(&fx.top, 0o775);

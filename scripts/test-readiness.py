@@ -34,6 +34,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import typing
 import unittest
@@ -3053,12 +3054,136 @@ class Runbooks(unittest.TestCase):
 
     def test_a_committed_runbook_passes_its_read_profile_first_to_every_aws_command(self):
         profiles = {"ec2": "--profile {ec2_read_profile}", "dynamodb": "--profile {store_read_profile}"}
-        commands = {path.name: re.findall(r"\baws (\w+) ([\w-]+) (--[\w-]+ \S+)", path.read_text(encoding="utf-8"))
-                    for path in sorted((ROOT / rd.RUNBOOKS).glob("*.md"))}
-        self.assertEqual([call for _, call, _ in commands["RB-orphan-cleanup.md"]], ["describe-volumes", "scan"])
-        bare = {name: [f"aws {service} {call} {first}" for service, call, first in found
-                       if first != profiles.get(service)] for name, found in commands.items()}
-        self.assertEqual({name: found for name, found in bare.items() if found}, {})
+
+        def commands(text):
+            # A command starts at the word `aws` that a blank, a tab or the end of its line follows, and runs to the
+            # next such word, or to the end of its line or of its code span. A line that ends in a backslash is joined
+            # to the next with nothing between them, as the shell joins it, and no other line continues. The word
+            # starts a command wherever it stands, inside a quoted word and behind a path too: the rule cannot tell
+            # `echo '...'` from `sh -c '...'`, and a command a runbook shows is held to its profile either way. So a
+            # command in a comment or in a quoted text that no shell runs is judged as well. One place is left out:
+            # directly behind `=` or `,` the word ends an argument's value, as in `Values=aws platform`, and starts
+            # none. A code span that holds the word alone names the tool. The rule reads the letters `aws`: a name of
+            # the tool that the shell puts together, as `'aws'`, `a''ws` or `$AWS`, is not seen.
+            start = r"(?<![=,])\baws(?:[ \t]"
+            return [found.split() for found in re.findall(
+                start + r"+|$)((?:(?!" + start + r"|$))[^\n`])*)", text.replace("\\\n", ""), re.M)]
+
+        def opens_with_its_profile(words):
+            service, call = (words + ["", ""])[:2]
+            return (service in profiles and re.fullmatch(r"[a-z][a-z0-9-]*", call) is not None
+                    and words[2:4] == profiles[service].split())
+
+        def unprofiled(text):
+            # A command opens with four words: a service of `profiles`, a subcommand of lowercase letters, digits and
+            # hyphens, and the two words of that service's profile. Every other form is returned: a flag ahead of the
+            # service or of the subcommand, another service, and a profile that is absent, comes later or is written
+            # another way, a separator or a closing quote joined to one of the four words included.
+            return [" ".join(["aws", *words]) for words in commands(text) if not opens_with_its_profile(words)]
+
+        texts = {path.name: path.read_text(encoding="utf-8") for path in sorted((ROOT / rd.RUNBOOKS).glob("*.md"))}
+        self.assertEqual([words[1] for words in commands(texts["RB-orphan-cleanup.md"])], ["describe-volumes", "scan"])
+        self.assertEqual({name: found for name, text in texts.items() if (found := unprofiled(text))}, {})
+        for text, found in (
+                ("(`crates/kestrike-aws/src/ec2/pages.rs`): `aws ec2 describe-volumes --profile {ec2_read_profile}"
+                 " --region {region}`\n```\naws dynamodb scan \\\n  --profile {store_read_profile} \\\n"
+                 "  --table-name {store_table}\n```\n", []),
+                ("`aws  ec2\tdescribe-volumes  --profile\t{ec2_read_profile}`", []),
+                ("run `aws ec2 describe-volumes` first", ["aws ec2 describe-volumes"]),
+                ("`aws\tec2 describe-volumes`", ["aws ec2 describe-volumes"]),
+                ("`aws --region {region} ec2 describe-volumes --profile {ec2_read_profile}`",
+                 ["aws --region {region} ec2 describe-volumes --profile {ec2_read_profile}"]),
+                ("`aws ec2 describe-volumes --profile={ec2_read_profile}`",
+                 ["aws ec2 describe-volumes --profile={ec2_read_profile}"]),
+                ("`aws ec2 describe-volumes -r x`", ["aws ec2 describe-volumes -r x"]),
+                ("aws ec2 describe-volumes \\\n  --region {region} --profile {ec2_read_profile}\n",
+                 ["aws ec2 describe-volumes --region {region} --profile {ec2_read_profile}"]),
+                ("`aws ec2 describe-instance-status --include-all-instances`",
+                 ["aws ec2 describe-instance-status --include-all-instances"]),
+                ("`aws sts get-caller-identity`", ["aws sts get-caller-identity"]),
+                ("`aws ec2 --no-verify-ssl --profile {ec2_read_profile} describe-volumes`",
+                 ["aws ec2 --no-verify-ssl --profile {ec2_read_profile} describe-volumes"]),
+                ("`aws dynamodb scan --profile {ec2_read_profile} --table-name {store_table}`",
+                 ["aws dynamodb scan --profile {ec2_read_profile} --table-name {store_table}"]),
+                ("`aws ec2 describe-instance-status --include-all-instances --profile {ec2_read_profile}`",
+                 ["aws ec2 describe-instance-status --include-all-instances --profile {ec2_read_profile}"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} && aws dynamodb scan`", ["aws dynamodb scan"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} && aws dynamodb scan"
+                 " --profile {store_read_profile} --table-name {store_table}`", []),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} | aws dynamodb scan --profile"
+                 " {ec2_read_profile}`", ["aws dynamodb scan --profile {ec2_read_profile}"]),
+                ("`aws ec2 describe-volumes && aws dynamodb scan --profile {store_read_profile}`",
+                 ["aws ec2 describe-volumes &&"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile}; aws dynamodb scan`",
+                 ["aws ec2 describe-volumes --profile {ec2_read_profile};", "aws dynamodb scan"]),
+                ("aws ec2 describe-volumes --profile {ec2_read_profile} && \\\n  aws dynamodb scan\n",
+                 ["aws dynamodb scan"]),
+                ("```\naws\nec2 describe-volumes --profile {ec2_read_profile}\n```\n", ["aws"]),
+                ("aws \t\ndynamodb scan --profile {store_read_profile}\n", ["aws"]),
+                ("aws ec2 describe-volumes --profile {ec2_read_profile} && aws", ["aws"]),
+                ("the `aws` tool takes `--profile {ec2_read_profile}`", []),
+                ("`aws dynamodb scan; --profile {store_read_profile}`",
+                 ["aws dynamodb scan; --profile {store_read_profile}"]),
+                ("`aws ec2 describe-volumes& --profile {ec2_read_profile}`",
+                 ["aws ec2 describe-volumes& --profile {ec2_read_profile}"]),
+                ("`aws ec2 describe-volumes| --profile {ec2_read_profile}`",
+                 ["aws ec2 describe-volumes| --profile {ec2_read_profile}"]),
+                ("`aws ec2 describe-volumes) --profile {ec2_read_profile}`",
+                 ["aws ec2 describe-volumes) --profile {ec2_read_profile}"]),
+                ("`aws ec2 Describe-Volumes --profile {ec2_read_profile}`",
+                 ["aws ec2 Describe-Volumes --profile {ec2_read_profile}"]),
+                ("`aws ec2 describe-ipv6-pools --profile {ec2_read_profile}`", []),
+                ("```\naw\\\ns ec2 describe-volumes\n```\n", ["aws ec2 describe-volumes"]),
+                ("aws ec2 describe-volumes\\\n--profile {ec2_read_profile}\n",
+                 ["aws ec2 describe-volumes--profile {ec2_read_profile}"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} --filters"
+                 " 'Name=tag:team,Values=aws platform'`", []),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} | jq '.x | select(.y == \"aws z\")'`",
+                 ["aws z\")'"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} # then aws dynamodb scan`",
+                 ["aws dynamodb scan"]),
+                ("`aws ec2 describe-images --profile {ec2_read_profile} --owners aws`", []),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} > out.json 2>&1 && aws dynamodb scan`",
+                 ["aws dynamodb scan"]),
+                ("`sudo aws ec2 describe-volumes`", ["aws ec2 describe-volumes"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} --filters Name=a,Values=it's`", []),
+                ("`aws dynamodb scan --profile {store_read_profile} --segment 0#1 && aws ec2 describe-volumes`",
+                 ["aws ec2 describe-volumes"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} --filters '' aws`", []),
+                ("`aws ec2 describe_volumes --profile {ec2_read_profile}`",
+                 ["aws ec2 describe_volumes --profile {ec2_read_profile}"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} && sudo aws dynamodb scan`",
+                 ["aws dynamodb scan"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} --volume-ids $(aws dynamodb scan)`",
+                 ["aws dynamodb scan)"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} --volume-ids"
+                 " \"$(aws dynamodb scan --table-name {store_table})\"`",
+                 ["aws dynamodb scan --table-name {store_table})\""]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile}; sh -c 'aws dynamodb scan --table-name"
+                 " {store_table}'`",
+                 ["aws ec2 describe-volumes --profile {ec2_read_profile}; sh -c '",
+                  "aws dynamodb scan --table-name {store_table}'"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} | ssh {host} 'aws dynamodb scan'`",
+                 ["aws dynamodb scan'"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} && eval \"aws dynamodb scan\"`",
+                 ["aws dynamodb scan\""]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} && /usr/local/bin/aws dynamodb scan`",
+                 ["aws dynamodb scan"]),
+                ("`ids=\"$(aws dynamodb scan --table-name {store_table})\"`",
+                 ["aws dynamodb scan --table-name {store_table})\""]),
+                ("`ids=\"$(aws ec2 describe-volumes --profile {ec2_read_profile} --region {region})\"`", []),
+                ("`sh -c 'aws dynamodb scan --profile {store_read_profile} --table-name {store_table}'`", []),
+                ("`echo 'aws ec2 describe-volumes'`", ["aws ec2 describe-volumes'"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} --filters"
+                 " Name=owner-alias,Values=self,aws other`", []),
+                ("`aws ec2 describe-images --profile {ec2_read_profile} --owner-alias=aws --region {region}`", []),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} --filters 'Name=description,Values=x'"
+                 " --note 'aws platform team'`", ["aws platform team'"]),
+                ("`aws ec2 describe-volumes --profile {ec2_read_profile} && 'aws' dynamodb scan`", []),
+                ("`aws ec2 describe-volumes --filters Name=owner-alias,Values=aws self`",
+                 ["aws ec2 describe-volumes --filters Name=owner-alias,Values=aws self"])):
+            with self.subTest(text):
+                self.assertEqual(unprofiled(text), found)
 
     def capacity(self):
         text = (ROOT / rd.RUNBOOKS / "RB-host-replacement.md").read_text(encoding="utf-8")
@@ -3127,34 +3252,124 @@ class Runbooks(unittest.TestCase):
             self.assertIn(mark, verification.group())
 
     def test_a_committed_runbook_declares_the_read_role_of_each_read_its_steps_make(self):
+        texts = {path.name: path.read_text(encoding="utf-8") for path in sorted((ROOT / rd.RUNBOOKS).glob("RB-*.md"))}
         missing = {}
-        for path in sorted((ROOT / rd.RUNBOOKS).glob("RB-*.md")):
-            text = path.read_text(encoding="utf-8")
-            row = re.search(r"^\| Required access \|.*$", text, re.M)
-            assert row is not None, path.name
-            access = row.group()
-            inherited = re.search(r"As \[(RB-[a-z-]+)\]", access)
-            if inherited:
-                other = (ROOT / rd.RUNBOOKS / f"{inherited.group(1)}.md").read_text(encoding="utf-8")
-                parent = re.search(r"^\| Required access \|.*$", other, re.M)
-                assert parent is not None, inherited.group(1)
-                access += parent.group()
-            steps = text.partition("### Step")[2]
-            store = ("aws dynamodb ", "(README.md#reading-a-store-record)", "shard-record read",
-                     "read every shard record")
-            needs = {"{ec2_read_role}": "aws ec2 " in steps,
-                     "{store_read_role}": any(mark in steps for mark in store),
-                     "{directory_file}": "{directory_file}" in steps,
-                     "{directory_lock}": any(mark in steps for mark in (
-                         "(README.md#editing-the-directory-file)", "the operator hold with [RB-zone-hold]")),
-                     "{state_dir}": "`status.json`" in steps.replace(
-                         "The shard rows of `status.json` are no such list", ""),
-                     "{origin_rate_source}": "{origin_rate_source}" in steps,
-                     "{report_viewer}": "(README.md#reading-a-host-report)" in steps}
-            lacks = sorted(role for role, needed in needs.items() if needed and role not in access)
+        for name, text in texts.items():
+            parent = re.search(r"As \[(RB-[a-z-]+)\]", access_row(text))
+            lacks = step_reads_undeclared(text, access_row(texts[f"{parent.group(1)}.md"]) if parent else "")
             if lacks:
-                missing[path.name] = lacks
+                missing[name] = lacks
         self.assertEqual(missing, {})
+
+        def runbook(action, access="`{escalation_owner}`"):
+            return f"| Required access | {access}. |\n\n## Procedure\n\n### Step 1: Read\n\n- **Action:** {action}\n"
+        for action, roles in (
+                ("`aws ec2 describe-volumes`", ["{ec2_read_role}"]),
+                ("`aws dynamodb scan`", ["{store_read_role}"]),
+                ("[a record](README.md#reading-a-store-record)", ["{store_read_role}"]),
+                ("the shard-record\n  read", ["{store_read_role}"]),
+                ("read every shard\n  record", ["{store_read_role}"]),
+                ("edit `{directory_file}`", ["{directory_file}"]),
+                ("[the edit](README.md#editing-the-directory-file)", ["{directory_file}", "{directory_lock}"]),
+                ("the operator hold with\n  [RB-zone-hold](RB-zone-hold.md)", ["{directory_file}", "{directory_lock}"]),
+                ("take `{directory_lock}`", ["{directory_lock}"]),
+                ("`status.json`", ["{state_dir}"]),
+                ("[the status](README.md#reading-the-reconciler-status)", ["{state_dir}"]),
+                ("the journal under `{state_dir}`", ["{state_dir}"]),
+                ("`{origin_rate_source}`", ["{origin_rate_source}"]),
+                ("[a report](README.md#reading-a-host-report)", ["{report_viewer}"])):
+            with self.subTest(action):
+                self.assertEqual(step_reads_undeclared(runbook(action)), roles)
+                self.assertEqual(step_reads_undeclared(runbook(action, "; ".join(f"`{role}`" for role in roles))), [])
+                self.assertEqual(step_reads_undeclared(runbook(action), "; ".join(roles)), [])
+        for label, text, lacks in (
+                ("a denied read of the status", runbook(f"{NO_STATUS_READ} either"), []),
+                ("the denial on two lines", runbook("The shard rows of `status.json` are no such\n  list either"), []),
+                ("no step heading", runbook("`status.json`").replace("### Step 1: Read", "Read"), ["### Step"]),
+                ("a heading of another word",
+                 runbook("`status.json`", "`{state_dir}`").replace("### Step 1", "### Steps"), ["### Step"]),
+                ("a level-four heading", runbook("`status.json`", "`{state_dir}`").replace("### Step", "#### Step"),
+                 ["### Step"]),
+                ("a heading inside a line",
+                 runbook("`status.json`", "`{state_dir}`").replace("### Step", "See ### Step"), ["### Step"]),
+                ("a heading with no body", runbook("x").partition("- **Action:**")[0], ["### Step"]),
+                ("a heading that names a read and has no body",
+                 runbook("x", "`{state_dir}`").partition("- **Action:**")[0].replace("Read", "Read `status.json`"),
+                 ["### Step"]),
+                ("headings with no body",
+                 runbook("x").partition("- **Action:**")[0] + "### Step 2: Act\n", ["### Step"]),
+                ("a read in a later step", runbook("x") + "\n### Step 2: Read `status.json`\n\n- **Action:** y\n",
+                 ["{state_dir}"]),
+                ("a read in a step's heading", runbook("x").replace("Read", "Read `status.json`"), ["{state_dir}"]),
+                ("an empty step ahead of an appendix",
+                 runbook("x").partition("- **Action:**")[0] + "## Appendix\n\nNotes.\n", ["### Step"]),
+                ("a step that holds a level-four heading alone",
+                 runbook("x").partition("- **Action:**")[0] + "#### Details\n", ["### Step"]),
+                ("a step whose text stands under a level-four heading",
+                 runbook("x").partition("- **Action:**")[0] + "#### Details\n\n- **Action:** `status.json`\n",
+                 ["{state_dir}"]),
+                ("an empty step ahead of one with a body",
+                 runbook("x").partition("- **Action:**")[0] + "### Step 2: Act\n\n- **Action:** `status.json`\n",
+                 ["{state_dir}"]),
+                ("a read in an appendix behind the steps", runbook("x") + "\n## Appendix\n\n`status.json`\n",
+                 ["{state_dir}"]),
+                ("a step heading inside a fenced block alone",
+                 runbook("x").replace("### Step 1: Read\n", "```\n### Step 1: Read\n") + "```\n", ["### Step"]),
+                ("a step heading inside a block fenced by tildes alone",
+                 runbook("x").replace("### Step 1: Read\n", "~~~\n### Step 1: Read\n") + "~~~\n", ["### Step"]),
+                ("a step whose body is one fenced block",
+                 runbook("x").replace("- **Action:** x\n", "```\naws ec2 describe-volumes\n```\n"), ["### Step"]),
+                ("a step whose fenced block holds a line that starts with #",
+                 runbook("x").replace("- **Action:** x\n", "```\n# read the volumes\naws ec2 describe-volumes\n```\n"),
+                 ["### Step"]),
+                ("a fenced example ahead of the first step",
+                 runbook("x").replace("## Procedure\n", "## Procedure\n\n```\n### Step 9: Shown\n`status.json`\n```\n"),
+                 []),
+                ("a step heading inside a longer fenced block that holds a shorter fence line",
+                 runbook("x").replace("### Step 1: Read\n", "````\n```\n### Step 1: Read\n") + "```\n````\n",
+                 ["### Step"]),
+                ("a step heading inside a comment block",
+                 runbook("x").replace("### Step 1: Read\n", "<!--\n### Step 1: Read\n") + "-->\n", ["### Step"]),
+                ("a line continued right behind the word aws",
+                 runbook("run\n\n```\naws \\\nec2 describe-volumes --profile {ec2_read_profile}\n```"),
+                 ["{ec2_read_role}"]),
+                ("a step that holds a comment on one line alone",
+                 runbook("x").partition("- **Action:**")[0] + "<!-- to be written -->\n", ["### Step"]),
+                ("a step that holds a comment block alone",
+                 runbook("x").partition("- **Action:**")[0] + "<!--\nto be written\n-->\n", ["### Step"]),
+                ("a step that holds an anchor alone",
+                 runbook("x").partition("- **Action:**")[0] + '<a id="read"></a>\n', ["### Step"]),
+                ("a step heading behind three blanks",
+                 runbook("`status.json`").replace("### Step 1: Read", "   ### Step 1: Read"), ["{state_dir}"]),
+                ("a step heading behind a quote marker",
+                 runbook("`status.json`", "`{state_dir}`").replace("### Step 1: Read", "> ### Step 1: Read"),
+                 ["### Step"]),
+                ("a step with a field and a fenced command", runbook("run\n\n```\naws ec2 describe-volumes\n```"),
+                 ["{ec2_read_role}"]),
+                ("a read inside a comment block of a step", runbook("x") + "\n<!--\n`status.json`\n-->\n",
+                 ["{state_dir}"]),
+                ("a status link behind ./", runbook("[the status](./README.md#reading-the-reconciler-status)"),
+                 ["{state_dir}"]),
+                ("a status link in angle brackets", runbook("[the status](<README.md#reading-the-reconciler-status>)"),
+                 ["{state_dir}"]),
+                ("a status link with a title",
+                 runbook('[the status](README.md#reading-the-reconciler-status "the status")'), ["{state_dir}"]),
+                ("a store-record link behind ./", runbook("[a record](./README.md#reading-a-store-record)"),
+                 ["{store_read_role}"]),
+                ("a directory-edit link behind ./", runbook("[the edit](./README.md#editing-the-directory-file)"),
+                 ["{directory_file}", "{directory_lock}"]),
+                ("a host-report link behind ./", runbook("[a report](./README.md#reading-a-host-report)"),
+                 ["{report_viewer}"]),
+                ("a link to another section of the README",
+                 runbook("[the rules](./README.md#rules-every-runbook-follows)"), []),
+                ("the README named with no section", runbook("see [the README](README.md) and README.md"), []),
+                ("a step that holds a link reference definition alone",
+                 runbook("x").partition("- **Action:**")[0] + "[note]: https://example.invalid\n", []),
+                ("a step that holds a rule alone", runbook("x").partition("- **Action:**")[0] + "---\n", []),
+                ("a step that holds an empty list marker alone",
+                 runbook("x").partition("- **Action:**")[0] + "-\n", [])):
+            with self.subTest(label):
+                self.assertEqual(step_reads_undeclared(text), lacks)
 
     def test_a_committed_orphan_proof_reads_every_shard_record_of_the_zone(self):
         prove = self.step("RB-orphan-cleanup.md", 2)
@@ -3262,6 +3477,235 @@ class Runbooks(unittest.TestCase):
         before = self.step("RB-rollback.md", 2).partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
         self.assertIn("every unreleased restart of another release and every unreleased handoff reads verified", before)
         self.assertIn("A restart of this release may stand", before)
+
+    def test_a_committed_rollback_reads_every_state_an_accepted_command_leaves_and_routes_a_hold_and_a_halt(self):
+        # An accepted rollback reads any installed-wave state in its own tick; `held` and `halted` are read on.
+        submit = self.step("RB-rollback.md", 2)
+        seen = submit.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        self.assertIn("it reads `Accepted`", seen)
+        for state in ("`admitting`:", "`verifying`:", "`held` with its reason:", "`halted` with its reason:",
+                      "`done`:"):
+            self.assertIn(state, seen)
+        for mark in ("the tick latches again after it takes the command",
+                     "at once where no host of the color owns a shard"):
+            self.assertIn(mark, seen)
+        deviation = submit.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        for mark in ("`Accepted` with `held` or `halted`", "[RB-wave](RB-wave.md) step 4 or step 5",
+                     "Do not send it again to move the state"):
+            self.assertIn(mark, deviation)
+        ready = self.step("RB-rollback.md", 3).partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        self.assertIn("step 2's command reads `Accepted`", ready)
+        self.assertNotIn("admitted", ready)
+
+    def test_a_committed_rollback_proves_what_the_gate_checks_and_names_the_accepted_commands_that_keep_a_halt(self):
+        # `Gate::start` returns `Accepted` for two commands before it clears a halt, and it refuses a release or
+        # an authorization on more than the target's format set.
+        text = " ".join((ROOT / rd.RUNBOOKS / "RB-rollback.md").read_text(encoding="utf-8").split())
+        code = text.partition("## What the code does")[2].partition("### Step 1:")[0]
+        for mark in ("It clears a latched halt when the gate installs it (`Gate::start`)",
+                     "Two rollbacks read `Accepted` and change nothing, a latched halt included",
+                     "a repeat of the installed release under the installed authorization",
+                     "a rollback of an earlier color of the installed release"):
+            self.assertIn(mark, code)
+        submit = self.step("RB-rollback.md", 2)
+        proof = submit.partition("**Target proof:**")[2].partition("- **Action:**")[0]
+        for mark in ("one for every digest a fresh host of the zone reports", "The authorization names this zone",
+                     "the release's target digest", "a color of the release's color order",
+                     "its `until_us` lies ahead of the gate's clock", "`observed_us` in `status.json`"):
+            self.assertIn(mark, proof)
+        deviation = submit.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        for mark in ("A rollback clears the halt only when the gate installs it",
+                     "A repeat of the installed release under the installed authorization",
+                     "a rollback of an earlier color of the installed release, read `Accepted` and change nothing",
+                     "Read that halt by [RB-wave](RB-wave.md) step 5 and clear it by step 6"):
+            self.assertIn(mark, deviation)
+        self.assertNotIn("Only an accepted rollback clears the halt", deviation)
+
+    def test_a_committed_rollback_halts_on_either_direction_and_reads_a_host_with_no_shard_apart_from_done(self):
+        # `rollout::compatible` fails in both directions, and `Gate::color_done` reads a host that owns no shard
+        # done whatever build it reports.
+        compare = self.step("RB-rollback.md", 1)
+        missing = compare.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        for mark in ("halts `digest` for a build whose format set the release lacks",
+                     "`incompatible` for a build that fails `rollout::compatible` against the target in either "
+                     "direction"):
+            self.assertIn(mark, missing)
+        self.assertNotIn("lacks or cannot read", missing)
+        rollback = (ROOT / rd.RUNBOOKS / "RB-rollback.md").read_text(encoding="utf-8")
+        verification = re.search(r"^\| Verification \|.*$", rollback, re.M)
+        assert verification is not None
+        done = verification.group().partition("; or step 1's")[0]
+        for mark in ("a host of the color that owns no shard takes no restart",
+                     "reads done whatever build it reports, `Gate::color_done`", "read its digest apart",
+                     "one that still reports the newer artifact is not rolled back"):
+            self.assertIn(mark, done)
+
+    def test_a_committed_entry_anchors_the_command_function_its_runbook_sends_a_gate_command_through(self):
+        # `ZoneLoop::command` refuses a command by itself, so a change of it reaches a rehearsed runbook that names
+        # it only where the entry anchors it.
+        entries, _ = rd.read_index(LIVE["files"]["runbooks_sha256"])
+        senders = [e for e in entries if "`ZoneLoop::command`" in (ROOT / e["file"]).read_text(encoding="utf-8")]
+        self.assertIn("RB-rollback", [e["id"] for e in senders])
+        function = ("crates/kestrike/src/failover/zone_loop/deploy.rs", "pub fn command")
+        self.assertEqual([e["id"] for e in senders
+                          if function not in {(a["path"], a["symbol"]) for a in e["actions"]}], [])
+
+    def test_a_committed_rollback_states_the_effect_classes_of_the_wave_steps_it_follows(self):
+        # RB-rollback reaches a resume and an abandon through RB-wave; its header and its steps state their classes.
+        def effect(name, number):
+            return self.step(name, number).partition("**Effect:**")[2].partition("- **Precondition:**")[0].strip()
+        strongest = "IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED"
+        self.assertEqual(effect("RB-wave.md", 7), strongest)
+        self.assertEqual(effect("RB-wave.md", 6), "REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED")
+        rollback = (ROOT / rd.RUNBOOKS / "RB-rollback.md").read_text(encoding="utf-8")
+        highest = re.search(r"^\| Highest effect and overlays \| (.*) \|$", rollback, re.M)
+        assert highest is not None
+        self.assertTrue(highest.group(1).startswith(f"{strongest} (an abandon by RB-wave step 7, which step 2's "
+                                                    "`busy` deviation and step 3 reach); "), highest.group(1))
+        self.assertIn("TWO-PERSON-REQUIRED for step 2 and for a resume in step 3 (RB-wave step 6)", highest.group(1))
+        followed = effect("RB-rollback.md", 3)
+        for mark in ("a resume (step 6) is TWO-PERSON-REQUIRED", f"an abandon (step 7) is {strongest}"):
+            self.assertIn(mark, followed)
+        busy = self.step("RB-rollback.md", 2).partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        self.assertIn("by an approved `Abandon` ([RB-wave](RB-wave.md) step 7: IRREVERSIBLE, TWO-PERSON-REQUIRED)",
+                      busy)
+
+    def test_a_committed_rollback_names_the_finished_wave_that_neither_holds_nor_halts_on_an_uncompared_host(self):
+        # `Gate::advance` reads a color that owns no shard done ahead of the `stale` hold, and `Gate::latch` latches
+        # no halt for a finished wave, so the gate's own check never reaches a host step 1 could not compare.
+        compare = self.step("RB-rollback.md", 1)
+        missing = compare.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        promise, _, exception = missing.partition("so no restart is admitted on the missing comparison. ")
+        self.assertIn("holds the wave `stale`", promise)
+        exception = exception.partition("A family fails in")[0]
+        for mark in ("Where no host of the color owns a shard the gate gives no `stale` hold",
+                     "the wave reads `done` ahead of it (`Gate::advance`)",
+                     "that color is also the last of the release's color order the gate gives no halt either",
+                     "it latches none for a finished wave with no unreleased action (`Gate::latch`)",
+                     "halts nothing", "has compared nothing for the host with no fresh report",
+                     "wait for that host's fresh report and compare its set by this step before the controller "
+                     "moves a host of the color outside the gate"):
+            self.assertIn(mark, exception)
+        seen = self.step("RB-rollback.md", 2).partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        self.assertIn("(`Gate::color_done`), there ahead of the `stale` hold (step 1's deviation)", seen)
+
+    def test_a_committed_rollback_proves_the_authorization_past_the_actuation_clock_of_the_tick_that_takes_it(self):
+        # `Gate::start` compares `until_us` with the `now_us` of the tick's `ZoneLoop::actuate`, which lies up to one
+        # tick period past the tick's start that `observed_us` prints, and a queued command waits for a deploy phase.
+        submit = self.step("RB-rollback.md", 2)
+        proof = submit.partition("**Target proof:**")[2].partition("- **Action:**")[0]
+        clock = proof.partition("its `until_us` lies ahead of the gate's clock")[2]
+        for mark in ("That clock is the loop's at the tick's actuation (`ZoneLoop::actuate` in "
+                     "`failover/zone_loop/actuate.rs`, which runs the deploy phase)",
+                     "at or after the tick's start, which `observed_us` in `status.json` prints",
+                     "less than one tick period (`tick_us`) past it",
+                     "A queued command waits for the first tick whose actuation reads the zone view",
+                     "an `until_us` that only passes the newest `observed_us` proves nothing",
+                     "ahead of that `observed_us` by every tick the command can wait and one tick period more",
+                     "A shorter margin can read `Refused` with `authorization`"):
+            self.assertIn(mark, clock)
+        self.assertNotIn("reads at each tick's start", proof)
+        entries, _ = rd.read_index(LIVE["files"]["runbooks_sha256"])
+        anchored = {(a["path"], a["symbol"]) for e in entries if e["id"] == "RB-rollback" for a in e["actions"]}
+        self.assertIn(("crates/kestrike/src/failover/zone_loop/actuate.rs", "pub fn actuate"), anchored)
+
+    def test_a_committed_rollback_says_a_refusal_stops_no_wave_in_flight_and_routes_its_stop(self):
+        # `Gate::start` changes no gate state on a refusal and `Gate::tick` runs `Gate::advance` behind it, so a wave
+        # installed before a refused rollback can admit its next restart in the refusal's own tick.
+        stop = "[RB-emergency-stop](RB-emergency-stop.md)"
+        text = (ROOT / rd.RUNBOOKS / "RB-rollback.md").read_text(encoding="utf-8")
+        code = " ".join(text.partition("## What the code does")[2].partition("### Step 1:")[0].split())
+        for mark in ("is refused before any restart toward it is admitted",
+                     "a latched halt stays latched and an installed wave stays installed",
+                     "A refusal stops nothing: the tick that refuses the command still runs the wave installed "
+                     "before it (`Gate::tick`)",
+                     "while that wave is unfinished, not halted and not held, the tick can admit its next restart",
+                     f"The gate's commands carry no halt; a wave that must not go on is stopped by {stop}"):
+            self.assertIn(mark, code)
+        submit = self.step("RB-rollback.md", 2)
+        seen = submit.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        self.assertIn("reads `Refused` with `digest` or `incompatible` and the rollback admits nothing", seen)
+        deviation = submit.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        refused = deviation.partition("`Refused` with `digest` or `incompatible`: **the procedure ends**. ")[2]
+        refused = refused.partition("`Refused` with `busy`")[0]
+        for mark in ("The rollback restarts no host; do not restart hosts by hand",
+                     "No refusal of this step stops a wave that was installed before the command",
+                     "that wave goes on and can admit its next restart in the tick of the refusal (`Gate::tick`)",
+                     f"Stop it by {stop} where it must not go on",
+                     "otherwise follow it by [RB-wave](RB-wave.md)"):
+            self.assertIn(mark, refused)
+        self.assertNotIn("No host restarts;", deviation)
+        fails = self.step("RB-rollback.md", 1).partition("A family fails in either direction:")[2]
+        self.assertIn(f"A wave in flight goes on past that end: stop it by {stop} where it must not go on",
+                      fails.partition("The one exception is")[0])
+        rows = {}
+        for row in ("Outcome", "Verification"):
+            match = re.search(rf"^\| {row} \|.*$", text, re.M)
+            assert match is not None, row
+            rows[row] = match.group()
+        self.assertIn("the procedure ends before the rollback restarts any host", rows["Outcome"])
+        self.assertIn(f"a wave already in flight goes on unless {stop} stops it", rows["Outcome"])
+        self.assertIn("no host restarted toward the earlier artifact (a wave in flight before the command keeps "
+                      "admitting its own restarts)", rows["Verification"])
+        rehearsal = " ".join(text.partition("## Rehearsal (game day GD-13)")[2].split())
+        self.assertIn("the refused command admits nothing, no host restarts toward that artifact, and the gate's "
+                      "state, a latched halt and an installed wave included, stays as it was", rehearsal)
+
+    def test_a_committed_rollback_binds_the_release_id_in_its_target_proof_and_its_authorization_refusal(self):
+        # `Gate::start` refuses `authorization` for a release id the gate holds toward another digest or under
+        # another descriptor, so a release that changed is sent under a new id.
+        submit = self.step("RB-rollback.md", 2)
+        proof = submit.partition("**Target proof:**")[2].partition("- **Action:**")[0]
+        bound = proof.partition("(step 1's list). ")[2].partition("The authorization names this zone")[0]
+        for mark in ("The release id is bound to no other target or descriptor",
+                     "the gate holds no restart of that id toward another digest",
+                     "the installed release carries that id only where it equals this release in every field "
+                     "(`Gate::start`)",
+                     "a release that changed in a field, its target, configuration, policy, color order or "
+                     "format list, takes a new release id",
+                     "A new release id carries no evidence of the old one (`Gate::verified` reads evidence by "
+                     "release id): send it for the first color of its color order",
+                     "Sent for a later color it reads `Refused` with `order` while a host of an earlier color owns "
+                     "a shard",
+                     "its wave restarts again each host that owns a shard, the hosts the old id already moved "
+                     "included"):
+            self.assertIn(mark, bound)
+        deviation = submit.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        named = deviation.partition("`Refused` with `authorization`, `rebuilding`, `store` or `order`:")[2]
+        for mark in ("`authorization` also reads for a release id bound to another target or descriptor",
+                     "the authorization itself can be in order", "send the changed release under a new release id",
+                     "for the first color of its color order, since the new id carries no evidence of the old one",
+                     "`order` reads where a color ahead of the command's in the release's color order is not done "
+                     "under this release id (`Gate::start`): send the release for that color first"):
+            self.assertIn(mark, named.partition("A rollback clears the halt only when the gate installs it")[0])
+        start = self.step("RB-wave.md", 2).partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        self.assertIn("or the release id is bound to another target or descriptor", start)
+
+    def test_a_committed_wave_and_the_gates_docs_end_a_halt_by_a_rollback_the_gate_installs(self):
+        # `Gate::start` returns `Accepted` twice ahead of the line that clears a halt, so RB-wave, which RB-rollback
+        # step 2 sends the operator to for that halt, and the gate's own docs name the install and not the decision.
+        wave = (ROOT / rd.RUNBOOKS / "RB-wave.md").read_text(encoding="utf-8")
+        code = " ".join(wave.partition("## What the code does")[2].partition("### Step 1:")[0].split())
+        for mark in ("`Halted` latches until `Resume` or a `Rollback` the gate installs (`Gate::start`",
+                     "a repeat of the installed release under its authorization, and a rollback of an earlier color "
+                     "of it, read `Accepted` and keep the halt)"):
+            self.assertIn(mark, code)
+        gate_rs = (ROOT / "crates/kestrike/src/failover/rollout/gate.rs").read_text(encoding="utf-8")
+        docs = " ".join(line.strip().removeprefix("///").strip() for line in gate_rs.splitlines()
+                        if line.strip().startswith("///"))
+        for mark in ("the state stays until `Resume` or a `Rollback` the gate installs",
+                     "Once the gate installs it, it also clears a latched halt"):
+            self.assertIn(mark, docs)
+        for text in (code, docs):
+            self.assertNotIn("an admitted `Rollback`", text)
+        catalog = json.loads((ROOT / "verification/obligations.json").read_text(encoding="utf-8"))
+        halts = [row["invariant"] for row in catalog["records"]
+                 if row["id"] == "deploy-gate-admission-grading-and-halts"]
+        self.assertEqual(len(halts), 1)
+        self.assertIn("each halt input latches until a Resume that finds it cleared or a Rollback the gate installs;",
+                      halts[0])
+        deviation = self.step("RB-rollback.md", 2).partition("**Deviation:**")[2]
+        self.assertIn("Read that halt by [RB-wave](RB-wave.md) step 5 and clear it by step 6", deviation)
 
     def test_a_committed_runbook_orders_a_batch_splits_own_entry_and_guards_a_hosts_rollback(self):
         start = self.step("RB-wave.md", 2).partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
@@ -3463,7 +3907,7 @@ class Runbooks(unittest.TestCase):
         self.assertNotIn("is no cache volume of this system", listed)
         choose = self.step("RB-attach-slots.md", 2).partition("**Action:**")[2].partition(
             "- **Expected invariant:**")[0]
-        for mark in ("whose pair the record still holds", "comes first", "an `Ended` entry with no pair"):
+        for mark in ("whose pair the record still holds", "comes first", "an `Ended` entry with no pair", "[stall 3]"):
             self.assertIn(mark, choose)
         self.assertLess(choose.find("[stall 3]"), choose.find("[stall 2]"))
         rollback = (ROOT / rd.RUNBOOKS / "RB-rollback.md").read_text(encoding="utf-8")
@@ -3635,6 +4079,104 @@ class Runbooks(unittest.TestCase):
             assert row is not None, name
             self.assertIn("[RB-emergency-stop](RB-emergency-stop.md) step 4", row.group(), name)
 
+    def test_a_committed_emergency_stop_reads_the_authorizations_end_on_the_loops_clock_and_waits_out_its_abandons(
+            self):
+        # The gate compares `until_us` with the loop's clock. A wall-clock reading is far above it, and an abandon
+        # sent on that reading goes out under a current authorization and frees a slot the wave fills again.
+        status = (ROOT / "crates/kestrike-reconciler/src/status.rs").read_text(encoding="utf-8")
+        for printed in ('"observed_us": context.now_us', '"observed_at_us": context.wall_us'):
+            with self.subTest(printed):
+                self.assertEqual(status.count(printed), 1, printed)
+        lapse = self.step("RB-emergency-stop.md", 2)
+        action = lapse.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        with self.subTest("the loop's clock is named ahead of the bound it is compared with"):
+            self.assertIn("`observed_us` in `status.json`", action.partition("`until_us`")[0])
+        for mark in ("`observed_at_us` is the wall clock", "no input of the gate",
+                     "Once `observed_us` reads at or above the authorization's `until_us`"):
+            with self.subTest(mark):
+                self.assertIn(mark, action)
+        timeout = lapse.partition("**Timeout:**")[2].partition("- **Deviation:**")[0]
+        for mark in ("a document whose `observed_us` reads at or above `until_us`",
+                     "one tick for the deploy phase that decides the abandons",
+                     "one more for each repeat of the list read"):
+            with self.subTest(mark):
+                self.assertIn(mark, timeout)
+
+    def test_a_committed_emergency_stop_blocks_on_the_controllers_stop_command(self):
+        # No file of this tree holds the controller or its stop, so each place that rests on the stop carries the
+        # marker the activation audit lists a step by.
+        stop = (ROOT / rd.RUNBOOKS / "RB-emergency-stop.md").read_text(encoding="utf-8")
+        row = re.search(r"^\| Required access \|.*$", stop, re.M)
+        assert row is not None
+        access = row.group().partition("`{deploy_controller}`")[2].partition("The control that closes")[0]
+        for mark in ("`{controller_stop}`", rd.TBD, "(O-12)"):
+            with self.subTest("Required access", mark=mark):
+                self.assertIn(mark, access)
+        halt = self.step("RB-emergency-stop.md", 1)
+        action = halt.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        command = action.partition("`{controller_stop}`")[2].partition("Under the O-12 assumption")[0]
+        for mark in (rd.TBD, "(O-12)", "`ZoneLoop::command`, has no production caller on this tree"):
+            with self.subTest("step 1 Action", mark=mark):
+                self.assertIn(mark, command)
+        deviation = halt.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        with self.subTest("step 1 Deviation"):
+            self.assertIn("the operator file names no stop command", deviation)
+
+    def test_a_committed_emergency_stop_reads_a_resumed_handoffs_retry_as_no_wave_admission(self):
+        # Past the authorization's end the gate still admits the one retry of a handoff that resumed in place, so
+        # step 2's Action names the states that retry shows.
+        lapse = self.step("RB-emergency-stop.md", 2)
+        action = lapse.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        # A document's `gate` stays the outcome of a phase before the end while no deploy phase runs, so the order
+        # of the documents proves no phase past the end; the abandons rest on the clock alone.
+        phase = action.partition("A document's `gate` is")[2].partition("The gate reads `Held` with reason")[0]
+        for mark in ("the outcome of the last deploy phase that ran before its tick",
+                     "a tick runs a deploy phase only inside a `ZoneLoop::actuate` call the loop accepts",
+                     "leaves the earlier outcome in the documents that follow",
+                     "only from a document that follows a deploy phase proved at or above `until_us`",
+                     "`ZoneLoop::actuate` has no production caller on this tree", rd.TBD,
+                     "The abandons below wait for no such proof"):
+            with self.subTest("the document that shows a phase past the end", mark=mark):
+                self.assertIn(mark, phase)
+        with self.subTest("document order alone proves no phase past the end"):
+            self.assertNotIn("judge the gate past the end from a later document", action)
+        retry = action.partition("An unreleased handoff that resumed in place")[2].partition(
+            "If the expiry cannot be proved")[0]
+        for mark in ("`Gate::advance` runs `Gate::retry` ahead of its authorization check",
+                     "`Held` with `Resumed`", "`Verifying` under a refusal the gate waits out",
+                     "`Admitting` on the tick that admits the retry",
+                     "an `Abandon` of the handoff it replaced abandons the retry"):
+            with self.subTest("step 2 Action", mark=mark):
+                self.assertIn(mark, retry)
+        deviation = lapse.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        # No reading of the step excuses an admission past the end: the owner's entry keeps `resumed-*` until its
+        # owner takes another request, and a `Handoff` command's admission shows no `Admitting`. So every action
+        # admitted after the end escalates, the gate's own retry included, and the escalation's owner closes that one.
+        for mark in ("an action is admitted after the authorization's end: escalate, whatever the action",
+                     "One rule covers a restart of the release, the transfer of a `Handoff` command and the gate's "
+                     "one retry",
+                     "no reading of this step excuses it",
+                     "until that owner takes another request",
+                     "it cannot tell the retry from a wave admission under a renewed authorization",
+                     "`{escalation_owner}` closes the escalation where the admitted action is the retry",
+                     "only in a document that follows a deploy phase proved at or above `until_us`",
+                     "where the proof cannot be had, escalate",
+                     "A `Handoff` command's admission reads no `Admitting`",
+                     "an action on the list whose `admitted_us` reads at or above `until_us`",
+                     "the abandon does not replace the escalation"):
+            with self.subTest("step 2 Deviation", mark=mark):
+                self.assertIn(mark, deviation)
+        for excuse in ("is no deviation", "unless", "is a `Handoff` command taken from the queue",
+                       "in a later document than the one whose"):
+            with self.subTest("step 2 Deviation excuses no admission", excuse=excuse):
+                self.assertNotIn(excuse, deviation)
+        stop = (ROOT / rd.RUNBOOKS / "RB-emergency-stop.md").read_text(encoding="utf-8")
+        verification = re.search(r"^\| Verification \|.*$", stop, re.M)
+        assert verification is not None
+        with self.subTest("Verification"):
+            self.assertIn("whose ticks can read `verifying` or `admitting`",
+                          verification.group().partition("the gate's own retry of a resumed handoff")[2])
+
     def test_a_runbook_item_cites_an_index_entry(self):
         slug = SLUG
         record = edited(lambda r: item(r, "runbook-coverage").update(source=f"runbook:{slug}"))
@@ -3735,19 +4277,89 @@ def sentences(cell):
     return [part for part in parts if part]
 
 
+ACCESS_ROW = re.compile(r"^\| Required access \|.*$", re.M)
+STATUS_READ = ("`status.json`", "(README.md#reading-the-reconciler-status)", "{state_dir}")
+REPORT_READ = ("(README.md#reading-a-host-report)",)
+DIRECTORY_EDIT = ("(README.md#editing-the-directory-file)", "the operator hold with [RB-zone-hold]")
 GUIDE_READS = (("{store_read_role}", ("(README.md#reading-a-store-record)", "shard record's standby")),
-               ("{report_viewer}", ("(README.md#reading-a-host-report)",)),
-               ("{state_dir}", ("`status.json`",)))
+               ("{report_viewer}", REPORT_READ),
+               ("{state_dir}", STATUS_READ))
+STEP_READS = (("{ec2_read_role}", ("aws ec2 ",)),
+              ("{store_read_role}", ("aws dynamodb ", "(README.md#reading-a-store-record)", "shard-record read",
+                                     "read every shard record")),
+              ("{directory_file}", ("{directory_file}", *DIRECTORY_EDIT)),
+              ("{directory_lock}", ("{directory_lock}", *DIRECTORY_EDIT)),
+              ("{state_dir}", STATUS_READ),
+              ("{origin_rate_source}", ("{origin_rate_source}",)),
+              ("{report_viewer}", REPORT_READ))
+NO_STATUS_READ = "The shard rows of `status.json` are no such list"
+
+
+def access_row(text):
+    """The Required access row of a runbook's header."""
+    row = ACCESS_ROW.search(text)
+    assert row is not None, text.partition("\n")[0]
+    return row.group()
+
+
+LINK_MARK = re.compile(r"\(README\.md#([^)]+)\)")
+
+
+def makes(mark, text, cited):
+    """Whether `text` makes the read that `mark` names. `text` holds each run of whitespace as one blank, and `cited`
+    is what `rd.cited_anchors` gives for it. A mark of the form `(README.md#anchor)` names a link to that section of
+    the README: it holds where the mark stands as written, and where the anchor is cited in another spelling that
+    `rd.cited_anchors` reads, behind `./`, in angle brackets or with a title. Every other mark is its own text."""
+    link = LINK_MARK.fullmatch(mark)
+    return mark in text or link is not None and link.group(1) in cited
 
 
 def undeclared(text):
     """The read roles a guide's text uses and its Required access row omits, in the order of `GUIDE_READS`. The whole
     text is read, the decision table included, since a guide's rows name reads that no step repeats. A read is known
-    by its mark: the README section a link names, or the words of a record field no document prints."""
-    access = re.search(r"^\| Required access \|.*$", text, re.M)
-    assert access is not None
+    by its mark (`makes`): the README section a link names, the parameter that holds what is read, or the words of a
+    record field no document prints. Each run of whitespace reads as one blank, so a mark that a line break splits
+    counts."""
+    read = " ".join(text.split())
+    cited = rd.cited_anchors(read)
     return [role for role, marks in GUIDE_READS
-            if any(mark in text for mark in marks) and role not in access.group()]
+            if any(makes(mark, read, cited) for mark in marks) and role not in access_row(text)]
+
+
+def step_reads_undeclared(text, inherited=""):
+    """What a runbook's steps lack: the read roles they use, in the order of `STEP_READS`, that neither its Required
+    access row nor `inherited`, the row of the runbook its own row defers to, names.
+
+    The headings are those `scripts/readiness.py` reads: a line that `rd.visible` shows, outside fenced blocks and
+    HTML comment blocks, and that `rd.HEADING` matches. A step is the section from a level-three heading whose words
+    start with `Step` to the next heading of level one to three, as `rd.section_spans` ends a section. A step has a
+    body where a shown line of its section, no heading, holds text outside tags and comments (`rd.TAG`): neither a
+    heading's title nor a block alone is a body, a fenced command included. A text in which no step has a body has
+    no step to judge and lacks `### Step`. Text is what `rd.TAG` leaves: a line that the page shows as nothing for
+    another reason, a link reference definition, a rule or an empty list marker among them, counts as a body.
+
+    The reads are those of the text from the first step's heading on, lines inside blocks included, with a line
+    that ends in a backslash joined to the next as the shell joins it and each run of whitespace one blank. A read is
+    known by its mark as in `undeclared`, a link to a README section in any spelling `rd.cited_anchors` reads. The
+    sentence `NO_STATUS_READ` denies a read of the status and counts as none.
+
+    The rule sees a runbook's blocks as `rd.visible` does and no further. The docstring of `rd.anchors` states what
+    that scan leaves unmodelled: a quote, a list item, a raw HTML block and indented code. So a step heading behind a
+    quote or list marker opens no step here, and `Runbooks.step`, which ends a step at a heading of any level and
+    asks for the first column, can differ from this rule on a heading of level four or an indented one."""
+    lines, shown = rd.LINE_END.split(text), dict(rd.visible(text))
+    headings = [(at, found.group().count("#"), line[found.end():])
+                for at, line in shown.items() if (found := rd.HEADING.match(line))]
+    steps = [(at, next((later for later, level, _ in headings[place + 1:] if level <= 3), len(lines)))
+             for place, (at, level, words) in enumerate(headings) if level == 3 and re.match(r"[ \t]+Step\b", words)]
+    titles = {at for at, _, _ in headings}
+    if not any(rd.TAG.sub("", shown[at]).strip()
+               for start, end in steps for at in range(start + 1, end) if at in shown and at not in titles):
+        return ["### Step"]
+    reads = " ".join("\n".join(lines[steps[0][0]:]).replace("\\\n", "").split()).replace(NO_STATUS_READ, "")
+    cited, declared = rd.cited_anchors(reads), access_row(text) + inherited
+    return [role for role, marks in STEP_READS
+            if any(makes(mark, reads, cited) for mark in marks) and role not in declared]
 
 
 def unrouted(rows, entries, read):
@@ -3851,10 +4463,23 @@ class RouteGuides(unittest.TestCase):
         self.assertEqual(undeclared(table), ["{store_read_role}"])
         linked = table.replace("the shard record's standby", "[a record](README.md#reading-a-store-record)")
         self.assertEqual(undeclared(linked), ["{store_read_role}"])
+        for spelled in ("(./README.md#reading-a-store-record)", "(<README.md#reading-a-store-record>)",
+                        '(README.md#reading-a-store-record "a record")'):
+            with self.subTest(spelled):
+                self.assertEqual(undeclared(linked.replace("(README.md#reading-a-store-record)", spelled)),
+                                 ["{store_read_role}"])
         self.assertEqual(undeclared(table.replace("`{state_dir}`.", "`{state_dir}`; `{store_read_role}`.")), [])
         self.assertEqual(undeclared(table.replace("`{report_viewer}`; ", "").replace("x", "`status.json`")
                                     .replace("### Step G1", "([a report](README.md#reading-a-host-report))")),
                          ["{store_read_role}", "{report_viewer}"])
+        wrapped = table.replace("the shard record's standby |", "x |") + "It reads the shard record's\nstandby.\n"
+        self.assertEqual(undeclared(wrapped), ["{store_read_role}"])
+        for mark in ("`status.json`", "[the status](README.md#reading-the-reconciler-status)",
+                     "the journal under `{state_dir}`"):
+            status = table.replace("; `{state_dir}`", "").replace("the shard record's standby", mark)
+            self.assertEqual(undeclared(status), ["{state_dir}"], mark)
+            self.assertEqual(undeclared(status.replace("`{report_viewer}`.", "`{report_viewer}`; `{state_dir}`.")), [],
+                             mark)
 
     def test_the_committed_fire_drill_walks_no_runbook_and_lists_none(self):
         drill = package(LIVE["gamedays"], "GD-14")
@@ -4241,15 +4866,32 @@ class Gamedays(unittest.TestCase):
         except (OSError, ValueError) as error:
             self.fail(f"the runbook index does not load: {error}")
         files = {entry["id"]: entry["file"] for entry in index["entries"]}
-        owed = []
-        for e in LIVE["gamedays"]["entries"]:
-            links = set()
-            for slug in e["runbooks"]:
-                text = (ROOT / files[slug]).read_text(encoding="utf-8")
-                links |= set(re.findall(r"\(README\.md#([a-z0-9-]+)\)", text))
-            if links & blocked and not any(p.startswith(READ_TOOLS) for p in e["prerequisites"]):
-                owed.append(e["id"])
-        self.assertEqual(owed, sorted(READ_TOOLS_EXEMPT))
+
+        def owed(catalog, spelled=lambda text: text):
+            # A package owes the prerequisite while a runbook it walks links a blocked section and no prerequisite of
+            # it both names the read tools and carries the marker. The links are those `rd.cited_anchors` reads, as
+            # in `makes`, so a link behind `./`, in angle brackets or with a title counts. `spelled` rewrites a
+            # runbook's text ahead of the read, for a case that spells its links another way.
+            found = []
+            for e in catalog["entries"]:
+                links = set()
+                for slug in e["runbooks"]:
+                    links |= rd.cited_anchors(spelled((ROOT / files[slug]).read_text(encoding="utf-8")))
+                if links & blocked and not any(p.startswith(READ_TOOLS) and rd.TBD in p for p in e["prerequisites"]):
+                    found.append(e["id"])
+            return found
+        self.assertEqual(owed(LIVE["gamedays"]), sorted(READ_TOOLS_EXEMPT))
+        unmarked = copy.deepcopy(LIVE["gamedays"])
+        handoff = package(unmarked, "GD-1")["prerequisites"]
+        handoff[next(at for at, p in enumerate(handoff) if p.startswith(READ_TOOLS))] = READ_TOOLS
+        self.assertEqual(owed(unmarked), ["GD-1", *sorted(READ_TOOLS_EXEMPT)])
+        link = re.compile(r"\(README\.md#([a-z0-9-]+)\)")
+        for label, spelled in (("links behind ./", lambda text: link.sub(r"(./README.md#\1)", text)),
+                               ("links in angle brackets", lambda text: link.sub(r"(<README.md#\1>)", text)),
+                               ("links with a title", lambda text: link.sub(r'(README.md#\1 "a section")', text))):
+            with self.subTest(label):
+                self.assertEqual(owed(unmarked, spelled), ["GD-1", *sorted(READ_TOOLS_EXEMPT)])
+                self.assertEqual(owed(LIVE["gamedays"], spelled), sorted(READ_TOOLS_EXEMPT))
 
     def test_a_package_that_stops_or_restarts_hosts_carries_the_volume_guardrails_and_a_manual_restoration(self):
         for name in HOST_STOPPING:
@@ -4438,6 +5080,14 @@ class Gamedays(unittest.TestCase):
                 invalidators=["revision", "catalog", "guardrail"])),
             "GD-14's oracle reads the runbook index, and its items ['paging-route-drill-staging'] lack the runbook "
             "invalidator")
+
+        def reads_the_index(c):
+            package(c, "GD-9")["oracle"]["expected"] += f"; each page names its entry of the {rd.RUNBOOK_INDEX}"
+        self.assertNotIn("runbook", item(BASE, "census-full-staging")["invalidators"])
+        self.refused(BASE, "GD-9's oracle reads the runbook index, and its items ['census-full-staging'] lack the "
+                     "runbook invalidator", packages(reads_the_index))
+        bound = edited(lambda r: item(r, "census-full-staging")["invalidators"].append("runbook"))
+        self.assertIn("GD-9", rd.check(bound, packages(reads_the_index))["gamedays"])
 
     def test_a_package_item_is_invalidated_by_a_guardrail_and_by_the_manifest_of_its_profile(self):
         for name, package_id, label, owed in (
@@ -5870,21 +6520,16 @@ def built_judge():
     directory = tempfile.mkdtemp(prefix="readiness-tool-", dir=ROOT / "target")
     atexit.register(shutil.rmtree, directory, True)
     subprocess.run((*LAUNCHER, "--fresh-build", directory, rd.GAMEDAY_TOOL, "--help"), stdin=subprocess.DEVNULL,
-                   capture_output=True, check=True)
+                   capture_output=True, check=True,
+                   env={name: value for name, value in os.environ.items() if name != "BASH_ENV"})
     binary, = Path(directory).glob("*/debug/kestrike-tools")
     return ("sh", "-c", 'binary=$0 top=$1; shift 3; exec "$binary" "$top" "$@"', str(binary), str(ROOT))
 
 
-def launcher_image():
-    """The SHA-256 of the binary a shared start of `scripts/tool.sh` builds and starts:
-    `target/tools/<host>/debug/kestrike-tools`, with the host that `rustup show` names as its default. A rerun builds
+def built_image():
+    """The SHA-256 of the binary `built_judge` built for this test process. A rerun that starts the launcher builds
     the same sources in a directory of its own, and that build gives the same image."""
-    subprocess.run((*LAUNCHER, rd.GAMEDAY_TOOL, "--help"), stdin=subprocess.DEVNULL, capture_output=True,
-                   check=True)
-    shown = subprocess.run(("rustup", "show"), stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
-    host, = (line.removeprefix("Default host: ") for line in shown.stdout.splitlines()
-             if line.startswith("Default host: "))
-    return sha((ROOT / "target/tools" / host / "debug/kestrike-tools").read_bytes())
+    return sha(Path(built_judge()[3]).read_bytes())
 
 
 def evidence_copy(root, edit=None):
@@ -6020,7 +6665,7 @@ class Admission(unittest.TestCase):
 
     def test_the_judges_held_fixture_is_admitted_on_its_pinned_seal_and_its_rerun(self):
         items, shown = self.admitted(HELD_EVIDENCE, around=self.launcher)
-        self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], launcher_image())
+        self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], built_image())
         self.assertEqual(self.grades(items), {"VERIFIED"}, items)
         self.assertEqual({i["reason"] for i in items.values()}, {"GD-2 reads HELD"})
         self.assertEqual(shown["rerun"], {"seal_sha256": sha((HELD_EVIDENCE / "injection/collected.json").read_bytes()),
@@ -6126,7 +6771,7 @@ class Admission(unittest.TestCase):
         refusal = (f"the game-day judge refuses the evidence directory {str(wrong)!r}: notes.txt is no file of the "
                    "layout")
         self.assertTrue(all(i["reason"] == f"GD-2 reads HELD, but {refusal}" for i in items.values()), items)
-        self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], launcher_image())
+        self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], built_image())
         def oversized(directory):
             os.truncate(directory / "origin.jsonl", (64 << 20) + 1)
 
@@ -6159,15 +6804,36 @@ class Admission(unittest.TestCase):
             judged(record, ctx, {**inputs, "gamedays": [{**gd9, "seal_sha256": SEAL_PIN, "evidence": None}]}, results)
         judged(record, ctx, {**inputs, "gamedays": [{**gd2, "evidence": None}]}, results)
 
-    def stand_in(self, body):
-        """GAMEDAY_COMMAND patched to a new `sh` script that sets `record`, `catalog` and `profiles` from the paths its
-        arguments name, then runs `body`."""
+    def stand_in(self, body, shell="sh"):
+        """GAMEDAY_COMMAND patched to a new script that `shell` runs, which sets `record`, `catalog` and `profiles`
+        from the paths its arguments name, then runs `body`."""
         descriptor, name = tempfile.mkstemp(prefix="stand-in-", suffix=".sh", dir=self.root)
         os.close(descriptor)
         Path(name).write_text("for arg do\n  case $arg in\n    --record=*) record=${arg#--record=} ;;\n"
                               "    --catalog=*) catalog=${arg#--catalog=} ;;\n"
                               "    --profiles=*) profiles=${arg#--profiles=} ;;\n  esac\ndone\n" + body)
-        return mock.patch.object(rd, "GAMEDAY_COMMAND", ("sh", name))
+        return mock.patch.object(rd, "GAMEDAY_COMMAND", (shell, name))
+
+    @contextmanager
+    def piped_input(self):
+        """This process's standard input is the read end of a pipe inside the block, and what it was before after it,
+        so a child that inherits standard input reads a pipe wherever the self-test runs."""
+        read, write = os.pipe()
+        try:
+            kept = os.dup(0)
+        except OSError:
+            os.close(read)
+            os.close(write)
+            raise
+        os.dup2(read, 0)
+        os.set_inheritable(0, True)
+        try:
+            yield
+        finally:
+            os.dup2(kept, 0)
+            os.close(kept)
+            os.close(read)
+            os.close(write)
 
     @contextmanager
     def scratches(self):
@@ -6199,7 +6865,7 @@ class Admission(unittest.TestCase):
             self.gone(made, 1)
             held.write_text(json.dumps(held_record(True)))
             self.assertEqual(self.grades(items), {"VERIFIED"}, items)
-            self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], launcher_image())
+            self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], built_image())
             arms = {
                 "exit 2 with the tool's refusal line": (
                     f"printf 'sha256 {image}\\n'\necho \"gameday-judge: a refusal in the tool's words; no record "
@@ -6209,13 +6875,22 @@ class Admission(unittest.TestCase):
                     "refuses", "gameday-judge: the record stands", None),
                 "exit 0 with no record": ("echo 'the last line' >&2\nexit 0\n", "UNVERIFIED", "fails on",
                                           "exit 0: the last line", None),
-                "exit 1 with a record and an image line off its form": (
-                    f"cp '{held}' \"$record\"\nprintf 'sha256 {image.upper()}\\n'\nexit 1\n", "VERIFIED", None, None,
+                "exit 0 with a record and an image line off its form": (
+                    f"cp '{held}' \"$record\"\nprintf 'sha256 {image.upper()}\\n'\nexit 0\n", "VERIFIED", None, None,
                     None),
                 "exit 2 with an earlier refusal line before the last": (
                     "echo 'gameday-judge: an earlier sentence; no record written' >&2\n"
                     "echo 'gameday-judge: the last sentence; no record written' >&2\nexit 2\n", "UNVERIFIED", "refuses",
-                    "the last sentence", None),
+                    "an earlier sentence; no record written\ngameday-judge: the last sentence", None),
+                "exit 2 with a line ahead of a refusal of two lines": (
+                    "echo 'a line of the shell' >&2\nprintf 'gameday-judge: notes\\nold is no file; no record "
+                    "written\\n' >&2\nexit 2\n", "UNVERIFIED", "refuses", "notes\nold is no file", None),
+                "exit 2 with two lines and no line of the tool": (
+                    "echo 'the first line' >&2\necho 'the second line' >&2\nexit 2\n", "UNVERIFIED", "refuses",
+                    "the second line", None),
+                "exit 2 with a line of the tool over two lines and off the refusal's form": (
+                    "echo 'a line of the shell' >&2\nprintf 'gameday-judge: a record\\nmay stand\\n' >&2\nexit 2\n",
+                    "UNVERIFIED", "refuses", "gameday-judge: a record\nmay stand", None),
                 "exit 2 with a refusal that holds a line separator": (
                     "printf 'gameday-judge: notes\\342\\200\\250old is no file of the layout; no record written\\n' >&2\n"
                     "exit 2\n", "UNVERIFIED", "refuses", "notes\u2028old is no file of the layout", None),
@@ -6256,6 +6931,45 @@ class Admission(unittest.TestCase):
                 self.assertEqual(again, {"missing": f"the game-day judge {missing}", "image_sha256": printed})
                 self.gone(made, 1)
 
+    def test_a_record_is_admitted_only_at_the_exit_its_verdict_gives(self):
+        """The tool exits 0 on a HELD record and 1 on any other. The rerun's own records of the held fixture, HELD
+        under HOLDING's budgets and DISPROVEN under `passing()`'s, each at both exits: the pair the tool gives is
+        admitted, and the other is refused with the exit and the verdict and keeps the image digest."""
+        image = "34" * 32
+        for holding, verdict, given in ((True, "HELD", 0), (False, "DISPROVEN", 1), (True, "INCONCLUSIVE", 1)):
+            record = {**held_record(holding), "verdict": verdict} if verdict == "INCONCLUSIVE" else held_record(holding)
+            self.assertEqual(record["verdict"], verdict)
+            written = self.root / f"{verdict}.json"
+            written.write_text(json.dumps(record))
+            for code in (0, 1):
+                with self.subTest(verdict=verdict, code=code), self.scratches() as made, self.stand_in(
+                        f"printf 'sha256 {image}\\n'\ncp '{written}' \"$record\"\nexit {code}\n"):
+                    again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
+                    self.gone(made, 1)
+                    if code == given:
+                        self.assertEqual((again["record"], again["image_sha256"]), (record, image))
+                    else:
+                        self.assertEqual(again, {"missing": f"the game-day judge's exit {code} contradicts its "
+                                                            f"record's verdict {verdict}", "image_sha256": image})
+        held = self.root / "HELD.json"
+        items, shown = self.admitted(HELD_EVIDENCE, around=self.stand_in(f"cp '{held}' \"$record\"\nexit 1\n"))
+        self.assertEqual(self.grades(items), {"UNVERIFIED"}, items)
+        self.assertEqual(shown["rerun"]["refused"], "the game-day judge's exit 1 contradicts its record's verdict HELD")
+
+    def test_a_refusal_that_names_an_entry_with_a_line_feed_is_passed_on_whole(self):
+        """The tool's refusal of a stray entry quotes its name, so a name with a line feed spans two lines of
+        standard error. The control is a name with a space in the line feed's place."""
+        for at, name in enumerate(("notes\nold", "notes\ngameday-judge: old", "notes old")):
+            def stray(directory, name=name):
+                (directory / name).write_bytes(b"")
+
+            directory = evidence_copy(self.root / str(at), stray)
+            with self.subTest(name=name):
+                again = rd.rerun(str(directory), LIVE["gamedays"], LIVE["fis"])
+                self.assertEqual(again["missing"], f"the game-day judge refuses the evidence directory "
+                                 f"{str(directory)!r}: {name} is no file of the layout")
+                self.assertRegex(again["image_sha256"], "^[0-9a-f]{64}$")
+
     def test_the_rerun_names_its_files_in_a_directory_it_makes_and_removes(self):
         scratch, seen = self.root / "tmp", self.root / "seen"
         scratch.mkdir()
@@ -6264,7 +6978,8 @@ class Admission(unittest.TestCase):
                 f"{{ stat -c %a \"${{record%/*}}\" \"$2\"; ls -A \"$2\"; }} > '{seen}/modes'\n"
                 f"readlink /proc/self/fd/0 > '{seen}/input'\n"
                 f"cp \"$catalog\" '{seen}/catalog.json'\ncp \"$profiles\" '{seen}/profiles.json'\nexit 2\n")
-        with mock.patch.object(tempfile, "tempdir", str(scratch)), self.scratches() as made, self.stand_in(body):
+        with mock.patch.object(tempfile, "tempdir", str(scratch)), self.scratches() as made, self.stand_in(body), \
+                self.piped_input():
             again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], None)
             control = Path(tempfile.mkdtemp(prefix="control-"))
         arguments = (seen / "arguments").read_text().splitlines()
@@ -6318,14 +7033,42 @@ class Admission(unittest.TestCase):
                                 "image_sha256": None})
         self.gone(made, 2)
 
-    def test_a_startup_file_that_ends_the_shell_with_exit_126_gives_no_digest(self):
-        startup = self.root / "startup.sh"
-        image = "12" * 32
-        for code, printed in ((126, None), (2, image)):
-            startup.write_text(f"printf 'sha256 {image}\\n'\nexit {code}\n")
-            with self.subTest(code=code), mock.patch.dict(os.environ, {"BASH_ENV": str(startup)}), self.launcher:
-                again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
-            self.assertEqual(again["image_sha256"], printed, again)
+    def test_a_startup_file_named_by_bash_env_does_not_run_in_the_reruns_child(self):
+        """A stand-in judge that bash runs, under a BASH_ENV that names a startup file which leaves a mark, prints a
+        digest line and ends the shell with exit 2. The rerun's child runs the stand-in alone; the control starts the
+        same command with this process's environment, and the startup file's mark, digest line and exit stand."""
+        startup, mark, image = self.root / "startup.sh", self.root / "mark", "12" * 32
+        startup.write_text(f": > '{mark}'\nprintf 'sha256 {image}\\n'\nexit 2\n")
+        with self.stand_in("echo 'the stand-in ran' >&2\nexit 3\n", shell="bash"), \
+                mock.patch.dict(os.environ, {"BASH_ENV": str(startup)}):
+            again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
+            ran = mark.exists()
+            control = subprocess.run(rd.GAMEDAY_COMMAND, stdin=subprocess.DEVNULL, capture_output=True, check=False)
+        self.assertEqual(again, {"missing": f"the game-day judge fails on the evidence directory "
+                                            f"{str(HELD_EVIDENCE)!r}: exit 3: the stand-in ran", "image_sha256": None})
+        self.assertFalse(ran)
+        self.assertEqual((control.returncode, control.stdout, mark.exists()), (2, f"sha256 {image}\n".encode(), True))
+
+    def test_a_trace_of_the_launchers_shell_does_not_reach_the_refusal(self):
+        """A stand-in judge that bash runs, which passes its arguments to a command, as the launcher passes them to
+        the tool, and writes one refusal, under an exported SHELLOPTS of xtrace and an evidence directory whose name
+        holds a line feed and then the tool's prefix. The rerun's child takes no SHELLOPTS, so the refusal is the
+        stand-in's own line; the control starts the same command with this process's environment, and the shell's
+        trace of that argument puts a line with the prefix ahead of the stand-in's."""
+        evidence = self.root / "evidence\ngameday-judge: traced"
+        evidence.mkdir()
+        with self.stand_in(': "$@"\necho \'gameday-judge: the tool refuses; no record written\' >&2\nexit 2\n',
+                           shell="bash"), \
+                mock.patch.dict(os.environ, {"SHELLOPTS": "xtrace"}):
+            again = rd.rerun(str(evidence), LIVE["gamedays"], LIVE["fis"])
+            control = subprocess.run((*rd.GAMEDAY_COMMAND, f"--evidence={evidence}"), stdin=subprocess.DEVNULL,
+                                     capture_output=True, text=True, check=False)
+        self.assertEqual(again, {"missing": f"the game-day judge refuses the evidence directory {str(evidence)!r}: "
+                                            "the tool refuses", "image_sha256": None})
+        first = rd.REFUSAL_START.search(control.stderr)
+        self.assertEqual(control.returncode, 2, control.stderr)
+        self.assertTrue(first and control.stderr[first.start():].startswith("gameday-judge: traced"), control.stderr)
+        self.assertIn("\ngameday-judge: the tool refuses; no record written\n", control.stderr[first.start():])
 
     def test_a_rerun_starts_the_binary_of_its_own_build_and_not_the_one_under_target_tools(self):
         """A copy of the launcher in a scratch tree, with stand-ins for rustup, Cargo and rustc. The stand-in Cargo
@@ -6340,7 +7083,7 @@ class Admission(unittest.TestCase):
         def judge(path, image, verdict):
             record = json.dumps({"run_status": "COMPLETED", "verdict": verdict, "seal": {"sha256": "a seal"}})
             path.write_text("#!/bin/sh\nfor arg do\n  case $arg in --record=*) record=${arg#--record=} ;; esac\ndone\n"
-                            f"printf 'sha256 {image}\\n'\necho '{record}' > \"$record\"\n")
+                            f"printf 'sha256 {image}\\n'\necho '{record}' > \"$record\"\nexit 1\n")
             path.chmod(0o755)
 
         planted = top / "target/tools/stand-in/debug/kestrike-tools"
@@ -6365,7 +7108,7 @@ class Admission(unittest.TestCase):
             shared = subprocess.run((*launcher, rd.GAMEDAY_TOOL, f"--record={written}"), stdin=subprocess.DEVNULL,
                                     capture_output=True, check=False)
             again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
-        self.assertEqual((shared.returncode, shared.stdout, shared.stderr), (0, b"sha256 " + b"aa" * 32 + b"\n", b""))
+        self.assertEqual((shared.returncode, shared.stdout, shared.stderr), (1, b"sha256 " + b"aa" * 32 + b"\n", b""))
         self.assertEqual(json.loads(written.read_text())["verdict"], "the binary under target/tools")
         self.assertEqual((again["image_sha256"], again["record"]["verdict"]),
                          ("bb" * 32, "the binary this rerun built"))
@@ -7095,7 +7838,148 @@ class Command(unittest.TestCase):
                 self.assertEqual(rd.modified_files(Path(temp)), [], flag)
             with self.assertRaises(rd.Refusal) as caught:
                 rd.modified_files(Path(temp) / "absent")
-            self.assertIn("cannot be read", str(caught.exception))
+            self.assertIn("cannot be read: git status exited 128: ", str(caught.exception))
+            self.assertIn(str(Path(temp) / "absent"), str(caught.exception))
+            # Calling libc.signal directly leaves Python's recorded SIGCHLD handler unchanged. The kernel then
+            # discards git's exit status because SIG_IGN is the active SIGCHLD disposition.
+            tracked.write_text("edited again\n")
+            libc = ctypes.CDLL(None)
+            libc.signal.restype, libc.signal.argtypes = ctypes.c_void_p, (ctypes.c_int, ctypes.c_void_p)
+            self.assertEqual(rd.modified_files(Path(temp)), ["tracked.txt"])
+            undecodable = os.path.join(os.fsencode(temp), b"\xff")
+            Path(os.fsdecode(undecodable)).write_bytes(b"committed")
+            git("config", "core.quotePath", "false")
+            git("add", "--all")
+            git("commit", "--quiet", "-m", "a name off UTF-8")
+            Path(os.fsdecode(undecodable)).write_bytes(b"edited")
+            previous = signal.getsignal(signal.SIGCHLD)
+            libc.signal(signal.SIGCHLD, 1)
+            try:
+                with self.assertRaises(rd.Refusal) as caught:
+                    rd.modified_files(Path(temp))
+            finally:
+                signal.signal(signal.SIGCHLD, previous)
+            self.assertEqual(str(caught.exception), "the checkout's state cannot be read: the exit status of git "
+                             "status was lost")
+
+    def test_a_wait_that_raises_ends_the_git_child_before_the_error_goes_on(self):
+        """A stand-in git that closes its two streams and sleeps. An interrupt of the wait for it, and an interrupt of
+        the read of its streams, each end the child before the interrupt goes on."""
+        with tempfile.TemporaryDirectory(prefix="readiness-") as temp:
+            stand_in = Path(temp) / "git"
+            stand_in.write_text(f"#!/bin/sh\nexec {shutil.which('sleep')} 600 >/dev/null 2>&1\n")
+            stand_in.chmod(0o755)
+            started, calls, real_popen, real_wait = [], [], subprocess.Popen, os.waitpid
+
+            def popen(*args, **kwargs):
+                started.append(real_popen(*args, **kwargs))
+                return started[-1]
+
+            def waitpid(pid, options):
+                calls.append(pid)
+                if len(calls) == 1:
+                    raise KeyboardInterrupt
+                return real_wait(pid, options)
+
+            try:
+                with mock.patch.dict(os.environ, {"PATH": f"{temp}:{os.environ['PATH']}"}), \
+                        mock.patch.object(subprocess, "Popen", popen), mock.patch.object(os, "waitpid", waitpid), \
+                        self.assertRaises(KeyboardInterrupt):
+                    rd.modified_files(Path(temp))
+                child, = started
+                self.assertEqual((calls[0], child.returncode), (child.pid, -signal.SIGKILL))
+                with mock.patch.dict(os.environ, {"PATH": f"{temp}:{os.environ['PATH']}"}), \
+                        mock.patch.object(subprocess, "Popen", popen), \
+                        mock.patch.object(rd, "drained", side_effect=KeyboardInterrupt), \
+                        self.assertRaises(KeyboardInterrupt):
+                    rd.modified_files(Path(temp))
+                self.assertEqual([child.returncode for child in started], [-signal.SIGKILL] * 2)
+            finally:
+                for child in started:
+                    if child.returncode is None:
+                        child.kill()
+                        child.wait()
+
+    def test_a_checkout_is_read_under_a_file_size_limit_of_zero_bytes(self):
+        """A child of this case loads the script, sets the size limit of the files it and its children write to zero
+        bytes and reads a checkout: git's listing reaches it through pipes, so a clean checkout reads as clean, and
+        the same checkout with an edited file names that file."""
+        script = ("import importlib.util, json, resource, sys\nfrom pathlib import Path\n"
+                  "spec = importlib.util.spec_from_file_location('readiness', sys.argv[1])\n"
+                  "rd = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(rd)\n"
+                  "resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))\n"
+                  "print(json.dumps(rd.modified_files(Path(sys.argv[2]))))\n")
+        with tempfile.TemporaryDirectory(prefix="readiness-") as temp:
+            tracked = Path(temp) / "tracked.txt"
+            tracked.write_text("committed\n")
+            for args in (("init", "--quiet"), ("add", "tracked.txt"), ("commit", "--quiet", "-m", "one")):
+                subprocess.run(["git", "-C", temp, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                               capture_output=True, check=True)
+
+            def limited():
+                child = subprocess.run([sys.executable, "-c", script, str(ROOT / "scripts/readiness.py"), temp],
+                                       stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+                return child.returncode, child.stdout, child.stderr
+
+            self.assertEqual(limited(), (0, "[]\n", ""))
+            tracked.write_text("edited\n")
+            self.assertEqual(limited(), (0, '["tracked.txt"]\n', ""))
+
+    def test_a_process_that_git_leaves_holding_its_standard_error_is_not_waited_for(self):
+        """A stand-in git that starts a holder, prints one changed file for `status` and exits 0. The holder keeps the
+        stand-in's standard error open while a file of this case stands, for 30 seconds at most. The checkout is read
+        with the printed file inside ten seconds, and both holders still run then."""
+        with tempfile.TemporaryDirectory(prefix="readiness-") as temp:
+            stand_in, holder = Path(temp) / "git", Path(temp) / "git.holder"
+            live, started = Path(temp) / "git.holder.live", Path(temp) / "git.started"
+            holder.write_text("#!/bin/sh\nn=0\nwhile [ -e \"$0.live\" ] && [ $n -lt 300 ]; do\n"
+                              f"  {shutil.which('sleep')} 0.1\n  n=$((n + 1))\ndone\n")
+            stand_in.write_text("#!/bin/sh\n\"$0.holder\" >/dev/null &\necho $! >>\"$0.started\"\n"
+                                "case \" $* \" in *' status '*) printf ' M seen.txt\\n' ;; esac\n")
+            holder.chmod(0o755)
+            stand_in.chmod(0o755)
+            live.write_text("")
+            try:
+                began = time.monotonic()
+                with mock.patch.dict(os.environ, {"PATH": f"{temp}:{os.environ['PATH']}"}):
+                    listed = rd.modified_files(Path(temp))
+                took = time.monotonic() - began
+                holders = [int(pid) for pid in started.read_text().split()]
+                self.assertEqual((listed, len(holders)), (["seen.txt"], 2))
+                self.assertLess(took, 10)
+                for pid in holders:
+                    self.assertIsNone(os.kill(pid, 0), "a holder runs on behind the read")
+            finally:
+                live.unlink()
+
+    def test_a_tracked_name_that_is_no_utf8_is_read_as_git_writes_it(self):
+        """A checkout that tracks a file whose name is no UTF-8. Clean, it reads as clean. Edited, `git status` names
+        the file in its quoted form and, with `core.quotePath` off, by its bytes. Hidden by an index flag,
+        `git ls-files` names it by its bytes. A refusal passes git's standard error on with such a byte escaped."""
+        with tempfile.TemporaryDirectory(prefix="readiness-") as temp:
+            def git(*args):
+                subprocess.run(["git", "-C", temp, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                *args], capture_output=True, check=True)
+
+            name = os.fsdecode(b"caf\xe9.txt")
+            named = Path(temp) / name
+            named.write_bytes(b"committed\n")
+            git("init", "--quiet")
+            git("add", "--all")
+            git("commit", "--quiet", "-m", "one")
+            self.assertEqual(rd.modified_files(Path(temp)), [])
+            named.write_bytes(b"edited\n")
+            self.assertEqual(rd.modified_files(Path(temp)), ['"caf\\351.txt"'])
+            git("config", "core.quotePath", "false")
+            self.assertEqual(rd.modified_files(Path(temp)), [name])
+            git("commit", "--quiet", "-am", "two")
+            self.assertEqual(rd.modified_files(Path(temp)), [])
+            git("update-index", "--assume-unchanged", name)
+            self.assertEqual(rd.modified_files(Path(temp)), [name])
+            with self.assertRaises(rd.Refusal) as caught:
+                rd.modified_files(Path(temp) / os.fsdecode(b"absent\xff"))
+            self.assertIn("cannot be read: git status exited 128: ", str(caught.exception))
+            self.assertIn("absent\\xff", str(caught.exception))
 
     def test_judge_refuses_a_checkout_at_another_commit_than_the_inputs_revision(self):
         with tempfile.TemporaryDirectory(prefix="readiness-") as temp:

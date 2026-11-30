@@ -16,6 +16,10 @@ const EBS_MODEL: &str = "Amazon Elastic Block Store";
 pub(crate) const INSTANCE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
 /// 64 GiB of 512-byte blocks.
 pub(crate) const SECTORS: u64 = 1 << 27;
+/// SPDK's PCIe transport caps each command at 503 controller memory pages.
+/// The fixtures use 4,096-byte pages. A namespace's largest transfer is the
+/// smaller of this cap and the transfer MDTS admits.
+pub(crate) const PCIE_MAX_TRANSFER: u32 = 503 * 4096;
 
 /// The Identify fields a fixture sets beside its fixed firmware and version and its size.
 #[derive(Clone, Copy)]
@@ -31,9 +35,11 @@ pub(crate) struct Fields {
     /// ONCS, at controller bytes 520 and 521.
     pub(crate) oncs: u16,
     pub(crate) vwc: u8,
+    pub(crate) awun: u16,
     pub(crate) awupf: u16,
     pub(crate) nsfeat: u8,
     pub(crate) lbads: u8,
+    pub(crate) nawun: u16,
     pub(crate) nawupf: u16,
     pub(crate) nabo: u16,
     pub(crate) nabspf: u16,
@@ -53,9 +59,11 @@ pub(crate) const EBS: Fields = Fields {
     ctratt: 0,
     oncs: 0,
     vwc: 0,
+    awun: 0,
     awupf: 0,
     nsfeat: 0x12,
     lbads: 9,
+    nawun: 0,
     nawupf: 31,
     nabo: 0,
     nabspf: 31,
@@ -67,6 +75,14 @@ pub(crate) const EBS: Fields = Fields {
     },
 };
 
+/// An [`EBS`] volume that reports extended host IDs (CTRATT bit 0) and
+/// reservations (ONCS bit 5).
+pub(crate) const RESERVING_EBS: Fields = Fields {
+    ctratt: 1,
+    oncs: 1 << 5,
+    ..EBS
+};
+
 /// The `nvme` device at PCI ID `1d0f:cd01`.
 pub(crate) const NVME_CD01: Fields = Fields {
     vid: 0x1d0f,
@@ -76,9 +92,11 @@ pub(crate) const NVME_CD01: Fields = Fields {
     ctratt: 0,
     oncs: 0x4,
     vwc: 0,
+    awun: 0,
     awupf: 0,
     nsfeat: 0,
     lbads: 9,
+    nawun: 0,
     nawupf: 0,
     nabo: 0,
     nabspf: 0,
@@ -90,7 +108,8 @@ pub(crate) const NVME_CD01: Fields = Fields {
     },
 };
 
-/// The `hdd` device at PCI ID `1d0f:cd02`.
+/// The `hdd` device at PCI ID `1d0f:cd02`. MDTS 9 admits 2,097,152 bytes;
+/// the namespace maximum is [`PCIE_MAX_TRANSFER`], the smaller of the two.
 pub(crate) const HDD_CD02: Fields = Fields {
     vid: 0x1d0f,
     serial: "AWS1F2E3D4C5B6A79802",
@@ -99,17 +118,19 @@ pub(crate) const HDD_CD02: Fields = Fields {
     ctratt: 0,
     oncs: 0,
     vwc: 1,
+    awun: 0,
     awupf: 0,
     nsfeat: 0,
     lbads: 9,
+    nawun: 0,
     nawupf: 0,
     nabo: 0,
     nabspf: 0,
     vendor: None,
     limits: TransferLimits {
-        namespace_max: 2_097_152,
+        namespace_max: PCIE_MAX_TRANSFER,
         boundary: 0,
-        command: 2_097_152,
+        command: 262_144,
     },
 };
 
@@ -123,9 +144,11 @@ pub(crate) const HDD_8061: Fields = Fields {
     ctratt: 0,
     oncs: 0,
     vwc: 0,
+    awun: 0,
     awupf: 0,
     nsfeat: 0x12,
     lbads: 9,
+    nawun: 31,
     nawupf: 31,
     nabo: 0,
     nabspf: 31,
@@ -142,8 +165,14 @@ fn put(page: &mut [u8; IDENTIFY_LEN], at: usize, bytes: &[u8]) {
 }
 
 fn padded(text: &str, width: usize) -> Vec<u8> {
+    assert!(text.len() <= width, "{text:?} exceeds {width} bytes");
     let mut field = text.as_bytes().to_vec();
     field.resize(width, b' ');
+    assert_eq!(
+        super::identify::identify_text(&field).as_deref(),
+        Ok(text),
+        "{text:?} does not round-trip"
+    );
     field
 }
 
@@ -165,6 +194,7 @@ pub(crate) fn facts_sized(fields: Fields, sectors: u64) -> AttachFacts {
     put(&mut c, 96, &fields.ctratt.to_le_bytes());
     put(&mut c, 520, &fields.oncs.to_le_bytes());
     c[525] = fields.vwc;
+    put(&mut c, 526, &fields.awun.to_le_bytes());
     put(&mut c, 528, &fields.awupf.to_le_bytes());
     let sector_size = 1u32 << fields.lbads;
     let sectors = sectors * 512 / u64::from(sector_size);
@@ -172,6 +202,7 @@ pub(crate) fn facts_sized(fields: Fields, sectors: u64) -> AttachFacts {
     put(&mut n, 0, &sectors.to_le_bytes());
     put(&mut n, 8, &sectors.to_le_bytes());
     n[24] = fields.nsfeat;
+    put(&mut n, 34, &fields.nawun.to_le_bytes());
     put(&mut n, 36, &fields.nawupf.to_le_bytes());
     put(&mut n, 42, &fields.nabo.to_le_bytes());
     put(&mut n, 44, &fields.nabspf.to_le_bytes());

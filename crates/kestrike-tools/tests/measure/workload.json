@@ -1,0 +1,33 @@
+{
+  "kind": "made",
+  "inputs": [
+    {"path": "crates/kestrike-tools/src/measure/mod.rs", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
+    {"path": "crates/kestrike-tools/src/measure/reader.rs", "sha256": "2222222222222222222222222222222222222222222222222222222222222222"},
+    {"path": "crates/kestrike-tools/src/measure/sha256.rs", "sha256": "3333333333333333333333333333333333333333333333333333333333333333"},
+    {"path": "crates/kestrike-tools/src/measure/tape.rs", "sha256": "4444444444444444444444444444444444444444444444444444444444444444"},
+    {"path": "crates/kestrike-tools/src/measure/workload.rs", "sha256": "5555555555555555555555555555555555555555555555555555555555555555"},
+    {"path": "crates/kestrike-tools/src/tools/measure_tape.rs", "sha256": "6666666666666666666666666666666666666666666666666666666666666666"}
+  ],
+  "sizes": {
+    "object_bytes": [4096, 1048576],
+    "metadata_bytes": [64, 256],
+    "weights": [0, 1],
+    "large_object_bytes": 1048576,
+    "volume_gib": 1,
+    "population_objects": 8,
+    "keys": "uniform"
+  },
+  "rates": {
+    "concurrency": 2,
+    "requests_per_second": 3,
+    "miss_share": 0.25,
+    "raw_flush": false
+  },
+  "durations": {
+    "steady_s": 2,
+    "saturation_s": 1,
+    "restart_span_s": 3,
+    "refill_cap_s": 60
+  },
+  "seeds": [6, 5]
+}

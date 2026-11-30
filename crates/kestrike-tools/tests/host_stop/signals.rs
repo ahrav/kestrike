@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kestrike_tools::host_stop::{
-    Call, DELIVERED, Ended, Interrupted, Record, Signal, install, launch,
+    Call, DELIVERED, Ended, Interrupted, Record, Signal, install, install_each, launch,
 };
 
 use super::launch::Standin;
@@ -294,4 +294,120 @@ fn an_ignored_sigchld_refuses_the_call_before_any_child_starts() {
     .output()
     .expect("the window starts");
     passed("chld", &output);
+}
+
+const EACH_IGNORED_CASE: &str = "host_stop::signals::install_each_catches_an_ignored_sigterm_and_sigint_and_leaves_an_unnamed_signal_ignored";
+
+fn each_ignored(place: &Path) {
+    let own = || fs::read_to_string("/proc/self/status").expect("the status reads");
+    let named = bit(Signal::Terminate) | bit(Signal::Interrupt);
+    let ignored = mask(&own(), "SigIgn:");
+    assert_eq!(
+        ignored & (named | bit(Signal::Hangup)),
+        named | bit(Signal::Hangup),
+        "the window starts with SIGTERM, SIGINT and SIGHUP ignored"
+    );
+    install_each(&DELIVERED, &[Signal::Terminate, Signal::Interrupt])
+        .expect("the handlers install");
+    let status = own();
+    let (caught, ignored) = (mask(&status, "SigCgt:"), mask(&status, "SigIgn:"));
+    assert_eq!(caught & named, named, "each named signal gets the handler");
+    assert_eq!(ignored & named, 0, "and is no longer ignored");
+    assert_eq!(
+        caught & bit(Signal::Hangup),
+        0,
+        "an unnamed signal gets none"
+    );
+    assert_ne!(ignored & bit(Signal::Hangup), 0, "and stays ignored");
+    let mut record = Record::new(&DELIVERED);
+    for (signal, name) in [(Signal::Interrupt, "INT"), (Signal::Terminate, "TERM")] {
+        signal_self(name);
+        assert_eq!(
+            stored_within(MARKER_LIMIT),
+            Some(signal),
+            "{signal:?} reaches the record"
+        );
+        record.arm();
+        assert_eq!(record.read(), Err(Interrupted(signal)));
+    }
+    signal_self("HUP");
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        DELIVERED.stored(),
+        None,
+        "an ignored SIGHUP reaches nothing"
+    );
+    fs::write(place.join("done"), b"").expect("the window records its end");
+}
+
+#[test]
+fn install_each_catches_an_ignored_sigterm_and_sigint_and_leaves_an_unnamed_signal_ignored() {
+    if let Some((_, place)) = window() {
+        each_ignored(Path::new(&place));
+        return;
+    }
+    let scratch = super::Scratch::new("signals-each-ignored");
+    let output = start_window(
+        EACH_IGNORED_CASE,
+        "each-ignored",
+        &scratch.0,
+        "trap '' TERM INT HUP;",
+    )
+    .output()
+    .expect("the window starts");
+    passed("each-ignored", &output);
+    assert!(scratch.0.join("done").exists(), "the window ran its checks");
+}
+
+const EACH_BLOCKED_CASE: &str = "host_stop::signals::install_each_unblocks_a_named_signal_so_one_pending_under_an_inherited_block_reaches_the_record";
+
+fn each_blocked(place: &Path) {
+    let own = || fs::read_to_string("/proc/self/status").expect("the status reads");
+    let thread = || fs::read_to_string("/proc/thread-self/status").expect("the status reads");
+    assert_ne!(
+        mask(&thread(), "SigBlk:") & bit(Signal::Terminate),
+        0,
+        "TERM starts blocked"
+    );
+    signal_self("TERM");
+    assert_ne!(
+        mask(&own(), "ShdPnd:") & bit(Signal::Terminate),
+        0,
+        "TERM waits"
+    );
+    assert_eq!(DELIVERED.stored(), None);
+    install_each(&DELIVERED, &[Signal::Terminate, Signal::Interrupt])
+        .expect("the handlers install");
+    assert_eq!(
+        mask(&thread(), "SigBlk:") & bit(Signal::Terminate),
+        0,
+        "the inherited block is lifted"
+    );
+    assert_eq!(
+        stored_within(MARKER_LIMIT),
+        Some(Signal::Terminate),
+        "the pending TERM reaches the record"
+    );
+    fs::write(place.join("done"), b"").expect("the window records its end");
+}
+
+#[test]
+fn install_each_unblocks_a_named_signal_so_one_pending_under_an_inherited_block_reaches_the_record()
+{
+    if let Some((_, place)) = window() {
+        each_blocked(Path::new(&place));
+        return;
+    }
+    let scratch = super::Scratch::new("signals-each-blocked");
+    let output = start_window_with(
+        EACH_BLOCKED_CASE,
+        "each-blocked",
+        &scratch.0,
+        "",
+        &["--block-signal=TERM"],
+    )
+    .output()
+    .expect("the window starts");
+    passed("each-blocked", &output);
+    assert!(scratch.0.join("done").exists(), "the window ran its checks");
 }

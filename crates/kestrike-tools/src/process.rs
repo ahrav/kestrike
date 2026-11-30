@@ -22,8 +22,8 @@ use std::io::{self, Read};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -898,78 +898,204 @@ pub(crate) fn captured(
     }
 }
 
-/// `captured_within` drains the child's stdout and stderr while polling for child exit and completion of
-/// both reader threads, against a deadline `limit` after entry on the monotonic clock, or none where that
-/// sum overflows. On expiry or a signal recorded in `interrupt`, it sends SIGKILL to the unreaped child's
-/// PID and, if the kill succeeds, waits with no bound to reap it. Once a poll has reaped the child, expiry
-/// or the signal detaches the unfinished readers. `None` is expiry. The kill by PID is sound only while
-/// the caller retains exclusive reaping rights for `child`, and SIGCHLD uses the default disposition or a
-/// handler, with `SA_NOCLDWAIT` clear.
+type Drained = (Vec<u8>, Option<Instant>);
+
+type Slot = Arc<Mutex<Option<io::Result<Drained>>>>;
+
+struct Readers {
+    out: Slot,
+    err: Slot,
+    abandoned: Arc<AtomicBool>,
+}
+
+impl Readers {
+    /// `of` starts one reader thread for the child's stdout and then one for its stderr.
+    ///
+    /// # Errors
+    ///
+    /// `of` returns the thread-start error. If the stderr thread fails to start, `of` also sets
+    /// `abandoned` for the stdout reader.
+    fn of(child: &mut Child) -> io::Result<Self> {
+        let abandoned = Arc::new(AtomicBool::new(false));
+        let started = abandonable(child.stdout.take(), &abandoned)
+            .and_then(|out| Ok((out, abandonable(child.stderr.take(), &abandoned)?)));
+        match started {
+            Ok((out, err)) => Ok(Self {
+                out,
+                err,
+                abandoned,
+            }),
+            Err(error) => {
+                abandoned.store(true, Ordering::SeqCst);
+                Err(error)
+            }
+        }
+    }
+}
+
+/// `taken` moves a reader's result from `slot` into `held` when `held` is empty. If the lock is busy,
+/// `taken` returns immediately and the caller retries on the next turn.
+///
+/// Invariant: an empty slot with a count of 1, both read under the slot's lock, belongs to a reader
+/// that stores nothing. A reader stores its result under the lock and only then drops its handle. So
+/// `taken` finds any result the reader stored before `taken` acquired the lock, and a reader that has
+/// yet to store still holds its handle and keeps the count at 2. An empty slot with a count of 1
+/// therefore indicates a reader thread that unwound before storing a result. In that case, `taken`
+/// sets `held` to `Some(Err(io::Error::other("a reader thread ended without a result")))`. A slot
+/// built for an absent stream holds its result from the start.
+fn taken(held: &mut Option<io::Result<Drained>>, slot: &Slot) {
+    if held.is_some() {
+        return;
+    }
+    let mut stored = match slot.try_lock() {
+        Ok(stored) => stored,
+        Err(TryLockError::Poisoned(stored)) => stored.into_inner(),
+        Err(TryLockError::WouldBlock) => return,
+    };
+    *held = stored.take().or_else(|| {
+        (Arc::strong_count(slot) == 1)
+            .then(|| Err(io::Error::other("a reader thread ended without a result")))
+    });
+}
+
+/// `captured_within` reads the child's stdout and stderr on two threads and polls the child against a
+/// deadline `limit` after entry on the monotonic clock. If that sum overflows, only a finished child
+/// with both readers returned, a recorded signal or a failed poll ends the capture. Each reader stores
+/// its bytes with a sample of `Instant::now()` taken once a read returns 0 bytes. The sample follows
+/// the read and the store follows the sample, so a reader delayed between the read and the sample
+/// counts an end that arrived just inside the deadline as late, and a reader delayed between the sample
+/// and the store gives the limit where the last turn's look comes ahead of the store. A reader with no
+/// sample is one whose stream the child was started without; it counts as inside the deadline. Each
+/// turn caps its pause at [`POLL`] and at the time remaining, so the next turn may run after the
+/// deadline. A turn reads the clock, looks at the readers, polls a child it has not yet reaped, looks
+/// at the readers once more, and applies the first of these rules that holds:
+///
+/// 1. A failed poll of the child returns the poll's error at once and sets `abandoned` for both
+///    readers. It sends the child no signal and waits for nothing, so the child stays unreaped, may
+///    run on, and its exit status is unknown.
+/// 2. A signal recorded in `interrupt` returns the outer `Err`.
+/// 3. With both readers returned and the child reaped, the turn returns a reader's error if one
+///    reader gave an error, whatever the samples and the clock read. Else it returns the output when
+///    each reader's sample is at or before the deadline, and `None` when one is later. A turn after
+///    the deadline can still return output if it observes the child's exit and both reader samples
+///    meet the deadline; the look behind the poll makes that hold for a result stored while the turn
+///    polled.
+/// 4. A turn whose clock reading is at or after the deadline returns `None`.
+///
+/// Rules 2 and 4 send SIGKILL to a child that is still unreaped and wait without bound to reap it, and
+/// they detach a reader whose stream a descendant holds. The kill by PID is sound only while the caller
+/// retains exclusive reaping rights for `child`, and SIGCHLD uses the default disposition or a handler,
+/// with `SA_NOCLDWAIT` clear.
 ///
 /// # Errors
 ///
 /// The outer `Err` reports a recorded signal. The inner `Err` reports a failed start of a reader thread,
-/// read, join, kill or wait; a kill or wait failure takes precedence over a recorded signal. If a reader
-/// thread cannot start, `captured_within` calls `killed` and returns its error in preference to the
-/// start's. After a failed poll the child's state is unknown: the function returns the poll's error at
-/// once, and the child may continue running.
+/// read, kill or wait, or a reader thread that ended without storing a result; a kill or wait failure
+/// takes precedence over a recorded signal. If a reader thread cannot start, `captured_within` calls
+/// `killed` and returns its error in preference to the start's. On poll failure, `captured_within`
+/// returns the poll error and leaves any recorded signal in `interrupt` for the caller.
 pub(crate) fn captured_within(
     mut child: Child,
     limit: Duration,
     interrupt: &Interrupt,
 ) -> Result<io::Result<Option<Output>>, Interrupted> {
+    captured_from(&mut child, limit, interrupt)
+}
+
+/// `captured_from` is [`captured_within`] on a child its caller keeps, so the caller can end a child
+/// that the capture left unreaped behind a failed poll.
+pub(crate) fn captured_from(
+    child: &mut Child,
+    limit: Duration,
+    interrupt: &Interrupt,
+) -> Result<io::Result<Option<Output>>, Interrupted> {
     let cutoff = Instant::now().checked_add(limit);
-    let abandoned = Arc::new(AtomicBool::new(false));
-    let abandon = || abandoned.store(true, Ordering::SeqCst);
-    let readers = abandonable(child.stdout.take(), &abandoned)
-        .and_then(|out| Ok((out, abandonable(child.stderr.take(), &abandoned)?)));
-    let (out, err) = match readers {
+    let readers = match Readers::of(child) {
         Ok(readers) => readers,
-        Err(error) => {
-            abandon();
-            return Ok(killed(&mut child).and(Err(error)));
-        }
+        Err(error) => return Ok(killed(child).and(Err(error))),
     };
+    let mut poll = |child: &mut Child| child.try_wait();
+    turns(
+        child,
+        readers,
+        cutoff,
+        interrupt,
+        &mut poll,
+        &Instant::now,
+        &thread::sleep,
+    )
+}
+
+/// `poll` must reap `child` whenever it returns a status. `now`, `cutoff` and the readers' instants
+/// must come from one clock.
+fn turns(
+    child: &mut Child,
+    readers: Readers,
+    cutoff: Option<Instant>,
+    interrupt: &Interrupt,
+    poll: &mut dyn FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,
+    now: &dyn Fn() -> Instant,
+    sleep: &dyn Fn(Duration),
+) -> Result<io::Result<Option<Output>>, Interrupted> {
+    let Readers {
+        out,
+        err,
+        abandoned,
+    } = readers;
+    let stopped = |child: &mut Child, reaped: bool| {
+        abandoned.store(true, Ordering::SeqCst);
+        if reaped { Ok(()) } else { killed(child) }
+    };
+    let (mut stdout, mut stderr) = (None, None);
     let mut status = None;
     let mut pause = FIRST_PAUSE;
     loop {
+        let left = cutoff.map(|cutoff| cutoff.saturating_duration_since(now()));
+        taken(&mut stdout, &out);
+        taken(&mut stderr, &err);
         if status.is_none() {
-            match child.try_wait() {
+            match poll(child) {
                 Ok(exited) => status = exited,
                 Err(error) => {
-                    abandon();
+                    abandoned.store(true, Ordering::SeqCst);
                     return Ok(Err(error));
                 }
             }
         }
-        let finished = status.is_some() && out.is_finished() && err.is_finished();
-        let stop = interrupt.check();
-        let left = cutoff.map(|cutoff| cutoff.saturating_duration_since(Instant::now()));
-        if stop.is_err() || left == Some(Duration::ZERO) {
-            abandon();
-            if status.is_none()
-                && let Err(error) = killed(&mut child)
-            {
-                return Ok(Err(error));
-            }
-            return stop.map(|()| Ok(None));
-        }
-        if let Some(status) = status.filter(|_| finished) {
-            let join = |reader: JoinHandle<io::Result<Vec<u8>>>| {
-                reader
-                    .join()
-                    .unwrap_or_else(|_| Err(io::Error::other("a reader thread panicked")))
+        taken(&mut stdout, &out);
+        taken(&mut stderr, &err);
+        if let Err(stop) = interrupt.check() {
+            return match stopped(child, status.is_some()) {
+                Ok(()) => Err(stop),
+                Err(error) => Ok(Err(error)),
             };
-            let output = join(out).and_then(|stdout| Ok((stdout, join(err)?)));
-            return Ok(output.map(|(stdout, stderr)| {
-                Some(Output {
-                    status,
-                    stdout,
-                    stderr,
-                })
-            }));
         }
-        thread::sleep(left.map_or(pause, |left| pause.min(left)));
+        match (status, stdout.take(), stderr.take()) {
+            (Some(status), Some(first), Some(second)) => {
+                let drained = first.and_then(|stdout| Ok((stdout, second?)));
+                return Ok(drained.map(|((stdout, first), (stderr, second))| {
+                    let late = first
+                        .max(second)
+                        .zip(cutoff)
+                        .is_some_and(|(ended, cutoff)| ended > cutoff);
+                    (!late).then_some(Output {
+                        status,
+                        stdout,
+                        stderr,
+                    })
+                }));
+            }
+            (_, first, second) => (stdout, stderr) = (first, second),
+        }
+        if left == Some(Duration::ZERO) {
+            return Ok(stopped(child, status.is_some()).map(|()| None));
+        }
+        let rest = cutoff.map_or(pause, |cutoff| {
+            pause.min(cutoff.saturating_duration_since(now()))
+        });
+        if !rest.is_zero() {
+            sleep(rest);
+        }
         pause = (pause * 2).min(POLL);
     }
 }
@@ -977,29 +1103,43 @@ pub(crate) fn captured_within(
 fn abandonable(
     stream: Option<impl Read + Send + 'static>,
     abandoned: &Arc<AtomicBool>,
-) -> io::Result<JoinHandle<io::Result<Vec<u8>>>> {
+) -> io::Result<Slot> {
+    let Some(stream) = stream else {
+        return Ok(Arc::new(Mutex::new(Some(Ok((Vec::new(), None))))));
+    };
     let abandoned = Arc::clone(abandoned);
+    let slot = Slot::default();
+    let stored = Arc::clone(&slot);
     thread::Builder::new().spawn(move || {
-        let mut bytes = Vec::new();
-        let Some(mut stream) = stream else {
-            return Ok(bytes);
+        let mut stream = stream;
+        let drained = drained(&mut stream, &abandoned);
+        // The reader stores its result under the slot's lock and drops `stored`, its handle of the
+        // slot, when this closure ends, behind the store. `taken` rests on that order.
+        *stored.lock().unwrap_or_else(PoisonError::into_inner) = Some(drained);
+    })?;
+    Ok(slot)
+}
+
+/// `drained` reads `stream` to its end and returns its bytes with the clock's reading behind the read
+/// that found the end. A read that returns once `abandoned` holds ends the reader with no bytes and no
+/// reading. The caller closes the stream after storing the result.
+fn drained(stream: &mut impl Read, abandoned: &AtomicBool) -> io::Result<Drained> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 8192];
+    loop {
+        let count = match stream.read(&mut chunk) {
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
         };
-        let mut chunk = [0; 8192];
-        loop {
-            let count = match stream.read(&mut chunk) {
-                Ok(count) => count,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
-            };
-            if abandoned.load(Ordering::SeqCst) {
-                return Ok(Vec::new());
-            }
-            if count == 0 {
-                return Ok(bytes);
-            }
-            bytes.extend_from_slice(&chunk[..count]);
+        if abandoned.load(Ordering::SeqCst) {
+            return Ok((Vec::new(), None));
         }
-    })
+        if count == 0 {
+            return Ok((bytes, Some(Instant::now())));
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
 }
 
 /// `killed` sends SIGKILL to the unreaped `child` and waits for it with no bound; until that wait reaps

@@ -31,10 +31,9 @@ use std::path::{Component, Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use super::changes::{Changes, Pass};
-use super::host::{Host, device_number, serial_of, volume_id_of};
+use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::walk::Node;
-use crate::failover::identity::is_volume;
 
 /// The EBS controller's PCI vendor and device.
 const EBS_PCI: (u16, u16) = (0x1d0f, 0x8061);
@@ -311,7 +310,7 @@ impl Host {
         let volume_serial = serial_of(device.volume).ok_or(IdentityError::VolumeId)?;
         // A stated serial identifies the controller, so resolution validates
         // the volume ID as a cache name.
-        if device.serial.is_some() && !volume_id_of(device.volume).is_some_and(|v| is_volume(&v)) {
+        if device.serial.is_some() && !is_cache_volume(device.volume) {
             return Err(IdentityError::VolumeId);
         }
         let serial = match device.serial {
@@ -456,7 +455,8 @@ impl Host {
     /// `Unverifiable("mounts")` when the mount table, read first, is
     /// unreadable. Every entry under `proc` or `sys` named below is
     /// unreadable where a mount of that table [covers](Self::shown) it,
-    /// and so are the host's last task ID and uptime, which the walk reads
+    /// and so are the host's last task ID, its uptime and its count of the
+    /// tasks it has entered in the process table, which the walk reads
     /// (`"processes"`).
     /// `Unverifiable` when the namespace's sysfs device number (`"dev"`)
     /// is missing or not `major:minor`, when the partition
@@ -657,10 +657,11 @@ impl Host {
             let (passed_through, passthrough_watch) =
                 self.passed_through(namespace, &mounts, &changes)?;
             // The ring pass judges a count without slot lines by the
-            // kernel's release, and the walk judges the processes it may
-            // have missed by the host's last task ID and uptime, so one of
-            // them under a mount is no evidence.
-            let walked = ["sys/kernel/osrelease", "loadavg", "uptime"];
+            // kernel's release, and the walk judges the tasks it may have
+            // missed by the host's last task ID, its uptime and its count of
+            // the tasks it has entered in the process table, so one of them
+            // under a mount is no evidence.
+            let walked = ["sys/kernel/osrelease", "loadavg", "uptime", "stat"];
             if self.process_covered(&mounts)
                 || (walked.iter()).any(|read| self.shown(&mounts, &self.proc.join(read)).is_err())
             {
@@ -1091,9 +1092,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when the reports of `changes` cannot be read, when
-    /// an
-    /// entry was reported in every pass, or as
+    /// `Unverifiable("targets")` when the reports of `changes` cannot be read,
+    /// when the kernel does not tell whether a directory a pass found absent
+    /// is absent now, when an entry was reported in every pass, or as
     /// [`target_backing_pass`](Self::target_backing_pass) refuses.
     fn target_backing_files<'a>(
         &self,
@@ -1228,9 +1229,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("gadgets")` when the reports of `changes` cannot be read, when
-    /// a
-    /// change was reported in every pass, or as
+    /// `Unverifiable("gadgets")` when the reports of `changes` cannot be read,
+    /// when the kernel does not tell whether a directory a pass found absent
+    /// is absent now, when a change was reported in every pass, or as
     /// [`gadget_lun_pass`](Self::gadget_lun_pass) refuses.
     fn gadget_lun_files<'a>(
         &self,
@@ -1367,9 +1368,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when the reports of `changes` cannot be read, when
-    /// a
-    /// change was reported in every pass, or as
+    /// `Unverifiable("targets")` when the reports of `changes` cannot be read,
+    /// when the kernel does not tell whether a directory a pass found absent
+    /// is absent now, when a change was reported in every pass, or as
     /// [`target_pass`](Self::target_pass) refuses.
     fn target_device_paths<'a>(
         &self,
@@ -1584,8 +1585,13 @@ impl Host {
     ///
     /// An error when the table cannot be read.
     pub(super) fn mount_table(&self) -> io::Result<String> {
-        Self::read(&self.proc.join("self/mounts"))
-            .ok_or_else(|| io::Error::other("the mount table is unreadable"))
+        let table = File::open(self.proc.join("self/mounts"))
+            .and_then(|table| Self::fitting(table, MOUNT_TABLE_BYTES))
+            .map_err(|_| io::Error::other("the mount table is unreadable"))?;
+        let table = table.ok_or_else(|| {
+            io::Error::other(format!("the mount table exceeds {MOUNT_TABLE_BYTES} bytes"))
+        })?;
+        Ok(table.trim().to_owned())
     }
 
     /// `entry`, a file or directory under [`proc`](Self::proc) or
@@ -2037,8 +2043,9 @@ impl Host {
     ///
     /// `Unverifiable("heartbeats")` when a `configfs` mount's directory is a
     /// malformed escape or lies outside UTF-8, when the reports of
-    /// `changes` cannot be read, when a change was reported in every pass,
-    /// or as
+    /// `changes` cannot be read, when the kernel does not tell whether a
+    /// directory a pass found absent is absent now, when a change was
+    /// reported in every pass, or as
     /// [`heartbeat_devices_under`](Self::heartbeat_devices_under) refuses.
     fn heartbeat_devices<'a>(
         &self,

@@ -3,7 +3,9 @@
 use super::super::acceptance::AcceptedIdentity;
 use super::super::disk::{QuiesceStatus, RefusalReason};
 use super::certify::disable_proven;
-use super::checks::{IdentityPart, disconnect_outcome, identity_matches, refusal_for};
+use super::checks::{
+    IdentityPart, disconnect_outcome, identity_matches, namespace_listed, refusal_for,
+};
 use super::disk::SpdkConfig;
 
 fn field<const N: usize>(text: &str, pad: u8) -> [i8; N] {
@@ -69,9 +71,74 @@ fn identity_needs_the_serial_model_and_pci_identity_of_the_recorded_volume() {
             }),
         ),
         (
+            "another PCI vendor with the recorded device ID",
+            identity_matches(&serial, &model, Some((0x144d, 0x8061)), &expected),
+            Err(IdentityPart::Pci {
+                read: Some((0x144d, 0x8061)),
+            }),
+        ),
+        (
             "an unreadable PCI pair",
             identity_matches(&serial, &model, None, &expected),
             Err(IdentityPart::Pci { read: None }),
+        ),
+        (
+            "a serial that differs from the recorded serial in letter case alone",
+            identity_matches(&field::<20>("VOL0ABC", b' '), &model, PCI, &expected),
+            serial_read("VOL0ABC"),
+        ),
+        (
+            "a serial that the recorded serial starts",
+            identity_matches(&field::<20>("vol0abcd", b' '), &model, PCI, &expected),
+            serial_read("vol0abcd"),
+        ),
+        (
+            "a serial that starts the recorded serial",
+            identity_matches(&field::<20>("vol0ab", b' '), &model, PCI, &expected),
+            serial_read("vol0ab"),
+        ),
+        (
+            "a model that the recorded model starts",
+            identity_matches(
+                &serial,
+                &field::<40>("Amazon Elastic Block Store 2", b' '),
+                PCI,
+                &expected,
+            ),
+            Err(IdentityPart::Model {
+                read: Some("Amazon Elastic Block Store 2".to_owned()),
+            }),
+        ),
+        (
+            "a model that starts the recorded model",
+            identity_matches(
+                &serial,
+                &field::<40>("Amazon Elastic Block", b' '),
+                PCI,
+                &expected,
+            ),
+            Err(IdentityPart::Model {
+                read: Some("Amazon Elastic Block".to_owned()),
+            }),
+        ),
+        (
+            "a model that differs from the recorded model in letter case alone",
+            identity_matches(
+                &serial,
+                &field::<40>("amazon elastic block store", b' '),
+                PCI,
+                &expected,
+            ),
+            Err(IdentityPart::Model {
+                read: Some("amazon elastic block store".to_owned()),
+            }),
+        ),
+        (
+            "the PCI pair with its vendor and device swapped",
+            identity_matches(&serial, &model, Some((0x8061, 0x1d0f)), &expected),
+            Err(IdentityPart::Pci {
+                read: Some((0x8061, 0x1d0f)),
+            }),
         ),
         (
             "a leading space is part of the reported serial",
@@ -114,6 +181,43 @@ fn identity_needs_the_serial_model_and_pci_identity_of_the_recorded_volume() {
     for (name, outcome, want) in cases {
         assert_eq!(outcome, want, "{name}");
     }
+}
+
+#[test]
+fn only_an_id_of_the_active_namespace_list_is_listed() {
+    let list = |ids: &'static [u32]| {
+        move |id: u32| {
+            let at = ids.iter().position(|&listed| listed == id).unwrap();
+            ids.get(at + 1).copied().unwrap_or(0)
+        }
+    };
+    let active: &'static [u32] = &[1, 3, 4];
+    let cases = [
+        ("the first active ID", 1, true),
+        ("an active ID after the first", 3, true),
+        ("the last active ID", 4, true),
+        ("an inactive ID between active ones", 2, false),
+        ("an ID past the last active one", 5, false),
+        ("ID 0", 0, false),
+    ];
+    for (name, nsid, want) in cases {
+        assert_eq!(
+            namespace_listed(nsid, active[0], list(active)),
+            want,
+            "{name}"
+        );
+    }
+    assert!(!namespace_listed(1, 0, list(active)), "an empty list");
+    assert!(
+        !namespace_listed(0, 0, list(active)),
+        "ID 0 over an empty list"
+    );
+    let mut steps = 0;
+    let stuck = namespace_listed(9, 2, |id| {
+        steps += 1;
+        id
+    });
+    assert_eq!((stuck, steps), (false, 1), "a step that fails to ascend");
 }
 
 #[test]

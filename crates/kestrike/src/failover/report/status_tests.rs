@@ -1048,9 +1048,9 @@ fn a_status_outside_its_length_bounds_refuses_before_the_key() {
     assert!(StatusReader::default().accept(&bytes, key_of).is_ok());
 }
 
-/// The gate's state and reason seal only as a pair the gate emits: every pair of advance, retry and an unobserved tick
-/// seals, and no-wave outside idle, idle without no-wave, held or halted without a reason, and admitting or done with
-/// one refuse.
+/// The gate's state and reason seal only as a pair the gate emits. Every pair of advance, retry and an unobserved tick
+/// seals, and a reader accepts the status with the pair as sealed. A reason without a state, no-wave outside idle, idle
+/// beside another reason or none, held or halted without a reason, and admitting or done with one refuse as a field.
 #[test]
 fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
     use crate::failover::rollout::{Reason, State};
@@ -1058,9 +1058,7 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         let mut part = sample(1, 0);
         part.gate_state = state;
         part.gate_reason = reason;
-        writer()
-            .seal(std::slice::from_ref(&part), SEALED, 0)
-            .is_ok()
+        writer().seal(std::slice::from_ref(&part), SEALED, 0)
     };
     let legal = [
         (None, None),
@@ -1074,18 +1072,29 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         (Some(State::Done), None),
     ];
     for (state, reason) in legal {
-        assert!(seal(state, reason), "{state:?} {reason:?}");
+        let read = seal(state, reason).map(|bytes| {
+            let accepted = StatusReader::default().accept(&bytes, key_of);
+            accepted.map(|status| (status.zones[0].gate_state, status.zones[0].gate_reason))
+        });
+        assert_eq!(read, Ok(Ok((state, reason))), "{state:?} {reason:?}");
     }
     let refused = [
         (None, Some(Reason::Store)),
         (Some(State::Halted), Some(Reason::NoWave)),
+        (Some(State::Held), Some(Reason::NoWave)),
+        (Some(State::Verifying), Some(Reason::NoWave)),
         (Some(State::Idle), None),
+        (Some(State::Idle), Some(Reason::Store)),
         (Some(State::Held), None),
         (Some(State::Halted), None),
         (Some(State::Admitting), Some(Reason::Busy)),
         (Some(State::Done), Some(Reason::Canary)),
     ];
     for (state, reason) in refused {
-        assert!(!seal(state, reason), "{state:?} {reason:?}");
+        assert_eq!(
+            seal(state, reason).err(),
+            Some(SealError::Field(ReportError::Field)),
+            "{state:?} {reason:?}"
+        );
     }
 }

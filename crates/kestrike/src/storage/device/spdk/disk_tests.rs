@@ -28,7 +28,7 @@ use crate::storage::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Call {
+pub(crate) enum Call {
     ConnectOptions,
     Connect,
     Register,
@@ -36,6 +36,7 @@ pub(super) enum Call {
     Acquire,
     ControllerData,
     Pci,
+    ActiveNamespace,
     Namespace,
     NamespaceData,
     NamespaceFacts,
@@ -158,9 +159,9 @@ pub(super) struct Script {
     pub(super) no_qpair: bool,
     /// Whether the namespace lookup answers a null pointer.
     pub(super) no_namespace: bool,
-    /// When `no_namespace` is false, `Some(id)` makes `namespace` return a non-null pointer only for `id`; `None`
-    /// accepts every ID.
-    pub(super) namespace_id: Option<u32>,
+    pub(super) active: Option<Vec<u32>>,
+    /// The namespace ID each namespace lookup named, in call order.
+    pub(super) lookups: Vec<u32>,
     /// The host identifier each Get Features completion writes into its payload.
     pub(super) feature_host_id: [u8; 16],
     /// The raw status word of each Get Features completion.
@@ -189,6 +190,12 @@ thread_local! {
     pub(super) static SCRIPT: RefCell<Script> = RefCell::default();
 }
 
+impl Script {
+    fn active_ids(&self) -> &[u32] {
+        self.active.as_deref().unwrap_or(&[1])
+    }
+}
+
 /// Logs `call` with the address of the controller, namespace or qpair handle it named.
 fn record(call: Call, handle: usize) {
     SCRIPT.with_borrow_mut(|script| {
@@ -206,7 +213,7 @@ fn answered<T>(value: T, answer: Answer) -> T {
     value
 }
 
-pub(super) fn calls() -> Vec<Call> {
+pub(crate) fn calls() -> Vec<Call> {
     SCRIPT.with_borrow(|script| script.calls.clone())
 }
 
@@ -482,10 +489,26 @@ unsafe impl Native for Scripted {
         SCRIPT.with_borrow(|script| script.pci)
     }
 
+    unsafe fn first_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u32 {
+        record(Call::ActiveNamespace, ctrlr.addr());
+        SCRIPT.with_borrow(|script| script.active_ids().first().copied().unwrap_or(0))
+    }
+
+    unsafe fn next_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, previous: u32) -> u32 {
+        record(Call::ActiveNamespace, ctrlr.addr());
+        SCRIPT.with_borrow(|script| {
+            let ids = script.active_ids();
+            let at = ids.iter().position(|&id| id == previous);
+            at.and_then(|at| ids.get(at + 1).copied()).unwrap_or(0)
+        })
+    }
+
     unsafe fn namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, nsid: u32) -> *mut sys::spdk_nvme_ns {
         record(Call::Namespace, ctrlr.addr());
-        let held = SCRIPT.with_borrow(|script| {
-            !script.no_namespace && script.namespace_id.is_none_or(|id| id == nsid)
+        let held = SCRIPT.with_borrow_mut(|script| {
+            script.lookups.push(nsid);
+            let count = script.active_ids().last().copied().unwrap_or(0);
+            !script.no_namespace && (1..=count).contains(&nsid)
         });
         if held {
             NonNull::dangling().as_ptr()
