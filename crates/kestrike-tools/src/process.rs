@@ -942,7 +942,11 @@ impl Readers {
 /// yet to store still holds its handle and keeps the count at 2. An empty slot with a count of 1
 /// therefore indicates a reader thread that unwound before storing a result. In that case, `taken`
 /// sets `held` to `Some(Err(io::Error::other("a reader thread ended without a result")))`. A slot
-/// built for an absent stream holds its result from the start.
+/// built for an absent stream holds its result from the start. A reader that unwinds before its store
+/// drops its handle without the slot's lock, so the last turn's look can still read a count of 2. The
+/// caller then gets `None`, which, like the ended-reader error, is a failure of the capture and
+/// returns no output. An empty slot with a count of 1 also follows a result that a turn took into
+/// `held` and keeps; `taken` skips the slot check while `held` is `Some`.
 fn taken(held: &mut Option<io::Result<Drained>>, slot: &Slot) {
     if held.is_some() {
         return;
