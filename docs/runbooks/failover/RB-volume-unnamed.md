@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 5 |
+| Revision | 6 |
 | Status | DRAFT |
 | Outcome | The stranded volume reads retired, the receipt its count latched is released, and the zone's later losses are judged on their own evidence again; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume recorded as it is. |
 | Applies to / excludes | A volume whose record is short of retired, which EC2 lists impaired or lost, and which no shard record names active or spare and no pending replacement receipt names created (a receipt is pending while its request's generation is above its shard record's): the displaced volume of a flip that committed and whose retirement did not finish. Excludes an orphan that no volume record holds (the orphan cleanup procedure [RB-orphan-cleanup](RB-orphan-cleanup.md)), and the volume of a replacement create still in flight: one whose `kestrike:create-token` names a generation above its shard record's, or the generation and attempt of a receipt that reads `Issued`. The retry of that create records the volume (`Reconciler::create_replacement`). |
@@ -27,7 +27,8 @@ retirement the earlier process did not finish stays recorded active and named by
 or lost it counts beside every loss of the zone (CORRELATED-HOLD): from the next loss in the zone, that loss reads
 `ReplacementHeld` with the blocker `CorrelatedHold`. A receipt of an earlier replacement can still record such a
 volume as created. The loop names a receipt's created volume only while the receipt's generation is above the shard
-record's, so the volume counts as unnamed, and that receipt refuses the start of a later replacement of its shard
+record's and that record states shared reach; a receipt beside a record of single reach (`Reach::Instance` or
+`Reach::Attached`) names no volume and drives no step. So the volume counts as unnamed, and that receipt refuses the start of a later replacement of its shard
 until the volume reads retired (SUPERSEDED-RECEIPT in `failover/zone_loop/replace.rs`).
 `zones.unnamed_volumes` counts such volumes on a complete tick
 and reads null when the tick's store reads or volume listing were incomplete (`zone_loop/observe.rs`). A stranded volume that lists healthy is not counted.

@@ -37,7 +37,8 @@
   ordinary enrollment path then designates a new standby for the shard; this procedure has no standby step.
 - A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) names no standby, since its
   record decodes only without one: it is retained by the volume-loss decision, given no standby need by
-  `standbys::need` and refused by the flip with `SingleReach`, so it has no handoff target.
+  `standbys::need` and refused by the flip with `SingleReach`, so it has no handoff target, and the loop ends,
+  detaches and releases no attach beside it.
 - After a refused or unknown transfer the owner reads the record from a view issued after the outcome: its own
   tenure restarts once (`restarting-transfer-refused`, `restarting-transfer-unknown`), a later tenure ends it
   `Deposed` (TRANSFER-OFF-POLL in `host/duties_roll.rs`).

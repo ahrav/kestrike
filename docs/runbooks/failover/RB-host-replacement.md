@@ -31,8 +31,8 @@
   ([RB-handoff](RB-handoff.md) step 5). A `retired` host reads `Lost` from its retirement, which is a host loss,
   and the shards it still owns whose records state shared reach read as needing a fresh host (`need_of` in
   `failover/standbys.rs`). A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`)
-  reads no need: it is retained by the decision, given no standby need and refused by the flip with
-  `SingleReach`, so it stays with the host and takes no replacement.
+  reads no need: the volume-loss decision (`loss::decide`) retains it and the flip (`Reconciler::flip_for`)
+  refuses it with `SingleReach`, so it stays with the host and takes no replacement.
 - Once the production gate opens, the loop ends the host's live attaches outside the owner and standby roles,
   releases its census entries by their recorded rule and enrolls new standbys (`Reconciler::end_attach`,
   `release`, `reserve`, `designate`). On this tree each of those steps takes `StandbyGate`, whose constructor is

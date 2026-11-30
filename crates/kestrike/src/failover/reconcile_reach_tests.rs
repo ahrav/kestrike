@@ -180,10 +180,16 @@ fn each_guarded_entry_refuses_a_single_reach_shard_before_any_write() {
                         .iter()
                         .filter(|request| matches!(request, Request::Write(..)));
                     assert_eq!(writes.count(), 0, "{case}: {:?}", seen.requests);
-                    assert!(
-                        matches!(seen.requests.last(), Some(Request::Read(Key::Shard(shard))) if *shard == sid()),
-                        "{case}: the refusal follows the shard read: {:?}",
-                        seen.requests
+                    let shard = Request::Read(Key::Shard(sid()));
+                    let active = Request::Read(Key::Volume(record().active));
+                    let expected = match name {
+                        "reserve" => vec![Request::Read(Key::Standbys(ZONE)), shard],
+                        "designate" | "enroll_standby" | "record_standby" => vec![active, shard],
+                        _ => vec![shard],
+                    };
+                    assert_eq!(
+                        seen.requests, expected,
+                        "{case}: one shard read, then the refusal"
                     );
                 }
             }
@@ -337,18 +343,19 @@ fn create_shard_refuses_a_label_or_a_binding_and_compares_the_reach_it_finds() {
             ..single
         },
     ] {
+        use crate::storage::store::sim::{Counting, Requests};
         let store = Shared::new();
-        store.schedule(Arm::Unavailable);
+        let requests = Requests::default();
+        let counted = Counting {
+            store: AsProvisioner(store.clone()),
+            requests: requests.clone(),
+        };
+        let mut steps = Reconciler::new(Client::open(counted, MemLog::default()).unwrap());
+        assert_eq!(steps.create_shard(unclean), Err(ReconcileError::Unclean));
         assert_eq!(
-            provisioner(&store).create_shard(unclean),
-            Err(ReconcileError::Unclean)
-        );
-        assert_eq!(
-            client(&store)
-                .read::<ShardRecord>(Key::Shard(sid()))
-                .map(drop),
-            Err(StoreError::Unavailable),
-            "the scheduled arm is left for the next request"
+            requests.seen(),
+            (0, 0),
+            "no read and no write, forwarded or denied"
         );
         assert_eq!(all_commits(&store), 0);
     }
@@ -384,9 +391,24 @@ fn a_direct_create_refuses_a_single_reach_shard_before_the_issue_write_and_the_p
         rewrite(&store, |record| ShardRecord { reach, ..record });
         let before = all_commits(&store);
         let mut provider = Provisioner::default();
+        let recorder = Recorder::new(&store);
+        let answer = recorded(&recorder).create_replacement(
+            &StandbyGate::qualified(),
+            sid(),
+            0,
+            &mut provider,
+        );
         assert_eq!(
-            create(&store, &mut provider),
+            answer.map(drop),
             Err(ReconcileError::SingleReach),
+            "{reach:?}"
+        );
+        assert_eq!(
+            recorder.take(),
+            [
+                Request::Read(Key::Replacement(sid())),
+                Request::Read(Key::Shard(sid()))
+            ],
             "{reach:?}"
         );
         assert_eq!(provider.calls, 0, "{reach:?}");
@@ -430,5 +452,99 @@ fn a_direct_abandon_refuses_a_single_reach_shard_and_keeps_the_receipt() {
         );
         assert_eq!(all_commits(&store), before, "{reach:?}");
         assert_eq!(stored_receipt(&store), observed, "{reach:?}");
+    }
+}
+
+#[test]
+fn release_refuses_a_single_reach_shard_behind_its_shard_read_and_keeps_the_census() {
+    use crate::failover::standbys::Entry;
+    let gate = StandbyGate::qualified();
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let store = activated();
+        bump(&store);
+        let slot = slot_for(&store, SPARE);
+        bump(&store);
+        rewrite(&store, |record| ShardRecord { reach, ..record });
+        let held = Entry {
+            target: slot.target(),
+            host: slot.host(),
+        };
+        let before = all_commits(&store);
+        let recorder = Recorder::new(&store);
+        let answer = recorded(&recorder).release(&gate, ZONE, sid(), held, |_| true);
+        let requests = recorder.take();
+        if reach == Reach::Shared {
+            assert_eq!(answer, Ok(false));
+            assert_eq!(all_commits(&store), before + 1);
+            continue;
+        }
+        assert_eq!(answer, Err(ReconcileError::SingleReach), "{reach:?}");
+        let reads = [
+            Request::Read(Key::Standbys(ZONE)),
+            Request::Read(Key::Shard(sid())),
+        ];
+        assert_eq!(requests, reads, "{reach:?}");
+        assert_eq!(all_commits(&store), before, "{reach:?}");
+    }
+}
+
+#[test]
+fn a_reach_that_changes_behind_the_standby_write_returns_no_witness_and_no_single_reach() {
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let spare = crate::failover::sim::instance_of_host(host(SPARE));
+    let holder = Holder {
+        volume: active,
+        host: host(SPARE),
+        instance: spare,
+    };
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let hook_on = |store: &Shared| {
+            let racing = store.clone();
+            hooked(store, Key::Volume(active), Point::AfterWrite, move || {
+                rewrite(&racing, |record| ShardRecord { reach, ..record });
+            })
+        };
+        let store = standby_world(&[], &[]);
+        let before = commits(&store, Key::Volume(active));
+        let mut steps = Reconciler::new(
+            Client::open(AsReconciler(hook_on(&store)), MemLog::default()).unwrap(),
+        );
+        let binding = crate::failover::sim::binding(host(SPARE));
+        let standby =
+            steps.record_standby(&gate, sid(), active, host(SPARE), ERA, &wide(), &binding);
+        assert_eq!(
+            commits(&store, Key::Volume(active)),
+            before + 1,
+            "{reach:?}"
+        );
+        let store = standby_world(&[SPARE], &[]);
+        let before = commits(&store, Key::Volume(active));
+        let mut host_client = Client::open(hook_on(&store), MemLog::default()).unwrap();
+        let enrolled = enroll_standby(&gate, sid(), &holder, &wide(), &mut host_client, |key| {
+            let exhid = crate::failover::evidence_tests::exhid(SPARE as u8);
+            Ok(standby_record(
+                holder.instance.as_str(),
+                Pair { exhid, key },
+            ))
+        });
+        assert_eq!(
+            commits(&store, Key::Volume(active)),
+            before + 1,
+            "{reach:?}"
+        );
+        if reach == Reach::Shared {
+            assert!(
+                standby.is_ok() && enrolled.is_ok(),
+                "the Shared twin returns both witnesses"
+            );
+            continue;
+        }
+        assert_eq!(
+            standby.map(drop),
+            Err(ReconcileError::Conflict),
+            "{reach:?}"
+        );
+        assert_eq!(enrolled.map(drop), Err(StandbyRefusal::Tenure), "{reach:?}");
     }
 }

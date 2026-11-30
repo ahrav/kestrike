@@ -300,11 +300,21 @@ const SOURCE_MAX: u64 = 4 << 20;
 ///
 /// - If a directory or file under `dir` cannot be read.
 /// - If a file path lies outside `root`.
+/// - If a `.rs` file under `dir` is longer than `SOURCE_MAX` bytes.
 pub(crate) fn sources(root: &Path, dir: &Path, found: &mut Vec<(String, String)>) {
+    sources_within(root, dir, SOURCE_MAX, found);
+}
+
+pub(crate) fn sources_within(
+    root: &Path,
+    dir: &Path,
+    limit: u64,
+    found: &mut Vec<(String, String)>,
+) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
-            sources(root, &path, found);
+            sources_within(root, &path, limit, found);
         } else if path.extension().is_some_and(|ext| ext == "rs") {
             let name = path
                 .strip_prefix(root)
@@ -312,7 +322,7 @@ pub(crate) fn sources(root: &Path, dir: &Path, found: &mut Vec<(String, String)>
                 .to_string_lossy()
                 .into_owned();
             let len = fs::metadata(&path).unwrap().len();
-            assert!(len <= SOURCE_MAX, "{name}: {len} bytes, above {SOURCE_MAX}");
+            assert!(len <= limit, "{name}: {len} bytes, above {limit}");
             found.push((name, fs::read_to_string(&path).unwrap()));
         }
     }

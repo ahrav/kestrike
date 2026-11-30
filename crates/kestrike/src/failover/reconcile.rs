@@ -1061,6 +1061,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Ok(listed.is_some());
         }
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        shared(record.value())?;
         let volume = self
             .client
             .read::<VolumeRecord>(Key::Volume(record.value().active))?;

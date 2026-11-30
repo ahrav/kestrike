@@ -95,7 +95,16 @@ fn a_single_reach_record_encodes_format_4_and_round_trips_for_both_reach_values(
         ..bindings()[1].unwrap()
     };
     let record = single(Reach::Instance, None, Some(short));
-    assert_eq!(ShardRecord::decode(&record.encode()), Ok(record));
+    let bytes = record.encode();
+    assert_eq!(
+        &bytes[BINDING_AT..BINDING_AT + INSTANCE_FIELD],
+        b"\x0ai-01234567\0\0\0\0\0\0\0\0\0"
+    );
+    assert_eq!(
+        &bytes[BINDING_AT + INSTANCE_FIELD..],
+        &short.execution.bytes()
+    );
+    assert_eq!(ShardRecord::decode(&bytes), Ok(record));
     assert_eq!(hex(&shard().encode()), SHARD_GOLDEN);
     let shared = ShardRecord::decode(&unhex(SHARD_GOLDEN)).unwrap();
     assert_eq!(

@@ -269,9 +269,10 @@ struct Lookup {
 impl Lookup {
     fn named<'r>(
         read: impl Iterator<Item = &'r ShardRecords>,
+        listed: impl Fn(VolumeId) -> bool,
     ) -> (BTreeSet<VolumeId>, BTreeSet<VolumeId>) {
         let roles = |records: &'r ShardRecords| {
-            let provider = records.record.reach != Reach::Instance;
+            let provider = records.record.reach != Reach::Instance || listed(records.active.volume);
             let roles = [provider.then_some(&records.active), records.spare.as_ref()];
             roles
                 .into_iter()
@@ -292,9 +293,12 @@ impl Lookup {
             )
     }
 
-    fn skipped<'r>(read: impl Iterator<Item = &'r ShardRecords>) -> Self {
+    fn skipped<'r>(
+        read: impl Iterator<Item = &'r ShardRecords>,
+        listed: impl Fn(VolumeId) -> bool,
+    ) -> Self {
         Self {
-            named: Self::named(read).0,
+            named: Self::named(read, listed).0,
             unnamed: 0,
             recordless: false,
             undecoded: false,
@@ -319,7 +323,8 @@ impl Lookup {
 
 /// Whether `receipt` is of a generation after `record`'s.
 fn created_generation(record: &ShardRecord, receipt: Option<&Receipt>) -> bool {
-    receipt.is_some_and(|receipt| receipt.request.generation > record.generation)
+    record.reach == Reach::Shared
+        && receipt.is_some_and(|receipt| receipt.request.generation > record.generation)
 }
 
 fn issuable(phase: Phase) -> bool {
@@ -328,7 +333,7 @@ fn issuable(phase: Phase) -> bool {
 
 fn created(record: &ShardRecord, receipt: Option<&Receipt>) -> Option<VolumeId> {
     receipt
-        .filter(|receipt| receipt.request.generation > record.generation)
+        .filter(|_| created_generation(record, receipt))
         .and_then(|receipt| receipt.phase.volume())
 }
 
@@ -740,7 +745,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let unnamed = countable
                     .then(|| self.count_unnamed(read(), tick))
                     .flatten();
-                (Lookup::skipped(read()), unnamed)
+                let listed = |volume| self.volumes.listed(volume, tick);
+                (Lookup::skipped(read(), listed), unnamed)
             }
         };
         let answered = lookup.read;
@@ -790,7 +796,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         read: impl Iterator<Item = &'r ShardRecords>,
         tick: u64,
     ) -> Option<u32> {
-        let (named, settled) = Lookup::named(read);
+        let (named, settled) = Lookup::named(read, |volume| self.volumes.listed(volume, tick));
         let unavailable: BTreeSet<VolumeId> = self.volumes.unavailable(tick).collect();
         let mut count = Some(0u32);
         for volume in unavailable {
@@ -825,6 +831,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             let receipt = records
                 .as_ref()
+                .filter(|records| records.record.reach == Reach::Shared)
                 .and_then(|records| records.receipt.as_ref());
             match receipt.is_some_and(|receipt| issuable(receipt.phase)) {
                 true => self.issuers.insert(shard.shard),
@@ -856,12 +863,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: u64,
     ) -> Lookup {
         let issuing = |records: &&ShardRecords| {
-            (records.receipt.as_ref()).is_some_and(|receipt| receipt.phase == Phase::Issued)
+            records.record.reach == Reach::Shared
+                && (records.receipt.as_ref()).is_some_and(|receipt| receipt.phase == Phase::Issued)
         };
         let mut issuers: BTreeSet<Shard> = (read.clone().filter(issuing))
             .map(|records| records.record.shard)
             .collect();
-        let (mut named, settled) = Lookup::named(read);
+        let (mut named, settled) = Lookup::named(read, |volume| self.volumes.listed(volume, tick));
         let unnamed: Vec<VolumeId> = (self.volumes.unavailable(tick))
             .filter(|volume| !named.contains(volume) && !settled.contains(volume))
             .collect();
