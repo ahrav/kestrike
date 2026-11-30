@@ -61,8 +61,17 @@ fn drive_under<'a>(
     tenure: &mut Tenure<'_, 'a, Capped<SimDisk>>,
     (seed, requests): (u64, &[Request]),
 ) -> Vec<Outcome> {
-    let shape = shape();
-    let mut ops = Local::new(rig, dir, tenure, seed, &shape.classes).expect("a reader");
+    drive_with(rig, dir, tenure, (seed, &shape().classes), requests)
+}
+
+fn drive_with<'a>(
+    rig: &mut Sim<'a>,
+    dir: &std::path::Path,
+    tenure: &mut Tenure<'_, 'a, Capped<SimDisk>>,
+    (seed, classes): (u64, &[Class]),
+    requests: &[Request],
+) -> Vec<Outcome> {
+    let mut ops = Local::new(rig, dir, tenure, seed, classes).expect("a reader");
     let mut outcomes = vec![None; requests.len()];
     let mut ended = Vec::new();
     for (id, request) in requests.iter().enumerate() {
@@ -563,6 +572,116 @@ fn operations_in_flight_together_each_end_once_under_their_own_id() {
         assert_eq!(read, outcomes);
     }
     stop(&mut rig, tenure).unwrap();
+}
+
+/// A clean stop omits the invalidated key from the capture, so the next warm tenure misses that key and serves its neighbor. The warm tenure acknowledges invalidation of an absent key and removes the owner file. It refuses invalidation of the loaded neighbor and continues to serve it.
+#[test]
+fn a_warm_open_behind_an_acknowledged_invalidation_misses_its_key() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    let ahead = [request(Op::Get, 3), request(Op::Invalidate, 3)];
+    let read = drive(&mut rig, scratch.path(), &mut tenure, &ahead);
+    assert_eq!(read, [Outcome::Hit, Outcome::Acked]);
+    let file = clean_stop(&mut rig, scratch.path(), &shape(), tenure).unwrap();
+    assert_eq!(file.captured.entries, KEYS as usize - 1);
+
+    let storages = Storages::default();
+    let (warm, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(warm.open, Opened::Warm);
+    let behind = [request(Op::Get, 3), request(Op::Get, 4)];
+    let read = drive(&mut rig, scratch.path(), &mut tenure, &behind);
+    assert_eq!(read, [Outcome::Miss, Outcome::Hit]);
+    assert!(state::read(scratch.path(), state::OWNER).unwrap().is_some());
+    let absent = [request(Op::Invalidate, KEYS + 5)];
+    let read = drive(&mut rig, scratch.path(), &mut tenure, &absent);
+    assert_eq!(read, [Outcome::Acked]);
+    assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
+    let held = [request(Op::Invalidate, 4), request(Op::Get, 4)];
+    let read = drive(&mut rig, scratch.path(), &mut tenure, &held);
+    assert_eq!(read, [Outcome::Refused, Outcome::Hit]);
+    stop(&mut rig, tenure).unwrap();
+}
+
+/// When the volume refuses a warm load, the harness opens a second session cold and retains the load's label: `Unloadable` for a multi-extent object, `Installed` when the owner file counts one more entry than the checkpoint. The fallback removes the owner file, misses the saved key, and acknowledges a new fill.
+#[test]
+fn a_refused_warm_load_opens_cold_under_the_next_session_as_the_fallback() {
+    let wide = Shape {
+        classes: vec![Class {
+            metadata: 256,
+            body: 300_000,
+        }],
+        ..shape()
+    };
+    let wide_fill = Request {
+        class: 0,
+        ..request(Op::Fill, 0)
+    };
+    let wide_get = Request {
+        op: Op::Get,
+        ..wide_fill
+    };
+    let more = |file: &OwnerFile| {
+        let mut file = file.clone();
+        file.captured.entries += 1;
+        file
+    };
+    for (shape, requests, label) in [
+        (wide, vec![wide_fill, wide_get], "Unloadable"),
+        (shape(), all(Op::Fill), "Installed"),
+    ] {
+        let scratch = Scratch::new();
+        let arena = shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape.bytes);
+        let dir = scratch.path();
+        let run = (SEED, &shape.classes[..]);
+        let storages = Storages::default();
+        let (_, tenure) = open(&mut rig, scratch.path(), &shape, &storages);
+        let mut tenure = tenure.unwrap();
+        let filled = drive_with(&mut rig, dir, &mut tenure, run, &requests);
+        assert_eq!(filled[0], Outcome::Acked, "{label}");
+        let file = clean_stop(&mut rig, scratch.path(), &shape, tenure).unwrap();
+        if label == "Installed" {
+            let line = more(&file).line();
+            state::publish(scratch.path(), state::OWNER, line.as_bytes()).unwrap();
+        }
+
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages);
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        assert_eq!(
+            (
+                record.open,
+                record.reason_code.as_str(),
+                record.owner_file,
+                record.fallback
+            ),
+            (Opened::Cold, label, true, true)
+        );
+        assert_eq!(record.session, Some(tenure.volume.session()));
+        assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
+        let get = Request {
+            op: Op::Get,
+            ..requests[0]
+        };
+        let again = [get, requests[0], get];
+        let read = drive_with(&mut rig, dir, &mut tenure, run, &again);
+        assert_eq!(
+            read,
+            [Outcome::Miss, Outcome::Acked, Outcome::Hit],
+            "{label}"
+        );
+        stop(&mut rig, tenure).unwrap();
+
+        let storages = Storages::default();
+        let (next, tenure) = open(&mut rig, scratch.path(), &shape, &storages);
+        let one = next.session.unwrap() - record.session.unwrap();
+        assert_eq!(record.session.unwrap() - file.session, 2 * one, "{label}");
+        stop(&mut rig, tenure.unwrap()).unwrap();
+    }
 }
 
 /// A get counts as a hit only with the pattern's bytes: the same records read under another seed each read `error`, and so does each get once every payload byte on the medium is flipped.
