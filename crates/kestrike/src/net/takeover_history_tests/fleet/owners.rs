@@ -994,9 +994,10 @@ impl<S: Store> Store for Returning<S> {
     }
 }
 
-/// A store that lists the key of each read whose returned value fails the store client's decode for that key: the
-/// record's own decode, and for a volume record or a shard record the key the decoded record names. A read of any
-/// other key kind is listed whatever it returns, since the layer holds no decode for it.
+/// A store that lists the key of each read whose returned value fails the rule `Client::fetch` applies to a volume
+/// record, a shard record or a coverage page: `Tracked::decoded`, the record's own decode, and then `Tracked::names`,
+/// whether the decoded record names the key it was read under. A read of a census or receipt key that returns a value
+/// is listed, since the layer holds no decode for it.
 pub(crate) struct Decoding<S> {
     pub(crate) inner: S,
     pub(crate) failed: Rc<RefCell<Vec<crate::storage::store::Key>>>,
@@ -1008,19 +1009,20 @@ impl<S: Store> Store for Decoding<S> {
         key: &crate::storage::store::Key,
     ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
         use crate::failover::records::CoveragePage;
-        use crate::storage::store::Key;
+        use crate::storage::store::{Item, Key, Tracked};
+        /// Whether `item` decodes as an `R` that names `key`.
+        fn names<R: Tracked>(key: &Key, item: &Item) -> bool {
+            R::decoded(item.value.clone()).is_ok_and(|record| record.names(key))
+        }
         let read = self.inner.read(key);
         if let Ok(Some(item)) = &read {
             let named = match key {
-                Key::Volume(_) => (VolumeRecord::decode(&item.value).ok())
-                    .map(|record| Key::Volume(record.volume)),
-                Key::Shard(_) => {
-                    (ShardRecord::decode(&item.value).ok()).map(|record| Key::Shard(record.shard))
-                }
-                Key::Page(..) => CoveragePage::decode(&item.value).ok().map(|_| *key),
-                _ => None,
+                Key::Volume(_) => names::<VolumeRecord>(key, item),
+                Key::Shard(_) => names::<ShardRecord>(key, item),
+                Key::Page(..) => names::<CoveragePage>(key, item),
+                Key::Standbys(_) | Key::Replacement(_) => false,
             };
-            if named != Some(*key) {
+            if !named {
                 self.failed.borrow_mut().push(*key);
             }
         }
@@ -1267,7 +1269,8 @@ impl Fleet<'_> {
     /// enrollment write. Once the volume record enrolls the pair the persisted record carries, the cell keeps it as
     /// the host's local record. In an enrollment crash cell the period's enrollment write, the one write a wait
     /// issues, ends as the cell names when the cell is the repaired one and the host the one the loop's status names
-    /// for its need.
+    /// for its need. A period that leaves its enrollment write in the store unapplied, as a delayed or parked write,
+    /// panics by name: the cell keeps no persisted record for a write that commits after its period.
     pub(super) fn unnamed_waits(&mut self) {
         use super::hosts::{Scenario, Up};
         use super::reconcile::{Call, Status};
@@ -1380,6 +1383,22 @@ impl Fleet<'_> {
                     self.drop_loop(0);
                 }
             }
+            // The store holds no write of the persisted pair that it has yet to apply. Such a write can enroll the
+            // host at a later request, after the cell dropped the record this period persisted, and the fleet models
+            // no enrollment that commits after its period.
+            if let Some(local) = &persisted {
+                use crate::storage::store::Write;
+                let store = self.store.0.borrow();
+                let deferred = store.deferred(&key).any(|write| {
+                    let (Write::Create(value) | Write::Exact { value, .. }) = write;
+                    let next = VolumeRecord::decode(value).ok();
+                    next.and_then(|next| next.enrolled(of.host)) == Some(local.pair())
+                });
+                assert!(
+                    !deferred,
+                    "host {member}'s enrollment write of s{at} is deferred past its period"
+                );
+            }
             // The host persists its local record before the volume write. Once the volume record enrolls the pair
             // that record carries, after an acknowledged write or one whose unknown reply committed, the cell keeps
             // it; an uncommitted write leaves the host unenrolled for a later period.
@@ -1392,12 +1411,13 @@ impl Fleet<'_> {
         }
     }
 
-    /// Publishes or ends `member`'s `Standby` status for cell `at` from the two records a period's role read
-    /// returned to its client, the volume record first and then the shard record: the member waits as the standby
-    /// they name, or reads another role and publishes no `Standby`. A period whose shard read returned no value, and
-    /// one whose returned records do not decode as the cell's volume and shard records, leaves the status as it is. Both a view period of the waits and a takeover's period with its witness publish
-    /// through it. A period whose records name the member standby and whose production wait published no status at
-    /// that target counts in `HostLog::unpublished_waits`.
+    /// Publishes or ends `member`'s `Standby` status for cell `at` from the two records a period's role read returned
+    /// to its client, the volume record first and then the shard record: the member waits as the standby they name,
+    /// or reads another role and publishes no `Standby`. A period whose role read returned no value for the volume
+    /// record or for the shard record, and one whose returned records do not decode as the cell's volume and shard
+    /// records, leaves the status as it is. Both a view period of the waits and a takeover's period with its witness
+    /// publish through it. A period whose records name the member standby and whose production wait published no
+    /// status at that target counts in `HostLog::unpublished_waits`.
     pub(super) fn publish_read(&mut self, at: usize, member: usize, returned: &RefCell<Returned>) {
         let placement = self.cells[at].placement;
         let read = {

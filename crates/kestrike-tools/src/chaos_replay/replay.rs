@@ -21,7 +21,7 @@ pub const JUDGE_WAIT: Duration = Duration::from_secs(600);
 pub enum Stopped {
     /// The signal recorded in the caller's `Interrupt`.
     Interrupted(Interrupted),
-    /// Why the scratch tree cannot be made, naming its parent, or removed, naming the tree.
+    /// A sentence that names the scratch parent or the scratch tree and says why the replay stopped there.
     Scratch(String),
 }
 
