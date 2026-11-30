@@ -160,6 +160,8 @@ pub(super) struct Script {
     /// Whether the namespace lookup answers a null pointer.
     pub(super) no_namespace: bool,
     pub(super) active: Option<Vec<u32>>,
+    /// The namespace ID each namespace lookup named, in call order.
+    pub(super) lookups: Vec<u32>,
     /// The host identifier each Get Features completion writes into its payload.
     pub(super) feature_host_id: [u8; 16],
     /// The raw status word of each Get Features completion.
@@ -503,7 +505,8 @@ unsafe impl Native for Scripted {
 
     unsafe fn namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, nsid: u32) -> *mut sys::spdk_nvme_ns {
         record(Call::Namespace, ctrlr.addr());
-        let held = SCRIPT.with_borrow(|script| {
+        let held = SCRIPT.with_borrow_mut(|script| {
+            script.lookups.push(nsid);
             let count = script.active_ids().last().copied().unwrap_or(0);
             !script.no_namespace && (1..=count).contains(&nsid)
         });

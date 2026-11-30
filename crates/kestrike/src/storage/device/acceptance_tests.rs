@@ -360,6 +360,11 @@ fn the_s2_reading_holds_the_snapshot_s_block_size_and_the_identity_the_attached_
             (512, 31, true),
             "{kind}: the pages hold a 512-byte LBA format"
         );
+        let Observation::Read(atomic) = *form(kind, Fields { lbads: 12, ..EBS }).atomic().reading()
+        else {
+            panic!("{kind}: the pages decode");
+        };
+        assert_eq!(atomic.sector_size, 4096, "{kind}");
     }
 }
 

@@ -552,12 +552,17 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                 crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
             );
             let order = calls();
-            let unlisted = walk.map(|steps| {
-                let mut order = vec![Call::ControllerData, Call::Pci];
-                order.resize(2 + steps, Call::ActiveNamespace);
-                order.push(Call::Detach);
-                order
-            });
+            let walked = match (absent, walk) {
+                (Absent::Controller | Absent::ControllerAndNamespace, _) => {
+                    vec![Call::ControllerData]
+                }
+                (_, Some(steps)) => {
+                    let mut order = vec![Call::ControllerData, Call::Pci];
+                    order.resize(2 + steps, Call::ActiveNamespace);
+                    order
+                }
+                (_, None) => EARLY_DETACH[..4].to_vec(),
+            };
             let field = matches!(
                 error,
                 SpdkAttachError::Identity(
@@ -571,12 +576,8 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                 || [Call::GetFeature, Call::AllocQpair, Call::RegisterTimeout]
                     .iter()
                     .any(|call| order.contains(call))
-                || (!field
-                    && [Call::NamespaceData, Call::NamespaceFacts]
-                        .iter()
-                        .any(|call| order.contains(call)))
                 || (field && order.contains(&Call::NamespaceData))
-                || unlisted.is_some_and(|unlisted| order != unlisted)
+                || order != [&walked[..], &[Call::Detach]].concat()
                 || attached().contains(&bdf)
             {
                 wrong.push(format!(
@@ -978,6 +979,33 @@ fn a_record_without_a_table_row_or_against_the_volume_id_serial_rule_is_refused_
             vfio,
         ),
         (
+            "an ebs record whose nvme.pci differs from its row in the vendor alone",
+            Recorded {
+                pci: (0x144d, ebs.pci.1),
+                ..ebs
+            },
+            IdentityPart::Row,
+            vfio,
+        ),
+        (
+            "an nvme record whose nvme.pci differs from its row in the vendor alone",
+            Recorded {
+                pci: (0x144d, nvme.pci.1),
+                ..nvme
+            },
+            IdentityPart::Row,
+            vfio,
+        ),
+        (
+            "an nvme record whose nvme.pci differs from its row in the device alone",
+            Recorded {
+                pci: (nvme.pci.0, 0xcd00),
+                ..nvme
+            },
+            IdentityPart::Row,
+            vfio,
+        ),
+        (
             "ebs-cd02",
             Recorded {
                 pci: (0x1d0f, 0xcd02),
@@ -1179,6 +1207,58 @@ fn an_ebs_write_cache_refuses_s1_and_s2_as_derive_and_leaves_the_driver_attached
     assert!(calls().contains(&Call::AllocQpair), "the driver attached");
     assert!(attached().contains(bdf));
     stop(disk, registration);
+}
+
+#[test]
+fn an_undecodable_snapshot_reads_undecodable_in_the_record_of_each_kind_s_attach() {
+    let malformed = super::super::IdentifyMalformed::SectorSize(8);
+    let derive = SupplyVerdict::Refused(SupplyRefusal::Derive(DeriveRefusal::Ineligible(
+        ProfileRefusal::Malformed(malformed),
+    )));
+    let undecodable = |record: &DeviceAcceptance, verdicts: [SupplyVerdict; 4]| {
+        *record.durable().reading() == Observation::Undecodable(malformed)
+            && *record.atomic().reading() == Observation::Undecodable(malformed)
+            && *record.ownership().reading() == Observation::Undecodable(malformed)
+            && *record.loss().reading() == LossReading::NothingAtAttach
+            && record.verdicts() == verdicts
+    };
+    let mut wrong = Vec::new();
+    for (index, recorded) in RECORDED.iter().enumerate() {
+        let bdf = format!("scripted:undecodable-{index}");
+        let live = Recorded {
+            fields: Fields {
+                lbads: 8,
+                ..recorded.fields
+            },
+            ..*recorded
+        };
+        SCRIPT.take();
+        script_recorded(&bdf, &live, 1 << 21);
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let outcome = configure_binding(
+            &recorded.binding(&bdf, 1 << 30),
+            &mut registration,
+            CONFIG,
+            crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+        );
+        let order = calls();
+        match (recorded.kind, outcome) {
+            (DeviceKind::Ebs, Ok(disk)) => {
+                let accepted = [derive, derive, ACCEPTED[2], ACCEPTED[3]];
+                if !undecodable(disk.acceptance(), accepted) || !order.contains(&Call::AllocQpair) {
+                    wrong.push(format!("ebs: {:?} {order:?}", disk.acceptance()));
+                }
+                stop(disk, registration);
+            }
+            (DeviceKind::Nvme | DeviceKind::Hdd, Err(SpdkAttachError::Unsupplied(record)))
+                if undecodable(&record, [NO_MECHANISM; 4])
+                    && order == EARLY_DETACH
+                    && !attached().contains(&bdf) => {}
+            (kind, other) => wrong.push(format!("{kind}: {:?} {order:?}", other.err())),
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 #[test]
@@ -1741,6 +1821,48 @@ fn the_scripted_lookup_answers_a_handle_for_an_inactive_id_within_the_namespace_
 }
 
 #[test]
+fn an_nvme_attach_walks_the_active_list_to_a_namespace_behind_two_others() {
+    let bdf = "scripted:nvme-namespace-4";
+    let nvme = RECORDED[1];
+    SCRIPT.take();
+    script_recorded(bdf, &nvme, 1 << 21);
+    SCRIPT.with_borrow_mut(|script| script.active = Some(vec![1, 2, 4]));
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let refused = configure_binding(
+        &NvmeBinding {
+            nsid: 4,
+            ..nvme.binding(bdf, 1 << 30)
+        },
+        &mut registration,
+        CONFIG,
+        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+    )
+    .err();
+    let Some(SpdkAttachError::Unsupplied(record)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(record.identity().nsid, 4);
+    assert_eq!(
+        calls(),
+        [
+            Call::ControllerData,
+            Call::Pci,
+            Call::ActiveNamespace,
+            Call::ActiveNamespace,
+            Call::ActiveNamespace,
+            Call::Namespace,
+            Call::NamespaceData,
+            Call::NamespaceFacts,
+            Call::Detach,
+        ],
+        "one walk call for each of the IDs 1, 2 and 4, then the lookup"
+    );
+    assert_eq!(SCRIPT.with_borrow(|script| script.lookups.clone()), [4]);
+    assert!(!attached().contains(bdf));
+}
+
+#[test]
 fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
     let bdf = "scripted:ebs-namespace-2";
     let ebs = RECORDED[0];
@@ -1769,6 +1891,11 @@ fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
             Call::Namespace,
         ],
         "the walk reaches namespace 2 behind namespace 1, and the lookup follows it"
+    );
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.lookups.clone()),
+        [2],
+        "the lookup names the recorded namespace"
     );
     assert_eq!(disk.acceptance().identity().nsid, 2);
     assert_eq!(disk.attach_facts().unwrap().identity.nsid, 2);
