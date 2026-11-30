@@ -1027,53 +1027,65 @@ pub(super) fn unscaled_grace_on(root: u64) {
     assert!(report.hosts.takeovers.is_empty());
 }
 
+/// The `Held` status's live control: the run of a parked process that publishes a `Held` status with a volume entry
+/// lists the first one in the round its park began, and the parked-status rule fails it by that status's shard, its
+/// host and its round since the hosts started.
 #[test]
 fn control_a_parked_process_that_publishes_a_status_fails_the_parked_status_rule() {
     let config = Config::handoff_ended(1).hostile(Plant::ParkedPublishes, HANDOFF_CELL as u32);
     let report = run_shared(&config).expect("a run inside the limits");
     assert!(report.planted, "{}", report.summary());
-    match hosts::expected(&report) {
-        Verdict::Fail(rule, at) => {
-            assert_eq!(rule, "a parked process published a status");
-            assert!(at.starts_with(&format!("shard {S6} host {H1}")), "{at}");
-        }
-        other => panic!("{other:?}\n{}", report.lines().join("\n")),
-    }
+    let began = report.hosts.parks[0].round;
+    assert_eq!(
+        hosts::expected(&report),
+        Verdict::Fail(
+            "a parked process published a status",
+            format!("shard {S6} host {H1} round {began}")
+        ),
+        "{}",
+        report.lines().join("\n")
+    );
     // The planted status carries a volume entry in phase `Held`, and H1's agent seals it into an accepted report.
     assert!(held(&report).contains(&(H1, S6)), "{:?}", report.hosts.held);
 }
 
-/// The entryless withdrawn status's fast witness: the ended-target handoff's report altered so that the parked H1
-/// published one status, as a parked process that publishes an entryless withdrawn status does, fails the
-/// parked-status rule. The scheduled case runs the live control ([`parked_withdraws_on`]) on root 1.
+/// The entryless withdrawn status's fast witness: the ended-target handoff's report altered so that it lists one
+/// status of its park's process, s6's on H1, in the round the park began, as the run of a parked process that
+/// publishes an entryless withdrawn status does, fails the parked-status rule at that shard, host and round. The
+/// scheduled case runs the live control ([`parked_withdraws_on`]) on root 1.
 #[test]
 fn an_ended_handoff_report_listing_a_status_of_the_parked_host_fails_the_parked_status_rule() {
     let report = run_shared(&Config::handoff_ended(1)).expect("a run inside the limits");
     assert_eq!(hosts::expected(&report), Verdict::Pass);
+    let park = &report.hosts.parks[0];
     let mut published = report.clone();
-    (published.hosts.parked_published).push((report.rounds, H1, S6));
-    match hosts::expected(&published) {
-        Verdict::Fail(rule, at) => {
-            assert_eq!(rule, "a parked process published a status");
-            assert!(at.starts_with(&format!("shard {S6} host {H1}")), "{at}");
-        }
-        other => panic!("{other:?}"),
-    }
+    (published.hosts.parked_published).push((park.round, park.host, park.shard));
+    assert_eq!(
+        hosts::expected(&published),
+        Verdict::Fail(
+            "a parked process published a status",
+            format!("shard {S6} host {H1} round {}", park.round)
+        )
+    );
 }
 
-/// The live control on `root`: a parked process that publishes an entryless withdrawn status fails the parked-status
-/// rule.
+/// The live control on `root`: the run of a parked process that publishes an entryless withdrawn status lists the
+/// first one in the round its park began, and the parked-status rule fails it by that status's shard, its host and
+/// its round since the hosts started.
 pub(super) fn parked_withdraws_on(root: u64) {
     let config = Config::handoff_ended(root).hostile(Plant::ParkedWithdraws, HANDOFF_CELL as u32);
     let report = run_shared(&config).expect("a run inside the limits");
     assert!(report.planted, "{}", report.summary());
-    match hosts::expected(&report) {
-        Verdict::Fail(rule, at) => {
-            assert_eq!(rule, "a parked process published a status");
-            assert!(at.starts_with(&format!("shard {S6} host {H1}")), "{at}");
-        }
-        other => panic!("{other:?}\n{}", report.lines().join("\n")),
-    }
+    let began = report.hosts.parks[0].round;
+    assert_eq!(
+        hosts::expected(&report),
+        Verdict::Fail(
+            "a parked process published a status",
+            format!("shard {S6} host {H1} round {began}")
+        ),
+        "{}",
+        report.lines().join("\n")
+    );
     // The planted status carries no volume entry, so H1's reports seal no held entry of s6.
     assert!(
         !held(&report).contains(&(H1, S6)),
