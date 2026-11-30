@@ -827,6 +827,39 @@ fn a_scoped_file_the_two_readings_lex_apart_is_refused_once() {
 }
 
 #[test]
+fn a_module_file_the_two_readings_lex_apart_is_refused_once() {
+    let declaration = "\nmod fill;\n";
+    let line = committed(STORAGE)
+        .split(declaration)
+        .next()
+        .expect("the declaration stands")
+        .matches('\n')
+        .count()
+        + 2;
+    let planted = |literal: &str, tail: &str| {
+        format!(
+            "\nfn stray() {{ let _ = stringify!({literal}); }} // {tail}#[cfg(test)]{declaration}"
+        )
+    };
+    let apart = source(STORAGE, declaration, &planted("\"a\"r\"\\\" /* \"", "*/ "));
+    let sentence = format!(
+        "{STORAGE}:{line}: the token reader and the test-only reading lex this file differently"
+    );
+    let report = refused(vec![(STORAGE, text(apart))], "scope file", &sentence);
+    let found = messages_of(&report, "scope file");
+    assert_eq!(
+        found.iter().filter(|message| **message == sentence).count(),
+        1,
+        "{found:?}"
+    );
+    accepted(with_source(
+        STORAGE,
+        declaration,
+        &planted("\"a\" r\"b\"", ""),
+    ));
+}
+
+#[test]
 fn a_forwarder_that_passes_another_fence_is_refused() {
     let invocation = "forward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);";
     let swapped = "forward_fill_word!(std::sync::atomic::AtomicU64, settle);";

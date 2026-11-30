@@ -45,7 +45,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::sites::{Members, direct_entries, ident, in_production, line_of, opener};
+use super::sites::{
+    Members, SourceRefusal, direct_entries, ident, in_production, lexed_alike, line_of, opener,
+};
 use crate::classes::{SPACE, WORD, bounded_iter, compiled, is_word};
 use crate::genmc::{INCLUDED, check_names, is_file, no_nul, read_text, under_target, walk};
 use crate::json::{Text, Value};
@@ -826,7 +828,7 @@ fn modules(
     child: &str,
     source: &str,
     reading: Reading,
-) -> Result<Modules, rust_tokens::Refusal> {
+) -> Result<Modules, SourceRefusal> {
     let live = reading == Reading::Live;
     let lookup = reading == Reading::Lookup;
     let (text, mut view): (Cow<'_, str>, String) = if live {
@@ -835,7 +837,11 @@ fn modules(
     } else {
         (Cow::Borrowed(source), code(source))
     };
-    let read = declarations(source, live.then_some(&*text))?;
+    let read = declarations(source, live.then_some(&*text)).map_err(SourceRefusal::Tokens)?;
+    if live {
+        let tokens = kept_tokens(source).map_err(SourceRefusal::Tokens)?;
+        lexed_alike(source, &tokens).map_err(|line| SourceRefusal::Apart { line })?;
+    }
     let mut found = Modules {
         moved: read.inner.contains(&None),
         ..Modules::default()
@@ -986,15 +992,15 @@ fn modules(
     Ok(found)
 }
 
-fn no_rust(file: &str, refusal: &rust_tokens::Refusal) -> Unread {
+fn no_rust(file: &str, refusal: &SourceRefusal) -> Unread {
     Unread::NoRust {
         file: file.to_owned(),
         line: refusal.line(),
-        reason: refusal.reason().to_string(),
+        reason: refusal.to_string(),
     }
 }
 
-fn refused(module: &str, refusal: &rust_tokens::Refusal) -> Loads {
+fn refused(module: &str, refusal: &SourceRefusal) -> Loads {
     Loads {
         refusals: vec![Refusal::scope(no_rust(module, refusal).to_string())],
         ..Loads::default()
@@ -1851,7 +1857,7 @@ impl Classifier<'_> {
         for holder in holders {
             if !self.lexed.contains_key(&holder) {
                 let refusal = match self.texts.get(&holder) {
-                    Some(Source::Text(text)) => kept_tokens(text).err(),
+                    Some(Source::Text(text)) => kept_tokens(text).err().map(SourceRefusal::Tokens),
                     _ => None,
                 };
                 if let Some(refusal) = &refusal {

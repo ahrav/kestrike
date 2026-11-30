@@ -319,8 +319,9 @@ around it, holds a character outside letters, numbers and `_`, or U+212A.
   directly follow, or a macro that receives `std::sync::atomic::fence`
   and holds no `$fence` call;
 - `scope file`: a scoped file or a model source that is no Rust, once for
-  each file, with its line and the token reader's reason; a scoped file
-  that the token reader and the test-only reading lex differently, once,
+  each file, with its line and the token reader's reason; a scoped file,
+  or a module file read for its live declarations, that the token reader
+  and the test-only reading lex differently, once,
   with the line of the first span or token that differs, or whose first
   `#!` line, which the token reader drops, the test-only reading blanks or
   cuts, at line 1 ahead of any other difference, or a span of the
