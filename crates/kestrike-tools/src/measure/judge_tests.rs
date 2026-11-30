@@ -652,3 +652,80 @@ fn a_verdict_writes_its_lines_under_the_kind_it_judged() {
         assert_eq!(written, line.render("made"));
     }
 }
+
+fn line_of(verdict: &Verdict, name: &str) -> (u128, u128, u128) {
+    let line = verdict.lines().iter().find(|line| line.name() == name);
+    let line = line.unwrap_or_else(|| panic!("{name} stands"));
+    (line.value(), line.low(), line.high())
+}
+
+#[test]
+fn a_row_at_the_floor_of_a_fractional_part_edge_counts_in_the_part_before_it() {
+    let mut made = made();
+    made.phases[2].0 = r#"{"phase":"saturation","begin_us":5000000}"#.to_owned();
+    made.phases[2].2 = r#"{"phase":"saturation","end_us":5000015}"#.to_owned();
+    *made.rows(2) = [5_000_001, 5_000_002]
+        .into_iter()
+        .map(|end| row(5_000_000, end, "get", 0, 150, "hit"))
+        .collect();
+    let verdict = made.verdict().expect("judged");
+    assert_eq!(
+        line_of(&verdict, "hit-throughput"),
+        (20_000_000, 0, 100_000_000)
+    );
+}
+
+#[test]
+fn each_restart_measure_keeps_its_value_at_its_cap_beside_excluded_rows() {
+    let mut made = made();
+    for phase in [0, 1, 2, 4] {
+        made.rows(phase).clear();
+    }
+    *made.rows(3) = vec![
+        row(7_000_100, 7_100_000, "get", 9, LARGE, "hit"),
+        row(7_000_100, 7_150_000, "fill", 2, LARGE, "acked"),
+        row(7_000_100, 7_200_000, "get", 2, LARGE, "hit"),
+        row(7_000_100, 7_300_000, "get", 3, LARGE, "hit"),
+        row(7_000_100, 7_400_000, "get", 4, LARGE, "hit"),
+        row(10_000_051, 10_000_060, "fill", 5, LARGE, "acked"),
+        row(10_400_000, 10_500_000, "get", 6, LARGE, "hit"),
+    ];
+    let rows = |measure, count| Err(Refusal::Rows { measure, count });
+    let verdict = made.within(2).expect("two rows of each restart measure");
+    assert_eq!(line_of(&verdict, "origin-load"), (1, 1, 1));
+    assert_eq!(
+        line_of(&verdict, "first-recovered-hit"),
+        (299_950, 299_950, 299_950)
+    );
+    let mut more = Made {
+        header: made.header.clone(),
+        phases: made.phases.clone(),
+    };
+    more.rows(3)
+        .push(row(7_000_100, 7_500_000, "get", 5, LARGE, "hit"));
+    assert_eq!(more.within(2), rows("first-recovered-hit", 3));
+    made.rows(3)
+        .push(row(7_000_100, 7_600_000, "fill", 7, LARGE, "acked"));
+    assert!(made.within(2).is_ok());
+    made.rows(3)
+        .push(row(7_000_100, 7_700_000, "fill", 1, LARGE, "refused"));
+    assert_eq!(made.within(2), rows("origin-load", 3));
+}
+
+#[test]
+fn a_saturation_fill_that_answers_a_miss_reads_and_leaves_hit_throughput_to_the_hits() {
+    let made = made();
+    let before = made.verdict().expect("judged");
+    let mut answered = Made {
+        header: made.header.clone(),
+        phases: made.phases.clone(),
+    };
+    answered
+        .rows(2)
+        .push(started(5_000_000, 5_000_200, 5_000_300, "fill", 0, 1000, "acked"));
+    let after = answered.verdict().expect("a fill that answers a miss reads");
+    assert_eq!(
+        line_of(&after, "hit-throughput"),
+        line_of(&before, "hit-throughput")
+    );
+}
