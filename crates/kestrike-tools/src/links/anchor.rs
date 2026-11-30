@@ -85,7 +85,7 @@ fn refusal(
     let rust = cited.ends_with(&Text::from(".rs"));
     let read: Vec<u32>;
     let (code, masked) = if rust {
-        if !std::fs::metadata(&resolved).is_ok_and(|meta| meta.is_file()) {
+        if !resolved.is_file() {
             return no_file();
         }
         let points = judged(asker, across, label, cited, &resolved)?;
@@ -259,7 +259,7 @@ fn opened(resolved: &Path) -> Opened {
         .open(resolved);
     let mut file = match open {
         Ok(file) => file,
-        Err(error) if std::fs::metadata(resolved).is_ok_and(|meta| meta.is_file()) => {
+        Err(error) if resolved.is_file() => {
             return Opened::Failed(error.to_string());
         }
         Err(_) => return Opened::NoFile,

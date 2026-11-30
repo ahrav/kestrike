@@ -60,6 +60,9 @@ pub(super) fn typed(what: &str, file: &str, class: &Text) -> Text {
     )
 }
 
+/// `root` is absolute with every link resolved; `check` compares paths with it as given, so under a
+/// relative root or one reached through a link every model and every anchor reads as outside the tree.
+///
 /// Each anchor of a row passes where its path is a tree-relative path in normal form that resolves to
 /// a regular file inside `root`, its quote has one place in that file, and its digest, where it has
 /// one, equals the digest of the Rust item the quote opens. In a file whose path ends in `.rs`, a
