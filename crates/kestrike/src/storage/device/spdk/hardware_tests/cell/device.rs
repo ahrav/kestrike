@@ -10,11 +10,10 @@ use std::time::{Duration, Instant};
 use super::super::super::disk::SpdkDisk;
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
 use super::cap::Capped;
-use super::owner::{CellRig, Cut, Refused, Shape, variant};
+use super::owner::{BUFFER_BYTES, CellRig, Cut, Refused, Shape, variant};
 use crate::bind::{Controller, DeviceKind, Host, MappingsError, NvmeBinding, OwnerLock};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::volume_fixture::BUFFER;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
     BufferArena, Disk, EngineBudget, PoolKind, QuiesceStatus, ReadEvent, ReservationLimits,
@@ -38,7 +37,7 @@ pub(crate) fn io_shape(storage: &Storage<TestPlatform>) -> Result<serde_json::Va
         "read_ahead": storage.read_ahead,
         "metadata_commands": storage.metadata_commands,
         "reservation_commands": limits()?.commands(),
-        "buffer_bytes": BUFFER,
+        "buffer_bytes": BUFFER_BYTES,
     }))
 }
 
