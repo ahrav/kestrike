@@ -267,18 +267,22 @@ fn rows_hold(
         ));
     }
     let concurrency = workload.concurrency() as usize;
-    let (mut most, mut workers) = (0, Vec::new());
+    let (mut most, mut ends) = (0, Vec::new());
     let mut misses: Vec<&Row> = Vec::new();
-    for row in &phase.rows {
+    for (index, row) in phase.rows.iter().enumerate() {
         if row.intended < phase.begin {
             return Err(fault(row, "the row is timed ahead of its phase's begin_us"));
         }
         if row.end > phase.end {
             return Err(fault(row, "the row ends behind its phase's end_us"));
         }
-        let flying = |other: &&Row| {
-            std::ptr::eq(*other, row) || other.start <= row.start && row.start < other.end
-        };
+        if name == "refill" && phase.command.is_some_and(|command| row.start < command) {
+            return Err(fault(
+                row,
+                "the fill starts ahead of its phase's command_us",
+            ));
+        }
+        let flying = |other: &&Row| other.start <= row.start && row.start < other.end;
         let flying = phase.rows.iter().filter(flying).count();
         if flying > concurrency {
             let what =
@@ -303,16 +307,17 @@ fn rows_hold(
             ));
         }
         if closed {
-            match workers.iter().position(|end| *end == row.start) {
-                Some(worker) => workers[worker] = row.end,
-                None if workers.len() < concurrency => workers.push(row.end),
-                None => {
+            match ends.iter().position(|end| *end == row.start) {
+                Some(taken) if index >= concurrency => drop(ends.swap_remove(taken)),
+                None if index >= concurrency => {
                     return Err(fault(
                         row,
-                        "the row starts at the end of no worker's last row",
+                        "the row starts at the end of no earlier row of a worker",
                     ));
                 }
+                _ => {}
             }
+            ends.push(row.end);
         }
         let op = if row.get { "get" } else { "fill" };
         if matches!(
@@ -353,6 +358,21 @@ fn rows_hold(
             "line {line}: {name} holds {most} rows in flight at most, not the concurrency of {concurrency}"
         ));
     }
+    if name == "saturation" {
+        let first = phase.rows.iter().take(concurrency);
+        if let Some(row) = first.rev().find(|row| row.start != phase.begin) {
+            return Err(fault(
+                row,
+                "a saturation worker starts at its phase's begin_us",
+            ));
+        }
+        if ends.iter().any(|end| *end != phase.end) {
+            let line = phase.line;
+            return Err(format!(
+                "line {line}: a saturation worker issues gets up to its phase's end_us"
+            ));
+        }
+    }
     let fills = phase.rows.iter().filter(|row| !row.get);
     let mut fills: Vec<u64> = fills.map(|row| row.key).collect();
     let population: Vec<u64> = (0..workload.population_objects()).collect();
@@ -385,7 +405,7 @@ fn replay_holds(phase: &Phase, tape: &Tape, rows: u64, origin: u64) -> Result<()
         ));
     }
     for (get, (offset, _)) in gets.iter().zip(open) {
-        if get.intended != origin + offset {
+        if origin.checked_add(*offset) != Some(get.intended) {
             let what = format!("the get is intended at {origin} plus its tape offset {offset}");
             return Err(fault(get, what));
         }
@@ -402,32 +422,38 @@ fn saturation_holds(phase: &Phase, tape: &Tape, seconds: u64) -> Result<(), Stri
     if keys.len() <= tape.saturation.len() {
         return Err("saturation passes the end of its section".to_owned());
     }
+    let line = phase.line;
     let span = seconds * SECOND_US;
     if phase.end - phase.begin < span {
-        let line = phase.line;
         return Err(format!(
             "line {line}: saturation lasts saturation_s or longer"
         ));
     }
-    let mut covered = phase.begin;
-    for row in &phase.rows {
-        if row.start >= phase.begin + span {
-            return Err(fault(
-                row,
-                "the get starts at or past begin_us + saturation_s",
-            ));
-        }
-        if row.start > covered {
-            return Err(fault(
-                row,
-                format!("saturation holds no get in flight at {covered}"),
-            ));
-        }
-        covered = covered.max(row.end);
+    let cutoff = phase.begin + span;
+    match phase.rows.iter().find(|row| row.start >= cutoff) {
+        Some(row) => Err(fault(
+            row,
+            "the get starts at or past begin_us + saturation_s",
+        )),
+        None => Ok(()),
     }
-    match covered == phase.end {
-        true => Ok(()),
-        false => Err(format!("saturation holds no get in flight at {covered}")),
+}
+
+fn restart_holds(phase: &Phase, tape: &Tape, rows: u64, seconds: u64) -> Result<(), String> {
+    let command = phase.command.expect("the restart phase holds command_us");
+    replay_holds(phase, tape, rows, command)?;
+    let Some(cutoff) = command.checked_add(seconds * SECOND_US) else {
+        let line = phase.line;
+        return Err(format!(
+            "line {line}: command_us + restart_span_s passes u64"
+        ));
+    };
+    match phase.rows.iter().find(|row| row.get && row.start >= cutoff) {
+        Some(row) => Err(fault(
+            row,
+            "the get starts at or past command_us + restart_span_s",
+        )),
+        None => Ok(()),
     }
 }
 
@@ -470,20 +496,8 @@ fn check(samples: &str, made: &[u8], tape_text: &str) -> Result<(), String> {
     let rate = workload.requests_per_second();
     replay_holds(steady, &tape, rate * workload.steady_s(), steady.begin)?;
     saturation_holds(saturation, &tape, workload.saturation_s())?;
-    let command = restart.command.expect("the restart phase holds command_us");
-    replay_holds(restart, &tape, rate * workload.restart_span_s(), command)?;
-    let cutoff = command + workload.restart_span_s() * SECOND_US;
-    match restart
-        .rows
-        .iter()
-        .find(|row| row.get && row.start >= cutoff)
-    {
-        Some(row) => Err(fault(
-            row,
-            "the get starts at or past command_us + restart_span_s",
-        )),
-        None => Ok(()),
-    }
+    let span = workload.restart_span_s();
+    restart_holds(restart, &tape, rate * span, span)
 }
 
 fn golden_text(name: &str) -> String {
@@ -544,7 +558,8 @@ const FAULTS: &[(&[(&str, &str)], &str)] = &[
     (&[("[5000010,5000010,5000900,", "\n[5000010,5000010,5000900,")], "line 4: byte 0: the input ends before a whole value"),
     (&[(r#"5000890,"fill",0,"#, r#"5000890,"fill",1,"#), (r#"5000900,"fill",1,"#, r#"5000900,"fill",0,"#)], "load fills each key of the population once in order"),
     (&[("[5000890,5000890,5001780,", "[5000880,5000880,5001780,")], "line 5: 3 rows are in flight, above the concurrency of 2"),
-    (&[("[5000890,5000890,5001780,", "[5000895,5000895,5001780,")], "line 5: the row starts at the end of no worker's last row"),
+    (&[("[5000890,5000890,5001780,", "[5000895,5000895,5001780,")], "line 5: the row starts at the end of no earlier row of a worker"),
+    (&[(r#""command_us":12400040}"#, r#""command_us":12405000}"#)], "line 47: the fill starts ahead of its phase's command_us"),
     (&[(r#"6000284,"get",4,"#, r#"6000284,"read",4,"#)], r#"line 13: "read" is no op"#),
     (&[(r#"6000284,"get",4,1048576,"hit"]"#, r#"6000284,"get",4,1048576,"acked"]"#)], r#"line 13: "acked" is no outcome of a get"#),
     (&[(r#"6000284,"get",4,1048576,"#, r#"6000284,"get",4,4096,"#)], "line 13: key 4 holds 1048576 object bytes"),
@@ -565,7 +580,6 @@ const FAULTS: &[(&[(&str, &str)], &str)] = &[
     (&[(MISS, "[6333333,6333337,6333617,\"get\",8,1048576,\"hit\"]\n"), (FILL, "")], "line 14: a hit on key 8 follows no acked fill of it"),
     (&[("[10866716,10866720,10867000,\"get\",9,1048576,\"miss\"]\n[10866716,10867010,10867900,\"fill\",9,1048576,\"acked\"]\n", "[10866716,10866720,10867000,\"get\",9,1048576,\"hit\"]\n")], "line 40: a hit on key 9 follows no acked fill of it"),
     (&[(r#"9100000,"get",7,"#, r#"9100000,"get",2,"#)], "saturation reads its section in a cycle"),
-    (&[("[8900000,8900000,9100000,\"get\",7,1048576,\"hit\"]\n[8900000,8900000,9100000,\"get\",1,1048576,\"hit\"]\n", "")], "saturation passes the end of its section"),
     (&[("{\"phase\":\"saturation\",\"end_us\":9100000}\n", "[9100000,9100000,9150000,\"get\",7,1048576,\"hit\"]\n[9100000,9100000,9150000,\"get\",2,1048576,\"hit\"]\n{\"phase\":\"saturation\",\"end_us\":9150000}\n")], "line 33: the get starts at or past begin_us + saturation_s"),
     (&[("[9866716,9950280,9950560,", "[9866716,9950020,9950560,")], "line 37: 3 rows are in flight, above the concurrency of 2"),
     (&[(LAST_REPLAY, "")], "restart replays the open section's first 9 rows"),
@@ -674,7 +688,7 @@ fn a_saturation_phase_that_leaves_its_closed_loop_idle_fails() {
             2,
             300,
             9_100_000,
-            Some("saturation holds no get in flight at 8101500"),
+            Some("line 22: a saturation worker issues gets up to its phase's end_us"),
         ),
         (
             2,
@@ -701,4 +715,95 @@ fn a_saturation_phase_that_leaves_its_closed_loop_idle_fails() {
             "{workers} workers, gets of {get_us} us"
         );
     }
+    let last = "[8900000,8900000,9100000,\"get\",7,1048576,\"hit\"]\n[8900000,8900000,9100000,\"get\",1,1048576,\"hit\"]\n";
+    assert_eq!(golden.matches(last).count(), 1);
+    let quarters = |row: usize, _| {
+        let start = begin + (row / 2) as u64 * 250_000;
+        [start, start, start + 250_000]
+    };
+    let eight = retimed(&golden.replacen(last, "", 1), "saturation", quarters, None);
+    let fault = "saturation passes the end of its section".to_owned();
+    assert_eq!(checked(&eight), Err(fault));
+    let late = |row: usize, times| match row {
+        1 => [8_200_000, 8_200_000, 8_350_000],
+        _ => times,
+    };
+    let fault = "line 24: a saturation worker starts at its phase's begin_us".to_owned();
+    assert_eq!(
+        checked(&retimed(&golden, "saturation", late, None)),
+        Err(fault)
+    );
+    let early = |row: usize, times| match row {
+        9 => [8_900_000, 8_900_000, 9_000_000],
+        _ => times,
+    };
+    let fault = "line 22: a saturation worker issues gets up to its phase's end_us".to_owned();
+    assert_eq!(
+        checked(&retimed(&golden, "saturation", early, None)),
+        Err(fault)
+    );
+}
+
+#[test]
+fn a_row_of_no_length_beside_two_workers_is_in_flight_at_no_instant() {
+    let mut text = golden_text("samples.jsonl");
+    for (from, to) in [
+        (
+            "[12400910,12400910,12400960,",
+            "[12400910,12400910,12400910,",
+        ),
+        (
+            "[12400960,12400960,12401760,",
+            "[12400910,12400910,12401710,",
+        ),
+        (
+            "[12401760,12401760,12402560,",
+            "[12401710,12401710,12402510,",
+        ),
+        (
+            "[12402560,12402560,12403360,",
+            "[12402510,12402510,12403310,",
+        ),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from:?} stands once");
+        text = text.replacen(from, to, 1);
+    }
+    assert_eq!(checked(&text), Ok(()));
+}
+
+#[test]
+fn a_sum_of_times_past_u64_is_a_fault_with_its_line() {
+    let top = u64::MAX;
+    let tape = Tape {
+        seed: 6,
+        class_of: HashMap::new(),
+        open: vec![(0, 4), (1, 4)],
+        saturation: Vec::new(),
+    };
+    let get = |line: usize| Row {
+        line,
+        intended: top,
+        start: top,
+        end: top,
+        get: true,
+        key: 4,
+        bytes: 1,
+        outcome: "hit".to_owned(),
+    };
+    let restart = Phase {
+        name: "restart",
+        line: 2,
+        begin: top,
+        command: Some(top),
+        end: top,
+        rows: vec![get(3), get(4)],
+    };
+    let fault = format!("line 4: the get is intended at {top} plus its tape offset 1");
+    assert_eq!(replay_holds(&restart, &tape, 2, top), Err(fault));
+    let fault = "line 2: command_us + restart_span_s passes u64".to_owned();
+    let one = Phase {
+        rows: vec![get(3)],
+        ..restart
+    };
+    assert_eq!(restart_holds(&one, &tape, 1, 1), Err(fault));
 }
