@@ -944,6 +944,47 @@ fn the_quorum_loss_witnesses_read_unrun_outside_h4s_outage() {
     );
 }
 
+/// The quorum-loss blocker witness bounds the shards that entered `quorum-unreachable` to s2. With H0 and H4 lost,
+/// the possible probers of s2's standby H5 stand in one partition, and those of every other lost shard's standby in
+/// two, so the run's rows name s2 alone. The report with one more `quorum-unreachable` row, for s0, reads the
+/// witness `Unrun`, and so does the report whose rows of s2 name s0 in its place; the status-row runs, which the
+/// witness's other clause reads, are unchanged in both.
+#[test]
+fn the_quorum_loss_blocker_witness_reads_unrun_unless_s2_alone_entered_quorum_unreachable() {
+    let report = run_shared(&Config::quorum_loss(1)).expect("a run that ends");
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    let (s0, s2) = (1, hosts::QUORUM_CELL as u32 + 1);
+    let quorum = crate::failover::zone_loop::status::Blocker::QuorumUnreachable;
+    let rows = |report: &Report| -> Vec<u32> {
+        (report.recon.blockers.iter())
+            .filter(|(_, _, blocker, _)| *blocker == quorum)
+            .map(|(_, shard, ..)| *shard)
+            .collect()
+    };
+    let entered = rows(&report);
+    assert!(
+        !entered.is_empty() && entered.iter().all(|shard| *shard == s2),
+        "{entered:?}"
+    );
+    let mut wider = report.clone();
+    let (seq, .., refusal) = *(wider.recon.blockers.iter())
+        .find(|(_, shard, blocker, _)| (*shard, *blocker) == (s2, quorum))
+        .expect("s2's row");
+    wider.recon.blockers.push((seq, s0, quorum, refusal));
+    let mut moved = report.clone();
+    for row in &mut moved.recon.blockers {
+        if (row.1, row.2) == (s2, quorum) {
+            row.1 = s0;
+        }
+    }
+    assert_eq!((rows(&wider), rows(&moved)), (vec![s2, s0], vec![s0]));
+    let unrun = Verdict::Unrun(hosts::QUORUM_UNREACHABLE);
+    assert_eq!(
+        [hosts::expected(&wider), hosts::expected(&moved)],
+        [unrun.clone(), unrun]
+    );
+}
+
 /// The quorum-loss takeover witness judges the takeover's own recovery, H5's first recovery of s2. Control: the
 /// report altered so that this recovery became active one round before H4's return, followed by a later recovery of
 /// s2 by H5 that counts `QUORUM_DOWN_ROUNDS` rounds after a crash, reads the takeover witness `Unrun`, with the
@@ -1126,13 +1167,16 @@ fn the_catalog_rows_no_judged_scenario_expects_are_the_written_list() {
 }
 
 /// Each statement of `source` that assigns a fault script, `<place>.faults = ..` with the place a path of names at
-/// the start of its line, by its 1-based line and whether the mark of the same place's alarm log,
+/// the start of its line and the value on that line or, where the line breaks behind the `=`, on the lines after it,
+/// by its 1-based line and whether the mark of the same place's alarm log,
 /// `<place>.alarms.scripted = true;`, is one of the two lines after the line that ends the statement. A comment or a
 /// string literal that names such an assignment has other text before it and is no statement.
 fn script_sites(source: &str) -> Vec<(usize, bool)> {
     let lines: Vec<&str> = source.lines().collect();
     let place = |line: &str| {
-        let (place, _) = line.trim_start().split_once(".faults = ")?;
+        let line = line.trim();
+        let place = (line.split_once(".faults = ").map(|(place, _)| place))
+            .or_else(|| line.strip_suffix(".faults ="))?;
         let named = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
         place.chars().all(named).then(|| place.to_owned())
     };
@@ -1152,8 +1196,9 @@ fn script_sites(source: &str) -> Vec<(usize, bool)> {
 
 /// [`script_sites`] on written sources. A site under any place is read, so an unmarked
 /// `driven.fleet.faults = ..` is a site with no mark; the mark counts within two lines of the statement's last
-/// line, so a statement wrapped over four lines is marked by the line after it; the mark of another place marks
-/// nothing; and a comment and a string literal that name an assignment are no sites.
+/// line, so a statement wrapped over four lines is marked by the line after it, and so is one that breaks behind
+/// its `=`, which is a site with no mark where no mark follows; the mark of another place marks nothing; and a
+/// comment and a string literal that name an assignment are no sites.
 #[test]
 fn the_fault_script_guard_reads_any_place_and_counts_the_mark_from_the_statements_end() {
     let site = "    driven.fleet.faults = Faults::new(script, members);\n";
@@ -1161,9 +1206,10 @@ fn the_fault_script_guard_reads_any_place_and_counts_the_mark_from_the_statement
     let other = "    fleet.alarms.scripted = true;\n";
     let filler = "    let rounds = 4;\n";
     let wrapped = "    fleet.faults = Faults::new(\n        script,\n        members,\n    );\n";
+    let broken = "    fleet.faults =\n        Faults::new(script, members);\n";
     let named = "    // fleet.faults = Faults::new(script, members);\n    let text = \"fleet.faults = x;\";\n";
     type Case = (&'static str, String, &'static [(usize, bool)]);
-    let cases: [Case; 8] = [
+    let cases: [Case; 10] = [
         ("a marked site", [site, mark].concat(), &[(1, true)]),
         (
             "a site with no mark",
@@ -1193,6 +1239,16 @@ fn the_fault_script_guard_reads_any_place_and_counts_the_mark_from_the_statement
         (
             "a wrapped statement with no mark",
             [wrapped, filler].concat(),
+            &[(1, false)],
+        ),
+        (
+            "a statement broken behind its `=` and its mark",
+            [broken, other].concat(),
+            &[(1, true)],
+        ),
+        (
+            "a statement broken behind its `=` with no mark",
+            [broken, filler].concat(),
             &[(1, false)],
         ),
         ("a comment and a string literal", named.to_owned(), &[]),

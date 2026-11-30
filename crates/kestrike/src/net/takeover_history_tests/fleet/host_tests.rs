@@ -5836,6 +5836,144 @@ fn a_held_takeover_s_taker_that_crashes_and_returns_restarts_the_shard() {
     assert_eq!(report.verdicts.one_owner, Verdict::Pass);
 }
 
+/// The owner each host's record view of s3 names, in host order.
+fn s3_owner_views(fleet: &Fleet<'_>) -> Vec<u64> {
+    let shard = fleet.cells[3].placement.shard;
+    (fleet.hosts.iter())
+        .filter_map(|host| host.records.iter().find(|record| record.shard == shard))
+        .map(|record| record.owner.get())
+        .collect()
+}
+
+/// H0's takeover of s3 from a witness for the stored record's target, run by hand on the host-loss fleet after its
+/// boot and tail rounds with no fault episode. `arrange` readies the fleet first; every host's record view of s3
+/// then names H3 owner, and `judge` reads the fleet once `Fleet::take_over` returned.
+fn h0_takes_s3_over_by_hand(
+    arrange: impl for<'w> FnOnce(&mut Fleet<'_>, &mut Live<'w>, &mut Slots<'w>) -> Result<(), Stopped>,
+    judge: impl FnOnce(&Fleet<'_>),
+) {
+    let (at, member) = (3, 0);
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        assert_eq!(fleet.cells[at].placement.standby, member);
+        arrange(fleet, live, slots)?;
+        let before = fleet.record_now(at);
+        assert_eq!(s3_owner_views(fleet), [H3; 6]);
+        let witness = crate::failover::detect::host::Revalidated {
+            shard: before.shard,
+            target: crate::failover::retire::Target::of(&before),
+            until_us: u64::MAX,
+        };
+        fleet.take_over(live, slots, member, (before.active, witness, 0))?;
+        judge(fleet);
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}
+
+/// A takeover that ends `Exit::Held` after its write committed is the shard's blocker, as a held restart is, and the
+/// hosts read the record it wrote: s3's volume keeps one command of the fencer of H0's takeover, so the period's
+/// sequence succeeds and the period itself ends `Exit::Held` with no refusal. H0 then holds the cell, the cell reads
+/// blocked with that exit its one blocker, H3's tenure is deposed, and every running host's record view of s3 names
+/// H0 owner.
+#[test]
+fn a_takeover_that_holds_after_its_write_blocks_the_shard_and_every_running_host_reads_the_taken_record()
+ {
+    h0_takes_s3_over_by_hand(
+        |fleet, _, _| {
+            fleet.cells[3].keeps.set(true);
+            Ok(())
+        },
+        |fleet| {
+            let attempt = fleet.log.takeovers.last().expect("the takeover's attempt");
+            let held = attempt.refused.clone().expect("the period's exit");
+            assert!(held.starts_with("Held"), "{held}");
+            let cell = &fleet.cells[3];
+            let kept = (cell.holder, cell.blocked, cell.blockers.clone());
+            assert_eq!(
+                (kept, s3_owner_views(fleet)),
+                ((0, true, vec![held]), vec![H0; 6])
+            );
+            assert_eq!(fleet.deposed, [(3, 3)]);
+        },
+    );
+}
+
+/// The next incarnation of a refused takeover that ends `Exit::Held` with s3's volume up holds the shard its
+/// takeover wrote: H0's compare-and-swap commits with an unknown reply, so the period ends `Rerun(Takeover)` before
+/// its fencer builds a table, and s3's volume keeps one command of the next incarnation's restart fencer, which
+/// ends `Exit::Held` with no refusal. H0 then holds the cell as a restart, the cell reads blocked with that exit its
+/// blocker, H3's tenure is deposed, and every running host's record view of s3 names H0 owner.
+#[test]
+fn a_restart_that_holds_after_its_refused_takeover_committed_blocks_the_shard_and_the_hosts_read_its_record()
+ {
+    h0_takes_s3_over_by_hand(
+        |fleet, _, _| {
+            let timeout = Arm::Timeout { commit: true };
+            fleet.faults.store.borrow_mut().arm_write(0, timeout);
+            fleet.cells[3].keeps.set(true);
+            Ok(())
+        },
+        |fleet| {
+            let attempt = fleet.log.takeovers.last().expect("the takeover's attempt");
+            assert_eq!(attempt.refused.as_deref(), Some("TakeOver"));
+            let cell = &fleet.cells[3];
+            let holds: Vec<_> = (cell.held.iter())
+                .map(|(of, held)| (*of, held.kind))
+                .collect();
+            let restart = crate::failover::report::RecoveryKind::Restart;
+            assert_eq!(holds, [(0, restart)]);
+            let blocker = cell.blockers.last().expect("the held exit's blocker");
+            assert!(blocker.starts_with("Held"), "{blocker}");
+            let kept = (cell.holder, cell.blocked);
+            assert_eq!((kept, s3_owner_views(fleet)), ((0, true), vec![H0; 6]));
+            assert_eq!(fleet.deposed, [(3, 3)]);
+        },
+    );
+}
+
+/// Over a stalled volume the process whose takeover committed keeps the shard whichever exit ends its next
+/// incarnation. s3's volume stalls, and H3's restart holds. H0's requests then take queued arms: the four reads and
+/// the write of its takeover's period and both reads of its next incarnation's role read pass, and that
+/// incarnation's own first record read inside `host::recover` is unavailable. The period's first Report gets no
+/// completion and the period ends `Rerun(Takeover)` with its write committed; the next incarnation ends
+/// `Rerun(Records)`, which holds nothing. H0 is the cell's holder all the same, its next incarnation is queued, and
+/// every running host's record view of s3 names H0 owner.
+#[test]
+fn a_takeover_s_next_incarnation_that_ends_at_a_rerun_exit_over_a_stalled_volume_keeps_the_shard() {
+    h0_takes_s3_over_by_hand(
+        |fleet, live, slots| {
+            fleet.fail_volume(live, slots, 3, super::volumes::Device::Stalled)?;
+            assert_eq!(fleet.cells[3].holder, 3);
+            let passes = 4 + 1 + 2;
+            let mut faults = fleet.faults.store.borrow_mut();
+            for _ in 0..passes {
+                faults.arm(0, Arm::Pass);
+            }
+            faults.arm(0, Arm::Unavailable);
+            Ok(())
+        },
+        |fleet| {
+            let attempt = fleet.log.takeovers.last().expect("the takeover's attempt");
+            assert_eq!(attempt.refused.as_deref(), Some("FirstReport"));
+            let cell = &fleet.cells[3];
+            assert_eq!(cell.blockers.last().map(String::as_str), Some("Records"));
+            assert!(cell.held.iter().all(|(of, _)| *of != 0), "{:?}", cell.held);
+            assert!(fleet.refused.contains_key(&(3, 0)), "{:?}", fleet.refused);
+            assert_eq!((cell.holder, s3_owner_views(fleet)), (0, vec![H0; 6]));
+        },
+    );
+}
+
 /// H3's restart of s3 over a volume that keeps one command of its fencer, run alone on `config`'s fleet: whether
 /// the fleet keeps H3's hold of s3, and whether the run planted. The restart ends `Exit::Held` with no refusal.
 fn kept_command_holds(config: &Config) -> (bool, bool) {
@@ -6536,9 +6674,15 @@ fn a_view_period_that_reads_its_records_again_to_enroll_publishes_its_role_read(
     );
 }
 
+/// The hosts whose production wait's published status cell `at` keeps (`Cell::published`), in publication order.
+fn published_by(fleet: &Fleet<'_>, at: usize) -> Vec<crate::failover::records::Host> {
+    let published = fleet.cells[at].published.borrow();
+    published.iter().map(|(of, _)| *of).collect()
+}
+
 /// The fleet runs a wait only for the standby the stored shard record names. Once a committed record names no
 /// standby, the former standby runs no view period for the shard, so its `Standby` status ends in that view period
-/// with no read of its own.
+/// with no read of its own, and the status its wait published ends with it.
 #[test]
 fn a_standby_the_stored_record_stops_naming_runs_no_period_and_publishes_no_status() {
     let config = Config::host_loss(1);
@@ -6554,6 +6698,7 @@ fn a_standby_the_stored_record_stops_naming_runs_no_period_and_publishes_no_stat
             .waiting
             .is_some_and(|(of, ..)| of == standby)
     );
+    assert_eq!(published_by(&fleet, at), [read.standby.unwrap()]);
     let periods = fleet.cells[at].waits.len();
     let unnamed = ShardRecord {
         standby: None,
@@ -6563,6 +6708,7 @@ fn a_standby_the_stored_record_stops_naming_runs_no_period_and_publishes_no_stat
     let requests = fleet.cells[at].requests(&fleet.store);
     fleet.standby_waits();
     assert_eq!(fleet.cells[at].waiting, None);
+    assert_eq!(published_by(&fleet, at), []);
     assert_eq!(fleet.cells[at].waits.len(), periods);
     assert!(fleet.cells[at].wait_exits.is_empty());
     assert_eq!(fleet.cells[at].requests(&fleet.store), requests);
@@ -6602,6 +6748,36 @@ fn a_standby_whose_host_is_down_or_paused_runs_no_period() {
             .waiting
             .is_some_and(|(of, ..)| of == standby)
     );
+}
+
+/// A host's stop and a host's pause each end the standby waits of its processes whole: s0's and s1's standby waits
+/// one period, and each cell keeps the status that wait published. Once `Fleet::lose_host` stops the standby's host,
+/// or pauses it, neither cell names the process waiting and neither keeps a published status of that host, so the
+/// list holds one status for each host whose process waits and no other.
+#[test]
+fn a_stopped_or_paused_host_s_standby_waits_end_with_the_statuses_they_published() {
+    for up in [hosts::Up::Down, hosts::Up::Paused] {
+        let config = Config::host_loss(1);
+        let (mut fleet, _draws) = hosted(&config);
+        let host = fleet.record_now(0).standby.expect("s0's standby");
+        let standby = fleet.member_of(host).expect("s0's standby member");
+        assert_eq!(fleet.record_now(1).standby, Some(host));
+        fleet.standby_waits();
+        let waits = |fleet: &Fleet<'_>| {
+            [0, 1].map(|at| {
+                let waiting = fleet.cells[at].waiting.map(|(of, ..)| of);
+                (waiting, published_by(fleet, at))
+            })
+        };
+        assert_eq!(
+            waits(&fleet),
+            [(Some(standby), vec![host]), (Some(standby), vec![host])]
+        );
+        let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+        let lost = fleet.lose_host(&mut live, standby, up);
+        lost.expect("a loss with no GET in flight");
+        assert_eq!(waits(&fleet), [(None, vec![]), (None, vec![])], "{up:?}");
+    }
 }
 
 /// A serving tenure's rerun that is itself refused keeps the round its tenure ended. The run has no loss: s3's boot
@@ -6770,7 +6946,7 @@ fn a_refused_rerun_whose_role_read_fails_under_another_owners_record_runs_again_
 /// no loss before it. When the process is already queued after a loss, the period queues nothing: the entry keeps
 /// its round and its loss, and the host log lists no role change. The period runs one round after the round an
 /// earlier entry names, so a kept entry reads the round before its period's. Either way the period that ended the
-/// process ends the `Standby` status it published.
+/// process ends the `Standby` status it published, and the cell keeps no status of that wait.
 #[test]
 fn a_wait_that_reads_its_host_owner_queues_one_next_incarnation_and_keeps_an_earlier_one() {
     let waited = |queued: bool| {
@@ -6782,6 +6958,7 @@ fn a_wait_that_reads_its_host_owner_queues_one_next_incarnation_and_keeps_an_ear
         let member = fleet.member_of(host).expect("the standby's member");
         fleet.standby_waits();
         assert_eq!(fleet.cells[at].waiting.map(|(of, ..)| of), Some(member));
+        assert_eq!(published_by(&fleet, at), [host]);
         let named = ShardRecord {
             owner: host,
             standby: None,
@@ -6802,6 +6979,7 @@ fn a_wait_that_reads_its_host_owner_queues_one_next_incarnation_and_keeps_an_ear
         };
         assert_eq!(fleet.cells[at].wait_exits, [changed]);
         assert_eq!(fleet.cells[at].waiting, None, "queued {queued}");
+        assert_eq!(published_by(&fleet, at), [], "queued {queued}");
         let key = (at, member);
         let entry = fleet.refused.get(&key).copied();
         let start = fleet.rerun_starts.get(&key).copied();

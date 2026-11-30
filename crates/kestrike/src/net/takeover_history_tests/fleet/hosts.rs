@@ -88,7 +88,8 @@ pub(crate) enum Scenario {
     /// blocker `quorum-unreachable` (QUORUM-PREMISE in `failover::zone_loop::plan`); once H4 returns, H5's agent
     /// gathers its quorum and H5 takes s2 over. The witnesses bind to H4's outage: a `quorum-unreachable` run of s2's
     /// status rows that starts while H4 is down, and H5's first recovery of s2, the takeover's, whose session became
-    /// active after H4's return.
+    /// active after H4's return. The blocker witness also bounds the shards: s2 is the one shard whose blocker
+    /// entered `quorum-unreachable`, since each other lost shard's standby keeps probers in two partitions.
     QuorumLoss,
     /// H3 crashes once H0's tenures acknowledge and returns two rounds later, and its restart's bump of s3 times out
     /// with no commit: the restart ends `Exit::Held` with the bump's unknown store outcome, which H3's reports carry
@@ -2361,10 +2362,14 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         (zones.acknowledged as usize == down, AZ_ACKNOWLEDGED),
         (fence_checked(report) == down, FENCE_CHECKED),
     ];
-    let suspected: BTreeSet<u32> = (recon.blockers.iter())
-        .filter(|(_, _, blocker, _)| *blocker == Blocker::SelfSuspect)
-        .map(|(_, shard, ..)| *shard)
-        .collect();
+    // The shards whose blocker entered `named` in the run.
+    let entered = |named: Blocker| -> BTreeSet<u32> {
+        (recon.blockers.iter())
+            .filter(|(_, _, blocker, _)| *blocker == named)
+            .map(|(_, shard, ..)| *shard)
+            .collect()
+    };
+    let suspected = entered(Blocker::SelfSuspect);
     let witnesses: Vec<(bool, &'static str)> = match scenario {
         Scenario::Restarts => Vec::new(),
         Scenario::Forged => vec![(log.forged >= 1, FORGED)],
@@ -2403,10 +2408,10 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         Scenario::StandbyLoss => vec![(after_loss(Repair::Need(Need::Standby)) >= 1, REPLACED)],
         Scenario::DoubleLoss => vec![(fresh_hosts >= 2, FRESH_HOSTS)],
         Scenario::QuorumLoss => {
+            // With H0 and H4 lost, s2's standby alone keeps its possible probers in one partition, so s2 is the
+            // one shard whose blocker enters `quorum-unreachable`.
             let s2 = QUORUM_CELL as u32 + 1;
-            let named = (recon.blockers.iter()).any(|&(_, shard, blocker, _)| {
-                shard == s2 && blocker == Blocker::QuorumUnreachable
-            });
+            let named = entered(Blocker::QuorumUnreachable) == BTreeSet::from([s2]);
             // H0's crash and H4's fire together; H4's outage spans the rounds from its crash to its return, on the
             // clock of the status rows' runs and of the episodes' firing rounds.
             let down = match log.fired[..] {
@@ -4014,10 +4019,8 @@ impl<'c> Fleet<'c> {
             self.log.rerun_dropped = self.log.rerun_dropped.saturating_add(dropped);
         }
         // A stopped or paused host's standby processes publish nothing until a later wait reads their role again.
-        for cell in &mut self.cells {
-            if cell.waiting.is_some_and(|(of, ..)| of == member) {
-                cell.waiting = None;
-            }
+        for at in 0..self.cells.len() {
+            self.end_wait(at, member);
         }
         let host = &mut self.hosts[member];
         host.up = up;
@@ -4520,9 +4523,11 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    /// Ends the `Standby` status `member`'s process published for cell `at`: its takeover acquired the shard's tenure,
-    /// its incarnation read another role, or the process ended at an exit or at a failed role read, and its next
-    /// incarnation, if any, publishes what it reads.
+    /// Ends the `Standby` status `member`'s process published for cell `at`, and with it the status its wait
+    /// published (`Cell::published`): its takeover acquired the shard's tenure, its incarnation read another role,
+    /// the process ended at an exit or at a failed role read, its host stopped or paused, or a view period of the
+    /// waits ran no period for it or ended other than `Exit::Stopped`. Its next incarnation or view period, if any,
+    /// publishes what it reads.
     pub(super) fn end_wait(&mut self, at: usize, member: usize) {
         if (self.cells[at].waiting).is_some_and(|(of, ..)| of == member) {
             self.cells[at].waiting = None;
@@ -4863,22 +4868,20 @@ impl<'c> Fleet<'c> {
                         slots.put_back(member, ground.0);
                         drop(client);
                         self.end_wait(at, member);
-                        let held = self.cells[at].device != super::volumes::Device::Up
-                            && self.record_now(at).owner == of.host;
                         self.queue_rerun(at, member, &exit, true);
-                        if let crate::host::Exit::Held { .. } = exit {
+                        let holds = matches!(exit, crate::host::Exit::Held { .. });
+                        if holds {
                             self.held(at, member, super::volumes::Held::of_restart(refusal));
-                            if !held {
-                                self.hold_as_owner(live, at, member);
-                            }
                         }
                         let cell = &mut self.cells[at];
                         cell.flip_requests +=
                             usize::from(matches!(exit, crate::host::Exit::Retire(_)));
                         cell.blockers.push(super::owners::blocker(&exit, refusal));
-                        if held {
-                            (cell.holder, cell.blocked) = (member, true);
-                            self.reread_hosts(at);
+                        // The process keeps the shard its takeover wrote when its next incarnation ended
+                        // `Exit::Held`, and when the volume is stalled or lost, whichever exit ended it.
+                        let stalled = cell.device != super::volumes::Device::Up;
+                        if stalled || holds {
+                            self.hold_as_owner(live, at, member);
                         }
                         return Ok(());
                     }
@@ -4919,8 +4922,10 @@ impl<'c> Fleet<'c> {
                             .takeovers
                             .push(attempt(Some(super::owners::blocker(&exit, refusal))));
                     }
-                    // A takeover that ends `Exit::Held` holds the shard as a held restart does.
+                    // A takeover that ends `Exit::Held` holds the shard as a held restart does, and its exit is
+                    // the shard's blocker.
                     if let crate::host::Exit::Held { .. } = exit {
+                        self.cells[at].refuse(super::owners::blocker(&exit, refusal), false);
                         self.held(at, member, super::volumes::Held::of_takeover(refusal));
                         self.hold_as_owner(live, at, member);
                     }

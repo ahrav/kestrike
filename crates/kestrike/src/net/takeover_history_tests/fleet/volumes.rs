@@ -987,15 +987,20 @@ impl Fleet<'_> {
     }
 
     /// Makes `member` the holder of cell `at` when the shard record names its host owner, for a process of `member`
-    /// that holds the shard (`Exit::Held`) after its own takeover write: a live tenure of the earlier holder moves
-    /// to the deposed slots first. A crash of `member` then counts the shard among the ones it held, and its return
-    /// restarts it. Under a record that names another owner the holder stays.
+    /// that ended short of a tenure after its own takeover write: it holds the shard (`Exit::Held`), or the cell's
+    /// volume is stalled or lost. A live tenure of the earlier holder moves to the deposed slots first, the cell
+    /// reads blocked, and each running host of the cell's zone reads the shard's record again
+    /// ([`Fleet::reread_hosts`]), so its agent syncs the record the takeover wrote. A crash of `member` then counts
+    /// the shard among the ones it held, and its return restarts it. Under a record that names another owner the
+    /// holder, the cell's blocked flag and the hosts' record views stay.
     pub(super) fn hold_as_owner<'w>(&mut self, live: &mut Live<'w>, at: usize, member: usize) {
         if self.record_now(at).owner != self.topology.members[member].host {
             return;
         }
         self.depose_other(live, at, member);
-        self.cells[at].holder = member;
+        let cell = &mut self.cells[at];
+        (cell.holder, cell.blocked) = (member, true);
+        self.reread_hosts(at);
     }
 
     /// Drops the held entry of cell `at`'s holder once its tenure serves.
@@ -1079,8 +1084,9 @@ impl Fleet<'_> {
     }
 
     /// The owner's fresh activation on cell `at`'s replacement volume: the cell moves to the replacement's blank
-    /// media and empty reservation table, `Fresh::run` activates `E = 1` over the zone double's listing, and the
-    /// tenure attaches cold and sweeps, with no object counted as retained. An activation that ends `Exit::Held`, as
+    /// media and empty reservation table and drops each status a wait published on the volume it displaces
+    /// (`Cell::published`), `Fresh::run` activates `E = 1` over the zone double's listing, and the tenure attaches
+    /// cold and sweeps, with no object counted as retained. An activation that ends `Exit::Held`, as
     /// `host::recover` ends a fresh success whose fencer still holds a command, holds with recovery kind `Fresh`
     /// ([`Fleet::held`]), and its rerun is the activation's retry. A retry after a failed role read, an exit that
     /// names a rerun or a hold keeps the installed media, reservation table and local record; a retry that follows
@@ -1150,6 +1156,8 @@ impl Fleet<'_> {
                 cell.device_holds.clear();
                 cell.held.clear();
                 cell.attempts.clear();
+                // The waits that published these statuses ran on the volume the replacement displaces.
+                cell.published.get_mut().clear();
                 cell.cold = true;
                 cell.world.a.media =
                     crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);

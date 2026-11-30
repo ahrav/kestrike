@@ -3140,6 +3140,43 @@ fn a_fresh_activation_with_no_free_slot_of_its_owner_waits_for_one() {
     assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
 }
 
+/// A first fresh activation drops each status a wait published on the volume its replacement displaces. s3's volume
+/// is lost alone, and with the activation of its replacement due the cell's list of published statuses is empty:
+/// each wait of the lost volume ended with the status it published. The test then writes into the list the
+/// `Standby` status a wait of H1, neither owner nor standby of s3, would have published on the lost volume, which
+/// every listed run reaches the activation without. Once the activation ran and the run settled, every status the
+/// cell keeps is of another volume.
+#[test]
+fn a_first_fresh_activation_drops_each_status_a_wait_published_on_the_displaced_volume() {
+    use crate::failover::report::Phase;
+    let config = Config::lost_alone(1);
+    let at = hosts::FAULTED;
+    let ran = at_the_due_fresh_activation(&config, |fleet, live, slots| {
+        let (shard, lost) = (
+            fleet.cells[at].placement.shard,
+            fleet.cells[at].placement.volume,
+        );
+        assert_ne!(fleet.record_now(at).active, lost);
+        assert!(fleet.cells[at].published.borrow().is_empty());
+        let waiter = 1;
+        let placement = fleet.cells[at].placement;
+        assert!(placement.owner != waiter && placement.standby != waiter);
+        let status =
+            crate::host::link::Status::idle(shard, lost, hosts::run(waiter, at), Phase::Standby);
+        let host = fleet.topology.members[waiter].host;
+        fleet.cells[at].published.borrow_mut().push((host, status));
+        fleet.run_hosts(live, slots)?;
+        assert_eq!(fleet.volumes.cold, [at as u32 + 1]);
+        let kept: Vec<_> = (fleet.cells[at].published.borrow().iter())
+            .filter(|(_, status)| status.volume == lost)
+            .map(|(of, _)| *of)
+            .collect();
+        assert_eq!(kept, [], "statuses of the displaced volume");
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}
+
 /// A first fresh activation that waits for a tenure slot holds the host loop open, as a held restart's rerun does.
 /// With s3's activation due and every tenure slot of H0 taken for the rest of the run, the loop passes its quiet
 /// tail with the activation still due and stops at its horizon as a stall with the run's identity.
