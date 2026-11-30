@@ -5068,14 +5068,10 @@ impl<'c> Fleet<'c> {
             None
         } else {
             let objects: Vec<u8> = self.cells[at].world.objects.iter().map(|o| o.n).collect();
-            // A planned scenario's duties publish their checkpoint after the tenure's fill, so a recovery from that
-            // checkpoint retains the filled object too.
-            let filled = self.config.scenario.plans() && self.cells[at].acknowledged && {
-                let history = self.cells[at].history(&self.store);
-                let seed = history.first().map(|record| record.checkpoint);
-                history.last().map(|record| record.checkpoint) != seed
-            };
+            // A recovery from a checkpoint that captured the workload's filled object retains that object too: the
+            // cut its activation names holds the object's `Captured` row.
             let fill = self.config.shape.objects + 1;
+            let filled = self.cells[at].activated_capture(tenure, fill);
             let mut eligible = 0;
             self.swept = 0;
             let from = self.round - self.host_start;

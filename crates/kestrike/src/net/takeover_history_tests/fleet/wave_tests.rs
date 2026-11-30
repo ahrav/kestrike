@@ -450,6 +450,29 @@ pub(super) fn a_wave_halts_on_a_restart_that_holds_on(root: u64) {
         .map(|attempt| (attempt.shard, attempt.host))
         .collect();
     assert_eq!(moved, [(1, H3), (2, H3), (3, H5)]);
+    // The takeovers of s1 and s2 load the seeded checkpoint, whose cut captured no FILL, so each sweep counts the
+    // seven seeded objects outside the INVALIDATE. The filled object returns from the suffix the boot tenure's
+    // duties certified, which the World's history does not record: the sweep serves it and does not count it.
+    for (shard, host) in [(2, H3), (3, H5)] {
+        let recoveries = &report.shards[shard - 1].recoveries;
+        let taken = recoveries.last().expect("a takeover");
+        assert_eq!(
+            (taken.host.get(), taken.sweep),
+            (host, Some((7, 7))),
+            "shard {shard}"
+        );
+        // The record's first version names the seeded checkpoint, and the takeover's bump, the first version that
+        // names the taking host, carries the checkpoint the takeover loads.
+        let (_, versions) = &report.evidence.histories[shard - 1];
+        let taking = Host::new(host).expect("a host identity");
+        let bump = versions.iter().find(|version| version.owner == taking);
+        let loaded = bump.expect("the takeover's bump").checkpoint;
+        assert!(loaded.is_some(), "shard {shard} names a checkpoint");
+        assert_eq!(
+            loaded, versions[0].checkpoint,
+            "shard {shard} loads the seeded checkpoint"
+        );
+    }
     assert_eq!(placed(&admitted_in(log, 2)), [(H6, 7)]);
     let restarted =
         |&(zone, host, shard, _): &(u16, u64, u32, u64)| (zone, host, shard) == (2, H6, 7);

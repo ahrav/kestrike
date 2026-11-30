@@ -1437,7 +1437,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v74-park-period-commands";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v75-captured-fill-sweep";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1677,7 +1677,10 @@ pub(crate) struct Evidence {
     pub(crate) volume_histories: oracles::VolumeHistories,
     /// Each distinct read of a cell's volume record through `Fleet::volume_now`, taken by a step of the driver or by
     /// the report, with the store version it returned and the record its caller received; `hosts::expected` binds each
-    /// to `volume_histories`. Reads through a store client, a role read or the stranded scan are not logged.
+    /// to `volume_histories`. The driver's reads are the unenrolled hosts' waits (`Fleet::unnamed_waits`), the settle
+    /// checks of the settle phase and of a zone's return (`Fleet::served_with_standby`), the reconciler turn's log,
+    /// the wave and successive-recovery logs and a fault script's trigger. Reads through a store client, a role read,
+    /// the stranded scan, `Fleet::volume_record` or `Fleet::volume_read` are not logged.
     pub(crate) pair_reads: Vec<oracles::PairRead>,
     pub(crate) activations: Vec<(crate::net::ownership::Shard, Tenure, Host)>,
     pub(crate) volumes: Volumes,
@@ -1728,7 +1731,9 @@ pub(crate) struct Evidence {
 
 impl Report {
     /// The verdicts of this report's evidence and logs ([`judge`]). `Fleet::report` judges the report it built
-    /// here, and a control judges its altered copy here again.
+    /// here, and a control judges its altered copy here again. `recon.incarnations` selects the rules, not the
+    /// configuration's scenario: a copy whose `recon.incarnations` is emptied is judged as a run with no
+    /// reconciler, its settle verdict by the withdrawn rule or the restart bound, with no census verdict.
     pub(crate) fn judged(&self) -> Verdicts {
         let (config, evidence) = (&self.config, &self.evidence);
         let faults = (&self.volumes, &self.end_faults());
@@ -2146,7 +2151,10 @@ impl From<Refusal> for Stopped {
 /// count, as [`Report::judged`] judges them: the settle verdict by F5 when reconcilers ran, which reads `faults`,
 /// the volume log beside the faults the script and the receipts hold in force at the run's end
 /// ([`Report::end_faults`]), by the withdrawn rule alone in a host scenario with none, and by the restart bound
-/// otherwise, the census verdict when reconcilers ran, and the fence verdict on a zoned layout.
+/// otherwise, the census verdict when reconcilers ran, and the fence verdict on a zoned layout. Reconcilers ran
+/// when `recon.incarnations` holds an entry: `Fleet::report` writes one for each reconciler actor, and
+/// `Fleet::start_hosts` builds `shape.reconcilers` of them a zone in a scenario that repairs
+/// (`Scenario::repairs`) and none in any other.
 fn judge(
     config: &Config,
     crashes: u32,
@@ -3126,6 +3134,23 @@ impl Cell {
             .collect()
     }
 
+    /// Whether the cut `tenure`'s activation names captured object `n`: the World holds a `Captured` row of `n` under
+    /// that cut. An activation from no cut captured nothing.
+    fn activated_capture(&self, tenure: Tenure, n: u8) -> bool {
+        use super::Event;
+        let events = &self.world.events;
+        let activated = events.iter().rev().find_map(|event| match event {
+            Event::Activate { tenure: of, cut } if *of == tenure => Some(*cut),
+            _ => None,
+        });
+        let Some(cut) = activated.flatten() else {
+            return false;
+        };
+        events.iter().any(|event| {
+            matches!(event, Event::Captured { n: of, cut: under, .. } if (*of, *under) == (n, cut))
+        })
+    }
+
     /// The history oracle's judgment of the shard. A passing history must also account, for each swept recovery,
     /// one activation at that tenure whose members are the objects its sweep counted eligible, every one served
     /// and none excused.
@@ -3890,7 +3915,10 @@ impl<'c> Fleet<'c> {
     }
 
     /// Cell `at`'s serving tenure opens its suffix, publishes a FILL of object `fill` and acknowledges an INVALIDATE
-    /// of object `invalidate`. Returns whether it acknowledged both.
+    /// of object `invalidate`. Returns whether it acknowledged both. Before it returns, the cell's World observes a
+    /// checkpoint the tenure's duties published ([`note_capture`]): the open, the FILL and a faulted tenure's ended
+    /// duties turn the duties with no observation of their own, and a hold that removes no entry runs no
+    /// acknowledgement turn.
     fn acknowledge(
         &mut self,
         live: &mut Live<'_>,
@@ -3940,6 +3968,7 @@ impl<'c> Fleet<'c> {
             let page = self.cells[at].page_key(invalidate);
             self.cells[at].unsettled.push((invalidate, page, tenure));
         }
+        note_capture(&mut self.cells[at].world, serving);
         filled && acknowledged
     }
 
@@ -5597,8 +5626,7 @@ impl<'c> Fleet<'c> {
             Key::Volume(volume) => Some(*volume),
             _ => None,
         });
-        let volumes: Vec<_> = volumes.collect();
-        (volumes.into_iter())
+        volumes
             .map(|volume| {
                 let versions = store.versions(&Key::Volume(volume)).iter();
                 let versions = versions.map(|item| {
@@ -5775,8 +5803,11 @@ fn withdrawn(
 }
 
 /// Records in `world` a checkpoint `serving`'s serving duties published ([`World::note_capture`]), for duties under a
-/// capture policy; every other tenure publishes none. Each call site that turns a tenure's duties in the host loop
-/// calls it after the turn.
+/// capture policy; every other tenure publishes none. `Fleet::turn` and [`duties_acknowledged`] call it after each
+/// duty turn they take, a turn that names an exit included, and `Fleet::acknowledge` once before it returns, for the
+/// turns of its open, of its FILL and of a faulted tenure's ended duties. A Publish that a planted miss's open
+/// ([`drop_from_ram`]) or the stale-view cell's answered Report commits is recorded by the tenure's next observed
+/// turn.
 fn note_capture(world: &mut World, serving: &Serving<'_>) {
     let capturing =
         (serving.duties.as_ref()).is_some_and(|duties| duties.captures().refused.is_some());
@@ -5832,7 +5863,8 @@ fn duties_ended(serving: &mut Serving<'_>) {
 /// held INVALIDATE of object `n`: its coverage write's acknowledged commit, which the duties adopted (ACK-ON-COMMIT).
 /// Records the INVALIDATE event in `world` and returns true then. A tenure whose duties named an exit acknowledges
 /// nothing. `turn` runs each round: `actors::duties`, or `actors::duties_between_reports` for turns at the owner's
-/// last round's time.
+/// last round's time. The World's capture observation ([`note_capture`]) follows each round, the round that ends at
+/// an exit included, so a Publish the tenure committed is recorded before the call returns.
 fn duties_acknowledged(
     world: &mut World,
     serving: &mut Serving<'_>,
@@ -5841,10 +5873,11 @@ fn duties_acknowledged(
 ) -> bool {
     let key = crate::storage::warm_sim::object_key(n);
     for _ in 0..OPEN_ROUNDS {
-        if serving.duty_exit.is_some() || turn(serving).is_some() {
+        let exited = serving.duty_exit.is_some() || turn(serving).is_some();
+        note_capture(world, serving);
+        if exited {
             return false;
         }
-        note_capture(world, serving);
         let Some(duties) = serving.duties.as_ref() else {
             return false;
         };
@@ -6244,7 +6277,7 @@ pub(crate) const REPLAYED: [Pinned; 11] = [
     ),
 ];
 
-/// What a run of a configuration returns: [`run`] itself, or [`run_shared`], which returns a copy of the test
+/// A function that runs a configuration: [`run`] itself, or [`run_shared`], which returns a copy of the test
 /// process's one run of it.
 pub(crate) type Runner = fn(&Config) -> Result<Report, Stopped>;
 
