@@ -6,17 +6,10 @@ use std::fmt;
 
 use super::judge::{Line, Unit, Verdict};
 use super::reader::{self, Fault, Value};
+use super::targets::RAW;
 use super::workload::Workload;
 
-pub const MEASURES: [&str; 7] = [
-    "raw-read-p50",
-    "raw-read-p90",
-    "raw-read-p99",
-    "raw-read-large-p99",
-    "raw-write-p99",
-    "raw-read-rate",
-    "raw-write-rate",
-];
+pub const MEASURES: [&str; 7] = RAW;
 
 const BLOCK: u128 = 4096;
 const PERCENT: u128 = 100;
@@ -60,6 +53,10 @@ fn split(workload: &Workload) -> Vec<(u128, u128)> {
         .collect()
 }
 
+fn at_least_one(numerator: u128, denominator: u128) -> u128 {
+    numerator.div_ceil(denominator).max(1)
+}
+
 fn byte_rate(split: &[(u128, u128)], requests: u128) -> u128 {
     let bytes: u128 = split.iter().map(|(size, percent)| size * percent).sum();
     (requests * bytes).div_ceil(PERCENT)
@@ -74,9 +71,10 @@ pub fn jobs(workload: &Workload) -> Vec<Job> {
         .join(":");
     let rate = u128::from(workload.requests_per_second());
     let share = workload.miss_share();
-    let writes = (rate * u128::from(share.numerator()))
-        .div_ceil(u128::from(share.denominator()))
-        .max(1);
+    let writes = at_least_one(
+        rate * u128::from(share.numerator()),
+        share.denominator().into(),
+    );
     let large = workload.large_object_bytes();
     let classes = workload.weights().iter().zip(workload.object_bytes());
     let large_weight: u128 = classes
@@ -84,9 +82,12 @@ pub fn jobs(workload: &Workload) -> Vec<Job> {
         .map(|(weight, _)| u128::from(*weight))
         .sum();
     let total: u128 = workload.weights().iter().map(|&w| u128::from(w)).sum();
-    let large_rate = (rate * large_weight).div_ceil(total).max(1);
+    let large_rate = at_least_one(rate * large_weight, total);
     let depth = workload.concurrency().to_string();
-    let job = |name: &'static str, seconds: Option<u64>, rest: Vec<(&'static str, String)>| {
+    let job = |name: &'static str,
+               seconds: Option<u64>,
+               flush: bool,
+               rest: Vec<(&'static str, String)>| {
         let mut options: Vec<(&'static str, String)> = [
             ("stonewall", "1"),
             ("direct", "1"),
@@ -105,7 +106,7 @@ pub fn jobs(workload: &Workload) -> Vec<Job> {
             options.push(("runtime", seconds.to_string()));
             options.push(("time_based", "1".to_owned()));
         }
-        if name.starts_with("write") && workload.raw_flush() {
+        if flush && workload.raw_flush() {
             options.push(("fsync", "1".to_owned()));
         }
         Job { name, options }
@@ -130,12 +131,12 @@ pub fn jobs(workload: &Workload) -> Vec<Job> {
     let prefill = vec![("rw", "write".to_owned()), ("bs", "1048576".to_owned())];
     let (steady, saturation) = (Some(workload.steady_s()), Some(workload.saturation_s()));
     vec![
-        job("prefill", None, prefill),
-        job("read", steady, sized("randread", Some(rate))),
-        job("read-large", steady, large_options),
-        job("write", steady, sized("write", Some(writes))),
-        job("read-rate", saturation, sized("randread", None)),
-        job("write-rate", saturation, sized("write", None)),
+        job("prefill", None, false, prefill),
+        job("read", steady, false, sized("randread", Some(rate))),
+        job("read-large", steady, false, large_options),
+        job("write", steady, true, sized("write", Some(writes))),
+        job("read-rate", saturation, false, sized("randread", None)),
+        job("write-rate", saturation, true, sized("write", None)),
     ]
 }
 
@@ -187,18 +188,23 @@ impl std::error::Error for Refusal {}
 
 type Members = [(String, Value)];
 
-fn object<'v>(value: &'v Value, path: &str) -> Result<&'v Members, Refusal> {
-    match value {
-        Value::Object(members) => Ok(members),
-        _ => Err(Refusal::Shape(path.to_owned())),
-    }
-}
-
 fn get<'v>(members: &'v Members, key: &str, path: &str) -> Result<&'v Value, Refusal> {
     let found = members.iter().find(|(name, _)| name == key);
     found
         .map(|(_, value)| value)
         .ok_or(Refusal::Shape(format!("{path}.{key}")))
+}
+
+fn child<'v>(
+    members: &'v Members,
+    key: &str,
+    path: &str,
+) -> Result<(&'v Members, String), Refusal> {
+    let path = format!("{path}.{key}");
+    match members.iter().find(|(name, _)| name == key) {
+        Some((_, Value::Object(members))) => Ok((members, path)),
+        _ => Err(Refusal::Shape(path)),
+    }
 }
 
 fn integer(members: &Members, key: &str, path: &str) -> Result<u128, Refusal> {
@@ -210,13 +216,16 @@ fn integer(members: &Members, key: &str, path: &str) -> Result<u128, Refusal> {
 
 pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
     let root = reader::parse(output).map_err(Refusal::Unreadable)?;
-    let root = object(&root, "output")?;
-    let global = object(get(root, "global options", "output")?, "global options")?;
+    let Value::Object(root) = &root else {
+        return Err(Refusal::Shape("output".to_owned()));
+    };
+    let (global, path) = child(root, "global options", "output")?;
     let span = (u128::from(workload.volume_gib()) << 30).to_string();
     let mut sized = false;
     for (key, value) in global {
         match (key.as_str(), value) {
             ("filename", Value::Text(_)) => {}
+            ("filename", _) => return Err(Refusal::Shape(format!("{path}.filename"))),
             ("size", Value::Text(size)) if *size == span => sized = true,
             ("size", _) => return Err(Refusal::Size),
             _ => return Err(Refusal::Global(key.clone())),
@@ -234,15 +243,17 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
     }
     let mut checked = Vec::with_capacity(expected.len());
     for (at, (value, job)) in reported.iter().zip(&expected).enumerate() {
-        let path = format!("jobs[{at}]");
-        let members = object(value, &path)?;
+        let path = format!("output.jobs[{at}]");
+        let Value::Object(members) = value else {
+            return Err(Refusal::Shape(path));
+        };
         if !matches!(get(members, "jobname", &path)?, Value::Text(name) if name == job.name) {
             return Err(Refusal::Name(at));
         }
         if integer(members, "error", &path)? != 0 {
             return Err(Refusal::Error(job.name));
         }
-        let options = object(get(members, "job options", &path)?, &path)?;
+        let (options, _) = child(members, "job options", &path)?;
         let same = options.len() == job.options.len()
             && options
                 .iter()
@@ -255,32 +266,46 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         }
         checked.push((job.name, members, path));
     }
-    let side = |at: usize, word: &str| -> Result<(&'static str, &Members, String), Refusal> {
-        let (name, members, path) = &checked[at];
-        let side = get(members, word, path)?;
-        let path = format!("{path}.{word}");
-        Ok((name, object(side, &path)?, path))
+    let side = |job: &str, word: &str| -> Result<(&'static str, &Members, String), Refusal> {
+        let (name, members, path) = checked
+            .iter()
+            .find(|(name, _, _)| *name == job)
+            .expect("the jobs of the derivation are checked");
+        let (side, path) = child(members, word, path)?;
+        Ok((name, side, path))
     };
     let mut lines = Vec::new();
-    for (measure, at, word, key) in [
-        ("raw-read-p50", 1, "read", "50.000000"),
-        ("raw-read-p90", 1, "read", "90.000000"),
-        ("raw-read-p99", 1, "read", "99.000000"),
-        ("raw-read-large-p99", 2, "read", "99.000000"),
-        ("raw-write-p99", 3, "write", "99.000000"),
+    for (measure, job, word, key) in [
+        ("raw-read-p50", "read", "read", "50.000000"),
+        ("raw-read-p90", "read", "read", "90.000000"),
+        ("raw-read-p99", "read", "read", "99.000000"),
+        ("raw-read-large-p99", "read-large", "read", "99.000000"),
+        ("raw-write-p99", "write", "write", "99.000000"),
     ] {
-        let (job, members, path) = side(at, word)?;
-        let latency = object(get(members, "lat_ns", &path)?, &path)?;
-        let percentiles =
-            get(latency, "percentile", &path).map_err(|_| Refusal::Percentile(job, key))?;
-        let percentiles = object(percentiles, &path)?;
-        let micros =
-            integer(percentiles, key, &path).map_err(|_| Refusal::Percentile(job, key))? / 1000;
-        lines.push(Line::clamped(measure, Unit::Millis, micros, micros, micros));
+        let (job, members, path) = side(job, word)?;
+        let (latency, path) = child(members, "lat_ns", &path)?;
+        if !latency.iter().any(|(name, _)| name == "percentile") {
+            return Err(Refusal::Percentile(job, key));
+        }
+        let (percentiles, path) = child(latency, "percentile", &path)?;
+        if !percentiles.iter().any(|(name, _)| name == key) {
+            return Err(Refusal::Percentile(job, key));
+        }
+        let micros = integer(percentiles, key, &path)? / 1000;
+        lines.push(Line::clamped(
+            measure,
+            Unit::MicrosAsMillis,
+            micros,
+            micros,
+            micros,
+        ));
     }
     let mut notes = Vec::new();
-    for (measure, at, word) in [("raw-read-rate", 4, "read"), ("raw-write-rate", 5, "write")] {
-        let (job, members, path) = side(at, word)?;
+    for (measure, job, word) in [
+        ("raw-read-rate", "read-rate", "read"),
+        ("raw-write-rate", "write-rate", "write"),
+    ] {
+        let (job, members, path) = side(job, word)?;
         let field = |key| integer(members, key, &path);
         let (bytes, runtime) = (field("io_bytes")?, field("runtime")?);
         let (low, high) = (field("bw_min")? * 1024, field("bw_max")? * 1024);
@@ -288,15 +313,10 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
             notes.push(format!("{measure}: job {job} reports a runtime of 0 ms"));
             continue;
         }
-        lines.push(Line::clamped(
-            measure,
-            Unit::Count,
-            bytes * 1000 / runtime,
-            low,
-            high,
-        ));
+        let value = bytes * 1000 / runtime;
+        lines.push(Line::clamped(measure, Unit::Count, value, low, high));
     }
-    Ok(Verdict::new(lines, notes))
+    Ok(Verdict::new(&MEASURES, lines, notes))
 }
 
 #[cfg(test)]

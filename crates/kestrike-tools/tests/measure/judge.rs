@@ -61,10 +61,15 @@ impl Scratch {
 #[cfg(target_os = "linux")]
 impl Drop for Scratch {
     fn drop(&mut self) {
-        for entry in fs::read_dir(&self.0).expect("the scratch directory lists") {
-            fs::remove_file(entry.expect("an entry").path()).expect("the file is removed");
+        let removed = fs::read_dir(&self.0).and_then(|entries| {
+            for entry in entries {
+                fs::remove_file(entry?.path())?;
+            }
+            fs::remove_dir(&self.0)
+        });
+        if !std::thread::panicking() {
+            removed.expect("the scratch directory is removed");
         }
-        fs::remove_dir(&self.0).expect("the scratch directory is removed");
     }
 }
 
@@ -138,7 +143,7 @@ fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
 fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
     let scratch = Scratch::new();
     let two = r#"{"kind": "made", "targets": [
-        {"target": "made.origin-load"}, {"target": "made.raw-read-p50"}, {"target": "made.hit-throughput"}
+        {"target": "made.origin-load"}, {"target": "made.hit-throughput"}
     ]}"#;
     let two = scratch.file("two.json", two.as_bytes());
     let run = samples(&["--targets", &two]);
@@ -154,20 +159,56 @@ fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
     let run = samples(&["--targets", &empty]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     assert!(run.stdout.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_target_the_word_does_not_compute_is_passed_over() {
+    let scratch = Scratch::new();
+    let mixed = r#"{"kind": "made", "targets": [
+        {"target": "made.origin-load"}, {"target": "made.raw-read-p50"}
+    ]}"#;
+    let mixed = scratch.file("mixed.json", mixed.as_bytes());
+    let run = samples(&["--targets", &mixed]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let lines = String::from_utf8(run.stdout.clone()).expect("UTF-8");
+    assert_eq!(lines.lines().count(), 1);
+    assert!(lines.starts_with("MEASURE {\"target\": \"made.origin-load\""));
+    assert!(!stderr(&run).contains("made.raw-"), "{}", stderr(&run));
     let (workload, output) = (path("workload.json"), path("fio.json"));
-    let run = judge(&[
+    let args = [
         "fio",
         "--workload",
         &workload,
         "--output",
         &output,
         "--targets",
-        &two,
-    ]);
+        &mixed,
+    ];
+    let run = judge(&args);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     let lines = String::from_utf8(run.stdout.clone()).expect("UTF-8");
     assert_eq!(lines.lines().count(), 1);
     assert!(lines.starts_with("MEASURE {\"target\": \"made.raw-read-p50\""));
+    let text = stderr(&run);
+    assert!(text.contains("made.raw-read-p90: left out"), "{text}");
+    assert!(!text.contains("made.refill-time"), "{text}");
+}
+
+#[test]
+fn fio_job_to_a_pipe_with_no_reader_exits_3() {
+    let (reader, writer) = std::io::pipe().expect("the pipe is made");
+    drop(reader);
+    let workload = path("workload.json");
+    let run = Command::new(BINARY)
+        .arg(package().join("../.."))
+        .arg("measure-tape")
+        .args(["fio-job", "--workload", &workload])
+        .stdout(std::process::Stdio::from(writer))
+        .output()
+        .expect("the binary starts");
+    assert_eq!(run.status.code(), Some(3));
+    assert!(stderr(&run).contains("not written whole"));
 }
 
 #[cfg(target_os = "linux")]

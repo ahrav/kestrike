@@ -21,7 +21,8 @@ const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE
        measure-judge fio --workload FILE --output FILE [--targets FILE]
 The raw- figures are fio's: fio times an operation from its submission on its own clock. Under a
 rate it does not count from the intended issue of an operation that starts late, and its lat_ns
-holds no wait for a free slot of the queue depth.";
+holds no wait for a free slot of the queue depth. Under raw_flush, raw-write-p99 holds the write
+alone and raw-write-rate holds the write and its sync.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Word {
@@ -78,43 +79,28 @@ fn judged(paths: &Paths) -> Result<(Verdict, String), String> {
     let bytes = read(&paths.workload, FILE_MAX_BYTES)?;
     let workload =
         Workload::read(&bytes).map_err(|refusal| named(&paths.workload, refusal.to_string()))?;
-    let measures: Vec<&str> = judge::MEASURES
-        .iter()
-        .chain(&fio::MEASURES)
-        .copied()
-        .collect();
     let targets = match &paths.targets {
-        Some(path) => {
-            let targets = Targets::read(&read(path, FILE_MAX_BYTES)?, &measures)
-                .map_err(|refusal| named(path, refusal.to_string()))?;
-            if targets.kind() != workload.kind() {
-                let reason = "names another kind than the workload file".to_owned();
-                return Err(named(path, reason));
-            }
-            Some(targets)
-        }
+        Some(path) => Some(
+            Targets::read(&read(path, FILE_MAX_BYTES)?, workload.kind())
+                .map_err(|refusal| named(path, refusal.to_string()))?,
+        ),
         None => None,
     };
+    let named_input = |reason: String| named(&paths.input, reason);
     let verdict = match paths.word {
         Word::Samples => {
             let bytes = read(&paths.input, SAMPLES_MAX_BYTES)?;
-            let samples = Samples::read(&bytes)
-                .map_err(|refusal| named(&paths.input, refusal.to_string()))?;
-            judge::judge(&workload, &samples)
-                .map_err(|refusal| named(&paths.input, refusal.to_string()))?
+            let samples =
+                Samples::read(&bytes).map_err(|refusal| named_input(refusal.to_string()))?;
+            judge::judge(&workload, &samples).map_err(|refusal| named_input(refusal.to_string()))?
         }
         Word::Fio => {
             let bytes = read(&paths.input, OUTPUT_MAX_BYTES)?;
-            fio::judge(&workload, &bytes)
-                .map_err(|refusal| named(&paths.input, refusal.to_string()))?
+            fio::judge(&workload, &bytes).map_err(|refusal| named_input(refusal.to_string()))?
         }
     };
-    let own: &[&str] = match paths.word {
-        Word::Samples => &judge::MEASURES,
-        Word::Fio => &fio::MEASURES,
-    };
     let verdict = match &targets {
-        Some(targets) => verdict.select(targets, own),
+        Some(targets) => verdict.select(targets),
         None => verdict,
     };
     Ok((verdict, workload.kind().to_owned()))

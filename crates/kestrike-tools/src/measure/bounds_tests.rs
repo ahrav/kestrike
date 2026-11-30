@@ -178,3 +178,13 @@ fn the_largest_count_gives_ranks_around_the_nearest_rank() {
 fn a_count_above_the_largest_panics() {
     ranks(COUNT_MAX + 1, P50);
 }
+
+#[test]
+fn the_ranks_equal_exact_rational_sums_at_counts_past_119() {
+    for q in [P50, P90, P99] {
+        for n in [120, 367, 368, 400, 1000] {
+            let got = ranks(n, q);
+            assert_eq!((got.low(), got.high()), exact(n, pair(q)), "n {n} q {q:?}");
+        }
+    }
+}

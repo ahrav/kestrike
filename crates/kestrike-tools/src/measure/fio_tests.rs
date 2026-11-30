@@ -195,7 +195,10 @@ fn an_output_that_is_no_json_object_of_the_shape_is_refused() {
     let no_jobs = OUTPUT.replacen("\"jobs\" :", "\"tasks\" :", 1);
     assert_eq!(refused(&no_jobs), Refusal::Shape("output.jobs".to_owned()));
     let no_side = nth(OUTPUT, "\"read\" : {", 1, "\"reads\" : {");
-    assert_eq!(refused(&no_side), Refusal::Shape("jobs[1].read".to_owned()));
+    assert_eq!(
+        refused(&no_side),
+        Refusal::Shape("output.jobs[1].read".to_owned())
+    );
     let text = nth(
         OUTPUT,
         "\"io_bytes\" : 1049624576",
@@ -204,7 +207,7 @@ fn an_output_that_is_no_json_object_of_the_shape_is_refused() {
     );
     assert_eq!(
         refused(&text),
-        Refusal::Shape("jobs[4].read.io_bytes".to_owned())
+        Refusal::Shape("output.jobs[4].read.io_bytes".to_owned())
     );
 }
 
@@ -319,4 +322,77 @@ fn a_rate_job_of_no_runtime_prints_no_line_and_says_so() {
         verdict.notes(),
         ["raw-write-rate: job write-rate reports a runtime of 0 ms"]
     );
+}
+
+#[test]
+fn a_member_of_another_type_is_refused_with_its_path() {
+    let filename = OUTPUT.replacen("\"filename\" : \"/dev/made\"", "\"filename\" : 7", 1);
+    let path = "output.global options.filename";
+    assert_eq!(refused(&filename), Refusal::Shape(path.to_owned()));
+    let absent = OUTPUT.replacen("\"global options\" :", "\"options\" :", 1);
+    let path = "output.global options";
+    assert_eq!(refused(&absent), Refusal::Shape(path.to_owned()));
+    let at = OUTPUT.find("\"jobname\" : \"read\"").expect("the read job");
+    let latency = OUTPUT[at..].find("\"lat_ns\" : {").expect("lat_ns") + at;
+    let text = format!(
+        "{}\"lat_ns\" : 7, \"x\" : {{{}",
+        &OUTPUT[..latency],
+        &OUTPUT[latency + 12..]
+    );
+    let path = "output.jobs[1].read.lat_ns";
+    assert_eq!(refused(&text), Refusal::Shape(path.to_owned()));
+    let decimal = nth(
+        OUTPUT,
+        "\"50.000000\" : 1581056",
+        0,
+        "\"50.000000\" : 1581056.5",
+    );
+    let path = "output.jobs[1].read.lat_ns.percentile.50.000000";
+    assert_eq!(refused(&decimal), Refusal::Shape(path.to_owned()));
+}
+
+#[test]
+fn a_latency_floors_its_nanoseconds_to_microseconds_and_each_quantile_reads_its_key() {
+    let text = nth(
+        OUTPUT,
+        "\"99.000000\" : 2146304",
+        0,
+        "\"99.000000\" : 2200999",
+    );
+    let text = nth(
+        &text,
+        "\"50.000000\" : 1581056",
+        0,
+        "\"50.000000\" : 1581999",
+    );
+    let verdict = judge(&made(), text.as_bytes()).expect("judged");
+    let values: Vec<(&str, u128)> = verdict
+        .lines()
+        .iter()
+        .map(|line| (line.name(), line.value()))
+        .take(3)
+        .collect();
+    assert_eq!(
+        values,
+        [
+            ("raw-read-p50", 1581),
+            ("raw-read-p90", 2146),
+            ("raw-read-p99", 2200)
+        ]
+    );
+}
+
+#[test]
+fn the_write_and_large_read_rates_round_their_requests_up() {
+    let find = |workload: &Workload, name: &str, key: &str| -> String {
+        let jobs = jobs(workload);
+        let job = jobs.iter().find(|job| job.name() == name).expect("the job");
+        let option = job.options().iter().find(|(option, _)| *option == key);
+        option.expect("the option").1.clone()
+    };
+    let six = workload_with(&[("\"requests_per_second\": 3", "\"requests_per_second\": 6")]);
+    assert_eq!(find(&six, "write", "rate"), (2 * 1_048_576).to_string());
+    let halves = workload_with(&[("[0, 1]", "[1, 1]")]);
+    assert_eq!(find(&halves, "read-large", "rate_iops"), "2");
+    assert_eq!(find(&halves, "read", "bssplit"), "4096/50:1048576/50");
 }

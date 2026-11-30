@@ -70,22 +70,23 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
 }
 
 fn arguments(args: &[OsString]) -> Result<(Word, PathBuf), String> {
-    let (word, rest) = match args.split_first() {
-        Some((word, rest)) if word == "tape" || word == "fio-job" => (word, rest),
-        Some((word, _)) => return Err(format!("unknown word {word:?}")),
-        None => return Err("the word is missing".to_owned()),
-    };
-    if word == "fio-job" {
-        let [workload] = input::flags(rest, ["--workload"])?;
-        let workload = workload.ok_or("--workload is missing")?;
-        return Ok((Word::FioJob, PathBuf::from(workload)));
+    match args.split_first() {
+        Some((word, rest)) if word == "fio-job" => {
+            let [workload] = input::flags(rest, ["--workload"])?;
+            let workload = workload.ok_or("--workload is missing")?;
+            Ok((Word::FioJob, PathBuf::from(workload)))
+        }
+        Some((word, rest)) if word == "tape" => {
+            let [workload, seed] = input::flags(rest, ["--workload", "--seed"])?;
+            let workload = workload.ok_or("--workload is missing")?;
+            let seed = seed.ok_or("--seed is missing")?;
+            let digits = seed
+                .to_str()
+                .filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+                .ok_or(format!("the seed {seed:?} is no integer"))?;
+            Ok((Word::Tape(digits.parse().ok()), PathBuf::from(workload)))
+        }
+        Some((word, _)) => Err(format!("unknown word {word:?}")),
+        None => Err("the word is missing".to_owned()),
     }
-    let [workload, seed] = input::flags(rest, ["--workload", "--seed"])?;
-    let workload = workload.ok_or("--workload is missing")?;
-    let seed = seed.ok_or("--seed is missing")?;
-    let digits = seed
-        .to_str()
-        .filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
-        .ok_or(format!("the seed {seed:?} is no integer"))?;
-    Ok((Word::Tape(digits.parse().ok()), PathBuf::from(workload)))
 }

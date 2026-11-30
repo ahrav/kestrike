@@ -1,9 +1,7 @@
 use super::{Problem, Targets};
 
-const MEASURES: [&str; 3] = ["hit-latency-p50", "origin-load", "raw-read-p50"];
-
 fn refused(text: &str) -> (String, Problem) {
-    let refusal = Targets::read(text.as_bytes(), &MEASURES).expect_err("the file is refused");
+    let refusal = Targets::read(text.as_bytes(), "ebs").expect_err("the file is refused");
     (refusal.path().to_owned(), refusal.problem().clone())
 }
 
@@ -11,14 +9,27 @@ fn refused(text: &str) -> (String, Problem) {
 fn a_file_with_two_rows_holds_their_ids_in_order_and_reads_no_other_member() {
     let text = r#"{"kind": "ebs", "targets": [
         {"target": "ebs.origin-load", "value": 3, "note": "the owner's"},
-        {"target": "ebs.hit-latency-p50"}
+        {"target": "ebs.hit-latency-p50"},
+        {"target": "ebs.raw-write-rate"}
     ]}"#;
-    let targets = Targets::read(text.as_bytes(), &MEASURES).expect("the file reads");
+    let targets = Targets::read(text.as_bytes(), "ebs").expect("the file reads");
     assert_eq!(targets.kind(), "ebs");
-    assert_eq!(targets.ids(), ["ebs.origin-load", "ebs.hit-latency-p50"]);
+    assert_eq!(
+        targets.ids(),
+        [
+            "ebs.origin-load",
+            "ebs.hit-latency-p50",
+            "ebs.raw-write-rate"
+        ]
+    );
     assert!(targets.holds("ebs.origin-load"));
     assert!(!targets.holds("ebs.raw-read-p50"));
-    let empty = Targets::read(br#"{"kind": "ebs", "targets": []}"#, &MEASURES).expect("reads");
+    let other = Targets::read(br#"{"kind": "nvme", "targets": []}"#, "ebs");
+    assert_eq!(
+        other.map_err(|refusal| (refusal.path().to_owned(), refusal.problem().clone())),
+        Err(("kind".to_owned(), Problem::Kind))
+    );
+    let empty = Targets::read(br#"{"kind": "ebs", "targets": []}"#, "ebs").expect("reads");
     assert!(empty.ids().is_empty());
 }
 

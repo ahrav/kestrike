@@ -1,4 +1,4 @@
-use super::{Line, MEASURES, Refusal, Unit, Verdict, counted, judge};
+use super::{Line, MEASURES, Refusal, Unit, Verdict, judge, judge_within};
 use crate::measure::bounds::COUNT_MAX;
 use crate::measure::samples::{PhaseName, Samples};
 use crate::measure::targets::Targets;
@@ -39,6 +39,11 @@ impl Made {
     fn verdict(&self) -> Result<Verdict, Refusal> {
         let samples = Samples::read(self.text().as_bytes()).expect("the made samples read");
         judge(&workload(), &samples)
+    }
+
+    fn within(&self, cap: u64) -> Result<Verdict, Refusal> {
+        let samples = Samples::read(self.text().as_bytes()).expect("the made samples read");
+        judge_within(&workload(), &samples, cap)
     }
 }
 
@@ -337,31 +342,37 @@ fn a_header_of_another_digest_kind_or_seed_and_an_absent_phase_are_refused() {
 }
 
 #[test]
-fn a_measure_of_more_than_2_to_the_25_rows_is_refused() {
-    let count = COUNT_MAX as usize;
-    assert_eq!(counted("origin-load", count), Ok(()));
-    let refusal = Refusal::Rows {
-        measure: "origin-load",
-        count: count + 1,
-    };
-    assert_eq!(counted("origin-load", count + 1), Err(refusal));
+fn a_measure_of_more_rows_than_its_limit_is_refused_wherever_it_is_counted() {
+    let rows = |measure, count| Err(Refusal::Rows { measure, count });
+    let mut made = made();
+    assert_eq!(made.within(3), rows("hit-latency-p50", 400));
+    made.rows(1).retain(|row| !row.contains("\"hit\""));
+    assert_eq!(made.within(3), rows("fill-latency-p99", 400));
+    made.rows(1).clear();
+    assert_eq!(made.within(3), rows("hit-throughput", 11));
+    made.rows(2).clear();
+    assert_eq!(made.within(3), rows("fill-throughput", 8));
+    made.rows(0).clear();
+    assert_eq!(made.within(3), rows("first-recovered-hit", 5));
+    made.rows(3).retain(|row| !row.contains("\"hit\""));
+    assert_eq!(made.within(2), rows("origin-load", 3));
+    made.rows(3).clear();
+    assert_eq!(made.within(3), rows("refill-time", 8));
+    assert!(made.within(COUNT_MAX).is_ok());
+    assert_eq!(made.within(COUNT_MAX), made.verdict());
 }
 
 #[test]
 fn a_targets_file_with_two_rows_keeps_two_lines_and_an_empty_one_keeps_none() {
-    let measures: Vec<&str> = MEASURES.to_vec();
     let two = r#"{"kind":"made","targets":[{"target":"made.origin-load"},{"target":"made.hit-latency-p50"}]}"#;
-    let targets = Targets::read(two.as_bytes(), &measures).expect("the targets read");
-    let verdict = made()
-        .verdict()
-        .expect("judged")
-        .select(&targets, &MEASURES);
+    let targets = Targets::read(two.as_bytes(), "made").expect("the targets read");
+    let verdict = made().verdict().expect("judged").select(&targets);
     let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
     assert_eq!(names, ["hit-latency-p50", "origin-load"]);
     assert!(noted(&verdict, "made.refill-time: left out"));
     assert!(!noted(&verdict, "made.origin-load: left out"));
-    let empty = Targets::read(br#"{"kind":"made","targets":[]}"#, &measures).expect("reads");
-    let verdict = made().verdict().expect("judged").select(&empty, &MEASURES);
+    let empty = Targets::read(br#"{"kind":"made","targets":[]}"#, "made").expect("reads");
+    let verdict = made().verdict().expect("judged").select(&empty);
     assert!(verdict.lines().is_empty());
     assert_eq!(
         verdict
@@ -375,12 +386,12 @@ fn a_targets_file_with_two_rows_keeps_two_lines_and_an_empty_one_keeps_none() {
 
 #[test]
 fn a_line_clamps_its_bounds_around_its_value_and_prints_each_unit() {
-    let line = Line::clamped("x", Unit::Millis, 1_234, 1_500, 1_000);
+    let line = Line::clamped("x", Unit::MicrosAsMillis, 1_234, 1_500, 1_000);
     assert_eq!(
         (line.low(), line.value(), line.high()),
         (1_234, 1_234, 1_234)
     );
-    let text = Line::clamped("x", Unit::Seconds, 7, 0, 3_000_001).render("a\"b");
+    let text = Line::clamped("x", Unit::MicrosAsSeconds, 7, 0, 3_000_001).render("a\"b");
     assert_eq!(
         text,
         r#"MEASURE {"target": "a\"b.x", "value": 0.000007, "low": 0.000000, "high": 3.000001}"#
@@ -389,5 +400,65 @@ fn a_line_clamps_its_bounds_around_its_value_and_prints_each_unit() {
     assert_eq!(
         text,
         r#"MEASURE {"target": "k.x", "value": 5, "low": 5, "high": 5}"#
+    );
+}
+
+fn first_recovered(made: &Made) -> String {
+    let verdict = made.verdict().expect("judged");
+    let line = verdict
+        .lines()
+        .iter()
+        .find(|line| line.name() == "first-recovered-hit");
+    line.expect("the line stands").render("made")
+}
+
+#[test]
+fn a_hit_counts_as_recovered_inside_the_span_before_any_fill_of_its_key() {
+    let expect = |seconds: &str| {
+        format!(
+            r#"MEASURE {{"target": "made.first-recovered-hit", "value": {seconds}, "low": {seconds}, "high": {seconds}}}"#
+        )
+    };
+    let mut made = made();
+    made.rows(3)
+        .push(row(7_000_100, 7_350_000, "fill", 3, LARGE, "acked"));
+    assert_eq!(first_recovered(&made), expect("0.299950"));
+    made.rows(3)
+        .push(row(7_000_100, 7_300_000, "fill", 3, LARGE, "acked"));
+    assert_eq!(first_recovered(&made), expect("0.299950"));
+    made.rows(3)
+        .push(row(7_000_100, 7_299_999, "fill", 3, LARGE, "acked"));
+    assert_eq!(first_recovered(&made), expect("0.399950"));
+    let mut early = super::tests::made();
+    early
+        .rows(3)
+        .push(row(7_000_000, 7_000_040, "get", 6, LARGE, "hit"));
+    early
+        .rows(3)
+        .push(row(7_000_000, 7_000_049, "fill", 11, LARGE, "acked"));
+    assert_eq!(first_recovered(&early), expect("0.299950"));
+    let verdict = early.verdict().expect("judged");
+    let load = r#"MEASURE {"target": "made.origin-load", "value": 2, "low": 2, "high": 2}"#;
+    assert!(rendered(&verdict).contains(&load.to_owned()));
+}
+
+#[test]
+fn a_span_of_fewer_microseconds_than_parts_keeps_its_bounds_around_its_value() {
+    let mut made = made();
+    made.phases[2].0 = r#"{"phase":"saturation","begin_us":5000000}"#.to_owned();
+    made.phases[2].2 = r#"{"phase":"saturation","end_us":5000007}"#.to_owned();
+    *made.rows(2) = [5_000_000, 5_000_003, 5_000_007]
+        .into_iter()
+        .map(|end| row(5_000_000, end, "get", 0, 7, "hit"))
+        .collect();
+    let verdict = made.verdict().expect("judged");
+    let line = verdict
+        .lines()
+        .iter()
+        .find(|line| line.name() == "hit-throughput");
+    let line = line.expect("the line stands");
+    assert_eq!(
+        (line.value(), line.low(), line.high()),
+        (3_000_000, 0, 7_000_000)
     );
 }
