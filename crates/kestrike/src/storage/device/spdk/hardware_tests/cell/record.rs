@@ -12,8 +12,8 @@ pub(crate) const RECORD: &str = "cell-record";
 pub(crate) const LOAD_SOURCE: &str = "/proc/loadavg";
 const UNSTOPPED_NOTE: &str = "a driver's stop is unproven and the device stays bound: \
                               reboot the host before the next bind";
-const LIMIT_NOTE: &str = "the command reached its limit: on a host with no IOMMU the owner is a killed owner, \
-                          and the host is rebooted before the next bind";
+const LIMIT_NOTE: &str = "the command passed its limit and ended in process with exit 1; a run the controller ends at its limit \
+                          on a host with no IOMMU is a killed owner, and the host is rebooted before the next bind";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Binding {
@@ -71,7 +71,7 @@ pub(crate) struct Ended {
     pub(crate) record: Value,
 }
 
-/// The run's end: exit 0 with the judge's lines where every phase ran, the device was released and the judge returned `Ok`, and exit 1 with no line otherwise. `judge` is called only behind a whole run and a release.
+/// Exit 0 with the judge's lines needs every phase run, a clean teardown, a release, an unreached limit and a judge that returned `Ok`.
 pub(crate) fn ended(
     (inputs, kind): (&Inputs, &str),
     ran: Result<&Ran, String>,

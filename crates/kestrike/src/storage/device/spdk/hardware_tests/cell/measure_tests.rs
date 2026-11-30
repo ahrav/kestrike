@@ -489,7 +489,7 @@ fn a_refused_open_with_whole_samples_ends_with_exit_1_and_its_cut() {
     assert_eq!(end.record["cut"], "a cut behind whole samples");
 }
 
-/// A cut run, a refused release, a run that never began and a judge that exits other than 0 or prints another line each end with exit 1 and no `MEASURE` line; the judge starts only behind a whole run and a release.
+/// A cut run, a reached limit, an unclean teardown, a refused release, a run that never began and a judge that exits other than 0 or prints another line each end with exit 1 and no `MEASURE` line; the judge starts only behind a whole run, a clean teardown, a release and an unreached limit.
 #[test]
 fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() {
     let scratch = Scratch::new();
@@ -559,6 +559,7 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
     assert_eq!(end.record["exit"], 1);
     assert!(end.record["kernel_read"].is_null());
     let note = end.record["limit"].as_str().unwrap();
+    assert!(note.contains("a run the controller ends at its limit"));
     assert!(note.contains("rebooted before the next bind"));
 
     let unbound = Err("bind: Posture".to_owned());

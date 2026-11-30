@@ -19,24 +19,26 @@ Run the ignored case as root in the host's PID namespace:
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CYCLE        the cycle, a whole number
-  KESTRIKE_CELL_DEVICE       the volume's block node, /dev/<name>
+  KESTRIKE_CELL_DEVICE       the volume's block node, /dev/<name> with a name of letters and digits
   KESTRIKE_CELL_BYTES        the bytes the owner may write: a multiple of 4096, sizes.volume_gib * 2^30,
                              and at least 4096 below the device's size
-  KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run
+  KESTRIKE_CELL_STATE        the state directory, an absolute path: mode 0700 under root-only ancestors,
+                             outside /run
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC the command may take, 1 to 604800
-  KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks
-  KESTRIKE_CELL_WORKLOAD     the workload file
+  KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks, an absolute path
+  KESTRIKE_CELL_WORKLOAD     the workload file, an absolute path
   KESTRIKE_CELL_SEED         one of the workload's seeds
-  KESTRIKE_CELL_COMMIT       the commit the executable was built from, 40 hexadecimal digits
-  KESTRIKE_CELL_TOOLS        the kestrike-tools binary
-  KESTRIKE_CELL_TOP          the checkout the tools binary runs on
+  KESTRIKE_CELL_COMMIT       the commit the executable was built from, 40 lowercase hexadecimal digits
+  KESTRIKE_CELL_TOOLS        the kestrike-tools binary, an absolute path
+  KESTRIKE_CELL_TOP          the checkout the tools binary runs on, an absolute path
   KESTRIKE_CELL_CLASS        baseline, noise, characterization or candidate
-  KESTRIKE_CELL_TARGETS      the targets file, with the class candidate and no other
-Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run that reaches its limit there is a
-killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
+  KESTRIKE_CELL_TARGETS      the targets file, an absolute path, with the class candidate and no other
+Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
+there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven and the device still bound: reboot the host before the next bind.
-Exit 0: every phase ran and the judge exited 0. Exit 1: a phase was cut, an open or the release was refused,
-or the judge exited otherwise; no MEASURE line. Exit 2: this text, with no effect.";
+Exit 0: every phase ran and the judge exited 0. Exit 1: the bind or the tape was refused, a phase was cut,
+an open or the release was refused, the teardown left a driver or the environment standing, the limit passed,
+the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 2: this text, with no effect.";
 
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
