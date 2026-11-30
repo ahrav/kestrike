@@ -18,6 +18,7 @@ pub enum Injection {
 }
 
 impl Injection {
+    /// The injection whose manifest name equals `text` exactly; a class label names none.
     pub fn named(text: &Text) -> Option<Self> {
         [Self::ControllerDisable, Self::Sigkill]
             .into_iter()
@@ -47,7 +48,7 @@ impl Injection {
     }
 }
 
-/// The lines every repeat prints beside its injection's, in the order they are read.
+/// The names of the three lines `measure` reads beside the injection's line, in the order it reads them.
 pub const WITNESS: [&str; 3] = ["retained", "residual", "persisted"];
 
 /// The signed residuals of the residual line, in the line's order.

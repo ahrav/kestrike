@@ -15,6 +15,9 @@ fn each_injection_is_named_by_its_name_alone_and_carries_its_label() {
         assert_eq!(injection.name(), name);
         assert_eq!(injection.label(), label);
         assert_eq!(Injection::named(&Text::from(label)), None, "{label}");
+        let surrogate_after = Text::from_code_points(name.chars().map(u32::from).chain([0xd800]))
+            .expect("a surrogate is a code point");
+        assert_eq!(Injection::named(&surrogate_after), None, "{name}");
     }
 }
 
