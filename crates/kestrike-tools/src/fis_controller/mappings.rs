@@ -39,11 +39,12 @@ const LISTED_BYTES: usize = 256;
 /// The read takes the open descriptor to its end or to one byte past [`MAPPINGS_BYTES`], and the
 /// extra byte lets `mapped_volume` detect overflow.
 /// `mapped_volume` rejects a mixed-version record if an in-place rewrite changes the descriptor's
-/// size, mtime, or ctime across the read.
+/// size, mtime, or ctime across the read, or if the two reads differ or end short of the reported
+/// size.
 ///
 /// # Errors
 ///
-/// `mapped_volume` rejects a missing or empty path. For other paths, it reports open, metadata, file-type, or read errors, including `EBUSY` if size, mtime, or ctime differs across the read.
+/// `mapped_volume` rejects a missing or empty path. For other paths, it reports open, metadata, file-type, or read errors, including `EBUSY` if size, mtime, or ctime differs across the read, or if the two reads differ or end short of the reported size.
 /// `mapped_volume` rejects a read that returns more than [`MAPPINGS_BYTES`] bytes. Otherwise, it rejects the input if the returned bytes contain no line keyed by `nvme.volume`.
 /// For a read that holds `nvme.volume`, it reports `the mappings record kind <kinds> on <pairs>,
 /// which is no EBS volume` if either of `nvme.kind` and `nvme.pci` occurs other than once or the two
