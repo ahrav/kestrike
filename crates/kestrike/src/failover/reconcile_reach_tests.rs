@@ -397,3 +397,38 @@ fn a_direct_create_refuses_a_single_reach_shard_before_the_issue_write_and_the_p
         assert_eq!(held.value(), open.value(), "{reach:?}");
     }
 }
+
+#[test]
+fn a_direct_abandon_refuses_a_single_reach_shard_and_keeps_the_receipt() {
+    let gate = StandbyGate::qualified();
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let store = world();
+        bump(&store);
+        receipt_after(&store, 0);
+        let made = create(&store, &mut Provisioner::default()).unwrap();
+        let observed = stored_receipt(&store);
+        let witness = retired(&store, made.value().volume);
+        rewrite(&store, |record| ShardRecord { reach, ..record });
+        let before = all_commits(&store);
+        let recorder = Recorder::new(&store);
+        let answer = recorded(&recorder).abandon(&gate, sid(), &observed, &witness, 0);
+        let requests = recorder.take();
+        if reach == Reach::Shared {
+            let next = answer.unwrap();
+            assert_eq!((next.value().attempt, next.value().phase), (2, Phase::Open));
+            assert_eq!(all_commits(&store), before + 1);
+            continue;
+        }
+        assert_eq!(answer, Err(ReconcileError::SingleReach), "{reach:?}");
+        assert_eq!(
+            requests,
+            [
+                Request::Read(Key::Replacement(sid())),
+                Request::Read(Key::Shard(sid()))
+            ],
+            "{reach:?}"
+        );
+        assert_eq!(all_commits(&store), before, "{reach:?}");
+        assert_eq!(stored_receipt(&store), observed, "{reach:?}");
+    }
+}
