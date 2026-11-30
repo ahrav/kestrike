@@ -1,6 +1,6 @@
-//! `bound` returns the names one sealed file binds: the items it declares, the names its `use`
-//! declarations bring in, and its type and const parameters. It refuses a `use` tree whose root is
-//! outside `USE_ROOTS` and a glob import.
+//! `bound` returns the names it treats as possible path roots in a sealed file: the types, traits
+//! and modules the file declares, the names its top-level `use` declarations bring in, and its type
+//! parameters. `bound` refuses a `use` tree whose root is outside `USE_ROOTS` and a glob import.
 
 use std::ops::Range;
 
@@ -9,17 +9,22 @@ use kestrike_tools::rust_tokens::{Entry, Kind};
 pub(crate) const USE_ROOTS: [&str; 4] = ["std", "self", "super", "crate"];
 
 #[rustfmt::skip]
-pub(crate) const ROOTS: [&str; 44] = [
+pub(crate) const ROOTS: [&str; 65] = [
     "std", "self", "super", "Self", "crate",
     "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
     "f32", "f64", "bool", "char", "str",
     "Option", "Some", "None", "Result", "Ok", "Err", "Vec", "String", "Box",
-    "Clone", "Default", "Eq", "From", "Into", "Iterator", "Ord", "PartialEq", "PartialOrd",
-    "ToOwned", "ToString", "TryFrom", "TryInto",
+    "AsMut", "AsRef", "AsyncFn", "AsyncFnMut", "AsyncFnOnce", "Clone", "Copy", "Default",
+    "DoubleEndedIterator", "Drop", "Eq", "ExactSizeIterator", "Extend", "Fn", "FnMut", "FnOnce",
+    "From", "FromIterator", "Future", "Into", "IntoFuture", "IntoIterator", "Iterator", "Ord",
+    "PartialEq", "PartialOrd", "Send", "Sized", "Sync", "ToOwned", "ToString", "TryFrom", "TryInto",
+    "Unpin",
 ];
 
 #[rustfmt::skip]
 const ITEMS: [&str; 9] = ["struct", "enum", "union", "trait", "type", "fn", "const", "static", "mod"];
+
+const TYPES: [&str; 6] = ["struct", "enum", "union", "trait", "type", "mod"];
 
 #[rustfmt::skip]
 pub(crate) fn bound(text: &str, entries: &[Entry]) -> Result<(Vec<String>, Vec<Range<usize>>), String> {
@@ -29,11 +34,14 @@ pub(crate) fn bound(text: &str, entries: &[Entry]) -> Result<(Vec<String>, Vec<R
     };
     let ident = |index: usize| matches!(entries.get(index).map(Entry::kind), Some(Kind::Ident { .. }));
     let before = |index: usize| index.checked_sub(1).map_or("", word);
-    let (mut names, mut uses) = (Vec::new(), Vec::new());
+    let top = |at: usize| entries[at].group().is_none();
+    let mut names: Vec<String> = (0..entries.len())
+        .filter(|&at| TYPES.contains(&word(at)) && ident(at) && ident(at + 1) && top(at))
+        .map(|at| word(at + 1).to_owned())
+        .collect();
+    let declared = names.len();
+    let mut uses = Vec::new();
     for (at, entry) in entries.iter().enumerate() {
-        if ITEMS.contains(&word(at)) && ident(at) && ident(at + 1) {
-            names.push(word(at + 1).to_owned());
-        }
         let generic = word(at) == "<"
             && (before(at) == "impl" || at >= 2 && ident(at - 1) && ITEMS.contains(&word(at - 2)));
         let mut depth = usize::from(generic);
@@ -49,7 +57,7 @@ pub(crate) fn bound(text: &str, entries: &[Entry]) -> Result<(Vec<String>, Vec<R
                 ">" => depth - 1,
                 _ => depth,
             };
-            if depth == 1 && ident(next) && matches!(before(next), "<" | "," | "const") {
+            if depth == 1 && ident(next) && word(next) != "const" && matches!(before(next), "<" | ",") {
                 names.push(word(next).to_owned());
             }
         }
@@ -74,10 +82,14 @@ pub(crate) fn bound(text: &str, entries: &[Entry]) -> Result<(Vec<String>, Vec<R
                 root = before(outer) != "::";
                 group = entries[outer].group().filter(|group| *group > at);
             }
-            if root && !USE_ROOTS.contains(&word(leaf)) {
+            let own = names[..declared].iter().any(|name| name == word(leaf));
+            if root && !own && !USE_ROOTS.contains(&word(leaf)) {
                 return Err(format!("line {line} names {}", word(leaf)));
             }
             if !matches!(word(leaf + 1), "," | ";" | "") && entries[leaf + 1].group() == entries[leaf].group() {
+                continue;
+            }
+            if !top(at) {
                 continue;
             }
             match (word(leaf), entries[leaf].group().filter(|group| *group >= 2)) {
