@@ -1229,10 +1229,11 @@ pub(crate) fn handoff_witnesses(report: &super::Report) -> Vec<(bool, &'static s
     ]
 }
 
-/// The ended form's witnesses after the transfer: the target's restart refused `Local(Ended)` and parked with no
-/// device command until a view period of its park read its role again, the loop designated a host other than the
-/// target for the shard's fresh need, and that host took the shard over after a nomination and served every object
-/// its sweep asked for. They reuse the scripted ended handoff's witness names.
+/// The ended form's witnesses after the transfer: the target's restart refused `Local(Ended)` with no device
+/// command and parked until a view period of its park read its role again, the loop designated a host other than
+/// the target for the shard's fresh need, and that host took the shard over after a nomination and served every
+/// object its sweep asked for. A command inside a view period of the park fails `hosts::PARKED_PERIOD` ahead of
+/// these witnesses. They reuse the scripted ended handoff's witness names.
 fn ended_witnesses(report: &super::Report, shard: u32, to: u64) -> Vec<(bool, &'static str)> {
     use super::hosts::{DESIGNATED_RECOVERED, FRESH_DESIGNATED, HANDOFF_ADMITTED, TARGET_PARKED};
     use crate::failover::standbys::Need;

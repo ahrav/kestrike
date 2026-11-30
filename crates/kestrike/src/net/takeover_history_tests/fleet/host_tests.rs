@@ -5126,6 +5126,89 @@ fn a_role_read_that_names_no_owner_tenure_logs_no_planted_activation() {
     assert!(!fleet.planted);
 }
 
+/// The `RoleReadActivation` plant logs only at a restart role, whose record holds the tenure a restart bumps. s3's
+/// shard record names H3 owner at attempt 0, so H3's role read returns `Role::Fresh`: a fresh activation commits its
+/// own first attempt and activates there, and the record holds no earlier tenure of the host. The plant logs no
+/// activation and the run does not read planted. The activation refuses with a flip request and parks, and the
+/// fleet fails a park that begins in the fresh role, after the point where the plant logs: the unwind's text names
+/// the role the read returned.
+#[test]
+fn a_role_read_that_returns_the_fresh_role_logs_no_planted_activation() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let config = Config::host_loss(1).hostile(Plant::RoleReadActivation, 3);
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    fleet.start_hosts();
+    let _inline = Inline::set();
+    let member = fleet.cells[3].placement.owner;
+    let record = fleet.record_now(3);
+    assert_eq!(record.owner.get(), H3);
+    // The record of the next generation holds no attempt and no suffix of the earlier one.
+    let next = crate::net::ownership::ShardGeneration::new(record.generation.get() + 1);
+    let unattempted = ShardRecord {
+        generation: next.expect("a next generation"),
+        attempts: 0,
+        ancestry: crate::failover::records::Ancestry::default(),
+        ..record
+    };
+    commit_shard(&fleet, &unattempted);
+
+    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let pools = [Pools::new(&grounds[0])];
+    let mut slots = Slots {
+        grounds: &grounds,
+        pools: &pools,
+        members: vec![member],
+        used: vec![false],
+    };
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let restart = || fleet.restart_by(&mut live, &mut slots, (3, false, false), member);
+    let Err(unwound) = catch_unwind(AssertUnwindSafe(restart)) else {
+        panic!("the restart returned from a park in the fresh role");
+    };
+    let text = unwound
+        .downcast_ref::<String>()
+        .expect("the assertion's text");
+    assert!(text.contains("a park began in the fresh role"), "{text}");
+    assert_eq!(fleet.activations, []);
+    assert!(!fleet.planted);
+}
+
+/// A planted Report the device does not complete leaves its fencer's table with no command before the assertion
+/// unwinds. s0's volume is stalled, so its reservation table delivers no completion: the Report times out and stays
+/// with the table, `report_as` ends the table through the proven stop and then fails by name, and the arena holds
+/// every reservation buffer again. Once the volume is up, a second Report over the same grounds completes.
+#[test]
+fn a_report_the_device_does_not_complete_ends_its_table_before_the_assertion_unwinds() {
+    use crate::storage::PoolKind;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let config = Config::host_loss(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let at = 0;
+    let member = fleet.cells[at].placement.owner;
+    let local = fleet.cells[at].local_of(member);
+    let (pair, _) = local.expect("the owner's local record");
+    let grounds = Grounds::over(storage_shared(1, fleet.share_on(member)));
+    let reserved = || grounds.buffers.report(PoolKind::Reservation);
+    let idle = reserved();
+    assert_eq!(idle.free, idle.count, "{idle:?}");
+    fleet.cells[at].device = super::volumes::Device::Stalled;
+    let report = || super::owners::report_as(&fleet.cells[at], pair, &grounds);
+    let unwound = catch_unwind(AssertUnwindSafe(report)).expect_err("a Report with no completion");
+    assert_eq!(
+        unwound.downcast_ref::<&str>().copied(),
+        Some("the device double completes a Report")
+    );
+    let stopped = reserved();
+    assert_eq!(stopped.free, idle.count, "{stopped:?}");
+    fleet.cells[at].device = super::volumes::Device::Up;
+    let table = &fleet.cells[at].world.reservation;
+    let from = table.borrow().log.len();
+    super::owners::report_as(&fleet.cells[at], pair, &grounds);
+    assert_eq!(super::owners::commands_since(table, from), ["report"]);
+    assert_eq!(reserved().free, idle.count);
+}
+
 /// A park begins in the role its incarnation read, and the fleet's park waits in the restart role alone. s3's record
 /// comes to name H3 owner at attempt counter 0 of a later generation, so H3's role read returns `Role::Fresh`; its
 /// activation refuses with a flip request, `Exit::Retire`, which parks, and the restart fails at the park by the
@@ -5912,7 +5995,7 @@ fn commit(fleet: &Fleet<'_>, key: Key, value: Vec<u8>) {
 }
 
 /// Commits `record` as the next version of its shard's stored record.
-fn commit_shard(fleet: &Fleet<'_>, record: &ShardRecord) {
+pub(super) fn commit_shard(fleet: &Fleet<'_>, record: &ShardRecord) {
     commit(fleet, Key::Shard(record.shard), record.encode());
 }
 

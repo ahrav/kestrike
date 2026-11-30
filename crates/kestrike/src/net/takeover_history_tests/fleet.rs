@@ -329,7 +329,8 @@ pub(crate) enum Plant {
     /// log then names a deposed host that acquired a tenure, which DEPOSED_SERVED fails.
     ForeignPreRead,
     /// The restart of the shard at the index whose incarnation ended with a parking exit issues one extended Report
-    /// through its host's device double before it parks, and its park issues one more in its first view period.
+    /// through its host's device double before it parks, and each park of that shard, a retired serving tenure's
+    /// included, issues one in its first view period. Each Report marks the run planted.
     ParkedCommand,
     /// The parked process of the shard at the index publishes a `Withdrawn` status with no volume entry while it
     /// parks, at each turn of its host's agent, one a round.
@@ -1436,7 +1437,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v73-impaired-spans";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v74-park-period-commands";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
