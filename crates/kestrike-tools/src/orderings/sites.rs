@@ -1383,7 +1383,9 @@ fn ordered_sites<'t>(
                     0 => pins
                         .iter()
                         .find(|&&(file, constant, _)| {
-                            file == path && ascii_form(name).is_some_and(|form| form == constant)
+                            file == path
+                                && (constant == name
+                                    || ascii_form(name).is_some_and(|form| form == constant))
                         })
                         .map_or(Op::Unread, |&(_, _, op)| op),
                     1 => ops.into_iter().next().expect("one op"),
