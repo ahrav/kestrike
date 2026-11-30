@@ -100,7 +100,9 @@ fn the_golden_samples_file_reads_whole_with_its_five_phases() {
         refill.iter().filter(|word| **word == (fill, acked)).count(),
         7
     );
-    assert_eq!(samples.phase(PhaseName::Restart), Some(&phases[3]));
+    for (at, name) in PHASES.into_iter().enumerate() {
+        assert_eq!(samples.phase(name), Some(&phases[at]));
+    }
 }
 
 #[test]
@@ -109,6 +111,8 @@ fn a_file_that_ends_behind_a_closed_phase_reads_with_its_later_phases_absent() {
     let samples = Samples::read(text.as_bytes()).expect("the cut file reads");
     let names: Vec<PhaseName> = samples.phases().iter().map(|phase| phase.name()).collect();
     assert_eq!(names, [PhaseName::Load, PhaseName::Steady]);
+    assert_eq!(samples.phase(PhaseName::Refill), None);
+    assert_eq!(samples.phase(PhaseName::Steady), Some(&samples.phases()[1]));
     let header_alone = joined(&lines()[..1]);
     let samples = Samples::read(header_alone.as_bytes()).expect("a header alone reads");
     assert!(samples.phases().is_empty());
@@ -281,6 +285,7 @@ fn a_row_that_ends_after_its_phase_is_refused_at_the_first_such_row() {
     let past = r#"[5000010,5000010,5003701,"fill",0,1048576,"acked"]"#;
     assert_eq!(refused(&replaced(3, past)), (3, Problem::PastEnd));
     let later = r#"[5001810,5001810,5003900,"fill",6,1048576,"acked"]"#;
+    assert_eq!(refused(&replaced(9, later)), (9, Problem::PastEnd));
     let text = replaced(3, past);
     let mut both: Vec<String> = text.lines().map(str::to_owned).collect();
     both[8] = later.to_owned();
