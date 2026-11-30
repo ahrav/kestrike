@@ -404,6 +404,33 @@ mod cases {
         fifo
     }
 
+    /// `execve` sets the end of a process's environment area last, and `/proc/<id>/environ`
+    /// reads as empty until then. `environment` polls field 51 of `/proc/<id>/stat`, that end,
+    /// and reads the environment once the field is nonzero. After a zero reading, `environment`
+    /// returns an error if elapsed time exceeds [`LIMIT`]; otherwise it sleeps for one
+    /// millisecond before retrying.
+    fn environment(id: u32) -> Result<Vec<u8>, String> {
+        let begun = Instant::now();
+        loop {
+            let stat = fs::read(format!("/proc/{id}/stat")).map_err(|error| error.to_string())?;
+            let stat = String::from_utf8_lossy(&stat);
+            let end = stat
+                .rsplit_once(')')
+                .and_then(|(_, fields)| fields.split_ascii_whitespace().nth(48))
+                .ok_or("the record holds no end of the environment")?;
+            if end != "0" {
+                break;
+            }
+            if begun.elapsed() > LIMIT {
+                return Err(format!(
+                    "the environment of {id} stood unset after {LIMIT:?}"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        fs::read(format!("/proc/{id}/environ")).map_err(|error| error.to_string())
+    }
+
     fn limited(place: &Path) {
         let fifo = fifo(place);
         let mode = |path: &Path| {
@@ -414,7 +441,7 @@ mod cases {
         let limit = Duration::from_millis(300);
         let begun = Instant::now();
         let writer = started(&fifo, TEXT);
-        let environment = fs::read(format!("/proc/{}/environ", writer.id()));
+        let environment = environment(writer.id());
         let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             finished(&fifo, writer, limit);
         }));
