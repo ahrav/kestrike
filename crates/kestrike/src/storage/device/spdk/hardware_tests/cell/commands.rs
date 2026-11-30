@@ -102,6 +102,24 @@ fn binder(base: &Base) -> Binder<SysfsKernel> {
     }
 }
 
+pub(crate) fn unit_env(var: Var<'_>, ordinal: u64) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = (PASSED.iter())
+        .filter_map(|short| Some((Reader::name(short), Reader(var).set(short)?)))
+        .collect();
+    env.push((Reader::name(ORDINAL), ordinal.to_string()));
+    env
+}
+
+/// `blank` rejects a ledger that already holds acts because each cycle's pattern is written once.
+pub(crate) fn blank(dir: &Path, header: &Header) -> Result<(), String> {
+    match Book::open(dir, header)? {
+        Some((ledger, _)) if !ledger.lines.is_empty() => {
+            Err("the ledger holds acts: a cycle's pattern is written once".to_owned())
+        }
+        _ => Ok(()),
+    }
+}
+
 fn rooted(host: &Host) -> bool {
     // SAFETY: `geteuid` always returns the calling process's effective user ID.
     let root = unsafe { libc::geteuid() } == 0;
@@ -323,10 +341,7 @@ fn start_command(var: Var<'_>) -> i32 {
     if let Err((error, _)) = bind(&device, &manifest, &binder(base), lock) {
         return failed(&error);
     }
-    let mut env: Vec<(String, String)> = (PASSED.iter())
-        .filter_map(|short| Some((Reader::name(short), Reader(var).set(short)?)))
-        .collect();
-    env.push((Reader::name(ORDINAL), ordinal.to_string()));
+    let mut env = unit_env(var, ordinal);
     if no_iommu_allowed() {
         env.push(("KESTRIKE_ALLOW_NO_IOMMU".to_owned(), "1".to_owned()));
     }
@@ -424,6 +439,7 @@ fn fill_command(var: Var<'_>) -> i32 {
     let read = stated(var).and_then(|exercise| {
         let (pattern, _) = exercise.loaded()?;
         let (last, opening) = last_open(&exercise)?;
+        blank(&exercise.base.state, &exercise.header())?;
         Ok((exercise, pattern, last, opening))
     });
     let (exercise, pattern, last, opening) = match read {

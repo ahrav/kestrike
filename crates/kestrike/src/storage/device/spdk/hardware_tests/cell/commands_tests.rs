@@ -2,10 +2,11 @@ use std::collections::HashMap;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 
-use super::commands::{ceased, peer, stated};
+use super::commands::{blank, ceased, peer, stated, unit_env};
 use super::exercise::{Exercise, open_record};
 use super::exercise_tests::base;
 use super::ledger::{Book, Header, LEDGER};
+use super::ops::Op;
 use super::owner::{OpenRecord, Opened};
 use super::owner_tests::Scratch;
 use super::rules::Event;
@@ -161,5 +162,52 @@ fn a_peer_ledger_of_another_run_than_its_open_record_is_refused() {
     assert_eq!(
         peer(&missing).map(drop),
         Err("KESTRIKE_CELL_PEER_LEDGER is unreadable".to_owned())
+    );
+}
+
+/// `blank` accepts an absent ledger and leaves it absent; an existing ledger must hold only the expected header.
+#[test]
+fn fill_refuses_a_foreign_or_written_ledger_as_input() {
+    let scratch = Scratch::new();
+    let own = Header::new("made-run-1", 4, 7, 12);
+    assert_eq!(blank(scratch.path(), &own), Ok(()));
+    assert!(!scratch.path().join(LEDGER).exists());
+    drop(Book::create(scratch.path(), &own).unwrap());
+    assert_eq!(blank(scratch.path(), &own), Ok(()));
+    let foreign = Header::new("other-run", 4, 7, 12);
+    assert!(blank(scratch.path(), &foreign).is_err());
+    let (_, mut book) = Book::open(scratch.path(), &own).unwrap().unwrap();
+    book.append(Op::Fill, 1, 1, 7).unwrap();
+    drop(book);
+    assert!(blank(scratch.path(), &own).is_err_and(|why| why.contains("holds acts")));
+}
+
+/// The owner unit preserves the starter's `base`, `workload`, `seed` and `keys` and reads `(event, peer)` as
+/// `(Event::Plain, None)` even when the starter specifies `successor` and both peer paths.
+#[test]
+fn the_owner_unit_reads_the_starters_cycle_with_a_plain_event() {
+    let scratch = Scratch::new();
+    let mut starter = vars(scratch.path());
+    for (name, value) in [
+        ("KEYS", "12"),
+        ("EVENT", "successor"),
+        ("PEER_OPEN", "/var/lib/peer/cell-open.1"),
+        ("PEER_LEDGER", "/var/lib/peer/cell-ledger"),
+    ] {
+        starter.insert(format!("KESTRIKE_CELL_{name}"), value.to_owned());
+    }
+    let started = Exercise::read(&|name| starter.get(name).cloned()).unwrap();
+    let env: HashMap<String, String> = unit_env(&|name| starter.get(name).cloned(), 5)
+        .into_iter()
+        .collect();
+    let owned = Exercise::read(&|name| env.get(name).cloned()).unwrap();
+    assert_eq!(
+        (&owned.base, &owned.workload, owned.seed, owned.keys),
+        (&started.base, &started.workload, started.seed, started.keys)
+    );
+    assert_eq!((owned.event, &owned.peer), (Event::Plain, &None));
+    assert_eq!(
+        env.get("KESTRIKE_CELL_ORDINAL").map(String::as_str),
+        Some("5")
     );
 }
