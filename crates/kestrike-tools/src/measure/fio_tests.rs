@@ -252,7 +252,8 @@ fn a_split_whose_sizes_are_no_multiples_of_the_smallest_holds_no_entry_of_no_sha
 }
 
 #[test]
-fn one_unaligned_notice_a_split_section_ahead_of_the_json_is_read_only_where_the_job_file_sets_bs_unaligned() {
+fn one_unaligned_notice_a_split_section_ahead_of_the_json_is_read_only_where_the_job_file_sets_bs_unaligned()
+ {
     let notice = "fio: bs_unaligned may not work with raw io\n";
     let noted = |count: usize| format!("{}{OUTPUT}", notice.repeat(count));
     assert!(matches!(refused(&noted(1)), Refusal::Unreadable(_)));
@@ -693,4 +694,77 @@ fn a_backslash_escapes_the_colon_behind_it_and_no_other_byte() {
         let text = OUTPUT.replacen(device, &format!("\"filename\" : \"{name}\""), 1);
         assert_eq!(refused(&text), Refusal::Device, "{name}");
     }
+}
+
+fn rated_job(
+    output: &str,
+    job: &str,
+    side: &str,
+    count: &str,
+    value: u128,
+    runtime: u128,
+) -> String {
+    let at = output
+        .find(&format!("\"jobname\" : \"{job}\""))
+        .expect("the job stands");
+    let side_at = output[at..]
+        .find(&format!("\"{side}\" : {{"))
+        .expect("the side stands")
+        + at;
+    let mut text = output[side_at..].to_owned();
+    let replace = |text: &mut String, key: &str, value: u128| {
+        let from = text.find(&format!("\"{key}\" : ")).expect("the key stands");
+        let start = from + key.len() + 5;
+        let end = start + text[start..].find(',').expect("a comma ends the value");
+        text.replace_range(start..end, &value.to_string());
+    };
+    replace(&mut text, count, value);
+    replace(&mut text, "runtime", runtime);
+    format!("{}{text}", &output[..side_at])
+}
+
+#[test]
+fn a_rated_section_above_its_rate_by_more_than_one_percent_is_refused() {
+    let cases = [
+        ("read", "read", "io_bytes", 68_608_000u128, "bytes"),
+        ("read-large", "read", "total_ios", 250, "requests"),
+        ("write", "write", "io_bytes", 3_430_400, "bytes"),
+    ];
+    let cell = [
+        ("read", 20_582_449_152u128, 300_001u128),
+        ("read-large", 75_000, 300_002),
+        ("write", 1_029_189_632, 300_001),
+    ];
+    for ((job, side, count, rate, unit), (_, value, runtime)) in cases.into_iter().zip(cell) {
+        let scaled = |figure: u128| {
+            let made_rate = match job {
+                "read" => 3_145_728u128,
+                "read-large" => 3,
+                _ => 1_048_576,
+            };
+            figure * made_rate / rate
+        };
+        let at_rate = rated_job(OUTPUT, job, side, count, scaled(value), runtime);
+        assert!(
+            judge(&made(), at_rate.as_bytes()).is_ok(),
+            "{job} at its rate"
+        );
+        let above = rated_job(OUTPUT, job, side, count, scaled(value) * 102 / 100, runtime);
+        match judge(&made(), above.as_bytes()) {
+            Err(Refusal::OverRate(name, _, _, named)) => {
+                assert_eq!((name, named), (job, unit), "{job}");
+            }
+            other => panic!("{job} 2 percent above its rate: {other:?}"),
+        }
+        let below = rated_job(OUTPUT, job, side, count, scaled(value) / 10, runtime);
+        assert!(
+            judge(&made(), below.as_bytes()).is_ok(),
+            "{job} far below its rate"
+        );
+    }
+    let refusal = Refusal::OverRate("read", 3_208_863, 3_145_728, "bytes");
+    assert_eq!(
+        refusal.to_string(),
+        "job read: 3208863 bytes a second is above its rate of 3145728 plus 1 percent"
+    );
 }

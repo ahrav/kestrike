@@ -231,6 +231,7 @@ pub enum Refusal {
     Prefill(u128),
     Runtime(&'static str),
     Bandwidth(&'static str),
+    OverRate(&'static str, u128, u128, &'static str),
     Jobs(usize, usize),
     Name(usize),
     Error(&'static str),
@@ -255,6 +256,10 @@ impl fmt::Display for Refusal {
             }
             Refusal::Runtime(job) => write!(f, "job {job}: runtime is 0 ms"),
             Refusal::Bandwidth(job) => write!(f, "job {job}: bw_min is above bw_max"),
+            Refusal::OverRate(job, figure, rate, unit) => write!(
+                f,
+                "job {job}: {figure} {unit} a second is above its rate of {rate} plus 1 percent"
+            ),
             Refusal::Jobs(count, expected) => {
                 write!(f, "jobs: {count} jobs where the job file holds {expected}")
             }
@@ -414,6 +419,34 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
             micros,
             micros,
         ));
+    }
+    for job in &expected {
+        let option = |key: &str| {
+            let found = job.options.iter().find(|(name, _)| *name == key);
+            found.and_then(|(_, value)| value.parse::<u128>().ok())
+        };
+        let (rate, field, unit) = match (option("rate"), option("rate_iops")) {
+            (Some(rate), _) => (rate, "io_bytes", "bytes"),
+            (None, Some(rate)) => (rate, "total_ios", "requests"),
+            (None, None) => continue,
+        };
+        let word = match job
+            .options
+            .iter()
+            .any(|(key, value)| *key == "rw" && value == "write")
+        {
+            true => "write",
+            false => "read",
+        };
+        let (members, path) = side(job.name, word)?;
+        let runtime = integer(members, "runtime", &path)?;
+        if runtime == 0 {
+            return Err(Refusal::Runtime(job.name));
+        }
+        let count = integer(members, field, &path)? * 1000;
+        if count * 100 > rate * 101 * runtime {
+            return Err(Refusal::OverRate(job.name, count / runtime, rate, unit));
+        }
     }
     let mut rates = Vec::new();
     for (measure, job, word) in [
