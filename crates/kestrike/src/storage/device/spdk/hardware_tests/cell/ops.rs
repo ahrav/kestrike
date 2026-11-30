@@ -202,13 +202,14 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             Err(_) => return Some(Outcome::Error),
         };
         let (metadata, body) = (Some(class.metadata), Some(class.body));
-        self.departed = true;
         let Decision::Admit(admitted) = self.storage.decide_admission(metadata, body) else {
+            self.departed = true;
             return Some(Outcome::Refused);
         };
-        match attempt.reserve_storage(admitted, metadata, body, TRIES, &mut budget()) {
+        let reserved = attempt.reserve_storage(admitted, metadata, body, TRIES, &mut budget());
+        self.departed |= reserved.is_err();
+        match reserved {
             Ok(fill) => {
-                self.departed = false;
                 self.fills.push(Filling {
                     id,
                     fill,
@@ -374,6 +375,8 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         self.deliver(ended);
         self.advance(ended);
         self.reclaim();
+        let _ = self.storage.certify(&mut budget());
+        let _ = self.storage.service(&mut budget());
         if self.volume.journal_settled() && !self.settling.is_empty() {
             let outcome = if self.retire() {
                 Outcome::Acked
