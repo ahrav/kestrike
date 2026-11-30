@@ -19,11 +19,11 @@ use super::actuate::{After, Cell, Faults, Hook, reconciler_client, shard, stored
 use super::observe::{S, condition, error, in_use, volume};
 use super::world::{AttachFault, Provisioner};
 
-fn warning() -> crate::failover::zone_loop::evidence::VolumeCondition {
+pub(super) fn warning() -> crate::failover::zone_loop::evidence::VolumeCondition {
     condition(ListedVolumeState::InUse, VolumeStatus::Warning)
 }
 
-fn receipt(cell: &Cell, number: u32) -> Option<Receipt> {
+pub(super) fn receipt(cell: &Cell, number: u32) -> Option<Receipt> {
     let key = Key::Replacement(shard(number));
     let item = cell.store().0.borrow().current(&key).cloned();
     item.map(|item| Receipt::decode(&item.value).unwrap())
