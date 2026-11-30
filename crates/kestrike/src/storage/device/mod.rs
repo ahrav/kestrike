@@ -143,7 +143,7 @@ mod torn_write;
 
 pub use acceptance::{
     AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading, Mechanism,
-    Observation, OwnershipReading, Supply, SupplyRefusal, SupplySlot, SupplyVerdict, mechanism,
+    Observation, OwnershipReading, Supply, SupplyRefusal, SupplySlot, SupplyVerdict,
 };
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,

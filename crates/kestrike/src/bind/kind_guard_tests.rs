@@ -11,11 +11,12 @@ use std::sync::OnceLock;
 
 use crate::oracle::guard_tests::{sources, tokens};
 
-const LISTED: [&str; 3] = [
+const LISTED: [&str; 2] = [
     "crates/kestrike/src/bind/",
     "crates/kestrike/src/storage/device/",
-    "crates/kestrike/src/bin/kestrike-bind.rs",
 ];
+
+const BINARY: &str = "crates/kestrike/src/bin/kestrike-bind.rs";
 
 const KIND: &str = "DeviceKind";
 
@@ -51,6 +52,7 @@ fn findings<'a>(tree: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<Strin
         .into_iter()
         .filter(|(path, text)| {
             !test_source(path)
+                && *path != BINARY
                 && !LISTED.iter().any(|listed| path.starts_with(listed))
                 && text.contains(KIND)
                 && tokens(text).contains(&KIND)
@@ -94,16 +96,32 @@ fn device_kind_is_named_only_under_bind_storage_device_and_the_bind_binary() {
             .any(|(path, text)| path.starts_with(LISTED[0]) && tokens(text).contains(&KIND)),
         "the check reads the kind's own module"
     );
+    assert!(
+        tree.iter()
+            .any(|(path, _)| !path.starts_with("crates/kestrike/")),
+        "the check reads the sources of the other crates"
+    );
 }
 
 #[test]
 fn a_planted_device_kind_under_index_fails_the_check_by_name_and_passes_under_a_listed_path() {
     let text = "use crate::bind::DeviceKind;\n\npub(crate) fn kind() -> DeviceKind {\n    DeviceKind::Ebs\n}\n";
     let index = "crates/kestrike/src/index/planted_kind.rs";
-    assert_eq!(
-        planted(index, text),
-        [format!("{index} names DeviceKind outside the listed paths")]
-    );
+    for unlisted in [
+        index,
+        "crates/kestrike/src/storage/planted_kind.rs",
+        "crates/kestrike/src/storage/volume/planted_kind.rs",
+        "crates/kestrike/src/bin/kestrike-bind.rs.planted.rs",
+        "crates/kestrike/src/bin/kestrike-bind-planted.rs",
+        "crates/kestrike-tools/src/planted_kind.rs",
+    ] {
+        assert_eq!(
+            planted(unlisted, text),
+            [format!(
+                "{unlisted} names DeviceKind outside the listed paths"
+            )]
+        );
+    }
     assert_eq!(
         planted(index, "pub(crate) fn kind() -> r#DeviceKind { todo!() }"),
         [format!("{index} names DeviceKind outside the listed paths")],

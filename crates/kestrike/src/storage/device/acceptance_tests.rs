@@ -1,11 +1,11 @@
 use super::acceptance::{
-    AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading, Mechanism,
-    Observation, OwnershipReading, Supply, SupplyRefusal, SupplyVerdict, mechanism,
+    AtomicReading, CacheReading, DeviceAcceptance, LossReading, Mechanism, Observation,
+    OwnershipReading, Supply, SupplyRefusal, SupplyVerdict, mechanism,
 };
 use std::mem::offset_of;
 
 use super::identify::{AttachFacts, IdentifyMalformed, IdentifyRaw, IdentifySnapshot};
-use super::identify_fixture::{EBS, Fields, SERIAL, facts};
+use super::identify_fixture::{EBS, Fields, facts};
 use super::profile::{AtomicsRefusal, DeriveRefusal, ProfileRefusal, UnitSource};
 use crate::bind::DeviceKind;
 
@@ -18,21 +18,45 @@ const SUPPLIES: [Supply; 4] = [
     Supply::Loss,
 ];
 
-fn identity(facts: &AttachFacts) -> AcceptedIdentity {
-    AcceptedIdentity {
-        address: "0000:00:1f.0".to_owned(),
-        serial: SERIAL.to_owned(),
-        model: "Amazon Elastic Block Store".to_owned(),
-        pci: (0x1d0f, 0x8061),
-        nsid: facts.identity.nsid,
-        sector_size: facts.identity.sector_size,
-        capacity: facts.identity.capacity,
-    }
+const FULL: [Option<Mechanism>; 4] = [
+    Some(Mechanism::CompletionWithoutVolatileCache),
+    Some(Mechanism::IdentifyAtomicUnit),
+    Some(Mechanism::NvmeReservations),
+    Some(Mechanism::ControlPlaneListing),
+];
+
+const ACCEPTED: [SupplyVerdict; 4] = [
+    SupplyVerdict::Accepted(Mechanism::CompletionWithoutVolatileCache),
+    SupplyVerdict::Accepted(Mechanism::IdentifyAtomicUnit),
+    SupplyVerdict::Accepted(Mechanism::NvmeReservations),
+    SupplyVerdict::Accepted(Mechanism::ControlPlaneListing),
+];
+
+fn record(kind: DeviceKind, facts: &AttachFacts, share_fits: bool) -> DeviceAcceptance {
+    DeviceAcceptance::form(
+        kind,
+        "0000:00:1f.0".to_owned(),
+        "Amazon Elastic Block Store".to_owned(),
+        (0x1d0f, 0x8061),
+        facts,
+        share_fits,
+    )
+}
+
+fn under(row: [Option<Mechanism>; 4], facts: &AttachFacts) -> DeviceAcceptance {
+    DeviceAcceptance::with_row(
+        DeviceKind::Ebs,
+        row,
+        "0000:00:1f.0".to_owned(),
+        "Amazon Elastic Block Store".to_owned(),
+        (0x1d0f, 0x8061),
+        facts,
+        true,
+    )
 }
 
 fn form(kind: DeviceKind, fields: Fields) -> DeviceAcceptance {
-    let facts = facts(fields);
-    DeviceAcceptance::form(kind, identity(&facts), &facts, true)
+    record(kind, &facts(fields), true)
 }
 
 const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMechanism);
@@ -48,6 +72,27 @@ fn no_mechanism_is_every_verdict_of_nvme_and_hdd_and_none_of_ebs() {
     let record = form(DeviceKind::Ebs, EBS);
     assert!(!record.verdicts().contains(&NO_MECHANISM));
     assert!(!record.unsupplied());
+}
+
+#[test]
+fn each_mechanism_of_the_table_stands_in_the_slot_of_its_own_supply() {
+    for kind in KINDS {
+        for supply in SUPPLIES {
+            assert!(
+                mechanism(kind, supply).is_none_or(|mechanism| mechanism.supply() == supply),
+                "{kind} {supply:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "stands in slot 0")]
+fn a_mechanism_in_the_slot_of_another_supply_is_refused() {
+    under(
+        [Some(Mechanism::ControlPlaneListing), None, None, None],
+        &facts(EBS),
+    );
 }
 
 #[test]
@@ -92,39 +137,61 @@ fn identify_atomic_unit_accepts_s2_with_the_derived_unit_and_its_source() {
     );
 }
 
+fn with_bits(fields: Fields, ctratt: u8, oncs: u16) -> AttachFacts {
+    let mut facts = facts(fields);
+    let raw = facts.identify.raw();
+    let (mut controller, namespace) = (Box::new(*raw.controller()), Box::new(*raw.namespace()));
+    controller[offset_of!(spdk_sys::spdk_nvme_ctrlr_data, ctratt)] |= ctratt;
+    let at = offset_of!(spdk_sys::spdk_nvme_ctrlr_data, oncs);
+    let [low, high] = oncs.to_le_bytes();
+    controller[at] |= low;
+    controller[at + 1] |= high;
+    facts.identify = IdentifySnapshot::new(
+        IdentifyRaw::from_parts(raw.record().nsid, controller, namespace),
+        fields.limits,
+    );
+    facts
+}
+
+fn reserving(fields: Fields) -> AttachFacts {
+    with_bits(fields, 1, 1 << 5)
+}
+
 #[test]
 fn nvme_reservations_accepts_s3_of_ebs_alone_with_its_reading() {
     assert_eq!(
         KINDS.map(|kind| mechanism(kind, Supply::Ownership)),
         [Some(Mechanism::NvmeReservations), None, None]
     );
-    let facts = reserving(EBS);
-    let record = DeviceAcceptance::form(DeviceKind::Ebs, identity(&facts), &facts, true);
-    assert_eq!(
-        record.ownership().verdict(),
-        SupplyVerdict::Accepted(Mechanism::NvmeReservations)
-    );
-    assert_eq!(
-        *record.ownership().reading(),
+    let ownership = |facts: &AttachFacts| {
+        let record = record(DeviceKind::Ebs, facts, true);
+        (*record.ownership().reading(), record.ownership().verdict())
+    };
+    let reading = |extended_host_id, reservations| {
         Observation::Read(OwnershipReading {
-            extended_host_id: true,
-            reservations: true,
+            extended_host_id,
+            reservations,
             share_fits: true,
         })
+    };
+    let accepted = SupplyVerdict::Accepted(Mechanism::NvmeReservations);
+    assert_eq!(ownership(&reserving(EBS)), (reading(true, true), accepted));
+    assert_eq!(
+        ownership(&with_bits(EBS, 1, 0)),
+        (reading(true, false), accepted),
+        "ONCS bit 5 clear is a reading, and the verdict stands on the row"
     );
-}
-
-fn reserving(fields: Fields) -> AttachFacts {
-    let mut facts = facts(fields);
-    let raw = facts.identify.raw();
-    let (mut controller, namespace) = (Box::new(*raw.controller()), Box::new(*raw.namespace()));
-    controller[offset_of!(spdk_sys::spdk_nvme_ctrlr_data, ctratt)] |= 1;
-    controller[offset_of!(spdk_sys::spdk_nvme_ctrlr_data, oncs)] |= 1 << 5;
-    facts.identify = IdentifySnapshot::new(
-        IdentifyRaw::from_parts(raw.record().nsid, controller, namespace),
-        fields.limits,
+    let unrelated = (0b1111_1110, !(1 << 5));
+    assert_eq!(
+        ownership(&with_bits(EBS, unrelated.0, unrelated.1)),
+        (reading(false, false), accepted),
+        "every other CTRATT and ONCS bit set, bits 0 and 5 clear"
     );
-    facts
+    assert_eq!(
+        ownership(&with_bits(EBS, 0xff, 0xffff)),
+        (reading(true, true), accepted),
+        "bits 0 and 5 set beside every other bit"
+    );
 }
 
 #[test]
@@ -152,12 +219,7 @@ fn derive_refuses_s1_and_s2_on_an_ineligible_device_and_s2_alone_on_refused_atom
     )));
     assert_eq!(
         cached.verdicts(),
-        [
-            ineligible,
-            ineligible,
-            SupplyVerdict::Accepted(Mechanism::NvmeReservations),
-            SupplyVerdict::Accepted(Mechanism::ControlPlaneListing),
-        ]
+        [ineligible, ineligible, ACCEPTED[2], ACCEPTED[3]]
     );
     assert!(
         !cached.unsupplied(),
@@ -165,156 +227,122 @@ fn derive_refuses_s1_and_s2_on_an_ineligible_device_and_s2_alone_on_refused_atom
     );
     let disagreeing = form(DeviceKind::Ebs, Fields { nawupf: 15, ..EBS });
     assert_eq!(
-        disagreeing.durable().verdict(),
-        SupplyVerdict::Accepted(Mechanism::CompletionWithoutVolatileCache)
+        disagreeing.verdicts(),
+        [
+            ACCEPTED[0],
+            SupplyVerdict::Refused(SupplyRefusal::Derive(DeriveRefusal::Atomics(
+                AtomicsRefusal::UnitsDisagree {
+                    standard: 16,
+                    vendor: 32,
+                }
+            ))),
+            ACCEPTED[2],
+            ACCEPTED[3],
+        ]
     );
     assert_eq!(
-        disagreeing.atomic().verdict(),
-        SupplyVerdict::Refused(SupplyRefusal::Derive(DeriveRefusal::Atomics(
-            AtomicsRefusal::UnitsDisagree {
-                standard: 16,
-                vendor: 32,
-            }
-        )))
+        *disagreeing.atomic().reading(),
+        Observation::Read(AtomicReading {
+            sector_size: 512,
+            awupf: 0,
+            nawupf: 15,
+            namespace_atomics: true,
+            unit: None,
+        }),
+        "NAWUPF reads 15 beside NABSPF 31, and a refused derivation gives no unit"
     );
-    let Observation::Read(reading) = *disagreeing.atomic().reading() else {
-        panic!("the pages decode");
-    };
-    assert_eq!(reading.unit, None, "a refused derivation gives no unit");
 }
 
 #[test]
 fn every_kind_reads_s1_to_s3_from_the_pages_and_judges_each_supply_by_its_mechanism() {
-    let fields = Fields {
+    let ineligible = SupplyVerdict::Refused(SupplyRefusal::Derive(DeriveRefusal::Ineligible(
+        ProfileRefusal::VolatileWriteCache,
+    )));
+    let cached = Fields {
         vwc: 1,
         awupf: 3,
         ..EBS
     };
     for kind in KINDS {
-        let record = form(kind, fields);
-        assert_eq!(record.kind(), kind);
-        assert_eq!(
-            *record.durable().reading(),
-            Observation::Read(CacheReading {
-                volatile_write_cache: true
-            }),
-            "{kind}"
-        );
-        let Observation::Read(atomic) = *record.atomic().reading() else {
-            panic!("{kind}: the pages decode");
-        };
-        assert_eq!(
-            (
-                atomic.sector_size,
-                atomic.awupf,
-                atomic.nawupf,
-                atomic.namespace_atomics
-            ),
-            (512, 3, 31, true),
-            "{kind}"
-        );
-        let ineligible = SupplyVerdict::Refused(SupplyRefusal::Derive(DeriveRefusal::Ineligible(
-            ProfileRefusal::VolatileWriteCache,
-        )));
-        let expected = match kind {
-            DeviceKind::Ebs => [
-                ineligible,
-                ineligible,
-                SupplyVerdict::Accepted(Mechanism::NvmeReservations),
-                SupplyVerdict::Accepted(Mechanism::ControlPlaneListing),
-            ],
-            DeviceKind::Nvme | DeviceKind::Hdd => [NO_MECHANISM; 4],
-        };
-        assert_eq!(record.verdicts(), expected, "{kind}");
+        for (fields, unit) in [(cached, None), (EBS, Some((32, UnitSource::Both)))] {
+            for share_fits in [false, true] {
+                let record = record(kind, &facts(fields), share_fits);
+                assert_eq!(record.kind(), kind);
+                assert_eq!(
+                    *record.durable().reading(),
+                    Observation::Read(CacheReading {
+                        volatile_write_cache: fields.vwc == 1
+                    }),
+                    "{kind}"
+                );
+                assert_eq!(
+                    *record.atomic().reading(),
+                    Observation::Read(AtomicReading {
+                        sector_size: 512,
+                        awupf: fields.awupf,
+                        nawupf: 31,
+                        namespace_atomics: true,
+                        unit,
+                    }),
+                    "{kind}: the unit is read on every kind"
+                );
+                assert_eq!(
+                    *record.ownership().reading(),
+                    Observation::Read(OwnershipReading {
+                        extended_host_id: false,
+                        reservations: false,
+                        share_fits,
+                    }),
+                    "{kind}"
+                );
+                let expected = match (kind, unit) {
+                    (DeviceKind::Ebs, None) => [ineligible, ineligible, ACCEPTED[2], ACCEPTED[3]],
+                    (DeviceKind::Ebs, Some(_)) => ACCEPTED,
+                    (DeviceKind::Nvme | DeviceKind::Hdd, _) => [NO_MECHANISM; 4],
+                };
+                assert_eq!(record.verdicts(), expected, "{kind}");
+            }
+        }
     }
 }
 
 #[test]
 fn a_row_without_one_mechanism_refuses_that_supply_alone_and_is_unsupplied() {
     let facts = reserving(EBS);
-    let row = [
-        Some(Mechanism::CompletionWithoutVolatileCache),
-        Some(Mechanism::IdentifyAtomicUnit),
-        None,
-        Some(Mechanism::ControlPlaneListing),
-    ];
-    let record = DeviceAcceptance::with_row(DeviceKind::Ebs, row, identity(&facts), &facts, true);
-    assert_eq!(
-        record.verdicts(),
-        [
-            SupplyVerdict::Accepted(Mechanism::CompletionWithoutVolatileCache),
-            SupplyVerdict::Accepted(Mechanism::IdentifyAtomicUnit),
-            NO_MECHANISM,
-            SupplyVerdict::Accepted(Mechanism::ControlPlaneListing),
-        ]
-    );
-    assert!(record.unsupplied());
-    let full = DeviceAcceptance::with_row(
-        DeviceKind::Ebs,
-        [
-            Some(Mechanism::CompletionWithoutVolatileCache),
-            Some(Mechanism::IdentifyAtomicUnit),
-            Some(Mechanism::NvmeReservations),
-            Some(Mechanism::ControlPlaneListing),
-        ],
-        identity(&facts),
-        &facts,
-        true,
-    );
+    let full = under(FULL, &facts);
+    assert_eq!(full.verdicts(), ACCEPTED);
     assert!(!full.unsupplied());
-    let durable_only = DeviceAcceptance::with_row(
-        DeviceKind::Ebs,
-        [
-            Some(Mechanism::CompletionWithoutVolatileCache),
-            None,
-            None,
-            None,
-        ],
-        identity(&facts),
-        &facts,
-        true,
-    );
-    let Observation::Read(atomic) = *durable_only.atomic().reading() else {
-        panic!("the pages decode");
-    };
-    assert_eq!(
-        atomic.unit,
-        Some((32, UnitSource::Both)),
-        "one derivation serves a row with an S1 mechanism alone"
-    );
-    assert_eq!(
-        durable_only.verdicts(),
-        [
-            SupplyVerdict::Accepted(Mechanism::CompletionWithoutVolatileCache),
-            NO_MECHANISM,
-            NO_MECHANISM,
-            NO_MECHANISM,
-        ]
-    );
-    let atomic_only = DeviceAcceptance::with_row(
-        DeviceKind::Ebs,
-        [None, Some(Mechanism::IdentifyAtomicUnit), None, None],
-        identity(&facts),
-        &facts,
-        true,
-    );
-    let Observation::Read(atomic) = *atomic_only.atomic().reading() else {
-        panic!("the pages decode");
-    };
-    assert_eq!(
-        atomic.unit,
-        Some((32, UnitSource::Both)),
-        "one derivation serves a row with an S2 mechanism alone"
-    );
-    assert_eq!(
-        atomic_only.verdicts(),
-        [
-            NO_MECHANISM,
-            SupplyVerdict::Accepted(Mechanism::IdentifyAtomicUnit),
-            NO_MECHANISM,
-            NO_MECHANISM,
-        ]
-    );
+    for supply in SUPPLIES {
+        let mut row = FULL;
+        row[supply.index()] = None;
+        let record = under(row, &facts);
+        let mut expected = ACCEPTED;
+        expected[supply.index()] = NO_MECHANISM;
+        assert_eq!(record.verdicts(), expected, "{supply:?}");
+        assert!(record.unsupplied(), "{supply:?}");
+    }
+    for (row, verdicts) in [
+        (
+            [FULL[0], None, None, None],
+            [ACCEPTED[0], NO_MECHANISM, NO_MECHANISM, NO_MECHANISM],
+        ),
+        (
+            [None, FULL[1], None, None],
+            [NO_MECHANISM, ACCEPTED[1], NO_MECHANISM, NO_MECHANISM],
+        ),
+    ] {
+        let record = under(row, &facts);
+        let Observation::Read(atomic) = *record.atomic().reading() else {
+            panic!("the pages decode");
+        };
+        assert_eq!(
+            atomic.unit,
+            Some((32, UnitSource::Both)),
+            "one derivation serves a row with an S1 or an S2 mechanism alone"
+        );
+        assert_eq!(record.verdicts(), verdicts, "{row:?}");
+        assert!(record.unsupplied(), "{row:?}");
+    }
 }
 
 #[test]
@@ -345,11 +373,6 @@ fn an_undecodable_snapshot_reads_undecodable_on_s1_to_s3_with_its_malformation()
     )));
     assert_eq!(
         ebs.verdicts(),
-        [
-            malformed,
-            malformed,
-            SupplyVerdict::Accepted(Mechanism::NvmeReservations),
-            SupplyVerdict::Accepted(Mechanism::ControlPlaneListing),
-        ]
+        [malformed, malformed, ACCEPTED[2], ACCEPTED[3]]
     );
 }
