@@ -643,7 +643,8 @@ fn an_attach_to_another_binding_than_the_checked_read_prints_nothing_and_stops()
     child(
         "an_attach_to_another_binding_than_the_checked_read_prints_nothing_and_stops",
         || {
-            let differing: [(&str, fn(&mut NvmeBinding)); 7] = [
+            type Differ = fn(&mut NvmeBinding);
+            let differing: [(&str, Differ); 7] = [
                 ("address", |nvme| nvme.bdf = "0000:5c:1f.9".to_owned()),
                 ("kind", |nvme| {
                     nvme.kind = match nvme.kind {
