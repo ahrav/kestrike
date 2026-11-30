@@ -131,8 +131,9 @@ fn texts(items: &[Text]) -> Value {
     Value::Array(items.iter().cloned().map(Value::String).collect())
 }
 
-/// `assert_fault` checks for " holds no `" in a `KeyError` fault and "digits" in a `ValueError`
-/// fault. For other classes, `assert_fault` requires " stand" and rejects the `KeyError` marker.
+/// `assert_fault` requires a `KeyError` fault to end with `` holds no `<key>` `` for the row's `key`,
+/// and a `ValueError` fault to contain "digits". For other classes it requires " stand" and no
+/// `KeyError` marker.
 fn assert_fault(fault: &Text, class: &Text, row: &Object) {
     let fault = fault.to_string();
     match class.to_string().as_str() {
@@ -787,8 +788,7 @@ fn missing_witnesses_other_than_an_empty_array_are_the_defect() {
     }
 }
 
-/// Each edit reaches a state the script reads as no reason: `false` equals 0, -9.0 equals -9 and 1.0
-/// equals 1.
+/// Each edit reaches a state that yields no defect: `false` equals 0, -9.0 equals -9 and 1.0 equals 1.
 #[test]
 fn the_states_that_hold_no_reason_yield_no_defect() {
     for (base, edits) in [

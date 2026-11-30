@@ -43,7 +43,7 @@ static NO_CASES: Value = Value::Array(Vec::new());
 /// - Each declared case's defects, each sentence opening with the case's `id` by `str()`, read against
 ///   the recorded case at its index, an empty object where the receipt holds fewer.
 ///
-/// A case's duration limit is its `deadline` plus [`POLL`] plus [`OBSERVER_SECONDS`], plus its
+/// A case's duration limit is its `deadline` plus the poll of 0.05 plus [`OBSERVER_SECONDS`], plus its
 /// `grace` in a role that holds `kill`, summed in that order as doubles; a recorded `seconds` that is a
 /// boolean, no number, or outside 0 to the limit, ends included, is the defect.
 ///
@@ -55,9 +55,9 @@ static NO_CASES: Value = Value::Array(Vec::new());
 /// or object read at a declared case's index; a recorded case that is no object read at that index, or
 /// whose truthy `inputs` is no object; the role's `cases` absent, not iterable or holding a value that
 /// is no object; a declared case without `id`, or with `inputs` absent, not iterable or holding an
-/// array or an object; a
-/// `deadline` or `grace` absent, of no numeric kind, or an integer past a double's range; an absent
-/// `expected` behind an `exit` of 0 and an absent or unreadable `witnesses` beside an object of counts;
+/// array or an object; a `deadline` or `grace` absent, of no numeric kind, or an integer past a
+/// double's range; in a role that holds no `kill`, an absent `expected` behind an `exit` equal to 0;
+/// an absent or unreadable `witnesses` beside an object of counts;
 /// and each fault of a rule the pass calls, [`passing_summary`] among them.
 pub fn recorded_defects(
     platforms: &Value,
