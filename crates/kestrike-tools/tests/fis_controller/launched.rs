@@ -1,8 +1,8 @@
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use kestrike_tools::hardware_host::{BOOT_ID, held_custody};
+use kestrike_tools::hardware_host::{BOOT_ID, boot_id, held_custody};
 use kestrike_tools::json::{self, Value};
 
 use crate::fis_support::owner::one_owner_case;
@@ -10,10 +10,21 @@ use crate::fis_support::process::{Fixture, PLATFORM, Ran, Run, volume};
 use crate::fis_support::role_aws::{get, object, string};
 use crate::fis_support::takeover::takeover_free;
 use crate::fis_support::{VOLUME, member, member_mut};
+use crate::restart::shell_word as word;
 
-use super::signalled::{
-    held, observe, observe_with, plan, read_json as read, script, text, verdict, word,
+use super::case_support::{
+    held, observe, observe_with, plan_on_the_volume as plan, read_json as read, script, text,
+    verdict,
 };
+
+fn answered_by_the_stand_in(fixture: &Fixture, ran: &Ran) {
+    assert_eq!(
+        fixture.logged("python3.log").first().map(String::as_str),
+        Some("stand-in"),
+        "{}",
+        ran.out()
+    );
+}
 
 fn on_multi_attach(fixture: &Fixture) {
     let multi_attach = volume(&[
@@ -81,14 +92,21 @@ fn an_unconfirmed_fault_end_quarantines_the_host_for_the_next_campaign() {
     plan(&fixture, aws, observe(&["restored"]));
     let ran = fixture.run_episode(Run::default());
     assert!(ran.flag("fault_end_unconfirmed"), "{}", ran.out());
-    let quarantine = PathBuf::from(ran.text("quarantine"));
+    let custody = fixture.at("custody");
+    let quarantine = custody.join("fis-e1.json");
+    assert_eq!(
+        Path::new(&ran.text("quarantine")),
+        quarantine.as_path(),
+        "{}",
+        ran.out()
+    );
     assert!(quarantine.exists(), "{}", quarantine.display());
     let record = read(&quarantine);
     assert_eq!(get(&record, "pgid"), Some(&Value::Null), "{record:?}");
-    let custody = text(&record, "custody");
+    let recorded = text(&record, "custody");
     let start = format!("start token {}", ran.text("start_token"));
     for named in ["unconfirmed", "experiment EXP1", "template EXT1", &start] {
-        assert!(custody.contains(named), "{named}: {custody}");
+        assert!(recorded.contains(named), "{named}: {recorded}");
     }
     assert_eq!(
         (ran.text("experiment_id"), ran.text("template_id")),
@@ -99,16 +117,34 @@ fn an_unconfirmed_fault_end_quarantines_the_host_for_the_next_campaign() {
         Some(&Value::Bool(true)),
         "{record:?}"
     );
+    let current = boot_id(Path::new(BOOT_ID)).expect("this host's boot identity reads");
+    let mut earlier = current.to_string();
+    let first = if earlier.starts_with('0') { "1" } else { "0" };
+    earlier.replace_range(0..1, first);
     let mut rebooted = record.clone();
-    *member_mut(&mut rebooted, &["boot"]) = string("another-boot");
+    *member_mut(&mut rebooted, &["boot"]) = string(&earlier);
     fs::write(&quarantine, json::line(&rebooted)).expect("the marker is rewritten");
-    let held = held_custody(
-        quarantine.parent().expect("the marker's directory"),
-        Path::new("/proc"),
-        Path::new(BOOT_ID),
-    )
-    .expect("the custody directory reads");
+    let mut passed = rebooted.clone();
+    *member_mut(&mut passed, &["durable"]) = Value::Bool(false);
+    let other = fixture.at("custody-of-another-boot");
+    fs::create_dir(&other).expect("the control's directory is made");
+    let passing = other.join("fis-e1.json");
+    fs::write(&passing, json::line(&passed)).expect("the control's marker is written");
+    let freed = held_custody(&other, Path::new("/proc"), Path::new(BOOT_ID))
+        .expect("the control's directory reads");
+    assert!(
+        freed.is_empty() && !passing.exists(),
+        "a marker of another boot that is not durable is removed: {freed:?}"
+    );
+    let held = held_custody(&custody, Path::new("/proc"), Path::new(BOOT_ID))
+        .expect("the custody directory reads");
     assert_eq!(held.len(), 1, "held across a reboot: {held:?}");
+    assert!(
+        held[0]
+            .to_string()
+            .contains("once the hazard is confirmed over"),
+        "{held:?}"
+    );
     assert!(quarantine.exists());
     plan(&fixture, Vec::new(), observe(&["timeout", "restored"]));
     let campaign = || Run {
@@ -146,6 +182,7 @@ fn the_lane_inherits_the_host_reservation() {
     let mut fixture = Fixture::new("reservation");
     let ran = fixture.run_episode(Run::default());
     assert_eq!(ran.code, Some(0), "{}", ran.out());
+    answered_by_the_stand_in(&fixture, &ran);
     assert_eq!(
         fs::read_to_string(fixture.at("lane-holds-reservation")).expect("the lane looked"),
         "True",
@@ -154,8 +191,8 @@ fn the_lane_inherits_the_host_reservation() {
     let lock = fixture.at("custody/fis.lock").display().to_string();
     assert_eq!(
         fs::read_to_string(fixture.at("lane-locks.log")).expect("the lane listed its locks"),
-        lock,
-        "the reservation the lane holds is the case's own"
+        format!("{lock}\texclusive"),
+        "the reservation the lane holds is the case's own, under its exclusive lock"
     );
     let bytes = fs::read(&fixture.hardware_manifest).expect("the hardware manifest reads");
     let admitted = get(
@@ -228,6 +265,7 @@ fn the_one_owner_case_check_fails_on_a_case_launched_in_another_role() {
         ..Run::default()
     });
     assert!(fixture.count("fis start-experiment") >= 1, "{}", ran.out());
+    answered_by_the_stand_in(&fixture, &ran);
     let launches = fixture.logged("launches.log");
     assert_eq!(launches, ["fis-read/second"]);
     assert!(
@@ -256,32 +294,26 @@ enum Planted {
 #[test]
 fn the_no_takeover_check_fails_on_a_planted_attach_request() {
     let wrappers = [
-        (Planted::First, "{attach}\nexec {fake} \"$@\"\n"),
-        (
-            Planted::BeforeTheStart,
-            "if [ \"$2\" = start-experiment ]; then {attach}; fi\nexec {fake} \"$@\"\n",
-        ),
-        (
-            Planted::Last,
-            "{fake} \"$@\"\ncode=$?\nif [ \"$2\" = list-experiments ]; then {attach}; fi\nexit $code\n",
-        ),
+        (Planted::First, "first"),
+        (Planted::BeforeTheStart, "before the start"),
+        (Planted::Last, "last"),
     ];
-    for (planted_at, body) in wrappers {
-        let name = match planted_at {
-            Planted::First => "first",
-            Planted::BeforeTheStart => "before the start",
-            Planted::Last => "last",
-        };
+    for (planted_at, name) in wrappers {
         let mut fixture = Fixture::new("planted-attach");
         let (fake, planted) = (fixture.aws_word(), word(&fixture.at("planted")));
         let attach = format!(
             "if [ ! -e {planted} ]; then : > {planted}; {fake} ec2 attach-volume >/dev/null 2>&1; fi"
         );
-        let text = format!(
-            "#!/bin/sh\n{}",
-            body.replace("{attach}", &attach).replace("{fake}", &fake)
-        );
-        let wrapper = script(&fixture.at("aws-takeover"), &text);
+        let body = match planted_at {
+            Planted::First => format!("{attach}\nexec {fake} \"$@\"\n"),
+            Planted::BeforeTheStart => {
+                format!("if [ \"$2\" = start-experiment ]; then {attach}; fi\nexec {fake} \"$@\"\n")
+            }
+            Planted::Last => format!(
+                "{fake} \"$@\"\ncode=$?\nif [ \"$2\" = list-experiments ]; then {attach}; fi\nexit $code\n"
+            ),
+        };
+        let wrapper = script(&fixture.at("aws-takeover"), &format!("#!/bin/sh\n{body}"));
         let ran = wrapped(&mut fixture, &wrapper);
         assert_eq!(verdict(&ran), held(), "{name}: {}", ran.out());
         let calls = fixture.calls();
@@ -333,11 +365,11 @@ fn the_request_check_fails_on_a_filtered_describe_and_an_unfiltered_listing() {
     for (name, change, altered) in mutations {
         let mut fixture = Fixture::new("altered-request");
         let fake = fixture.aws_word();
-        let text = format!(
+        let body = format!(
             "#!/bin/sh\n{}exec {fake} \"$@\"\n",
             change.replace("{fake}", &fake)
         );
-        let wrapper = script(&fixture.at("aws-altered"), &text);
+        let wrapper = script(&fixture.at("aws-altered"), &body);
         let ran = wrapped(&mut fixture, &wrapper);
         assert_eq!(verdict(&ran), held(), "{name}: {}", ran.out());
         let off = fixture.undocumented();

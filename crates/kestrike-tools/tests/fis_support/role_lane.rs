@@ -174,9 +174,23 @@ fn holds_reservation() -> bool {
 fn lock_targets() -> Vec<String> {
     fs::read_dir("/proc/self/fd")
         .expect("the descriptors list")
-        .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
-        .map(|target| target.to_string_lossy().into_owned())
-        .filter(|target| target.ends_with("fis.lock"))
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let target = fs::read_link(entry.path()).ok()?;
+            let target = target.to_string_lossy().into_owned();
+            if !target.ends_with("fis.lock") {
+                return None;
+            }
+            let info = Path::new("/proc/self/fdinfo").join(entry.file_name());
+            let info = fs::read_to_string(&info).unwrap_or_default();
+            let exclusive = info.lines().any(|line| {
+                line.starts_with("lock:") && line.contains(" FLOCK ") && line.contains(" WRITE ")
+            });
+            Some(format!(
+                "{target}\t{}",
+                if exclusive { "exclusive" } else { "unlocked" }
+            ))
+        })
         .collect()
 }
 

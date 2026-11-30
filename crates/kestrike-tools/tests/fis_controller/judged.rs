@@ -1,21 +1,51 @@
+use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kestrike_tools::json::{self, Value};
-use kestrike_tools::python::hexdigest;
+use kestrike_tools::python::{hexdigest, repr};
 
 use crate::fis_support::process::{Fixture, LIMIT, Ran, Run, spawn, volume};
 use crate::fis_support::role_aws::{get, object, string};
 use crate::fis_support::{member, member_mut, tree, value};
+use crate::restart::shell_word as word;
 
-use super::signalled::{observe, observe_with, script, verdict, word};
+use super::case_support::{observe, observe_with, script, verdict};
 
-const PYTHON: &str = "/usr/bin/python3";
+fn host_program(name: &str) -> PathBuf {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|directory| directory.join(name))
+        .find(|program| {
+            fs::metadata(program)
+                .is_ok_and(|status| status.is_file() && status.permissions().mode() & 0o111 != 0)
+        })
+        .unwrap_or_else(|| panic!("{name} stands on this host's PATH"))
+}
 
-const GIT: &str = "/usr/bin/git";
+fn python() -> PathBuf {
+    host_program("python3")
+}
 
-const HOST_PATH: &str = "/usr/bin";
+fn git() -> PathBuf {
+    host_program("git")
+}
+
+fn host_path() -> OsString {
+    let mut directories: Vec<PathBuf> = Vec::new();
+    for program in [python(), git()] {
+        let directory = program
+            .parent()
+            .expect("a program's directory")
+            .to_path_buf();
+        if !directories.contains(&directory) {
+            directories.push(directory);
+        }
+    }
+    std::env::join_paths(directories).expect("the directories join")
+}
 
 const GRADE: &str = r#"import importlib.util, json, sys
 def load(name, path):
@@ -34,26 +64,20 @@ json.dump([graded["grade"], graded["reason"]], sys.stdout)
 "#;
 
 fn judged(label: &str) -> Fixture {
-    for program in [PYTHON, GIT] {
-        assert!(
-            Path::new(program).is_file(),
-            "{program} stands on this host"
-        );
-    }
-    let mut fixture = Fixture::new(label);
-    fixture.stand_in_python = false;
+    let python = word(&python());
+    let fixture = Fixture::new(label);
     let host = fixture.at("host-bin");
     fs::create_dir(&host).expect("the host programs' directory is made");
     let log = word(&fixture.at("host-python3.log"));
-    let logged = format!("#!/bin/sh\necho host >> {log}\nexec {PYTHON} \"$@\"\n");
+    let logged = format!("#!/bin/sh\necho host >> {log}\nexec {python} \"$@\"\n");
     script(&host.join("python3"), &logged);
     fixture
 }
 
 fn run_judged(fixture: &mut Fixture) -> Ran {
-    let asked = || fixture.logged("host-python3.log").len();
-    let before = asked();
-    let entries = [fixture.at("host-bin"), PathBuf::from(HOST_PATH)];
+    let before = fixture.logged("host-python3.log").len();
+    let mut entries = vec![fixture.at("host-bin")];
+    entries.extend(std::env::split_paths(&host_path()));
     let path = std::env::join_paths(entries).expect("the entries join");
     let ran = fixture.run_episode(Run {
         environ: vec![("PATH", Some(path))],
@@ -76,9 +100,9 @@ fn receipt_path(fixture: &Fixture) -> PathBuf {
 
 fn grade(fixture: &Fixture, pinned: &Path) -> (String, String) {
     let scripts = tree().join("scripts");
-    let mut command = Command::new(PYTHON);
+    let mut command = Command::new(python());
     command
-        .args(["-c", GRADE])
+        .args(["-I", "-c", GRADE])
         .arg(scripts.join("readiness.py"))
         .arg(scripts.join("hardware-lane.py"))
         .arg(receipt_path(fixture))
@@ -86,7 +110,7 @@ fn grade(fixture: &Fixture, pinned: &Path) -> (String, String) {
         .arg(fixture.at("fis-profiles.json"))
         .arg(pinned)
         .env_clear()
-        .env("PATH", HOST_PATH);
+        .env("PATH", host_path());
     let (status, stdout, stderr) = spawn(command).wait(LIMIT);
     assert!(status.success(), "{status:?}: {stderr}");
     match value(&stdout) {
@@ -163,8 +187,8 @@ fn a_credited_lane_receipt_holds_only_when_the_judge_validates_it_under_the_laun
         ("format", string("3")),
     ]);
     let shown = format!(
-        "records mappings [{{'path': '{mappings_path}', 'sha256': '{}', 'format': '3'}}], not the launched",
-        "0".repeat(64)
+        "records mappings {}, not the launched",
+        repr(&Value::Array(vec![mappings.clone()]))
     );
     let revision = "f".repeat(40);
     let names = |names: &[&str]| Value::Array(names.iter().map(|name| string(name)).collect());
@@ -276,7 +300,7 @@ fn an_episode_with_its_timeout_restoration_and_credited_case_holds() {
     let lane_receipt = PathBuf::from(shown("lane_receipt"));
     let lane_bytes = fs::read(&lane_receipt).expect("the lane receipt reads");
     let lane = value(&String::from_utf8_lossy(&lane_bytes));
-    let mut command = Command::new(GIT);
+    let mut command = Command::new(git());
     command.arg("-C").arg(tree()).args(["rev-parse", "HEAD"]);
     let (status, stdout, stderr) = spawn(command).wait(LIMIT);
     assert!(status.success(), "git rev-parse: {status:?}: {stderr}");
@@ -385,13 +409,7 @@ fn an_episode_with_its_timeout_restoration_and_credited_case_holds() {
 #[test]
 fn an_inconclusive_episode_rewritten_to_held_earns_no_readiness_credit() {
     let mut fixture = judged("judged-rewritten");
-    let restored_early = {
-        let mut lane = observe(&["timeout", "restored"]);
-        if let Value::Object(members) = &mut lane {
-            members.insert("after_end", Value::Array(Vec::new()));
-        }
-        lane
-    };
+    let restored_early = lane_plan(vec![("after_end", Value::Array(Vec::new()))]);
     let cases: [(&str, Value, bool); 2] = [
         ("no restored bytes", observe(&["timeout"]), false),
         ("restored before the fault ended", restored_early, true),
@@ -441,8 +459,8 @@ fn an_inconclusive_episode_rewritten_to_held_earns_no_readiness_credit() {
                 ("effect_window", Value::Object(window)),
             ],
         );
-        let (grade, reason) = grade(&fixture, &profiles);
-        assert_eq!(grade, "UNVERIFIED", "{name}: {reason}");
+        let (regraded, reason) = grade(&fixture, &profiles);
+        assert_eq!(regraded, "UNVERIFIED", "{name}: {reason}");
         assert!(reason.contains("fault window"), "{name}: {reason}");
     }
 }

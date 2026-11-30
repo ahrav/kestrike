@@ -1,92 +1,21 @@
 use std::fs;
-use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kestrike_tools::json::{self, Value};
 
-use crate::fis_support::process::{Fixture, LIMIT, Ran, Run, volume};
+use crate::fis_support::process::{Fixture, LIMIT, Ran, Run};
 use crate::fis_support::role_aws::{get, object, string};
-use crate::fis_support::value;
 
-pub(crate) fn script(path: &Path, text: &str) -> PathBuf {
-    let mut writer = Command::new("/bin/sh")
-        .args([
-            "-c",
-            r#"set -C; umask 077; /usr/bin/cat > "$1" && /usr/bin/chmod 700 "$1""#,
-            "sh",
-        ])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the writer starts");
-    writer
-        .stdin
-        .take()
-        .expect("the writer's input is piped")
-        .write_all(text.as_bytes())
-        .expect("the script reaches the writer");
-    let written = writer.wait_with_output().expect("the writer ends");
-    assert!(
-        written.status.success(),
-        "{} is written: {}",
-        path.display(),
-        String::from_utf8_lossy(&written.stderr)
-    );
-    path.to_path_buf()
-}
-
-pub(crate) fn word(path: &Path) -> String {
-    let word = json::Text::from_os(path.as_os_str());
-    kestrike_tools::shell::join([&word]).to_string()
-}
+use super::case_support::{
+    held, observe, observe_with, plan_on_the_volume, read_json, text, verdict,
+};
 
 const WAIT: Duration = Duration::from_secs(20);
 
-pub(crate) fn observe(names: &[&str]) -> Value {
-    observe_with(names, Vec::new())
-}
-
-pub(crate) fn observe_with(names: &[&str], extra: Vec<(&str, Value)>) -> Value {
-    let names = names.iter().map(|name| string(name)).collect();
-    let mut members = vec![("observe", Value::Array(names))];
-    members.extend(extra);
-    object(members)
-}
-
-pub(crate) fn verdict(ran: &Ran) -> (Option<i32>, String) {
-    let verdict = match ran.get("verdict") {
-        Some(Value::String(text)) => text.to_string(),
-        other => format!("{other:?}"),
-    };
-    (ran.code, verdict)
-}
-
-pub(crate) fn held() -> (Option<i32>, String) {
-    (Some(0), "HELD".to_owned())
-}
-
-pub(crate) fn read_json(path: &Path) -> Value {
-    value(&fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display())))
-}
-
-pub(crate) fn text(document: &Value, key: &str) -> String {
-    match get(document, key) {
-        Some(Value::String(text)) => text.to_string(),
-        other => panic!("{key} is a string, not {other:?}"),
-    }
-}
-
-pub(crate) fn plan(fixture: &Fixture, aws: Vec<(&str, Value)>, lane: Value) {
-    let mut members = vec![("volumes", Value::Array(vec![volume(&[])]))];
-    members.extend(aws);
-    fixture.plan(Some(object(members)), Some(lane));
-}
+const INTERRUPTED: &str = "the controller was interrupted by signal 15";
 
 fn hang(verb: &str, seconds: f64) -> (&'static str, Value) {
     ("hang", object(vec![(verb, Value::Float(seconds))]))
@@ -114,6 +43,16 @@ fn signalled(
     what: &str,
     mut seen: impl FnMut(&Fixture) -> bool,
 ) -> (Ran, SystemTime) {
+    for name in ["calls.log", "requests.log", "stopped", "gets", "observer"] {
+        assert!(
+            !fixture.at(name).exists(),
+            "a fresh fixture holds no {name}"
+        );
+    }
+    assert!(
+        run.manifest.is_none(),
+        "the duration's manifest is the one written here"
+    );
     let manifest = fixture.manifest(&[("duration_seconds", Value::Integer(seconds.into()))]);
     fixture.write_operator();
     let argv = fixture.argv(run, &manifest);
@@ -123,6 +62,9 @@ fn signalled(
     let watched = catch_unwind(AssertUnwindSafe(|| {
         let begun = Instant::now();
         while !seen(fixture) {
+            if ended(running.pid())? {
+                return Err(format!("the controller ended before {what}"));
+            }
             if begun.elapsed() > WAIT {
                 return Err(format!("{what} was not seen within {WAIT:?}"));
             }
@@ -130,10 +72,16 @@ fn signalled(
         }
         // SAFETY: `running` holds the controller unreaped, so `pid` names that child alone.
         let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
-        Ok((sent, SystemTime::now()))
+        let failed = (sent != 0).then(std::io::Error::last_os_error);
+        Ok((failed, SystemTime::now()))
     }));
-    if let Ok(Ok((0, sent))) = watched {
+    if let Ok(Ok((None, sent))) = watched {
         return (fixture.finish(running.wait(LIMIT)), sent);
+    }
+    if let Ok(Ok((Some(failed), _))) = &watched
+        && failed.raw_os_error() == Some(libc::ESRCH)
+    {
+        panic!("the signal's kill found no controller: {failed}");
     }
     // SAFETY: `running` holds the group's leader unreaped, so its group id `pid` names that
     // group alone.
@@ -142,12 +90,46 @@ fn signalled(
     match watched {
         Err(payload) => resume_unwind(payload),
         Ok(Err(reason)) => panic!("{reason}; kill {killed}, {status:?}: {out}{err}"),
-        Ok(Ok((sent, _))) => panic!("the signal's kill gave {sent}; {status:?}: {out}{err}"),
+        Ok(Ok((failed, _))) => panic!("the signal's kill gave {failed:?}; {status:?}: {out}{err}"),
     }
 }
 
+fn ended(pid: u32) -> Result<bool, String> {
+    // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone; with
+    // `WNOHANG` it leaves the process id 0 there while the child runs, and `WNOWAIT` leaves
+    // the child waitable for `Child::wait`.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let found = libc::waitid(
+            libc::P_PID,
+            pid,
+            &mut info,
+            libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+        );
+        if found != 0 {
+            return Err(format!("waitid: {}", std::io::Error::last_os_error()));
+        }
+        Ok(info.si_pid() != 0)
+    }
+}
+
+fn requested(fixture: &Fixture, call: &str) -> usize {
+    let log = match fs::read_to_string(fixture.at("requests.log")) {
+        Ok(log) => log,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => panic!("requests.log: {error}"),
+    };
+    log.lines()
+        .filter(|line| *line == call || line.starts_with(&format!("{call} ")))
+        .count()
+}
+
+fn called_times(call: &'static str, times: usize) -> impl FnMut(&Fixture) -> bool {
+    move |fixture| fixture.count(call) >= times && requested(fixture, call) >= times
+}
+
 fn called(call: &'static str) -> impl FnMut(&Fixture) -> bool {
-    move |fixture| fixture.count(call) >= 1
+    called_times(call, 1)
 }
 
 fn read_count(fixture: &Fixture, name: &str) -> Option<u64> {
@@ -176,28 +158,24 @@ fn polled_after_the_stop() -> impl FnMut(&Fixture) -> bool {
 }
 
 fn fault_started(fixture: &Fixture) -> bool {
-    let Ok(entries) = fs::read_dir(fixture.at("observer")) else {
-        return false;
+    let log = match fs::read_to_string(fixture.at("observer/c1-fis-read-latency.jsonl")) {
+        Ok(log) => log,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(error) => panic!("the observer log: {error}"),
     };
-    entries.filter_map(Result::ok).any(|entry| {
-        fs::read_to_string(entry.path())
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| json::parse(line).ok())
-            .any(|event| get(&event, "kind") == Some(&string("fault-start")))
-    })
-}
-
-fn marker(fixture: &Fixture, name: &str) -> Value {
-    read_json(&fixture.at(&format!("custody/{name}")))
+    log.lines()
+        .filter_map(|line| json::parse(line).ok())
+        .any(|event| {
+            get(&event, "kind") == Some(&string("fault-start"))
+                && get(&event, "episode") == Some(&string("c1-fis-read-latency"))
+                && get(&event, "role") == Some(&string("fis"))
+        })
 }
 
 fn armed(fixture: &Fixture) -> Vec<String> {
     let custody = fixture.at("custody");
-    let Ok(entries) = fs::read_dir(&custody) else {
-        return Vec::new();
-    };
-    entries
+    fs::read_dir(&custody)
+        .unwrap_or_else(|error| panic!("{}: {error}", custody.display()))
         .map(|entry| entry.expect("the entry reads").file_name())
         .map(|name| name.to_string_lossy().into_owned())
         .filter(|name| name.starts_with("fis-") && name.ends_with(".json"))
@@ -208,19 +186,29 @@ fn exited_5(ran: &Ran) {
     assert_eq!(ran.code, Some(5), "{}", ran.out());
 }
 
+fn interrupted_in_the_run(ran: &Ran) {
+    assert_eq!(ran.text("first_failure"), INTERRUPTED, "{}", ran.out());
+}
+
+fn quarantined_in_its_custody(fixture: &Fixture, ran: &Ran, episode: &str) {
+    let marker = fixture.at(&format!("custody/fis-{episode}.json"));
+    assert_eq!(
+        Path::new(&ran.text("quarantine")),
+        marker.as_path(),
+        "{}",
+        ran.out()
+    );
+    assert!(marker.exists(), "{}", marker.display());
+}
+
 #[ignore = "a process case of the FIS controller; run it with --ignored"]
 #[test]
 fn a_signal_during_a_lost_start_s_retries_keeps_the_controller_s_loss_in_the_receipt() {
     let mut fixture = Fixture::new("signal-start");
     let lost = ("start_lost", Value::Integer(1000u64.into()));
-    plan(&fixture, vec![lost], observe(&["timeout", "restored"]));
-    let (ran, _) = signalled(
-        &mut fixture,
-        &episode("s6"),
-        1,
-        "a resent start",
-        |fixture| fixture.count("fis start-experiment") >= 2,
-    );
+    plan_on_the_volume(&fixture, vec![lost], observe(&["timeout", "restored"]));
+    let resent = called_times("fis start-experiment", 2);
+    let (ran, _) = signalled(&mut fixture, &episode("s6"), 1, "a resent start", resent);
     exited_5(&ran);
     assert_eq!(
         (ran.text("status"), ran.text("experiment_id")),
@@ -228,6 +216,7 @@ fn a_signal_during_a_lost_start_s_retries_keeps_the_controller_s_loss_in_the_rec
         "{}",
         ran.out()
     );
+    interrupted_in_the_run(&ran);
 }
 
 #[ignore = "a process case of the FIS controller; run it with --ignored"]
@@ -235,18 +224,20 @@ fn a_signal_during_a_lost_start_s_retries_keeps_the_controller_s_loss_in_the_rec
 fn a_signal_during_the_template_s_creation_keeps_the_host_quarantined_under_the_tag() {
     let mut fixture = Fixture::new("signal-creation-held");
     let held = hang("create-experiment-template", 5.0);
-    plan(&fixture, vec![held], observe(&["timeout", "restored"]));
+    plan_on_the_volume(&fixture, vec![held], observe(&["timeout", "restored"]));
     let creation = called("fis create-experiment-template");
     let (ran, _) = signalled(&mut fixture, &episode("s5"), 1, "the creation", creation);
     exited_5(&ran);
+    interrupted_in_the_run(&ran);
     assert!(ran.flag("fault_end_unconfirmed"), "{}", ran.out());
     let token = ran.text("template_unconfirmed");
     assert_eq!(token, ran.text("template_token"), "{}", ran.out());
+    let armed_at = fixture.at("custody/fis-s5.json");
     assert!(
-        fixture.at("custody/fis-s5.json").exists(),
+        armed_at.exists(),
         "the marker armed before the creation stays"
     );
-    let record = marker(&fixture, "fis-s5.json");
+    let record = read_json(&armed_at);
     let named = format!("template tagged request={token} may remain");
     assert!(text(&record, "custody").contains(&named), "{record:?}");
     assert!(
@@ -255,15 +246,16 @@ fn a_signal_during_the_template_s_creation_keeps_the_host_quarantined_under_the_
     );
 }
 
+fn deletion_held(fixture: &Fixture, seconds: f64) {
+    let held = hang("delete-experiment-template", seconds);
+    plan_on_the_volume(fixture, vec![held], observe(&["timeout", "restored"]));
+}
+
 #[ignore = "a process case of the FIS controller; run it with --ignored"]
 #[test]
 fn a_signal_during_cleanup_is_the_episode_s_failure_and_run_status() {
-    let unsignalled = |fixture: &Fixture| {
-        let held = hang("delete-experiment-template", 3.0);
-        plan(fixture, vec![held], observe(&["timeout", "restored"]));
-    };
     let mut fixture = Fixture::new("signal-cleanup");
-    unsignalled(&fixture);
+    deletion_held(&fixture, 3.0);
     let deletion = called("fis delete-experiment-template");
     let (ran, _) = signalled(&mut fixture, &episode("s1"), 1, "the deletion", deletion);
     exited_5(&ran);
@@ -278,10 +270,10 @@ fn a_signal_during_cleanup_is_the_episode_s_failure_and_run_status() {
     assert_eq!(
         fixture.count("fis delete-experiment-template"),
         1,
-        "cleanup finished its deletion"
+        "cleanup asked for the deletion once"
     );
     let mut control = Fixture::new("signal-cleanup-control");
-    unsignalled(&control);
+    deletion_held(&control, 3.0);
     let ran = control.run_episode(episode("s1"));
     assert_eq!(
         (verdict(&ran), ran.text("status"), ran.text("first_failure")),
@@ -293,12 +285,8 @@ fn a_signal_during_cleanup_is_the_episode_s_failure_and_run_status() {
         "{}",
         ran.out()
     );
-    let deleted = |fixture: &Fixture| {
-        let held = hang("delete-experiment-template", 1.0);
-        plan(fixture, vec![held], observe(&["timeout", "restored"]));
-    };
     let mut fixture = Fixture::new("signal-cleanup-deleted");
-    deleted(&fixture);
+    deletion_held(&fixture, 1.0);
     let deletion = called("fis delete-experiment-template");
     let (ran, _) = signalled(&mut fixture, &episode("s1"), 1, "the deletion", deletion);
     exited_5(&ran);
@@ -319,7 +307,7 @@ fn a_signal_during_cleanup_is_the_episode_s_failure_and_run_status() {
         "the deletion finished"
     );
     let mut control = Fixture::new("signal-cleanup-deleted-control");
-    deleted(&control);
+    deletion_held(&control, 1.0);
     let ran = control.run_episode(episode("s1"));
     assert_eq!(verdict(&ran), held(), "{}", ran.out());
 }
@@ -329,10 +317,12 @@ fn a_signal_during_cleanup_is_the_episode_s_failure_and_run_status() {
 fn a_signal_during_the_template_s_creation_leaves_its_tag_discovered_or_recorded() {
     let mut fixture = Fixture::new("signal-creation-tag");
     let held = hang("create-experiment-template", 5.0);
-    plan(&fixture, vec![held], observe(&["timeout", "restored"]));
+    plan_on_the_volume(&fixture, vec![held], observe(&["timeout", "restored"]));
     let creation = called("fis create-experiment-template");
     let (ran, _) = signalled(&mut fixture, &episode("s2"), 1, "the creation", creation);
     exited_5(&ran);
+    interrupted_in_the_run(&ran);
+    let token = ran.text("template_token");
     assert!(
         fixture.count("fis list-experiment-templates") >= 1,
         "cleanup looked for the request's tag: {:?}",
@@ -344,7 +334,7 @@ fn a_signal_during_the_template_s_creation_leaves_its_tag_discovered_or_recorded
         _ => String::new(),
     };
     assert!(
-        deleted == ["EXT1"] || unconfirmed == ran.text("template_token"),
+        deleted == ["EXT1"] || unconfirmed == token,
         "{deleted:?}: {}",
         ran.out()
     );
@@ -358,7 +348,7 @@ fn a_signal_during_the_restoration_poll_leaves_the_fault_end_unconfirmed_and_qua
         ("volume_status", string("impaired")),
         hang("describe-volume-status", 1.5),
     ];
-    plan(&fixture, aws, observe(&["timeout", "restored"]));
+    plan_on_the_volume(&fixture, aws, observe(&["timeout", "restored"]));
     let poll = called("ec2 describe-volume-status");
     let (ran, _) = signalled(
         &mut fixture,
@@ -368,12 +358,9 @@ fn a_signal_during_the_restoration_poll_leaves_the_fault_end_unconfirmed_and_qua
         poll,
     );
     exited_5(&ran);
+    interrupted_in_the_run(&ran);
     assert!(ran.flag("fault_end_unconfirmed"), "{}", ran.out());
-    assert!(
-        std::path::Path::new(&ran.text("quarantine")).exists(),
-        "{}",
-        ran.out()
-    );
+    quarantined_in_its_custody(&fixture, &ran, "s3");
     assert!(
         fixture.count("ec2 describe-volume-status") > 1,
         "the poll ran again in cleanup"
@@ -387,27 +374,37 @@ fn stop_s_wait(stopping: f64) -> Vec<(&'static str, Value)> {
     ]
 }
 
+fn epoch(fixture: &Fixture, name: &str) -> Duration {
+    let text = fs::read_to_string(fixture.at(name)).expect("the stand-in wrote its time");
+    Duration::from_secs_f64(text.trim().parse().expect("a time in seconds"))
+}
+
+fn into_the_stop(fixture: &Fixture, sent: SystemTime) -> Duration {
+    let after = sent.duration_since(UNIX_EPOCH).expect("past the epoch");
+    let stopped = epoch(fixture, "stopped");
+    after
+        .checked_sub(stopped)
+        .unwrap_or_else(|| panic!("the signal at {after:?} precedes the stop at {stopped:?}"))
+}
+
 #[ignore = "a process case of the FIS controller; run it with --ignored"]
 #[test]
 fn a_signal_during_the_stop_s_wait_for_the_end_leaves_the_fault_end_unconfirmed_and_quarantined() {
     let mut fixture = Fixture::new("signal-stop-unconfirmed");
-    plan(&fixture, stop_s_wait(30.0), observe(&["restored"]));
+    plan_on_the_volume(&fixture, stop_s_wait(30.0), observe(&["restored"]));
     let wait = polled_after_the_stop();
-    let (ran, _) = signalled(&mut fixture, &episode("s4"), 1, "a poll of the stop", wait);
+    let (ran, sent) = signalled(&mut fixture, &episode("s4"), 1, "a poll of the stop", wait);
+    let into = into_the_stop(&fixture, sent);
+    let window = Duration::from_secs(2);
+    assert!(
+        into < window,
+        "the signal fell {into:?} into the stop's wait of {window:?}"
+    );
     exited_5(&ran);
     assert_eq!(ran.text("abort"), "issued", "{}", ran.out());
     assert!(ran.flag("fault_end_unconfirmed"), "{}", ran.out());
-    assert!(
-        std::path::Path::new(&ran.text("quarantine")).exists(),
-        "{}",
-        ran.out()
-    );
+    quarantined_in_its_custody(&fixture, &ran, "s4");
     assert_eq!(armed(&fixture).len(), 1, "the quarantine stands");
-}
-
-fn epoch(fixture: &Fixture, name: &str) -> Duration {
-    let text = fs::read_to_string(fixture.at(name)).expect("the stand-in wrote its time");
-    Duration::from_secs_f64(text.trim().parse().expect("a time in seconds"))
 }
 
 #[ignore = "a process case of the FIS controller; run it with --ignored"]
@@ -415,11 +412,10 @@ fn epoch(fixture: &Fixture, name: &str) -> Duration {
 fn a_signal_during_the_stop_s_wait_lets_cleanup_see_the_end_and_lift_the_quarantine() {
     let mut fixture = Fixture::new("signal-stop-lifted");
     let stopping = 1.0;
-    plan(&fixture, stop_s_wait(stopping), observe(&["restored"]));
+    plan_on_the_volume(&fixture, stop_s_wait(stopping), observe(&["restored"]));
     let wait = polled_after_the_stop();
     let (ran, sent) = signalled(&mut fixture, &episode("s5"), 1, "a poll of the stop", wait);
-    let after = sent.duration_since(UNIX_EPOCH).expect("past the epoch");
-    let into = after.saturating_sub(epoch(&fixture, "stopped"));
+    let into = into_the_stop(&fixture, sent);
     assert!(
         into < Duration::from_secs_f64(stopping),
         "the signal fell {into:?} into the stop's {stopping} s"
@@ -440,7 +436,7 @@ fn a_signal_during_the_stop_s_wait_lets_cleanup_see_the_end_and_lift_the_quarant
     let mut control = Fixture::new("signal-stop-refused");
     let mut refused = stop_s_wait(stopping);
     refused.push(("stop_refusals", Value::Integer(1u64.into())));
-    plan(&control, refused, observe(&["restored"]));
+    plan_on_the_volume(&control, refused, observe(&["restored"]));
     let ran = control.run_episode(episode("s5"));
     assert_eq!(
         control.count("fis stop-experiment"),
@@ -487,14 +483,34 @@ fn a_signal_stops_the_live_fault_keeps_the_receipt_and_starts_no_later_profile()
         ran.out()
     );
     let mut control = Fixture::new("signal-campaign-control");
-    let ran = control.run_episode(Run {
-        episode: Some("c1".to_owned()),
-        ..run
-    });
+    let ran = control.run_episode(run);
+    let tokens = control.logged("start-tokens.log");
     assert_eq!(
-        control.count("fis start-experiment"),
+        tokens.len(),
         2,
-        "an unsignalled campaign injects its later profile: {}",
+        "the unsignalled campaign, under the fixture's plans and profiles of 1 s, starts its later \
+         profile: {}",
         ran.out()
     );
+    let receipts: Vec<&str> = ran
+        .stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("receipt: "))
+        .collect();
+    assert_eq!(receipts.len(), 2, "{}", ran.out());
+    for ((profile, token), receipt) in ["fis-read-latency", "fis-pause"]
+        .iter()
+        .zip(&tokens)
+        .zip(receipts)
+    {
+        let receipt = read_json(Path::new(receipt));
+        let section = get(&receipt, "fis");
+        let named = section.and_then(|section| get(section, "profile"));
+        let started = section.and_then(|section| get(section, "start_token"));
+        assert_eq!(
+            (named, started),
+            (Some(&string(profile)), Some(&string(token))),
+            "{receipt:?}"
+        );
+    }
 }
