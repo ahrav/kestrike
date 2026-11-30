@@ -1,14 +1,17 @@
 use std::os::unix::process::CommandExt;
-use std::thread;
-use std::time::Duration;
 
-use super::{Judge, Tree, WAIT, Watch, defaulted, finished, started};
+use super::{ANSWER, Judge, Tree, WAIT, Watch, adopting, defaulted, finished, started, waited};
 use crate::pre_push_checks::push::signal as send;
 
 #[test]
 fn a_sigterm_while_a_judge_runs_exits_143_with_the_judge_reaped_and_the_scratch_tree_removed() {
+    adopting();
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGKILL] {
-        let tree = Tree::new(WAIT);
+        let tree = Tree::new(if signal == libc::SIGKILL {
+            ANSWER
+        } else {
+            WAIT
+        });
         let mut command = tree.command();
         defaulted(&mut command, &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
         let tool = started(&mut command);
@@ -26,7 +29,12 @@ fn a_sigterm_while_a_judge_runs_exits_143_with_the_judge_reaped_and_the_scratch_
             assert!(tree.left().is_empty(), "{:?}", tree.left());
         } else {
             assert_eq!(run.code, None);
-            thread::sleep(Duration::from_millis(50));
+            std::fs::write(tree.marked(".ask"), "").expect("the judge is asked");
+            assert!(
+                waited(|| tree.marked(".answer").exists()),
+                "the judge {} answers a request made behind the killed tool's reap",
+                judge.pid
+            );
             assert!(
                 judge.running(),
                 "the judge {} outlives a killed tool",
@@ -36,6 +44,11 @@ fn a_sigterm_while_a_judge_runs_exits_143_with_the_judge_reaped_and_the_scratch_
             assert!(
                 judge.kill(),
                 "the judge {} ends at the case's SIGKILL",
+                judge.pid
+            );
+            assert!(
+                judge.collected(),
+                "the case, as the nearest subreaper, reaps the judge {}",
                 judge.pid
             );
         }
@@ -92,5 +105,47 @@ fn a_sigterm_pending_at_the_start_exits_143_with_no_scratch_tree_and_no_judge() 
             );
         }
         assert!(tree.left().is_empty(), "{:?}", tree.left());
+    }
+}
+
+#[test]
+fn a_record_with_another_start_time_names_no_judge_and_its_process_runs_on() {
+    for published in [false, true] {
+        let tree = Tree::new(WAIT);
+        let mut command = std::process::Command::new("/bin/sleep");
+        command
+            .arg("600")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let helper = started(&mut command);
+        let path = format!("/proc/{}/stat", helper.id());
+        let stat = std::fs::read(&path).expect("the helper's record reads");
+        let (pid, _, start) = super::recorded(&stat).expect("a stat record");
+        let start = if published { start } else { start + 1 };
+        let fields = "0 ".repeat(18);
+        std::fs::write(&tree.mark, format!("{pid} (sleep) S {fields}{start} 0\n"))
+            .expect("the record is written");
+        let held = std::panic::catch_unwind(|| Judge::published(&tree.mark));
+        assert_eq!(
+            held.is_ok(),
+            published,
+            "a judge is held where the record's start time is the process's"
+        );
+        let running = || {
+            std::fs::read(&path)
+                .ok()
+                .and_then(|stat| super::recorded(&stat))
+                .is_some_and(|(_, state, _)| state != b'Z' && state != b'X')
+        };
+        assert!(
+            running(),
+            "the process a refused or held record names gets no signal at the hold"
+        );
+        drop(held);
+        assert!(
+            waited(|| running() != published),
+            "the drop of a held judge ends its process, and a refused record leaves its process running"
+        );
     }
 }

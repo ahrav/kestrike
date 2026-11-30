@@ -295,13 +295,8 @@ fn unbased_checks(
     if links.is_none_or(|links| !links.is_empty()) {
         checks.extend([Check::Links, Check::LinksSelfTest]);
     }
-    let contract = holds_check(reads, local, Check::Contract)?;
-    if contract {
-        checks.push(Check::Contract);
-    }
-    let shared = Check::Replay.row().held == Check::Contract.row().held;
-    if contract && (shared || holds_check(reads, local, Check::Replay)?) {
-        checks.push(Check::Replay);
+    if holds_check(reads, local, Check::Contract)? {
+        checks.extend([Check::Contract, Check::Replay]);
     }
     for check in [Check::Judges, Check::Gameday, Check::HostStop] {
         if holds_check(reads, local, check)? {
@@ -311,6 +306,8 @@ fn unbased_checks(
     Ok(checks)
 }
 
+/// `based_checks` calls `holds_check` for a check only when `paths` holds a change to that check's
+/// inputs.
 fn based_checks(
     reads: Reads<'_>,
     base: &Text,

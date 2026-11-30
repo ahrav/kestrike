@@ -603,9 +603,6 @@ fn the_origin_main_probe_and_the_merge_base_read_the_name_differently() {
     nested.in_child(&test, &[("CASE", "nested"), ("HEAD", &head)]);
 }
 
-/// An edit to `crates/plain.rs` at a tip that holds the game-day cases and the host stop controller's
-/// cases triggers a `cat-file -e` lookup for `scripts/model-links.py`. Git probes a cases file only when
-/// one of its inputs changes and its own files remain unchanged.
 #[test]
 fn an_unrelated_edit_reads_no_self_test_presence() {
     if let Some(row) = child() {

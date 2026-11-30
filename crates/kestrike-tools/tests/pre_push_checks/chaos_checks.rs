@@ -540,6 +540,19 @@ fn the_replay_row_runs_the_image_the_hook_runs_after_a_build_replaced_its_file()
         "chaos-receipt-replay: chaos/runs/run/run.json has system_build None, not 64 lowercase \
          hexadecimal digits\n"
     );
+    let contract = run
+        .stderr
+        .find("chaos/tools/validate_contract.py")
+        .expect("the contract check's start line");
+    let replay = run
+        .stderr
+        .find("bash scripts/tool.sh chaos-receipt-replay")
+        .expect("the replay's start line");
+    assert!(
+        contract < replay,
+        "the contract check, whose stand-in replaces the image's file, starts ahead of the replay: {}",
+        run.stderr
+    );
     assert!(!replacement.exists());
     let replaced = fx
         .command(&image)

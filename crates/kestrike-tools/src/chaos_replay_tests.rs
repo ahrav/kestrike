@@ -11,6 +11,10 @@ use crate::json;
 use crate::paths::tests::Scratch;
 use crate::process::{Interrupt, Interrupted};
 
+#[path = "../tests/chaos_receipt_replay/watch.rs"]
+mod watch;
+use watch::Watch;
+
 const ROW: &str = "ks-upload-no-fault";
 const RUN: &str = "fixture-upload-live";
 const BUILD: &str = "9277dc4c7c8f4495390b466353e2fcf92675a2f1eb3dbef5f8720652e8fb6984";
@@ -765,10 +769,22 @@ fn pid_and_start(stat: &str) -> Option<(u32, String)> {
 
 /// `gone` holds once no process has `pid` with the start time `start`, so a reused id reads as gone.
 fn gone(pid: u32, start: &str) -> bool {
-    fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|stat| pid_and_start(&stat))
-        .is_none_or(|(_, now)| now != start)
+    let path = format!("/proc/{pid}/stat");
+    match fs::read(&path) {
+        Ok(stat) => {
+            let stat = String::from_utf8_lossy(&stat);
+            let (_, now) = pid_and_start(&stat)
+                .unwrap_or_else(|| panic!("{path} holds no id and start time: {stat}"));
+            now != start
+        }
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            true
+        }
+        Err(error) => panic!("{path}: {error}"),
+    }
 }
 
 #[test]
@@ -827,6 +843,14 @@ extern "C" fn stall(_signal: libc::c_int) {
             libc::poll(std::ptr::null_mut(), 0, 1);
         }
         *errno = found;
+    }
+}
+
+struct Resumed;
+
+impl Drop for Resumed {
+    fn drop(&mut self) {
+        RESUMED.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -894,6 +918,10 @@ fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_
     for inside in [true, false] {
         let tree = Tree::new("replay-last-pause");
         tree.stored(&held());
+        tree.write(
+            "chaos/stored.json",
+            &receipt(BUILD, "held", "another detail"),
+        );
         tree.judge(LATE);
         STALLED.store(false, Ordering::SeqCst);
         RESUMED.store(false, Ordering::SeqCst);
@@ -902,6 +930,7 @@ fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_
         let (replayer, thread) = unsafe { (libc::pthread_self(), libc::gettid()) };
         let lines = std::thread::scope(|scope| {
             scope.spawn(|| {
+                let _resumed = Resumed;
                 until("the judge starts", || started(&tree).is_some());
                 let (pid, start) = started(&tree).expect("the judge started");
                 until("the replaying thread pauses in its capture", || {
@@ -922,7 +951,6 @@ fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_
                 fs::write(tree.path("log.go"), "").expect("the judge is released");
                 until("the judge exits", || exited(pid, &start));
                 until("the limit passes", behind);
-                RESUMED.store(true, Ordering::SeqCst);
             });
             tree.replay_within(LIMIT, &Interrupt::new())
         });
@@ -932,11 +960,13 @@ fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_
             "{inside}: the judge wrote its receipt"
         );
         let expected = if inside {
-            Vec::new()
+            path_of(&format!(
+                " differs in key.detail from the receipt its judge writes on chaos/runs/{RUN}; the judge exits 0 with ''"
+            ))
         } else {
-            vec![path_of(" cannot be replayed: the judge ran past 4 seconds")]
+            path_of(" cannot be replayed: the judge ran past 4 seconds")
         };
-        assert_eq!(lines, Ok(expected), "{inside}");
+        assert_eq!(lines, Ok(vec![expected]), "{inside}");
         let (pid, start) = started(&tree).expect("the judge started");
         assert!(gone(pid, &start), "{inside}: the judge {pid} is reaped");
         assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new(), "{inside}");
@@ -1016,23 +1046,32 @@ fn a_signal_recorded_before_the_first_judge_starts_none() {
         }
         LIMITS.with_borrow_mut(Vec::clear);
         let interrupt = Interrupt::new();
-        let (replayed, copied) = std::thread::scope(|scope| {
+        let returned = std::sync::atomic::AtomicBool::new(false);
+        let (replayed, placed) = std::thread::scope(|scope| {
             let signaller = scope.spawn(|| {
-                if !recorded {
-                    return None;
-                }
                 let begun = Instant::now();
-                loop {
+                while recorded && !returned.load(std::sync::atomic::Ordering::SeqCst) {
                     if let Some(scratch) = tree.scratch_trees().first() {
                         interrupt.record(libc::SIGINT);
                         let bulk = scratch.join("chaos/bulk");
-                        return Some(fs::read_dir(bulk).map_or(0, Iterator::count));
+                        while !returned.load(std::sync::atomic::Ordering::SeqCst) {
+                            if let Ok(copied) = fs::read_dir(&bulk).map(Iterator::count) {
+                                return copied < BULK && tree.calls() == 0;
+                            }
+                            std::thread::sleep(Duration::from_micros(200));
+                        }
+                        return false;
                     }
-                    assert!(begun.elapsed() < Duration::from_secs(30), "no scratch tree");
+                    assert!(
+                        begun.elapsed() < Duration::from_secs(60),
+                        "the replay neither makes its scratch tree nor returns"
+                    );
                     std::thread::sleep(Duration::from_micros(200));
                 }
+                false
             });
             let replayed = tree.replay_within(JUDGE_WAIT, &interrupt);
+            returned.store(true, std::sync::atomic::Ordering::SeqCst);
             (
                 replayed,
                 signaller.join().expect("the signalling thread ends"),
@@ -1041,7 +1080,7 @@ fn a_signal_recorded_before_the_first_judge_starts_none() {
         let attempts = LIMITS.with_borrow(Vec::len);
         assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new());
         if recorded {
-            if copied.is_none_or(|copied| copied >= BULK) {
+            if !placed {
                 return false;
             }
             assert_eq!(
@@ -1512,63 +1551,6 @@ fn a_record_or_a_judge_s_receipt_that_is_a_fifo_is_refused_at_once() {
     );
 }
 
-struct Watch(std::os::fd::OwnedFd);
-
-impl Watch {
-    fn of(directory: &Path) -> Self {
-        use std::os::fd::{AsRawFd, FromRawFd};
-        use std::os::unix::ffi::OsStrExt;
-        let path = std::ffi::CString::new(directory.as_os_str().as_bytes()).expect("a path");
-        // SAFETY: a return of 0 or more from `inotify_init1` is a new descriptor that `Watch` owns.
-        // `inotify_add_watch` reads the NUL-terminated `path`, which outlives the call.
-        unsafe {
-            let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
-            assert!(fd >= 0, "{}", std::io::Error::last_os_error());
-            let watch = Self(std::os::fd::OwnedFd::from_raw_fd(fd));
-            let added = libc::inotify_add_watch(
-                watch.0.as_raw_fd(),
-                path.as_ptr(),
-                libc::IN_CREATE | libc::IN_MOVED_TO,
-            );
-            assert!(added >= 0, "{}", std::io::Error::last_os_error());
-            watch
-        }
-    }
-
-    fn made(&self) -> Vec<String> {
-        use std::os::fd::AsRawFd;
-        let mut names = Vec::new();
-        let mut buffer = [0u8; 4096];
-        loop {
-            // SAFETY: `read` writes at most `buffer.len()` bytes into `buffer`.
-            let count =
-                unsafe { libc::read(self.0.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
-            let Ok(count) = usize::try_from(count) else {
-                let error = std::io::Error::last_os_error();
-                assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}");
-                return names;
-            };
-            // An inotify event is four 32-bit words followed by a NUL-padded name. The fourth word
-            // holds the padded name's length.
-            let mut at = 0;
-            while at < count {
-                let length = u32::from_ne_bytes(
-                    buffer[at + 12..at + 16]
-                        .try_into()
-                        .expect("the length word"),
-                ) as usize;
-                let name = &buffer[at + 16..at + 16 + length];
-                let end = name.iter().position(|&byte| byte == 0).unwrap_or(length);
-                names.push(String::from_utf8_lossy(&name[..end]).into_owned());
-                at += 16 + length;
-            }
-            if count == 0 {
-                return names;
-            }
-        }
-    }
-}
-
 #[test]
 fn a_scratch_parent_inside_the_tree_s_chaos_stops_the_replay_before_it_makes_an_entry() {
     let tree = Tree::new("replay-inside");
@@ -1861,7 +1843,7 @@ fn a_scratch_tree_whose_open_fails_is_removed_and_a_recorded_signal_decides_ahea
         let scratch = tree.under().join("top");
         fs::create_dir(&scratch).expect("the top is made");
         if filled {
-            fs::write(scratch.join("entry"), "").expect("the top gets an entry");
+            fs::write(scratch.join("entry"), "kept").expect("the top gets an entry");
         }
         fs::set_permissions(&scratch, fs::Permissions::from_mode(0o700)).expect("set to 0700");
         let interrupt = Interrupt::new();
@@ -1891,6 +1873,13 @@ fn a_scratch_tree_whose_open_fails_is_removed_and_a_recorded_signal_decides_ahea
             Stopped::Interrupted(Interrupted(signal))
         });
         assert_eq!(stopped, expected, "{foreign} {filled} {signal:?}");
+        if filled {
+            assert_eq!(
+                fs::read(scratch.join("entry")).ok().as_deref(),
+                Some(&b"kept"[..]),
+                "the entry of a top that holds one stays as it was"
+            );
+        }
         let left = if foreign || filled {
             vec![scratch.clone()]
         } else {
@@ -1907,7 +1896,7 @@ fn a_scratch_tree_whose_open_fails_is_removed_and_a_recorded_signal_decides_ahea
 
 const DESCRIPTOR_LIMIT_ROLE: &str = "KESTRIKE_CHAOS_REPLAY_DESCRIPTOR_LIMIT_ROLE";
 
-fn descriptor_limit(set: Option<libc::rlim_t>) -> libc::rlim_t {
+fn descriptor_limit(soft: libc::rlim_t) -> libc::rlim_t {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -1916,10 +1905,8 @@ fn descriptor_limit(set: Option<libc::rlim_t>) -> libc::rlim_t {
     unsafe {
         assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
         let found = limit.rlim_cur;
-        if let Some(soft) = set {
-            limit.rlim_cur = soft;
-            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
-        }
+        limit.rlim_cur = soft;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
         found
     }
 }
@@ -1934,10 +1921,10 @@ fn a_scratch_top_that_cannot_be_opened_at_the_descriptor_limit_is_removed() {
         let (root, under, environ) = (tree.root(), tree.under(), tree.environ());
         let lowest = fs::File::open("/dev/null").expect("the null device opens");
         let ceiling = libc::rlim_t::try_from(lowest.as_raw_fd()).expect("a descriptor") + 1;
-        let found = (arm == "limited").then(|| descriptor_limit(Some(ceiling)));
+        let found = (arm == "limited").then(|| descriptor_limit(ceiling));
         let result = replay(&root, &under, &environ, &Interrupt::new());
         if let Some(found) = found {
-            descriptor_limit(Some(found));
+            descriptor_limit(found);
         }
         let left = tree.scratch_trees();
         let refusal = std::io::Error::from_raw_os_error(libc::EMFILE).to_string();

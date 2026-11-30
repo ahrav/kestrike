@@ -6,12 +6,12 @@
 mod runs;
 mod signals;
 mod streams;
+mod watch;
 
 use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ use std::thread;
 use kestrike_tools::temp_dir::make_temp_dir;
 
 pub use crate::pre_push_checks::push::{BINARY, Run, Tool, executable, finished, waited};
+pub use watch::Watch;
 
 const PYTHON: &str = "#!/bin/sh\n\
 if [ \"$1\" != -I ] || [ \"$2\" != -B ]; then exit 9; fi\n\
@@ -35,6 +36,15 @@ pwd > \"$MARK.where\"\n/bin/cp chaos/stored.json \"$5\"\n";
 
 pub const WAIT: &str = "read -r stat < /proc/$$/stat\n\
 printf '%s\\n' \"$stat\" > \"$MARK.tmp\" && /bin/mv \"$MARK.tmp\" \"$MARK\" && exec /bin/sleep 600\n";
+
+pub const ANSWER: &str = "read -r stat < /proc/$$/stat\n\
+printf '%s\\n' \"$stat\" > \"$MARK.tmp\" && /bin/mv \"$MARK.tmp\" \"$MARK\"\n\
+i=0\n\
+while [ $i -lt 12000 ]; do\n\
+  if [ -e \"$MARK.ask\" ] && [ ! -e \"$MARK.answer\" ]; then : > \"$MARK.answer\"; fi\n\
+  /bin/sleep 0.05\n\
+  i=$((i + 1))\n\
+done\n";
 
 pub const BUILD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -196,11 +206,39 @@ pub fn defaulted(command: &mut Command, signals: &'static [libc::c_int]) {
 }
 
 pub fn recorded(stat: &[u8]) -> Option<(libc::pid_t, u8, u64)> {
-    let text = std::str::from_utf8(stat).ok()?;
+    let text = String::from_utf8_lossy(stat);
     let pid = text.split(' ').next()?.parse().ok()?;
     let mut fields = text[text.rfind(')')? + 1..].split_whitespace();
     let state = *fields.next()?.as_bytes().first()?;
     Some((pid, state, fields.nth(18)?.parse().ok()?))
+}
+
+fn identified(pid: libc::pid_t, start: u64) -> Option<u8> {
+    let path = format!("/proc/{pid}/stat");
+    let stat = match fs::read(&path) {
+        Ok(stat) => stat,
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            return None;
+        }
+        Err(error) => panic!("{path}: {error}"),
+    };
+    let (_, state, now) = recorded(&stat).unwrap_or_else(|| panic!("{path} holds no stat record"));
+    (now == start).then_some(state)
+}
+
+pub fn adopting() {
+    static SET: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    SET.get_or_init(|| {
+        let (on, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+        // SAFETY: `prctl` with `PR_SET_CHILD_SUBREAPER` reads its four variadic operands as
+        // `unsigned long` values, which these are.
+        let status =
+            unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, on, unused, unused, unused) };
+        assert_eq!(status, 0, "{}", io::Error::last_os_error());
+    });
 }
 
 pub struct Judge {
@@ -220,19 +258,15 @@ impl Judge {
         let opened = libc::c_int::try_from(opened).expect("a descriptor fits an int");
         // SAFETY: `opened` is a new descriptor that `pidfd_open` returned, and `held` alone owns it.
         let held = unsafe { OwnedFd::from_raw_fd(opened) };
-        let judge = Self { pid, start, held };
         assert!(
-            judge.state().is_some(),
-            "the judge {pid} stands with its published start time"
+            identified(pid, start).is_some(),
+            "the process {pid} stands with the published start time"
         );
-        judge
+        Self { pid, start, held }
     }
 
     pub fn state(&self) -> Option<u8> {
-        let stat = fs::read(format!("/proc/{}/stat", self.pid)).ok()?;
-        recorded(&stat)
-            .filter(|(_, _, start)| *start == self.start)
-            .map(|(_, state, _)| state)
+        identified(self.pid, self.start)
     }
 
     pub fn running(&self) -> bool {
@@ -266,74 +300,24 @@ impl Judge {
                 0,
             );
         }
-        let ended = waited(|| self.ended());
+        waited(|| self.ended())
+    }
+
+    pub fn collected(&self) -> bool {
         let id = libc::id_t::try_from(self.held.as_raw_fd()).expect("a descriptor is positive");
         // SAFETY: all-zero bytes are a valid `siginfo_t`, and `waitid` writes into `info`, which
-        // outlives the call.
+        // outlives the call. `si_pid` reads the field that a return of 0 with `WEXITED` fills.
         unsafe {
             let mut info: libc::siginfo_t = std::mem::zeroed();
-            libc::waitid(libc::P_PIDFD, id, &mut info, libc::WEXITED | libc::WNOHANG);
+            libc::waitid(libc::P_PIDFD, id, &mut info, libc::WEXITED | libc::WNOHANG) == 0
+                && info.si_pid() == self.pid
         }
-        ended
     }
 }
 
 impl Drop for Judge {
     fn drop(&mut self) {
         self.kill();
-    }
-}
-
-pub struct Watch(OwnedFd);
-
-impl Watch {
-    pub fn of(directory: &Path) -> Self {
-        let path = std::ffi::CString::new(directory.as_os_str().as_bytes()).expect("a path");
-        // SAFETY: a return of 0 or more from `inotify_init1` is a new descriptor that `Watch` owns.
-        // `inotify_add_watch` reads the NUL-terminated `path`, which outlives the call.
-        unsafe {
-            let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
-            assert!(fd >= 0, "{}", io::Error::last_os_error());
-            let watch = Self(OwnedFd::from_raw_fd(fd));
-            let added = libc::inotify_add_watch(
-                watch.0.as_raw_fd(),
-                path.as_ptr(),
-                libc::IN_CREATE | libc::IN_MOVED_TO,
-            );
-            assert!(added >= 0, "{}", io::Error::last_os_error());
-            watch
-        }
-    }
-
-    pub fn made(&self) -> Vec<String> {
-        let mut names = Vec::new();
-        let mut buffer = [0u8; 4096];
-        loop {
-            // SAFETY: `read` writes at most `buffer.len()` bytes into `buffer`.
-            let count =
-                unsafe { libc::read(self.0.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
-            let Ok(count) = usize::try_from(count) else {
-                let error = io::Error::last_os_error();
-                assert_eq!(error.kind(), io::ErrorKind::WouldBlock, "{error}");
-                return names;
-            };
-            // An inotify event is four 32-bit words followed by a NUL-padded name. The fourth word
-            // holds the padded name's length.
-            let mut at = 0;
-            while at < count {
-                let length = u32::from_ne_bytes(
-                    buffer[at + 12..at + 16]
-                        .try_into()
-                        .expect("the length word"),
-                ) as usize;
-                let name = &buffer[at + 16..at + 16 + length];
-                let end = name.iter().position(|&byte| byte == 0).unwrap_or(length);
-                names.push(String::from_utf8_lossy(&name[..end]).into_owned());
-                at += 16 + length;
-            }
-            if count == 0 {
-                return names;
-            }
-        }
+        self.collected();
     }
 }

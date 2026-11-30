@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 
-use super::{COPY, Run, Tree, finished, receipt, started, waited};
+use super::{COPY, Judge, Run, Tree, finished, receipt, started};
 
 fn place(tree: &Tree) -> PathBuf {
     let written = fs::read_to_string(tree.marked(".where")).expect("the judge wrote its place");
@@ -43,8 +43,9 @@ fn a_umask_that_withholds_the_owner_s_read_bit_leaves_an_accepted_tree_at_exit_0
         return;
     }
     let tree = Tree::new(&format!(
-        "umask 022\n: > \"$MARK.held\"\n\
-         while [ ! -e \"$MARK.go\" ]; do /bin/sleep 0.05; done\n{COPY}"
+        "umask 022\nread -r stat < /proc/$$/stat\n\
+         printf '%s\\n' \"$stat\" > \"$MARK.tmp\" && /bin/mv \"$MARK.tmp\" \"$MARK\"\ni=0\n\
+         while [ ! -e \"$MARK.go\" ] && [ $i -lt 1200 ]; do /bin/sleep 0.05; i=$((i + 1)); done\n{COPY}"
     ));
     let mut command = tree.command();
     // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `umask`, which takes
@@ -56,7 +57,7 @@ fn a_umask_that_withholds_the_owner_s_read_bit_leaves_an_accepted_tree_at_exit_0
         });
     }
     let child = started(&mut command);
-    assert!(waited(|| tree.marked(".held").exists()), "the judge runs");
+    let _judge = Judge::published(&tree.mark);
     let tops = tree.left();
     assert_eq!(tops.len(), 1, "{tops:?}");
     let status = fs::symlink_metadata(&tops[0]).expect("the top's status");
@@ -129,19 +130,16 @@ fn the_judges_start_with_the_tools_own_environment() {
     tree.python(
         "#!/bin/sh\n/bin/cat \"/proc/$$/environ\" > \"$MARK.env\" || exit 9\nshift 2\nexec /bin/sh \"$@\"\n",
     );
-    let extra: Vec<(&str, OsString)> = [
+    let mut command = tree.command();
+    command.envs([
         ("ODD", "a b\nc=d"),
         ("EMPTY", ""),
         ("PWD", "/a/place"),
         ("OLDPWD", "/another/place"),
         ("SHLVL", "7"),
         ("_", "/a/program"),
-    ]
-    .into_iter()
-    .map(|(name, value)| (name, OsString::from(value)))
-    .collect();
-    let extra: Vec<(&str, &OsString)> = extra.iter().map(|(name, value)| (*name, value)).collect();
-    let run = run_with(&tree, &extra);
+    ]);
+    let run = finished(started(&mut command));
     assert_eq!(
         (run.code, run.stderr.as_str()),
         (Some(0), ""),
@@ -161,10 +159,6 @@ fn the_judges_start_with_the_tools_own_environment() {
         })
         .collect();
     seen.sort();
-    let mut command = tree.command();
-    for (name, value) in &extra {
-        command.env(name, value);
-    }
     let mut given: Vec<(Vec<u8>, Vec<u8>)> = command
         .get_envs()
         .map(|(name, value)| {

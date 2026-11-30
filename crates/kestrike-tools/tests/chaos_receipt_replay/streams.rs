@@ -114,6 +114,20 @@ fn runs(pid: u32) -> bool {
         .is_some_and(|(_, state, _)| state != b'Z' && state != b'X')
 }
 
+#[cfg(target_arch = "x86_64")]
+const POLLS: &[libc::c_long] = &[libc::SYS_poll, libc::SYS_ppoll];
+#[cfg(not(target_arch = "x86_64"))]
+const POLLS: &[libc::c_long] = &[libc::SYS_ppoll];
+
+fn polling(pid: u32) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/syscall")).is_ok_and(|call| {
+        let mut words = call.split_whitespace();
+        let number = words.next().and_then(|number| number.parse().ok());
+        number.is_some_and(|number: libc::c_long| POLLS.contains(&number))
+            && words.nth(1) == Some("0x1")
+    })
+}
+
 fn status_flags(end: &OwnedFd) -> libc::c_int {
     // SAFETY: `fcntl` with `F_GETFL` takes the descriptor by value.
     unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFL) }
@@ -127,6 +141,8 @@ fn a_sigterm_while_an_output_stream_is_full_exits_143() {
         defaulted(&mut command, &[libc::SIGTERM]);
         let (read, write, capacity) = pipe_of(page());
         fill(&write, capacity);
+        let kept = write.try_clone().expect("the write end is duplicated");
+        let flags = status_flags(&kept);
         if stream == "stdout" {
             refused_runs(&tree, 1);
             command.stdout(Stdio::from(write));
@@ -152,8 +168,17 @@ fn a_sigterm_while_an_output_stream_is_full_exits_143() {
             "{stream}: the tool opens its full pipe again, as it does for the write of its text"
         );
         assert!(
+            waited(|| polling(child.id())),
+            "{stream}: the tool polls one descriptor, as its wait for room in the pipe does"
+        );
+        assert!(
             runs(child.id()),
             "{stream}: the tool waits on its full pipe"
+        );
+        assert_eq!(
+            status_flags(&kept),
+            flags,
+            "{stream}: the pipe the tool waits on keeps its file status flags"
         );
         assert_eq!(
             queued(&read),
