@@ -583,6 +583,30 @@ fn format_g_writes_six_significant_digits_as_python_formats_g() {
     }
 }
 
+/// Python 3.9.25 (`python3 -I`) printed each row's `expected` string for `format(value, '.4g')`.
+#[test]
+fn format_general_writes_four_significant_digits_as_python_formats_4g() {
+    let four = std::num::NonZeroUsize::new(4).expect("4 is above 0");
+    #[rustfmt::skip]
+    let rows: &[(&str, f64, &str)] = &[
+        ("format(0.15625, '.4g')", f64::from_bits(0x3fc4000000000000), "0.1562"),
+        ("format(0.15635, '.4g')", f64::from_bits(0x3fc40346dc5d6388), "0.1563"),
+        ("format(9.9996e-05, '.4g')", f64::from_bits(0x3f1a369e32eca291), "0.0001"),
+        ("format(9.9994e-05, '.4g')", f64::from_bits(0x3f1a367bd6d4d244), "9.999e-05"),
+        ("format(9999.6, '.4g')", f64::from_bits(0x40c387cccccccccd), "1e+04"),
+        ("format(9999.4, '.4g')", f64::from_bits(0x40c387b333333333), "9999"),
+        ("format(0.0, '.4g')", f64::from_bits(0x0000000000000000), "0"),
+        ("format(-0.0, '.4g')", f64::from_bits(0x8000000000000000), "-0"),
+        ("format(0.89996, '.4g')", f64::from_bits(0x3feccc78e9f6a93f), "0.9"),
+        ("format(0.89994, '.4g')", f64::from_bits(0x3feccc4ef88b9778), "0.8999"),
+        ("format(123456.0, '.4g')", f64::from_bits(0x40fe240000000000), "1.235e+05"),
+        ("format(1e-05, '.4g')", f64::from_bits(0x3ee4f8b588e368f1), "1e-05"),
+    ];
+    for &(call, value, expected) in rows {
+        assert_eq!(python::format_general(value, four), expected, "{call}");
+    }
+}
+
 /// Each pair's `==` and `left in [right]`, each recorded from Python 3.9.25 (`python3 -I`) for the values
 /// `json.loads` gives for the two texts. For two scalars `in [right]` is set membership; for an array or an
 /// object, which a Python set refuses, it is the answer [`python::same`] gives. Two NaN operands

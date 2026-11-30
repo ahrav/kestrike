@@ -9,6 +9,7 @@
 
 use std::cmp::Ordering;
 use std::io::{self, Write};
+use std::num::NonZeroUsize;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 use std::sync::LazyLock;
@@ -150,12 +151,18 @@ pub fn repr_float(value: f64) -> String {
     format!("{sign}{}.{}", &digits[..before], &digits[before..])
 }
 
-/// `format_g` follows Python's `format(value, 'g')`. It rounds the exact binary value to six significant
-/// digits, half to even. It uses fixed notation when the rounded decimal exponent is in `-4..=5`;
-/// otherwise it uses scientific notation with a signed exponent of at least two digits. It trims
-/// trailing fractional zeros and removes the decimal point when the fraction is empty (`900`, `1295.5`,
-/// `1e+06`, `1e-05`, `-0`). It writes `nan`, `inf` and `-inf` for the non-finite floats.
 pub fn format_g(value: f64) -> String {
+    format_general(value, SIX)
+}
+
+const SIX: NonZeroUsize = NonZeroUsize::new(6).expect("6 is above 0");
+
+/// `format_general` rounds the exact binary value to `digits` significant digits, half to even. It uses
+/// fixed notation when the rounded decimal exponent is in `-4..digits`; otherwise it uses scientific
+/// notation with a signed exponent of at least two digits. It trims trailing fractional zeros and removes
+/// the decimal point when the fraction is empty (`900`, `1295.5`, `1e+06`, `1e-05`, `-0`). It writes
+/// `nan`, `inf` and `-inf` for the non-finite floats.
+pub fn format_general(value: f64, digits: NonZeroUsize) -> String {
     if value.is_nan() {
         return "nan".to_owned();
     }
@@ -164,13 +171,16 @@ pub fn format_g(value: f64) -> String {
     }
     let sign = if value.is_sign_negative() { "-" } else { "" };
     let magnitude = value.abs();
-    let scientific = format!("{magnitude:.5e}");
+    let places = digits.get() - 1;
+    let scientific = format!("{magnitude:.places$e}");
     let (mantissa, exponent) = scientific
         .split_once('e')
         .expect("`{:e}` writes an exponent");
-    let exponent: i32 = exponent.parse().expect("`{:e}` writes a decimal exponent");
-    if (-4..6).contains(&exponent) {
-        let decimals = (5 - exponent).unsigned_abs() as usize;
+    let exponent: i64 = exponent.parse().expect("`{:e}` writes a decimal exponent");
+    let count = i64::try_from(digits.get()).unwrap_or(i64::MAX);
+    if (-4..count).contains(&exponent) {
+        let decimals =
+            usize::try_from(count - 1 - exponent).expect("the exponent is below the count");
         let fixed = format!("{magnitude:.decimals$}");
         return format!("{sign}{}", without_trailing_zeros(&fixed));
     }
