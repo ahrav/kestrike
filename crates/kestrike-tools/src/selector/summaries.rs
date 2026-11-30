@@ -98,8 +98,8 @@ impl std::error::Error for Refusal {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Refused(Refusal),
-    /// The library's sentence, which names the target and the count that holds more digits than
-    /// [`MAX_INTEGER_DIGITS`].
+    /// The message names the target and the count whose value or sum exceeds [`MAX_INTEGER_DIGITS`]
+    /// digits.
     Fault(Text),
 }
 
@@ -112,7 +112,14 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Refused(refusal) => Some(refusal),
+            Self::Fault(_) => None,
+        }
+    }
+}
 
 /// `Summary` aggregates the counts and case names of one target.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,7 +183,7 @@ impl Summary {
     /// whose sum would exceed [`MAX_INTEGER_DIGITS`] digits; each such count retains its previous value.
     fn book(&mut self, [passed, failed, ignored, filtered]: [Integer; 4]) -> Option<&'static str> {
         self.lines += 1;
-        let mut passing = None;
+        let mut overflow = None;
         for (name, held, count) in [
             ("passed", &mut self.passed, passed),
             ("failed", &mut self.failed, failed),
@@ -186,11 +193,11 @@ impl Summary {
             match Integer::sum([&*held, &count]) {
                 Some(sum) => *held = sum,
                 None => {
-                    passing.get_or_insert(name);
+                    overflow.get_or_insert(name);
                 }
             }
         }
-        passing
+        overflow
     }
 }
 
@@ -223,14 +230,15 @@ impl Verdict {
         match word {
             "ok" => Self::Ok,
             "FAILED" => Self::Failed,
-            _ => Self::Ignored,
+            "ignored" => Self::Ignored,
+            other => unreachable!("a verdict group matched {other:?}"),
         }
     }
 }
 
-/// The target a header line names: the binary's name without its hexadecimal suffix and `.exe` for
-/// a line that starts with `Running `, and `doc:` and the crate's name for one that starts with
-/// `Doc-tests `.
+/// The target a header line names: the binary's name without a lower-case hexadecimal suffix and `.exe`
+/// for a `Running ` line that [`RUNNING`] matches, `doc:` and the crate's name for a `Doc-tests ` line
+/// that [`DOC_TESTS`] matches, and `None` for any other line.
 pub fn target_of(stripped: &str) -> Option<String> {
     if stripped.starts_with("Running ") {
         return RUNNING
@@ -261,22 +269,13 @@ pub fn parse_summaries(run: &Text) -> Result<Vec<(String, Summary)>, Error> {
         current: DEFAULT_TARGET.to_owned(),
         started: None,
         verdict: None,
-        passing: None,
+        overflow: None,
     };
     for line in run.splitlines() {
-        let stripped = line.strip();
-        let Some(read) = stripped.to_str() else {
-            return Err(refused(text!(
-                "lone surrogate in ",
-                parser.current,
-                ": ",
-                stripped.repr()
-            )));
-        };
-        parser.read(read)?;
+        parser.read(&line.strip())?;
     }
     parser.commit();
-    match parser.passing {
+    match parser.overflow {
         Some(sentence) => Err(Error::Fault(sentence)),
         None => Ok(parser.summaries),
     }
@@ -289,10 +288,6 @@ fn refused(reason: Text) -> Error {
     })
 }
 
-fn repr(stripped: &str) -> String {
-    Text::from(stripped).repr()
-}
-
 struct Parser {
     summaries: Vec<(String, Summary)>,
     /// The place in `summaries` of each target's entry.
@@ -301,56 +296,57 @@ struct Parser {
     started: Option<String>,
     verdict: Option<Verdict>,
     /// The sentence of the first sum that exceeds [`MAX_INTEGER_DIGITS`] digits.
-    passing: Option<Text>,
+    overflow: Option<Text>,
 }
 
 impl Parser {
-    /// `read` applies the first rule that holds for `stripped`, a line with no lone surrogate.
-    fn read(&mut self, stripped: &str) -> Result<(), Error> {
-        if let Some(header) = target_of(stripped) {
+    /// `read` applies the first matching rule to `stripped`.
+    fn read(&mut self, stripped: &Text) -> Result<(), Error> {
+        let Some(line) = stripped.to_str() else {
+            return Err(self.mismatch("lone surrogate", stripped));
+        };
+        if let Some(header) = target_of(line) {
             self.commit();
             self.current = header;
             return Ok(());
         }
-        if INTERRUPTED.is_match(stripped) {
-            return Err(refused(text!("cancel or timeout marker: ", repr(stripped))));
+        if INTERRUPTED.is_match(line) {
+            return Err(refused(text!(
+                "cancel or timeout marker: ",
+                stripped.repr()
+            )));
         }
-        if let Some(outcome) = OUTCOME.captures(stripped) {
+        if let Some(outcome) = OUTCOME.captures(line) {
             self.commit();
             self.record(outcome[1].to_owned(), Verdict::of(&outcome[3]));
             return Ok(());
         }
         if self.started.is_some()
-            && let Some(finished) = FINISHED.captures(stripped)
+            && let Some(finished) = FINISHED.captures(line)
         {
             self.verdict = Some(Verdict::of(&finished[1]));
             return Ok(());
         }
-        if let Some(begun) = STARTED.captures(stripped) {
+        if let Some(begun) = STARTED.captures(line) {
             self.commit();
             self.started = Some(begun[1].to_owned());
             return Ok(());
         }
-        if !stripped.starts_with("test result:") {
+        if !line.starts_with("test result:") {
             return Ok(());
         }
         self.commit();
-        let Some(summary) = SUMMARY.captures(stripped) else {
-            return Err(refused(text!(
-                "malformed summary in ",
-                self.current,
-                ": ",
-                repr(stripped)
-            )));
+        self.summary_line(stripped, line)
+    }
+
+    /// `summary_line` reads the failed count and checks the status before it reads the other counts.
+    fn summary_line(&mut self, stripped: &Text, line: &str) -> Result<(), Error> {
+        let Some(summary) = SUMMARY.captures(line) else {
+            return Err(self.mismatch("malformed summary", stripped));
         };
         let failed = self.count(&summary, 3, "failed")?;
         if (&summary[1] == "FAILED") == (failed == Integer::from(0u64)) {
-            return Err(refused(text!(
-                "summary status disagrees with its failed count in ",
-                self.current,
-                ": ",
-                repr(stripped)
-            )));
+            return Err(self.mismatch("summary status disagrees with its failed count", stripped));
         }
         let counts = [
             self.count(&summary, 2, "passed")?,
@@ -359,9 +355,9 @@ impl Parser {
             self.count(&summary, 6, "filtered")?,
         ];
         if let Some(name) = self.summary().book(counts)
-            && self.passing.is_none()
+            && self.overflow.is_none()
         {
-            self.passing = Some(text!(
+            self.overflow = Some(text!(
                 "the ",
                 name,
                 " count in ",
@@ -372,6 +368,10 @@ impl Parser {
             ));
         }
         Ok(())
+    }
+
+    fn mismatch(&self, what: &str, stripped: &Text) -> Error {
+        refused(text!(what, " in ", self.current, ": ", stripped.repr()))
     }
 
     /// `count` reads group `group` of `summary` as an integer, or faults with a sentence that names

@@ -13,7 +13,7 @@ const HEADER: &str =
     "     Running unittests src/lib.rs (target/debug/deps/kestrike-b42c7cc1393e6040)";
 
 /// `STATED` lists the rows whose library result differs from the script's by a stated difference.
-const STATED: [&str; 7] = [
+const STATED: [&str; 9] = [
     "later digit",
     "surrogate in a name",
     "surrogate in a header",
@@ -21,6 +21,8 @@ const STATED: [&str; 7] = [
     "passed of 4301 digits",
     "failed of 4301 digits",
     "sum past 4300 digits",
+    "sum past 4300 digits, then 4301 digits",
+    "two sums past 4300 digits under two targets",
 ];
 
 type Parsed = Result<Vec<(String, Summary)>, Error>;
@@ -63,11 +65,11 @@ fn script(name: &str) -> &'static Value {
     at(row(name), "script")
 }
 
-fn parsed(name: &str) -> Parsed {
+fn parse_row(name: &str) -> Parsed {
     parse_summaries(text(name))
 }
 
-fn parse(text: &str) -> Parsed {
+fn parse_str(text: &str) -> Parsed {
     parse_summaries(&Text::from(text))
 }
 
@@ -181,6 +183,35 @@ fn count(value: u64) -> Integer {
     Integer::from(value)
 }
 
+fn counts(summary: &Summary) -> [&Integer; 4] {
+    [
+        summary.passed(),
+        summary.failed(),
+        summary.ignored(),
+        summary.filtered(),
+    ]
+}
+
+/// `one_line_apart` asserts that the texts of the rows `name` and `other` hold the same count of lines and
+/// differ in one line, and returns that line of `name`.
+fn one_line_apart(name: &str, other: &str) -> Text {
+    let (lines, other_lines) = (text(name).splitlines(), text(other).splitlines());
+    assert_eq!(lines.len(), other_lines.len(), "{name} against {other}");
+    let mut differing = lines
+        .into_iter()
+        .zip(other_lines)
+        .filter(|(line, other_line)| line != other_line)
+        .map(|(line, _)| line);
+    let line = differing
+        .next()
+        .unwrap_or_else(|| panic!("{name} against {other}: no line differs"));
+    assert!(
+        differing.next().is_none(),
+        "{name} against {other}: two lines differ"
+    );
+    line
+}
+
 const MARKER: &str = "cancel or timeout marker: ";
 const MALFORMED: &str = "malformed summary in kestrike: ";
 const DISAGREES: &str = "summary status disagrees with its failed count in kestrike: ";
@@ -218,7 +249,7 @@ fn each_recorded_line_gives_the_scripts_target() {
             "the line {line:?}"
         );
     }
-    assert_eq!(rows("target_of").len(), 25);
+    assert_eq!(rows("target_of").len(), 29);
 }
 
 /// Each refused row and its twin hold the same count of lines and differ in one line, which the reason
@@ -248,6 +279,13 @@ fn each_refusal_fires_alone_beside_a_twin_that_parses() {
         ),
         ("ok with one failed", "ok with none failed", DISAGREES),
         (
+            "sigkill in arabic-indic digits",
+            "sigsegv in arabic-indic digits",
+            MARKER,
+        ),
+        ("marker in an outcome", "marker in an outcome, twin", MARKER),
+        ("marker in a start", "marker in a start, twin", MARKER),
+        (
             "surrogate in a name",
             "surrogate in a name, twin",
             SURROGATE,
@@ -258,26 +296,18 @@ fn each_refusal_fires_alone_beside_a_twin_that_parses() {
             SURROGATE,
         ),
     ] {
-        let (lines, twin_lines) = (text(refused).splitlines(), text(twin).splitlines());
-        assert_eq!(lines.len(), twin_lines.len(), "{refused} against {twin}");
-        let differing: Vec<_> = lines
-            .iter()
-            .zip(&twin_lines)
-            .filter(|(line, twin_line)| line != twin_line)
-            .map(|(line, _)| line)
-            .collect();
-        assert_eq!(differing.len(), 1, "{refused} against {twin}");
-        let found = parsed(refused);
+        let line = one_line_apart(refused, twin);
+        let found = parse_row(refused);
         let sentence = refusal_of(&found);
         assert!(
             sentence.starts_with(&Text::from(reason)),
             "{refused}: {sentence:?}"
         );
         assert!(
-            sentence.ends_with(&Text::from(differing[0].strip().repr())),
+            sentence.ends_with(&Text::from(line.strip().repr())),
             "{refused}: {sentence:?}"
         );
-        assert!(parsed(twin).is_ok(), "{twin}: {:?}", parsed(twin));
+        assert!(parse_row(twin).is_ok(), "{twin}: {:?}", parse_row(twin));
     }
 }
 
@@ -290,7 +320,7 @@ fn the_first_of_two_refusing_lines_decides() {
         ("surrogate behind a marker", MARKER),
         ("sum past 4300 digits, then a marker", MARKER),
     ] {
-        let found = parsed(name);
+        let found = parse_row(name);
         let sentence = refusal_of(&found);
         assert!(
             sentence.starts_with(&Text::from(reason)),
@@ -317,7 +347,7 @@ fn a_line_that_holds_a_lone_surrogate_is_refused_with_the_library_s_sentence() {
             r"lone surrogate in kestrike: '##[error]\ud800 was canceled'",
         ),
     ] {
-        assert_eq!(*refusal_of(&parsed(name)), reason, "the row {name}");
+        assert_eq!(*refusal_of(&parse_row(name)), reason, "the row {name}");
     }
     let surrogate = Text::from_code_points([0xd800]).expect("U+D800 is a code point");
     assert_eq!(
@@ -334,7 +364,7 @@ fn a_line_that_holds_a_lone_surrogate_is_refused_with_the_library_s_sentence() {
         r"cancel or timeout marker: '##[error]\ud800 was canceled'"
     );
     assert_eq!(
-        *refusal_of(&parsed("surrogate in a marker, twin")),
+        *refusal_of(&parse_row("surrogate in a marker, twin")),
         "cancel or timeout marker: '##[error]b was canceled'"
     );
 }
@@ -345,7 +375,7 @@ fn a_line_that_holds_a_lone_surrogate_is_refused_with_the_library_s_sentence() {
 fn a_digit_assigned_after_unicode_13_0_is_no_digit_and_the_sentence_writes_it_as_it_is() {
     let line = "test result: ok. \u{16ac3} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s";
     assert_eq!(
-        *refusal_of(&parsed("later digit")),
+        *refusal_of(&parse_row("later digit")),
         format!("{MALFORMED}'{line}'").as_str()
     );
     let escaped = line.replace('\u{16ac3}', r"\U00016ac3");
@@ -358,25 +388,26 @@ fn a_digit_assigned_after_unicode_13_0_is_no_digit_and_the_sentence_writes_it_as
 #[test]
 fn a_count_of_4300_digits_is_read_and_one_of_4301_is_a_fault_where_the_script_raises() {
     let nines = Integer::from_digits(false, &"9".repeat(4300)).expect("4300 digits");
-    let passed = parsed("passed of 4300 digits");
+    let passed = parse_row("passed of 4300 digits");
     assert_eq!(*summary_of(&passed, "kestrike").passed(), nines);
-    let failed = parsed("failed of 4300 digits");
+    let failed = parse_row("failed of 4300 digits");
     assert_eq!(*summary_of(&failed, "kestrike").failed(), nines);
     for (name, key) in [
         ("passed of 4301 digits", "passed"),
         ("failed of 4301 digits", "failed"),
+        ("sum past 4300 digits, then 4301 digits", "failed"),
     ] {
         assert_eq!(*text_of(at(script(name), "raised")), "ValueError");
         let sentence = format!(
             "the {key} count in kestrike reads as no integer: a string of 4301 digits passes the limit of 4300 for integer conversion"
         );
         assert_eq!(
-            parsed(name),
+            parse_row(name),
             Err(Error::Fault(Text::from(sentence))),
             "{name}"
         );
     }
-    let measured = parsed("measured of 4301 digits");
+    let measured = parse_row("measured of 4301 digits");
     assert_eq!(*summary_of(&measured, "kestrike").passed(), count(1));
 }
 
@@ -390,10 +421,26 @@ fn a_sum_past_4300_digits_is_a_fault_where_the_script_holds_it() {
     assert_eq!(*text_of(at(passed, "text")), sum.as_str());
     assert_eq!(*at(passed, "digits"), Value::Integer(count(4301)));
     assert_eq!(
-        parsed("sum past 4300 digits"),
+        parse_row("sum past 4300 digits"),
         Err(Error::Fault(Text::from(
             "the passed count in kestrike sums past 4300 digits"
         )))
+    );
+    let two = "two sums past 4300 digits under two targets";
+    script_summary(two, &Text::from("tools"));
+    let found = parse_row(two);
+    assert_eq!(
+        found,
+        Err(Error::Fault(Text::from(
+            "the passed count in kestrike sums past 4300 digits"
+        )))
+    );
+    let Err(fault) = found else {
+        panic!("{two} faults");
+    };
+    assert_eq!(
+        fault.to_string(),
+        "the passed count in kestrike sums past 4300 digits"
     );
 }
 
@@ -425,13 +472,13 @@ fn a_header_names_the_binary_without_a_lower_case_hexadecimal_suffix_or_exe() {
     ] {
         assert_eq!(target_of(line).as_deref(), target, "{line:?}");
     }
-    let failing = parsed("prefix that fails its pattern");
+    let failing = parse_row("prefix that fails its pattern");
     assert!(refusal_of(&failing).starts_with(&Text::from(MARKER)));
 }
 
 #[test]
 fn a_count_belongs_to_the_target_of_the_last_header_above_it() {
-    let two = parsed("two targets");
+    let two = parse_row("two targets");
     let (first, second) = (summary_of(&two, "kestrike"), summary_of(&two, "tools"));
     assert_eq!(
         (first.ok(), first.passed()),
@@ -443,8 +490,8 @@ fn a_count_belongs_to_the_target_of_the_last_header_above_it() {
         (second.failed(), second.ignored(), second.filtered()),
         (&count(1), &count(1), &count(3))
     );
-    assert_eq!(summary_of(&parsed("no header"), "<listing>").ok(), ["a"]);
-    let doc = parsed("doc target");
+    assert_eq!(summary_of(&parse_row("no header"), "<listing>").ok(), ["a"]);
+    let doc = parse_row("doc target");
     assert_eq!(
         summary_of(&doc, "doc:kestrike").ok(),
         ["src/lib.rs - f (line 3)"]
@@ -455,9 +502,9 @@ fn a_count_belongs_to_the_target_of_the_last_header_above_it() {
 /// The row with an outcome under its header is the control arm of the absent entry.
 #[test]
 fn a_header_with_nothing_under_it_leaves_no_entry() {
-    assert_eq!(parsed("header alone"), Ok(Vec::new()));
-    assert_eq!(parsed("empty"), Ok(Vec::new()));
-    let outcome = parsed("header with an outcome");
+    assert_eq!(parse_row("header alone"), Ok(Vec::new()));
+    assert_eq!(parse_row("empty"), Ok(Vec::new()));
+    let outcome = parse_row("header with an outcome");
     let summary = summary_of(&outcome, "kestrike");
     assert_eq!((summary.lines(), summary.ok()), (0, &["a".to_owned()][..]));
 }
@@ -468,33 +515,34 @@ fn a_header_with_nothing_under_it_leaves_no_entry() {
 #[test]
 fn each_commit_point_records_a_started_case_with_a_verdict_and_drops_one_without() {
     for point in ["header", "summary", "end"] {
-        for state in ["none started", "started"] {
-            let name = format!("{state}, {point}");
-            assert!(recorded_cases(&parsed(&name)).is_empty(), "{name}");
-        }
         let name = format!("verdict, {point}");
-        assert_eq!(recorded_cases(&parsed(&name)), ["kestrike a"], "{name}");
+        for state in ["none started", "started"] {
+            let control = format!("{state}, {point}");
+            one_line_apart(&control, &name);
+            assert!(recorded_cases(&parse_row(&control)).is_empty(), "{control}");
+        }
+        assert_eq!(recorded_cases(&parse_row(&name)), ["kestrike a"], "{name}");
     }
     assert_eq!(
-        recorded_cases(&parsed("verdict, outcome")),
+        recorded_cases(&parse_row("verdict, outcome")),
         ["kestrike a", "kestrike b"]
     );
-    assert_eq!(recorded_cases(&parsed("verdict, start")), ["kestrike a"]);
+    assert_eq!(recorded_cases(&parse_row("verdict, start")), ["kestrike a"]);
 }
 
 /// The started case is a positive control: the same verdict completes a pending case.
 #[test]
 fn a_lone_verdict_with_no_started_case_counts_nothing() {
-    assert!(recorded_cases(&parsed("none started, summary")).is_empty());
+    assert!(recorded_cases(&parse_row("lone verdict")).is_empty());
     assert_eq!(
-        recorded_cases(&parsed("finished after a start")),
+        recorded_cases(&parse_row("finished after a start")),
         ["kestrike a"]
     );
 }
 
 #[test]
 fn the_last_of_two_lone_verdicts_decides() {
-    let two = parsed("two outcomes alone");
+    let two = parse_row("two outcomes alone");
     let summary = summary_of(&two, "kestrike");
     assert!(summary.ok().is_empty());
     assert_eq!(summary.failed_names(), ["a"]);
@@ -502,16 +550,11 @@ fn the_last_of_two_lone_verdicts_decides() {
 
 #[test]
 fn two_summary_lines_under_one_header_add_their_counts() {
-    let two = parsed("two summaries under one header");
+    let two = parse_row("two summaries under one header");
     let summary = summary_of(&two, "kestrike");
     assert_eq!(summary.lines(), 2);
     assert_eq!(
-        [
-            summary.passed(),
-            summary.failed(),
-            summary.ignored(),
-            summary.filtered()
-        ],
+        counts(summary),
         [&count(3), &count(0), &count(1), &count(7)]
     );
     assert_eq!(summary.ok(), ["a", "b"]);
@@ -519,25 +562,16 @@ fn two_summary_lines_under_one_header_add_their_counts() {
 
 #[test]
 fn a_name_holds_what_stands_before_the_last_verdict_and_the_suffix_of_a_kind() {
-    let within = parsed("outcome in a name");
+    let within = parse_row("outcome in a name");
     assert_eq!(summary_of(&within, "kestrike").ok(), ["a ... b"]);
-    let kinds = parsed("should panic");
+    let kinds = parse_row("should panic");
     let summary = summary_of(&kinds, "kestrike");
-    assert_eq!(
-        (
-            summary.ok(),
-            summary.failed_names(),
-            summary.ignored_names()
-        ),
-        (
-            &["a".to_owned()][..],
-            &["b".to_owned()][..],
-            &["c".to_owned()][..]
-        )
-    );
-    let repeated = parsed("repeated name");
+    assert_eq!(summary.ok(), ["a"]);
+    assert_eq!(summary.failed_names(), ["b"]);
+    assert_eq!(summary.ignored_names(), ["c"]);
+    let repeated = parse_row("repeated name");
     assert_eq!(summary_of(&repeated, "kestrike").ok(), ["a", "a"]);
-    let suffixed = parsed("outcome with a later suffix");
+    let suffixed = parse_row("outcome with a later suffix");
     assert_eq!(summary_of(&suffixed, "kestrike").ok(), ["a"]);
 }
 
@@ -545,8 +579,8 @@ fn a_name_holds_what_stands_before_the_last_verdict_and_the_suffix_of_a_kind() {
 /// starts a case that the text's end drops.
 #[test]
 fn line_ends_are_the_ones_splitlines_cuts_at() {
-    for name in ["crlf", "form feed and line separator"] {
-        let found = parsed(name);
+    for name in ["crlf", "form feed and line separator", "one case"] {
+        let found = parse_row(name);
         let summary = summary_of(&found, "kestrike");
         assert_eq!(
             (summary.lines(), summary.ok()),
@@ -554,20 +588,15 @@ fn line_ends_are_the_ones_splitlines_cuts_at() {
             "{name}"
         );
     }
-    assert_eq!(parsed("unit separator"), Ok(Vec::new()));
+    assert_eq!(parse_row("unit separator"), Ok(Vec::new()));
 }
 
 #[test]
 fn counts_in_arabic_indic_digits_are_read_by_their_values() {
-    let found = parsed("arabic-indic counts");
+    let found = parse_row("arabic-indic counts");
     let summary = summary_of(&found, "kestrike");
     assert_eq!(
-        [
-            summary.passed(),
-            summary.failed(),
-            summary.ignored(),
-            summary.filtered()
-        ],
+        counts(summary),
         [&count(1), &count(0), &count(2), &count(4)]
     );
 }
@@ -575,12 +604,21 @@ fn counts_in_arabic_indic_digits_are_read_by_their_values() {
 /// The parser takes a verdict followed by other words as a case's start and skips a banner with a seed.
 #[test]
 fn libtest_forms_outside_the_patterns_start_a_case_or_are_passed_over() {
-    for name in ["time limit exceeded", "timed case"] {
-        assert!(recorded_cases(&parsed(name)).is_empty(), "{name}");
+    for (name, control, case) in [
+        (
+            "time limit exceeded",
+            "failed with one failed",
+            "kestrike a",
+        ),
+        ("timed case", "one case", "kestrike a"),
+    ] {
+        one_line_apart(name, control);
+        assert!(recorded_cases(&parse_row(name)).is_empty(), "{name}");
+        assert_eq!(recorded_cases(&parse_row(control)), [case], "{control}");
     }
-    let limited = parsed("time limit exceeded");
+    let limited = parse_row("time limit exceeded");
     assert_eq!(*summary_of(&limited, "kestrike").failed(), count(1));
-    let banner = parsed("shuffle banner");
+    let banner = parse_row("shuffle banner");
     assert_eq!(summary_of(&banner, "kestrike").ok(), ["a"]);
 }
 
@@ -590,7 +628,7 @@ fn a_summary_whose_status_disagrees_with_its_failed_count_is_an_execution_mismat
         let text = format!(
             "{HEADER}\ntest a ... ok\ntest result: {status}. 1 passed; {failed} failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s\n"
         );
-        let found = parse(&text);
+        let found = parse_str(&text);
         let reason = refusal_of(&found);
         assert!(
             reason.contains(&Text::from(
@@ -598,6 +636,10 @@ fn a_summary_whose_status_disagrees_with_its_failed_count_is_an_execution_mismat
             )),
             "{status}: {reason:?}"
         );
+        let Err(error) = &found else {
+            panic!("{status} is refused");
+        };
+        assert_eq!(error.to_string(), reason.to_string());
     }
 }
 
@@ -628,7 +670,7 @@ fn nocapture_outcomes_count_each_case_once_with_its_last_outcome_before_the_next
     ]
     .join("\n")
         + "\n";
-    let summaries = parse(&text);
+    let summaries = parse_str(&text);
     let cache = summary_of(&summaries, "kestrike");
     assert_eq!(
         (cache.ok(), cache.failed_names(), cache.ignored_names()),
@@ -644,11 +686,11 @@ fn nocapture_outcomes_count_each_case_once_with_its_last_outcome_before_the_next
         "an outcome alone with no started case counts nothing"
     );
     assert_eq!(other.lines(), 1);
-    let suffixed = parse(&format!(
+    let suffixed = parse_str(&format!(
         "{HEADER}\ntest h ... report\nignored, a reason\n{result}\n"
     ));
     assert_eq!(summary_of(&suffixed, "kestrike").ignored_names(), ["h"]);
-    let unsummarized = parse(&format!("{HEADER}\ntest i ... report\nok\n"));
+    let unsummarized = parse_str(&format!("{HEADER}\ntest i ... report\nok\n"));
     assert_eq!(
         summary_of(&unsummarized, "kestrike").ok(),
         ["i"],
