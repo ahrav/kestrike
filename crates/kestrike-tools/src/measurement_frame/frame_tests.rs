@@ -96,4 +96,33 @@ fn a_stage_takes_the_term_keys_alone() {
              'sources', 'unit'] or lacks one"
         )
     );
+    let mut reversed = TERM_KEYS;
+    reversed.reverse();
+    let found = refused(
+        check_term(&mut tree.sources(), name, &directed, &reversed),
+        "the term keys in another order",
+    );
+    assert_eq!(found, sentence);
+}
+
+#[test]
+fn a_frame_of_another_version_refuses_alone() {
+    let tree = Tree::committed(&[], &[]);
+    let qualification = qualification();
+    let rows = rows("frame_only");
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let mut document = frame().clone();
+        edited(
+            &mut document,
+            members(row).get("frame").expect("a frame edit"),
+        );
+        let found = check_frame(&mut tree.sources(), &document, &qualification);
+        assert_eq!(
+            refused(found, &name(row)),
+            expected(row, &committed().0, &qualification),
+            "{}",
+            name(row)
+        );
+    }
 }

@@ -292,9 +292,25 @@ fn accepting_the_provisional_alpha_takes_a_new_logged_version() {
         ),
         "an accepted alpha",
     );
+    let provisional = |statistics: &mut Value| {
+        set(
+            statistics,
+            &["familywise_alpha", "value"],
+            Value::Float(0.05),
+        );
+        set(
+            statistics,
+            &["familywise_alpha", "status"],
+            text_value("provisional"),
+        );
+    };
     let baseline = open(
-        checked(&tree, committed(), &qualification),
-        "the committed records",
+        checked(
+            &tree,
+            &build(None, Some(&provisional), None, true),
+            &qualification,
+        ),
+        "a provisional alpha",
     );
     assert!(
         baseline
@@ -735,9 +751,17 @@ fn the_policy_owner_inputs_take_their_shapes_and_list_as_open_items() {
     let owned = |item: &String| {
         item.contains("foreground reservation") || item.contains("campaign authority")
     };
+    let unowned = |policy: &mut Value| {
+        set(policy, &["foreground_reservation"], Value::Null);
+        set(policy, &["campaign_authority"], Value::Null);
+    };
     let baseline = open(
-        checked(&tree, committed(), &qualification),
-        "the committed records",
+        checked(
+            &tree,
+            &build(None, None, Some(&unowned), true),
+            &qualification,
+        ),
+        "no owner inputs",
     );
     for word in ["foreground reservation", "campaign authority"] {
         assert!(baseline.iter().any(|item| item.contains(word)), "{word}");
@@ -836,7 +860,7 @@ fn each_part_of_a_compound_condition_refuses_alone() {
     let tree = Tree::committed(&[], &[]);
     let qualification = qualification();
     let rows = rows("parts");
-    assert_eq!(rows.len(), 25);
+    assert_eq!(rows.len(), 46);
     for row in rows {
         whole(&tree, row, &qualification);
     }
@@ -851,7 +875,7 @@ fn keys_compared_as_a_set_pass_in_another_order() {
         "the committed records",
     );
     let rows = rows("reordered");
-    assert_eq!(rows.len(), 7);
+    assert_eq!(rows.len(), 16);
     for row in rows {
         let built = records(row);
         let found = open(checked(&tree, &built, &qualification), &name(row));
@@ -889,7 +913,6 @@ fn enveloped(n_max: Value, pinned: &str) -> (Records, Value) {
 #[test]
 fn the_pair_of_n_max_and_e_max_compares_as_python_compares_two_tuples() {
     let tree = Tree::committed(&[], &[]);
-    let committed_qualification = qualification();
     let e_max = integer(1 << 28);
     let differ = "malformed measurement records: the envelope's n_max and e_max differ from the \
                   qualification's ";
@@ -911,11 +934,18 @@ fn the_pair_of_n_max_and_e_max_compares_as_python_compares_two_tuples() {
         "an integer against its float",
     );
     let unset = "the envelope declares no n_max".to_owned();
+    let (qualification, pinned) = recovered(Some(Value::Null), e_max.clone());
     let baseline = open(
-        checked(&tree, committed(), &committed_qualification),
-        "the committed records",
+        checked(&tree, &enveloped(Value::Null, &pinned), &qualification),
+        "a null n_max on both sides",
     );
     assert!(baseline.contains(&unset));
+    let (qualification, pinned) = recovered(None, e_max.clone());
+    let absent = open(
+        checked(&tree, &enveloped(Value::Null, &pinned), &qualification),
+        "an absent n_max against a null",
+    );
+    assert!(absent.contains(&unset));
     assert!(!found.contains(&unset), "{found:?}");
     let off_type = "malformed measurement records: envelope values ['n_max'] are off their types";
     let (qualification, pinned) = recovered(Some(integer(1 << 24)), e_max.clone());
