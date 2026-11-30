@@ -440,8 +440,20 @@ fn the_record_roles_run_only_with_the_token_of_their_start() {
         "empty_evidence_role",
         EMPTY_EVIDENCE_STARTED,
         &[EMPTY_EVIDENCE_ROLE],
+        &|_| {},
+        "unnamed.json cannot be opened",
     );
-    role_needs_its_token(module_path!(), "umask_role", UMASK_STARTED, &[UMASK_ROLE]);
+    role_needs_its_token(
+        module_path!(),
+        "umask_role",
+        UMASK_STARTED,
+        &[UMASK_ROLE],
+        &|top| {
+            written(&top.join("evidence"), &Fixture::held());
+            fs::create_dir(top.join("out")).expect("made");
+        },
+        "/missing/out/umask-",
+    );
     runs_its_own_rows(
         module_path!(),
         "an_existing_record_path_or_one_inside_the_evidence_is_refused_and_left_as_it_stands",

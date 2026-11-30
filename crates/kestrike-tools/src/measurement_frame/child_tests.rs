@@ -976,6 +976,11 @@ fn the_isolated_role_runs_only_with_the_token_of_its_start() {
         "role_of_the_isolated_cases",
         STARTED,
         &[ROLE],
+        &|directory| {
+            fs::write(directory.join("mode"), "default").expect("the mode is written");
+            script(&directory.join("program"), "#!/bin/sh\nexit 0\n");
+        },
+        "the mode is read",
     );
     for (name, claims) in [
         (

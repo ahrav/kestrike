@@ -3,9 +3,8 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use kestrike_tools::paths::single;
@@ -13,10 +12,11 @@ use kestrike_tools::shell;
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 
+use super::bounded::bounded;
 use super::ran::Ran;
 use super::token::{
-    DEEPEST, TOKEN, answered, bound_the_chain, expect_child, parent_in, parent_of, removed,
-    started_again, starts_above, unclaimed,
+    DEEPEST, Own, TOKEN, answered, bound_the_chain, claimed_by, expect_child, parent_in, parent_of,
+    removed, started_again, starts_above, unclaimed,
 };
 
 const LIMIT: Duration = Duration::from_secs(300);
@@ -47,6 +47,7 @@ fn own_view(status: &str, id: u32) -> bool {
 pub(crate) struct Start {
     made: Removed,
     place: PathBuf,
+    own: Own,
 }
 
 impl Start {
@@ -54,9 +55,10 @@ impl Start {
     pub(crate) fn of(command: &mut Command, variable: &str) -> Self {
         let made = Removed::new("start");
         let place = made.0.clone();
+        let own = Own::of(&place);
         expect_child(&place);
         command.env(variable, &place);
-        Self { made, place }
+        Self { made, place, own }
     }
 
     /// The final component of the path in `variable` identifies `name` to the child.
@@ -72,13 +74,18 @@ impl Start {
         let made = Removed::new("start");
         let place = made.0.join(name);
         fs::create_dir(&place).expect("the named directory is made");
+        let own = Own::of(&place);
         expect_child(&place);
         command.env(variable, &place);
-        Self { made, place }
+        Self { made, place, own }
+    }
+
+    pub(crate) fn place(&self) -> &Path {
+        &self.place
     }
 
     pub(crate) fn taken(&self) -> bool {
-        self.place.is_dir() && !unclaimed(&self.place)
+        self.own.stands_at(&self.place) && !unclaimed(&self.place)
     }
 }
 
@@ -217,116 +224,6 @@ fn ran(case: &str, mut command: Command, variables: &[&str]) -> Ran {
     Ran::of(case, output, left)
 }
 
-/// The output of `command`, started as the leader of a process group of its own, which must end
-/// and close both its streams within `limit`. Two threads read its streams while this one holds the
-/// child, which stays unreaped until both readers end; past the limit the child's group is killed
-/// while the child stands unreaped, and then the child is reaped. The child gets `SIGKILL` when the
-/// thread that started it ends. That signal reaches the direct child alone, and the kill at the
-/// limit reaches the child's own process group alone.
-///
-/// # Panics
-///
-/// `bounded` panics before it starts the child where SIGCHLD is ignored or carries
-/// `SA_NOCLDWAIT`: the kernel would reap the child, and the group's number could pass to other
-/// processes before the kill. The group stays the case's while this thread is the child's one
-/// waiter and SIGCHLD stays waitable until the kill.
-pub(crate) fn bounded(mut command: Command, limit: Duration) -> Output {
-    let shown = format!("{command:?}");
-    if let Err(reason) = waitable() {
-        panic!("{shown} is not started: {reason}");
-    }
-    let parent = libc::pid_t::try_from(std::process::id()).expect("a process id fits");
-    // `prctl` reads its four variadic operands as `unsigned long` values.
-    let death = libc::c_ulong::try_from(libc::SIGKILL).expect("a signal number fits");
-    let unused: libc::c_ulong = 0;
-    // SAFETY: the closure runs in the child between fork and exec and calls only `prctl` and
-    // `getppid`, which are async-signal-safe and touch no memory of the parent.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, death, unused, unused, unused) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::getppid() != parent {
-                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
-            }
-            Ok(())
-        });
-    }
-    let mut child = command
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the binary starts");
-    let drain = |stream: Option<Box<dyn std::io::Read + Send>>| {
-        let mut stream = stream.expect("the stream is piped");
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stream.read_to_end(&mut bytes).expect("the stream reads");
-            bytes
-        })
-    };
-    let stdout = drain(
-        child
-            .stdout
-            .take()
-            .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-    );
-    let stderr = drain(
-        child
-            .stderr
-            .take()
-            .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-    );
-    let begun = std::time::Instant::now();
-    let status = loop {
-        if stdout.is_finished()
-            && stderr.is_finished()
-            && let Some(status) = child.try_wait().expect("the child is waited for")
-        {
-            break status;
-        }
-        if begun.elapsed() > limit {
-            let group = -libc::pid_t::try_from(child.id()).expect("a process id fits");
-            // SAFETY: `kill` takes a process group and a signal number and touches no memory of
-            // this process; the group's leader stands unreaped and SIGCHLD was waitable at the
-            // start, so the group is this case's while this thread is the leader's one waiter.
-            let killed = unsafe { libc::kill(group, libc::SIGKILL) };
-            let reaped = child.wait();
-            panic!("{shown} ran past {limit:?}; kill {killed}, wait {reaped:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    Output {
-        status,
-        stdout: stdout.join().expect("the reader of standard output ends"),
-        stderr: stderr.join().expect("the reader of standard error ends"),
-    }
-}
-
-/// `waitable` rejects a `SIGCHLD` action with handler `SIG_IGN` or flag `SA_NOCLDWAIT` because the
-/// kernel reaps children on exit in either case.
-pub(crate) fn waitable() -> Result<(), String> {
-    // SAFETY: all-zero bytes are a valid `sigaction`. With a null new action, `sigaction` preserves
-    // the installed action and copies it into `current`, a local owned by the block.
-    let current = unsafe {
-        let mut current: libc::sigaction = std::mem::zeroed();
-        if libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut current) != 0 {
-            let error = std::io::Error::last_os_error();
-            return Err(format!("the action of SIGCHLD cannot be read: {error}"));
-        }
-        current
-    };
-    if current.sa_sigaction == libc::SIG_IGN {
-        Err("SIGCHLD is ignored, so the kernel reaps the child".to_owned())
-    } else if current.sa_flags & libc::SA_NOCLDWAIT != 0 {
-        Err("SIGCHLD carries SA_NOCLDWAIT, so the kernel reaps the child".to_owned())
-    } else {
-        Ok(())
-    }
-}
-
 #[test]
 fn a_start_s_directory_holds_the_token_until_it_is_claimed_and_goes_on_drop() {
     let mut command = Command::new("/bin/true");
@@ -342,8 +239,21 @@ fn a_start_s_directory_holds_the_token_until_it_is_claimed_and_goes_on_drop() {
     );
     assert_eq!(start.made.entries(), [TOKEN]);
     assert!(!start.taken());
+    let own = std::process::id();
     assert_eq!(
         super::claimed(place.clone().into_os_string()),
+        None,
+        "the starter is no child of its own"
+    );
+    assert_eq!(
+        claimed_by(place.clone().into_os_string(), own + 1),
+        None,
+        "a child of another process"
+    );
+    assert_eq!(start.made.entries(), [TOKEN]);
+    assert!(!start.taken());
+    assert_eq!(
+        claimed_by(place.clone().into_os_string(), own),
         Some(place.clone())
     );
     assert!(start.taken());
@@ -359,6 +269,13 @@ fn a_start_s_directory_holds_the_token_until_it_is_claimed_and_goes_on_drop() {
     let vanished = Start::of(&mut command, "A_START");
     fs::remove_dir_all(&vanished.place).expect("the directory is removed");
     assert!(!vanished.taken(), "a directory that is gone shows no claim");
+    let replaced = Start::of(&mut command, "A_START");
+    fs::remove_dir_all(&replaced.place).expect("the directory is removed");
+    fs::create_dir(&replaced.place).expect("a directory takes the path");
+    assert!(
+        !replaced.taken(),
+        "another directory at the path shows no claim"
+    );
 }
 
 #[test]
@@ -434,7 +351,7 @@ fn a_relative_directory_names_no_start_and_keeps_its_token() {
     assert_eq!(place.entries(), [TOKEN.to_owned(), own]);
     assert_eq!(claimed_by_id(place.0.clone()), Some(place.0.clone()));
     assert_eq!(
-        super::claimed(place.0.clone().into_os_string()),
+        claimed_by(place.0.clone().into_os_string(), std::process::id()),
         Some(place.0.clone())
     );
 }
@@ -550,6 +467,53 @@ fn a_start_needs_no_usable_temporary_directory() {
     let ran = without_token_with(TWICE, &[TWICE_AT], &[("TMPDIR", missing)]);
     let stdout = ran.passed();
     assert!(stdout.contains(TWICE_RAN), "{}", ran.shown);
+}
+
+const KIN: &str = "restart::run::a_start_is_claimed_by_a_child_of_its_starter_alone";
+const KIN_AT: &str = "KESTRIKE_TOOLS_KIN";
+const KIN_ASKS: &str = "KESTRIKE_TOOLS_KIN_ASKS";
+
+/// A shell that replaces itself with the test executable keeps this process as the asker's parent.
+/// A shell that starts the test executable as its own child is the asker's parent instead.
+#[test]
+fn a_start_is_claimed_by_a_child_of_its_starter_alone() {
+    if std::env::var_os(KIN_ASKS).is_some() {
+        let answer = match started_again(KIN_AT) {
+            Some(_) => "claimed",
+            None => "refused",
+        };
+        println!("the asker {answer} the start");
+        return;
+    }
+    for (script, answer) in [
+        ("exec \"$0\" \"$@\"", "claimed"),
+        ("\"$0\" \"$@\"; exit $?", "refused"),
+    ] {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", script])
+            .arg(std::env::current_exe().expect("the test executable"))
+            .args(["--exact", KIN, "--nocapture", "--test-threads", "1"])
+            .env(KIN_ASKS, "1");
+        let start = Start::of(&mut command, KIN_AT);
+        let output = bounded(command, LIMIT);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let shown = format!(
+            "{script}: {}\n{stdout}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{shown}");
+        assert!(stdout.contains("1 passed"), "{shown}");
+        assert!(
+            stdout.contains(&format!("the asker {answer} the start\n")),
+            "{shown}"
+        );
+        let claimed = answer == "claimed";
+        assert_eq!(start.taken(), claimed, "{shown}");
+        let stands: &[&str] = if claimed { &[] } else { &[TOKEN] };
+        assert_eq!(start.made.entries(), stands, "{shown}");
+    }
 }
 
 const CHAIN: &str = "restart::run::a_chain_of_starts_that_claim_nothing_ends_at_the_bound";
@@ -698,46 +662,6 @@ fn a_bounded_start_is_refused_where_the_kernel_reaps_the_child() {
         assert!(output.status.success(), "{shown}");
         assert!(stdout.contains("1 passed"), "{shown}");
         assert!(start.taken(), "{shown}");
-    }
-}
-
-#[test]
-fn a_child_past_its_limit_is_killed_with_its_group_and_named() {
-    let tag = format!("600.5{}", std::process::id());
-    let mut command = Command::new("/bin/sh");
-    command.args(["-c", "/usr/bin/sleep \"$1\" & wait", "sh", &tag]);
-    let limit = Duration::from_millis(500);
-    let payload =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bounded(command, limit)))
-            .expect_err("the child runs past its limit");
-    let message = payload
-        .downcast_ref::<String>()
-        .expect("the panic carries a formatted message");
-    assert!(message.starts_with("\"/bin/sh\" \"-c\""), "{message}");
-    assert!(
-        message.ends_with(" ran past 500ms; kill 0, wait Ok(ExitStatus(unix_wait_status(9)))"),
-        "{message}"
-    );
-    let needle = format!("sleep\0{tag}\0");
-    let runs = || {
-        fs::read_dir("/proc")
-            .expect("procfs is mounted")
-            .filter_map(Result::ok)
-            .any(|entry| {
-                fs::read(entry.path().join("cmdline")).is_ok_and(|cmdline| {
-                    cmdline
-                        .windows(needle.len())
-                        .any(|window| window == needle.as_bytes())
-                })
-            })
-    };
-    let begun = std::time::Instant::now();
-    while runs() {
-        assert!(
-            begun.elapsed() < Duration::from_secs(30),
-            "the sleeper of the killed group ends"
-        );
-        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

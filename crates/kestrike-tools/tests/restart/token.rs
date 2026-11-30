@@ -1,12 +1,18 @@
 //! A single-use token file identifies the child test process.
 //!
-//! The parent creates the token in a directory of its own and names that directory in the child's
-//! environment. The child removes the token. A process that finds no token runs the case's own rows.
+//! The parent creates the token in a directory of its own, writes its own process id into it, and
+//! names that directory in the child's environment. A process removes the token, and so claims the
+//! start, only where the token holds the id of that process's parent. A process that finds no token
+//! it can claim runs the case's own rows.
+//!
+//! The parent writes its own ID before starting the child. If two children of the same parent
+//! share the directory, the start belongs to whichever child removes the token first.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -15,7 +21,8 @@ pub(crate) const TOKEN: &str = "started-again";
 #[cfg(target_os = "linux")]
 pub(crate) const DEEPEST: u32 = 8;
 
-/// Creates the token file in `place`. The child started next claims the start by removing it.
+/// Creates the token file in `place` and writes this process's id into it. A child of this process
+/// claims the start by removing the token.
 ///
 /// # Panics
 ///
@@ -31,7 +38,32 @@ pub(crate) fn expect_child(place: &Path) {
     #[cfg(target_os = "linux")]
     bound_the_chain();
     let token = place.join(TOKEN);
-    File::create_new(&token).unwrap_or_else(|error| panic!("{}: {error}", token.display()));
+    File::create_new(&token)
+        .and_then(|mut file| write!(file, "{}", std::process::id()))
+        .unwrap_or_else(|error| panic!("{}: {error}", token.display()));
+}
+
+/// `Own` holds a start's directory open. While it is held, the directory keeps its device and
+/// inode numbers, so a directory made at the same path once the first was removed has other
+/// numbers.
+pub(crate) struct Own(File);
+
+impl Own {
+    /// # Panics
+    ///
+    /// `place` cannot be opened.
+    pub(crate) fn of(place: &Path) -> Self {
+        Self(File::open(place).unwrap_or_else(|error| panic!("{}: {error}", place.display())))
+    }
+
+    /// Returns `true` where `place` names a directory with the device and inode numbers of the
+    /// held one. `stands_at` returns `false` for a symbolic link at `place`.
+    pub(crate) fn stands_at(&self, place: &Path) -> bool {
+        let own = self.0.metadata().expect("an open directory has a status");
+        fs::symlink_metadata(place).is_ok_and(|found| {
+            found.is_dir() && found.dev() == own.dev() && found.ino() == own.ino()
+        })
+    }
 }
 
 /// An existing token in `place` marks an unclaimed start. Removing the token claims that start.
@@ -68,27 +100,43 @@ pub(crate) fn answered(
     answer
 }
 
-/// Returns the directory `variable` names when this process removed the parent's token from it.
-/// Returns `None` when `variable` is unset or the directory holds no token.
+/// Returns the directory `variable` names when this process removed its parent's token from it.
+/// On the first call for `variable`, `started_again` returns `None` if `variable` is unset or the
+/// directory lacks a token matching the parent's ID.
 /// The process caches its first result for each `variable`, including `None`.
 ///
 /// # Panics
 ///
-/// `started_again` panics where an entry at the token's name cannot be removed.
+/// `started_again` panics where [`claimed`] does.
 pub(crate) fn started_again(variable: &str) -> Option<PathBuf> {
     answered(false, variable, || claimed(std::env::var_os(variable)?))
 }
 
-/// A relative `place` yields `None` and leaves the token untouched.
-/// An absolute `place` yields `Some` only when this call removes the token file from it.
+pub(crate) fn claimed(place: OsString) -> Option<PathBuf> {
+    claimed_by(place, std::os::unix::process::parent_id())
+}
+
+/// A relative `place` yields `None` and leaves the token untouched, and so does a token that holds
+/// another id than `parent`. An absolute `place` yields `Some` only when this call removes from it
+/// a token file that holds `parent`.
 ///
 /// # Panics
 ///
-/// For an absolute `place`, `claimed` panics if `remove_file` returns an error other than one `absent`
-/// recognizes.
-pub(crate) fn claimed(place: OsString) -> Option<PathBuf> {
+/// For an absolute `place`, `claimed_by` panics if the read of the token or `remove_file` returns
+/// an error other than one `absent` recognizes.
+pub(crate) fn claimed_by(place: OsString, parent: u32) -> Option<PathBuf> {
     let place = PathBuf::from(place);
-    (place.is_absolute() && removed(&place.join(TOKEN))).then_some(place)
+    let token = place.join(TOKEN);
+    (place.is_absolute() && made_by(&token, parent) && removed(&token)).then_some(place)
+}
+
+/// Returns `true` where the file `token` holds the decimal process id `starter` and nothing else.
+fn made_by(token: &Path, starter: u32) -> bool {
+    match fs::read_to_string(token) {
+        Ok(written) => written.parse() == Ok(starter),
+        Err(error) if absent(&error) => false,
+        Err(error) => panic!("{} stands and cannot be read: {error}", token.display()),
+    }
 }
 
 /// Returns `true` if the call removes `token` and `false` if `token` is absent.

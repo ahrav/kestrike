@@ -1,6 +1,9 @@
 //! The library's unit tests start their own test executable again through [`Start`].
 
 #[cfg(target_os = "linux")]
+#[path = "../../tests/restart/bounded.rs"]
+mod bounded;
+#[cfg(target_os = "linux")]
 mod guard;
 #[cfg(target_os = "linux")]
 #[path = "../../tests/restart/ran.rs"]
@@ -14,7 +17,7 @@ use std::process::Command;
 #[cfg(target_os = "linux")]
 pub(crate) use guard::{role_needs_its_token, runs_its_own_rows};
 pub(crate) use token::started_again;
-use token::{expect_child, unclaimed};
+use token::{Own, expect_child, unclaimed};
 
 use crate::paths::tests::Scratch;
 
@@ -24,16 +27,19 @@ use crate::paths::tests::Scratch;
 pub(crate) struct Start {
     variable: String,
     made: Scratch,
+    own: Own,
 }
 
 impl Start {
     /// The caller passes [`Start::place`] to the child under the name `variable`.
     pub(crate) fn new(variable: &str) -> Self {
         let made = Scratch::new("start");
+        let own = Own::of(&made.0);
         expect_child(&made.0);
         Self {
             variable: variable.to_owned(),
             made,
+            own,
         }
     }
 
@@ -48,7 +54,7 @@ impl Start {
     }
 
     pub(crate) fn taken(&self) -> bool {
-        self.made.0.is_dir() && !unclaimed(&self.made.0)
+        self.own.stands_at(&self.made.0) && !unclaimed(&self.made.0)
     }
 
     /// With `--nocapture`, [`claimed_line`] confirms that a process claimed the start.
@@ -87,14 +93,26 @@ fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
     assert!(!start.taken());
     let unclaimed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| start.expect_taken()));
     assert!(unclaimed.is_err(), "an unclaimed start fails the case");
+    let own = std::process::id();
     assert_eq!(
         token::claimed(place.clone().into_os_string()),
+        None,
+        "the starter is no child of its own"
+    );
+    assert_eq!(
+        token::claimed_by(place.clone().into_os_string(), own + 1),
+        None,
+        "a child of another process"
+    );
+    assert!(!start.taken());
+    assert_eq!(
+        token::claimed_by(place.clone().into_os_string(), own),
         Some(place.clone())
     );
     assert!(start.taken());
     start.expect_taken();
     assert_eq!(
-        token::claimed(place.clone().into_os_string()),
+        token::claimed_by(place.clone().into_os_string(), own),
         None,
         "the token names one start"
     );
@@ -109,4 +127,11 @@ fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
     let vanished = Start::new("A_UNIT_START");
     std::fs::remove_dir_all(vanished.place()).expect("the directory is removed");
     assert!(!vanished.taken(), "a directory that is gone shows no claim");
+    let replaced = Start::new("A_UNIT_START");
+    std::fs::remove_dir_all(replaced.place()).expect("the directory is removed");
+    std::fs::create_dir(replaced.place()).expect("a directory takes the path");
+    assert!(
+        !replaced.taken(),
+        "another directory at the path shows no claim"
+    );
 }
