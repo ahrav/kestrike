@@ -6098,8 +6098,9 @@ fn a_refused_rerun_whose_role_read_fails_under_another_owners_record_runs_again_
 /// while the boot owner holds the cell, so the standby's next period reads the restart role and ends
 /// `Rerun(RoleChanged)`: the host log lists the role change, and the next incarnation is queued from that round with
 /// no loss before it. When the process is already queued after a loss, the period queues nothing: the entry keeps
-/// its round and its loss, and the host log lists no role change. Either way the period that ended the process ends
-/// the `Standby` status it published.
+/// its round and its loss, and the host log lists no role change. The period runs one round after the round an
+/// earlier entry names, so a kept entry reads the round before its period's. Either way the period that ended the
+/// process ends the `Standby` status it published.
 #[test]
 fn a_wait_that_reads_its_host_owner_queues_one_next_incarnation_and_keeps_an_earlier_one() {
     let waited = |queued: bool| {
@@ -6122,6 +6123,7 @@ fn a_wait_that_reads_its_host_owner_queues_one_next_incarnation_and_keeps_an_ear
         if queued {
             fleet.refused.insert((at, member), earlier);
         }
+        fleet.round += 1;
         fleet.standby_waits();
         let changed = super::owners::WaitExit {
             round: fleet.round - fleet.host_start,
@@ -6141,7 +6143,7 @@ fn a_wait_that_reads_its_host_owner_queues_one_next_incarnation_and_keeps_an_ear
         (Some((round, false)), Some(round), 1)
     );
     let (entry, start, listed, round) = waited(true);
-    assert_eq!((entry, start, listed), (Some((round, true)), None, 0));
+    assert_eq!((entry, start, listed), (Some((round - 1, true)), None, 0));
 }
 
 /// The host log lists a dropped target for a view period that finds both waiting processes on a shard, and for no
