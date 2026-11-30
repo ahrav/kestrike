@@ -46,11 +46,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Range;
-use std::sync::LazyLock;
 
-use regex::Regex;
-
-use crate::classes::{SPACE, WORD, compiled};
 use crate::production_text::analyzed;
 use crate::rust_text::{Lexeme, lexemes};
 use crate::rust_tokens::{self, Bracket, Entry, Kind as Token, Refusal, Tokens};
@@ -233,12 +229,6 @@ const KEYWORDS: [&str; 48] = [
     "virtual", "yield", "try", "gen",
 ];
 
-pub(super) static MACRO: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(&format!(
-        r"(?:macro_rules{SPACE}*!{SPACE}*(?:r#)?{WORD}+|{WORD}+{SPACE}*!){SPACE}*[(\[{{]"
-    ))
-});
-
 #[derive(Clone, Copy)]
 struct View<'t> {
     source: &'t str,
@@ -253,28 +243,6 @@ pub fn line_of(text: &str, offset: usize) -> usize {
         .filter(|&&byte| byte == b'\n')
         .count()
         + 1
-}
-
-/// The offset past the bracket that closes the one at `start`, or the end of `text`.
-pub(super) fn call_end(text: &str, start: usize) -> usize {
-    closed_end(text, start).unwrap_or(text.len())
-}
-
-/// The offset past the bracket that closes the one at `start`, `None` where `text` ends with that
-/// bracket open.
-pub(super) fn closed_end(text: &str, start: usize) -> Option<usize> {
-    let mut depth = 0_isize;
-    for (index, c) in text[start..].char_indices() {
-        match c {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth -= 1,
-            _ => {}
-        }
-        if depth == 0 {
-            return Some(start + index + c.len_utf8());
-        }
-    }
-    None
 }
 
 /// The offset of the innermost bracket open at `offset`.
