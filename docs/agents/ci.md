@@ -886,8 +886,10 @@ naming both verdicts. The launcher builds the tool for that rerun alone, from
 the checkout's sources, in the directory DIR inside the rerun's own, as
 [a fresh build](tools.md#a-fresh-build) states, so the rerun runs the judge of
 the checked checkout and no binary an earlier build left; a cold build counts
-in the rerun's time. The rerun starts that child without `BASH_ENV`, so the
-shell that runs the launcher reads no startup file. The rerun reads its
+in the rerun's time. The rerun starts that child without `BASH_ENV` and
+without `SHELLOPTS`, so the shell that runs the launcher reads no startup file
+and writes no trace of its commands to the standard error the refusal is read
+from. The rerun reads its
 child's wait status itself: a status
 that another handler took or the process discarded leaves the record
 unconfirmed. It admits the tool's record only at the exit the record's verdict
@@ -967,10 +969,11 @@ Exit 2 acknowledges no record of this run, and an entry at FILE after it is
 no judged record: one that stood before the run, one another writer made
 during it (the message says it appeared), or this run's record whose removal
 after a failed directory sync is not known to be durable, or whose link
-returned an error that the tool could not read from the two names (in both
+returned an error behind which the tool could not compare FILE's name with the
+file it wrote (in both
 the message says it may stand). These statements assume a local file system
-with POSIX file and directory sync: the look behind a link error tells the two
-names apart by device and inode number and reads an absent name as the
+with POSIX file and directory sync: the look behind a link error tells files
+apart by device and inode number and reads an absent name as the
 directory serves it. A staging run, the
 simulated rehearsal and the stop controller write the one layout below; every
 file is a regular file of at most 64 MiB holding JSON or JSON lines with
@@ -1057,16 +1060,20 @@ line feed. The reason ends in `; no record written` except in two cases, in
 each of which this run's record may stand at FILE: the record was linked at
 FILE, the directory sync failed and the record's removal is not known to be
 durable; or the link to FILE's name returned an error and the tool could not
-compare the two names, so the link's outcome is not known.
+compare FILE's name with the file it wrote, so the link's outcome is not known.
 The tool publishes the record as a new file of a random name in FILE's
 directory, synced, then linked to FILE's name, which fails where an entry
 stands there, and the directory synced. Behind an error of that link the tool
-reads both names once in the directory it holds open, with no link followed:
-where both are one file the link was made and the publication goes on; where
+reads FILE's name once in the directory it holds open, with no link followed,
+and compares it with the device and inode number it read from the file it
+wrote while that file was open:
+where they are equal the link was made and the publication goes on; where
 FILE's name is absent the run ends with the error's line, which for the error
 "the name exists" is the line of an entry that appeared; where another file
 stands there it is left as it stands, and the run ends with the line of an
-entry that appeared. Three arguments serve
+entry that appeared. The look tells files apart by device and inode number, so
+on a network file system whose client folds inode numbers or serves a name
+from its cache it can read another writer's file as this run's record. Three arguments serve
 `scripts/readiness.py`, which starts the tool for its rerun, and change
 nothing of the judgment: `--catalog CATALOG`
 and `--profiles PROFILES` name the game-day catalog and the fault-injection

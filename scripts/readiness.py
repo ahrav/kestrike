@@ -402,6 +402,7 @@ import json
 import os
 import posixpath
 import re
+import selectors
 import shutil
 import signal
 import stat
@@ -2527,7 +2528,8 @@ def rerun(evidence, catalog, fis):
     `gameday-judge: ` to its end: a name the tool quotes can hold a line feed, and the one line the tool writes
     ahead of that line, the usage line of a refused command line, quotes no name, so no name moves the refusal's
     start. The rerun starts GAMEDAY_COMMAND
-    with no standard input, no BASH_ENV and no deadline and reads the child's
+    with no standard input, no deadline and neither BASH_ENV nor SHELLOPTS of this process, so the launcher's shell
+    reads no startup file and traces no argument onto standard error, and reads the child's
     wait status itself: a wait that finds no child gives {missing: reason, image_sha256: None}. The launcher builds the
     tool for this call alone, in a directory inside the scratch directory of mode 0700 that this call makes under the
     checkout's `target` and removes; the catalog, the profiles and the tool's record stand there as well.
@@ -2562,7 +2564,8 @@ def rerun(evidence, catalog, fis):
                                       f"--record={written}", f"--catalog={named['catalog']}",
                                       f"--profiles={named['profiles']}", "--identity"),
                                      stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                     env={name: value for name, value in os.environ.items() if name != "BASH_ENV"})
+                                     env={name: value for name, value in os.environ.items()
+                                          if name not in ("BASH_ENV", "SHELLOPTS")})
             if (code := exit_code(child)) is None:
                 return {"missing": "the game-day judge's exit status was lost, so no rerun confirms the record",
                         "image_sha256": None}
@@ -3292,23 +3295,43 @@ def checkout_commit(lane):
         raise Refusal(f"the checkout's commit cannot be read: {error}") from error
 
 
+def drained(*pipes):
+    """The bytes of each of the open `pipes` to its end, each read as it has bytes ready, so a child that fills one
+    pipe while another is read goes on."""
+    held = {pipe: bytearray() for pipe in pipes}
+    with selectors.DefaultSelector() as ready:
+        for pipe in pipes:
+            ready.register(pipe, selectors.EVENT_READ)
+        while ready.get_map():
+            for key, _ in ready.select():
+                if chunk := os.read(key.fd, 1 << 16):
+                    held[key.fileobj] += chunk
+                else:
+                    ready.unregister(key.fileobj)
+    return [bytes(held[pipe]) for pipe in pipes]
+
+
 def modified_files(root=ROOT):
     """The tracked files of the checkout at `root` that git does not show to hold their commit's bytes: each one that
     differs from the commit in the working tree or in the index, and each one an index flag (assume-unchanged or
     skip-worktree) leaves out of that comparison. Untracked files are left out. A Refusal when git cannot read the
-    checkout or the exit status of a git child is lost."""
+    checkout or the exit status of a git child is lost. Git's two streams are read through pipes to their ends, then
+    its exit status, and the streams are decoded behind a status that was read."""
     def git(*args):
         try:
-            with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
-                code = exit_code(subprocess.Popen(["git", "--no-optional-locks", "-C", str(root), *args], stdout=out,
-                                                  stderr=err))
-                if code is None:
-                    raise Refusal(f"the checkout's state cannot be read: the exit status of git {args[0]} was lost")
-                out.seek(0)
-                err.seek(0)
-                printed, said = out.read(), err.read()
+            with subprocess.Popen(["git", "--no-optional-locks", "-C", str(root), *args], stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as child:
+                try:
+                    streams = drained(child.stdout, child.stderr)
+                except BaseException:
+                    child.kill()
+                    raise
+                code = exit_code(child)
         except OSError as error:
             raise Refusal(f"the checkout's state cannot be read: {error}") from error
+        if code is None:
+            raise Refusal(f"the checkout's state cannot be read: the exit status of git {args[0]} was lost")
+        printed, said = (io.TextIOWrapper(io.BytesIO(stream)).read() for stream in streams)
         if code != 0:
             raise Refusal(f"the checkout's state cannot be read: git {args[0]} exited {code}: {said.strip()}")
         return printed

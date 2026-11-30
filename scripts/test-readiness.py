@@ -6399,6 +6399,27 @@ class Admission(unittest.TestCase):
         self.assertFalse(ran)
         self.assertEqual((control.returncode, control.stdout, mark.exists()), (2, f"sha256 {image}\n".encode(), True))
 
+    def test_a_trace_of_the_launchers_shell_does_not_reach_the_refusal(self):
+        """A stand-in judge that bash runs, which passes its arguments to a command, as the launcher passes them to
+        the tool, and writes one refusal, under an exported SHELLOPTS of xtrace and an evidence directory whose name
+        holds a line feed and then the tool's prefix. The rerun's child takes no SHELLOPTS, so the refusal is the
+        stand-in's own line; the control starts the same command with this process's environment, and the shell's
+        trace of that argument puts a line with the prefix ahead of the stand-in's."""
+        evidence = self.root / "evidence\ngameday-judge: traced"
+        evidence.mkdir()
+        with self.stand_in(': "$@"\necho \'gameday-judge: the tool refuses; no record written\' >&2\nexit 2\n',
+                           shell="bash"), \
+                mock.patch.dict(os.environ, {"SHELLOPTS": "xtrace"}):
+            again = rd.rerun(str(evidence), LIVE["gamedays"], LIVE["fis"])
+            control = subprocess.run((*rd.GAMEDAY_COMMAND, f"--evidence={evidence}"), stdin=subprocess.DEVNULL,
+                                     capture_output=True, text=True, check=False)
+        self.assertEqual(again, {"missing": f"the game-day judge refuses the evidence directory {str(evidence)!r}: "
+                                            "the tool refuses", "image_sha256": None})
+        first = rd.REFUSAL_START.search(control.stderr)
+        self.assertEqual(control.returncode, 2, control.stderr)
+        self.assertTrue(first and control.stderr[first.start():].startswith("gameday-judge: traced"), control.stderr)
+        self.assertIn("\ngameday-judge: the tool refuses; no record written\n", control.stderr[first.start():])
+
     def test_a_rerun_starts_the_binary_of_its_own_build_and_not_the_one_under_target_tools(self):
         """A copy of the launcher in a scratch tree, with stand-ins for rustup, Cargo and rustc. The stand-in Cargo
         leaves a binary that stands in its target directory, as Cargo leaves one whose sources carry older times. The
@@ -7192,9 +7213,11 @@ class Command(unittest.TestCase):
                              "status was lost")
 
     def test_a_wait_that_raises_ends_the_git_child_before_the_error_goes_on(self):
+        """A stand-in git that closes its two streams and sleeps. An interrupt of the wait for it, and an interrupt of
+        the read of its streams, each end the child before the interrupt goes on."""
         with tempfile.TemporaryDirectory(prefix="readiness-") as temp:
             stand_in = Path(temp) / "git"
-            stand_in.write_text(f"#!/bin/sh\nexec {shutil.which('sleep')} 600\n")
+            stand_in.write_text(f"#!/bin/sh\nexec {shutil.which('sleep')} 600 >/dev/null 2>&1\n")
             stand_in.chmod(0o755)
             started, calls, real_popen, real_wait = [], [], subprocess.Popen, os.waitpid
 
@@ -7215,11 +7238,42 @@ class Command(unittest.TestCase):
                     rd.modified_files(Path(temp))
                 child, = started
                 self.assertEqual((calls[0], child.returncode), (child.pid, -signal.SIGKILL))
+                with mock.patch.dict(os.environ, {"PATH": f"{temp}:{os.environ['PATH']}"}), \
+                        mock.patch.object(subprocess, "Popen", popen), \
+                        mock.patch.object(rd, "drained", side_effect=KeyboardInterrupt), \
+                        self.assertRaises(KeyboardInterrupt):
+                    rd.modified_files(Path(temp))
+                self.assertEqual([child.returncode for child in started], [-signal.SIGKILL] * 2)
             finally:
                 for child in started:
                     if child.returncode is None:
                         child.kill()
                         child.wait()
+
+    def test_a_checkout_is_read_under_a_file_size_limit_of_zero_bytes(self):
+        """A child of this case loads the script, sets the size limit of the files it and its children write to zero
+        bytes and reads a checkout: git's listing reaches it through pipes, so a clean checkout reads as clean, and
+        the same checkout with an edited file names that file."""
+        script = ("import importlib.util, json, resource, sys\nfrom pathlib import Path\n"
+                  "spec = importlib.util.spec_from_file_location('readiness', sys.argv[1])\n"
+                  "rd = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(rd)\n"
+                  "resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))\n"
+                  "print(json.dumps(rd.modified_files(Path(sys.argv[2]))))\n")
+        with tempfile.TemporaryDirectory(prefix="readiness-") as temp:
+            tracked = Path(temp) / "tracked.txt"
+            tracked.write_text("committed\n")
+            for args in (("init", "--quiet"), ("add", "tracked.txt"), ("commit", "--quiet", "-m", "one")):
+                subprocess.run(["git", "-C", temp, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                               capture_output=True, check=True)
+
+            def limited():
+                child = subprocess.run([sys.executable, "-c", script, str(ROOT / "scripts/readiness.py"), temp],
+                                       stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+                return child.returncode, child.stdout, child.stderr
+
+            self.assertEqual(limited(), (0, "[]\n", ""))
+            tracked.write_text("edited\n")
+            self.assertEqual(limited(), (0, '["tracked.txt"]\n', ""))
 
     def test_judge_refuses_a_checkout_at_another_commit_than_the_inputs_revision(self):
         with tempfile.TemporaryDirectory(prefix="readiness-") as temp:
