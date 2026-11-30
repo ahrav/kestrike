@@ -11,13 +11,17 @@ use std::os::unix::fs::DirBuilderExt;
 use std::sync::LazyLock;
 
 use super::judge;
+pub(crate) use super::repeat_support::text as recorded_text;
 use super::repeat_support::{
     MANIFEST, REVISION, Run, Written, campaign, object, stand_in, string, write_run,
 };
 use crate::hit_gate::render;
+pub(crate) use crate::hit_gate::run_support::{
+    as_object_mut as object_of, at_mut as member_mut, integer_value as whole,
+};
 use crate::hit_gate::test_support::DIGEST;
 use crate::hit_gate::{Kind, Refusal};
-use crate::json::{self, Integer, Object, Value};
+use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
 use crate::text::Text;
@@ -41,38 +45,14 @@ pub(crate) fn row(key: &str) -> &'static Value {
     .unwrap_or_else(|| panic!("the recorded document holds the row {key}"))
 }
 
-pub(crate) fn recorded_text(value: &Value) -> &str {
-    match value {
-        Value::String(text) => text.to_str().expect("a recorded text is UTF-8"),
-        other => panic!("a recorded text, not {other:?}"),
-    }
-}
-
 pub(crate) fn judge_sha256() -> Text {
     Text::from(recorded_text(
         member(&RECORDED, "judge_sha256").expect("the document names its judge digest"),
     ))
 }
 
-pub(crate) fn whole(value: u64) -> Value {
-    Value::Integer(Integer::from(value))
-}
-
 pub(crate) fn strings(texts: &[&str]) -> Value {
     Value::Array(texts.iter().map(|text| string(text)).collect())
-}
-
-pub(crate) fn object_of(value: &mut Value) -> &mut Object {
-    match value {
-        Value::Object(object) => object,
-        other => panic!("an object, not {other:?}"),
-    }
-}
-
-pub(crate) fn member_mut<'a>(value: &'a mut Value, key: &str) -> &'a mut Value {
-    object_of(value)
-        .get_mut(key)
-        .unwrap_or_else(|| panic!("the value holds {key}"))
 }
 
 /// `safety` uses `campaign(package)` as its `kestrike-campaign` tag value and lists `standing` as its
@@ -201,7 +181,8 @@ fn adopted(receipt: &mut Value, recorded: &Value) {
         };
         let agrees = MARKERS.iter().any(|marker| {
             found.find(marker).is_some_and(|at| {
-                wanted.get(..at + marker.len()) == Some(&found[..at + marker.len()])
+                let head = at + marker.len();
+                head < found.len() && wanted.get(..head) == Some(&found[..head])
             })
         });
         if agrees {
@@ -229,6 +210,7 @@ pub(crate) struct Campaigns {
     serial: usize,
     name: String,
     call: usize,
+    campaign_sha256: Option<Text>,
 }
 
 impl Campaigns {
@@ -238,7 +220,16 @@ impl Campaigns {
             serial: 0,
             name: name.to_owned(),
             call: 0,
+            campaign_sha256: None,
         }
+    }
+
+    pub(crate) fn with_campaign_sha256(&mut self, digest: Option<&str>) {
+        self.campaign_sha256 = digest.map(Text::from);
+    }
+
+    fn key(&self) -> String {
+        format!("{}/{}", self.name, self.call)
     }
 
     pub(crate) fn directory(&self) -> String {
@@ -266,7 +257,7 @@ impl Campaigns {
     }
 
     fn outcome(&mut self, document: &Value, campaign: &Value) -> (String, Result<Value, Refusal>) {
-        let key = format!("{}/{}", self.name, self.call);
+        let key = self.key();
         self.call += 1;
         let digest = Text::from(DIGEST);
         let outcome = judge(
@@ -274,10 +265,22 @@ impl Campaigns {
             &digest,
             campaign,
             &stand_in,
-            None,
+            self.campaign_sha256.as_ref(),
             &judge_sha256(),
         );
         (key, outcome)
+    }
+
+    fn receipt_and_row(
+        &mut self,
+        document: &Value,
+        campaign: &Value,
+    ) -> (String, Value, &'static Value) {
+        let (key, outcome) = self.outcome(document, campaign);
+        let receipt = outcome.unwrap_or_else(|refusal| panic!("{key}: {refusal:?}"));
+        let recorded = member(row(&key), "receipt")
+            .unwrap_or_else(|| panic!("{key}: the script returns {:?}", row(&key)));
+        (key, receipt, recorded)
     }
 
     pub(crate) fn judged_as(
@@ -286,10 +289,7 @@ impl Campaigns {
         campaign: &Value,
         difference: fn(&mut Value),
     ) -> Value {
-        let (key, outcome) = self.outcome(document, campaign);
-        let receipt = outcome.unwrap_or_else(|refusal| panic!("{key}: {refusal:?}"));
-        let recorded = member(row(&key), "receipt")
-            .unwrap_or_else(|| panic!("{key}: the script returns {:?}", row(&key)));
+        let (key, receipt, recorded) = self.receipt_and_row(document, campaign);
         let mut found = scrubbed(&receipt, &self.directory());
         difference(&mut found);
         adopted(&mut found, recorded);
@@ -305,8 +305,7 @@ impl Campaigns {
     }
 
     pub(crate) fn agreed(&mut self, document: &Value, campaign: &Value) -> Result<Value, Refusal> {
-        let key = format!("{}/{}", self.name, self.call);
-        let recorded = row(&key);
+        let recorded = row(&self.key());
         if member(recorded, "refused").is_some() {
             Err(self.refused(document, campaign))
         } else if member(recorded, "fault").is_some() {
@@ -321,10 +320,7 @@ impl Campaigns {
         document: &Value,
         campaign: &Value,
     ) -> (Value, &'static Value) {
-        let (key, outcome) = self.outcome(document, campaign);
-        let receipt = outcome.unwrap_or_else(|refusal| panic!("{key}: {refusal:?}"));
-        let recorded = member(row(&key), "receipt")
-            .unwrap_or_else(|| panic!("{key}: the script returns {:?}", row(&key)));
+        let (_, receipt, recorded) = self.receipt_and_row(document, campaign);
         (scrubbed(&receipt, &self.directory()), recorded)
     }
 
@@ -355,7 +351,7 @@ impl Campaigns {
     }
 
     pub(crate) fn finished(&self) {
-        let next = format!("{}/{}", self.name, self.call);
+        let next = self.key();
         let rows = member(&RECORDED, "rows").expect("the document holds rows");
         assert!(member(rows, &next).is_none(), "{next} stands unjudged");
         assert!(self.call > 0, "{} judged no campaign", self.name);

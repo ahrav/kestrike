@@ -39,16 +39,15 @@ fn string(text: &str) -> Value {
 /// An object holds each key once, so equal counts with every key among `keys` give equal key sets.
 fn exactly<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Object> {
     match value {
-        Value::Object(object)
-            if object.len() == keys.len()
-                && object
-                    .iter()
-                    .all(|(key, _)| keys.iter().any(|name| *key == *name)) =>
-        {
-            Some(object)
-        }
+        Value::Object(object) if object.len() == keys.len() && within(object, keys) => Some(object),
         _ => None,
     }
+}
+
+fn within(object: &Object, keys: &[&str]) -> bool {
+    object
+        .iter()
+        .all(|(key, _)| keys.iter().any(|name| *key == *name))
 }
 
 /// `campaign_id` is `package-` and the first 16 lower-case hexadecimal digits of the SHA-256 of
@@ -110,6 +109,7 @@ struct Campaign<'a> {
     name: &'a Text,
     revision: &'a Text,
     runs: Vec<Run<'a>>,
+    ran: Integer,
     stopped: Option<Stop<'a>>,
 }
 
@@ -145,11 +145,7 @@ fn stop_of(value: &Value) -> Option<Stop<'_>> {
 /// members, the revision, the count of runs, each run and the stop.
 fn shaped<'a>(campaign: &'a Value, packages: &Object) -> Result<Campaign<'a>, Refusal> {
     let named = match campaign {
-        Value::Object(whole)
-            if whole
-                .iter()
-                .all(|(key, _)| CAMPAIGN_KEYS.iter().any(|name| *key == *name)) =>
-        {
+        Value::Object(whole) if within(whole, &CAMPAIGN_KEYS) => {
             match (
                 got(whole, "campaign"),
                 got(whole, "package"),
@@ -174,7 +170,8 @@ fn shaped<'a>(campaign: &'a Value, packages: &Object) -> Result<Campaign<'a>, Re
         Value::String(revision) if COMMIT.fullmatch(revision) => revision,
         _ => return Err(refused("the campaign names no 40-hex revision")),
     };
-    if runs.len() as u64 > MAX_REPEATS {
+    let ran = Integer::from(runs.len());
+    if ran > *HIGHEST {
         return Err(refused(format!(
             "the campaign lists {} runs, more than the {MAX_REPEATS} repeats a package may declare",
             runs.len()
@@ -195,12 +192,9 @@ fn shaped<'a>(campaign: &'a Value, packages: &Object) -> Result<Campaign<'a>, Re
         name,
         revision,
         runs,
+        ran,
         stopped,
     })
-}
-
-fn counted(count: usize) -> Integer {
-    Integer::from(u64::try_from(count).expect("a shaped campaign lists at most MAX_REPEATS runs"))
 }
 
 struct Tally {
@@ -306,6 +300,76 @@ fn texts(values: &[Text]) -> Value {
     Value::Array(values.iter().cloned().map(Value::String).collect())
 }
 
+fn campaign_reasons(
+    campaign: &Campaign<'_>,
+    expected: &Text,
+    interface: &Object,
+    interface_path: &str,
+) -> Result<Vec<Text>, Refusal> {
+    let mut reasons = Vec::new();
+    if *campaign.id != *expected {
+        reasons.push(text!(
+            "the campaign id is not ",
+            expected,
+            ", the one campaign of this manifest, package and revision"
+        ));
+    }
+    let count = campaign.runs.len();
+    let in_order = (campaign.runs.iter().zip(1_u64..)).all(|(run, at)| *run.repeat == at.into());
+    if !in_order {
+        let listed = campaign.runs.iter();
+        let repeats = Value::Array(
+            listed
+                .map(|run| Value::Integer(run.repeat.clone()))
+                .collect(),
+        );
+        reasons.push(text!(
+            "the runs are repeats ",
+            python::repr(&repeats),
+            ", not 1 to ",
+            count,
+            " in order, each once"
+        ));
+    }
+    if let Some(stop) = &campaign.stopped {
+        reasons.push(text!(
+            "the campaign stopped at repeat ",
+            stop.repeat,
+            ": ",
+            python::str_of(stop.reason)
+        ));
+        let roster = member(interface, "stop", interface_path)?;
+        let on_roster = python::iterated(roster)
+            .is_some_and(|names| names.iter().any(|name| python::equal(name, stop.reason)));
+        if !on_roster {
+            reasons.push(text!(
+                "the stop reason ",
+                python::repr(stop.reason),
+                " is not on the stop roster"
+            ));
+        }
+        if *stop.repeat != campaign.ran {
+            reasons.push(text!(
+                "the campaign stopped at repeat ",
+                stop.repeat,
+                " and ran ",
+                count
+            ));
+        }
+    }
+    let declared = member(interface, "repeats", interface_path)?;
+    let ran = Value::Integer(campaign.ran.clone());
+    if *declared != Value::Null && !python::equal(declared, &ran) {
+        reasons.push(text!(
+            "the campaign ran ",
+            count,
+            " repeats, not the declared ",
+            python::str_of(declared)
+        ));
+    }
+    Ok(reasons)
+}
+
 /// `judge` returns the receipt of `campaign` under the manifest `document` whose bytes have SHA-256
 /// `digest`, as a decoded object with `envelope` first and `verdict` last. It writes `digest`,
 /// `campaign_sha256` (`null` where it is `None`) and `judge_sha256` into the receipt as given. `judge`
@@ -348,80 +412,21 @@ pub fn judge(
     receipt.insert("open", texts(&open));
     receipt.insert("excluded", member(p, "excluded", PACKAGES)?.clone());
     receipt.insert("unrun", field("unrun")?);
+    // `Object::insert` replaces a held key's value at its place, so these three members keep their
+    // place in the receipt when the end of `judge` writes their values.
     receipt.insert("identity", Value::Null);
     receipt.insert("repeats", Value::Array(Vec::new()));
     receipt.insert("reasons", Value::Array(Vec::new()));
+    let expected = campaign_id(digest, campaign.name, campaign.revision)?;
     let mut tally = Tally {
-        reasons: Vec::new(),
+        reasons: campaign_reasons(&campaign, &expected, interface, &interface_path)?,
         bound: BTreeSet::new(),
         identity: None,
         digests: BTreeSet::new(),
         kinds: Default::default(),
     };
-    let reasons = &mut tally.reasons;
-    let expected = campaign_id(digest, campaign.name, campaign.revision)?;
-    if *campaign.id != expected {
-        reasons.push(text!(
-            "the campaign id is not ",
-            expected,
-            ", the one campaign of this manifest, package and revision"
-        ));
-    }
-    let count = campaign.runs.len();
-    let ran = counted(count);
-    let in_order = (campaign.runs.iter().zip(1_u64..)).all(|(run, at)| *run.repeat == at.into());
-    if !in_order {
-        let listed = campaign.runs.iter();
-        let repeats = Value::Array(
-            listed
-                .map(|run| Value::Integer(run.repeat.clone()))
-                .collect(),
-        );
-        reasons.push(text!(
-            "the runs are repeats ",
-            python::repr(&repeats),
-            ", not 1 to ",
-            count,
-            " in order, each once"
-        ));
-    }
-    if let Some(stop) = &campaign.stopped {
-        reasons.push(text!(
-            "the campaign stopped at repeat ",
-            stop.repeat,
-            ": ",
-            python::str_of(stop.reason)
-        ));
-        let roster = member(interface, "stop", &interface_path)?;
-        let on_roster = python::iterated(roster)
-            .is_some_and(|names| names.iter().any(|name| python::equal(name, stop.reason)));
-        if !on_roster {
-            reasons.push(text!(
-                "the stop reason ",
-                python::repr(stop.reason),
-                " is not on the stop roster"
-            ));
-        }
-        if *stop.repeat != ran {
-            reasons.push(text!(
-                "the campaign stopped at repeat ",
-                stop.repeat,
-                " and ran ",
-                count
-            ));
-        }
-    }
-    let declared = member(interface, "repeats", &interface_path)?;
-    if *declared != Value::Null && !python::equal(declared, &Value::Integer(ran.clone())) {
-        reasons.push(text!(
-            "the campaign ran ",
-            count,
-            " repeats, not the declared ",
-            python::str_of(declared)
-        ));
-    }
     let legs = legs_of(member(interface, "legs", &interface_path)?)?;
-    let mut repeats = Vec::with_capacity(count);
+    let mut repeats = Vec::with_capacity(campaign.runs.len());
     for run in &campaign.runs {
         let id = text!(campaign.id, "-", campaign.name, "-r", run.repeat);
         let mut entry = Object::new();
@@ -454,15 +459,14 @@ pub fn judge(
     let named = got(campaign.whole, "campaign");
     let found = safety_gaps(safety, named, &tally.bound);
     tally.reasons.extend(found);
+    let worsts: Vec<Text> = tally.kinds.iter().map(|values| worst(values)).collect();
     let mut verdicts = Object::new();
-    for (kind, values) in KINDS.iter().zip(&tally.kinds) {
-        verdicts.insert(*kind, Value::String(worst(values)));
+    for (kind, verdict) in KINDS.iter().zip(&worsts) {
+        verdicts.insert(*kind, Value::String(verdict.clone()));
     }
     let credited = credit(&open, &tally.reasons, &verdicts);
     let fail = Text::from("fail");
-    let failed = (verdicts.iter()).any(
-        |(_, verdict)| matches!(verdict, Value::String(verdict) if verdict.starts_with(&fail)),
-    );
+    let failed = worsts.iter().any(|verdict| verdict.starts_with(&fail));
     let verdict = if credited {
         "pass"
     } else if failed {

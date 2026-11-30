@@ -1,7 +1,8 @@
-//! Each case follows the matching self-test case's order of campaigns and compares each outcome with
-//! the script's recorded row: a receipt by its digest and members, a refusal by its sentence, a fault
-//! by its kind. For a difference between the library's receipt and the script's, the case asserts the
-//! library's form, then converts the receipt to the script's form for the comparison.
+//! Each case compares each outcome, in call order, with the row `judge_recorded.json` holds under
+//! the case's name and the call's number: a receipt by its digest and members, a refusal by its
+//! sentence, a fault by its kind. For a difference between the library's receipt and the recorded
+//! one, the case asserts the library's form, then converts the receipt to the recorded form for the
+//! comparison.
 
 use super::{campaign_id, worst};
 use crate::json::{self, Value};
@@ -24,7 +25,7 @@ fn at<'a>(value: &'a Value, path: &str) -> &'a Value {
     })
 }
 
-fn texts(value: &Value) -> Vec<String> {
+fn listed(value: &Value) -> Vec<String> {
     match value {
         Value::Array(items) => items
             .iter()
@@ -35,7 +36,7 @@ fn texts(value: &Value) -> Vec<String> {
 }
 
 fn reasons(receipt: &Value) -> Vec<String> {
-    texts(at(receipt, "reasons"))
+    listed(at(receipt, "reasons"))
 }
 
 fn has(receipt: &Value, reason: &str) -> bool {
@@ -102,11 +103,7 @@ fn with_fields(package: &str, runs: Vec<Value>, fields: &[(&str, Value)]) -> Val
 }
 
 fn roster(document: &Value) -> Vec<String> {
-    texts(at(document, "packages.interface.stop"))
-}
-
-fn captured_text() -> String {
-    captured()
+    listed(at(document, "packages.interface.stop"))
 }
 
 #[test]
@@ -122,7 +119,7 @@ fn a_complete_campaign_passes_four_verdicts_and_containment_waits_on_its_restora
         let receipt = c.judge(name, runs, &document);
         assert!(reasons(&receipt).is_empty(), "{name}");
         let open: Vec<String> = open_filled(name).iter().map(ToString::to_string).collect();
-        assert_eq!(texts(at(&receipt, "open")), open, "{name}");
+        assert_eq!(listed(at(&receipt, "open")), open, "{name}");
         assert_eq!(verdicts_of(&receipt), passing(), "{name}");
         uncredited(&receipt, "inconclusive");
         let m = |key: &str| at(&receipt, &format!("repeats.0.measurements.{key}")).clone();
@@ -151,7 +148,7 @@ fn a_complete_campaign_passes_four_verdicts_and_containment_waits_on_its_restora
         let retirement = object([("retired-bytes", whole(4100)), ("waste", whole(257_032))]);
         assert_eq!(json::line(&m("retirement")), json::line(&retirement));
         let persisted = object([
-            ("checkpoint", string(&captured_text())),
+            ("checkpoint", string(&captured())),
             ("slot", whole(0)),
             ("session", whole(0x3_0000_0002)),
             ("capture", whole(9)),
@@ -203,7 +200,7 @@ fn the_committed_owner_inputs_leave_a_passing_campaign_inconclusive() {
     let receipt = c.judge("CR-1", vec![first], &manifest());
     uncredited(&receipt, "inconclusive");
     assert_eq!(verdicts_of(&receipt), passing());
-    let open = texts(at(&receipt, "open"));
+    let open = listed(at(&receipt, "open"));
     let mut items: Vec<String> = [
         "the package interface declares no repeat count",
         "package CR-1 declares no injection authority",
@@ -257,7 +254,7 @@ fn each_open_item_alone_keeps_a_passing_campaign_uncredited() {
             .collect();
         let receipt = c.judge("CR-1", runs, &document);
         assert!(reasons(&receipt).is_empty(), "{what}");
-        let mut open = texts(at(&receipt, "open"));
+        let mut open = listed(at(&receipt, "open"));
         open.sort();
         let mut expected: Vec<String> = open_filled("CR-1")
             .iter()
@@ -290,7 +287,7 @@ type Broken = (
 #[test]
 fn each_broken_rule_fails_its_own_verdict_by_name() {
     let mut c = Campaigns::new("each_broken_rule_fails_its_own_verdict_by_name");
-    let persisted_with = |tail: &str| format!("{} {tail}", captured_text());
+    let persisted_with = |tail: &str| format!("{} {tail}", captured());
     let cases: Vec<Broken> = vec![
         (
             "correct misses",
@@ -476,21 +473,7 @@ fn each_broken_rule_fails_its_own_verdict_by_name() {
             verdict,
             "{what}"
         );
-        let others: Vec<(&str, &str)> = KINDS
-            .iter()
-            .filter(|other| **other != kind)
-            .map(|other| {
-                (
-                    *other,
-                    if *other == "containment" {
-                        "inconclusive"
-                    } else {
-                        "pass"
-                    },
-                )
-            })
-            .chain([(kind, verdict)])
-            .collect();
+        let others = [(kind, verdict), ("containment", "inconclusive")];
         assert_eq!(verdicts_of(&receipt), verdicts(&others), "{what}");
         uncredited(&receipt, "fail");
     }
@@ -528,7 +511,7 @@ fn a_served_covered_object_fails_safety_and_leaves_retention_passing() {
         ),
         (
             "persisted",
-            format!("{} installed 24 omitted 0", captured_text()),
+            format!("{} installed 24 omitted 0", captured()),
         ),
     ];
     let first = c.run(1, &lined("CR-1", &document, &lines));
@@ -1281,6 +1264,18 @@ fn a_stop_off_its_shape_is_refused_beside_a_stop_at_repeat_one() {
     ]);
     let largest = object([("repeat", whole(u64::MAX)), ("reason", string(&roster[0]))]);
     let (bad, good) = stop_rows("a_stop_past_the_largest_repeat", past, Some(largest));
+    for (name, repeat) in [
+        ("a_stop_at_a_boolean_repeat", Value::Bool(true)),
+        ("a_stop_at_a_float_repeat", Value::Float(1.0)),
+    ] {
+        let at_stop = object([("repeat", repeat), ("reason", string(&roster[0]))]);
+        let (refused, _) = stop_rows(name, at_stop, None);
+        assert_eq!(
+            refusal_of(&refused),
+            Some("the stop is not {repeat, reason}"),
+            "{name}"
+        );
+    }
     assert_eq!(refusal_of(&bad), Some("the stop is not {repeat, reason}"));
     assert!(has(
         &good,
@@ -1631,7 +1626,11 @@ fn a_package_name_with_a_lone_surrogate_has_no_campaign_id() {
         if name == "CR-9" {
             c.judged(&renamed(&name), &campaign);
         } else {
-            c.faulted(&renamed(&name), &campaign);
+            let fault = c.faulted(&renamed(&name), &campaign);
+            assert!(
+                fault.to_string().starts_with("the campaign id of package "),
+                "{fault}"
+            );
         }
     }
     c.finished();
@@ -1770,7 +1769,7 @@ fn a_receipt_in_utf_16_is_a_missing_repeat() {
     let (receipt, recorded) =
         c.judged_apart(&manifest(), &shaped(&[("runs", Value::Array(vec![first]))]));
     assert_eq!(
-        texts(at(recorded, "repeats")),
+        listed(at(recorded, "repeats")),
         [format!("{}-CR-1-r1", campaign("CR-1"))]
     );
     let missing = missing(&receipt, 0);
@@ -1782,7 +1781,10 @@ fn a_receipt_in_utf_16_is_a_missing_repeat() {
         reasons(&receipt),
         ["repeat 1 is missing evidence and the campaign records no stop at it"]
     );
-    assert!(texts(at(recorded, "reasons")).is_empty());
+    assert!(listed(at(recorded, "reasons")).is_empty());
+    assert_eq!(verdicts_of(&receipt), every("inconclusive"));
+    assert_eq!(*at(&receipt, "identity"), Value::Null);
+    uncredited(&receipt, "inconclusive");
     c.judged(&manifest(), &shaped(&[("runs", Value::Array(vec![good]))]));
     c.finished();
 }
@@ -1849,4 +1851,178 @@ fn campaign_id_is_sixteen_hexadecimal_digits_or_a_fault_for_a_lone_surrogate() {
             }
         }
     }
+}
+
+#[test]
+fn a_repeat_that_shares_its_raw_stderr_alone_shares_its_evidence() {
+    let mut c = Campaigns::new("new/a_repeat_that_shares_its_raw_stderr_alone");
+    let document = filled();
+    let first = c.run(1, &run("CR-1", &document));
+    let (second, written) = c.write(1, &run("CR-1", &document));
+    append(&written.receipt, b"\n");
+    let runs = vec![first, second];
+    let shared = c.judge("CR-1", runs.clone(), &document);
+    assert!(has(&shared, &format!("repeat 1 {SHARED}")));
+    append(&written.stderr, b"noise\n");
+    let apart = c.judge("CR-1", runs, &document);
+    assert!(!reasons(&apart).iter().any(|reason| reason.contains(SHARED)));
+    c.finished();
+}
+
+fn off_the_legs(name: &str, old: &str, new: &str, measured: &str) {
+    let mut c = Campaigns::new(&format!("new/{name}"));
+    let document = filled();
+    let lines = [("retained", retained().replace(old, new))];
+    let changed = (1..=2)
+        .map(|repeat| c.run(repeat, &lined("CR-1", &document, &lines)))
+        .collect();
+    let declared = (1..=2)
+        .map(|repeat| c.run(repeat, &run("CR-1", &document)))
+        .collect();
+    let off = c.judge("CR-1", changed, &document);
+    let expected: Vec<String> = (1..=2)
+        .map(|repeat| {
+            format!(
+                "repeat {repeat} recovered under {measured}, not the declared legs restart and fenced"
+            )
+        })
+        .collect();
+    assert_eq!(reasons(&off), expected, "{name}");
+    let on = c.judge("CR-1", declared, &document);
+    assert!(reasons(&on).is_empty(), "{name}");
+    c.finished();
+}
+
+#[test]
+fn a_repeat_off_one_of_the_declared_legs_is_named() {
+    off_the_legs(
+        "a_repeat_whose_authority_alone_is_off_the_declared_legs",
+        "authority restart",
+        "authority fixture",
+        "authority fixture and coverage fenced",
+    );
+    off_the_legs(
+        "a_repeat_whose_coverage_alone_is_off_the_declared_legs",
+        "coverage fenced",
+        "coverage harness",
+        "authority restart and coverage harness",
+    );
+}
+
+#[test]
+fn a_campaign_digest_is_written_as_given() {
+    let mut c = Campaigns::new("new/a_campaign_digest_is_written_as_given");
+    let first = c.run(1, &Run::new("CR-1"));
+    let campaign = shaped(&[("runs", Value::Array(vec![first]))]);
+    let digest = "e".repeat(64);
+    c.with_campaign_sha256(Some(&digest));
+    let given = c.judged(&manifest(), &campaign);
+    assert_eq!(*at(&given, "campaign_sha256"), string(&digest));
+    c.with_campaign_sha256(None);
+    let absent = c.judged(&manifest(), &campaign);
+    assert_eq!(*at(&absent, "campaign_sha256"), Value::Null);
+    c.finished();
+}
+
+#[test]
+fn every_recorded_campaign_row_is_read_by_a_case_of_this_file() {
+    let source = include_str!("judge_tests.rs");
+    let Some(Value::Object(rows)) = member(
+        &crate::recovery_packages::campaign_support::RECORDED,
+        "rows",
+    ) else {
+        panic!("the document holds rows");
+    };
+    let mut names: Vec<&str> = rows
+        .iter()
+        .filter_map(|(key, _)| key.to_str()?.rsplit_once('/').map(|(name, _)| name))
+        .filter(|name| !["worst", "campaign_id"].contains(name))
+        .collect();
+    names.dedup();
+    assert_eq!(names.len(), 66);
+    for name in names {
+        let name = name.strip_prefix("new/").unwrap_or(name);
+        assert!(
+            source.contains(&format!("\"{name}\"")) || source.contains(&format!("\"new/{name}\"")),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_safety_gaps_read_every_admitted_repeats_bindings() {
+    let mut c = Campaigns::new("new/repeats_that_bind_other_hosts");
+    let document = filled();
+    let first = c.run(
+        1,
+        &edited(&document, |section| {
+            section.insert("host", object([("instance", string("i-2"))]));
+        }),
+    );
+    let second = c.run(2, &run("CR-1", &document));
+    let third = c.run(
+        3,
+        &edited(&document, |section| {
+            section.insert("host", object([("instance", string("i-3"))]));
+        }),
+    );
+    let runs = vec![first, second, third];
+    let standing =
+        |names: &[&str]| with_fields("CR-1", runs.clone(), &[("safety", safety("CR-1", names))]);
+    let declared = "the campaign ran 3 repeats, not the declared 2";
+    let unlisted = c.judged(&document, &standing(&STANDING));
+    assert_eq!(
+        reasons(&unlisted),
+        [
+            declared,
+            "the admitted runs bind ['i-2', 'i-3'], which the safety manifest lists neither as \
+             creates nor as standing"
+        ]
+    );
+    let listed_all = c.judged(&document, &standing(&["i-1", "i-2", "i-3", "vol-1"]));
+    assert_eq!(reasons(&listed_all), [declared]);
+    c.finished();
+}
+
+fn toolchain_two(section: &mut crate::json::Object) {
+    section.insert(
+        "toolchain",
+        object([("rustc", string("2")), ("cargo", string("2"))]),
+    );
+}
+
+#[test]
+fn each_later_repeat_is_compared_with_the_first_admitted_one() {
+    let mut c = Campaigns::new("new/three_repeats_whose_later_two_share_another_identity");
+    let document = filled();
+    let first = c.run(1, &run("CR-1", &document));
+    let second = c.run(2, &edited(&document, toolchain_two));
+    let third = c.run(3, &edited(&document, toolchain_two));
+    let back = c.run(3, &run("CR-1", &document));
+    let declared = "the campaign ran 3 repeats, not the declared 2";
+    let later = c.judge(
+        "CR-1",
+        vec![first.clone(), second.clone(), third],
+        &document,
+    );
+    let another = |repeat: u64| ANOTHER_BUILD.replacen("repeat 2", &format!("repeat {repeat}"), 1);
+    assert_eq!(
+        reasons(&later),
+        [declared.to_owned(), another(2), another(3)]
+    );
+    let first_again = c.judge("CR-1", vec![first, second, back], &document);
+    assert_eq!(reasons(&first_again), [declared.to_owned(), another(2)]);
+    c.finished();
+    let mut c = Campaigns::new("new/a_third_repeat_that_shares_the_first_ones_evidence");
+    let first = c.run(1, &run("CR-1", &document));
+    let second = c.run(2, &run("CR-1", &document));
+    let (copied, written) = c.write(1, &run("CR-1", &document));
+    let runs = vec![first, second, copied];
+    let shared = c.judge("CR-1", runs.clone(), &document);
+    assert!(has(&shared, &format!("repeat 1 {SHARED}")));
+    append(&written.receipt, b"\n");
+    append(&written.stderr, b"noise\n");
+    let apart = c.judge("CR-1", runs, &document);
+    assert!(!reasons(&apart).iter().any(|reason| reason.contains(SHARED)));
+    c.finished();
 }
