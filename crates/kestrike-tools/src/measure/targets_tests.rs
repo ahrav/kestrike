@@ -1,4 +1,5 @@
 use super::{Problem, Targets};
+use crate::measure::reader::FaultKind;
 
 fn refused(text: &str) -> (String, Problem) {
     let refusal = Targets::read(text.as_bytes(), "ebs").expect_err("the file is refused");
@@ -94,16 +95,19 @@ fn each_refusal_names_the_path_of_its_key() {
             r#"{"kind": "ebs", "kind": "ebs", "targets": []}"#,
             "",
             Problem::Unreadable(
-                crate::measure::reader::parse(br#"{"kind": 1, "kind": 1}"#).expect_err("repeats"),
+                crate::measure::reader::parse(br#"{"kind": "ebs", "kind": "ebs", "targets": []}"#)
+                    .expect_err("the key repeats"),
             ),
         ),
     ];
+    let repeated = &cases[14].2;
+    assert!(
+        matches!(repeated, Problem::Unreadable(fault) if *fault.kind() == FaultKind::RepeatedKey("kind".to_owned())),
+        "{repeated:?}"
+    );
     for (text, path, problem) in cases {
         let (got_path, got) = refused(text);
         assert_eq!(got_path, path, "{text}");
-        match (&got, &problem) {
-            (Problem::Unreadable(_), Problem::Unreadable(_)) => {}
-            _ => assert_eq!(got, problem, "{text}"),
-        }
+        assert_eq!(got, problem, "{text}");
     }
 }

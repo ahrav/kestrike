@@ -59,7 +59,7 @@ impl Line {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verdict {
     measures: &'static [&'static str],
     lines: Vec<Line>,
