@@ -1,14 +1,19 @@
 //! The rules over the warm-recovery measurement records.
 
 pub(crate) mod child;
+mod comparison;
+#[cfg(test)]
+pub(crate) mod edits_support;
 mod floors;
 mod lister;
+mod log;
 mod patterns;
 mod policy;
 mod records;
 #[cfg(test)]
 pub(crate) mod records_support;
 mod repository;
+mod statistics;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
@@ -17,8 +22,10 @@ mod values;
 mod vocabulary;
 
 pub use crate::hit_gate::{Kind, Refusal};
+pub use comparison::check_comparison;
 pub use floors::floor_kind;
 pub use lister::{Declaration, rust_declarations};
+pub use log::check_log;
 pub use patterns::{BytesPattern, COMMIT, DECLARATION, PATHED, Pattern, SNAKE, TICKET, VARIANT};
 pub use policy::{check_policy, outcome};
 pub use records::{
@@ -26,6 +33,7 @@ pub use records::{
     retired,
 };
 pub use repository::{Sources, Tracked, git_show, prior_log, test_code, tracked};
+pub use statistics::check_statistics;
 pub use values::{
     VALUES, ValueTest, Values, digest, fraction, is_pin, is_ref, malformed, text, texts,
 };

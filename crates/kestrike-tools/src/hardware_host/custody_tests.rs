@@ -7,7 +7,9 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::{boot_id, held_custody};
+use super::{CustodyError, boot_id, held_custody};
+use crate::hardware_host::probe::{Reaped, alone, chosen, fill_table, finished};
+use crate::hardware_host::within::{Opens, fifo, partner, released};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 
@@ -33,17 +35,21 @@ fn threaded(
     threads: u32,
 ) {
     let pid = name;
-    let mut fields = vec![state.to_owned(), "1".to_owned(), pgid.to_string()];
-    fields.extend(std::iter::repeat_n("0".to_owned(), 16));
-    fields[17] = threads.to_string();
-    fields.extend([start.to_string(), "0".to_owned(), "0".to_owned()]);
     let directory = proc.join(name);
     fs::create_dir_all(&directory).expect("the process directory is made");
     fs::write(
         directory.join("stat"),
-        format!("{pid} ({command}) {}\n", fields.join(" ")),
+        record(pid, command, state, pgid, start, threads),
     )
     .expect("the record is written");
+}
+
+fn record(pid: &str, command: &str, state: &str, pgid: u32, start: u64, threads: u32) -> String {
+    let mut fields = vec![state.to_owned(), "1".to_owned(), pgid.to_string()];
+    fields.extend(std::iter::repeat_n("0".to_owned(), 16));
+    fields[17] = threads.to_string();
+    fields.extend([start.to_string(), "0".to_owned(), "0".to_owned()]);
+    format!("{pid} ({command}) {}\n", fields.join(" "))
 }
 
 const WHERE: &str = r#""profile": "p", "role": "r", "episode": "e", "custody": "c""#;
@@ -781,10 +787,9 @@ fn a_record_counts_from_twenty_fields_in_a_live_state() {
     }
 }
 
-/// The process table is opened in its pure form: a spelling padded with `/.` to 4,090 bytes lists, while
-/// its raw `<pid>/stat` child passes the kernel's limit of 4,096 bytes and is refused, and through that
-/// spelling a live member holds the marker, both as a recorded member 800 that left for group 801 and in
-/// the scan of group 800 with no member recorded.
+/// The reader normalizes the process-table path before listing the directory or opening `800/stat`.
+/// The kernel rejects both the directory listing and the attempt to open `800/stat` through the raw
+/// 4,200-byte padded path, which exceeds the kernel's 4,096-byte limit.
 #[test]
 fn a_padded_process_table_reads_as_its_pure_form() {
     for (members, pgid) in [(r#""800": 7"#, 801), ("", 800)] {
@@ -792,13 +797,14 @@ fn a_padded_process_table_reads_as_its_pure_form() {
         stat(&one.proc(), 800, "x", "S", pgid, 7);
         let mut raw = one.proc().into_os_string().into_string().expect("UTF-8");
         assert!(raw.len() < 4000, "the scratch path leaves room to pad");
-        let pad = (4090 - raw.len()) / 2;
+        let pad = (4200 - raw.len()) / 2;
         raw.push_str(&"/.".repeat(pad));
-        while raw.len() < 4090 {
+        while raw.len() < 4200 {
             raw.push('/');
         }
         let raw = PathBuf::from(raw);
-        fs::read_dir(&raw).expect("the padded spelling lists");
+        let unlisted = fs::read_dir(&raw).expect_err("the raw spelling passes the limit");
+        assert_eq!(unlisted.raw_os_error(), Some(libc::ENAMETOOLONG));
         let refused = File::open(raw.join("800/stat")).expect_err("the raw child passes the limit");
         assert_eq!(refused.raw_os_error(), Some(libc::ENAMETOOLONG));
         let mut line = "process group 800 of p/r (episode e): c".to_owned();
@@ -862,22 +868,14 @@ fn an_entry_name_digit_is_one_python_3_9_isdigit_takes() {
 /// outcome to `<tree>/outcome`.
 #[test]
 fn descriptor_probe() {
-    let Some(tree) = std::env::var_os("KESTRIKE_TOOLS_CUSTODY_PROBE") else {
+    let Some(tree) = chosen("hardware_host::custody::tests::descriptor_probe") else {
         return;
     };
-    let tree = PathBuf::from(tree);
-    let free: usize = std::env::var("KESTRIKE_TOOLS_CUSTODY_FREE")
+    let free: usize = fs::read_to_string(tree.join("free"))
         .expect("a count of free descriptors")
         .parse()
         .expect("a count");
-    let mut held = Vec::new();
-    let full = loop {
-        match File::open("/dev/null") {
-            Ok(file) => held.push(file),
-            Err(error) => break error,
-        }
-    };
-    assert_eq!(full.raw_os_error(), Some(libc::EMFILE));
+    let mut held = fill_table();
     held.truncate(held.len() - free);
     let judged = held_custody(
         &tree.join("custody"),
@@ -886,13 +884,14 @@ fn descriptor_probe() {
     );
     drop(held);
     let outcome = match judged {
-        Ok(held) => format!("held {}", held.len()),
+        Ok(held) => format!("held {}", Text::join("|", &held)),
         Err(super::CustodyError::Listing(error)) => format!("listing {:?}", error.raw_os_error()),
         Err(other) => format!("other {other}"),
     };
     File::create_new(tree.join("outcome"))
         .and_then(|mut file| io::Write::write_all(&mut file, outcome.as_bytes()))
         .expect("the outcome is written");
+    finished(&tree);
 }
 
 /// With one descriptor free the read holds a marker whose group 800 lives and records no member: the
@@ -903,26 +902,112 @@ fn descriptor_probe() {
 #[test]
 fn the_read_needs_one_free_descriptor() {
     let listing = format!("listing {:?}", Some(libc::EMFILE));
-    for (free, expected) in [(0, listing.as_str()), (1, "held 1"), (2, "held 1")] {
+    for (free, held) in [(0, false), (1, true), (2, true)] {
         let one = One::new("custody-descriptors", &group(800, ""));
         stat(&one.proc(), 800, "x", "S", 800, 7);
-        let status = Command::new("/bin/sh")
-            .args(["-c", "ulimit -n 64; exec \"$0\" \"$@\""])
-            .arg(std::env::current_exe().expect("the test executable"))
-            .args([
-                "--exact",
-                "hardware_host::custody::tests::descriptor_probe",
-                "--test-threads=1",
-                "-q",
-            ])
-            .env("KESTRIKE_TOOLS_CUSTODY_PROBE", &one.scratch.0)
-            .env("KESTRIKE_TOOLS_CUSTODY_FREE", free.to_string())
-            .stdout(Stdio::null())
-            .status()
-            .expect("the child starts");
-        assert!(status.success(), "{free} free");
+        fs::write(one.scratch.0.join("free"), free.to_string()).expect("written");
+        alone(
+            "hardware_host::custody::tests::descriptor_probe",
+            &one.scratch.0,
+            Some("ulimit -n 64"),
+        );
+        let expected = if held {
+            format!(
+                "held process group 800 of p/r (episode e): c; {} records no member, so identify the \
+                 group before containing it",
+                one.marker()
+            )
+        } else {
+            listing.clone()
+        };
         let outcome = fs::read_to_string(one.scratch.0.join("outcome")).expect("the child ran");
         assert_eq!(outcome, expected, "{free} free");
         assert!(one.stands(), "{free} free");
     }
+}
+
+/// With an empty `proc` path, the reader returns [`CustodyError::Processes`] before opening the
+/// boot file or custody directory.
+/// The other-boot marker `a.json` sorts before the live group's `m.json`, and both stay. The control
+/// uses an empty directory as `proc`; the reader finds zero processes and removes both markers.
+#[test]
+fn an_empty_process_table_path_ends_the_read_before_any_marker_is_judged() {
+    let one = One::new("custody-empty-proc", &group(800, r#""800": 7"#));
+    stat(&one.proc(), 800, "x", "S", 800, 7);
+    let custody = one.scratch.0.join("custody");
+    fs::write(
+        custody.join("a.json"),
+        format!(r#"{{"pgid": 1, "boot": "{OTHER}"}}"#),
+    )
+    .expect("written");
+    let mut boot = Opens::of(&one.scratch.0.join("boot"));
+    let mut listing = Opens::of(&custody);
+    match one.judged_through(Path::new("")) {
+        Err(CustodyError::Processes(error)) => {
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
+        other => panic!("an empty proc is refused: {other:?}"),
+    }
+    assert!(!boot.any(), "the boot identity was opened");
+    assert!(!listing.any(), "the custody directory was opened");
+    assert_eq!(left(&custody), ["a.json", "m.json"]);
+    assert!(listing.any(), "a listing of the custody directory is seen");
+    let vacant = one.scratch.0.join("vacant");
+    fs::create_dir(&vacant).expect("made");
+    assert!(one.judged_through(&vacant).expect("judged").is_empty());
+    assert!(boot.any(), "the control opens the boot identity");
+    assert!(listing.any(), "the control lists the custody directory");
+    assert_eq!(left(&custody), [""; 0]);
+}
+
+/// The process-table listing fixes which PIDs the reader checks for group membership. The table
+/// lists the record of process 800 alone, a FIFO whose open releases a writer. The writer records a
+/// live process 801 of group 800 and then writes a zombie record for 800, so the read finds the
+/// group empty and removes the marker while the live record of 801 stands. With 801 recorded before
+/// the process-table listing, the reader retains the marker.
+#[test]
+fn a_process_that_joins_the_group_behind_the_listing_is_not_read() {
+    let one = One::new("custody-behind", &group(800, ""));
+    let proc = one.proc();
+    fs::create_dir(proc.join("800")).expect("made");
+    let listed = proc.join("800/stat");
+    fifo(&listed);
+    let live = record("801", "late", "S", 800, 9, 0);
+    let writer = Reaped(
+        Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"exec 3> "$1/800/stat" && mkdir "$1/801" && printf %s "$2" > "$1/801/stat" && printf %s "$3" >&3"#,
+                "sh",
+            ])
+            .arg(&proc)
+            .arg(&live)
+            .arg(record("800", "x", "Z", 800, 7, 0))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the writer starts"),
+    );
+    let (custody, table, boot) = (
+        one.scratch.0.join("custody"),
+        proc.clone(),
+        one.scratch.0.join("boot"),
+    );
+    let judged = released(
+        "the read of a record that is a FIFO",
+        move || held_custody(&custody, &table, &boot).map_err(|error| error.to_string()),
+        || partner(&listed),
+    );
+    assert!(judged.expect("judged").is_empty());
+    assert!(!one.stands());
+    let later = fs::read_to_string(proc.join("801/stat")).expect("the later process is recorded");
+    assert_eq!(later, live);
+    drop(writer);
+
+    let control = One::new("custody-behind", &group(800, ""));
+    stat(&control.proc(), 800, "x", "Z", 800, 7);
+    stat(&control.proc(), 801, "late", "S", 800, 9);
+    assert_eq!(control.judged().expect("judged").len(), 1);
+    assert!(control.stands());
 }

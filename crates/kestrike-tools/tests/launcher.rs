@@ -14,6 +14,9 @@
 //! binary's line, and its standard output must start with the binary's marker. The pass-through, link and
 //! `CDPATH` rows compare standard output in full.
 //!
+//! The `cargo` stand-in uses its last argument as the target directory. `build-noop` makes it skip the
+//! write; `build-keeps` makes it preserve an existing binary.
+//!
 //! The cases start the first `bash` on `PATH`, so a run under another release puts that release's
 //! directory first there. Two rows tell forms of the attribute check apart on older releases alone: a
 //! readonly `RUSTC` with no value on bash 4.4, where `${name@a}` is empty for such a name, and the values
@@ -110,7 +113,9 @@ if [ -e "$root/answers/build-fails" ]; then
   exit 101
 fi
 [ ! -e "$root/answers/build-noop" ] || exit 0
-binary="$root/top/target/tools/@HOST@/debug/kestrike-tools"
+for arg; do target=$arg; done
+binary="$target/@HOST@/debug/kestrike-tools"
+[ ! -e "$root/answers/build-keeps" ] || [ ! -e "$binary" ] || exit 0
 mkdir -p "${binary%/*}"
 cat > "$binary.new" <<EOF
 #!/bin/sh
@@ -2026,4 +2031,184 @@ fn the_preparation_makes_no_entry_under_tmpdir() {
         fs::read_dir(&scratch).expect("the directory lists").count(),
         0
     );
+}
+
+/// `entries` maps descendant paths to `None` for directories and `Some(bytes)` for files.
+fn entries(directory: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut found = BTreeMap::new();
+    let mut pending = vec![directory.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in fs::read_dir(&next).expect("the directory lists") {
+            let path = entry.expect("the entry reads").path();
+            if path.is_dir() {
+                pending.push(path.clone());
+                found.insert(path, None);
+            } else {
+                let bytes = fs::read(&path).expect("the file reads");
+                found.insert(path, Some(bytes));
+            }
+        }
+    }
+    found
+}
+
+/// `resolved_fresh` returns the expected log for one build in `directory` followed by a run of build
+/// `build`'s binary.
+fn resolved_fresh(tree: &Tree, directory: &str, build: u32) -> Vec<String> {
+    let shared = format!("[--target-dir][{}/target/tools]", tree.top());
+    let fresh = format!("[--target-dir][{directory}]");
+    tree.resolved(PIN, ("unset", "unset"), build)
+        .into_iter()
+        .map(|line| line.replace(&shared, &fresh))
+        .collect()
+}
+
+/// With `build-keeps`, the stand-in Cargo retains build 1's binary in the shared output. The failed
+/// shared build serves as a positive control for the fresh builds' shared-output checks.
+#[test]
+fn a_fresh_build_starts_its_own_binary_and_leaves_the_shared_output() {
+    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+    fs::write(tree.cache(), "{}").expect("the cache is written");
+    tree.answer("build-keeps", Some(""));
+    let shared = entries(&tree.at("top/target/tools"));
+
+    let output = tree.call(&["scan-weakened-tests", "--help"]);
+    ran("the shared start", &output, 1);
+    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 1));
+
+    let fresh = tree.at("fresh");
+    fs::create_dir(&fresh).expect("the directory is made");
+    let fresh = fresh.to_str().expect("the path reads as UTF-8");
+    let output = tree.call(&["--fresh-build", fresh, "scan-weakened-tests", "--help"]);
+    ran("the fresh start", &output, 3);
+    assert_eq!(
+        text(&output.stdout),
+        format!("marker 3\n{}\nscan-weakened-tests\n--help\n", tree.top())
+    );
+    assert_eq!(tree.take_log(), resolved_fresh(&tree, fresh, 3));
+    assert_eq!(
+        tree.environment("cargo.env")["CARGO_BUILD_BUILD_DIR"],
+        fresh
+    );
+    assert!(
+        Path::new(fresh)
+            .join(HOST)
+            .join("debug/kestrike-tools")
+            .is_file()
+    );
+    assert_eq!(entries(&tree.at("top/target/tools")), shared);
+
+    let failing = tree.at("failing");
+    fs::create_dir(&failing).expect("the directory is made");
+    let failing = failing.to_str().expect("the path reads as UTF-8");
+    tree.answer("build-fails", Some(""));
+    let failed = "stand-in cargo: compiling\nwarning: the stand-in cargo on standard error\n\
+                  error: the stand-in build fails\ntool.sh: the build of kestrike-tools failed\n";
+    let output = tree.call(&["--fresh-build", failing, "scan-weakened-tests"]);
+    refused("a failed fresh build", &output, failed);
+    let mut log = resolved_fresh(&tree, failing, 0);
+    log.truncate(5);
+    assert_eq!(tree.take_log(), log);
+    assert_eq!(entries(&tree.at("top/target/tools")), shared);
+
+    let output = tree.call(&["scan-weakened-tests"]);
+    refused("a failed shared build", &output, failed);
+    assert_eq!(tree.take_log(), tree.resolved_until(5));
+    assert_ne!(entries(&tree.at("top/target/tools")), shared);
+}
+
+/// `--fresh-build` requires an absolute path whose final component is itself an empty directory.
+/// The successful run after removing `held/entry` controls for the path and arguments in the
+/// nonempty-directory case.
+#[test]
+fn a_fresh_build_needs_an_absolute_path_of_an_empty_directory() {
+    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+    let at = |name: &str| tree.at(name).display().to_string();
+    for directory in ["empty", "held", "dotted", "hidden"] {
+        fs::create_dir(tree.at(directory)).expect("the directory is made");
+    }
+    for file in ["file", "held/entry", "dotted/.entry", "hidden/entry"] {
+        fs::write(tree.at(file), "").expect("the file is written");
+    }
+    symlink(tree.at("empty"), tree.at("link")).expect("the link is made");
+    let unnamed = "--fresh-build names no absolute path".to_owned();
+    let rows: Vec<(&str, Vec<String>, String)> = vec![
+        ("no word", vec![], unnamed.clone()),
+        ("an empty word", vec![String::new()], unnamed.clone()),
+        (
+            "a relative path of an empty directory",
+            vec!["../empty".to_owned()],
+            unnamed,
+        ),
+        (
+            "an absent path",
+            vec![at("absent")],
+            format!("{} is not a directory", at("absent")),
+        ),
+        (
+            "a file",
+            vec![at("file")],
+            format!("{} is not a directory", at("file")),
+        ),
+        (
+            "a link to an empty directory",
+            vec![at("link")],
+            format!("{} is not a directory", at("link")),
+        ),
+        (
+            "a directory that holds an entry",
+            vec![at("held")],
+            format!("{} is not an empty directory", at("held")),
+        ),
+        (
+            "a directory that holds a dot entry",
+            vec![at("dotted")],
+            format!("{} is not an empty directory", at("dotted")),
+        ),
+    ];
+    for (row, word, line) in rows {
+        let mut args = vec!["--fresh-build"];
+        args.extend(word.iter().map(String::as_str));
+        if !word.is_empty() {
+            args.push("scan-weakened-tests");
+        }
+        let output = tree.call(&args);
+        refused_early(&tree, row, &output, &line);
+    }
+
+    let held = at("held");
+    let args = ["--fresh-build", held.as_str(), "scan-weakened-tests"];
+    let output = tree.start(
+        &tree.launcher(),
+        &tree.at("caller"),
+        &tree.default_path(),
+        &[("GLOBIGNORE", "*")],
+        &args,
+    );
+    let line = format!("{held} is not an empty directory");
+    refused_early(&tree, "an entry that GLOBIGNORE names", &output, &line);
+
+    let hidden = at("hidden");
+    let mode = |mode| {
+        fs::set_permissions(tree.at("hidden"), fs::Permissions::from_mode(mode))
+            .expect("the mode is set");
+    };
+    mode(0o300);
+    match fs::read_dir(tree.at("hidden")) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            let output = tree.call(&["--fresh-build", &hidden, "scan-weakened-tests"]);
+            let line = format!("{hidden} is not an empty directory");
+            refused_early(&tree, "a directory without read permission", &output, &line);
+        }
+        Err(error) => panic!("the mode 300 directory: {error}"),
+        Ok(_) => {
+            eprintln!("the mode 300 row needs an account without CAP_DAC_OVERRIDE; it ran no call")
+        }
+    }
+    mode(0o700);
+
+    fs::remove_file(tree.at("held/entry")).expect("the entry is removed");
+    let output = tree.call(&args);
+    ran("the directory once its entry is removed", &output, 2);
+    assert_eq!(tree.take_log(), resolved_fresh(&tree, &held, 2));
 }

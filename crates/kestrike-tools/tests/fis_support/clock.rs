@@ -35,6 +35,7 @@ struct State {
     step: Cell<u64>,
     readings: Cell<usize>,
     failing: Cell<bool>,
+    failing_once: Cell<bool>,
     sleeps: RefCell<Vec<Duration>>,
     signal: Cell<Option<(u64, Signal, &'static Delivered)>>,
     still: Cell<(u64, u32)>,
@@ -105,6 +106,11 @@ impl Clock {
     /// Makes each later reading fail with `EIO`.
     pub(crate) fn fail(&self) {
         self.0.failing.set(true);
+    }
+
+    /// `fail_once` makes the next reading fail with `EIO`.
+    pub(crate) fn fail_once(&self) {
+        self.0.failing_once.set(true);
     }
 
     /// Delivers `signal` to `delivered` once the clock passes `seconds`.
@@ -208,7 +214,7 @@ impl Clock {
 impl Clocks for Clock {
     fn monotonic_ns(&self) -> io::Result<u64> {
         self.0.readings.set(self.0.readings.get() + 1);
-        if self.0.failing.get() {
+        if self.0.failing.get() || self.0.failing_once.replace(false) {
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }
         let now = self.now();

@@ -83,6 +83,7 @@
 mod arguments;
 mod aws;
 mod bounds;
+mod cleanup;
 mod constants;
 mod deadline;
 mod deletion;

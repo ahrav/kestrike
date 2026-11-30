@@ -19,7 +19,9 @@ register, the verdict, the gates a lift contradicts and the class cells, each gr
 the committed null ages. The adapter cases run the real owning-judge adapters over files in a temp directory, with a
 stub hardware lane where the lane must refuse or credit. One command case runs the script as a process."""
 
+import atexit
 import copy
+import ctypes
 import functools
 import hashlib
 import importlib.util
@@ -28,10 +30,12 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import types
+import typing
 import unittest
 from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -4262,13 +4266,32 @@ class Gamedays(unittest.TestCase):
 
     def test_a_package_names_the_owning_judge_the_grader_reruns_or_none(self):
         self.assertEqual({e["id"]: e["judge"] for e in CTX["gamedays"]["entries"] if e["judge"]},
-                         {rd.RERUN: "scripts/gameday-judge.py"})
-        for name, judge in (("GD-14", "scripts/gameday-judge.py"), ("GD-14", "scripts/stand-in-judge.py"),
-                            ("GD-2", None), ("GD-2", "scripts/readiness.py")):
+                         {rd.RERUN: "gameday-judge"})
+        for name, judge in (("GD-14", "gameday-judge"), ("GD-14", "scripts/stand-in-judge.py"),
+                            ("GD-2", None), ("GD-2", "scripts/readiness.py"), ("GD-2", "scripts/tool.sh")):
             expected = repr(rd.GAMEDAY_JUDGES.get(name))
-            self.refused(BASE, f"{name} judge is not {expected}, the owning judge GAMEDAY_JUDGES fixes",
-                         packages(lambda c, n=name, j=judge: package(c, n).update(judge=j)))
+            self.refused(BASE, f"{name} judge is not {expected}, the owning judge GAMEDAY_JUDGES fixes: a package names "
+                         "its owning judge by the receipt's key, that of the judge `judge` reruns over its records, or "
+                         "null when none does", packages(lambda c, n=name, j=judge: package(c, n).update(judge=j)))
         self.refused(BASE, "entries are not", packages(lambda c: package(c, "GD-14").pop("judge")))
+
+    def test_an_owning_judge_off_the_receipts_keys_ends_the_import(self):
+        path = ROOT / "scripts/readiness.py"
+        text = path.read_text()
+        named = "GAMEDAY_JUDGES = {RERUN: GAMEDAY_TOOL}"
+        self.assertEqual(text.count(named), 1)
+        for judge, ends in (("GAMEDAY_TOOL", False), ('"hit-gate.py"', False), ('"tool.sh"', True)):
+            with self.subTest(judge=judge):
+                code = compile(text.replace(named, f"GAMEDAY_JUDGES = {{RERUN: {judge}}}"), str(path), "exec")
+                namespace = {"__file__": str(path), "__name__": "readiness_copy"}
+                if not ends:
+                    exec(code, namespace)
+                    self.assertEqual(set(namespace["GAMEDAY_JUDGES"]), {rd.RERUN})
+                    continue
+                with self.assertRaises(SystemExit) as caught:
+                    exec(code, namespace)
+                self.assertEqual(str(caught.exception), "an owning judge of a game-day package is not a key of the "
+                                 "receipt's owning judges: a package names its owning judge by that key")
 
     def test_a_package_off_its_shape_is_refused(self):
         clause = {"clause": "x", "bound": None, "items": ["census-full-staging"]}
@@ -4833,8 +4856,8 @@ class Judge(unittest.TestCase):
 
     def test_a_package_named_a_judge_that_the_grader_dispatches_no_confirmation_for_still_reads_unjudged(self):
         record, ctx, inputs, results = passing(stand_ins=False)
-        package(ctx["gamedays"], "GD-14")["judge"] = "scripts/gameday-judge.py"
-        with mock.patch.dict(rd.GAMEDAY_JUDGES, {"GD-14": "scripts/gameday-judge.py"}):
+        package(ctx["gamedays"], "GD-14")["judge"] = "gameday-judge"
+        with mock.patch.dict(rd.GAMEDAY_JUDGES, {"GD-14": "gameday-judge"}):
             self.assertIn("GD-14", rd.check(record, ctx)["gamedays"])
             receipt = rd.judge(record, inputs, ctx, Fake(results), "a" * 64, "b" * 64)
         drill = receipt["items"]["paging-route-drill-staging"]
@@ -5142,10 +5165,10 @@ class Judge(unittest.TestCase):
         self.assertEqual((receipt["envelope"], receipt["revision"], receipt["date"]),
                          ({"version": 1, "section": "readiness"}, REV, "2026-11-21"))
         owning = ("acceptance.py", "verify-receipts.py", "hit-gate.py", "hardware-lane.py", "recovery-packages.py",
-                  "measurement-frame.py", "sizing-worksheet.py", "reproduce-test.py", "select-tests.py",
-                  "gameday-judge.py")
+                  "measurement-frame.py", "sizing-worksheet.py", "reproduce-test.py", "select-tests.py")
         self.assertEqual(receipt["owning_judges_sha256"],
-                         {name: sha((ROOT / "scripts" / name).read_bytes()) for name in owning})
+                         {**{name: sha((ROOT / "scripts" / name).read_bytes()) for name in owning},
+                          "gameday-judge": None})
 
         def scripts_of(module, seen):
             """The repository scripts `module` holds as loaded modules, followed through each of them."""
@@ -5156,11 +5179,9 @@ class Judge(unittest.TestCase):
                     scripts_of(value, seen)
             return seen
 
-        # Every script the judge loads into its own process is named: the game-day judge, those the acceptance judge
-        # loads and those the hardware lane loads, whose code decides a fault-injection grade.
+        # The receipt names scripts loaded in-process by the acceptance judge and the hardware lane.
         loaded = scripts_of(rd, set()) | scripts_of(gate.lane_module(), set())
-        self.assertLessEqual({"sizing-worksheet.py", "reproduce-test.py", "select-tests.py", "gameday-judge.py"},
-                             loaded)
+        self.assertLessEqual({"sizing-worksheet.py", "reproduce-test.py", "select-tests.py"}, loaded)
         self.assertLessEqual(loaded, set(receipt["owning_judges_sha256"]))
         self.assertEqual(receipt["items"]["support-model"]["identity"],
                          {"reviewer": "reviewer-a", "date": "2026-11-20", "artifact_sha256": "7" * 64,
@@ -5833,8 +5854,37 @@ class Judge(unittest.TestCase):
 
 HELD_EVIDENCE = ROOT / "scripts/gameday-fixtures/held"
 GD2_ITEMS = ("host-loss-multi-shard-staging", "host-loss-multi-shard-staging-safety")
-# GD-2's two budgets at values under which the game-day judge reads its held fixture HELD, as its self-test sets them.
 HOLDING = {"re-enrollment-drain": 100, "origin-load": 2}
+
+
+LAUNCHER = rd.GAMEDAY_COMMAND
+
+
+@functools.cache
+def built_judge():
+    """A GAMEDAY_COMMAND that starts one binary of the tool, which the launcher builds once for this test process
+    with `--fresh-build` from the checkout's sources: it drops the rerun's two words and starts that binary with the
+    top level and the rerun's other arguments. The cases that grade records start it; the cases that patch LAUNCHER
+    back run the launcher's own build for each rerun."""
+    os.makedirs(ROOT / "target", exist_ok=True)
+    directory = tempfile.mkdtemp(prefix="readiness-tool-", dir=ROOT / "target")
+    atexit.register(shutil.rmtree, directory, True)
+    subprocess.run((*LAUNCHER, "--fresh-build", directory, rd.GAMEDAY_TOOL, "--help"), stdin=subprocess.DEVNULL,
+                   capture_output=True, check=True)
+    binary, = Path(directory).glob("*/debug/kestrike-tools")
+    return ("sh", "-c", 'binary=$0 top=$1; shift 3; exec "$binary" "$top" "$@"', str(binary), str(ROOT))
+
+
+def launcher_image():
+    """The SHA-256 of the binary a shared start of `scripts/tool.sh` builds and starts:
+    `target/tools/<host>/debug/kestrike-tools`, with the host that `rustup show` names as its default. A rerun builds
+    the same sources in a directory of its own, and that build gives the same image."""
+    subprocess.run((*LAUNCHER, rd.GAMEDAY_TOOL, "--help"), stdin=subprocess.DEVNULL, capture_output=True,
+                   check=True)
+    shown = subprocess.run(("rustup", "show"), stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
+    host, = (line.removeprefix("Default host: ") for line in shown.stdout.splitlines()
+             if line.startswith("Default host: "))
+    return sha((ROOT / "target/tools" / host / "debug/kestrike-tools").read_bytes())
 
 
 def evidence_copy(root, edit=None):
@@ -5862,6 +5912,62 @@ def origin_row_dropped(directory):
     (directory / "coverage.json").write_text(json.dumps(coverage))
 
 
+SEAL = "injection/collected.json"
+# GD-2's `coverage.json` counts the rows of each COLLECTED log and each file under `records/`.
+COLLECTED = ("activations.jsonl", "witness.jsonl", "origin.jsonl", "provider.jsonl", "blockers.jsonl")
+HELD_BYTES = {p.relative_to(HELD_EVIDENCE).as_posix(): p.read_bytes() for p in sorted(HELD_EVIDENCE.rglob("*"))
+              if p.is_file()}
+
+
+def held_value(rel, data):
+    """The parsed evidence file `rel`: a list of rows for a `.jsonl` file, one value otherwise."""
+    text = data.decode()
+    return [json.loads(line) for line in text.splitlines()] if rel.endswith(".jsonl") else json.loads(text)
+
+
+def held_bytes(rel, value):
+    """The bytes of evidence file `rel` holding `value`: the held fixture's bytes where `value` equals its parsed
+    file, else one JSON row per line for a `.jsonl` file and indented JSON for any other."""
+    if rel in HELD_BYTES and held_value(rel, HELD_BYTES[rel]) == value:
+        return HELD_BYTES[rel]
+    if rel.endswith(".jsonl"):
+        return "".join(json.dumps(row) + "\n" for row in value).encode()
+    return (json.dumps(value, indent=1) + "\n").encode()
+
+
+def planted_evidence(root, *plants):
+    """A new directory under `root` with the held fixture's parsed files (path to value), each of `plants` applied in
+    order. `injection/roles.json` then takes the written package's digest, `coverage.json` the row count of each
+    record file and COLLECTED log, and the seal the digest of each written file but itself."""
+    files: dict = {rel: held_value(rel, data) for rel, data in HELD_BYTES.items()}
+    for plant in plants:
+        plant(files)
+    package = held_bytes("package.json", files["package.json"])
+    files["injection/roles.json"]["package_sha256"] = sha(package)
+    spans, end = files["coverage.json"], files["package.json"]["run"]["end"]
+    files["coverage.json"] = {rel: {**spans.get(rel, {"from": 0, "to": end}), "lines": len(rows)}
+                              for rel, rows in files.items() if rel.startswith("records/") or rel in COLLECTED}
+    written = {rel: held_bytes(rel, value) for rel, value in files.items()}
+    files[SEAL]["files"] = {rel: sha(data) for rel, data in written.items() if rel != SEAL and (
+        rel.startswith(("records/", "injection/")) or rel in COLLECTED or rel == "coverage.json")}
+    written[SEAL] = held_bytes(SEAL, files[SEAL])
+    directory = Path(tempfile.mkdtemp(prefix="planted-", dir=root))
+    for rel, data in written.items():
+        (directory / rel).parent.mkdir(exist_ok=True)
+        (directory / rel).write_bytes(data)
+    return directory
+
+
+@functools.cache
+def held_record(holding):
+    """The record the game-day judge's rerun gives the held fixture under `passing()`'s catalog, with HOLDING's budgets
+    where `holding`. One rerun for each catalog serves every case of the class."""
+    ctx = passing()[1]
+    if holding:
+        Admission.holding(ctx)
+    return rd.rerun(str(HELD_EVIDENCE), ctx["gamedays"], ctx["fis"])["record"]
+
+
 class Admission(unittest.TestCase):
     """GD-2's admission through `judge`: the run record against the seal its inputs entry pins and the game-day judge's
     own rerun over the evidence directory that entry names, over copies of the judge's held fixture. Every other
@@ -5876,6 +5982,10 @@ class Admission(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="readiness-admission-")
         self.root = Path(self.temp.name)
         self.addCleanup(self.temp.cleanup)
+        built = mock.patch.object(rd, "GAMEDAY_COMMAND", built_judge())
+        built.start()
+        self.addCleanup(built.stop)
+        self.launcher = mock.patch.object(rd, "GAMEDAY_COMMAND", LAUNCHER)
 
     @staticmethod
     def holding(ctx):
@@ -5888,26 +5998,29 @@ class Admission(unittest.TestCase):
         (the held fixture's record by default, or a function of it) with the seal `pinned` (the fixture's by default)
         for the directory `evidence`, which the real game-day judge reruns inside the context `around`."""
         record, ctx, inputs, results = passing()
+        supplied: dict = results
         if holding:
             self.holding(ctx)
-        fixture = rd.rerun(str(HELD_EVIDENCE), ctx["gamedays"], ctx["fis"])["record"]
+        fixture = copy.deepcopy(held_record(holding))
         with around or nullcontext():
             again = rd.rerun(None if evidence is None else str(evidence), ctx["gamedays"], ctx["fis"])
-        run = fixture if stated is None else stated(copy.deepcopy(fixture)) if callable(stated) else stated
+        run: typing.Any = fixture if stated is None else stated(copy.deepcopy(fixture)) if callable(stated) else stated
         entry = next(g for g in inputs["gamedays"] if g["id"] == "GD-2")
         entry.update(package_sha256=sha((HELD_EVIDENCE / "package.json").read_bytes()),
                      catalog_sha256=digest_of(ctx, "GD-2"), evidence=None if evidence is None else str(evidence),
                      seal_sha256=pinned or fixture["seal"]["sha256"])
-        results["gd-GD-2"] = {"record": run, "identity": {"record_sha256": "8" * 64, "date": run["date"]}}
-        results[None if evidence is None else str(evidence)] = again
-        receipt = judged(record, ctx, {**inputs, "revision": fixture["revision"], "date": fixture["date"]}, results)
-        return {i: receipt["items"][i] for i in GD2_ITEMS}, receipt["evidence"]["gamedays"]["GD-2"]
+        supplied["gd-GD-2"] = {"record": run, "identity": {"record_sha256": "8" * 64, "date": run["date"]}}
+        supplied[None if evidence is None else str(evidence)] = again
+        self.receipt = judged(record, ctx, {**inputs, "revision": fixture["revision"], "date": fixture["date"]},
+                              supplied)
+        return {i: self.receipt["items"][i] for i in GD2_ITEMS}, self.receipt["evidence"]["gamedays"]["GD-2"]
 
     def grades(self, items):
         return {i["grade"] for i in items.values()}
 
     def test_the_judges_held_fixture_is_admitted_on_its_pinned_seal_and_its_rerun(self):
-        items, shown = self.admitted(HELD_EVIDENCE)
+        items, shown = self.admitted(HELD_EVIDENCE, around=self.launcher)
+        self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], launcher_image())
         self.assertEqual(self.grades(items), {"VERIFIED"}, items)
         self.assertEqual({i["reason"] for i in items.values()}, {"GD-2 reads HELD"})
         self.assertEqual(shown["rerun"], {"seal_sha256": sha((HELD_EVIDENCE / "injection/collected.json").read_bytes()),
@@ -6013,14 +6126,22 @@ class Admission(unittest.TestCase):
         refusal = (f"the game-day judge refuses the evidence directory {str(wrong)!r}: notes.txt is no file of the "
                    "layout")
         self.assertTrue(all(i["reason"] == f"GD-2 reads HELD, but {refusal}" for i in items.values()), items)
-        items, shown = self.admitted(HELD_EVIDENCE, around=mock.patch.object(rd.gj, "FILE_LIMIT", 1 << 10))
+        self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], launcher_image())
+        def oversized(directory):
+            os.truncate(directory / "origin.jsonl", (64 << 20) + 1)
+
+        big = evidence_copy(self.root / "big", oversized)
+        items, shown = self.admitted(big)
         self.assertEqual(self.grades(items), {"UNVERIFIED"}, items)
-        self.assertIn("holds more than 1024 bytes", shown["rerun"]["refused"])
-        failing = mock.patch.object(rd.gj, "judge", side_effect=KeyError("time"))
+        self.assertEqual(shown["rerun"]["refused"], f"the game-day judge refuses the evidence directory {str(big)!r}: "
+                         "origin.jsonl holds more than 67108864 bytes")
+        stand_in = self.root / "stand-in.sh"
+        stand_in.write_text("echo 'a failure the tool words no sentence for' >&2\nexit 3\n")
+        failing = mock.patch.object(rd, "GAMEDAY_COMMAND", ("sh", str(stand_in)))
         items, shown = self.admitted(HELD_EVIDENCE, around=failing)
         self.assertEqual(self.grades(items), {"UNVERIFIED"}, items)
         self.assertEqual(shown["rerun"]["refused"], f"the game-day judge fails on the evidence directory "
-                         f"{str(HELD_EVIDENCE)!r}: KeyError: 'time'")
+                         f"{str(HELD_EVIDENCE)!r}: exit 3: a failure the tool words no sentence for")
 
     def test_the_gd2_entry_names_its_seal_and_evidence_and_no_other_entry_does(self):
         record, ctx, inputs, results = passing()
@@ -6037,6 +6158,394 @@ class Admission(unittest.TestCase):
         with self.assertRaises(rd.Refusal):
             judged(record, ctx, {**inputs, "gamedays": [{**gd9, "seal_sha256": SEAL_PIN, "evidence": None}]}, results)
         judged(record, ctx, {**inputs, "gamedays": [{**gd2, "evidence": None}]}, results)
+
+    def stand_in(self, body):
+        """GAMEDAY_COMMAND patched to a new `sh` script that sets `record`, `catalog` and `profiles` from the paths its
+        arguments name, then runs `body`."""
+        descriptor, name = tempfile.mkstemp(prefix="stand-in-", suffix=".sh", dir=self.root)
+        os.close(descriptor)
+        Path(name).write_text("for arg do\n  case $arg in\n    --record=*) record=${arg#--record=} ;;\n"
+                              "    --catalog=*) catalog=${arg#--catalog=} ;;\n"
+                              "    --profiles=*) profiles=${arg#--profiles=} ;;\n  esac\ndone\n" + body)
+        return mock.patch.object(rd, "GAMEDAY_COMMAND", ("sh", name))
+
+    @contextmanager
+    def scratches(self):
+        """The scratch directories `rerun` makes inside the block, in the order it makes them."""
+        made, real = [], tempfile.mkdtemp
+
+        def recorded(*args, **kwargs):
+            path = real(*args, **kwargs)
+            if kwargs.get("prefix") == "readiness-rerun-":
+                made.append(Path(path))
+            return path
+
+        with mock.patch.object(tempfile, "mkdtemp", recorded):
+            yield made
+
+    def gone(self, made, count):
+        """`rerun` made `count` scratch directories, each under the checkout's `target`, and none of them stands."""
+        self.assertEqual((len(made), {path.parent for path in made}), (count, {ROOT / "target"}))
+        self.assertEqual([path for path in made if os.path.lexists(path)], [])
+        made.clear()
+
+    def test_the_rerun_reads_the_tools_exit_its_last_line_and_its_image_line(self):
+        image = "ab" * 32
+        held = self.root / "held-record.json"
+        with self.scratches() as made:
+            held_record(True)
+            made.clear()
+            items, shown = self.admitted(HELD_EVIDENCE)
+            self.gone(made, 1)
+            held.write_text(json.dumps(held_record(True)))
+            self.assertEqual(self.grades(items), {"VERIFIED"}, items)
+            self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], launcher_image())
+            arms = {
+                "exit 2 with the tool's refusal line": (
+                    f"printf 'sha256 {image}\\n'\necho \"gameday-judge: a refusal in the tool's words; no record "
+                    "written\" >&2\nexit 2\n", "UNVERIFIED", "refuses", "a refusal in the tool's words", image),
+                "exit 2 with another last line and a record at the path": (
+                    f"cp '{held}' \"$record\"\necho 'gameday-judge: the record stands' >&2\nexit 2\n", "UNVERIFIED",
+                    "refuses", "gameday-judge: the record stands", None),
+                "exit 0 with no record": ("echo 'the last line' >&2\nexit 0\n", "UNVERIFIED", "fails on",
+                                          "exit 0: the last line", None),
+                "exit 1 with a record and an image line off its form": (
+                    f"cp '{held}' \"$record\"\nprintf 'sha256 {image.upper()}\\n'\nexit 1\n", "VERIFIED", None, None,
+                    None),
+                "exit 2 with an earlier refusal line before the last": (
+                    "echo 'gameday-judge: an earlier sentence; no record written' >&2\n"
+                    "echo 'gameday-judge: the last sentence; no record written' >&2\nexit 2\n", "UNVERIFIED", "refuses",
+                    "the last sentence", None),
+                "exit 2 with a refusal that holds a line separator": (
+                    "printf 'gameday-judge: notes\\342\\200\\250old is no file of the layout; no record written\\n' >&2\n"
+                    "exit 2\n", "UNVERIFIED", "refuses", "notes\u2028old is no file of the layout", None),
+                "exit 0 with an image line and more output": (
+                    f"printf 'sha256 {image}\\nmore\\n'\ncp '{held}' \"$record\"\nexit 0\n", "VERIFIED", None, None,
+                    None),
+                "exit 0 with a record whose verdict is no text": (
+                    "echo '{\"run_status\": \"x\", \"verdict\": 1, \"seal\": {\"sha256\": \"y\"}}' > \"$record\"\nexit 0\n",
+                    "UNVERIFIED", "fails on", "exit 0: ", None),
+                "exit 0 with a record whose seal is no object": (
+                    "echo '{\"run_status\": \"x\", \"verdict\": \"HELD\", \"seal\": \"y\"}' > \"$record\"\nexit 0\n",
+                    "UNVERIFIED", "fails on", "exit 0: ", None),
+                "exit 1 with a record that is a list": ("echo '[1]' > \"$record\"\nexit 1\n", "UNVERIFIED", "fails on",
+                                                        "exit 1: ", None),
+                "a signal": ("kill -s KILL $$\n", "UNVERIFIED", "fails on", "exit -9: ", None)}
+            for label, (body, grade, kind, said, printed) in arms.items():
+                with self.subTest(label):
+                    items, shown = self.admitted(HELD_EVIDENCE, around=self.stand_in(body))
+                    self.assertEqual(self.grades(items), {grade}, items)
+                    if kind:
+                        self.assertEqual(shown["rerun"]["refused"], f"the game-day judge {kind} the evidence "
+                                         f"directory {str(HELD_EVIDENCE)!r}: {said}")
+                    self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], printed)
+                    self.gone(made, 1)
+
+    def test_an_exit_127_gives_no_digest_whatever_standard_output_holds(self):
+        image = "cd" * 32
+        line = "gameday-judge: a refusal in the tool's words; no record written"
+        with self.scratches() as made:
+            for code, missing, printed in (
+                    (127, f"fails on the evidence directory {str(HELD_EVIDENCE)!r}: exit 127: {line}", None),
+                    (126, f"fails on the evidence directory {str(HELD_EVIDENCE)!r}: exit 126: {line}", None),
+                    (2, f"refuses the evidence directory {str(HELD_EVIDENCE)!r}: a refusal in the tool's words",
+                     image)):
+                with self.subTest(code=code), self.stand_in(f"printf 'sha256 {image}\\n'\necho \"{line}\" >&2\n"
+                                                            f"exit {code}\n"):
+                    again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
+                self.assertEqual(again, {"missing": f"the game-day judge {missing}", "image_sha256": printed})
+                self.gone(made, 1)
+
+    def test_the_rerun_names_its_files_in_a_directory_it_makes_and_removes(self):
+        scratch, seen = self.root / "tmp", self.root / "seen"
+        scratch.mkdir()
+        seen.mkdir()
+        body = (f"{{ printf '%s\\n' \"$@\"; if test -d \"${{record%/*}}\"; then echo stands; fi; }} > '{seen}/arguments'\n"
+                f"{{ stat -c %a \"${{record%/*}}\" \"$2\"; ls -A \"$2\"; }} > '{seen}/modes'\n"
+                f"readlink /proc/self/fd/0 > '{seen}/input'\n"
+                f"cp \"$catalog\" '{seen}/catalog.json'\ncp \"$profiles\" '{seen}/profiles.json'\nexit 2\n")
+        with mock.patch.object(tempfile, "tempdir", str(scratch)), self.scratches() as made, self.stand_in(body):
+            again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], None)
+            control = Path(tempfile.mkdtemp(prefix="control-"))
+        arguments = (seen / "arguments").read_text().splitlines()
+        made, = made
+        self.assertEqual((made.parent, made.name.startswith("readiness-rerun-")), (ROOT / "target", True))
+        self.assertEqual(arguments, ["--fresh-build", str(made / "build"), "gameday-judge",
+                                     f"--evidence={HELD_EVIDENCE}", f"--record={made / 'record.json'}",
+                                     f"--catalog={made / 'catalog.json'}", f"--profiles={made / 'profiles.json'}",
+                                     "--identity", "stands"])
+        self.assertEqual((seen / "modes").read_text(), "700\n700\n")
+        self.assertEqual(json.loads((seen / "catalog.json").read_text()), LIVE["gamedays"])
+        self.assertEqual((seen / "profiles.json").read_text(), "null")
+        self.assertEqual((seen / "input").read_text(), "/dev/null\n")
+        self.assertEqual((os.path.lexists(made), list(scratch.iterdir())), (False, [control]))
+        self.assertEqual(again["missing"], f"the game-day judge refuses the evidence directory {str(HELD_EVIDENCE)!r}: ")
+
+    def test_an_ignored_sigchld_ends_the_rerun_before_the_tool_starts(self):
+        marker = self.root / "started"
+        with self.scratches() as made, self.stand_in(f": > '{marker}'\nexit 0\n"):
+            previous = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+            try:
+                ignored = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
+            finally:
+                signal.signal(signal.SIGCHLD, previous)
+            self.assertEqual(ignored, {"missing": "SIGCHLD is ignored, so the game-day judge's exit status cannot be "
+                                                  "read and no rerun confirms the record"})
+            self.assertEqual((marker.exists(), made), (False, []))
+            control = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
+        self.assertTrue(marker.exists())
+        self.assertEqual(control["missing"], f"the game-day judge fails on the evidence directory "
+                         f"{str(HELD_EVIDENCE)!r}: exit 0: ")
+        self.gone(made, 1)
+
+    def test_a_wait_that_finds_no_child_gives_no_record_and_no_digest(self):
+        record = {"run_status": "COMPLETED", "verdict": "HELD", "seal": {"sha256": "a seal"}}
+        libc = ctypes.CDLL(None)
+        libc.signal.restype, libc.signal.argtypes = ctypes.c_void_p, (ctypes.c_int, ctypes.c_void_p)
+        ignore = 1
+        with self.scratches() as made, self.stand_in(f"printf 'sha256 {'ef' * 32}\\n'\n"
+                                                      f"echo '{json.dumps(record)}' > \"$record\"\nexit 0\n"):
+            control = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
+            previous = signal.getsignal(signal.SIGCHLD)
+            libc.signal(signal.SIGCHLD, ignore)
+            try:
+                self.assertEqual(signal.getsignal(signal.SIGCHLD), previous)
+                lost = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
+            finally:
+                signal.signal(signal.SIGCHLD, previous)
+        self.assertEqual((control["record"], control["image_sha256"]), (record, "ef" * 32))
+        self.assertEqual(lost, {"missing": "the game-day judge's exit status was lost, so no rerun confirms the record",
+                                "image_sha256": None})
+        self.gone(made, 2)
+
+    def test_a_startup_file_that_ends_the_shell_with_exit_126_gives_no_digest(self):
+        startup = self.root / "startup.sh"
+        image = "12" * 32
+        for code, printed in ((126, None), (2, image)):
+            startup.write_text(f"printf 'sha256 {image}\\n'\nexit {code}\n")
+            with self.subTest(code=code), mock.patch.dict(os.environ, {"BASH_ENV": str(startup)}), self.launcher:
+                again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
+            self.assertEqual(again["image_sha256"], printed, again)
+
+    def test_a_rerun_starts_the_binary_of_its_own_build_and_not_the_one_under_target_tools(self):
+        """A copy of the launcher in a scratch tree, with stand-ins for rustup, Cargo and rustc. The stand-in Cargo
+        leaves a binary that stands in its target directory, as Cargo leaves one whose sources carry older times. The
+        shared start runs the binary planted under `target/tools`; the rerun runs the binary of its own build."""
+        top, tools = self.root / "top", self.root / "toolchain"
+        for directory in (top / "scripts", top / ".github/workflows", tools, self.root / "bin"):
+            directory.mkdir(parents=True)
+        shutil.copy(ROOT / "scripts/tool.sh", top / "scripts/tool.sh")
+        (top / ".github/workflows/agent-checks.yml").write_text('env:\n  STABLE: "1.0.0"\n')
+
+        def judge(path, image, verdict):
+            record = json.dumps({"run_status": "COMPLETED", "verdict": verdict, "seal": {"sha256": "a seal"}})
+            path.write_text("#!/bin/sh\nfor arg do\n  case $arg in --record=*) record=${arg#--record=} ;; esac\ndone\n"
+                            f"printf 'sha256 {image}\\n'\necho '{record}' > \"$record\"\n")
+            path.chmod(0o755)
+
+        planted = top / "target/tools/stand-in/debug/kestrike-tools"
+        planted.parent.mkdir(parents=True)
+        judge(planted, "aa" * 32, "the binary under target/tools")
+        judge(self.root / "built", "bb" * 32, "the binary this rerun built")
+        stand_ins = {
+            self.root / "bin/rustup": "case $1 in\n  show) echo 'Default host: stand-in' ;;\n"
+                                      "  toolchain) echo '1.0.0-stand-in' ;;\n"
+                                      f"  which) echo '{tools}/cargo' ;;\nesac\n",
+            tools / "rustc": "exit 0\n",
+            tools / "cargo": "for arg do target=$arg; done\nbinary=$target/stand-in/debug/kestrike-tools\n"
+                             "test -e \"$binary\" && exit 0\n"
+                             f"mkdir -p \"${{binary%/*}}\" && cp '{self.root}/built' \"$binary\"\n"}
+        for path, text in stand_ins.items():
+            path.write_text("#!/bin/sh\n" + text)
+            path.chmod(0o755)
+        launcher = ("bash", str(top / "scripts/tool.sh"))
+        written, stood = self.root / "shared-record.json", planted.read_bytes()
+        with mock.patch.dict(os.environ, {"PATH": f"{self.root / 'bin'}:{os.environ['PATH']}"}), \
+                mock.patch.object(rd, "GAMEDAY_COMMAND", launcher):
+            shared = subprocess.run((*launcher, rd.GAMEDAY_TOOL, f"--record={written}"), stdin=subprocess.DEVNULL,
+                                    capture_output=True, check=False)
+            again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
+        self.assertEqual((shared.returncode, shared.stdout, shared.stderr), (0, b"sha256 " + b"aa" * 32 + b"\n", b""))
+        self.assertEqual(json.loads(written.read_text())["verdict"], "the binary under target/tools")
+        self.assertEqual((again["image_sha256"], again["record"]["verdict"]),
+                         ("bb" * 32, "the binary this rerun built"))
+        self.assertEqual(planted.read_bytes(), stood)
+
+    def test_a_umask_that_denies_the_owner_leaves_no_scratch_directory(self):
+        if os.geteuid() == 0:
+            self.skipTest("root removes a directory of mode 000")
+        scratch = self.root / "tmp"
+        scratch.mkdir()
+        code = ("import importlib.util, json, os, shutil, sys, tempfile\n"
+                "spec = importlib.util.spec_from_file_location('readiness', sys.argv[2])\n"
+                "rd = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(rd)\n"
+                "rd.GAMEDAY_COMMAND = ('sh', '-c', 'stat -c %a \"$2/..\" \"$2\" | tr \"\\\\n\" \" \" >&2; exit 2', 'sh')\n"
+                "made, real = [], tempfile.mkdtemp\n"
+                "def recorded(*args, **kwargs):\n    made.append(real(*args, **kwargs))\n    return made[-1]\n"
+                "tempfile.mkdtemp = recorded\nos.umask(0o777)\n"
+                "control = real(prefix='control-', dir=sys.argv[1])\n"
+                "try:\n    shutil.rmtree(control)\nexcept PermissionError:\n    print('the control stands')\n"
+                "result = rd.rerun(sys.argv[3], None, None)\n"
+                "print(json.dumps([result, made, [os.path.lexists(path) for path in made], os.umask(0o777)]))\n")
+        done = subprocess.run((sys.executable, "-I", "-c", code, str(scratch), str(ROOT / "scripts/readiness.py"),
+                               str(HELD_EVIDENCE)), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        stands, result = done.stdout.splitlines()
+        self.assertEqual(stands, "the control stands")
+        result, (made,), stands, mask = json.loads(result)
+        self.assertEqual(result["missing"], f"the game-day judge refuses the evidence directory "
+                         f"{str(HELD_EVIDENCE)!r}: 700 700 ")
+        self.assertEqual((Path(made).parent, stands, mask), (ROOT / "target", [False], 0o777))
+        left = list(scratch.iterdir())
+        self.assertEqual([path.name.startswith("control-") for path in left], [True])
+        self.assertEqual(left[0].stat().st_mode & 0o777, 0)
+        left[0].chmod(0o700)
+
+    def test_the_rerun_reads_its_own_record_past_the_read_limit(self):
+        with mock.patch.object(gate, "READ_LIMIT", 64):
+            again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
+            self.assertIn("record", again, again)
+            with self.assertRaises(gate.Refusal):
+                gate.read_file(HELD_EVIDENCE / "package.json", "the held package")
+
+    def launched(self, catalog_text):
+        """(exit code, standard error, record or None) of the launcher's `gameday-judge` over the held fixture with
+        `--catalog` naming a new file of `catalog_text`."""
+        directory = Path(tempfile.mkdtemp(prefix="catalog-", dir=self.root))
+        (directory / "catalog.json").write_text(catalog_text)
+        record = directory / "record.json"
+        done = subprocess.run((*LAUNCHER, rd.GAMEDAY_TOOL, "--evidence", str(HELD_EVIDENCE), "--record",
+                               str(record), "--catalog", str(directory / "catalog.json")), stdin=subprocess.DEVNULL,
+                              capture_output=True, check=False)
+        return (done.returncode, done.stderr.decode(),
+                json.loads(record.read_text()) if os.path.lexists(record) else None)
+
+    def test_a_catalog_is_read_as_readiness_reads_it_and_a_digest_input_it_lacks_is_exit_2(self):
+        text = (ROOT / rd.PINS["gamedays_sha256"][0]).read_text()
+        raw = text
+        for name, value in (("re-enrollment-drain", "100"), ("origin-load", "2.0000000000000001")):
+            at = raw.index('"value": ', raw.index(f'"{name}"')) + len('"value": ')
+            end = min(raw.index(mark, at) for mark in (",", "\n", "}") if mark in raw[at:])
+            raw = raw[:at] + value + raw[end:]
+        catalog = rd.parse(raw.encode(), "catalog")
+        self.assertEqual(catalog["budgets"]["origin-load"]["value"], 2.0)
+        code, stderr, record = self.launched(raw)
+        if record is None:
+            self.fail(f"the tool refused: {stderr}")
+        report, _ = rd.check_gamedays(copy.deepcopy(RECORD), {"packages": {e["id"]: e for e in catalog["entries"]},
+                                                              "gamedays": catalog, "fis": LIVE["fis"]})
+        self.assertEqual((code, record["catalog_sha256"]), (0, report["GD-2"]["digest"]))
+        entry = raw.index('"id": "GD-2"')
+        injection = raw.index('   "injection": ', entry)
+        lacking = raw[:injection] + raw[raw.index("\n", injection) + 1:]
+        self.assertNotIn("injection", package(rd.parse(lacking.encode(), "catalog"), "GD-2"))
+        code, stderr, record = self.launched(lacking)
+        self.assertEqual((code, record), (2, None), stderr)
+        self.assertIn("lack a field the package digest reads", stderr)
+
+
+def simulation(files):
+    """The held package as a simulation whose world runs no origin, provider or reconciler, their files removed."""
+    files["package.json"]["kind"] = "simulation"
+    files["package.json"]["outside"] = {"origin": "the simulated world runs no origin",
+                                         "provider": "it runs no provider", "re-enrollment": "it runs no reconciler"}
+    for rel in ("origin.jsonl", "provider.jsonl", "blockers.jsonl"):
+        del files[rel]
+
+
+class GamedayRecords(unittest.TestCase):
+    """The grades `gameday_grade` gives the GD-2 items for run records the game-day judge's rerun writes over planted
+    copies of its held fixture, under a copy of the committed catalog whose GD-2 budgets are both null, so GD-2 is
+    blocked and the fixture's working values bound its rules."""
+
+    blocked = True
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="readiness-records-")
+        self.root = Path(self.temp.name)
+        self.addCleanup(self.temp.cleanup)
+        built = mock.patch.object(rd, "GAMEDAY_COMMAND", built_judge())
+        built.start()
+        self.addCleanup(built.stop)
+        self.catalog = copy.deepcopy(LIVE["gamedays"])
+        for budget in HOLDING:
+            self.catalog["budgets"][budget]["value"] = None
+
+    def record(self, *plants):
+        """(the rerun's run record, the directory it judged) for the held fixture with `plants` applied."""
+        directory = planted_evidence(self.root, *plants)
+        again = rd.rerun(str(directory), self.catalog, LIVE["fis"])
+        if "record" not in again:
+            self.fail(f"the rerun wrote no record: {again['missing']}")
+        return again["record"], directory
+
+    def grade(self, record, source, revision=None):
+        """Each GD-2 item's grade for `record`, under the package report `check` builds from the catalog and bound to
+        the package bytes of the judged directory `source` and to `revision` (that package's by default), with the
+        record's own seal and a rerun that reproduces it, so the grader's rules after the rerun decide."""
+        entries = {e["id"]: e for e in self.catalog["entries"]}
+        report, _ = rd.check_gamedays(copy.deepcopy(RECORD), {"packages": entries, "gamedays": self.catalog,
+                                                              "fis": LIVE["fis"]})
+        self.assertEqual(record["catalog_sha256"], report["GD-2"]["digest"])
+        package_bytes = (source / "package.json").read_bytes()
+        ev = {"record": record, "identity": {"record_sha256": "the rerun's record"},
+              "input": {"package_sha256": sha(package_bytes), "catalog_sha256": record["catalog_sha256"],
+                        "seal_sha256": record["seal"]["sha256"]},
+              "rerun": {"record": copy.deepcopy(record)}}
+        revision = revision or json.loads(package_bytes)["revision"]
+        return {item: rd.gameday_grade(item, entries["GD-2"], ev, revision, report["GD-2"])
+                for item in entries["GD-2"]["items"]}
+
+    def test_the_readiness_grader_reads_the_held_record_by_the_package_state_and_refuses_a_simulation_one(self):
+        held, source = self.record()
+        blocked = bool(rd.check_gamedays(copy.deepcopy(RECORD), {
+            "packages": {e["id"]: e for e in self.catalog["entries"]}, "gamedays": self.catalog,
+            "fis": LIVE["fis"]})[0]["GD-2"]["blocked"])
+        self.assertEqual(blocked, self.blocked)
+        grades = self.grade(held, source)
+        self.assertEqual(sorted(grades), ["host-loss-multi-shard-staging", "host-loss-multi-shard-staging-safety"])
+        for item, grade in grades.items():
+            with self.subTest(item=item):
+                self.assertEqual(grade["grade"], "UNVERIFIED" if blocked else "VERIFIED", grade["reason"])
+                if blocked:
+                    self.assertIn("the committed package is blocked", grade["reason"])
+        sim, sim_source = self.record(simulation)
+        for item, grade in self.grade(sim, sim_source).items():
+            with self.subTest(item=item, mode="simulation"):
+                self.assertEqual(grade["grade"], "MISSING", grade["reason"])
+        disproven, disproven_source = self.record(lambda files: files["records/receipts.jsonl"].append(
+            {"time": 200, "shard": "s2", "principal": "reconciler"}))
+        self.assertEqual({g["grade"] for g in self.grade(disproven, disproven_source).values()}, {"FAILED"})
+        failed, failed_source = self.record(lambda files: files["injection/roles.json"]["standbys"].pop("h3"))
+        self.assertEqual({g["grade"] for g in self.grade(failed, failed_source).values()}, {"MISSING"})
+        moved, other = self.record(lambda files: files["package.json"].update(
+            revision="0000000000000000000000000000000000000002", date="2026-12-01"))
+        self.assertEqual((moved["revision"], moved["date"]), ("0000000000000000000000000000000000000002", "2026-12-01"))
+        for item, grade in self.grade(moved, other).items():
+            with self.subTest(item=item, revision="other"):
+                self.assertEqual(grade["grade"], "UNVERIFIED" if blocked else "VERIFIED", grade["reason"])
+        self.assertEqual({g["grade"] for g in self.grade(moved, other, held["revision"]).values()}, {"STALE"})
+        noted = planted_evidence(self.root, lambda files: files["package.json"].update(note="another synthetic fixture"))
+        for item, grade in self.grade(held, noted).items():
+            with self.subTest(item=item, package="another"):
+                self.assertEqual(grade["grade"], "UNVERIFIED")
+                self.assertIn("another filled package", grade["reason"])
+
+
+class GamedayRecordsUnderSetCatalog(GamedayRecords):
+    """Every case of `GamedayRecords` under a catalog copy whose GD-2 has both budgets set to values other than the
+    fixture's working values, its prerequisites met and a runbook named."""
+
+    blocked = False
+
+    def setUp(self):
+        super().setUp()
+        for budget, value in HOLDING.items():
+            self.catalog["budgets"][budget]["value"] = value
+        gd2 = package(self.catalog, "GD-2")
+        gd2["prerequisites"] = [p.replace(": " + rd.TBD, ": met in the operator file") for p in gd2["prerequisites"]]
+        gd2["runbooks"] = ["host-loss"]
 
 
 class Adapters(unittest.TestCase):

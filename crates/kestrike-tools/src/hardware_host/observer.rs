@@ -1,3 +1,7 @@
+//! The observer log of one episode. Under an exclusive lock, [`Observer::append`] counts the log's
+//! nonblank lines, numbers its event one past that count unless a caller's `ordinal` field replaces
+//! the number, and writes the event and a line feed behind the log's last byte.
+
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::fmt;
@@ -55,18 +59,25 @@ pub enum ObserverError {
         errno: i32,
         limit: Duration,
     },
-    /// The signal record raised during the wait.
     Interrupted(Interrupted),
     /// Reading the monotonic clock failed.
     Clock(io::Error),
     /// Reading the opened log, or closing it after a read, failed.
     Read(io::Error),
     /// The log's bytes are no UTF-8.
-    Undecodable { log: Text },
+    Undecodable {
+        log: Text,
+    },
     /// A nonempty line of a read is no JSON value.
-    Malformed { log: Text, error: json::Error },
+    Malformed {
+        log: Text,
+        error: json::Error,
+    },
     /// A nonblank line under an append is no JSON value, so no ordinal follows from the count.
-    Line { log: Text, error: json::Error },
+    Line {
+        log: Text,
+        error: json::Error,
+    },
     /// Reading [`NODE`] failed.
     Node(io::Error),
     /// Writing the event's line, or closing the log after it, failed; the line may stand whole, in part
@@ -74,7 +85,9 @@ pub enum ObserverError {
     Write(io::Error),
     /// A field nests arrays and objects so deep that the event's line would pass [`json::MAX_DEPTH`],
     /// which a read refuses; nothing is written.
-    Depth { key: Text },
+    Depth {
+        key: Text,
+    },
     /// An event of [`Observer::ready`]'s read lacks a shape the read needs.
     Event(EventError),
 }
@@ -109,7 +122,7 @@ impl fmt::Display for ObserverError {
                 repr_float(limit.as_secs_f64())
             ),
             Self::Interrupted(signal) => {
-                write!(f, "{signal} arrived during the observer log's wait")
+                write!(f, "{signal} arrived during a call on the observer log")
             }
             Self::Clock(error) => write!(f, "the monotonic clock cannot be read: {error}"),
             Self::Read(error) => write!(f, "the observer log cannot be read: {error}"),
@@ -256,15 +269,31 @@ impl Observer {
         kind: &str,
         fields: Object,
     ) -> Result<Option<Object>, ObserverError> {
+        self.append_with(clocks, record, kind, fields, json::line_sorted)
+    }
+
+    fn append_with(
+        &self,
+        clocks: &mut impl Clocks,
+        record: &mut Record<'_>,
+        kind: &str,
+        fields: Object,
+        format: impl FnOnce(&Value) -> String,
+    ) -> Result<Option<Object>, ObserverError> {
+        let deep = fields
+            .iter()
+            .find(|(_, value)| nesting(value) >= json::MAX_DEPTH)
+            .map(|(key, _)| key.clone());
+        if let Some(key) = deep {
+            discard(fields);
+            return match self.log {
+                Some(_) => Err(ObserverError::Depth { key }),
+                None => Ok(None),
+            };
+        }
         let Some(log) = &self.log else {
             return Ok(None);
         };
-        if let Some((key, _)) = fields
-            .iter()
-            .find(|(_, value)| nesting(value) >= json::MAX_DEPTH)
-        {
-            return Err(ObserverError::Depth { key: key.clone() });
-        }
         if let Some(parent) = log.path.parent() {
             fs::create_dir_all(parent).map_err(ObserverError::Directory)?;
         }
@@ -305,8 +334,11 @@ impl Observer {
         for (key, value) in fields.iter() {
             event.insert(key.clone(), value.clone());
         }
-        let mut line = json::line_sorted(&Value::Object(event.clone()));
+        let mut line = format(&Value::Object(event.clone()));
         line.push('\n');
+        // If `record.read()` fails after formatting, the log receives no bytes from the formatted
+        // line.
+        record.read().map_err(ObserverError::Interrupted)?;
         file.write_all(line.as_bytes())
             .map_err(ObserverError::Write)?;
         close(file).map_err(ObserverError::Write)?;
@@ -321,11 +353,18 @@ impl Observer {
     /// case and passes that same value at every poll; a frontier read later can already include the
     /// ready event being awaited.
     ///
-    /// The ordinal and the frontier compare as two strings or as two numbers.
+    /// Two strings compare lexicographically by code point. For numeric comparisons, `false` counts
+    /// as 0 and `true` as 1. Numbers compare by exact value, including integer–float pairs, and a
+    /// NaN on either side gives no match for that event.
     ///
     /// # Errors
     ///
-    /// `ready` propagates errors from [`Observer::events`].
+    /// `ready` propagates errors from [`Observer::events`]. It returns [`ObserverError::Event`]
+    /// with [`EventError::NotObject`] when the event has a type other than `Object`, and with
+    /// [`EventError::Missing`] when an event of the profile lacks `role` or an event of the role,
+    /// up to the one returned, either lacks `kind` or has `kind` equal to `"ready"` and lacks
+    /// `ordinal`. [`EventError::Unordered`] means the ordinal and frontier fall outside both
+    /// supported comparison categories: two strings or two numeric operands (including booleans).
     pub fn ready(
         &self,
         clocks: &mut impl Clocks,
@@ -383,6 +422,8 @@ impl Observer {
                 Err(TryLockError::WouldBlock) => {
                     let reading = clocks.monotonic_ns().map_err(ObserverError::Clock)?;
                     if u128::from(reading) >= deadline {
+                        // A signal that the armed record holds outranks `Held`.
+                        record.read().map_err(ObserverError::Interrupted)?;
                         return Err(ObserverError::Held {
                             log: log.text.clone(),
                             errno: libc::EWOULDBLOCK,
@@ -423,6 +464,45 @@ fn nesting(value: &Value) -> usize {
         deepest = deepest.max(depth);
     }
     deepest
+}
+
+/// `discard` uses `pending` to bound recursive drop depth. [`Object`] gives mutable access to a
+/// member by a `str` key alone, so `discard` moves out the array and object members under `str`
+/// keys. An object that holds, under a key with a surrogate, a member nested [`json::MAX_DEPTH`]
+/// levels or deeper stays allocated: `discard` calls [`std::mem::forget`] on it.
+fn discard(fields: Object) {
+    let mut pending = vec![Value::Object(fields)];
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Array(items) => pending.extend(
+                items
+                    .into_iter()
+                    .filter(|item| matches!(item, Value::Array(_) | Value::Object(_))),
+            ),
+            Value::Object(mut members) => {
+                let mut keys = Vec::new();
+                let mut kept_deep = false;
+                for (key, member) in members.iter() {
+                    if !matches!(member, Value::Array(_) | Value::Object(_)) {
+                        continue;
+                    }
+                    match key.to_str() {
+                        Some(key) => keys.push(key.to_owned()),
+                        None => kept_deep |= nesting(member) >= json::MAX_DEPTH,
+                    }
+                }
+                for key in keys {
+                    if let Some(member) = members.get_mut(&key) {
+                        pending.push(std::mem::replace(member, Value::Null));
+                    }
+                }
+                if kept_deep {
+                    std::mem::forget(members);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
