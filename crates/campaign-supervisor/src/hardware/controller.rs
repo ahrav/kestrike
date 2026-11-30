@@ -32,7 +32,12 @@ fn argv(
     path: &std::path::Path,
     fleet_state: &std::path::Path,
 ) -> Result<Vec<OsString>, Error> {
-    let mut argv: Vec<OsString> = vec!["python3".into()];
+    let first = if target.kind == HardwareKind::Episode {
+        "bash"
+    } else {
+        "python3"
+    };
+    let mut argv: Vec<OsString> = vec![first.into()];
     let artifacts = path.join("artifacts");
     let observer = path.join("observer");
     let grace = target.grace.as_secs_f64().to_string();
@@ -57,6 +62,7 @@ fn argv(
             let lane = super::target::quoted_lane(&target.lane)?;
             argv.extend([
                 target.fis.clone().into(),
+                "fis-controller".into(),
                 "episode".into(),
                 "--profile".into(),
                 target.profile.clone().into(),

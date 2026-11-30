@@ -5,7 +5,7 @@ use kestrike_tools::fis_controller::read;
 use kestrike_tools::json::Text;
 
 use crate::fis_support::Inputs;
-use crate::fis_support::entered::{Entered, enter, script, table_args, table_expected};
+use crate::fis_support::entered::{Entered, enter, table_args, table_expected};
 use crate::fis_support::process::Fixture;
 use crate::fis_support::rejections::REJECTIONS;
 
@@ -75,34 +75,6 @@ fn each_row_of_the_rejection_table_is_rejected_input_from_the_entry() {
     }
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
-#[test]
-fn each_row_of_the_rejection_table_gives_the_script_s_streams_and_code() {
-    let mut fixture = Fixture::new("entry-table-script");
-    let environ = fixture.environ(&[]);
-    let mut differences = Vec::new();
-    for row in REJECTIONS {
-        let _ = fs::remove_dir_all(fixture.at("custody"));
-        let inputs = Inputs::changed(row.changes);
-        let args = table_args(&fixture, &inputs);
-        let entered = enter(&args, &environ);
-        let _ = fs::remove_dir_all(fixture.at("custody"));
-        let scripted = script(&mut fixture, &args, &environ);
-        let same = entered.code == scripted.code
-            && entered.err.is_empty() == scripted.err.is_empty()
-            && entered.out == scripted.out
-            && entered.error_line() == scripted.error_line();
-        if !same {
-            differences.push(format!(
-                "{}:\n  entry {entered:?}\n  script {scripted:?}",
-                row.case
-            ));
-        }
-        no_call(&fixture, row.case);
-    }
-    assert!(differences.is_empty(), "{}", differences.join("\n"));
-}
-
 #[test]
 fn the_default_lane_command_survives_a_space_in_the_interpreter_s_path() {
     let top = std::path::Path::new("/opt/o'brien tools/checkout");
@@ -121,38 +93,6 @@ fn the_default_lane_command_survives_a_space_in_the_interpreter_s_path() {
             Text::from("/opt/o'brien tools/checkout/scripts/hardware-lane.py"),
         ]
     );
-}
-
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
-#[test]
-fn each_row_of_the_entry_s_own_rejections_gives_the_script_s_streams_and_code() {
-    for row in crate::fis_support::entry_rejections::rows() {
-        let mut fixture = Fixture::new("entry-own-script");
-        let (args, environ) = (row.arrange)(&fixture);
-        let entered = enter(&args, &environ);
-        let scripted = script(&mut fixture, &args, &environ);
-        crate::fis_support::entry_rejections::unlocked(&fixture);
-        let norm = |entered: &Entered| (entered.code, fixture.scratch.norm(&entered.out));
-        assert_eq!(
-            norm(&scripted),
-            (Some(2), row.out.to_owned()),
-            "{}: {scripted:?}",
-            row.case
-        );
-        let expected = row.entry.unwrap_or(row.out);
-        assert_eq!(
-            norm(&entered),
-            (Some(2), expected.to_owned()),
-            "{}",
-            row.case
-        );
-        assert_eq!(
-            scripted.err.is_empty(),
-            entered.err.is_empty(),
-            "{}",
-            row.case
-        );
-    }
 }
 
 #[test]

@@ -1,10 +1,3 @@
-//! The template's document and the words of the creation and the start, against `requests.jsonl`:
-//! one line per profile, each the document and the two requests' words that
-//! `scripts/fis-controller.py` composes for the tag [`TAG`] and the token [`TOKEN`] under the
-//! checked-in profiles with a duration of 1 s and the base contract. A run draws its tag and its
-//! token at random, so the case writes the fixture's tag and token in place of the run's own, which
-//! the section names, and compares every byte.
-
 use std::fs;
 
 use kestrike_tools::json::Value;

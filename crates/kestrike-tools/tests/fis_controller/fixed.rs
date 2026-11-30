@@ -1,11 +1,3 @@
-//! The watch's record for fixed readings beside the script's: for each scenario of
-//! `fixed.jsonl`, the receipt as the controller dumps it where the watch returns, the two marks'
-//! text, the controller's events of the observer log and the words of each call the watch made,
-//! each byte for byte. The fixture's lines
-//! come from `scripts/fis-controller.py` run over the same readings: its episode built from the
-//! same inputs, with the calls, the case, the experiment's ID, the start's reading, the run's
-//! deadline and the module's clock set by the harness, and the host's name written as `host`.
-
 use kestrike_tools::host_stop::Disk;
 use kestrike_tools::json::{self, Object, Value};
 
