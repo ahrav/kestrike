@@ -779,13 +779,7 @@ fn first_recovered_hit_takes_the_earliest_fill_of_a_key_and_reads_completion_at_
         (299_950, 299_950, 299_950)
     );
     *made.rows(3) = vec![started(
-        7_000_100,
-        10_000_040,
-        10_000_060,
-        "get",
-        6,
-        LARGE,
-        "hit",
+        7_000_100, 10_000_040, 10_000_060, "get", 6, LARGE, "hit",
     )];
     let verdict = made.verdict().expect("judged");
     assert!(noted(

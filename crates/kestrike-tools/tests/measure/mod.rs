@@ -1,5 +1,6 @@
 #![cfg(all(
     target_os = "linux",
+    target_pointer_width = "64",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
@@ -1114,7 +1115,10 @@ fn no_source_file_outside_the_sealed_set_holds_an_impl_of_a_sealed_type() {
     let mut files = 0;
     for path in walked(&package().join("src")).unwrap_or_else(|reason| panic!("{reason}")) {
         let inside = path.strip_prefix(package()).expect("a path of the package");
-        let name = format!("crates/kestrike-tools/{}", inside.display());
+        let inside = inside
+            .to_str()
+            .unwrap_or_else(|| panic!("{path:?} is no UTF-8 path"));
+        let name = format!("crates/kestrike-tools/{inside}");
         if !name.ends_with(".rs") || sealed.contains(&name) {
             continue;
         }
@@ -1308,4 +1312,28 @@ fn a_type_nested_past_the_bound_is_refused_and_the_scan_returns() {
             "{depth}"
         );
     }
+    let empty = format!(
+        "\nimpl Marker for {}{} {{}}\n",
+        "(".repeat(66),
+        ")".repeat(66)
+    );
+    assert_eq!(
+        impls::outside(&empty, &types),
+        Err("line 2: a type nests deeper than 64 groups".to_owned())
+    );
+    let alias = format!(
+        "type W = {}Workload{};\nimpl W {{}}\n",
+        "(".repeat(10_000),
+        ")".repeat(10_000)
+    );
+    let small = std::thread::Builder::new().stack_size(256 * 1024);
+    let scanned = small
+        .spawn(move || impls::outside(&alias, &["Workload".to_owned()]))
+        .expect("the thread starts")
+        .join()
+        .expect("the scan returns on a small stack");
+    assert_eq!(
+        scanned,
+        Err("line 1: a type nests deeper than 64 groups".to_owned())
+    );
 }
