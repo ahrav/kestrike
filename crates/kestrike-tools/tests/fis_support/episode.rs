@@ -161,6 +161,8 @@ pub(crate) struct Scene {
     pub(crate) handle: Option<Handle>,
     pub(crate) episode: String,
     pub(crate) reserves: bool,
+    pub(crate) profiles_bytes: Option<Vec<u8>>,
+    pub(crate) unnamed: bool,
 }
 
 /// What a run recorded: the receipt's section, the error it stopped with, and the episode's state.
@@ -264,6 +266,8 @@ impl Scene {
             handle: None,
             episode: EPISODE.to_owned(),
             reserves: false,
+            profiles_bytes: None,
+            unnamed: false,
         }
     }
 

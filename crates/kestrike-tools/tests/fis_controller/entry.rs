@@ -22,6 +22,14 @@ fn no_call(fixture: &Fixture, case: &str) {
     );
 }
 
+fn fresh_lock(fixture: &Fixture) {
+    match fs::remove_file(fixture.at("custody").join("fis.lock")) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("the lock file is removed: {error}"),
+    }
+}
+
 /// When multiple chosen profiles fail validation, the campaign reports the first failing profile in
 /// file order.
 const CAMPAIGN_ORDER: [(&str, &str); 2] = [
@@ -390,6 +398,7 @@ fn a_budget_spelled_in_other_decimal_digits_reads_as_its_ascii_twin() {
     for spelled in ["1", "\u{661}", "\u{967}"] {
         let mut args = table_args(&fixture, &inputs);
         args.extend(["--budget-seconds".into(), spelled.into()]);
+        fresh_lock(&fixture);
         let entered = enter(&args, &environ);
         assert_eq!(entered.code, Some(2), "{spelled}: {entered:?}");
         assert!(
@@ -592,6 +601,7 @@ fn an_aws_command_that_does_not_split_fails_the_controller_at_its_first_call() {
     }
     let mut args = table_args(&fixture, &inputs);
     spelled(&mut args, "--aws", "aws 'x".into());
+    fresh_lock(&fixture);
     let entered = enter(&args, &environ);
     assert!(!entered.out.contains("No closing quotation"), "{entered:?}");
     assert!(entered.out.contains("empty target list"), "{entered:?}");
@@ -677,6 +687,7 @@ fn a_campaign_reads_its_profiles_from_the_environment_it_is_given() {
         let environ = fixture.environ(&[("KESTRIKE_FIS_PROFILES", variable.clone())]);
         let mut words = args.clone();
         words.extend(extra.iter().cloned());
+        fresh_lock(&fixture);
         let entered = enter(&words, &environ);
         assert_eq!(
             (entered.code, entered.out.as_str()),
@@ -685,4 +696,153 @@ fn a_campaign_reads_its_profiles_from_the_environment_it_is_given() {
         );
         no_call(&fixture, line);
     }
+}
+
+fn current_boot() -> String {
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").expect("the boot reads");
+    let boot = boot.trim_end().to_owned();
+    assert_eq!(boot.len(), 36, "the boot identity is a UUID: {boot:?}");
+    boot
+}
+
+fn other_boot() -> String {
+    let boot = current_boot();
+    let flipped = if boot.starts_with('0') { "1" } else { "0" };
+    format!("{flipped}{}", &boot[1..])
+}
+
+const UNREADABLE: &str = r#"{"profile": "fis-read", "role": "owner", "episode": "x"}"#;
+
+const DURABLE: &str = r#"{"pgid": 7, "durable": true, "profile": "fis-read", "role": "owner", "episode": "x", "custody": "abandoned"}"#;
+
+fn removable() -> String {
+    format!(
+        r#"{{"pgid": 7, "boot": "{}", "members": {{}}}}"#,
+        other_boot()
+    )
+}
+
+fn plant(fixture: &Fixture, markers: &[(&str, &str)]) -> std::path::PathBuf {
+    let custody = fixture.at("custody");
+    fs::create_dir(&custody).expect("the custody directory is made");
+    for (name, text) in markers {
+        fs::write(custody.join(name), text).expect("the marker is planted");
+    }
+    custody
+}
+
+fn held_line(custody: &std::path::Path, held: &[String]) -> String {
+    let listed: Vec<String> = held.iter().map(|text| format!("'{text}'")).collect();
+    format!(
+        "custody held on this host: [{}]; contain the groups and remove their markers under {} before any FIS profile runs here\n",
+        listed.join(", "),
+        custody.display()
+    )
+}
+
+fn both() -> Inputs {
+    let mut inputs = Inputs::base();
+    inputs.names = vec![Text::from("fis-read-latency"), Text::from("fis-pause")];
+    inputs
+}
+
+#[test]
+fn held_custody_markers_refuse_an_episode_and_a_campaign_with_the_whole_line_and_exit_4() {
+    for (label, inputs) in [("episode", Inputs::base()), ("campaign", both())] {
+        let fixture = Fixture::new(&format!("entry-held-{label}"));
+        let custody = plant(&fixture, &[("a.json", UNREADABLE), ("b.json", DURABLE)]);
+        let entered = enter(&table_args(&fixture, &inputs), &fixture.environ(&[]));
+        let held = [
+            format!("{} (unreadable)", custody.join("a.json").display()),
+            format!(
+                "fis-read/owner (episode x): abandoned; remove {} once the hazard is confirmed over",
+                custody.join("b.json").display()
+            ),
+        ];
+        assert_eq!(entered.code, Some(4), "{label}: {entered:?}");
+        assert_eq!(entered.out, held_line(&custody, &held), "{label}");
+        assert_eq!(entered.err, "", "{label}");
+        no_call(&fixture, label);
+    }
+}
+
+#[test]
+fn the_host_s_reservation_is_taken_before_the_custody_markers_are_read() {
+    let fixture = Fixture::new("entry-reservation-order");
+    let removable = removable();
+    let custody = plant(
+        &fixture,
+        &[("a.json", UNREADABLE), ("c.json", removable.as_str())],
+    );
+    let busy = format!(
+        "another sweep or FIS controller holds this host through {}\n",
+        custody.join("fis.lock").display()
+    );
+    let holder = fs::File::create(custody.join("fis.lock")).expect("the lock opens");
+    holder.lock().expect("the lock is taken");
+    let mut undeclared = Inputs::base();
+    undeclared.names = vec![Text::from("no-such-profile")];
+    let mut undeclared_campaign = both();
+    undeclared_campaign.names[1] = Text::from("no-such-profile");
+    for (label, inputs) in [
+        ("declared", Inputs::base()),
+        ("an undeclared profile", undeclared),
+        ("a campaign with an undeclared profile", undeclared_campaign),
+    ] {
+        let entered = enter(&table_args(&fixture, &inputs), &fixture.environ(&[]));
+        assert_eq!(
+            (entered.code, entered.out.as_str(), entered.err.as_str()),
+            (Some(4), busy.as_str(), ""),
+            "{label}"
+        );
+        assert_eq!(
+            fs::read_to_string(custody.join("c.json")).expect("the marker stays"),
+            removable,
+            "{label}: the markers are read behind the reservation"
+        );
+        no_call(&fixture, label);
+    }
+    drop(holder);
+    fresh_lock(&fixture);
+    let entered = enter(
+        &table_args(&fixture, &Inputs::base()),
+        &fixture.environ(&[]),
+    );
+    let held = [format!("{} (unreadable)", custody.join("a.json").display())];
+    assert_eq!(entered.code, Some(4), "{entered:?}");
+    assert_eq!(entered.out, held_line(&custody, &held));
+    assert!(
+        crate::fis_support::absent(&custody.join("c.json")),
+        "with the reservation free the read removes the marker of another boot"
+    );
+    no_call(&fixture, "the reservation free");
+}
+
+#[test]
+fn a_platform_refused_before_the_custody_step_leaves_the_custody_directory_unmade() {
+    let fixture = Fixture::new("entry-custody-unmade");
+    let custody = fixture.at("custody");
+    let mut inputs = Inputs::base();
+    inputs.names = vec![Text::from("no-such-profile")];
+    let args = table_args(&fixture, &inputs);
+    let refused = fixture.environ(&[("KESTRIKE_HARDWARE_PLATFORM", Some("no-such-row".into()))]);
+    let entered = enter(&args, &refused);
+    assert_eq!(entered.code, Some(2), "{entered:?}");
+    assert!(
+        entered.out.starts_with("rejected input: Rejected: ")
+            && !entered.out.contains("no FIS profile"),
+        "{entered:?}"
+    );
+    assert!(crate::fis_support::absent(&custody), "{entered:?}");
+    no_call(&fixture, "the platform refused");
+    let entered = enter(&args, &fixture.environ(&[]));
+    assert_eq!(
+        entered.out,
+        "rejected input: Rejected: no FIS profile 'no-such-profile'\n"
+    );
+    assert!(
+        custody.is_dir(),
+        "the run past the platform makes the custody directory"
+    );
+    no_call(&fixture, "the platform admitted");
 }

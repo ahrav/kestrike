@@ -76,6 +76,7 @@ pub trait Seam {
 #[derive(Clone, Copy)]
 pub struct Launch<'a> {
     pub words: &'a [OsString],
+    /// The case's initial environment, which `environment` adds to.
     pub base: &'a [(OsString, OsString)],
     pub environment: &'a [(OsString, OsString)],
     pub log: &'a File,

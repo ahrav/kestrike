@@ -1,11 +1,14 @@
 use std::io::{self, Write};
 
 use kestrike_tools::host_stop::{Delivered, Signal};
+use kestrike_tools::json::Value;
 
 use crate::fis_support::close_out::Campaigned;
 use crate::fis_support::delivered as store;
-use crate::fis_support::episode::Scene;
-use crate::fis_support::service::Run;
+use crate::fis_support::ending::Closing;
+use crate::fis_support::episode::{Scene, volume};
+use crate::fis_support::fis::LanePlan;
+use crate::fis_support::service::{Aws, Run};
 
 const LATENCY: &str = "fis-read-latency";
 
@@ -190,6 +193,65 @@ fn a_signal_standing_when_the_one_episode_returns_raises_its_code_to_5() {
         String::from_utf8_lossy(&lines),
         ran.err
     );
+    let mut held = Scene::new("episode-held-late-signal", LATENCY);
+    let delivered = store();
+    held.signals = Some(delivered);
+    let mut out = Delivering {
+        lines: Vec::new(),
+        delivered: Some((delivered, "fis-read-latency: ")),
+    };
+    let ran = held.campaigned(held_case(), Vec::new(), "e1", &EPISODE, &mut out);
+    assert_eq!(
+        ran.code,
+        4,
+        "{}{}",
+        String::from_utf8_lossy(&out.lines),
+        ran.err
+    );
+    assert_eq!(delivered.stored(), Some(Signal::Terminate));
+}
+
+#[test]
+fn an_episode_with_no_name_given_is_named_for_the_process_and_the_wall_clock_s_nanoseconds() {
+    let mut scene = Scene::new("episode-default-name", LATENCY);
+    scene.unnamed = true;
+    let expected = format!("fis-{}-1700000000249999872", std::process::id());
+    let mut out = Vec::new();
+    let ran = scene.campaigned(Run::default(), Vec::new(), &expected, &EPISODE, &mut out);
+    let out = String::from_utf8(out).expect("UTF-8");
+    assert_eq!(ran.code, 0, "{out}{}", ran.err);
+    let receipt = scene
+        .path("artifacts")
+        .join(format!("fis-{LATENCY}-{expected}.json"));
+    assert!(receipt.is_file(), "{} stands: {out}", receipt.display());
+}
+
+#[test]
+fn the_receipt_names_the_digest_of_the_profiles_file_s_bytes_as_the_entry_read_them() {
+    use kestrike_tools::python::hexdigest;
+    let mut scene = Scene::new("episode-profiles-digest", LATENCY);
+    let encoded = kestrike_tools::json::line(&scene.profiles);
+    let mut bytes = b"\xef\xbb\xbf  ".to_vec();
+    bytes.extend_from_slice(encoded.as_bytes());
+    bytes.push(b'\n');
+    scene.profiles_bytes = Some(bytes.clone());
+    let mut out = Vec::new();
+    let ran = scene.campaigned(Run::default(), Vec::new(), "e1", &EPISODE, &mut out);
+    assert_eq!(ran.code, 0, "{}{}", String::from_utf8_lossy(&out), ran.err);
+    let receipt = ran.receipt.expect("the receipt stands");
+    let receipt = std::str::from_utf8(&receipt).expect("UTF-8");
+    let receipt = kestrike_tools::json::parse(receipt).expect("JSON");
+    let digest = crate::fis_support::member(&receipt, &["fis", "fis_profiles_sha256"]);
+    assert_eq!(
+        digest,
+        &Value::String(kestrike_tools::json::Text::from(hexdigest(&bytes)))
+    );
+    assert_ne!(
+        digest,
+        &Value::String(kestrike_tools::json::Text::from(hexdigest(
+            encoded.as_bytes()
+        )))
+    );
 }
 
 #[test]
@@ -264,7 +326,7 @@ fn a_later_episode_whose_state_cannot_be_built_drops_the_earlier_codes_and_the_m
         &mut lines,
     );
     let lines = String::from_utf8(lines).expect("UTF-8");
-    assert_ne!(ran.code, 2, "{lines}");
+    assert_eq!(ran.code, 1, "{lines}");
     assert!(lines.contains("the matrix credits"), "{lines}");
 }
 
@@ -366,4 +428,112 @@ fn a_sleep_past_the_clock_s_range_ends_the_campaign_behind_its_cleanup_with_no_r
     assert!(lines.contains("\nfis-pause: "), "{lines}{}", control.err);
     assert!(lines.contains("the matrix credits"), "{lines}");
     assert!(control.receipt.is_some());
+}
+
+fn starts(ran: &Campaigned) -> usize {
+    ran.calls
+        .iter()
+        .filter(|call| *call == "fis start-experiment")
+        .count()
+}
+
+fn held_case() -> Run {
+    let lane = LanePlan::default();
+    Run {
+        closing: Some(Closing {
+            exit: 4,
+            ..Closing::of(&lane)
+        }),
+        lane,
+        ..Run::default()
+    }
+}
+
+#[test]
+fn a_campaign_stops_behind_an_episode_whose_case_left_custody_held_with_or_without_a_signal() {
+    for (label, at) in [
+        ("campaign-held", None),
+        ("campaign-held-signal", Some("fis-read-latency: ")),
+    ] {
+        let (ran, out, delivered) = campaign(label, held_case(), at);
+        assert_eq!(ran.code, 4, "{label}: {out}{}", ran.err);
+        assert!(
+            out.contains("\n- fis-pause: unrun; custody is held\n"),
+            "{label}: {out}"
+        );
+        assert!(out.ends_with("; 6 unrun\n"), "{label}: {out}");
+        assert_eq!(starts(&ran), 1, "{label}: {:?}", ran.calls);
+        assert_eq!(
+            delivered.stored(),
+            at.map(|_| Signal::Terminate),
+            "{label}: the signal behind the held episode stays stored"
+        );
+    }
+}
+
+#[test]
+fn a_campaign_stops_behind_an_episode_that_took_its_signal_and_returned_5() {
+    let mut scene = Scene::new("campaign-interrupted", LATENCY);
+    let delivered = store();
+    let run = Run {
+        signal: Some(("get-experiment", 1, delivered)),
+        ..Run::default()
+    };
+    let mut out = Vec::new();
+    let ran = scene.campaigned(run, Vec::new(), "e1-fis-read-latency", &BOTH, &mut out);
+    let out = String::from_utf8(out).expect("UTF-8");
+    assert_eq!(ran.code, 5, "{out}{}", ran.err);
+    assert!(
+        out.starts_with(
+            "fis-read-latency: INCONCLUSIVE: the controller was interrupted by signal 15"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("\n- fis-pause: unrun; the campaign was interrupted\n"),
+        "{out}"
+    );
+    assert!(out.ends_with("; 6 unrun\n"), "{out}");
+    assert_eq!(delivered.stored(), None, "the episode took its signal");
+    assert_eq!(starts(&ran), 1, "{:?}", ran.calls);
+    assert!(!out.contains("\nfis-pause: "), "{out}");
+}
+
+fn two_codes(label: &str, first: Vec<Value>, later: Vec<Value>) -> (Campaigned, String) {
+    let run = Run {
+        aws: Aws {
+            volumes: first,
+            volumes_later: Some((2, later)),
+            ..Aws::default()
+        },
+        ..Run::default()
+    };
+    let mut scene = Scene::new(label, LATENCY);
+    let mut out = Vec::new();
+    let ran = scene.campaigned(run, Vec::new(), "e1-fis-read-latency", &BOTH, &mut out);
+    (ran, String::from_utf8(out).expect("UTF-8"))
+}
+
+#[test]
+fn a_campaign_goes_on_past_episodes_that_exit_1_or_2_and_returns_the_most_severe_code() {
+    let untagged = || vec![volume(&[("Tags", "[]")])];
+    let (ran, out) = two_codes("campaign-2-then-1", untagged(), vec![Value::Null]);
+    assert!(out.starts_with("fis-read-latency: INVALID: "), "{out}");
+    assert!(
+        out.contains("\nfis-pause: INCONCLUSIVE: "),
+        "{out}{}",
+        ran.err
+    );
+    assert!(!out.contains("- fis-pause: unrun"), "{out}");
+    assert!(out.ends_with("; 5 unrun\n"), "{out}");
+    assert_eq!(ran.code, 2, "{out}{}", ran.err);
+    assert_eq!(starts(&ran), 0, "{:?}", ran.calls);
+
+    let (ran, out) = two_codes("campaign-1-then-2", vec![Value::Null], untagged());
+    assert!(out.starts_with("fis-read-latency: INCONCLUSIVE: "), "{out}");
+    assert!(out.contains("\nfis-pause: INVALID: "), "{out}{}", ran.err);
+    assert!(!out.contains("- fis-pause: unrun"), "{out}");
+    assert!(out.ends_with("; 5 unrun\n"), "{out}");
+    assert_eq!(ran.code, 2, "{out}{}", ran.err);
+    assert_eq!(starts(&ran), 0, "{:?}", ran.calls);
 }

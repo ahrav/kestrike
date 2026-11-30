@@ -579,7 +579,11 @@ impl Scene {
         let now = self.plane.clock.now() as f64 / 1e9;
         self.ready_at(now + 0.01, highest + 1);
         let profiles = self.path("fis-profiles.json");
-        fs::write(&profiles, kestrike_tools::json::line(&self.profiles)).expect("the profiles");
+        let encoded = self
+            .profiles_bytes
+            .clone()
+            .unwrap_or_else(|| kestrike_tools::json::line(&self.profiles).into_bytes());
+        fs::write(&profiles, encoded).expect("the profiles");
         let operator = self.path("operator.json");
         fs::write(&operator, kestrike_tools::json::line(&self.contract)).expect("the contract");
         let hardware = self.hardware.clone().unwrap_or_else(hardware_manifest);
@@ -617,6 +621,13 @@ impl Scene {
         .iter()
         .map(std::ffi::OsString::from)
         .collect();
+        if self.unnamed {
+            let at = args
+                .iter()
+                .position(|word| word == "--episode")
+                .expect("the words name the episode");
+            args.drain(at..at + 2);
+        }
         args.extend(words[1..].iter().map(std::ffi::OsString::from));
         let mut environ = self.environ.clone();
         environ.push((
