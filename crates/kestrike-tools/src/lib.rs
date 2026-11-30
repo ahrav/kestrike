@@ -42,6 +42,9 @@ pub mod paths;
 pub mod plants;
 #[cfg(target_os = "linux")]
 pub mod process;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/process_support/mod.rs"]
+mod process_support;
 pub mod production_text;
 pub mod python;
 pub mod red_green;
