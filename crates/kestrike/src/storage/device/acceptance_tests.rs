@@ -427,3 +427,27 @@ fn an_undecodable_snapshot_reads_undecodable_on_s1_to_s3_with_its_malformation()
         [malformed, malformed, ACCEPTED[2], ACCEPTED[3]]
     );
 }
+
+#[test]
+fn the_reach_register_lists_judged_as_the_one_site_that_constructs_no_mechanism() {
+    let register = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../verification/reach/storage.json");
+    let register = std::fs::read_to_string(register).unwrap();
+    let rows: Vec<&str> = register
+        .lines()
+        .filter(|line| {
+            line.starts_with(
+                r#"{"enum":"storage::device::acceptance::SupplyRefusal","variant":"NoMechanism","#,
+            )
+        })
+        .collect();
+    let [row] = rows.as_slice() else {
+        panic!("the register holds {} rows of NoMechanism", rows.len());
+    };
+    assert!(
+        row.contains(
+            r#""sites":[["storage/device/acceptance.rs","DeviceAcceptance::judged","path"]],"#
+        ),
+        "{row}"
+    );
+}
