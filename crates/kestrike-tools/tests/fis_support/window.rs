@@ -117,7 +117,7 @@ pub(crate) fn nocldwait() {
     assert!(!ignores(libc::SIGCHLD), "SIGCHLD keeps its default action");
 }
 
-const PARENTS: [&str; 13] = [
+const PARENTS: [&str; 14] = [
     "fis_controller::aws::a_call_gives_the_stand_in_its_words_and_the_caller_s_environment",
     "fis_controller::aws::an_ignored_sigchld_gives_no_reply_before_the_stand_in_runs",
     "fis_controller::aws::a_sigchld_action_with_sa_nocldwait_gives_no_reply_before_the_stand_in_runs",
@@ -130,6 +130,7 @@ const PARENTS: [&str; 13] = [
     "fis_controller::run::a_run_under_an_auto_reaping_sigchld_is_refused_at_its_entry",
     "fis_controller::run::a_new_case_log_takes_mode_0644",
     "fis_controller::lane_case::the_real_case_runs_under_the_start_s_environment_alone",
+    "fis_controller::aws::a_limit_past_the_call_s_range_starts_the_child_and_reaps_it_ahead_of_the_overflow",
     OWN,
 ];
 

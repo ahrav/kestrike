@@ -2951,13 +2951,15 @@ fn captured(word: &str) -> Result<Vec<String>, EniError> {
 }
 
 /// Release replays each address through `ip -batch`, where `#` starts a
-/// comment and an opening quote starts a quoted word, so the capture refuses
-/// an address whose address word holds a `#` or opens with a quote.
+/// comment, a NUL ends the line `ip` reads and an opening quote starts a
+/// quoted word, so the capture refuses an address whose address word holds
+/// a `#` or a NUL or opens with a quote.
 #[test]
 fn an_unreplayable_captured_address_word_refuses() {
     for word in [
         "10.0.1.5/24#x",
         "#10.0.1.5/24",
+        "10.0.1.5/24\0x",
         "\"10.0.1.5/24",
         "'10.0.1.5/24",
     ] {

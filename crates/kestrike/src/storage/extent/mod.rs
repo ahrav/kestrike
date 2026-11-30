@@ -46,9 +46,13 @@ mod plan;
 mod replay_tests;
 #[cfg(test)]
 mod return_refusal_tests;
+#[cfg(test)]
+mod saturated_key_tests;
 mod summary;
 #[cfg(test)]
 mod summary_tests;
+#[cfg(test)]
+mod unfunded_reserve_tests;
 #[cfg(test)]
 mod work_limit_tests;
 

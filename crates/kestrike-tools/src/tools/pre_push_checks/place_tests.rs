@@ -12,10 +12,15 @@ use crate::paths::tests::Scratch;
 const USER: u32 = 1000;
 const GROUP: u32 = 100;
 
+/// The tests use the highest group ID below the kernel-reserved `u32::MAX` to distinguish the
+/// overflow group from `GROUP`.
+const OVERFLOW_GROUP: u32 = u32::MAX - 1;
+
 fn read_as(mapping: Mapping) -> Reading {
     Reading {
         mapping,
         root: Some(0),
+        group: Some(OVERFLOW_GROUP),
     }
 }
 
@@ -356,8 +361,12 @@ impl Layout {
     }
 
     fn faults(&self) -> Vec<(String, Fault)> {
+        self.faults_as(read_as(Mapping::Whole))
+    }
+
+    fn faults_as(&self, reading: Reading) -> Vec<(String, Fault)> {
         self.place()
-            .faults(real_uid(), read_as(Mapping::Whole))
+            .faults(real_uid(), reading)
             .expect("the layout reads")
             .into_iter()
             .filter_map(|(path, fault)| {
@@ -370,6 +379,63 @@ impl Layout {
 
 fn named(name: &str, fault: Fault) -> Vec<(String, Fault)> {
     vec![(name.to_owned(), fault)]
+}
+
+#[test]
+fn a_group_id_that_reads_as_the_overflow_group_id_passes_no_group_write_bit() {
+    let top = facts(USER, GROUP, 0o040_775);
+    let reading = |group: Option<u32>| Reading {
+        group,
+        ..read_as(Mapping::Whole)
+    };
+    let below = |mode: u32, group: Option<u32>| {
+        let found = facts(USER, GROUP, mode);
+        directory(Stand::Below, found, top, USER, reading(group))
+    };
+    let unmapped = cfg!(target_os = "linux").then_some(Fault::Unmapped);
+    assert_eq!(below(0o040_775, Some(OVERFLOW_GROUP)), None);
+    assert_eq!(below(0o040_775, Some(GROUP)), unmapped);
+    assert_eq!(below(0o040_775, None), unmapped);
+    assert_eq!(below(0o040_755, Some(GROUP)), None);
+    assert_eq!(
+        directory(Stand::Top, top, top, USER, reading(Some(GROUP))),
+        None
+    );
+    let layout = Layout::new("place-overflow-group");
+    layout.directory("top/.cargo", 0o775);
+    layout.file("top/.cargo/config.toml", 0o664);
+    layout.mode("top", 0o775);
+    layout.mode("top/target", 0o775);
+    let own = fs::metadata(layout.at("top")).expect("the top reads").gid();
+    assert_ne!(own, OVERFLOW_GROUP);
+    let refused: Vec<(String, Fault)> = ["top/target", "top/.cargo", "top/.cargo/config.toml"]
+        .iter()
+        .map(|name| ((*name).to_owned(), Fault::Unmapped))
+        .collect();
+    for group in [Some(own), None] {
+        let faults = layout.faults_as(reading(group));
+        if cfg!(target_os = "linux") {
+            assert_eq!(faults, refused, "{group:?}");
+        }
+    }
+    let mapped = layout.faults_as(reading(Some(OVERFLOW_GROUP)));
+    assert!(
+        !mapped.iter().any(|(_, fault)| *fault == Fault::Unmapped),
+        "{mapped:?}"
+    );
+    let line = sentence(
+        "/work".as_ref(),
+        &[("/work/target".into(), Fault::Unmapped)],
+    )
+    .expect("the fault has a sentence");
+    assert_eq!(
+        line,
+        "its group can write /work/target, and the group id of the checkout's top /work is the \
+         kernel's overflow group id or that id cannot be read from \
+         /proc/sys/kernel/overflowgid, so the id can stand for more than one group of the host; \
+         clear the group write bit of each named path. Where that file can be read, a checkout \
+         whose group id differs from the id in it passes too"
+    );
 }
 
 #[test]
@@ -413,6 +479,13 @@ fn a_cargo_or_rustup_entry_is_judged_in_each_directory_above_the_worktree() {
         named("top/.cargo/config.toml", Fault::Unallowed)
     );
     layout.mode("top", 0o775);
+    if super::listed(&layout.at("top")) != Some(false) {
+        eprintln!(
+            "skipped: the file system of the layout cannot report that an entry carries no \
+             access list, so the row gives no entry its group's write bit here"
+        );
+        return;
+    }
     assert_eq!(layout.faults(), []);
     layout.mode("top/.cargo", 0o775);
     layout.mode("top/target", 0o775);
@@ -728,10 +801,10 @@ fn a_directory_that_reads_as_owned_by_0_is_root_s_only_where_the_initial_root_re
     assert!(!names_root(Mapping::Whole));
     let here = host_reading();
     let verified = match here.mapping {
-        Mapping::Whole => true,
+        Mapping::Whole | Mapping::Covering => true,
         Mapping::Partial { root, .. } => root == Root::Zero,
         Mapping::Unread => !cfg!(target_os = "linux") || here.root == Some(0),
-        Mapping::Indistinct { .. } => false,
+        Mapping::Unverified | Mapping::Indistinct { .. } => false,
     };
     assert_eq!(
         named(here),
@@ -749,6 +822,7 @@ fn a_directory_that_reads_as_owned_by_0_is_root_s_only_where_the_initial_root_re
     let unread = |root: Option<u32>| Reading {
         mapping: Mapping::Unread,
         root,
+        group: Some(OVERFLOW_GROUP),
     };
     assert!(
         !named(unread(Some(0))),
