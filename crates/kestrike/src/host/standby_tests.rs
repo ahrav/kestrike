@@ -141,6 +141,9 @@ struct Standby<'t> {
     on_wait: Option<&'t dyn Fn(u64)>,
     /// The detector window the wait is told; two status periods unless a case sets it.
     window_us: u64,
+    /// A witness the detector sends behind one the arm took: after each call of the source that takes a witness,
+    /// the source holds what this returns.
+    behind: Option<&'t dyn Fn() -> Option<Revalidated>>,
 }
 
 /// What a fencer holds before the arm's first view period.
@@ -174,6 +177,7 @@ fn standby<'t>(
         slices: 0,
         on_wait: None,
         window_us: 2 * super::duties::STATUS_US,
+        behind: None,
     }
 }
 
@@ -258,7 +262,13 @@ fn stood(
                 }
                 passed
             },
-            nominations: || pending.take(),
+            nominations: || {
+                let taken = pending.take();
+                if let (Some(_), Some(behind)) = (taken, run.behind) {
+                    pending.set(behind());
+                }
+                taken
+            },
             now: || run.now.get(),
             status: &link.status,
             run: crate::host::link::tests::run(7),
@@ -1877,6 +1887,47 @@ fn a_witness_within_a_long_view_period_starts_its_takeover_while_it_is_live() {
     assert_eq!(stood.exit, None, "the takeover returned a tenure");
     assert_eq!(stood.tenure.map(|t| t.owner), Some(c_host()));
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+}
+
+/// The latest witness the source sends replaces one the wait took. A live witness ends a call of period 2, and an
+/// expired one reaches the source before the arm reads it after the role read. The arm reads the expired witness,
+/// which starts nothing, and drops the live one: the rest of period 2 and period 3 issue role reads only and the arm
+/// stays in the wait until its stop request. An arm that kept the live witness starts its takeover in the rest of
+/// period 2 and ends with a tenure.
+#[test]
+fn a_newer_witness_replaces_the_one_the_wait_took() {
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let now = Cell::new(999);
+    let live = Revalidated {
+        until_us: u64::MAX,
+        ..witness_of(&store)
+    };
+    let expired = Cell::new(Some(Revalidated {
+        until_us: now.get(),
+        ..live
+    }));
+    let stood = stood(
+        &store,
+        &Standby {
+            slices: 1,
+            behind: Some(&|| expired.take()),
+            ..standby(c_host(), c_record(), &registry, &now)
+        },
+        &mut |period, stop| {
+            stop.store(period == 4, Ordering::Release);
+            (period == 2).then_some(live)
+        },
+        &no_persist,
+    );
+    assert_eq!(expired.get(), None, "the source held the expired witness");
+    assert_eq!(stood.exit, Some(Exit::Stopped), "no witness is left");
+    assert_eq!(stood.device, "unconnected", "no device call");
+    assert!(commands(&registry).is_empty());
+    // Four role reads: one in periods 1 and 3 and two in period 2, whose first call the live witness ended.
+    assert_eq!(stood.calls, two_reads().repeat(4));
+    assert_eq!(stood.period(2), two_reads().repeat(2));
+    assert_eq!(shard_now(&store), shard_record());
 }
 
 /// A witness of a detector window shorter than the status period, delivered as a bounded call of a long view

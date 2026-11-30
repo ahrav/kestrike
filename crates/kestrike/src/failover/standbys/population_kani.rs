@@ -836,9 +836,10 @@ mod verification {
             })
         }
 
-        /// The generation the census row at `at` encodes.
+        /// The generation of the entry the census row at `at` encodes, read from the typed entry, so every value of
+        /// the reference count comes from the harness's typed inputs.
         fn row_generation(&self, at: usize) -> u64 {
-            row_at(&self.census, at).map_or(0, |(_, generation, ..)| u64::from(generation))
+            self.entries[at].target.generation.get()
         }
 
         /// Whether the entry at `at` is on the candidate's host under a shard other than the record's.

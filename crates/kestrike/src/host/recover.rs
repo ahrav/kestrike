@@ -540,9 +540,9 @@ where
     // it is live; the latest witness the source sends replaces one the arm took and has yet to use.
     let nominations = RefCell::new(nominations);
     let pending = Cell::new(None);
-    let witness = || match (nominations.borrow_mut())() {
-        Some(latest) => Some(latest),
-        None => pending.take(),
+    let witness = || {
+        let taken = pending.take();
+        (nominations.borrow_mut())().or(taken)
     };
     // A delivered witness waits unread for at most half its lifetime, and the role read has the other half.
     let bound = STATUS_US.min(window_us / 2).max(1);
