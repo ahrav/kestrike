@@ -863,8 +863,8 @@ def device_cases():
     deciders on one read version, the mutations of the model's three rules (the label compare, the cleared label and
     the successor write's version condition), one of the blank-device refusal, one of the attach that ends the old
     tenures on its device and one of the provider's statement, under which an old tenure serves nothing. The kept
-    label runs against two invariants, so each conjunct of `Safety` has a mutation
-    that names it."""
+    label runs against two invariants: its second run violates `ServedWhereWritten` through the owner's serve with
+    the provider's statement true."""
     yield device("device")
     for case in ("DevNoOtherDevice", "DevNoOtherUnderPending", "DevNoOtherUnderCommitted", "DevNoBlankDevice",
                  "DevNoReplacementServed", "DevNoSupersededRefusal", "DevNoRedrawnLabel", "DevNoLastGeneration"):

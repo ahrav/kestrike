@@ -34,9 +34,10 @@
 (* and that serve breaks ServedWhereWritten.                               *)
 (*                                                                         *)
 (* Five abstractions bound what the model claims. A decider may read at    *)
-(* any time, so the model covers every evidence the generation rule        *)
-(* accepts, the open outcome under a committed label and the provider's    *)
-(* statement, true or false, and more; which evidence permits a successor  *)
+(* any time, so a successor write can follow any moment, one where the old *)
+(* tenure still runs and writes included. The invariants are claimed with  *)
+(* PredecessorEnded true, and the case that sets it false expects a        *)
+(* violation; which evidence permits a successor                           *)
 (* is outside what the model checks. A label write is one step with the    *)
 (* read it rests on,                                                       *)
 (* which the exact-version write gives it, and a superseded enrollment     *)
@@ -139,7 +140,8 @@ Draw ==
     /\ own' = [own EXCEPT !.stage = "drawn"]
     /\ UNCHANGED <<disk, mount, old, dec, home, served>>
 
-\* A pending label whose ID every valid root carries: the generation's own
+\* A pending label, at least one valid root, and every valid root carries
+\* the label's ID: the generation's own
 \* interrupted enrollment, which resets over the roots and commits.
 Resume ==
     /\ own.stage = "open"
@@ -164,7 +166,8 @@ Commit ==
     /\ own' = [own EXCEPT !.stage = "live", !.wrote = 0]
     /\ UNCHANGED <<disk, mount, old, dec, born, served>>
 
-\* A committed label that every valid root carries: the tenure serves.
+\* A committed label, at least one valid root, and every valid root carries
+\* the label's ID: the tenure serves.
 Admit ==
     /\ own.stage = "open"
     /\ rec.label = "committed" /\ Valid(own.dev) = {rec.id}

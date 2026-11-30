@@ -16,7 +16,8 @@ and cases.
 and fault injections. Positive checks have no state or action constraints and
 keep deadlock checking enabled.
 
-Reachability cases expect a **named invariant violation**: the invariant denies
+Reachability cases expect a **named invariant violation**, or for a
+transition a named action-property violation: the property denies
 an intended scenario. Mutations run in temporary copies; the runner never
 modifies the committed specification.
 
@@ -721,8 +722,10 @@ device. `Format` writes the pending ID to the two root slots one at a time, and
 `Commit` commits the label, after which the tenure serves: `Save` writes state
 tagged with its device and the record's generation, and `Serve` serves a
 saved state of that device. `Resume` takes up
-a pending label whose ID every valid root carries and resets over the roots.
-`Admit` serves under a committed label that every valid root carries.
+a pending label on a device with at least one valid root, every valid root
+carrying the label's ID, and resets over the roots.
+`Admit` serves under a committed label on a device with at least one valid
+root, every valid root carrying the label's ID.
 `RefuseOther` ends the open held with `OtherDevice` for a valid root under no
 label or a valid root of another ID, and `RefuseBlank` ends it held with
 `BlankDevice` for two invalid roots under a committed label. `Stop` ends the
@@ -757,11 +760,12 @@ without it.
 
 I5 is checked under the provider's statement: every serve in the checked
 model is the owner's, under the record's generation at that serve. Where the
-statement is false, the old owner serves until its next record read; the
-model has no step for that read, so under the false statement an old tenure
-can serve until its device is attached again. The
-case `provider-statement-false` carries that limit: it sets
-`PredecessorEnded` false, and the old tenure's serve violates
+statement is false, the old owner serves until its next record read. The
+model has no step for that read: an attach of the old tenure's own device
+ends the tenure, and the model requires no such attach, so under the false
+statement its stale serving has no bound in the model. The
+case `provider-statement-false` shows one thing: it sets
+`PredecessorEnded` false, and the old tenure's first serve violates
 `ServedWhereWritten`.
 
 `Device.cfg` checks `TypeOK` and then `Safety`, which conjoins the three, over
@@ -771,10 +775,11 @@ generation each ID was drawn in and the devices each generation enrolled; the
 length of `born` also numbers the next ID, and the invariants alone read its
 entries and `home`.
 
-The model abstracts five things. A decider reads at any time, so it covers
-the evidence the generation rule accepts, the open outcome under a committed
-label and the provider's statement whether true or false, and every other
-moment as well; which evidence permits a successor is outside what the model
+The model abstracts five things. A decider reads at any time, so a
+successor write can follow any moment, one where the old tenure still runs
+and writes through `OldFormat` and `OldSave` included. The invariants are
+claimed with `PredecessorEnded` true, and `provider-statement-false`, the
+case with it false, expects a violation; which evidence permits a successor is outside what the model
 checks. A label write is one step with the read it rests on, and a superseded
 enrollment cannot commit because it has become an old tenure. Sessions are
 outside the model, so `Resume` has no `StaleSession` refusal, and `Attach`
@@ -828,7 +833,10 @@ A successor write without its version condition lets a second decider clear
 the label of a generation that already enrolled a device, so a second device
 enrolls under the same generation; it breaks `ReplacementIsNewGeneration`
 alone, and the kept label breaks all three invariants. The kept label
-therefore runs twice, so that every conjunct has a case that names it. With
+runs twice: `kept-label-serves-old-state` is the case that violates
+`ServedWhereWritten` through the owner's `Admit` and `Serve` with the
+provider's statement true, and `provider-statement-false` reaches that
+invariant through `OldServe` alone. With
 the old tenures of an attached device left running, a superseded enrollment
 writes its root beside the next generation's, and the device is served with
 roots of two generations.
