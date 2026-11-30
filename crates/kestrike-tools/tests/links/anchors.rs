@@ -954,3 +954,30 @@ fn a_quote_that_starts_with_white_space_keeps_one_space_in_the_digest() {
     let (tree, _) = planted("leading", "file-item", "\nfn other(", Some(digest));
     holds(&tree, &[]);
 }
+
+/// The resolve keeps `loop/../out.txt` behind the looping `docs/loop` as written and normalizes it
+/// to `docs/out.txt`, a link out of the tree that the read follows, so the anchor passes on the
+/// outside file's text. The control cites `docs/out.txt` directly and expects refusal because the
+/// link resolves outside the tree.
+#[test]
+fn a_link_behind_a_looping_link_is_read_through_to_a_file_outside_the_tree() {
+    for behind in [true, false] {
+        let mut tree = Tree::new("behind-loop");
+        let away = tree.scratch.0.join("outside");
+        fs::create_dir(&away).expect("the outside directory is made");
+        fs::write(away.join("item.txt"), "outside site\n").expect("the outside file is written");
+        symlink("loop", tree.path("docs/loop")).expect("the loop is made");
+        symlink(away.join("item.txt"), tree.path("docs/out.txt")).expect("the link is made");
+        symlink("loop/../out.txt", tree.path("docs/via.txt")).expect("the link is made");
+        let cited = if behind {
+            "docs/via.txt"
+        } else {
+            "docs/out.txt"
+        };
+        let at = add_anchor(&tree, cited, "outside site", None);
+        tree.models("runner", &ALL);
+        let refusal = format!("{at}: {cited} is no file of the tree");
+        let expected: &[&str] = if behind { &[] } else { &[&refusal] };
+        holds(&tree, expected);
+    }
+}

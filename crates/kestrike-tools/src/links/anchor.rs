@@ -392,8 +392,6 @@ fn item(code: &[u32], masked: &[u32], start: usize, end: usize) -> Result<Vec<u3
     Err("the braces after the quote never balance".to_owned())
 }
 
-/// `else_word` returns true when `text` starts with `else` followed by the end of input or a nonword
-/// code point, matching Python's `re.match(r"else\b", text)`.
 fn else_word(text: &[u32]) -> bool {
     text.starts_with(&ELSE)
         && text

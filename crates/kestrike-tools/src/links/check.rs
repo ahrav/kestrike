@@ -64,11 +64,12 @@ pub(super) fn typed(what: &str, file: &str, class: &Text) -> Text {
 /// relative root or one reached through a link every model and every anchor reads as outside the tree.
 ///
 /// Each anchor of a row passes where its path is a tree-relative path in normal form that resolves to
-/// a regular file inside `root`, its quote has one place in that file, and its digest, where it has
-/// one, equals the digest of the Rust item the quote opens. In a file whose path ends in `.rs`, a
-/// place counts where the quote's span holds a character other than white space outside comments and
-/// outside each string and character literal past its first character; every other file counts each
-/// occurrence of the quote.
+/// a regular file under `root`, its quote has one place in that file, and its digest, where it has
+/// one, equals the digest of the Rust item the quote opens. A path resolved behind a looping link can
+/// still hold a link, which the read follows, so that file can lie outside `root`. In a file whose
+/// path ends in `.rs`, a place counts where the quote's span holds a character other than white
+/// space outside comments and outside each string and character literal past its first character;
+/// every other file counts each occurrence of the quote.
 #[must_use]
 pub fn check(
     root: &Path,
