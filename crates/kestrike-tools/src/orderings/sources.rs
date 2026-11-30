@@ -760,7 +760,11 @@ fn declarations(
                                     .get(index + at)
                                     .filter(|entry| entry.group() == level)
                             };
-                            let name = beside(1).and_then(|entry| ident(source, entry))?;
+                            let name = beside(1)
+                                .filter(|entry| {
+                                    !KEYWORDS.iter().any(|word| keyword(source, entry, word))
+                                })
+                                .and_then(|entry| ident(source, entry))?;
                             let body =
                                 beside(2).filter(|entry| bracket(entry) == Some(Bracket::Brace));
                             Some((name, body.map(Entry::range)))

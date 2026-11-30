@@ -232,7 +232,8 @@ path; the invocation's group holds as its direct entries `mod`, a name
 equal to the module's once U+212A reads as `K`, and directly a brace
 group in which every `mod` stands before a name and a brace group; a
 name stands directly behind every `mod` among the invocation's tokens,
-at any depth; and each
+at any depth, a name being raw or no keyword of edition 2024 nor `_`;
+and each
 `mod` there before a like name has that brace form, a like name being
 one equal to the module's once U+212A reads as `K`, or any name outside
 ASCII where the module's is one. The items of the crate root are those of

@@ -5750,6 +5750,36 @@ fn the_lookup_reads_the_item_invocations_of_the_module_it_stands_in() {
             "g::model::t",
             found(TREE),
         ),
+        (
+            "a brace body beside `mod` before `_`",
+            inline("mod g { m! { mod model {} mod _; } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a brace body beside `mod` before a keyword and the name",
+            inline("mod g { m! { mod model {} mod as model } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a brace body beside `mod` before a raw keyword",
+            inline("mod g { m! { mod model {} mod r#as; } }\n"),
+            "g::model::t",
+            found(TREE),
+        ),
+        (
+            "a brace body behind a keyword, sought by its raw name",
+            inline("mod g { m! { mod type {} } }\n"),
+            "g::r#type::case",
+            Ok(None),
+        ),
+        (
+            "a brace body behind a raw keyword, sought by its raw name",
+            inline("mod g { m! { mod r#type {} } }\n"),
+            "g::r#type::case",
+            found(TREE),
+        ),
     ];
     for (label, files, test, expected) in rows {
         assert_eq!(lookup(files, test), expected, "{label}");
