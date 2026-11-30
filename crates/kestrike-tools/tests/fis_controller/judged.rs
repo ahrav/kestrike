@@ -345,7 +345,7 @@ fn an_episode_with_its_timeout_restoration_and_credited_case_holds() {
         (
             Some(string(&mappings.display().to_string())),
             Some(string(&hexdigest(&mapped))),
-            Some(string("3"))
+            Some(string("4"))
         )
     );
     let Value::Array(cases) = member(&lane, &["hardware", "cases"]) else {
