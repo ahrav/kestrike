@@ -24,7 +24,7 @@ const REAP: Duration = Duration::from_secs(10);
 /// exit and close both streams within `limit` of the monotonic clock reading taken before the
 /// start. The child gets `SIGKILL` when the thread that started it ends; that signal reaches the
 /// direct child alone. When the clock reads past the deadline, `bounded` sends `SIGKILL` to the
-/// child's process group. `bounded` compares the clock with the deadline once `spawn` has
+/// child and its first group. `bounded` compares the clock with the deadline once `spawn` has
 /// returned, so a start that stays inside `spawn` runs without a bound.
 ///
 /// # Panics
@@ -44,8 +44,8 @@ pub(crate) fn bounded(command: Command, limit: Duration) -> Output {
 /// ended, then reads `now` if the wait check recorded no failure. A turn whose reading is at or
 /// before the deadline returns output only if both streams have ended, the child has exited, and
 /// `held.reap()` yields a status. A turn whose reading is past the deadline sends `SIGKILL` to the
-/// group, closes both streams and then waits up to [`REAP`] on the monotonic clock for the child's
-/// end.
+/// child and its first group, closes both streams and waits up to [`REAP`] of monotonic time for
+/// the child to exit.
 pub(crate) fn bounded_by(
     mut command: Command,
     limit: Duration,
@@ -169,12 +169,18 @@ impl Held {
         }
         let id = libc::id_t::try_from(self.id()).expect("a process id is positive");
         let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-        // SAFETY: all-zero bytes are a valid `siginfo_t`, a local that `waitid` fills, and
-        // `si_pid` reads the field that `waitid` sets to 0 where it has no report.
-        let (waited, reported, code) = unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            let waited = libc::waitid(libc::P_PID, id, &raw mut info, options);
-            (waited, info.si_pid(), info.si_code)
+        let (waited, reported, code) = loop {
+            // SAFETY: all-zero bytes are a valid `siginfo_t`, a local that `waitid` fills, and
+            // `si_pid` reads the field that `waitid` sets to 0 where it has no report.
+            let looked = unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                let waited = libc::waitid(libc::P_PID, id, &raw mut info, options);
+                (waited, info.si_pid(), info.si_code)
+            };
+            let interrupted = io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
+            if !(looked.0 == -1 && interrupted) {
+                break looked;
+            }
         };
         if waited == -1 {
             self.failed(io::Error::last_os_error());
@@ -207,18 +213,29 @@ impl Held {
         }
     }
 
-    /// `kill` sends `SIGKILL` to the child's group while the child stands unreaped. It returns
-    /// `None` and sends no signal for a child that is `done`.
-    fn kill(&mut self) -> Option<io::Result<()>> {
+    /// `kill` rechecks the child's wait state with [`Held::ended`] before attempting `SIGKILL`.
+    /// For an unreaped child, `kill` targets the original process group and the child itself.
+    /// The direct `SIGKILL` targets the child even if it changed groups. `kill` returns `None`
+    /// when `done` is set after the recheck.
+    fn kill(&mut self) -> Option<Sent> {
+        let _ = self.ended();
         if self.done {
             return None;
         }
-        // SAFETY: `kill` takes a process group and a signal number and touches no memory of this
-        // process. The group's leader stands unreaped and SIGCHLD was waitable at the start, so
-        // the group is this child's while this thread is the leader's one waiter.
-        Some(match unsafe { libc::kill(-self.id(), libc::SIGKILL) } {
-            0 => Ok(()),
-            _ => Err(io::Error::last_os_error()),
+        let id = self.id();
+        let send = |target: libc::pid_t| {
+            // SAFETY: `kill` receives a process or group id and a signal number by value. The
+            // recheck found the child unreaped and SIGCHLD was waitable at the start, so the id
+            // names this child, and its negation the group the child led, while this thread is
+            // the child's one waiter.
+            match unsafe { libc::kill(target, libc::SIGKILL) } {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        };
+        Some(Sent {
+            group: send(-id),
+            child: send(id),
         })
     }
 
@@ -367,21 +384,37 @@ pub(crate) fn read_once(stream: &mut Option<impl Read>, bytes: &mut Vec<u8>) -> 
     Ok(())
 }
 
-/// What [`Held::kill`] and [`Held::reaped_within`] did. `killed` is `None` where a wait for the
-/// child had failed and no signal was sent, else the result of the `SIGKILL` to the child's
-/// group. `reaped` is the child's end, `None` for a child that still stood once [`REAP`] had
-/// passed, or the error of the failed wait.
+/// `group` and `child` report separate `SIGKILL` attempts against the child's original process
+/// group and the child itself.
+pub(crate) struct Sent {
+    pub(crate) group: io::Result<()>,
+    pub(crate) child: io::Result<()>,
+}
+
+/// `killed` is `None` when `done` is true after the recheck of [`Held::kill`]; otherwise it holds
+/// the [`Sent`] results. `reaped` is `Ok(Some(status))` when [`Held::reaped_within`] obtains the
+/// child's exit status, `Ok(None)` when [`REAP`] expires before the wait yields a status, and
+/// the error of a failed wait.
 pub(crate) struct Cleanup {
-    pub(crate) killed: Option<io::Result<()>>,
+    pub(crate) killed: Option<Sent>,
     pub(crate) reaped: io::Result<Option<ExitStatus>>,
 }
 
 impl fmt::Display for Cleanup {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.killed {
-            None => write!(f, "its group got no signal")?,
-            Some(Ok(())) => write!(f, "its group got SIGKILL")?,
-            Some(Err(error)) => write!(f, "the SIGKILL to its group failed ({error})")?,
+            None => write!(f, "no signal was sent")?,
+            Some(sent) => {
+                match &sent.group {
+                    Ok(()) => write!(f, "its group got SIGKILL")?,
+                    Err(error) => write!(f, "the SIGKILL to its group failed ({error})")?,
+                }
+                match &sent.child {
+                    Ok(()) if sent.group.is_ok() => {}
+                    Ok(()) => write!(f, ", the child got SIGKILL")?,
+                    Err(error) => write!(f, ", the SIGKILL to the child failed ({error})")?,
+                }
+            }
         }
         match &self.reaped {
             Ok(Some(status)) => write!(f, ", and the child was reaped: {status}"),

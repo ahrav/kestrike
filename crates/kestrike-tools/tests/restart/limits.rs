@@ -9,10 +9,10 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use super::bounded::{Cleanup, bounded, bounded_by, nonblocking, read_once};
+use super::bounded::{Cleanup, Sent, bounded, bounded_by, nonblocking, read_once};
 use super::run::{Removed, Start};
 use super::token::started_again;
 use super::traced::trace_me;
@@ -196,6 +196,23 @@ impl Watched {
     fn ended_early(&self, begun: Instant) -> bool {
         self.ended_within(Duration::from_secs(30)) && begun.elapsed().as_secs() < SLEEPS
     }
+
+    /// `kill` sends `SIGKILL` to the process the pidfd was opened for.
+    fn kill(&self) {
+        let none = std::ptr::null::<libc::siginfo_t>();
+        // SAFETY: `pidfd_send_signal` receives the descriptor, the signal number, a null
+        // `siginfo_t` pointer and the flags word by value.
+        let sent = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                self.0.as_raw_fd(),
+                libc::SIGKILL,
+                none,
+                0,
+            )
+        };
+        assert_eq!(sent, 0, "pidfd_send_signal: {}", io::Error::last_os_error());
+    }
 }
 
 /// `peeked` polls the child `id` of this process every 5 ms for up to [`SEEN`] and returns the
@@ -289,10 +306,9 @@ fn a_child_that_outlasts_a_real_limit_is_killed_and_named() {
     assert!(lasted >= limit && lasted.as_secs() < SLEEPS, "{lasted:?}");
 }
 
-/// The shell starts a sleeper in its process group, redirects the sleeper's stdout and stderr to
-/// `/dev/null`, writes the shell PID followed by the sleeper PID to `$1`, and exits when it sees
-/// `$2` exists or completes 6000 polling iterations, whichever comes first.
-const WAITS: &str = "/usr/bin/sleep \"$3\" > /dev/null 2>&1 & echo \"$$ $!\" > \"$1\"; n=0; \
+/// The background sleeper shares the shell's process group and inherits its redirected stdout
+/// and stderr.
+const WAITS: &str = "exec > /dev/null 2>&1; /usr/bin/sleep \"$3\" & echo \"$$ $!\" > \"$1\"; n=0; \
     while [ ! -e \"$2\" ] && [ $n -lt 6000 ]; do /usr/bin/sleep 0.01; n=$((n+1)); done";
 
 const LATE: &str = "restart::limits::a_child_first_seen_ended_past_the_limit_is_refused";
@@ -477,6 +493,7 @@ const ORPHAN_AT: &str = "KESTRIKE_TOOLS_ORPHAN";
 
 /// The role's thread that started the sleeper ends when the role's process exits. The sleeper
 /// ignores every signal it can ignore, so SIGKILL alone ends it ahead of its own end.
+/// `env` sets the ignored signal dispositions before the shell publishes its PID.
 #[test]
 fn a_child_gets_sigkill_when_its_starter_ends() {
     if let Some(place) = started_again(ORPHAN_AT) {
@@ -485,10 +502,10 @@ fn a_child_gets_sigkill_when_its_starter_ends() {
             let seen = waited_for(&seen);
             std::process::exit(if seen.is_some() { 0 } else { 3 });
         });
-        let sleeps = "echo $$ > \"$1\" && exec /usr/bin/env --ignore-signal /usr/bin/sleep \"$2\"";
-        let mut sleeper = Command::new("/bin/sh");
+        let sleeps = "echo $$ > \"$1\" && exec /usr/bin/sleep \"$2\"";
+        let mut sleeper = Command::new("/usr/bin/env");
         sleeper
-            .args(["-c", sleeps, "sh"])
+            .args(["--ignore-signal", "/bin/sh", "-c", sleeps, "sh"])
             .arg(place.join("id"))
             .arg(SLEEPS.to_string());
         let output = bounded(sleeper, AHEAD);
@@ -525,6 +542,20 @@ fn a_child_gets_sigkill_when_its_starter_ends() {
 const LOST: &str = "restart::limits::a_child_that_another_wait_reaped_gets_no_signal";
 const LOST_AT: &str = "KESTRIKE_TOOLS_LOST";
 
+const UNSENT: &str =
+    "no signal was sent, and the wait for the child failed: No child processes (os error 10)";
+
+/// `reaped` reads the child PID from the file at `id`, waits for that child, and returns the
+/// child's wait status.
+fn reaped(id: &Path) -> Option<libc::c_int> {
+    let child = id_in(waited_for(id)?.split_ascii_whitespace().next()?);
+    let mut report = 0;
+    // SAFETY: `waitpid` writes the report into a local of this frame, and `child` names a child
+    // of this process.
+    let waited = unsafe { libc::waitpid(child, &raw mut report, 0) };
+    (waited == child).then_some(report)
+}
+
 #[test]
 fn a_child_that_another_wait_reaped_gets_no_signal() {
     if !alone(LOST, LOST_AT) {
@@ -534,51 +565,181 @@ fn a_child_that_another_wait_reaped_gets_no_signal() {
     let id = scratch.0.join("id");
     let mut command = Command::new("/bin/sh");
     command.args(["-c", "echo $$ > \"$1\"", "sh"]).arg(&id);
-    let reaped = Cell::new(None);
-    let now = late_after(&reaped, 0, || {
-        let child = id_in(&waited_for(&id)?);
-        let mut report = 0;
-        // SAFETY: `waitpid` writes the report into a local of this frame. The child is this
-        // process's own, and this process has no other thread that starts a child.
-        let waited = unsafe { libc::waitpid(child, &raw mut report, 0) };
-        (waited == child).then_some(report)
+    let ended = Cell::new(None);
+    let now = late_after(&ended, 0, || reaped(&id));
+    let message = refused(command, &now);
+    assert_eq!(ended.get(), Some(0), "the clock reaped the child");
+    assert!(
+        message.ends_with(&format!(" was not waited for; {UNSENT}")),
+        "{message}"
+    );
+}
+
+/// The run checks the child before the late clock reading reaps it.
+#[test]
+fn a_child_reaped_at_the_late_reading_gets_no_signal() {
+    let scratch = Removed::new("reaped-late");
+    let id = scratch.0.join("id");
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "echo $$ > \"$1\"", "sh"]).arg(&id);
+    let ended = Cell::new(None);
+    let now = clock(|index| {
+        if index > 0 && ended.get().is_none() {
+            ended.set(reaped(&id));
+        }
+        index > 0
     });
     let message = refused(command, &now);
-    assert_eq!(reaped.get(), Some(0), "the clock reaped the child");
+    assert_eq!(ended.get(), Some(0), "the clock reaped the child");
+    assert!(
+        message.ends_with(&format!(" ran past 60s; {UNSENT}")),
+        "{message}"
+    );
+}
+
+/// The sleeper keeps both streams open in the child's group after the clock reaps the child, so
+/// a `SIGKILL` to that group would kill the sleeper.
+#[test]
+fn a_reaped_child_whose_stream_stands_open_gets_no_signal() {
+    let scratch = Removed::new("reaped-open");
+    let ids = scratch.0.join("ids");
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "/usr/bin/sleep \"$2\" & echo \"$$ $!\" > \"$1\""])
+        .arg("sh")
+        .arg(&ids)
+        .arg(SLEEPS.to_string());
+    let member = RefCell::new(None);
+    let ended = Cell::new(None);
+    let now = late_after(&ended, 0, || {
+        let written = waited_for(&ids)?;
+        let (_, id) = written.trim().split_once(' ').expect("two ids");
+        member.replace(Some(Watched::of(id_in(id))));
+        reaped(&ids)
+    });
+    let message = refused(command, &now);
+    let watched = member.take().expect("the shell wrote both ids");
+    let stands = !watched.ended_within(Duration::ZERO);
+    watched.kill();
+    assert_eq!(ended.get(), Some(0), "the clock reaped the child");
+    assert!(
+        message.ends_with(&format!(" ran past 60s; {UNSENT}")),
+        "{message}"
+    );
+    assert!(stands, "the sleeper of the reaped child's group runs on");
+    assert!(
+        watched.ended_within(Duration::from_secs(30)),
+        "the case ends the sleeper"
+    );
+}
+
+const MOVED: &str = "restart::limits::a_child_that_left_its_group_is_killed_by_its_own_id";
+const MOVED_AT: &str = "KESTRIKE_TOOLS_MOVED";
+
+/// `Decoy` is a sleeper that leads a process group of its own. Dropping it kills and reaps it.
+struct Decoy(Child);
+
+impl Decoy {
+    fn start() -> Self {
+        let child = Command::new("/usr/bin/sleep")
+            .arg(SLEEPS.to_string())
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the decoy starts");
+        Self(child)
+    }
+
+    fn id(&self) -> libc::pid_t {
+        libc::pid_t::try_from(self.0.id()).expect("a process id fits")
+    }
+}
+
+impl Drop for Decoy {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `moved_role` moves this process into the process group whose id the file `group` of `place`
+/// holds, writes its own id into the file `id` and sleeps.
+fn moved_role(place: &Path) {
+    let group = fs::read_to_string(place.join("group")).expect("the group is given");
+    // SAFETY: `setpgid` receives the process ID and process-group ID by value.
+    let moved = unsafe { libc::setpgid(0, id_in(&group)) };
+    assert_eq!(moved, 0, "setpgid: {}", io::Error::last_os_error());
+    let id = format!("{}\n", std::process::id());
+    fs::write(place.join("id"), id).expect("the id is written");
+    std::thread::sleep(Duration::from_secs(SLEEPS));
+    panic!("the role outlasted its sleep");
+}
+
+/// The child leaves its original group to join the decoy's group. The decoy survives the stop.
+#[test]
+fn a_child_that_left_its_group_is_killed_by_its_own_id() {
+    if let Some(place) = started_again(MOVED_AT) {
+        moved_role(&place);
+    }
+    let mut decoy = Decoy::start();
+    let mut command = restarted(MOVED);
+    let start = Start::of(&mut command, MOVED_AT);
+    let group = format!("{}\n", decoy.id());
+    fs::write(start.place().join("group"), group).expect("the group is written");
+    let id = start.place().join("id");
+    let joined = Cell::new(None);
+    let now = late_after(&joined, 0, || {
+        let child = id_in(&waited_for(&id)?);
+        // SAFETY: `getpgid` receives the process ID by value.
+        Some(unsafe { libc::getpgid(child) })
+    });
+    let message = refused(command, &now);
+    assert_eq!(
+        joined.get(),
+        Some(decoy.id()),
+        "the child stood in the decoy's group at the reading ahead of the late one"
+    );
     assert!(
         message.ends_with(
-            " was not waited for; its group got no signal, and the wait for the child failed: \
-             No child processes (os error 10)"
+            " ran past 60s; the SIGKILL to its group failed (No such process (os error 3)), \
+             the child got SIGKILL, and the child was reaped: signal: 9 (SIGKILL)"
         ),
         "{message}"
     );
+    let stands = decoy.0.try_wait().expect("the decoy is waited for");
+    assert_eq!(stands, None, "the group the child moved into got no signal");
+    assert!(start.taken(), "{message}");
 }
 
 #[test]
 fn a_cleanup_says_what_the_stop_did() {
     let os = io::Error::from_raw_os_error;
+    let sent = |group, child| Some(Sent { group, child });
     let rows = [
+        (None, Err(os(libc::ECHILD)), UNSENT),
         (
-            None,
-            Err(os(libc::ECHILD)),
-            "its group got no signal, and the wait for the child failed: \
-             No child processes (os error 10)",
-        ),
-        (
-            Some(Ok(())),
+            sent(Ok(()), Ok(())),
             Ok(Some(ExitStatus::from_raw(0))),
             "its group got SIGKILL, and the child was reaped: exit status: 0",
         ),
         (
-            Some(Ok(())),
+            sent(Ok(()), Ok(())),
             Ok(Some(ExitStatus::from_raw(libc::SIGKILL))),
             KILLED,
         ),
         (
-            Some(Err(os(libc::EPERM))),
+            sent(Err(os(libc::EPERM)), Ok(())),
             Ok(None),
             "the SIGKILL to its group failed (Operation not permitted (os error 1)), \
-             and the child stood unreaped after 10s",
+             the child got SIGKILL, and the child stood unreaped after 10s",
+        ),
+        (
+            sent(Ok(()), Err(os(libc::EPERM))),
+            Ok(None),
+            "its group got SIGKILL, the SIGKILL to the child failed \
+             (Operation not permitted (os error 1)), and the child stood unreaped after 10s",
         ),
     ];
     for (killed, reaped, said) in rows {
