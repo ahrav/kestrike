@@ -57,15 +57,14 @@ pub(crate) struct Shape {
 }
 
 impl Shape {
-    fn largest(&self) -> u64 {
-        (self.classes.iter())
-            .map(|class| (class.metadata + class.body) as u64)
-            .max()
-            .unwrap_or(0)
+    fn largest(&self) -> Result<usize, String> {
+        let sizes = (self.classes.iter()).map(|class| class.metadata.checked_add(class.body));
+        let largest = sizes.collect::<Option<Vec<_>>>().ok_or("classes: a size")?;
+        Ok(largest.into_iter().max().ok_or("classes: none")?)
     }
 
     pub(crate) fn layout(&self) -> Result<Layout, String> {
-        let extents = self.largest().div_ceil(EXTENT_PAYLOAD) + 1;
+        let extents = (self.largest()? as u64).div_ceil(EXTENT_PAYLOAD) + 1;
         let cap = (self.keys.checked_mul(extents)).ok_or("keys: the entry cap")?;
         let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
         let floor = prefix_floor(MIN_SLOTS, cap).ok_or("keys: the prefix floor")?;
@@ -90,10 +89,7 @@ impl Shape {
             .checked_sub(layout.units as usize * IO_UNIT)
             .filter(|&payload| payload > 0)
             .ok_or("bytes: the metadata prefix fills the volume")?;
-        let largest = (self.classes.iter())
-            .map(|class| class.metadata + class.body)
-            .max()
-            .ok_or("classes: none")?;
+        let largest = self.largest()?;
         let slots = usize::try_from(self.keys).map_err(|_| "keys: past usize")? + 1;
         let mut volume = crate::storage::test_volume_with(payload, layout.units, slots);
         let record_units = (largest / IO_UNIT) as u64 + 2;
@@ -229,19 +225,25 @@ impl Storages {
         cell: &'s OnceCell<Storage<TestPlatform>>,
         shape: &Shape,
     ) -> Result<&'s Storage<TestPlatform>, Refused> {
-        if cell.get().is_none() {
-            let storage = shape
-                .storage()
-                .map_err(|error| Refused::new(format!("shape {error}")))?;
-            let _ = cell.set(storage);
-        }
+        let storage = shape
+            .storage()
+            .map_err(|error| Refused::new(format!("shape {error}")))?;
+        cell.set(storage).map_err(|_| Refused::new("shape"))?;
         cell.get().ok_or_else(|| Refused::new("shape"))
     }
+}
+
+/// What a tenure carries across its `Local`s: whether the owner file was removed, and the invalidation feed's position.
+#[derive(Debug, Default)]
+pub(crate) struct Marks {
+    pub(crate) retired: bool,
+    pub(crate) feed: u64,
 }
 
 pub(crate) struct Tenure<'s, 'a, D: crate::storage::Disk> {
     pub(crate) storage: &'s Storage<TestPlatform>,
     pub(crate) volume: RigVolume<'s, 'a, D>,
+    pub(crate) marks: Marks,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,6 +252,16 @@ pub(crate) struct OwnerFile {
     pub(crate) serial: String,
     pub(crate) session: u64,
     pub(crate) captured: Captured,
+}
+
+impl<'s, 'a, D: crate::storage::Disk> Tenure<'s, 'a, D> {
+    fn new(storage: &'s Storage<TestPlatform>, volume: RigVolume<'s, 'a, D>) -> Self {
+        Self {
+            storage,
+            volume,
+            marks: Marks::default(),
+        }
+    }
 }
 
 impl OwnerFile {
@@ -452,7 +464,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                     Ok(volume) => {
                         record.open = Opened::Warm;
                         record.reason_code = label(&MetadataOutcome::Open);
-                        return Ok(Tenure { storage, volume });
+                        return Ok(Tenure::new(storage, volume));
                     }
                     Err(code) => record.reason_code = code,
                 }
@@ -461,9 +473,13 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                 note(&mut record, &authority);
                 storage = storages.slot(&storages.fallback, shape)?;
             }
-            Some(refusal) => {
+            Some(Ok(_)) => {
                 record.fallback = true;
-                record.reason_code = refusal.err().unwrap_or("Session").to_owned();
+                record.reason_code = "Session".to_owned();
+            }
+            Some(Err(code)) => {
+                record.fallback = true;
+                record.reason_code = code.to_owned();
             }
         }
         let volume = cold(rig, storage, authority)?;
@@ -471,7 +487,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         if !record.fallback {
             record.reason_code = label(&MetadataOutcome::Open);
         }
-        Ok(Tenure { storage, volume })
+        Ok(Tenure::new(storage, volume))
     })();
     match attempt {
         Ok(tenure) => (record, Some(tenure)),
@@ -485,7 +501,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
 
 const CAPTURE: u32 = 1;
 
-/// The clean stop, in order: capture, the checkpoint units, the synced owner file, close, stop the driver.
+/// The clean stop, in order: capture, remove a standing owner file, the checkpoint units, the synced owner file, close, stop the driver. A failed step still closes the volume and stops the driver, and the first failure is returned.
 pub(crate) fn clean_stop<'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
@@ -495,7 +511,22 @@ pub(crate) fn clean_stop<'a, R: CellRig<'a>>(
     let Tenure {
         storage,
         mut volume,
+        ..
     } = tenure;
+    let written = checkpoint(rig, dir, shape, storage, &mut volume);
+    let shut = shut(rig, volume);
+    let file = written?;
+    shut.map(|()| file)
+}
+
+fn checkpoint<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    dir: &Path,
+    shape: &Shape,
+    storage: &Storage<TestPlatform>,
+    volume: &mut RigVolume<'_, 'a, R::Disk>,
+) -> Result<OwnerFile, Cut> {
+    let failed = |error: std::io::Error| Cut::new(format!("owner-file {:?}", error.kind()));
     let layout = shape.layout().map_err(Cut::new)?;
     let session = volume.session();
     let cap = layout.entries as usize;
@@ -504,6 +535,7 @@ pub(crate) fn clean_stop<'a, R: CellRig<'a>>(
         .map_err(|error| Cut::new(format!("capture {error:?}")))?;
     let entries = drain(storage);
     let shard = crate::storage::store_tests::shard();
+    state::remove(dir, state::OWNER).map_err(failed)?;
     let mut possible = PossiblyNamed::new((shard, session), layout, None);
     let checkpoint = Checkpoint {
         shard,
@@ -522,7 +554,7 @@ pub(crate) fn clean_stop<'a, R: CellRig<'a>>(
             .stage_unit_write(&possible, &mut stage, unit)
             .map_err(|error| Cut::new(format!("checkpoint-unit {error:?}")))?;
         let done = waited::<R, _>(|| {
-            idle(rig, &mut volume);
+            idle(rig, volume);
             volume.take_unit()
         });
         let written = UnitDone::Written {
@@ -541,9 +573,7 @@ pub(crate) fn clean_stop<'a, R: CellRig<'a>>(
             entries: entries.len(),
         },
     };
-    state::publish(dir, state::OWNER, file.line().as_bytes())
-        .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
-    shut(rig, volume)?;
+    state::publish(dir, state::OWNER, file.line().as_bytes()).map_err(failed)?;
     Ok(file)
 }
 
@@ -554,7 +584,7 @@ pub(crate) fn stop<'a, R: CellRig<'a>>(
     shut(rig, tenure.volume)
 }
 
-/// Zeroing, in order: remove the owner file, attach a driver, write zeros over the metadata units, stop the driver, remove the soak store's directory.
+/// Zeroing, in order: remove the owner file, attach a driver, write zeros over the metadata units, stop the driver, then rename the soak store's directory aside, sync, and remove it.
 pub(crate) fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &Path, shape: &Shape) -> Result<(), Cut> {
     use crate::storage::{CommandTable, DeviceRange, PoolKind, Terminal};
     let failed = |what: &str, error: std::io::Error| Cut::new(format!("{what} {:?}", error.kind()));
@@ -601,11 +631,25 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &Path, shape: &Shape) -
     }
     stopped?;
     let store = dir.join(crate::soak::STORE_DIR);
+    let removed = dir.join(format!("{}.removed", crate::soak::STORE_DIR));
+    if let Ok(meta) = std::fs::symlink_metadata(&removed)
+        && meta.is_dir()
+    {
+        std::fs::remove_dir_all(&removed).map_err(|error| failed("soak-store", error))?;
+    }
     match std::fs::symlink_metadata(&store) {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&store)
+        Ok(meta) if meta.is_dir() => std::fs::rename(&store, &removed)
+            .and_then(|()| state::sync_directory(dir))
+            .map_err(|error| failed("soak-store", error))?,
+        Ok(_) => return Err(Cut::new("soak-store is no directory")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(failed("soak-store", error)),
+    }
+    match std::fs::symlink_metadata(&removed) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&removed)
             .and_then(|()| state::sync_directory(dir))
             .map_err(|error| failed("soak-store", error)),
-        Ok(_) => Err(Cut::new("soak-store is no directory")),
+        Ok(_) => Err(Cut::new("the removed soak-store is no directory")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(failed("soak-store", error)),
     }

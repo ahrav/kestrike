@@ -19,7 +19,7 @@ pub(crate) struct Sim<'a> {
     pub(crate) media: Media,
     arena: &'a BufferArena<TestPlatform>,
     control: Option<SimControl>,
-    bytes: u64,
+    pub(crate) bytes: u64,
     attempts: u32,
     pub(crate) serial: String,
     pub(crate) store_refuses: bool,
