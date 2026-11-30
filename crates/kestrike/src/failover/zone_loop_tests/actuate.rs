@@ -1150,10 +1150,7 @@ fn a_refused_attach_request_gives_the_attach_failed_row_and_an_accepted_one_its_
     let (reply, fault, refused_parts) = run(true);
     assert_eq!(reply, AttachReply::Refused(AttachRefusal::Other));
     let (reply, clean, accepted_parts) = run(false);
-    assert!(
-        matches!(reply, AttachReply::Accepted | AttachReply::AlreadyListed),
-        "{reply:?}"
-    );
+    assert_eq!(reply, AttachReply::Accepted);
     assert_eq!(
         controls::Twin { fault, clean },
         controls::attach_failed(),

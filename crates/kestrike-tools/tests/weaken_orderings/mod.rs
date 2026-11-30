@@ -4,6 +4,7 @@
 #![cfg(target_os = "linux")]
 
 mod check;
+mod check_guard;
 mod drift;
 mod fixture;
 mod genmc;
