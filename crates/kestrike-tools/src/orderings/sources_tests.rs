@@ -2072,6 +2072,50 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
         ("assert!($ | b, \"m\", c | d);\n", "m"),
         ("assert!(x as Vec<u8> | a, \"m\", c | d);\n", "m"),
         ("assert!(|a, b| a == b, \"m\", c | d);\n", "m"),
+        (
+            "assert_eq!(match || -> Pair::<{ 1 }, { 2 }> { Pair } { _ => \"left\" }, \"operand\", \"wanted\");\n",
+            "wanted",
+        ),
+        (
+            "assert_eq!(match || -> Result::<Tag<{ 1 }>, ()> { Ok(Tag) } { _ => \"left\" }, \"right\", \"wanted\");\n",
+            "wanted",
+        ),
+        (
+            "assert_eq!(match || -> <std::array::IntoIter<u8, { 1 },> as Iterator>::Item { 0 } { _ => \"left\" }, \"operand\", \"wanted\");\n",
+            "wanted",
+        ),
+        (
+            "assert_eq!(match || -> Pair<{ 1 + 1 }, u8> { Pair(0) } { _ => \"left\" }, \"right\", \"wanted\");\n",
+            "wanted",
+        ),
+        (
+            "assert_eq!(match || -> Pair::<1, 2> { Pair } { _ => \"left\" }, \"operand\", \"wanted\");\n",
+            "wanted",
+        ),
+        (
+            "assert!(if let | 0.. | -2 = x { true } else { false }, \"wanted {} {}\", c | d, \"operand\");\n",
+            "wanted {} {}",
+        ),
+        (
+            "assert!(if let | 2.. | 0 = x { true } else { false }, \"wanted {}\", x | 1);\n",
+            "wanted {}",
+        ),
+        (
+            "assert!(if let | 0..=2 | 9.. | 5 = x { true } else { false }, \"wanted {}\", x | 1);\n",
+            "wanted {}",
+        ),
+        (
+            "assert!(if let | 2 | 0 = x { true } else { false }, \"wanted {}\", x | 1);\n",
+            "wanted {}",
+        ),
+        (
+            "assert_eq!(match p as *const &'a <Pair<u8, u16> as Tr>::Out { _ => \"left\" }, \"operand\", \"wanted\");\n",
+            "wanted",
+        ),
+        (
+            "assert_eq!(match p as *const <Pair<u8, u16> as Tr>::Out { _ => \"left\" }, \"operand\", \"wanted\");\n",
+            "wanted",
+        ),
     ] {
         assert_eq!(
             diagnostic_sites(source),

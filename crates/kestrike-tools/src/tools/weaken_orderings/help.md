@@ -79,7 +79,8 @@ a segment of the path of an `as` cast's type (a path that may be rooted,
 follow `$crate` or a qualified `<..>::`, behind any of `*`, `&`, `const`,
 `mut`, `dyn` and a lifetime), opens a list; a `<` behind `for` opens a
 binder's list; a `<` where an operand may start opens one only where its
-`>` has `::` behind it; a `<` inside an open list opens a nested one; and
+`>` has `::` behind it, as does a `<` directly behind a lifetime
+(`as &'a <Pair<u8, u16> as Tr>::Out`); a `<` inside an open list opens a nested one; and
 every other `<` is an operator, as are the `<` of `<=` and of `<<=`, both
 of `<<` behind an operand, and a `<` behind `_`. These cast types are read
 as no one type, so a comma of their last list splits: a segment behind an
@@ -91,10 +92,12 @@ that pairs its `<`, and the arrows `->` and `=>`, one entry each, close
 none; it ends unclosed at `=>`, at `;`, at a comma directly behind its
 `<`, at a comma directly inside it where it opened behind anything other
 than `::`, `for` or a name, and at the group's end, and its `<` is then an
-operator. A `|` where an operand may start, other than one directly
-behind `let` or `for`, opens a closure's parameter list, which the next
+operator. A `|` where an operand may start, judged in front of the outer attributes (`#[..]`) directly
+before it, and outside a pattern (from `let` or a loop's `for` to the next comma or an `=` other than that of `..=`),
+opens a closure's parameter list, which the next
 `|` of the group closes, `||` being an empty one; where `->` follows the
-list, the return type runs to the closure's `{..}` body; no comma among
+list, the return type passes over each angle list whole to the first `{..}` group, the closure's body,
+or to the closing `|` where a list ends unclosed; no comma among
 them splits an argument. Every other `|` is an operator, and `||` behind
 an operand is one. A method's turbofish is passed over where its `<`,
 behind `::`, closes at the entry directly before the call's group. The
@@ -106,7 +109,7 @@ opened behind it, and an
 `S::NAME` mention there leaves its constant unread. The `op` of a strength constant, a
 `const NAME: Ordering` item, comes from each `S::NAME` mention in its
 file's scanned production text: the mentions must all sit in atomic calls
-of one op. A mention names the constant where the two names are equal
+of one op, and a mention behind `$` (`$S::NAME`, `$ S::NAME`) leaves its constant unread. A mention names the constant where the two names are equal
 once each U+212A is read as `K`; a mention whose name and the constant's
 both hold another character outside ASCII and differ leaves the constant
 unread, pin or none. A constant with no such mention takes its op from `EXTERNAL`,
