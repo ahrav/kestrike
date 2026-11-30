@@ -1406,3 +1406,60 @@ fn a_hold_after_its_hosts_crash_counts_from_one() {
         },
     );
 }
+
+/// ONE-ROUTE once a tenure left its cell's slot. On the wave's fleet the tenures of s0 and s1 serve with their
+/// duties built, and the sink hands each a restart request addressed to its host. s0's tenure then leaves its slot
+/// with the cell's close alone, as a host crash drops it, and s1's slot holds a tenure with no duties, as a tenure
+/// in its bring-up does. After the next turn the sink answers an unknown delivery for either shard on the same
+/// host and hands nothing: neither cell holds a tenure that takes requests.
+#[test]
+fn the_sink_hands_no_request_to_a_cell_whose_slot_holds_no_tenure_with_duties() {
+    use crate::failover::planned::{Kind, PlannedRequest, RequestKey, Sequence, encode};
+    use crate::failover::zone_loop::sources::{Delivery, RequestSink};
+    driven(
+        &Config::wave(1),
+        (&[0, 1], &[]),
+        |_| {},
+        |mut fleet| {
+            let deliver = |fleet: &Fleet<'_>, at: usize, sequence: u32| {
+                let record = fleet.record_now(at);
+                let request = PlannedRequest {
+                    kind: Kind::Restart,
+                    operation: crate::failover::report::ExitOperation::new([9; 16]).unwrap(),
+                    sequence: Sequence::of(0, sequence),
+                    shard: record.shard,
+                    generation: record.generation,
+                    attempts: record.attempts,
+                    owner: record.owner,
+                    deadline_us: std::num::NonZeroU32::new(waves::DEADLINE_US).unwrap(),
+                };
+                let key = RequestKey::derive(&hosts::host_key(record.owner));
+                let mut sink = fleet.sink().expect("a wave scenario's sink");
+                sink.deliver(record.owner, &encode(&request, &key))
+            };
+            fleet.turns(1);
+            let served = [deliver(&fleet.fleet, 0, 1), deliver(&fleet.fleet, 1, 2)];
+            assert_eq!(served, [Delivery::Delivered; 2]);
+            let dropped = fleet.live[0].take().expect("a live tenure");
+            fleet.fleet.cells[0].close(&dropped, true);
+            let unbuilt = fleet.live[1].as_mut().expect("a live tenure");
+            assert!(unbuilt.duties.take().is_some(), "the tenure ran duties");
+            fleet.turns(1);
+            let unserved = [deliver(&fleet.fleet, 0, 3), deliver(&fleet.fleet, 1, 4)];
+            assert_eq!(unserved, [Delivery::Unknown; 2]);
+            let host = fleet.fleet.record_now(0).owner.get();
+            let handed: Vec<(u64, u32, bool)> = (fleet.fleet.waves.log().handed.iter())
+                .map(|handed| (handed.host, handed.shard, handed.taken))
+                .collect();
+            assert_eq!(
+                handed,
+                [
+                    (host, 1, true),
+                    (host, 2, true),
+                    (host, 1, false),
+                    (host, 2, false)
+                ]
+            );
+        },
+    );
+}

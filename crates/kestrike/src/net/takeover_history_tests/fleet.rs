@@ -447,6 +447,13 @@ pub(crate) enum Plant {
     /// The zone loops' deploy gates let a release's canary free its next action on basic evidence (the gate's own
     /// canary-on-basic plant). The plant ignores the profile's index.
     CanaryOnBasic,
+    /// The zone loops' deploy gates read every color after a release's first done, whatever the shards of its hosts
+    /// hold (the gate's own later-color-done plant). The plant ignores the profile's index.
+    LaterColorDone,
+    /// The zone loops' deploy gates grade an admitted action healthy with full evidence once the shard record names
+    /// its serving host owner above the admitted attempt count, the host's report unread (the gate's own
+    /// healthy-at-bump plant). The plant ignores the profile's index.
+    HealthyAtBump,
     /// In a restart cell, the fleet drops each rerun that an incarnation of the restarting host's process queued
     /// (`Fleet::rerun_refused`), as a supervisor that starts no next incarnation would. The plant ignores the
     /// profile's index.
@@ -504,7 +511,7 @@ pub(crate) enum Plant {
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 87] = [
+    pub(crate) const ALL: [Self; 89] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -577,6 +584,8 @@ impl Plant {
         Self::FaultUnarmed,
         Self::ColorOnBasic,
         Self::CanaryOnBasic,
+        Self::LaterColorDone,
+        Self::HealthyAtBump,
         Self::DroppedRerun,
         Self::DroppedNomination,
         Self::DroppedFence,
@@ -669,6 +678,8 @@ impl Plant {
             Self::FaultUnarmed => 65,
             Self::ColorOnBasic => 66,
             Self::CanaryOnBasic => 67,
+            Self::LaterColorDone => 73,
+            Self::HealthyAtBump => 74,
             Self::DroppedRerun => 27,
             Self::DroppedNomination => 28,
             Self::DroppedFence => 29,
@@ -4240,6 +4251,7 @@ impl<'c> Fleet<'c> {
                 self.park_periods();
             }
         }
+        self.unlink_ended(live);
         if self.repairs() {
             self.reconcile_round();
         }

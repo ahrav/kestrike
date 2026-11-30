@@ -2071,7 +2071,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     for (shard, versions) in &report.evidence.histories {
         // A tenure under a capture policy names each checkpoint it publishes, so in a planned scenario a version may
         // name a checkpoint of a session that a tenure of the shard activated, at or before the tenure the version
-        // itself names; no version drops the checkpoint.
+        // itself names; no version drops the checkpoint. Each version that names another checkpoint than the version
+        // before it names a later one, by session and then by capture: none returns to an earlier checkpoint, the
+        // seed's included, and none changes a checkpoint's slot or units under one session and capture.
         // A history of a shard the report holds no row of reads no activation.
         let row = report.shards.get(shard.get() as usize - 1);
         let activated = row.map_or(&[][..], |row| &row.activated[..]);
@@ -2085,8 +2087,18 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
                 })
         };
         let changed = versions.first().is_some_and(|seed| {
-            let mut seeded = versions.iter().filter(|r| r.generation == seed.generation);
-            seeded.any(|record| record.checkpoint != seed.checkpoint && !published(record))
+            let seeded: Vec<&ShardRecord> = (versions.iter())
+                .filter(|r| r.generation == seed.generation)
+                .collect();
+            let order = |record: &ShardRecord| {
+                (record.checkpoint).map(|named| (named.session, named.capture))
+            };
+            let earlier = (seeded.windows(2)).any(|pair| {
+                pair[1].checkpoint != pair[0].checkpoint && order(pair[1]) <= order(pair[0])
+            });
+            let unpublished = (seeded.iter())
+                .any(|record| record.checkpoint != seed.checkpoint && !published(record));
+            unpublished || earlier
         });
         if changed {
             return Err(Verdict::Fail(CHECKPOINT, format!("shard {}", shard.get())));
