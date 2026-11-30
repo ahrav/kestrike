@@ -508,6 +508,19 @@ class LaneCancellation(unittest.TestCase):
                       for path in (ROOT / "crates/kestrike-tools/tests/fis_controller").glob("*.rs"))
         self.assertTrue((ROOT / "crates/kestrike-tools/tests/fis_controller/mod.rs").is_file())
         self.assertGreater(ignored, 0, "the job's filter names the ignored process cases")
+        step = re.search(r"(?ms)^      - name: FIS controller process cases\n.*?^        run: \|\n(.*?)(?=^      - |\Z)", controller)
+        assert step is not None, "the cases step is a literal block"
+        script = textwrap.dedent(step.group(1))
+        for result, status, code in (("ok. 0 passed; 0 failed", 0, 1), ("ok. 48 passed; 0 failed", 0, 0),
+                                     ("ok. 48 passed; 0 failed", 101, 101)):
+            with self.subTest(result=result, status=status), tempfile.TemporaryDirectory() as scratch:
+                stub = Path(scratch) / "cargo"
+                stub.write_text(f"#!/bin/sh\necho 'test result: {result}; 0 ignored;'\nexit {status}\n")
+                stub.chmod(0o700)
+                ran = subprocess.run(["bash", "-e", "-c", script], cwd=scratch, capture_output=True, text=True,
+                                     env={**os.environ, "PATH": f"{scratch}:{os.environ['PATH']}", "STABLE": "0",
+                                          "TMPDIR": scratch})
+                self.assertEqual(ran.returncode, code, ran.stderr)
         for name, body in jobs.items():
             self.assertNotRegex(body, r"needs:.*fis-controller", f"{name} waits on the controller suite")
         self.assertIn("if: always()", jobs["rust-gate"])
