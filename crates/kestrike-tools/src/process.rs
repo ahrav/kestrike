@@ -22,9 +22,8 @@ use std::io::{self, Read};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -901,11 +900,11 @@ pub(crate) fn captured(
 
 type Drained = (Vec<u8>, Option<Instant>);
 
-/// `Readers` holds the result receivers for a bounded capture's stdout and stderr threads. Setting
-/// `abandoned` ends each reader at its next read.
+type Slot = Arc<Mutex<Option<io::Result<Drained>>>>;
+
 struct Readers {
-    out: Receiver<io::Result<Drained>>,
-    err: Receiver<io::Result<Drained>>,
+    out: Slot,
+    err: Slot,
     abandoned: Arc<AtomicBool>,
 }
 
@@ -934,17 +933,17 @@ impl Readers {
     }
 }
 
-/// `taken` polls `reader` only when `held` is empty. It returns `true` for a cached or newly stored
-/// result.
-fn taken(held: &mut Option<io::Result<Drained>>, reader: &Receiver<io::Result<Drained>>) -> bool {
+fn taken(held: &mut Option<io::Result<Drained>>, slot: &Slot) -> bool {
     if held.is_none() {
-        *held = match reader.try_recv() {
-            Ok(result) => Some(result),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err(io::Error::other(
-                "a reader thread ended without a result",
-            ))),
+        let ended = Arc::strong_count(slot) == 1;
+        let stored = match slot.try_lock() {
+            Ok(mut stored) => stored.take(),
+            Err(TryLockError::Poisoned(stored)) => stored.into_inner().take(),
+            Err(TryLockError::WouldBlock) => None,
         };
+        *held = stored.or_else(|| {
+            ended.then(|| Err(io::Error::other("a reader thread ended without a result")))
+        });
     }
     held.is_some()
 }
@@ -974,7 +973,7 @@ fn taken(held: &mut Option<io::Result<Drained>>, reader: &Receiver<io::Result<Dr
 /// # Errors
 ///
 /// The outer `Err` reports a recorded signal. The inner `Err` reports a failed start of a reader thread,
-/// read, join, kill or wait; a kill or wait failure takes precedence over a recorded signal. If a reader
+/// read, kill or wait; a kill or wait failure takes precedence over a recorded signal. If a reader
 /// thread cannot start, `captured_within` calls `killed` and returns its error in preference to the
 /// start's. On poll failure, `captured_within` returns the poll error and leaves any recorded signal in
 /// `interrupt` for the caller.
@@ -996,6 +995,7 @@ pub(crate) fn captured_within(
         interrupt,
         &mut poll,
         &Instant::now,
+        &thread::sleep,
     )
 }
 
@@ -1008,6 +1008,7 @@ fn turns(
     interrupt: &Interrupt,
     poll: &mut dyn FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,
     now: &dyn Fn() -> Instant,
+    sleep: &dyn Fn(Duration),
 ) -> Result<io::Result<Option<Output>>, Interrupted> {
     let Readers {
         out,
@@ -1060,7 +1061,12 @@ fn turns(
         if left == Some(Duration::ZERO) {
             return Ok(stopped(child, status.is_some()).map(|()| None));
         }
-        thread::sleep(left.map_or(pause, |left| pause.min(left)));
+        let rest = cutoff.map_or(pause, |cutoff| {
+            pause.min(cutoff.saturating_duration_since(now()))
+        });
+        if !rest.is_zero() {
+            sleep(rest);
+        }
         pause = (pause * 2).min(POLL);
     }
 }
@@ -1068,15 +1074,16 @@ fn turns(
 fn abandonable(
     stream: Option<impl Read + Send + 'static>,
     abandoned: &Arc<AtomicBool>,
-) -> io::Result<Receiver<io::Result<Drained>>> {
+) -> io::Result<Slot> {
+    let Some(mut stream) = stream else {
+        return Ok(Arc::new(Mutex::new(Some(Ok((Vec::new(), None))))));
+    };
     let abandoned = Arc::clone(abandoned);
-    let (result, reader) = mpsc::sync_channel(1);
+    let slot = Slot::default();
+    let stored = Arc::clone(&slot);
     thread::Builder::new().spawn(move || {
         let drained = (|| {
             let mut bytes = Vec::new();
-            let Some(mut stream) = stream else {
-                return Ok((bytes, None));
-            };
             let mut chunk = [0; 8192];
             loop {
                 let count = match stream.read(&mut chunk) {
@@ -1093,9 +1100,9 @@ fn abandonable(
                 bytes.extend_from_slice(&chunk[..count]);
             }
         })();
-        let _ = result.send(drained);
+        *stored.lock().unwrap_or_else(PoisonError::into_inner) = Some(drained);
     })?;
-    Ok(reader)
+    Ok(slot)
 }
 
 /// `killed` sends SIGKILL to the unreaped `child` and waits for it with no bound; until that wait reaps

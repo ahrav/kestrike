@@ -1502,6 +1502,7 @@ fn watched(
         interrupt,
         &mut poll,
         &now,
+        &std::thread::sleep,
     )
 }
 
@@ -1553,6 +1554,10 @@ impl Named {
 }
 
 fn stat_of(pid: &str) -> Option<(String, String)> {
+    record_of(pid).unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn record_of(pid: &str) -> Result<Option<(String, String)>, String> {
     let path = format!("/proc/{pid}/stat");
     let stat = match std::fs::read(&path) {
         Ok(stat) => String::from_utf8_lossy(&stat).into_owned(),
@@ -1560,17 +1565,17 @@ fn stat_of(pid: &str) -> Option<(String, String)> {
             if error.kind() == std::io::ErrorKind::NotFound
                 || error.raw_os_error() == Some(libc::ESRCH) =>
         {
-            return None;
+            return Ok(None);
         }
-        Err(error) => panic!("{path}: {error}"),
+        Err(error) => return Err(format!("{path}: {error}")),
     };
     let close = stat
         .rfind(')')
-        .unwrap_or_else(|| panic!("{path} holds no command name: {stat}"));
+        .ok_or_else(|| format!("{path} holds no command name: {stat}"))?;
     let fields: Vec<&str> = stat[close + 1..].split_whitespace().collect();
     match (fields.first(), fields.get(19)) {
-        (Some(state), Some(start)) => Some(((*state).to_owned(), (*start).to_owned())),
-        _ => panic!("{path} holds no state and start time: {stat}"),
+        (Some(state), Some(start)) => Ok(Some(((*state).to_owned(), (*start).to_owned()))),
+        _ => Err(format!("{path} holds no state and start time: {stat}")),
     }
 }
 
@@ -1593,7 +1598,11 @@ impl Drop for Ending {
             // SAFETY: `opened` is a new descriptor that `pidfd_open` returned, and `held` alone owns it.
             let held =
                 unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(opened) };
-            if named.stands() {
+            let stands = record_of(&named.pid)
+                .ok()
+                .flatten()
+                .is_some_and(|(_, start)| start == named.start);
+            if stands {
                 // SAFETY: `pidfd_send_signal` with a null `siginfo` and zero flags sends SIGKILL to
                 // the process that the pidfd `held` names.
                 unsafe {
@@ -1739,6 +1748,7 @@ fn a_signal_recorded_during_a_bounded_capture_kills_and_reaps_the_child() {
 enum Shown {
     Finished,
     Running,
+    ExitsInPause,
     Unpolled,
 }
 
@@ -1747,6 +1757,7 @@ enum Stream {
     Ended(Option<Instant>),
     EndsInPoll(Instant),
     Open,
+    Lost,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1768,44 +1779,40 @@ enum Turned {
     Expired,
     Interrupted,
     Failed,
+    Lost,
 }
 
 type TurnRow<'a> = (Shown, Stream, Stream, Clock<'a>, Signal, Turned, usize);
 
-type Sent = std::sync::mpsc::SyncSender<std::io::Result<super::Drained>>;
-
 fn reader(
     stream: Stream,
     bytes: &'static [u8],
-) -> (
-    std::sync::mpsc::Receiver<std::io::Result<super::Drained>>,
-    Sent,
-    Option<super::Drained>,
-) {
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+) -> (super::Slot, Option<super::Slot>, Option<super::Drained>) {
+    let slot = super::Slot::default();
+    let kept = (stream != Stream::Lost).then(|| std::sync::Arc::clone(&slot));
     let later = match stream {
         Stream::Ended(ended) => {
             let bytes = ended.map_or(Vec::new(), |_| bytes.to_vec());
-            sender.send(Ok((bytes, ended))).expect("the result is sent");
+            *slot.lock().expect("the slot locks") = Some(Ok((bytes, ended)));
             None
         }
         Stream::EndsInPoll(ended) => Some((bytes.to_vec(), Some(ended))),
-        Stream::Open => None,
+        Stream::Open | Stream::Lost => None,
     };
-    (receiver, sender, later)
+    (slot, kept, later)
 }
 
 #[test]
 fn a_turn_of_a_bounded_capture_decides_by_the_signal_the_streams_ends_the_exit_and_the_clock() {
     use Clock::{BehindOncePolled, Reads};
-    use Shown::{Finished, Running, Unpolled};
+    use Shown::{ExitsInPause, Finished, Running, Unpolled};
     use Signal::{Clear, InPoll, Recorded};
-    use Stream::{Ended, EndsInPoll, Open};
+    use Stream::{Ended, EndsInPoll, Lost, Open};
     let cutoff = Instant::now() + Duration::from_secs(3600);
     let inside = cutoff - Duration::from_secs(1);
     let behind = cutoff + Duration::from_nanos(1);
     let (timely, late, absent) = (Ended(Some(inside)), Ended(Some(behind)), Ended(None));
-    let rows: [TurnRow<'_>; 26] = [
+    let rows: [TurnRow<'_>; 28] = [
         (
             Finished,
             timely,
@@ -1945,7 +1952,7 @@ fn a_turn_of_a_bounded_capture_decides_by_the_signal_the_streams_ends_the_exit_a
             Running,
             timely,
             timely,
-            Reads(&[inside, behind]),
+            Reads(&[inside, inside, behind]),
             Clear,
             Turned::Expired,
             2,
@@ -1999,7 +2006,7 @@ fn a_turn_of_a_bounded_capture_decides_by_the_signal_the_streams_ends_the_exit_a
             Finished,
             Open,
             Open,
-            Reads(&[inside, cutoff]),
+            Reads(&[inside, inside, cutoff]),
             Clear,
             Turned::Expired,
             1,
@@ -2040,12 +2047,30 @@ fn a_turn_of_a_bounded_capture_decides_by_the_signal_the_streams_ends_the_exit_a
             Turned::Failed,
             1,
         ),
+        (
+            ExitsInPause,
+            timely,
+            timely,
+            Reads(&[inside, behind, behind]),
+            Clear,
+            Turned::Expired,
+            2,
+        ),
+        (
+            Finished,
+            Lost,
+            timely,
+            Reads(&[inside]),
+            Clear,
+            Turned::Lost,
+            1,
+        ),
     ];
     let mut failures = Vec::new();
     for (at, (shown, out, err, clock, signal, expected, polled)) in rows.into_iter().enumerate() {
         let row = format!("row {at} ({shown:?}, {out:?}, {err:?}, {signal:?})");
         let program = match shown {
-            Finished => "exit 3",
+            Finished | ExitsInPause => "exit 3",
             Running => "exec /bin/sleep 600",
             Unpolled => "read -r line; exit 7",
         };
@@ -2065,11 +2090,11 @@ fn a_turn_of_a_bounded_capture_decides_by_the_signal_the_streams_ends_the_exit_a
         let input = child.child().stdin.take();
         let named = Named::of(child.child().id());
         let abandoned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (out_reader, out_sender, out_later) = reader(out, b"out");
-        let (err_reader, err_sender, err_later) = reader(err, b"err");
+        let (out_slot, out_kept, out_later) = reader(out, b"out");
+        let (err_slot, err_kept, err_later) = reader(err, b"err");
         let readers = super::Readers {
-            out: out_reader,
-            err: err_reader,
+            out: out_slot,
+            err: err_slot,
             abandoned: std::sync::Arc::clone(&abandoned),
         };
         let interrupt = Interrupt::new();
@@ -2077,18 +2102,22 @@ fn a_turn_of_a_bounded_capture_decides_by_the_signal_the_streams_ends_the_exit_a
             interrupt.record(libc::SIGINT);
         }
         let polls = std::cell::Cell::new(0);
+        let pauses = std::cell::Cell::new(0);
+        let sleep = |_: Duration| pauses.set(pauses.get() + 1);
         let mut later = Some((out_later, err_later));
         let mut poll = |child: &mut std::process::Child| {
             polls.set(polls.get() + 1);
             let status = match shown {
                 Finished => child.wait().map(Some),
                 Running => child.try_wait(),
+                ExitsInPause if pauses.get() == 0 => Ok(None),
+                ExitsInPause => child.wait().map(Some),
                 Unpolled => Err(std::io::Error::other("the poll fails")),
             };
             if let Some((out_later, err_later)) = later.take() {
-                for (sender, result) in [(&out_sender, out_later), (&err_sender, err_later)] {
-                    if let Some(result) = result {
-                        sender.send(Ok(result)).expect("the result is sent");
+                for (kept, result) in [(&out_kept, out_later), (&err_kept, err_later)] {
+                    if let (Some(kept), Some(result)) = (kept, result) {
+                        *kept.lock().expect("the slot locks") = Some(Ok(result));
                     }
                 }
             }
@@ -2113,9 +2142,10 @@ fn a_turn_of_a_bounded_capture_decides_by_the_signal_the_streams_ends_the_exit_a
             &interrupt,
             &mut poll,
             &now,
+            &sleep,
         );
         let bytes = |stream: Stream, bytes: &'static [u8]| match stream {
-            Ended(None) | Open => &b""[..],
+            Ended(None) | Open | Lost => &b""[..],
             Ended(Some(_)) | EndsInPoll(_) => bytes,
         };
         let turned = match &captured {
@@ -2131,6 +2161,9 @@ fn a_turn_of_a_bounded_capture_decides_by_the_signal_the_streams_ends_the_exit_a
             Ok(Ok(None)) => Some(Turned::Expired),
             Err(Interrupted(libc::SIGINT)) => Some(Turned::Interrupted),
             Ok(Err(error)) if error.to_string() == "the poll fails" => Some(Turned::Failed),
+            Ok(Err(error)) if error.to_string() == "a reader thread ended without a result" => {
+                Some(Turned::Lost)
+            }
             _ => None,
         };
         let mut check = |holds: bool, what: String| {
@@ -2146,9 +2179,17 @@ fn a_turn_of_a_bounded_capture_decides_by_the_signal_the_streams_ends_the_exit_a
             polls.get() == polled,
             format!("{} polls of the child where {polled} are due", polls.get()),
         );
-        let turns = match clock {
-            Reads(listed) => listed.len(),
-            BehindOncePolled => 2,
+        let (turns, paused) = match clock {
+            Reads(listed) => (
+                listed.len(),
+                listed
+                    .iter()
+                    .skip(1)
+                    .step_by(2)
+                    .filter(|read| **read < cutoff)
+                    .count(),
+            ),
+            BehindOncePolled => (3, 0),
         };
         check(
             reads.get() == turns,
@@ -2157,11 +2198,15 @@ fn a_turn_of_a_bounded_capture_decides_by_the_signal_the_streams_ends_the_exit_a
                 reads.get()
             ),
         );
+        check(
+            pauses.get() == paused,
+            format!("{} pauses where {paused} are due", pauses.get()),
+        );
         let returned_late =
             expected == Turned::Expired && out != Open && err != Open && shown == Finished;
         check(
             abandoned.load(std::sync::atomic::Ordering::SeqCst)
-                == (expected != Turned::Output && !returned_late),
+                == (!matches!(expected, Turned::Output | Turned::Lost) && !returned_late),
             "the flag that ends the readers".to_owned(),
         );
         if shown == Unpolled {
@@ -2179,10 +2224,134 @@ fn a_turn_of_a_bounded_capture_decides_by_the_signal_the_streams_ends_the_exit_a
                 format!("the child {named:?} is not reaped at the return"),
             );
         }
-        drop((out_sender, err_sender));
+        drop((out_kept, err_kept));
         drop(child);
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn a_turn_returns_while_a_reader_holds_its_slot_for_the_store() {
+    use std::sync::mpsc::RecvTimeoutError;
+    let cutoff = Instant::now() + Duration::from_secs(3600);
+    for recorded in [false, true] {
+        let clock = if recorded {
+            cutoff - Duration::from_secs(1)
+        } else {
+            cutoff
+        };
+        let mut child = Held(Some(
+            Command::new("/bin/sh")
+                .args(["-c", "exit 3"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("the child starts"),
+        ));
+        let named = Named::of(child.child().id());
+        let (out, err) = (super::Slot::default(), super::Slot::default());
+        let readers = super::Readers {
+            out: std::sync::Arc::clone(&out),
+            err: std::sync::Arc::clone(&err),
+            abandoned: std::sync::Arc::default(),
+        };
+        let interrupt = Interrupt::new();
+        if recorded {
+            interrupt.record(libc::SIGINT);
+        }
+        let storing = (
+            out.lock().expect("the slot locks"),
+            err.lock().expect("the slot locks"),
+        );
+        let (turned, returned) = std::sync::mpsc::channel();
+        let (took, taken) = std::sync::mpsc::channel();
+        let (captured, blocked, freed) = std::thread::scope(|scope| {
+            let child = child.child();
+            let interrupt = &interrupt;
+            scope.spawn(move || {
+                let mut poll = |child: &mut std::process::Child| child.wait().map(Some);
+                let captured = super::turns(
+                    child,
+                    readers,
+                    Some(cutoff),
+                    interrupt,
+                    &mut poll,
+                    &|| clock,
+                    &|_| (),
+                );
+                let _ = turned.send(captured);
+            });
+            let captured = returned.recv_timeout(WAIT);
+            let out = &out;
+            scope.spawn(move || {
+                let stored = out.lock().expect("the slot locks").is_some();
+                let _ = took.send(stored);
+            });
+            let blocked = taken.recv_timeout(Duration::from_millis(100));
+            drop(storing);
+            (captured, blocked, taken.recv_timeout(WAIT))
+        });
+        let captured = captured.expect("the turn returns while both slots are locked for a store");
+        if recorded {
+            assert_eq!(captured.map(|_| ()), Err(Interrupted(libc::SIGINT)));
+        } else {
+            assert!(matches!(captured, Ok(Ok(None))), "{captured:?}");
+        }
+        assert_eq!(
+            blocked,
+            Err(RecvTimeoutError::Timeout),
+            "a blocking take of the slot waits for the lock the turn passed over"
+        );
+        assert_eq!(
+            freed,
+            Ok(false),
+            "the blocking take gets the empty slot once its lock is free"
+        );
+        assert!(
+            !named.stands(),
+            "the child {named:?} is reaped at the return"
+        );
+    }
+}
+
+#[test]
+fn a_zero_limit_returns_an_exited_child_whose_streams_are_the_null_device() {
+    for exited in [true, false] {
+        let program = if exited {
+            "exit 3"
+        } else {
+            "exec /bin/sleep 600"
+        };
+        let mut child = Held(Some(
+            Command::new("/bin/sh")
+                .args(["-c", program])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("the child starts"),
+        ));
+        let named = Named::of(child.child().id());
+        let begun = Instant::now();
+        while exited && stat_of(&named.pid).is_none_or(|(state, _)| state != "Z") {
+            assert!(begun.elapsed() < WAIT, "the child {named:?} exits");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let captured = super::captured_within(child.released(), Duration::ZERO, &Interrupt::new())
+            .expect("no signal")
+            .expect("the capture reads");
+        let shown = captured.map(|output| (output.status.code(), output.stdout, output.stderr));
+        assert_eq!(
+            shown,
+            exited.then(|| (Some(3), Vec::new(), Vec::new())),
+            "an exited child gives its output and a running one the limit"
+        );
+        assert!(
+            !named.stands(),
+            "the child {named:?} is reaped at the return"
+        );
+    }
 }
 
 #[test]
@@ -2191,12 +2360,17 @@ fn a_descendant_that_writes_past_the_limit_meets_a_closed_pipe() {
         let scratch = crate::paths::tests::Scratch::new("bounded-writer");
         let marker = scratch.0.join("marker");
         let script = format!(
-            "{NAME}/usr/bin/timeout 60 /bin/sh -c 'trap \"\" PIPE; while :; do echo x >&{stream} || {{ : > \"$1\"; exit; }}; done' sh \"$m.met\" & d=$!; name $d > \"$m.tmp\" && /bin/mv \"$m.tmp\" \"$m\"; exit 0"
+            "/usr/bin/timeout 60 /bin/sh -c 'trap \"\" PIPE; read -r s < /proc/$$/stat; set -- \"$1\" \"$2\" ${{s##*) }}; printf \"%s %s \" \"$$\" \"${{22}}\" > \"$2.tmp\" && /bin/mv \"$2.tmp\" \"$2\" || exit; while :; do echo x >&{stream} || {{ : > \"$1\"; exit; }}; done' sh \"$1.met\" \"$1\" &\nexit 0"
         );
         let interrupt = Interrupt::new();
         let turned = std::sync::atomic::AtomicBool::new(false);
         let mut held = shell(&script, &marker);
         published(&marker);
+        let named = Ending(named_in(&marker));
+        let [writer] = named.0.as_slice() else {
+            panic!("{:?}", named.0);
+        };
+        assert!(writer.running(), "the writer {writer:?} runs at its record");
         let captured = if recorded {
             std::thread::scope(|scope| {
                 scope.spawn(|| signalled(&interrupt, libc::SIGTERM, &turned, || true));
@@ -2210,10 +2384,6 @@ fn a_descendant_that_writes_past_the_limit_meets_a_closed_pipe() {
         } else {
             assert!(matches!(captured, Ok(Ok(None))), "{captured:?}");
         }
-        let named = Ending(named_in(&marker));
-        let [writer] = named.0.as_slice() else {
-            panic!("{:?}", named.0);
-        };
         let begun = Instant::now();
         while writer.running() && begun.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(20));

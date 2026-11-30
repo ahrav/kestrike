@@ -245,10 +245,19 @@ pub struct Judge {
     pub pid: libc::pid_t,
     start: u64,
     held: OwnedFd,
+    reaps: bool,
 }
 
 impl Judge {
     pub fn published(path: &Path) -> Self {
+        Self::named(path, true)
+    }
+
+    pub fn waited_for_elsewhere(path: &Path) -> Self {
+        Self::named(path, false)
+    }
+
+    fn named(path: &Path, reaps: bool) -> Self {
         assert!(waited(|| path.exists()), "{} is written", path.display());
         let record = fs::read(path).expect("the judge's record reads");
         let (pid, _, start) = recorded(&record).expect("the stand-in published a stat record");
@@ -262,7 +271,12 @@ impl Judge {
             identified(pid, start).is_some(),
             "the process {pid} stands with the published start time"
         );
-        Self { pid, start, held }
+        Self {
+            pid,
+            start,
+            held,
+            reaps,
+        }
     }
 
     pub fn state(&self) -> Option<u8> {
@@ -318,6 +332,8 @@ impl Judge {
 impl Drop for Judge {
     fn drop(&mut self) {
         self.kill();
-        self.collected();
+        if self.reaps {
+            self.collected();
+        }
     }
 }

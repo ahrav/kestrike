@@ -131,7 +131,7 @@ fn a_record_with_another_start_time_names_no_judge_and_its_process_runs_on() {
         let fields = "0 ".repeat(18);
         std::fs::write(&tree.mark, format!("{pid} (sleep) S {fields}{start} 0\n"))
             .expect("the record is written");
-        let held = std::panic::catch_unwind(|| Judge::published(&tree.mark));
+        let held = std::panic::catch_unwind(|| Judge::waited_for_elsewhere(&tree.mark));
         assert_eq!(
             held.is_ok(),
             published,
@@ -152,5 +152,21 @@ fn a_record_with_another_start_time_names_no_judge_and_its_process_runs_on() {
             waited(|| running() != published),
             "the drop of a held judge ends its process, and a refused record leaves its process running"
         );
+        if published {
+            let state = std::fs::read(&path)
+                .ok()
+                .and_then(|stat| super::recorded(&stat))
+                .map(|(_, state, _)| state);
+            assert_eq!(
+                state,
+                Some(b'Z'),
+                "the judge's drop leaves the ended helper to its one waiter"
+            );
+            assert_eq!(
+                finished(helper).code,
+                None,
+                "the helper's waiter reads an end by the judge's signal"
+            );
+        }
     }
 }
