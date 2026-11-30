@@ -256,6 +256,8 @@ pub fn collected(pinned: &Pinned) -> bool {
 /// tool and the tool's judges inherit. On drop, `Judge` attempts to send `SIGKILL` to the pinned
 /// process. A judge made with [`Judge::published`] polls for reaping if the `SIGKILL` call returns
 /// `Ok`. The check succeeds when this process collects the judge or the pinned process disappears.
+/// A case declares its `Judge` ahead of the tool it starts, so the tool's guard drops first and reaps
+/// the tool; the judge, then an orphan, can be collected by its new parent.
 pub struct Judge {
     pub pid: libc::pid_t,
     held: Pinned,

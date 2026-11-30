@@ -991,6 +991,9 @@ fn taken(held: &mut Option<io::Result<Drained>>, slot: &Slot) {
 /// retains exclusive reaping rights for `child`, and SIGCHLD uses the default disposition or a handler,
 /// with `SA_NOCLDWAIT` clear.
 ///
+/// A reader closes its stream after it stores its result, so a capture that returns the output can
+/// return while a reader thread still holds its read end.
+///
 /// # Errors
 ///
 /// The outer `Err` reports a recorded signal. The inner `Err` reports a failed start of a reader thread,

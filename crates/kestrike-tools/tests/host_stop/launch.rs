@@ -973,7 +973,7 @@ const READERS_CASE: &str = "host_stop::launch::a_call_cut_or_interrupted_while_a
 
 /// How long a window of the readers' case may run. The raised arm's call has a cut of 60 s and each
 /// of the window's waits ends within 10 s, so a window that passes this limit holds a call that does
-/// not return.
+/// not return or stood suspended for part of that time.
 const READERS_LIMIT: Duration = Duration::from_secs(120);
 
 /// The command of the readers' case starts a holder on both of its output streams and exits. The

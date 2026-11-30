@@ -64,8 +64,9 @@ pub struct CallFailed {
 /// How a call failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// For example, [`launch`] uses `NoAnswer` when [`environ::check`] rejects `env`, and [`output`]
-    /// uses it when `command.spawn()` fails.
+    /// The call reports `NoAnswer` for a refusal before the start, a failed start, a failed setup of
+    /// its readers, the cut, a failed wait or read, and output other than UTF-8. The text is the
+    /// reason that follows `gave no answer: ` in the call's sentence.
     NoAnswer(String),
     /// The child exited other than 0. `code` is negative for a child a signal ended, and `tail` is the
     /// last 400 characters of its standard error, stripped of Python's whitespace.

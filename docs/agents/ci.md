@@ -2042,7 +2042,8 @@ require:
   tree it made open and requires a directory of the effective user with no
   group or other bit there. It asks for mode 0700, and that check passes a
   mode the starter's umask narrows. The copy into the tree then needs the
-  owner's write and search bits, which 0300 keeps and 0500 lacks. The scratch
+  owner's write and search bits, which 0300 keeps and 0500 lacks; a starter
+  that may override file permissions, as root may, copies into either. The scratch
   parent must therefore create directories that report the effective user as
   their owner and no group or other bit. A mount is refused by what it
   reports, whatever its type: one that reports another owner, as an NFS
