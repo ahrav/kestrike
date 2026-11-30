@@ -10,6 +10,7 @@ mod lister;
 mod log;
 mod manifest;
 mod patterns;
+mod policy;
 mod records;
 #[cfg(test)]
 pub(crate) mod records_support;
@@ -32,6 +33,7 @@ pub use lister::{Declaration, rust_declarations};
 pub use log::check_log;
 pub use manifest::{Roots, manifest_roots};
 pub use patterns::{BytesPattern, COMMIT, DECLARATION, PATHED, Pattern, SNAKE, TICKET, VARIANT};
+pub use policy::{check_policy, outcome};
 pub use records::{
     Record, RecordKind, Records, canonical, evidence_problem, fixed, load, pin, repository_path,
     retired,
