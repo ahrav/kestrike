@@ -1,6 +1,7 @@
 //! [`Workload::read`] validates a workload file.
 
 use std::fmt;
+use std::ops::RangeInclusive;
 
 use super::reader::{self, Fault, Value};
 use super::sha256;
@@ -159,9 +160,9 @@ impl Workload {
             "population_objects",
             "keys",
         ])?;
-        let object_bytes = objects.integers(None, 1)?;
-        let metadata_bytes = metadata.integers(Some(object_bytes.len()), 0)?;
-        let weights_read = weights.integers(Some(object_bytes.len()), 0)?;
+        let object_bytes = objects.integers(1..=CLASSES_MAX, 1)?;
+        let metadata_bytes = metadata.integers(object_bytes.len()..=object_bytes.len(), 0)?;
+        let weights_read = weights.integers(object_bytes.len()..=object_bytes.len(), 0)?;
         let sum = weights_read
             .iter()
             .try_fold(0u64, |sum, weight| sum.checked_add(*weight));
@@ -295,16 +296,12 @@ impl<'v> Field<'v> {
         }
     }
 
-    fn integers(&self, length: Option<usize>, low: u64) -> Result<Vec<u64>, Refusal> {
+    fn integers(&self, length: RangeInclusive<usize>, low: u64) -> Result<Vec<u64>, Refusal> {
         let values = self
             .items()?
             .map(|item| item.integer(low, u64::MAX))
             .collect::<Result<Vec<u64>, Refusal>>()?;
-        let fits = match length {
-            Some(length) => values.len() == length,
-            None => (1..=CLASSES_MAX).contains(&values.len()),
-        };
-        if !fits {
+        if !length.contains(&values.len()) {
             return Err(self.refuse(Problem::Classes));
         }
         Ok(values)

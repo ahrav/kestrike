@@ -73,7 +73,10 @@ fn arguments(args: &[OsString]) -> Result<(PathBuf, Option<u64>), String> {
         if slot.is_some() {
             return Err(format!("{flag:?} repeats"));
         }
-        *slot = Some(args.next().ok_or(format!("{flag:?} takes a value"))?);
+        let value = args
+            .next()
+            .filter(|value| !value.to_string_lossy().starts_with("--"));
+        *slot = Some(value.ok_or(format!("{flag:?} takes a value"))?);
     }
     let workload = workload.ok_or("--workload is missing")?;
     let seed = seed.ok_or("--seed is missing")?;

@@ -18,14 +18,12 @@ const H0: [u32; 8] = [
 pub fn digest(bytes: &[u8]) -> [u8; 32] {
     let mut state = H0;
     let mut tail = [0u8; 128];
-    let whole = bytes.len() - bytes.len() % 64;
-    let rest = &bytes[whole..];
+    let (blocks, rest) = bytes.as_chunks::<64>();
     tail[..rest.len()].copy_from_slice(rest);
     tail[rest.len()] = 0x80;
     let end = if rest.len() < 56 { 64 } else { 128 };
     let bits = (bytes.len() as u64).wrapping_mul(8);
     tail[end - 8..end].copy_from_slice(&bits.to_be_bytes());
-    let (blocks, _) = bytes.as_chunks::<64>();
     let (padding, _) = tail[..end].as_chunks::<64>();
     for block in blocks.iter().chain(padding) {
         compress(&mut state, block);

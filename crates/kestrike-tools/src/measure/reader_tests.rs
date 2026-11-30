@@ -38,6 +38,7 @@ fn the_largest_integer_reads_and_one_more_is_refused_at_its_start() {
 
 #[test]
 fn nesting_to_the_depth_reads_and_one_level_more_is_refused() {
+    assert_eq!(DEPTH, 8);
     let deep = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
     assert!(parse(deep(DEPTH).as_bytes()).is_ok());
     assert_eq!(fault(deep(DEPTH + 1).as_bytes()), (DEPTH, FaultKind::Depth));
@@ -82,6 +83,14 @@ fn malformed_numbers_are_refused() {
         );
     }
     assert_eq!(fault(b"01"), (0, FaultKind::Number));
+    assert_eq!(fault(b"[-01]"), (1, FaultKind::Number));
+    for token in ["-0", "1e5", "0E+0", "2.50"] {
+        assert_eq!(
+            parse(token.as_bytes()),
+            Ok(Value::Decimal(token.to_owned())),
+            "{token}"
+        );
+    }
 }
 
 #[test]

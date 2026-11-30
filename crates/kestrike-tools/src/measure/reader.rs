@@ -2,6 +2,7 @@
 //! trailing non-whitespace bytes, a digits-only integer above 2^64 - 1, and nesting deeper than
 //! [`DEPTH`]. A digits-only number reads as [`Value::Integer`]; every other number keeps its token.
 
+use std::collections::HashSet;
 use std::fmt;
 
 /// The deepest nesting of objects and arrays the reader takes; the outermost one is at depth 1.
@@ -168,7 +169,7 @@ impl Reader<'_> {
     }
 
     fn object(&mut self, depth: usize) -> Result<Value, Fault> {
-        let mut keys: Vec<String> = Vec::new();
+        let mut keys: HashSet<String> = HashSet::new();
         let members = self.items(b'}', |reader| {
             reader.space();
             let start = reader.at;
@@ -176,13 +177,10 @@ impl Reader<'_> {
                 return Err(reader.unexpected());
             }
             let key = reader.string()?;
-            if keys.contains(&key) {
-                return Err(Fault {
-                    at: start,
-                    kind: FaultKind::RepeatedKey(key),
-                });
+            if !keys.insert(key.clone()) {
+                reader.at = start;
+                return Err(reader.fault(FaultKind::RepeatedKey(key)));
             }
-            keys.push(key.clone());
             reader.space();
             reader.expect(b':')?;
             Ok((key, reader.value(depth)?))
@@ -208,36 +206,28 @@ impl Reader<'_> {
 
     fn number(&mut self) -> Result<Value, Fault> {
         let start = self.at;
-        let negative = self.peek() == Some(b'-');
-        self.at += usize::from(negative);
+        self.at += usize::from(self.peek() == Some(b'-'));
         let leading_zero = self.peek() == Some(b'0');
         if self.digits()? > 1 && leading_zero {
-            return Err(Fault {
-                at: start,
-                kind: FaultKind::Number,
-            });
+            self.at = start;
+            return Err(self.fault(FaultKind::Number));
         }
-        let mut plain = !negative;
         if self.peek() == Some(b'.') {
             self.at += 1;
-            plain = false;
             self.digits()?;
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
             self.at += 1;
-            plain = false;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.at += 1;
-            }
+            self.at += usize::from(matches!(self.peek(), Some(b'+' | b'-')));
             self.digits()?;
         }
         let token = &self.text[start..self.at];
-        if !plain {
+        if !token.bytes().all(|byte| byte.is_ascii_digit()) {
             return Ok(Value::Decimal(token.to_owned()));
         }
-        token.parse().map(Value::Integer).map_err(|_| Fault {
-            at: start,
-            kind: FaultKind::Range,
+        token.parse().map(Value::Integer).map_err(|_| {
+            self.at = start;
+            self.fault(FaultKind::Range)
         })
     }
 

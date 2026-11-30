@@ -30,37 +30,23 @@ impl From<io::Error> for TapeError {
     }
 }
 
-struct Classes {
-    running: Vec<u64>,
+fn classes(weights: &[u64]) -> impl Fn(u64, u64) -> usize {
+    let running: Vec<u64> = weights
+        .iter()
+        .scan(0, |sum, weight| {
+            *sum += weight;
+            Some(*sum)
+        })
+        .collect();
+    let total = running[running.len() - 1];
+    move |seed, key| running.partition_point(|&sum| sum <= draw(seed, 4, key) % total)
 }
 
-impl Classes {
-    fn new(weights: &[u64]) -> Self {
-        let running = weights
-            .iter()
-            .scan(0u64, |sum, weight| {
-                *sum += weight;
-                Some(*sum)
-            })
-            .collect();
-        Classes { running }
-    }
-
-    fn class(&self, seed: u64, key: u64) -> usize {
-        let total = *self
-            .running
-            .last()
-            .expect("a workload holds one class or more");
-        let point = draw(seed, 4, key) % total;
-        self.running.partition_point(|&sum| sum <= point)
-    }
-}
-
-pub fn open_rows(workload: &Workload) -> u64 {
+fn open_rows(workload: &Workload) -> u64 {
     workload.requests_per_second() * workload.steady_s().max(workload.restart_span_s())
 }
 
-pub fn offset_us(i: u64, rate: u64) -> u64 {
+fn offset_us(i: u64, rate: u64) -> u64 {
     u64::try_from(u128::from(i) * 1_000_000 / u128::from(rate)).expect("the offset fits in u64")
 }
 
@@ -68,7 +54,7 @@ pub fn write(workload: &Workload, seed: u64, out: &mut impl Write) -> Result<(),
     if !workload.seeds().contains(&seed) {
         return Err(TapeError::Seed);
     }
-    let classes = Classes::new(workload.weights());
+    let class_of = classes(workload.weights());
     let population = workload.population_objects();
     let rate = workload.requests_per_second();
     let share = workload.miss_share();
@@ -80,7 +66,7 @@ pub fn write(workload: &Workload, seed: u64, out: &mut impl Write) -> Result<(),
     )?;
     writeln!(out, "{{\"section\":\"load\",\"rows\":{population}}}")?;
     for key in 0..population {
-        let class = classes.class(seed, key);
+        let class = class_of(seed, key);
         writeln!(out, "[null,\"fill\",{key},{class},1]")?;
     }
     let rows = open_rows(workload);
@@ -96,17 +82,16 @@ pub fn write(workload: &Workload, seed: u64, out: &mut impl Write) -> Result<(),
         } else {
             draw(seed, 2, i) % population
         };
-        let (offset, class) = (offset_us(i, rate), classes.class(seed, key));
+        let (offset, class) = (offset_us(i, rate), class_of(seed, key));
         writeln!(out, "[{offset},\"get\",{key},{class},1]")?;
     }
     writeln!(out, "{{\"section\":\"saturation\",\"rows\":{population}}}")?;
     for i in 0..population {
         let key = draw(seed, 3, i) % population;
-        let class = classes.class(seed, key);
+        let class = class_of(seed, key);
         writeln!(out, "[null,\"get\",{key},{class},1]")?;
     }
-    out.flush()?;
-    Ok(())
+    Ok(out.flush()?)
 }
 
 fn quoted(text: &str) -> String {

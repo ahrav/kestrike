@@ -161,6 +161,7 @@ const REFUSALS: &str = r#"
 "sha256":"0 | "sha256":" | inputs[0].sha256: is not 64 lowercase hexadecimal digits
 "sha256":"0 | "sha256":"A | inputs[0].sha256: is not 64 lowercase hexadecimal digits
 "sizes":{ | "sizes":[],"y":{ | y: the key is unknown
+"sizes":{"object_bytes":[4096,65536],"metadata_bytes":[64,128],"weights":[3,1],"large_object_bytes":65536,"volume_gib":8,"population_objects":100,"keys":"uniform"} | "sizes":"x" | sizes: is not an object
 "object_bytes":[4096,65536] | "object_bytes":[] | sizes.object_bytes: is not 1 to 64 items, one per class
 "object_bytes":[4096,65536] | "object_bytes":[{many}] | sizes.object_bytes: is not 1 to 64 items, one per class
 "object_bytes":[4096, | "object_bytes":[0, | sizes.object_bytes[0]: is not an integer from 1 to 18446744073709551615
@@ -180,6 +181,12 @@ const REFUSALS: &str = r#"
 "seeds":[1,2] | "seeds":[] | seeds: is empty
 "seeds":[1,2] | "seeds":[2,2] | seeds[1]: repeats an earlier item
 "seeds":[1,2] | "seeds":1 | seeds: is not an array
+"sha256":"{zeros}" | "sha256":1 | inputs[0].sha256: is not a string
+"metadata_bytes":[64, | "metadata_bytes":[-1, | sizes.metadata_bytes[0]: is not an integer from 0 to 18446744073709551615
+"large_object_bytes":65536 | "large_object_bytes":0 | sizes.large_object_bytes: is not an integer from 1 to 18446744073709551615
+"durations":{"steady_s":10,"saturation_s":5,"restart_span_s":20,"refill_cap_s":60} | "durations":1 | durations: is not an object
+"rates":{"concurrency":4,"requests_per_second":50,"miss_share":0.125,"raw_flush":false} | "rates":[] | rates: is not an object
+"inputs":[{"path":"a.rs","sha256":"{zeros}"}] | "inputs":[{}] | inputs[0].path: the key is missing
 "#;
 
 #[test]

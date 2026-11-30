@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
-use super::{Classes, TapeError, draw, offset_us, open_rows, write};
+use super::{TapeError, classes, draw, offset_us, open_rows, write};
 use crate::measure::reader::{Value, parse};
 use crate::measure::workload::Workload;
 
 fn workload(population: u64, weights: &str, rate: u64, share: &str, seeds: &str) -> Workload {
-    let classes = weights.split(',').count();
-    let sizes = vec!["4096"; classes].join(",");
+    let count = weights.split(',').count();
+    let sizes = vec!["4096"; count].join(",");
     let text = format!(
         concat!(
             r#"{{"kind":"k\"1","inputs":[],"sizes":{{"object_bytes":[{sizes}],"metadata_bytes":[{sizes}],"#,
@@ -167,27 +167,36 @@ fn the_saturation_section_draws_its_keys_with_the_third_stream() {
     assert_eq!(saturation.len(), 25);
     for (i, row) in saturation.iter().enumerate() {
         assert_eq!(row[0], Value::Null);
+        assert_eq!(row[1], Value::Text("get".into()));
         assert_eq!(integer(&row[2]), draw(8, 3, i as u64) % 25);
+        assert_eq!(
+            integer(&row[3]),
+            expected_class(&[3, 1], 8, integer(&row[2]))
+        );
+        assert_eq!(row[4], Value::Integer(1));
     }
 }
 
 #[test]
 fn a_key_has_one_class_in_every_section_and_no_row_takes_a_class_of_weight_zero() {
     let made = workload(200, "0,5,0,1", 50, "0.2", "12");
-    let mut classes: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut class_of_key: BTreeMap<u64, u64> = BTreeMap::new();
     let mut seen = BTreeSet::new();
     for rows in sections(&tape(&made, 12)).values() {
         for row in rows {
             let (key, class) = (integer(&row[2]), integer(&row[3]));
-            assert_eq!(*classes.entry(key).or_insert(class), class, "key {key}");
+            assert_eq!(
+                *class_of_key.entry(key).or_insert(class),
+                class,
+                "key {key}"
+            );
             seen.insert(class);
         }
     }
     assert_eq!(seen, BTreeSet::from([1, 3]));
-    let running = Classes::new(&[0, 5, 0, 1]);
+    let class_of = classes(&[0, 5, 0, 1]);
     assert!(
-        (0..1000)
-            .all(|key| running.class(12, key) as u64 == expected_class(&[0, 5, 0, 1], 12, key))
+        (0..1000).all(|key| class_of(12, key) as u64 == expected_class(&[0, 5, 0, 1], 12, key))
     );
 }
 
@@ -199,23 +208,33 @@ fn a_seed_outside_the_seeds_writes_nothing() {
     assert!(out.is_empty());
 }
 
-struct Refusing;
+struct Refusing {
+    fail_writes: bool,
+}
 
 impl io::Write for Refusing {
-    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-        Err(io::Error::from(io::ErrorKind::BrokenPipe))
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self.fail_writes {
+            true => Err(io::Error::from(io::ErrorKind::BrokenPipe)),
+            false => Ok(bytes.len()),
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        Err(io::Error::from(io::ErrorKind::StorageFull))
     }
 }
 
 #[test]
-fn a_failed_write_is_returned_with_its_kind() {
+fn a_failed_write_or_flush_is_returned_with_its_kind() {
     let made = workload(5, "1", 1, "0", "1");
-    match write(&made, 1, &mut Refusing) {
-        Err(TapeError::Write(error)) => assert_eq!(error.kind(), io::ErrorKind::BrokenPipe),
-        other => panic!("{other:?}"),
+    for (fail_writes, kind) in [
+        (true, io::ErrorKind::BrokenPipe),
+        (false, io::ErrorKind::StorageFull),
+    ] {
+        match write(&made, 1, &mut Refusing { fail_writes }) {
+            Err(TapeError::Write(error)) => assert_eq!(error.kind(), kind),
+            other => panic!("{other:?}"),
+        }
     }
 }
