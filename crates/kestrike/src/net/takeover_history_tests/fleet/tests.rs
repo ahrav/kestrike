@@ -2340,19 +2340,22 @@ fn a_slot_move_whose_slot_names_another_host_than_the_designation_stops_by_name(
     assert!(planned.is_some(), "the move committed");
 }
 
-/// The `large` layout as its documentation states it, with no decision: two zones of six hosts in the partitions
-/// (H0, H1), (H2, H3), (H4) and (H5), and eight shards a zone. In each zone H0 owns four shards, H2 and H4 two each,
-/// and H1, H3 and H5 none; each of those three stands by for shards of two owners; every standby stands in its
-/// shard's zone outside its owner's partition; and zone 2 places its hosts and shards as zone 1 does.
+/// The `large` layout as its documentation states it, a shape `Shape::check` accepts, placed with no decision: two
+/// zones of six hosts in the partitions (H0, H1), (H2, H3), (H4) and (H5), and eight shards a zone. In each zone H0
+/// owns four shards, H2 and H4 two each, and H1, H3 and H5 none; H1 stands by for two shards, H3 and H5 for three
+/// each, and H0, H2 and H4 for none; each of H1, H3 and H5 stands by for shards of two owners; every standby stands in
+/// its shard's zone outside its owner's partition; and zone 2 places its hosts and shards as zone 1 does.
 #[test]
 fn the_large_layout_places_eight_shards_a_zone_on_three_owners_with_each_standby_outside_its_owners_partition()
  {
     use crate::failover::arbiter::Partition;
     use crate::failover::standbys::Zone;
     let shape = Config::large(1).shape;
+    assert_eq!(shape.check(), Ok(()));
     assert_eq!(shape.placing.counts(), Some((2, 4, 6, 16)));
     let mut draws = Draws::record(1);
     let topology = Topology::draw(&shape, &mut draws).unwrap();
+    assert_eq!(draws.decisions(), 0, "the large layout takes no decision");
     let (members, placements) = (&topology.members, &topology.placements);
     assert_eq!((members.len(), placements.len()), (12, 16));
     for (at, member) in members.iter().enumerate() {
@@ -2366,11 +2369,27 @@ fn the_large_layout_places_eight_shards_a_zone_on_three_owners_with_each_standby
     }
     for zone in 0..2 {
         let of_zone = &placements[zone * 8..(zone + 1) * 8];
+        // Each shard and its two hosts lie in the zone, so a member's index less the zone's first is its host.
+        for (at, placement) in of_zone.iter().enumerate() {
+            let (owner, standby) = (&members[placement.owner], &members[placement.standby]);
+            assert_eq!(placement.zone, Zone(zone as u16 + 1), "zone {zone} s{at}");
+            assert_eq!(
+                (owner.zone, standby.zone),
+                (placement.zone, placement.zone),
+                "zone {zone} s{at}"
+            );
+        }
         let host = |member: usize| member - zone * 6;
         let owned = |h: usize| of_zone.iter().filter(|p| host(p.owner) == h).count();
         assert_eq!(
             [0, 1, 2, 3, 4, 5].map(owned),
             [4, 0, 2, 0, 2, 0],
+            "zone {zone}"
+        );
+        let stood = |h: usize| of_zone.iter().filter(|p| host(p.standby) == h).count();
+        assert_eq!(
+            [0, 1, 2, 3, 4, 5].map(stood),
+            [0, 2, 0, 3, 0, 3],
             "zone {zone}"
         );
         for standby in [1, 3, 5] {
@@ -2386,8 +2405,6 @@ fn the_large_layout_places_eight_shards_a_zone_on_three_owners_with_each_standby
         }
         for (at, placement) in of_zone.iter().enumerate() {
             let (owner, standby) = (&members[placement.owner], &members[placement.standby]);
-            assert_eq!(placement.zone, Zone(zone as u16 + 1), "s{at}");
-            assert_eq!((owner.zone, standby.zone), (placement.zone, placement.zone));
             assert_ne!(owner.partition, standby.partition, "zone {zone} s{at}");
             let first = &placements[at];
             assert_eq!(
@@ -2559,11 +2576,14 @@ fn each_sweep_refuses_a_run_that_stops_before_it_runs() {
 
 /// The catalog's credit of one run and the sweeps' refusals of runs that miss it. An entry is met only by its
 /// required outcome: a legal entry by credit pass, and not by a failed verdict or a missing witness; a hostile entry
-/// and a required failure not by a legal pass. A run is credited only beside an equal replay. Each sweep returns an
-/// error for a run that misses its entry's outcome: the catalog's sweep over roots (`catalog::swept`), its digest
-/// lines (`catalog::digests`) and the drawn cycles' sweep (`cycles::discover`). The cycles' sweep requires credit
-/// pass under every profile, refuses a run whose replay is another report, and sends its first passing run through
-/// the boundary controls, which refuse a run with no boundary sample.
+/// and a required failure not by a legal pass. An entry of a hostile profile requires the hostile outcome. On copies
+/// of the host loss's report, a hosted scenario's hostile entry is met by the hostile credit beside every witness
+/// alone, and its required failure by a verdict of its rule beside every witness or by an outcome of its rule. A run
+/// is credited only beside an equal replay. Each sweep returns an error for a run that misses its entry's outcome:
+/// the catalog's sweep over roots (`catalog::swept`), its digest lines (`catalog::digests`) and the drawn cycles'
+/// sweep (`cycles::discover`). The cycles' sweep requires credit pass under every profile, refuses a run whose replay
+/// is another report, and sends its first passing run through the boundary controls, which refuse a run with no
+/// boundary sample.
 #[test]
 #[ignore = "the sweeps' credit of nine runs of the six-host and host-loss layouts; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay() {
@@ -2571,6 +2591,12 @@ fn the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay() {
     let report = passing(&Config::six(1));
     let legal = Entry::new("restarts-six", Config::six(1));
     assert_eq!(legal.required, Required::Pass);
+    // An entry of a hostile profile, a plant's or an armed one's, requires the hostile outcome.
+    let planted = Config::six(1).hostile(Plant::TwinTenure, 2);
+    for config in [planted, Config::six(1).arm(faults::Hostile::Clock)] {
+        let required = Entry::new("hostile", config).required;
+        assert_eq!(required, Required::Hostile, "{:?}", config.profile);
+    }
     assert!(legal.met(&report));
     assert_eq!(legal.credited(&report, &Ok(report.clone())), Ok(()));
     let other = Ok(passing(&Config::six(2)));
@@ -2617,6 +2643,64 @@ fn the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay() {
         ..legal.clone()
     };
     assert!(!another.met(&failed), "a failure of another rule");
+
+    // A hosted scenario's entry reads the scenario's outcome beside the credit. A hostile entry is met by the hostile
+    // credit of a run that reached every witness, and not by a hostile run short of one.
+    let hostile_loss = Entry {
+        required: Required::Hostile,
+        ..host_loss.clone()
+    };
+    let mut armed = lost.clone();
+    armed.config.profile = Profile::Arm(faults::Hostile::Clock);
+    assert_eq!(
+        armed.credit(),
+        Verdict::Unrun(HOSTILE),
+        "{}",
+        armed.summary()
+    );
+    assert!(hostile_loss.met(&armed), "a hostile run with every witness");
+    let mut short = armed.clone();
+    short.hosts.takeovers.clear();
+    assert_eq!(short.credit(), Verdict::Unrun(hosts::TAKEOVERS));
+    assert!(
+        !hostile_loss.met(&short),
+        "a hostile run short of a witness"
+    );
+    // A required failure is met by a failed verdict of its rule beside every witness, and by an outcome that fails
+    // with its rule. It is not met by its verdict's failure beside a missing witness, or beside an outcome that fails
+    // with another rule.
+    let two_owners = Verdict::Fail(oracles::TWO_OWNERS, "shard 1".into());
+    let failing_loss = Entry {
+        required: Required::Fails(oracles::TWO_OWNERS),
+        ..host_loss.clone()
+    };
+    let mut twice_owned = lost.clone();
+    twice_owned.verdicts.one_owner = two_owners.clone();
+    assert!(hosts::expected(&twice_owned).passed());
+    assert!(
+        failing_loss.met(&twice_owned),
+        "a failed verdict of its rule"
+    );
+    let stale = Entry {
+        required: Required::Fails(hosts::STALE_HIT),
+        ..host_loss.clone()
+    };
+    let mut stale_hit = lost.clone();
+    stale_hit.hosts.stale_hits = 1;
+    assert_eq!(hosts::expected(&stale_hit).rule(), Some(hosts::STALE_HIT));
+    assert_eq!(stale_hit.credit().rule(), Some(hosts::STALE_HIT));
+    assert!(stale.met(&stale_hit), "an outcome that fails with its rule");
+    let mut unreached = unwitnessed.clone();
+    unreached.verdicts.one_owner = two_owners.clone();
+    assert_eq!(unreached.credit(), two_owners);
+    assert!(!failing_loss.met(&unreached), "beside a missing witness");
+    let mut both = stale_hit.clone();
+    both.verdicts.one_owner = two_owners.clone();
+    assert_eq!(both.credit(), two_owners);
+    assert!(
+        !failing_loss.met(&both),
+        "beside an outcome of another rule"
+    );
 
     let lines = report.lines().join("\n");
     let unmet = format!("1 of 1 runs failed: restarts-six root 1: pass\n{lines}");

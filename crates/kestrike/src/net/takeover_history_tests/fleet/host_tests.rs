@@ -4293,11 +4293,41 @@ fn a_limiter_bypass_that_admits_no_charge_above_its_room_leaves_the_run_unplante
     assert!(!unplanted.planted, "{}", unplanted.summary());
 }
 
+/// Each shard's owner, by member index, after the drawn `rounds` ran from the boot placement, as the draw's slot
+/// ledger moves it. A loss, a pause, an isolation and a loss with an unknown takeover reply clear their host's
+/// standby roles and hand each shard it owns to the shard's standby. A restart with an unknown bump reply hands each
+/// shard its host owns to the shard's standby. A shard that changed owner names no standby, and no other kind moves
+/// an owner.
+fn owners_after(topology: &super::topology::Topology, rounds: &[super::cycles::Drawn]) -> Vec<u64> {
+    use super::cycles::Kind;
+    let placements = topology.placements.iter();
+    let mut owner: Vec<u64> = placements.clone().map(|p| p.owner as u64).collect();
+    let mut standby: Vec<Option<u64>> = placements.map(|p| Some(p.standby as u64)).collect();
+    for &(kind, member) in rounds {
+        let lost = matches!(
+            kind,
+            Kind::Loss | Kind::Pause | Kind::Isolation | Kind::LossUnknown
+        );
+        if !lost && kind != Kind::RestartUnknown {
+            continue;
+        }
+        for at in 0..owner.len() {
+            if lost && standby[at] == Some(member) {
+                standby[at] = None;
+            }
+            if owner[at] == member {
+                owner[at] = standby[at].take().expect("a known standby");
+            }
+        }
+    }
+    owner
+}
+
 /// A drawn loss, pause or isolation is a fault its standbys take over, so its target owns a shard when the round
 /// is drawn. Before a script's first such round a shard changes owner only when an unknown restart reply hands the
 /// owner's shards to their standbys, or when an unknown takeover reply's loss hands them over; the test replays
-/// those hand-overs from the boot placement, and on each of 64 roots the first such round targets a host that owns
-/// a shard at that round. Some of the roots hand a shard over before that round.
+/// those hand-overs from the boot placement ([`owners_after`]), and on each of 64 roots the first such round targets
+/// a host that owns a shard at that round. Some of the roots hand a shard over before that round.
 #[test]
 fn a_drawn_loss_pause_or_isolation_targets_a_host_that_owns_a_shard() {
     use super::cycles::Kind;
@@ -4314,24 +4344,11 @@ fn a_drawn_loss_pause_or_isolation_targets_a_host_that_owns_a_shard() {
             continue;
         };
         let (kind, target) = rounds[first];
-        let mut owner: Vec<u64> = topology.placements.iter().map(|p| p.owner as u64).collect();
-        let mut standby: Vec<Option<u64>> = (topology.placements.iter())
-            .map(|p| Some(p.standby as u64))
-            .collect();
-        for &(earlier, member) in &rounds[..first] {
-            if !matches!(earlier, Kind::RestartUnknown | Kind::LossUnknown) {
-                continue;
-            }
-            for at in 0..owner.len() {
-                if earlier == Kind::LossUnknown && standby[at] == Some(member) {
-                    standby[at] = None;
-                }
-                if owner[at] == member {
-                    owner[at] = standby[at].take().expect("a known standby");
-                    handed_over += 1;
-                }
-            }
-        }
+        let owner = owners_after(&topology, &rounds[..first]);
+        let boot = topology.placements.iter().map(|p| p.owner as u64);
+        handed_over += (owner.iter().zip(boot))
+            .filter(|(now, boot)| *now != boot)
+            .count();
         assert!(
             owner.contains(&target),
             "root {root}: {} of member {target}, which owns no shard at round {first}",
@@ -4519,23 +4536,26 @@ fn the_background_objects_lie_above_every_return_fill() {
     );
 }
 
+/// Each round of a composed kind draws its host's crash and its store fault at one time: the start of the round's
+/// span plus one of the crash offsets ([`OFFSETS`](super::cycles::OFFSETS)). The crash heals after the kind's down
+/// rounds. The fault is an outage window on the host's owner processes, or an unknown reply armed on the restarting
+/// host or on the standby that takes the lost host's first shard. A loss with an unknown takeover reply targets a host
+/// whose every shard names a standby, and a shard that changed owner names none, so the target owns its boot shards
+/// alone and its taker is the first one's boot standby. On 64 roots of each kind every round of the kind is judged,
+/// and one at least follows a round of more than one episode, so its episodes lie past its round's index. Over the
+/// roots each kind with an unknown reply arms a write that commits and a write that does not.
 #[test]
 fn each_composed_kind_draws_a_crash_and_its_store_fault_at_one_time() {
-    use super::cycles::{Kind, Kinds, LOSS_ROUNDS};
+    use super::cycles::{FIRST_ROUND, Kind, Kinds, LOSS_ROUNDS, OFFSETS, SPAN_ROUNDS};
     use super::restarting::{DOWN_ROUNDS, owner_actor};
     use super::topology::Topology;
-    let hands_over = |kind: Kind| {
-        matches!(
-            kind,
-            Kind::Loss | Kind::Pause | Kind::Isolation | Kind::LossUnknown | Kind::RestartUnknown
-        )
-    };
     let time = |episode: &Episode| match episode.trigger {
         Trigger::AtTime(at) => Some(at),
         _ => None,
     };
     for composed in [Kind::RestartOutage, Kind::RestartUnknown, Kind::LossUnknown] {
-        let mut judged = 0;
+        let (mut judged, mut shifted) = (0, 0);
+        let mut commits = BTreeSet::new();
         for root in 1..=64 {
             let mut draws = Draws::record(root);
             let topology =
@@ -4547,48 +4567,71 @@ fn each_composed_kind_draws_a_crash_and_its_store_fault_at_one_time() {
                 rounds.iter().map(|(kind, _)| kind.episodes()).sum()
             };
             assert_eq!(episodes.len(), fired(&rounds), "root {root}");
-            let Some(round) = rounds.iter().position(|(kind, _)| *kind == composed) else {
-                continue;
-            };
-            let boot_roles = !rounds[..round].iter().any(|(kind, _)| hands_over(*kind));
-            if composed == Kind::LossUnknown && !boot_roles {
-                continue;
-            }
-            judged += 1;
-            let target = rounds[round].1 as usize;
-            let first = fired(&rounds[..round]);
-            let (crash, fault) = (&episodes[first], &episodes[first + 1]);
-            let what = format!("{} of member {target} on root {root}", composed.name());
-            assert!(
-                time(crash).is_some() && time(crash) == time(fault),
-                "{what}"
-            );
-            assert_eq!(
-                (&crash.scope, &crash.action),
-                (&vec![target], &Action::Crash),
-                "{what}"
-            );
-            let (down, scope, heal) = match composed {
-                Kind::RestartOutage => {
-                    let window = Some(super::degraded::FAULT_ROUNDS);
-                    (DOWN_ROUNDS, owner_actor(target) as usize, window)
+            for (round, &(kind, target)) in rounds.iter().enumerate() {
+                if kind != composed {
+                    continue;
                 }
-                Kind::RestartUnknown => (DOWN_ROUNDS, target, None),
-                _ => {
-                    let mut owned = topology.placements.iter().filter(|p| p.owner == target);
-                    let taker = owned.next().expect("an owned shard").standby;
-                    (LOSS_ROUNDS, taker, None)
+                judged += 1;
+                let target = target as usize;
+                let first = fired(&rounds[..round]);
+                shifted += usize::from(first > round);
+                let (crash, fault) = (&episodes[first], &episodes[first + 1]);
+                let name = composed.name();
+                let what = format!("{name} of member {target} at round {round} on root {root}");
+                assert!(
+                    time(crash).is_some() && time(crash) == time(fault),
+                    "{what}"
+                );
+                let base = FIRST_ROUND + round as u64 * SPAN_ROUNDS;
+                assert!(
+                    (OFFSETS.iter()).any(|offset| time(crash) == Some(base + offset)),
+                    "{what}: {:?} outside the offsets from {base}",
+                    time(crash)
+                );
+                assert_eq!(
+                    (&crash.scope, &crash.action),
+                    (&vec![target], &Action::Crash),
+                    "{what}"
+                );
+                let (down, scope, heal) = match composed {
+                    Kind::RestartOutage => {
+                        let window = Some(super::degraded::FAULT_ROUNDS);
+                        (DOWN_ROUNDS, owner_actor(target) as usize, window)
+                    }
+                    Kind::RestartUnknown => (DOWN_ROUNDS, target, None),
+                    _ => {
+                        let mut owned = topology.placements.iter().filter(|p| p.owner == target);
+                        let taker = owned.next().expect("an owned shard").standby;
+                        (LOSS_ROUNDS, taker, None)
+                    }
+                };
+                assert_eq!(crash.heal, Some(down), "{what}");
+                assert_eq!((&fault.scope, fault.heal), (&vec![scope], heal), "{what}");
+                match (composed, &fault.action) {
+                    (Kind::RestartOutage, action) => assert_eq!(*action, Action::Outage, "{what}"),
+                    (_, Action::RestartArm(Arm::Timeout { commit })) => {
+                        commits.insert(*commit);
+                    }
+                    (_, action) => panic!("{what}: {action:?}"),
                 }
-            };
-            assert_eq!(crash.heal, Some(down), "{what}");
-            assert_eq!((&fault.scope, fault.heal), (&vec![scope], heal), "{what}");
-            let armed = matches!(fault.action, Action::RestartArm(Arm::Timeout { .. }));
-            match composed {
-                Kind::RestartOutage => assert_eq!(fault.action, Action::Outage, "{what}"),
-                _ => assert!(armed, "{what}: {:?}", fault.action),
             }
         }
         assert!(judged > 0, "{} judged on no root of 64", composed.name());
+        assert!(
+            shifted > 0,
+            "no round of {} follows a round of more than one episode",
+            composed.name()
+        );
+        let outcomes = match composed {
+            Kind::RestartOutage => BTreeSet::new(),
+            _ => BTreeSet::from([false, true]),
+        };
+        assert_eq!(
+            commits,
+            outcomes,
+            "the commits of {}'s unknown writes",
+            composed.name()
+        );
     }
 }
 
@@ -4703,18 +4746,16 @@ fn a_scripted_reconciler_crash_drops_the_running_loop_once_and_the_loop_restarts
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
+/// A drawn restart under a store outage or with an unknown bump reply restarts the tenures its target holds, so the
+/// target owns a shard when the round is drawn: by the owners the draw's ledger names after the hand-overs of the
+/// rounds before it ([`owners_after`]), which a boot owner that handed its shards over is not among. On 64 roots of
+/// each kind every round of the kind is judged, and one at least follows a hand-over.
 #[test]
 fn a_composed_restart_targets_a_host_that_owns_a_shard() {
     use super::cycles::{Kind, Kinds};
     use super::topology::Topology;
-    let hands_over = |kind: Kind| {
-        matches!(
-            kind,
-            Kind::Loss | Kind::Pause | Kind::Isolation | Kind::LossUnknown | Kind::RestartUnknown
-        )
-    };
     for composed in [Kind::RestartOutage, Kind::RestartUnknown] {
-        let mut judged = 0;
+        let (mut judged, mut handed_over) = (0, 0);
         for root in 1..=64 {
             let mut draws = Draws::record(root);
             let topology =
@@ -4722,21 +4763,27 @@ fn a_composed_restart_targets_a_host_that_owns_a_shard() {
             let drawn = Kinds::DRAWN.with(composed);
             let (_, rounds) =
                 super::cycles::draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
-            // The rounds up to the first that hands a host's shards over, that round included, find every shard on
-            // its boot owner.
-            let handed = rounds.iter().position(|(kind, _)| hands_over(*kind));
-            let boot_roles = rounds[..handed.map_or(rounds.len(), |at| at + 1)].iter();
-            for &(_, target) in boot_roles.filter(|(kind, _)| *kind == composed) {
+            let boot = owners_after(&topology, &[]);
+            for (round, &(kind, target)) in rounds.iter().enumerate() {
+                if kind != composed {
+                    continue;
+                }
                 judged += 1;
-                let mut owners = topology.placements.iter().map(|p| p.owner as u64);
+                let owners = owners_after(&topology, &rounds[..round]);
+                handed_over += usize::from(owners != boot);
                 assert!(
-                    owners.any(|owner| owner == target),
-                    "root {root}: {} of member {target}, which owns no shard",
+                    owners.contains(&target),
+                    "root {root}: {} of member {target}, which owns no shard at round {round}",
                     composed.name()
                 );
             }
         }
         assert!(judged > 0, "{} judged on no root of 64", composed.name());
+        assert!(
+            handed_over > 0,
+            "no round of {} follows a hand-over",
+            composed.name()
+        );
     }
 }
 

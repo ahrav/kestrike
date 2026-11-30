@@ -741,11 +741,17 @@ fn a_foreign_registrant_raises_retirement_requested_with_no_flip_and_no_create_o
             .ends_with("; profile hostile:foreign-registrant")
     );
     assert_eq!(report.credit().rule(), Some(oracles::FLIP_REQUEST));
-    // The catalog's entry requires the flip-request failure and the retirement blocker of the same run: a copy
-    // whose log names no such blocker keeps the failure as its credit and does not meet the entry, and the entry's
-    // credit of the copy names the witness it missed. A copy whose credit fails by another rule names that credit.
+    // The catalog's entry, whose configuration on this root is the run's, requires the flip-request failure and the
+    // retirement blocker of the same run: a copy whose log names no such blocker keeps the failure as its credit and
+    // does not meet the entry, and the entry's credit of the copy names the witness it missed. A copy whose credit
+    // fails by another rule names that credit.
     let entry = (super::catalog::catalog().into_iter()).find(|entry| entry.name == "foreign");
     let entry = entry.expect("the catalog's foreign entry");
+    assert_eq!(
+        entry.on(root),
+        Config::foreign(root),
+        "the shared run is of the entry's own configuration"
+    );
     assert_eq!(
         entry.required,
         super::catalog::Required::Fails(oracles::FLIP_REQUEST)
@@ -844,20 +850,6 @@ fn a_retired_park_that_sent_its_statuses_fails_the_unpublished_park_check() {
     let unsettled = Verdict::Fail(oracles::UNSETTLED, "shard 1".into());
     assert_eq!((blocker, settles), (None, unsettled));
     assert!(published.is_some_and(|rounds| rounds > 0), "{published:?}");
-}
-
-#[test]
-fn the_catalogs_foreign_entry_is_met_by_its_flip_request_failure_only_with_its_witness() {
-    let mut catalog = super::catalog::catalog().into_iter();
-    let entry = catalog.find(|entry| entry.name == "foreign");
-    let entry = entry.expect("the catalog's foreign entry");
-    let mut report = run(&entry.on(1)).expect("a run inside the limits");
-    assert!(entry.met(&report), "{}", report.summary());
-    let retirement = Blocker::RetirementRequested;
-    (report.recon.blockers).retain(|(_, _, blocker, _)| *blocker != retirement);
-    assert_eq!(report.credit().rule(), Some(oracles::FLIP_REQUEST));
-    assert_eq!(hosts::expected(&report), Verdict::Unrun(hosts::RETIREMENT));
-    assert!(!entry.met(&report), "{}", report.summary());
 }
 
 /// The catalog's zone-paused entry is met on root 1 by its required outcome, a legal pass with every witness reached.
