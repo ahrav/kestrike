@@ -1740,6 +1740,7 @@ class LaneCancellation(unittest.TestCase):
             'fi\n'
             'cp "$STUB_ENV" "$STUB_AT_CAMPAIGN" 2>/dev/null || : > "$STUB_AT_CAMPAIGN"\n'
             'printf "%s\\n" "$* target=$CARGO_TARGET_DIR toolchain=$RUSTUP_TOOLCHAIN" >> "$STUB_AT_CAMPAIGN"\n'
+            'exit "${STUB_CAMPAIGN_EXIT:-0}"\n'
         )
         run = self.dir / "run"
         run.write_text("    Finished `test` profile\n")
@@ -1759,17 +1760,23 @@ class LaneCancellation(unittest.TestCase):
         self.assertTrue(cargo_env["CARGO_TARGET_DIR"].endswith("-fis"), cargo_env["CARGO_TARGET_DIR"])
         self.assertIn(f"target={cargo_env['CARGO_TARGET_DIR']} toolchain=1.99.0", campaign,
                       "the campaign's lane builds in the same target directory under the same toolchain")
-        for failed, value in (("STUB_EXIT", "101"), ("STUB_TOOL_EXIT", "127")):
+        for failed, value, reason in (
+            ("STUB_EXIT", "101", "the kestrike library tests did not build before the campaign; see fis-build.txt"),
+            ("STUB_TOOL_EXIT", "127", "the fis-controller tool did not build before the campaign; see fis-build.txt"),
+            ("STUB_CAMPAIGN_EXIT", "127", "the fis-controller tool did not build for the campaign; see fis.txt"),
+        ):
             with self.subTest(failed=failed):
                 failing = dict(env, **{failed: value})
                 if failed == "STUB_EXIT":
                     del failing["STUB_RUN"]
                 (self.dir / "at-campaign").unlink(missing_ok=True)
+                (self.dir / "evidence" / "failure.txt").unlink(missing_ok=True)
                 step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=root, env=failing, capture_output=True,
                                       text=True)
                 self.assertEqual(step.returncode, 1, step.stderr)
-                self.assertFalse((self.dir / "at-campaign").exists(), "no campaign ran after a failed build")
-                self.assertIn("did not build", (self.dir / "evidence" / "failure.txt").read_text())
+                self.assertEqual((self.dir / "at-campaign").exists(), failed == "STUB_CAMPAIGN_EXIT",
+                                 "a campaign ran only behind both builds")
+                self.assertIn(reason, (self.dir / "evidence" / "failure.txt").read_text())
 
     def test_a_fis_host_without_an_operator_contract_is_red(self):
         """Only a registration provisioned with the contract carries the FIS job's label, so a host without one is
@@ -1812,7 +1819,7 @@ class LaneCancellation(unittest.TestCase):
         toolchains_kill, toolchains = map(int, matched(r"--kill-after=(\d+)s (\d+)m\s+bash scripts/rust-lane\.sh toolchains", job).groups())
         self.assertGreaterEqual(int(matched(r"timeout-minutes: (\d+)", job)[1]),
                                 toolchains + toolchains_kill / 60 + minutes + kill_after / 60 + MARGIN_MINUTES)
-        root = self.fis_root('#!/usr/bin/env bash\n[ "$1 $2" != "fis-controller --help" ] || exit 0\n'
+        root = self.fis_root('#!/usr/bin/env bash\n[ "$1 $2" != "fis-controller --help" ] || { sleep 2; exit 0; }\n'
                              'printf "%s\\n" "$*" >> "$STUB_AT_CAMPAIGN"\n')
         run = self.dir / "run"
         run.write_text("    Finished `test` profile\n")
@@ -1823,8 +1830,8 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(step.returncode, 0, step.stderr)
         campaign = (self.dir / "at-campaign").read_text()
         budget = int(matched(r"--budget-seconds (\d+)", campaign)[1])
-        self.assertLessEqual(budget, step_seconds - 120 - 2, "the build's two seconds left the budget")
-        self.assertGreaterEqual(budget, step_seconds - 120 - 10, campaign)
+        self.assertLessEqual(budget, step_seconds - 120 - 4, "both builds' two seconds each left the budget")
+        self.assertGreaterEqual(budget, step_seconds - 120 - 12, campaign)
         self.assertIn(f"--kill-grace-seconds {grace}", campaign, "the campaign received the step's grace")
 
     def test_the_workspace_summary_names_the_executed_witnesses(self):

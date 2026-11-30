@@ -1855,6 +1855,7 @@ if row not in platforms:
     --artifacts "$EVIDENCE" --observer "$EVIDENCE/fis/observer" > "$EVIDENCE/fis.txt" 2>&1 || code=$?
   trap on_signal TERM INT
   summary "### FIS: qualification episodes" "$(cat "$EVIDENCE/fis.txt")"
+  [ "$code" -ne 127 ] || fail "the fis-controller tool did not build for the campaign; see fis.txt"
   [ "$code" -eq 0 ] || fail "a FIS episode was not credited; see fis.txt"
 }
 
