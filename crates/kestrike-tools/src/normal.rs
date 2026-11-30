@@ -4,7 +4,7 @@
 /// `inv_cdf` returns `None` when `p <= 0.0`, `p >= 1.0`, or `p.is_nan()`.
 ///
 /// Each `*` and `+` is a separately rounded `f64` operation in the nesting written here; a fused
-/// multiply-add rounds once and can give a different result. `0.0 + x * 1.0` maps -0.0 to +0.0.
+/// multiply-add rounds once and can give a different result.
 #[expect(
     clippy::excessive_precision,
     reason = "the coefficients carry the digits of the published algorithm"
@@ -108,4 +108,4 @@ pub fn inv_cdf(p: f64) -> Option<f64> {
 
 #[cfg(test)]
 #[path = "normal_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -1,34 +1,15 @@
-use std::sync::LazyLock;
-
 use super::{level, wilson};
 use crate::hit_gate::test_support::top;
 use crate::hit_gate::{Form, Kind, Refusal, parse, read_file};
-use crate::json::{self, Integer, Object, Value};
+use crate::json::{Integer, Object, Value};
 use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::vocabulary::{FAMILY, RECORDS_PATH};
 use crate::normal::inv_cdf;
+use crate::normal::tests::{bits, recorded};
 use crate::text::Text;
 
-static RECORDED: LazyLock<Value> = LazyLock::new(|| {
-    json::parse_unique(include_str!("../normal_recorded.json"))
-        .expect("the recorded document is JSON")
-});
-
-fn recorded(name: &str) -> &'static [Value] {
-    items(
-        members(&RECORDED)
-            .get(name)
-            .unwrap_or_else(|| panic!("the recorded document holds {name}")),
-    )
-}
-
 fn double(value: &Value) -> f64 {
-    let Value::String(text) = value else {
-        panic!("the bits of a double as a text, not {value:?}");
-    };
-    let digits = text.to_str().expect("hexadecimal digits");
-    assert_eq!(digits.len(), 16, "16 hexadecimal digits in {digits}");
-    f64::from_bits(u64::from_str_radix(digits, 16).expect("hexadecimal digits"))
+    f64::from_bits(bits(value))
 }
 
 fn count(value: &Value) -> u64 {
@@ -111,7 +92,7 @@ fn the_wilson_interval_and_bonferroni_level_are_the_declared_formulas() {
 #[test]
 fn each_recorded_level_gives_the_recorded_bits() {
     let rows = recorded("level");
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 5);
     for row in rows {
         let [names_held, alpha, m, tail, z] = items(row) else {
             panic!("a row of five values, not {row:?}");
@@ -161,6 +142,11 @@ fn each_level_fault_stands_beside_the_taken_level_that_differs_in_one_member() {
             taken.0.clone(),
             Value::Array(vec![]),
             "the policy is no object: list",
+        ),
+        (
+            Value::Array(vec![]),
+            taken.1.clone(),
+            "the statistics is no object: list",
         ),
         (
             object([]),
@@ -250,6 +236,9 @@ fn each_recorded_wilson_interval_gives_the_recorded_bits() {
     assert!(held(&|&(_, _, z)| z == 0.0));
     assert!(held(&|&(_, _, z)| z.is_nan()));
     assert!(held(&|&(_, _, z)| z.is_infinite()));
+    assert!(held(
+        &|&(k, n, z)| z.is_finite() && wilson(k, n, z).is_ok_and(|(_, high)| high == 1.0)
+    ));
     assert!(held(&|&(_, n, _)| n == 1 << 25));
 }
 

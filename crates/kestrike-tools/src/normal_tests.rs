@@ -7,7 +7,17 @@ static RECORDED: LazyLock<Value> = LazyLock::new(|| {
     json::parse_unique(include_str!("normal_recorded.json")).expect("the recorded document is JSON")
 });
 
-fn bits(value: &Value) -> u64 {
+pub(crate) fn recorded(name: &str) -> &'static [Value] {
+    let Value::Object(document) = &*RECORDED else {
+        panic!("the recorded document is an object");
+    };
+    match document.get(name) {
+        Some(Value::Array(rows)) => rows,
+        other => panic!("the recorded document holds the rows {name}, not {other:?}"),
+    }
+}
+
+pub(crate) fn bits(value: &Value) -> u64 {
     let Value::String(text) = value else {
         panic!("the bits of a double as a text, not {value:?}");
     };
@@ -17,13 +27,8 @@ fn bits(value: &Value) -> u64 {
 }
 
 fn points() -> Vec<(u64, u64)> {
-    let Value::Object(document) = &*RECORDED else {
-        panic!("the recorded document is an object");
-    };
-    let Some(Value::Array(rows)) = document.get("inv_cdf") else {
-        panic!("the recorded document holds its points");
-    };
-    rows.iter()
+    recorded("inv_cdf")
+        .iter()
         .map(|row| match row {
             Value::Array(pair) if pair.len() == 2 => (bits(&pair[0]), bits(&pair[1])),
             other => panic!("a point and its inverse, not {other:?}"),
@@ -31,7 +36,7 @@ fn points() -> Vec<(u64, u64)> {
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Branch {
     Central,
     Near,

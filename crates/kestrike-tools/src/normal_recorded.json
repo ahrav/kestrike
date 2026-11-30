@@ -1,4 +1,4 @@
-{"recorded": "scripts/measurement-frame.py at commit 4774d18bc8d2ec6e15c18a3d24904e1d9cc36c64, Python 3.9.25 on aarch64, glibc 2.34: the inverse is the statistics module's own Python function, loaded with the import of _statistics blocked, and level and wilson are the script's, loaded the same way",
+{"recorded": "scripts/measurement-frame.py at commit 55f99ad04b206d19b5fc6d2061d917031aa7a6eb, Python 3.9.25 on aarch64, glibc 2.34: the inverse is the statistics module's own Python function, loaded with the import of _statistics blocked, and level and wilson are the script's, loaded the same way",
  "inv_cdf": [
   ["0000000000000001", "c0433bd3f27fcd02"],
   ["0000000000000002", "c0433985c2232ebf"],
@@ -1806,7 +1806,8 @@
   [11, "3fa999999999999a", 11, "3f629e4129e4129f", "4006b36602a297db"],
   [11, "3c9cd2b297d889bc", 11, "3c54f65357291e5a", "40212b79123c0c8a"],
   [11, "3fefffffffffffff", 11, "3fa745d1745d1745", "3ffb0cc9440fa348"],
-  [1, "3ff0000000000000", 1, "3fe0000000000000", "8000000000000000"]
+  [1, "3ff0000000000000", 1, "3fe0000000000000", "8000000000000000"],
+  [1, "3ff8000000000000", 1, "3fe8000000000000", "bfe5956b87528a49"]
  ],
  "wilson": [
   [4, 4000, "3fff5c0331eeff84", "3f397d72ce3342b8", "3f650ab2790ed730"],
@@ -1830,6 +1831,10 @@
   [0, 4194304, "4006b36602a297db", "0000000000000000", "3ec01a97fb76760c"],
   [41, 4194304, "4006b36602a297db", "3eda6a74450c5880", "3eefd166b3d2c2b8"],
   [4194304, 4194304, "4006b36602a297db", "3feffffbf95a0122", "3ff0000000000000"],
-  [67108864, 201326591, "3fff5c0331eeff84", "3fd554443c2ea147", "3fd5566678de8ca9"]
+  [67108864, 201326591, "3fff5c0331eeff84", "3fd554443c2ea147", "3fd5566678de8ca9"],
+  [0, 41, "3fff5c0331eeff84", "0000000000000000", "3fb5ee4f54451972"],
+  [20, 41, "3fff5c0331eeff84", "3fd5ec3ee8b2d4da", "3fe4533065a9eaba"],
+  [1, 7, "3fff5c0331eeff84", "3f9a4bc26aefdc68", "3fe06b8b0dacd24c"],
+  [41, 41, "4006b36602a297db", "3feabf452e35dc9f", "3ff0000000000000"]
  ]
 }
