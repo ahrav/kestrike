@@ -472,8 +472,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   such an area a root whose magic matches, whose version or recorded layout differs from this build's and whose crc
   fails is a torn landing: it reads as an invalid root, the slot holds no root, and the cold attach decides over
   the other slot, so the entry reads neither `unsupported` nor the mismatch of another recorded layout for it. Two
-  slots that both read so end the attach `MetadataOutcome::Unformatted` with no write, and the host bring-up and
-  the soak then format the volume (`turn_up` in `host/serve.rs`). A whole root of another version or of another
+  slots that both read so, on a volume whose longer layouts' slot B positions hold no whole root (the item after
+  the next), end the attach `MetadataOutcome::Unformatted` with no write, and the host bring-up and the soak then
+  format the volume (`turn_up` in `host/serve.rs`). A whole root of another version or of another
   recorded layout, whose crc checks, refuses with no write: as the `Foreign` and `Unsupported` items above state
   for another version, and `MetadataOutcome::FormatMismatch` for another recorded layout. Rows
   `root-invalid`, `root-unsupported` and `root-format` of the corruption table in `storage/recovery/mod.rs` state

@@ -877,6 +877,43 @@ fn a_torn_sealed_slot_a_that_records_a_longer_unit_recovers_over_the_whole_seale
             [Some(FORMAT), Some(FORMAT)],
             "{case}: the RESET keeps the device's format"
         );
+        let (disk, control) = over(&torn_wide_beside_valid(unit));
+        let (arena, storage) = (root_arena(), plain(2));
+        let mut volume = attach(&storage, &arena, disk);
+        assert_eq!(run(&mut volume, &control), MetadataOutcome::Open, "{case}");
+        assert_eq!(
+            super::bootstrap_tests::writes(&control),
+            [0, 4096],
+            "{case}: the RESET writes the torn slot A first"
+        );
+        let store = torn_wide_beside_valid(unit);
+        let above = super::super::volume_fixture::SESSION << 8;
+        place(
+            &store,
+            LAYOUT,
+            FORMAT,
+            &Root::reset(
+                above,
+                crate::storage::TEST_CLOCK.encode(),
+                crate::storage::TEST_FEED.encode(),
+            ),
+            Slot::B,
+        );
+        let (outcome, requested, writes, reads) = cold_then_format(&store);
+        assert_eq!(
+            (outcome, requested, writes),
+            (
+                MetadataOutcome::StaleSession,
+                Err(MetadataOutcome::StaleSession),
+                0
+            ),
+            "{case}: a slot B root above the attaching session refuses"
+        );
+        assert_eq!(
+            reads,
+            [&slot_a[..], &[4096]].concat(),
+            "{case}: a refusal that writes nothing reads no candidate"
+        );
     }
 }
 
