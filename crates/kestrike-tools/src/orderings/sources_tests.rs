@@ -4594,3 +4594,42 @@ fn the_classification_pairs_a_path_attribute_with_its_declaration() {
         ]
     );
 }
+
+#[test]
+fn the_classification_credits_names_of_letters_numbers_and_underscores() {
+    let child = "crates/kestrike/src/storage";
+    let bare = |source: &str, live: bool| {
+        loads(&top(), STORAGE, child, source, live)
+            .bare
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    for live in [false, true] {
+        assert_eq!(
+            bare("mod e\u{301};\n", live),
+            Vec::<String>::new(),
+            "live {live}"
+        );
+        assert_eq!(
+            bare("mod \u{212a};\n", live),
+            Vec::<String>::new(),
+            "live {live}"
+        );
+        assert_eq!(
+            bare("mod \u{e9};\n", live),
+            [
+                "crates/kestrike/src/storage/\u{e9}.rs",
+                "crates/kestrike/src/storage/\u{e9}/mod.rs"
+            ],
+            "live {live}"
+        );
+        assert_eq!(
+            bare("mod \u{2126};\n", live),
+            [
+                "crates/kestrike/src/storage/\u{2126}.rs",
+                "crates/kestrike/src/storage/\u{2126}/mod.rs"
+            ],
+            "live {live}"
+        );
+    }
+}

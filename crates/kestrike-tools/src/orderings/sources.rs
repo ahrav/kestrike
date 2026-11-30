@@ -806,6 +806,16 @@ fn modules(
         if lookup && !declaration.scoped {
             continue;
         }
+        let words = |name: &String| name.chars().all(|c| is_word(c) && c != '\u{212a}');
+        if !lookup
+            && !declaration
+                .prefix
+                .iter()
+                .chain([&declaration.name])
+                .all(words)
+        {
+            continue;
+        }
         let inside = &declaration.prefix;
         let nested = inside.join("/");
         let base = if inside.is_empty() {
@@ -961,8 +971,14 @@ pub fn module_file(
                 .names
                 .iter()
                 .filter_map(|name| name.strip_prefix(&head))
-                .any(|name| !name.contains("::") && !name.is_ascii() && name != first);
-            if !first.is_ascii() && spelled_otherwise {
+                .any(|name| {
+                    let folded = |name: &str| name.replace('\u{212a}', "K");
+                    !name.contains("::")
+                        && name != first
+                        && ((!name.is_ascii() && !first.is_ascii())
+                            || folded(name) == folded(first))
+                });
+            if spelled_otherwise {
                 return Ok(None);
             }
             let spellings = declared
