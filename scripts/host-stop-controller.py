@@ -108,9 +108,10 @@ that write.
 `restore`, run by the operator after starting the instance themselves, refuses: an empty evidence path; an evidence root
 or `injection/` that is a link, no directory or one that takes no unnamed file; a missing or malformed `stop.json`, or
 one of another instance or identity than the approval's target and the operator file's `identity`; an existing
-`restoration.json`; evidence a run or restore still holds; a `restoration.json`, `stopped.json` or `abort.json` whose
-lookup fails, which leaves unknown whether the mark stands; neither `stopped.json` nor `abort.json` (a run that ended
-unrecorded, whose outcome is unknown); a `roles.json` of another package than the approval's; a `stopped.json` that does
+`restoration.json`; evidence a run, restore or seal still holds; a `restoration.json`, `stopped.json`, `abort.json` or
+`collected.json` whose lookup fails, which leaves unknown whether the mark stands; neither `stopped.json` nor
+`abort.json` (a run that ended unrecorded, whose outcome is unknown); a `roles.json` of another package than the
+approval's; a `stopped.json` that does
 not show this stop read from the request's time to restore's start; with no abort, a `--reviewed`; with `abort.json`
 standing, an abort dated before the stop, an abort mark whose detail does not end with its run's steps digest, a
 missing, mismatched or future `--reviewed`, or one inside DIR; and a wrong caller. It reads `stopped.json` before
@@ -139,9 +140,9 @@ launch is admitted and the time is the abort's. The judge ends its observation a
 window's start to less than the package's `clock_error_seconds` after its end (its `ends_observation`), and `time` may
 precede the start by 2 * SKEW_SECONDS and the second `LaunchTime` leaves out, so a start less than that plus
 `clock_error_seconds` after the run window's end may end it; `run` prints that bound. `restore` reads and writes the
-marks by the pathname `DIR/injection`: its lock excludes a run and another restore of the directory it opened, keeping
-that directory under that name until `restore` ends is the operator's, and exit 0 says the mark stands in the directory
-so named when the mark was linked.
+marks by the pathname `DIR/injection`: its lock excludes a run, a seal and another restore of the directory it opened,
+keeping that directory under that name until `restore` ends is the operator's, and exit 0 says the mark stands in the
+directory so named when the mark was linked.
 
 `seal`, run by the operator once the run window has ended and every collection named in `DIR/coverage.json` is in DIR,
 makes no AWS call and refuses: an empty evidence path; an evidence root or `injection/` that is a link, no directory or
@@ -1378,8 +1379,9 @@ def main(argv=None, call=aws_cli, clock=time.time, sleep=time.sleep, elapsed=tim
         say(f"host-stop-controller: refused: {error}" + ("" if error.written else "; nothing written"), err=True)
     except Interrupted as interrupted:
         # A signal raises to here only from `run` before it makes `injection/` and from `seal` before its mark's write
-        # is held, both after the arguments are read.
-        end = ("before the seal's mark; collected.json is unwritten and the run's marks stand as they were"
+        # is held, both after the arguments are read. One pending when `seal` arms raises before the seal looks for a
+        # standing `collected.json`, so the words name this seal's mark alone: an earlier seal's may stand.
+        end = ("before the seal's mark; this seal wrote no collected.json and the run's marks stand as they were"
                if args.command == "seal" else "before any mark; nothing written")
         say(f"host-stop-controller: signal {interrupted} {end}", err=True)
     except Exception as error:

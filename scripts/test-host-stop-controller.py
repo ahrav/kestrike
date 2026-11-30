@@ -2591,13 +2591,14 @@ class Restore(Case):
 
     def test_restore_refuses_a_mark_whose_lookup_fails(self):
         # Restore refuses on a mark's lookup error: a failed abort.json lookup can hide an abort that requires the
-        # operator's reviewed record.
+        # operator's reviewed record, and a failed collected.json lookup a seal, whose evidence restore reads as the
+        # judge does before it writes.
         self.faulted(lambda: self.plane.flip("gd2-guardrail-1", "ALARM"))
         self.assertEqual(self.run_controller(), 1, self.output)
         self.start_target(initializing=0)
         self.assertEqual(sorted(self.marks()), ["abort", "roles", "stop", "stopped"])
         lstat = os.lstat
-        for name in ("restoration", "stopped", "abort"):
+        for name in ("restoration", "stopped", "abort", "collected"):
             with self.subTest(name):
                 def failing(path, *args, name=name, **kwargs):
                     if os.fspath(path).endswith(f"{name}.json"):
@@ -2915,8 +2916,8 @@ class Judged(Case):
             return real(name, rel, dir_fd)
         self.patch(hsc, "synced", signalled)
         self.assertEqual(self.seal(root), 2, self.output)
-        self.assertIn("signal SIGTERM before the seal's mark; collected.json is unwritten and the run's marks stand as "
-                      "they were", self.output)
+        self.assertIn("signal SIGTERM before the seal's mark; this seal wrote no collected.json and the run's marks "
+                      "stand as they were", self.output)
         self.assertFalse((root / "injection" / "collected.json").exists())
         hsc.unlock(hsc.lock(root / "injection"))
 
@@ -2943,9 +2944,31 @@ class Judged(Case):
             return real(controller)
         self.patch(hsc.Controller, "hold", signalled)
         self.assertEqual(self.seal(root), 2, self.output)
-        self.assertIn("signal SIGTERM before the seal's mark; collected.json is unwritten and the run's marks stand as "
-                      "they were", self.output)
+        self.assertIn("signal SIGTERM before the seal's mark; this seal wrote no collected.json and the run's marks "
+                      "stand as they were", self.output)
         self.assertFalse((root / "injection" / "collected.json").exists())
+        hsc.unlock(hsc.lock(root / "injection"))
+
+    def test_a_signal_pending_when_a_seal_arms_over_an_earlier_seal_says_this_seal_wrote_no_mark(self):
+        root = self.restored_copy()
+        self.assertEqual(self.seal(root), 0, self.output)
+        first, before = (root / "injection" / "collected.json").read_bytes(), listing(root)
+        real = hsc.probe
+
+        def signalled(directory):
+            # The signal lands before the seal takes the lock and arms, so it waits, and it raises when the seal arms,
+            # before the seal looks for a standing mark.
+            os.kill(os.getpid(), signal.SIGTERM)
+            real(directory)
+        calls, seen = len(self.plane.log), len(self.output)
+        with patched(hsc, "probe", signalled):
+            self.assertEqual(self.seal(root), 2, self.output)
+        # The earlier seal's mark stands, so the words say what this seal wrote and nothing of whether a mark stands.
+        self.assertIn("signal SIGTERM before the seal's mark; this seal wrote no collected.json and the run's marks "
+                      "stand as they were", self.output[seen:])
+        self.assertNotIn("unwritten", self.output[seen:])
+        self.assertEqual((root / "injection" / "collected.json").read_bytes(), first)
+        self.assertEqual((len(self.plane.log), listing(root)), (calls, before))
         hsc.unlock(hsc.lock(root / "injection"))
 
     def test_an_entry_outside_the_layout_in_the_root_or_records_writes_no_seal(self):
@@ -3160,12 +3183,21 @@ class Judged(Case):
 
     def test_a_restore_after_the_seal_writes_its_restoration_and_exits_1_when_it_may_end_observation(self):
         end = parse(self.package)["run"]["end"]
-        # (launch, exit): inside the run window; after the window's end and before the seal's time; after the seal.
-        for launched, code in ((end - 10, 1), (end + hsc.SKEW_SECONDS + 5, 0), (end + 40 + hsc.SKEW_SECONDS, 0)):
-            with self.subTest(launched=launched):
+        # (clock error, launch, exit). The restoration dates the launch less the skew, and restore exits 1 where that
+        # is less than the clock error after the run window's end. With no clock error: inside the run window; at its
+        # end; after its end and before the seal's time; after the seal. With a clock error of 2: one second after
+        # the window's end, which is inside the error, and two seconds after it, which is the error itself.
+        for error, launched, code in ((0, end - 10, 1), (0, end + hsc.SKEW_SECONDS, 0),
+                                      (0, end + hsc.SKEW_SECONDS + 5, 0), (0, end + 40 + hsc.SKEW_SECONDS, 0),
+                                      (2, end + hsc.SKEW_SECONDS + 1, 1), (2, end + hsc.SKEW_SECONDS + 2, 0)):
+            with self.subTest(error=error, launched=launched):
                 self.setUp()
+                if error:
+                    self.repackage(lambda p: p.update(clock_error_seconds=error))
                 self.assertEqual(self.run_controller(), 0, self.output)
                 root = self.copy()
+                # The copy holds the held fixture's package, which the run's package, with its clock error, replaces.
+                shutil.copy(self.package, root / "package.json")
                 self.clock.advance(end + 30 - self.clock.t)
                 self.assertEqual(self.seal(root), 0, self.output)
                 self.clock.advance(max(0.0, launched + hsc.SKEW_SECONDS + 1 - self.clock.t))
