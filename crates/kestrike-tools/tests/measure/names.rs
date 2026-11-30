@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use kestrike_tools::rust_tokens::{Entry, Kind};
+use kestrike_tools::rust_tokens::{Bracket, Entry, Kind};
 
 pub(crate) const USE_ROOTS: [&str; 4] = ["std", "self", "super", "crate"];
 
@@ -26,8 +26,10 @@ const ITEMS: [&str; 9] = ["struct", "enum", "union", "trait", "type", "fn", "con
 
 const TYPES: [&str; 6] = ["struct", "enum", "union", "trait", "type", "mod"];
 
+pub(crate) type Bound = (Vec<String>, Vec<Range<usize>>, Vec<(String, Range<usize>)>);
+
 #[rustfmt::skip]
-pub(crate) fn bound(text: &str, entries: &[Entry]) -> Result<(Vec<String>, Vec<Range<usize>>), String> {
+pub(crate) fn bound(text: &str, entries: &[Entry]) -> Result<Bound, String> {
     let word = |index: usize| match entries.get(index).map(Entry::kind) {
         Some(Kind::Ident { .. } | Kind::Punct) => text[entries[index].range()].trim_start_matches("r#"),
         _ => "",
@@ -40,10 +42,14 @@ pub(crate) fn bound(text: &str, entries: &[Entry]) -> Result<(Vec<String>, Vec<R
         .map(|at| word(at + 1).to_owned())
         .collect();
     let declared = names.len();
-    let mut uses = Vec::new();
+    let (mut uses, mut parameters) = (Vec::new(), Vec::new());
     for (at, entry) in entries.iter().enumerate() {
         let generic = word(at) == "<"
             && (before(at) == "impl" || at >= 2 && ident(at - 1) && ITEMS.contains(&word(at - 2)));
+        let item_end = || (at + 1..entries.len())
+            .filter(|&next| entries[next].group() == entry.group())
+            .find(|&next| word(next) == ";" || matches!(entries[next].kind(), Kind::Group { bracket: Bracket::Brace, .. }))
+            .map_or(text.len(), |close| entries[close].range().end);
         let mut depth = usize::from(generic);
         for (next, sibling) in entries.iter().enumerate().skip(at + 1) {
             if depth == 0 {
@@ -58,7 +64,7 @@ pub(crate) fn bound(text: &str, entries: &[Entry]) -> Result<(Vec<String>, Vec<R
                 _ => depth,
             };
             if depth == 1 && ident(next) && word(next) != "const" && matches!(before(next), "<" | ",") {
-                names.push(word(next).to_owned());
+                parameters.push((word(next).to_owned(), entry.range().start..item_end()));
             }
         }
         if word(at) != "use" || !ident(at) {
@@ -98,5 +104,5 @@ pub(crate) fn bound(text: &str, entries: &[Entry]) -> Result<(Vec<String>, Vec<R
             }
         }
     }
-    Ok((names, uses))
+    Ok((names, uses, parameters))
 }

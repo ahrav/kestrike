@@ -634,13 +634,16 @@ const ACCESSORS: &str = "macro_rules! accessors {
 /// The seal's cases read the tokens of the sealed files through `scan` and the impl headers of the
 /// crate's other source files through `impls::outside`. `scan` admits a path whose root is in
 /// `names::ROOTS` or is a name the file binds.
+/// `scan` counts a type parameter as bound from its list to the end of its item, items nested in
+/// that item included, although Rust resolves the parameter's name afresh inside a nested item.
 fn scan(text: &str, file: &str, modules: &[String]) -> Result<(), String> {
     let stem = file.strip_suffix(".rs").expect("a Rust file");
     let submodule = file != "mod.rs" && file != "measure_tape.rs";
     let tokens = rust_tokens::read(text)
         .map_err(|refusal| format!("line {}: {}", refusal.line(), refusal.reason()))?;
     let entries = tokens.entries();
-    let (bound, uses) = names::bound(text, entries).map_err(|fault| format!("{file}: {fault}"))?;
+    let (bound, uses, parameters) =
+        names::bound(text, entries).map_err(|fault| format!("{file}: {fault}"))?;
     if text.matches(ACCESSORS).count() > usize::from(file == "mod.rs") {
         return Err("the accessors macro stands once, in mod.rs".to_owned());
     }
@@ -741,6 +744,9 @@ fn scan(text: &str, file: &str, modules: &[String]) -> Result<(), String> {
                 {
                     !MACROS.contains(&name)
                 }
+                "mod" if word(step(after, 1)).starts_with('{') => {
+                    return Err(format!("{file}: line {line} holds a module with a body"));
+                }
                 "mod" if word(step(after, 1)) == ";" => {
                     let name = word(after);
                     let listed = file == "mod.rs" && modules.iter().any(|module| module == name);
@@ -751,7 +757,12 @@ fn scan(text: &str, file: &str, modules: &[String]) -> Result<(), String> {
                     && !matches!(word(before), "::" | ".")
                     && !uses.iter().any(|tree| tree.contains(&index)) =>
                 {
-                    if !names::ROOTS.contains(&name) && !bound.iter().any(|bound| bound == name) {
+                    let start = entry.range().start;
+                    let own = parameters
+                        .iter()
+                        .any(|(parameter, item)| parameter == name && item.contains(&start));
+                    let bound = own || bound.iter().any(|bound| bound == name);
+                    if !names::ROOTS.contains(&name) && !bound {
                         return Err(format!("{file}: line {line} names {name}"));
                     }
                     false
@@ -990,36 +1001,27 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         assert_eq!(scanned(planted, "tape.rs"), refusal, "{planted}");
     }
     let admitted: Vec<&str> = [
-        ("fn sha2() {}\nlet d = sha2::Sha256::digest(bytes);", "sha2"),
-        (
-            "const sha2: u8 = 0;\nlet d = sha2::Sha256::digest(bytes);",
-            "sha2",
-        ),
-        ("static libc: u8 = 0;\nlet flag = libc::O_NONBLOCK;", "libc"),
-        (
-            "fn f() { use std::io as toml; }\nlet t = toml::Value::Integer(1);",
-            "toml",
-        ),
-        ("fn f<const N: usize>() {}\nlet bits = N::BITS;", "N"),
-        ("fn sha2() {}\ntype T = sha2::Sha256;", "sha2"),
-        (
-            "mod inner { use std::io as sha2; }\nlet d = sha2::Sha256::digest(bytes);",
-            "sha2",
-        ),
-        (
-            "mod inner { pub struct sha2; }\nlet d = sha2::Sha256::digest(bytes);",
-            "sha2",
-        ),
-        (
-            "fn f() { struct libc; }\nlet flag = libc::O_NONBLOCK;",
-            "libc",
-        ),
-        ("fn f() { enum E { V } }\nuse E::V;", "E"),
+        ("fn sha2() {}\nlet d = sha2::Sha256::digest(bytes);", "line 2 names sha2"),
+        ("const sha2: u8 = 0;\nlet d = sha2::Sha256::digest(bytes);", "line 2 names sha2"),
+        ("static libc: u8 = 0;\nlet flag = libc::O_NONBLOCK;", "line 2 names libc"),
+        ("fn f() { use std::io as toml; }\nlet t = toml::Value::Integer(1);", "line 2 names toml"),
+        ("fn f<const N: usize>() {}\nlet bits = N::BITS;", "line 2 names N"),
+        ("fn sha2() {}\ntype T = sha2::Sha256;", "line 2 names sha2"),
+        ("fn f() { struct libc; }\nlet flag = libc::O_NONBLOCK;", "line 2 names libc"),
+        ("fn f() { enum E { V } }\nuse E::V;", "line 2 names E"),
+        ("fn f<sha2>() {}\nfn g() { let _ = sha2::Sha256::new(); }", "line 2 names sha2"),
+        ("struct W<libc>(libc);\nlet flag = libc::O_NONBLOCK;", "line 2 names libc"),
+        ("impl<regex> W<regex> { fn f() {} }\nfn g() { let r = regex::Regex::new(\"a\"); }", "line 2 names regex"),
+        ("mod inner { use std::io as sha2; }\nlet d = sha2::Sha256::digest(bytes);", "line 1 holds a module with a body"),
+        ("mod inner { pub struct sha2; }\nlet d = sha2::Sha256::digest(bytes);", "line 1 holds a module with a body"),
+        ("mod sha2 { fn f() { let d = sha2::Sha256::digest(bytes); } }", "line 1 holds a module with a body"),
+        ("use std::io as sha2;\nmod inner { fn f() { let _ = sha2::Sha256::new(); } }", "line 2 holds a module with a body"),
+        ("pub use std::io as sha2;\nmod inner { fn f() { let d = sha2::Sha256::digest(bytes); } }", "line 2 holds a module with a body"),
     ]
     .into_iter()
-    .filter(|(planted, name)| {
+    .filter(|(planted, refusal)| {
         assert!(rust_tokens::read(planted).is_ok(), "{planted} lexes");
-        scanned(planted, "tape.rs") != Err(format!("tape.rs: line 2 names {name}"))
+        scanned(planted, "tape.rs") != Err(format!("tape.rs: {refusal}"))
     })
     .map(|(planted, _)| planted)
     .collect();
