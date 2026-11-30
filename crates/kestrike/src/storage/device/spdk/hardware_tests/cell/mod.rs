@@ -15,6 +15,7 @@ mod record;
 mod samples;
 mod sim;
 mod state;
+mod state_tests;
 mod tape;
 mod tape_tests;
 mod timed;

@@ -2,7 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 pub(crate) const OWNER: &str = "cell-owner";
@@ -22,7 +22,8 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
             format!("{} is no regular file", target.display()),
         ));
     }
-    let staged = dir.join(format!(".{name}.{}.new", std::process::id()));
+    let ticks = crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC).unwrap_or(0);
+    let staged = dir.join(format!(".{name}.{}.{ticks}.new", std::process::id()));
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -42,7 +43,7 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 pub(crate) fn read(dir: &Path, name: &str) -> io::Result<Option<String>> {
     let mut file = match OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(dir.join(name))
     {
         Ok(file) => file,
@@ -50,7 +51,7 @@ pub(crate) fn read(dir: &Path, name: &str) -> io::Result<Option<String>> {
         Err(error) => return Err(error),
     };
     let kind = file.metadata()?.file_type();
-    if !kind.is_file() || kind.is_fifo() {
+    if !kind.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{name} is no regular file"),
@@ -64,7 +65,9 @@ pub(crate) fn read(dir: &Path, name: &str) -> io::Result<Option<String>> {
 pub(crate) fn remove(dir: &Path, name: &str) -> io::Result<bool> {
     match fs::remove_file(dir.join(name)) {
         Ok(()) => sync_directory(dir).map(|()| true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            sync_directory(dir).map(|()| false)
+        }
         Err(error) => Err(error),
     }
 }

@@ -5,7 +5,7 @@ use serde_json::Value;
 use super::ops::{Op, Request};
 use super::timed::Row;
 
-pub(crate) const FORM: u64 = 1;
+pub(crate) const TAPE_FORM: u64 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Header {
@@ -17,7 +17,7 @@ pub(crate) struct Header {
 impl Header {
     fn line(&self) -> String {
         format!(
-            "{{\"form\":{FORM},\"kind\":{},\"seed\":{},\"workload_sha256\":{}}}",
+            "{{\"form\":{TAPE_FORM},\"kind\":{},\"seed\":{},\"workload_sha256\":{}}}",
             Value::from(self.kind.as_str()),
             self.seed,
             Value::from(self.workload_sha256.as_str())

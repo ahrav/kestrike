@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 use super::ops::{Op, Outcome};
-use super::tape::{FORM, Header};
+use super::tape::{Header, TAPE_FORM};
 use super::timed::Sample;
 
 pub(crate) const PHASES: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
@@ -18,7 +18,7 @@ pub(crate) struct Samples {
 impl Samples {
     pub(crate) fn new(header: &Header, run: &str) -> Self {
         let text = format!(
-            "{{\"form\":{FORM},\"kind\":{},\"seed\":{},\"workload_sha256\":{},\"run\":{}}}\n",
+            "{{\"form\":{TAPE_FORM},\"kind\":{},\"seed\":{},\"workload_sha256\":{},\"run\":{}}}\n",
             Value::from(header.kind.as_str()),
             header.seed,
             Value::from(header.workload_sha256.as_str()),

@@ -1,11 +1,13 @@
 //! The owner over the simulated disk: each state of the owner file, a refused session, an invalidation and zeroing.
 
+use super::cap::Capped;
 use super::ops::{Class, Local, Op, Ops, Outcome, Request};
 use super::owner::{
     OpenRecord, Opened, OwnerFile, Shape, Storages, Tenure, clean_stop, open, stop, zero,
 };
 use super::sim::Sim;
 use super::state;
+use crate::storage::device::sim::SimDisk;
 use crate::storage::owner_fixture::TestPlatform;
 
 pub(crate) struct Scratch(std::path::PathBuf);
@@ -51,27 +53,19 @@ pub(crate) fn shape() -> Shape {
     }
 }
 
-fn drive<'a>(
+fn drive_under<'a>(
     rig: &mut Sim<'a>,
     dir: &std::path::Path,
-    tenure: &mut Tenure<'_, 'a, <Sim<'a> as crate::storage::warm_cycle::Rig<'a>>::Disk>,
-    requests: &[Request],
+    tenure: &mut Tenure<'_, 'a, Capped<SimDisk>>,
+    (seed, requests): (u64, &[Request]),
 ) -> Vec<Outcome> {
     let shape = shape();
-    let mut ops = Local::new(
-        rig,
-        dir,
-        tenure.storage,
-        &mut tenure.volume,
-        SEED,
-        &shape.classes,
-    )
-    .expect("a reader");
+    let mut ops = Local::new(rig, dir, tenure, seed, &shape.classes).expect("a reader");
     let mut outcomes = vec![None; requests.len()];
     let mut ended = Vec::new();
     for (id, request) in requests.iter().enumerate() {
         outcomes[id] = ops.start(id as u64, *request);
-        for _ in 0..1 << 16 {
+        for _ in 0..65536 {
             if outcomes[id].is_some() {
                 break;
             }
@@ -81,11 +75,19 @@ fn drive<'a>(
             }
         }
     }
-    assert_eq!(ops.in_flight(), 0, "{outcomes:?} {}", ops.describe());
-    outcomes
-        .into_iter()
+    assert_eq!(ops.in_flight(), 0, "{outcomes:?}");
+    (outcomes.into_iter())
         .map(|outcome| outcome.expect("ended"))
         .collect()
+}
+
+fn drive<'a>(
+    rig: &mut Sim<'a>,
+    dir: &std::path::Path,
+    tenure: &mut Tenure<'_, 'a, Capped<SimDisk>>,
+    requests: &[Request],
+) -> Vec<Outcome> {
+    drive_under(rig, dir, tenure, (SEED, requests))
 }
 
 fn request(op: Op, key: u64) -> Request {
@@ -170,7 +172,7 @@ fn a_clean_stop_opens_warm_and_serves_every_filled_key() {
     stop(&mut rig, tenure).unwrap();
 }
 
-/// A warm tenure's fill is refused for the history a warm load requires, so the owner file stands and the next open is warm again; a cold tenure that opened beside a standing owner file removes it before its first acknowledgment, so the open behind that tenure finds no owner file and is cold.
+/// A cold tenure that opened beside a standing owner file removes it before its first acknowledgment. Behind that tenure's clean stop the opens are warm for as long as a tenure only reads; a warm tenure's fill is refused for the history a warm load requires, yet its start removes the owner file, so the open behind that tenure finds no owner file and is cold.
 #[test]
 fn a_tenure_dropped_behind_an_acknowledgment_opens_cold() {
     let scratch = Scratch::new();
@@ -182,28 +184,18 @@ fn a_tenure_dropped_behind_an_acknowledgment_opens_cold() {
     let file = clean_stop(&mut rig, scratch.path(), &shape(), tenure).unwrap();
 
     let fresh = [request(Op::Fill, KEYS)];
-    for _ in 0..2 {
-        let storages = Storages::default();
-        let (warm, mut tenure) = opened(&mut rig, scratch.path(), &storages);
-        assert_eq!(warm.open, Opened::Warm);
-        let refused = drive(&mut rig, scratch.path(), &mut tenure, &fresh);
-        assert_eq!(refused, [Outcome::Refused]);
-        assert!(state::read(scratch.path(), state::OWNER).unwrap().is_some());
-        stop(&mut rig, tenure).unwrap();
-    }
-
     rig.serial = "vol0another".to_owned();
     let storages = Storages::default();
     let (fallback, mut tenure) = opened(&mut rig, scratch.path(), &storages);
     assert_eq!((fallback.open, fallback.fallback), (Opened::Cold, true));
-    let hit = drive(
+    let missed = drive(
         &mut rig,
         scratch.path(),
         &mut tenure,
         &[request(Op::Get, 0)],
     );
     assert_eq!(
-        hit,
+        missed,
         [Outcome::Miss],
         "a cold open trusts nothing the device holds"
     );
@@ -211,9 +203,36 @@ fn a_tenure_dropped_behind_an_acknowledgment_opens_cold() {
     let acked = drive(&mut rig, scratch.path(), &mut tenure, &fresh);
     assert_eq!(acked, [Outcome::Acked]);
     assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
+    let second = clean_stop(&mut rig, scratch.path(), &shape(), tenure).unwrap();
+    assert!(second.session > file.session);
+
+    for _ in 0..2 {
+        let storages = Storages::default();
+        let (warm, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+        assert_eq!(warm.open, Opened::Warm);
+        let hit = drive(
+            &mut rig,
+            scratch.path(),
+            &mut tenure,
+            &[request(Op::Get, KEYS)],
+        );
+        assert_eq!(hit, [Outcome::Hit]);
+        assert!(state::read(scratch.path(), state::OWNER).unwrap().is_some());
+        stop(&mut rig, tenure).unwrap();
+    }
+    let storages = Storages::default();
+    let (warm, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(warm.open, Opened::Warm);
+    let refused = drive(
+        &mut rig,
+        scratch.path(),
+        &mut tenure,
+        &[request(Op::Fill, KEYS + 1)],
+    );
+    assert_eq!(refused, [Outcome::Refused]);
+    assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
     stop(&mut rig, tenure).unwrap();
 
-    rig.serial = file.serial;
     let storages = Storages::default();
     let (cold, tenure) = opened(&mut rig, scratch.path(), &storages);
     assert_eq!(
@@ -246,6 +265,14 @@ fn an_owner_file_of_another_device_opens_cold_as_the_fallback() {
             }
             .line(),
             "Serial",
+        ),
+        (
+            OwnerFile {
+                session: u64::MAX,
+                ..file.clone()
+            }
+            .line(),
+            "Session",
         ),
         (file.line().replace("\"form\":1", "\"form\":2"), "OwnerFile"),
         (format!("{} ", file.line()), "OwnerFile"),
@@ -325,10 +352,14 @@ fn an_invalidation_is_acknowledged_and_zeroing_leaves_no_saved_state() {
     std::fs::write(store.join("watermark"), b"x").unwrap();
     let prefix = shape().layout().unwrap().units as usize * crate::storage::IO_UNIT;
     assert!(rig.media.borrow()[..prefix].iter().any(|&byte| byte != 0));
+    let payload = rig.media.borrow()[prefix..].to_vec();
+    assert!(payload.iter().any(|&byte| byte != 0));
 
     zero(&mut rig, scratch.path(), &shape()).unwrap();
     assert!(rig.media.borrow()[..prefix].iter().all(|&byte| byte == 0));
-    assert!(rig.media.borrow()[prefix..].iter().any(|&byte| byte != 0));
+    assert!(rig.media.borrow()[prefix..] == payload[..]);
+    let removed = scratch.path().join("soak-store.removed");
+    assert!(!removed.exists());
     assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
     assert!(!store.exists());
     let storages = Storages::default();
@@ -337,5 +368,91 @@ fn an_invalidation_is_acknowledged_and_zeroing_leaves_no_saved_state() {
         (record.open, record.owner_file, record.fallback),
         (Opened::Cold, false, false)
     );
+    stop(&mut rig, tenure).unwrap();
+}
+
+/// A get counts as a hit only with the pattern's bytes: the same records read under another seed each read `error`, and so does each get once every payload byte on the medium is flipped.
+#[test]
+fn a_get_of_other_bytes_or_of_a_damaged_record_reads_error() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    let gets = all(Op::Get);
+    let hits = drive(&mut rig, scratch.path(), &mut tenure, &gets);
+    assert!(hits.iter().all(|&outcome| outcome == Outcome::Hit));
+    let other = drive_under(&mut rig, scratch.path(), &mut tenure, (SEED ^ 1, &gets));
+    assert!(
+        other.iter().all(|&outcome| outcome == Outcome::Error),
+        "{other:?}"
+    );
+    let prefix = shape().layout().unwrap().units as usize * crate::storage::IO_UNIT;
+    for byte in &mut rig.media.borrow_mut()[prefix..shape().bytes as usize] {
+        *byte ^= 0xFF;
+    }
+    let damaged = drive(&mut rig, scratch.path(), &mut tenure, &gets);
+    assert!(
+        damaged.iter().all(|&outcome| outcome == Outcome::Error),
+        "{damaged:?}"
+    );
+    stop(&mut rig, tenure).unwrap();
+}
+
+/// While the owner file's name cannot be removed, a fill and an invalidation read `error` at their start and write nothing; once the removal succeeds the fill is acknowledged.
+#[test]
+fn a_failed_removal_of_the_owner_file_withholds_every_acknowledgment() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let entry = scratch.path().join(state::OWNER);
+    std::fs::create_dir(&entry).unwrap();
+    let fill = [request(Op::Fill, 0)];
+    let refused = drive(&mut rig, scratch.path(), &mut tenure, &fill);
+    assert_eq!(refused, [Outcome::Error]);
+    let invalidated = [request(Op::Invalidate, 0)];
+    let refused = drive(&mut rig, scratch.path(), &mut tenure, &invalidated);
+    assert_eq!(refused, [Outcome::Error]);
+    assert!(entry.is_dir());
+    let missed = drive(
+        &mut rig,
+        scratch.path(),
+        &mut tenure,
+        &[request(Op::Get, 0)],
+    );
+    assert_eq!(missed, [Outcome::Miss], "the refused fill wrote nothing");
+    std::fs::remove_dir(&entry).unwrap();
+    let acked = drive(&mut rig, scratch.path(), &mut tenure, &fill);
+    assert_eq!(acked, [Outcome::Acked]);
+    stop(&mut rig, tenure).unwrap();
+}
+
+/// A refused attach reads `refused` with the refusing error's variant name, and two `Local`s over one tenure each acknowledge an invalidation, since the feed position belongs to the tenure.
+#[test]
+fn a_refused_attach_names_the_refusing_error_and_two_seams_share_one_feed() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    rig.bytes += 1;
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape(), &storages);
+    assert!(tenure.is_none());
+    assert_eq!(
+        (record.open, record.reason_code.as_str()),
+        (Opened::Refused, "Unaligned")
+    );
+    rig.bytes -= 1;
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    for key in [1, 2] {
+        let invalidated = [request(Op::Invalidate, key), request(Op::Get, key)];
+        let read = drive(&mut rig, scratch.path(), &mut tenure, &invalidated);
+        assert_eq!(read, [Outcome::Acked, Outcome::Miss], "key {key}");
+    }
+    assert_eq!(tenure.marks.feed, 2);
     stop(&mut rig, tenure).unwrap();
 }

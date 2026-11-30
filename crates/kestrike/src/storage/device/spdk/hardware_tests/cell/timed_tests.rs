@@ -9,10 +9,12 @@ struct Scripted {
     filled: Vec<u64>,
     flights: Vec<(u64, Request, u32)>,
     most: usize,
+    started: Vec<Request>,
 }
 
 impl Ops for Scripted {
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        self.started.push(request);
         self.flights.push((id, request, self.steps));
         self.most = self.most.max(self.flights.len());
         None
@@ -35,10 +37,6 @@ impl Ops for Scripted {
             };
             ended.push((id, outcome));
         }
-    }
-
-    fn in_flight(&self) -> usize {
-        self.flights.len()
     }
 }
 
@@ -68,6 +66,7 @@ fn ran(
         filled: filled.to_vec(),
         flights: Vec::new(),
         most: 0,
+        started: Vec::new(),
     };
     let (mut now, mut samples) = (1_000, Vec::new());
     let mut clock = || {
@@ -82,7 +81,9 @@ fn ran(
         bounds,
         &mut samples,
     );
-    assert_eq!(ops.in_flight(), 0, "every operation in flight ended");
+    assert!(ops.flights.is_empty(), "every operation in flight ended");
+    let mut fills = (ops.started.iter()).filter(|request| request.op == Op::Fill);
+    assert!(fills.all(|fill| fill.version == 1 && fill.class == 0));
     (ended.map_err(|cut| cut.what), samples, ops.most)
 }
 
@@ -162,18 +163,19 @@ fn an_open_replay_stops_at_its_end_and_a_cut_names_itself() {
     let (ended, samples, _) = ran(
         &rows,
         Mode::Open { begin_us: 2_000 },
-        bounds(2, Some(2_450)),
+        bounds(2, Some(2_400)),
         &[0],
     );
     assert_eq!(ended, Ok(()));
     let intended: Vec<u64> = samples.iter().map(|sample| sample.intended_us).collect();
-    assert_eq!(intended, [2_000, 2_100, 2_200, 2_300, 2_400]);
+    assert_eq!(intended, [2_000, 2_100, 2_200, 2_300]);
 
     let mut ops = Scripted {
         steps: u32::MAX,
         filled: Vec::new(),
         flights: Vec::new(),
         most: 0,
+        started: Vec::new(),
     };
     let (mut now, mut samples) = (0, Vec::new());
     let mut clock = || {

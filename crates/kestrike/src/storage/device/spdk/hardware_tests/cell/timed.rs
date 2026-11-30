@@ -45,6 +45,13 @@ struct Flight {
     request: Request,
 }
 
+fn row_at(mode: Mode, rows: &[Row], next: usize) -> Option<Row> {
+    match mode {
+        Mode::Closed { cycle: true } if !rows.is_empty() => Some(rows[next % rows.len()]),
+        Mode::Closed { .. } | Mode::Open { .. } => rows.get(next).copied(),
+    }
+}
+
 /// Issues `rows` until none is left to start and none is in flight. A get that misses is answered by a fill of its key at version 1 under the missed request's intended time.
 pub(crate) fn run(
     ops: &mut impl Ops,
@@ -75,10 +82,7 @@ pub(crate) fn run(
             if !issuing {
                 break;
             }
-            let row = match mode {
-                Mode::Closed { cycle: true } if !rows.is_empty() => Some(rows[next % rows.len()]),
-                Mode::Closed { .. } | Mode::Open { .. } => rows.get(next).copied(),
-            };
+            let row = row_at(mode, rows, next);
             let due = |row: &Row| match mode {
                 Mode::Closed { .. } => Some(None),
                 Mode::Open { begin_us } => begin_us
@@ -108,10 +112,7 @@ pub(crate) fn run(
             }
         }
         if ended.is_empty() {
-            let unissued = match mode {
-                Mode::Closed { cycle: true } => !rows.is_empty(),
-                Mode::Closed { cycle: false } | Mode::Open { .. } => next < rows.len(),
-            };
+            let unissued = row_at(mode, rows, next).is_some();
             if flights.is_empty() && !(issuing && (unissued || !answers.is_empty())) {
                 return Ok(());
             }
