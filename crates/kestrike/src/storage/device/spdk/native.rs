@@ -132,6 +132,8 @@ pub unsafe trait Native {
     ///
     /// The caller must meet the requirements of `spdk_nvme_ctrlr_get_ns` and
     /// serialize this call with other walks, lookups, and polls on `ctrlr`.
+    /// The caller passes the returned handle to `namespace_facts` before any
+    /// other accessor.
     unsafe fn namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, nsid: u32) -> *mut sys::spdk_nvme_ns;
 
     /// `spdk_nvme_ns_get_data`.
@@ -147,7 +149,9 @@ pub unsafe trait Native {
     ///
     /// # Safety
     ///
-    /// The caller meets the named SPDK functions' requirements.
+    /// The caller must satisfy the preconditions of each SPDK function that
+    /// `namespace_facts` calls. `ns` is a handle that `namespace` returned for
+    /// this controller. It may name a namespace that is not active.
     unsafe fn namespace_facts(
         ctrlr: *mut sys::spdk_nvme_ctrlr,
         ns: *mut sys::spdk_nvme_ns,

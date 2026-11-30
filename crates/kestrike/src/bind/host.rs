@@ -386,6 +386,7 @@ impl Host {
         }
     }
 
+    /// `read_within` returns `None` when the file at `path` holds more than `limit` bytes.
     pub(crate) fn read_within(path: &Path, limit: u64) -> Option<String> {
         Some(
             Self::bounded(Self::regular(path).ok()?, limit)?
@@ -408,7 +409,8 @@ impl Host {
         Some(text)
     }
 
-    /// The instance ID and boot ID of the running host.
+    /// The instance ID and boot ID of the running host. `instance_and_boot` returns `None` if either ID file exceeds
+    /// `ID_BYTES` bytes.
     pub fn instance_and_boot(&self) -> Option<(String, String)> {
         self.instance_and_boot_by(|entry| Self::read_within(entry, ID_BYTES))
     }
