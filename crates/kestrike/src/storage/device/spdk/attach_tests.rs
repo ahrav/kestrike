@@ -776,6 +776,11 @@ pub(crate) fn recorded_attach(
     setup
 }
 
+/// `hook` runs on this thread's next scripted detach, before the script answers it.
+pub(crate) fn on_detach(hook: Box<dyn FnOnce()>) {
+    SCRIPT.with_borrow_mut(|script| script.detaching = Some(hook));
+}
+
 /// `unit` comes from the derived profile.
 fn readings(
     recorded: &Recorded,

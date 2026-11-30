@@ -1,29 +1,41 @@
 //! The device acceptance mode of `kestrike-soak`, which prints the bound device's acceptance record or attach refusal.
-//! Acceptance mode limits device interaction to attachment, acceptance inspection, and shutdown (I3).
 
 use std::fmt::Display;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::SMOKE;
-use super::bound::{SPDK, arena, current_cpu, owner_lock, recorded, release};
-use crate::bind::{Host, OwnerLock};
+use super::bound::{Recorded, SPDK, arena, current_cpu, owner_lock, recorded, release};
+use crate::bind::{Host, NvmeBinding, OwnerLock};
 use crate::entropy::{EntropyError, os_entropy};
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
 use crate::net::serving::Serving;
 use crate::storage::device::Spdk;
-use crate::storage::device::connect::{attach_or_hold, stop};
+use crate::storage::device::connect::{Inspected, attach_or_hold};
 use crate::storage::{
-    BufferArena, EngineBudget, LinuxPlatform, Native, Provenance, ReservationLimits,
-    SpdkAttachError, SpdkDisk,
+    BufferArena, DeviceAcceptance, EngineBudget, LinuxPlatform, Native, Provenance,
+    ReservationLimits, SpdkAttachError, SpdkDisk,
 };
 
+/// `Accepted` means the driver attached and every supply verdict of its record is accepted. `Refused` covers both an
+/// attach refusal and an attached driver whose record refuses a supply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Judged {
     Accepted,
     Refused,
+}
+
+impl Judged {
+    /// `status` returns the process exit code.
+    pub fn status(self) -> u8 {
+        match self {
+            Self::Accepted => 0,
+            Self::Refused => 1,
+        }
+    }
 }
 
 pub(super) struct Stepped {
@@ -32,10 +44,12 @@ pub(super) struct Stepped {
     pub(super) printed: Result<(), String>,
 }
 
+/// `KEY` encodes epoch 1 and incarnation 1.
 const KEY: u64 = 1 << 32 | 1;
 
 const DRAWS: usize = 4;
 
+/// The reservation share allows two registrants and two commands.
 pub(super) fn limits() -> Result<ReservationLimits, String> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|error| format!("reservation limits: {error:?}"))
 }
@@ -54,6 +68,13 @@ pub(super) fn drawn(
     Err(format!("host identifier: {DRAWS} draws read zero"))
 }
 
+/// Whether the last component of `mappings`, compared byte for byte, is `mappings`. A path that ends in `mappings/`
+/// or `mappings/.` fails the comparison.
+pub fn names_mappings(mappings: &Path) -> bool {
+    let bytes = mappings.as_os_str().as_bytes();
+    bytes == b"mappings" || bytes.ends_with(b"/mappings")
+}
+
 fn released(error: String, arena: BufferArena<LinuxPlatform>) -> String {
     match release(arena) {
         Ok(()) => error,
@@ -61,17 +82,20 @@ fn released(error: String, arena: BufferArena<LinuxPlatform>) -> String {
     }
 }
 
-/// When [`step`] returns a watchdog, `device_acceptance` uses it to finish the environment and releases the arena if `env.finish` succeeds.
-///
-/// # Errors
-///
-/// `device_acceptance` returns setup or [`step`] errors immediately. After [`step`] succeeds, it returns any output, environment finish, or arena release error. If both output and cleanup fail, it joins their messages with `; `, output first.
 pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged, String> {
     let lock = owner_lock(mappings)?;
-    let nvme = recorded(&lock)?;
+    let Recorded {
+        instance,
+        boot,
+        nvme,
+    } = recorded(&lock)?;
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
-    let own = drawn(os_entropy)?;
+    let provenance = Provenance {
+        instance: &instance,
+        boot: &boot,
+        own: drawn(os_entropy)?,
+    };
     let limits = limits()?;
     let arena = arena(LinuxPlatform, &mut EngineBudget::new(usize::MAX), limits)?;
     let env = match Environment::initialize(&EnvConfig {
@@ -90,12 +114,27 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
     };
     let host = Host::system();
     let mut out = std::io::stdout().lock();
-    let stepped = step::<Spdk>(&host, &lock, registration, own, limits, &mut out)?;
-    let finished = stepped.watchdog.map(|watchdog| {
-        env.finish(&watchdog)
+    let stepped = step::<Spdk>(
+        &host,
+        &lock,
+        registration,
+        provenance,
+        &nvme,
+        limits,
+        &mut out,
+    )?;
+    let finished = stepped.watchdog.as_ref().map(|watchdog| {
+        env.finish(watchdog)
             .map_err(|error| format!("environment finish: {error:?}"))
             .and_then(|()| release(arena))
     });
+    concluded(stepped, finished)
+}
+
+pub(super) fn concluded(
+    stepped: Stepped,
+    finished: Option<Result<(), String>>,
+) -> Result<Judged, String> {
     let failures = [stepped.printed.err(), finished.and_then(Result::err)];
     match failures
         .into_iter()
@@ -107,37 +146,28 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
     }
 }
 
-/// `step` prints a record report for `Unsupplied` and prefixes other attach errors with `kestrike-soak: attach: `.
-/// `step` calls `stop` after a successful attach even if writing the report fails.
-///
-/// # Errors
-///
-/// `step` returns `Err` if `lock.mappings()` or `stop` fails. If output and `stop` both fail, `step` joins their messages with `; `, output first.
 pub(super) fn step<N: Native>(
     host: &Host,
     lock: &OwnerLock,
     mut registration: ArenaRegistration<'_>,
-    own: Pair,
+    provenance: Provenance<'_>,
+    nvme: &NvmeBinding,
     limits: ReservationLimits,
     out: &mut dyn Write,
 ) -> Result<Stepped, String> {
-    let mappings = lock
-        .mappings()
-        .map_err(|error| format!("mappings: {error:?}"))?;
-    let provenance = Provenance {
-        instance: &mappings.instance,
-        boot: &mappings.boot,
-        own,
-    };
     let refused = |printed| Stepped {
         judged: Judged::Refused,
         watchdog: None,
         printed,
     };
-    let disk = match attach::<N>(host, lock, &mut registration, own, limits) {
+    let disk = match attach::<N>(host, lock, &mut registration, provenance.own, limits) {
         Ok(disk) => disk,
         Err(SpdkAttachError::Unsupplied(record)) => {
-            return Ok(refused(printed(out, &record.report(provenance))));
+            let printed = match moved(&record, nvme) {
+                Some(error) => Err(error),
+                None => printed(out, &record.report(provenance)),
+            };
+            return Ok(refused(printed));
         }
         Err(error) => {
             let line = format!("kestrike-soak: attach: {error}");
@@ -150,11 +180,16 @@ pub(super) fn step<N: Native>(
     } else {
         Judged::Refused
     };
-    let printed = printed(out, &record.report(provenance));
-    let watchdog = stop(disk, registration, SMOKE.patience).map_err(|error| match &printed {
-        Ok(()) => error,
-        Err(output) => format!("{output}; {error}"),
-    })?;
+    let printed = match moved(record, nvme) {
+        Some(error) => Err(error),
+        None => printed(out, &record.report(provenance)),
+    };
+    let watchdog = disk
+        .stop(registration, SMOKE.patience)
+        .map_err(|error| match &printed {
+            Ok(()) => error,
+            Err(output) => format!("{output}; {error}"),
+        })?;
     Ok(Stepped {
         judged,
         watchdog: Some(watchdog),
@@ -168,9 +203,22 @@ pub(super) fn attach<'l, N: Native>(
     registration: &mut ArenaRegistration<'_>,
     own: Pair,
     limits: ReservationLimits,
-) -> Result<SpdkDisk<'l, N>, SpdkAttachError> {
+) -> Result<Inspected<'l, N>, SpdkAttachError> {
     attach_or_hold(registration, |registration| {
-        SpdkDisk::<N>::attach_without_authority(host, lock, registration, SPDK, own, limits)
+        SpdkDisk::<N>::inspect(host, lock, registration, SPDK, own, limits)
+    })
+}
+
+fn moved(record: &DeviceAcceptance, nvme: &NvmeBinding) -> Option<String> {
+    let connected = record.identity();
+    let same = connected.address == nvme.bdf
+        && connected.serial == nvme.serial
+        && connected.nsid == nvme.nsid;
+    (!same).then(|| {
+        format!(
+            "mappings: the attach connected {} serial={} nsid={}, the checked read records {} serial={} nsid={}",
+            connected.address, connected.serial, connected.nsid, nvme.bdf, nvme.serial, nvme.nsid
+        )
     })
 }
 

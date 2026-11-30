@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{Read as _, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -237,9 +237,21 @@ fn notice(line: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr().lock(), "soak: {line}");
 }
 
+const STAT_BYTES: u64 = 4096;
+
+/// The calling thread's CPU, field 39 of `/proc/thread-self/stat`. The read takes one byte beyond [`STAT_BYTES`] to
+/// tell an exact fit from an oversized file, and `current_cpu` returns `None` for an oversized file.
 pub(super) fn current_cpu() -> Option<u32> {
-    let stat = std::fs::read_to_string("/proc/thread-self/stat").ok()?;
-    let (_, after_name) = stat.rsplit_once(')')?;
+    cpu_in(std::fs::File::open("/proc/thread-self/stat").ok()?)
+}
+
+pub(super) fn cpu_in(stat: impl std::io::Read) -> Option<u32> {
+    let mut text = String::new();
+    stat.take(STAT_BYTES + 1).read_to_string(&mut text).ok()?;
+    if u64::try_from(text.len()).ok()? > STAT_BYTES {
+        return None;
+    }
+    let (_, after_name) = text.rsplit_once(')')?;
     after_name.split_whitespace().nth(36)?.parse().ok()
 }
 
@@ -449,7 +461,7 @@ pub fn soak_bound<W: Write>(
             .map_err(|error| format!("serving inputs: {error}"))?;
     let mut lock = owner_lock(mappings)?;
     let receipt = receipt(lock.state_dir())?;
-    let nvme = recorded(&lock)?;
+    let Recorded { nvme, .. } = recorded(&lock)?;
     let session = super::store::session(&mut lock, &nvme.volume)?;
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
@@ -527,6 +539,12 @@ pub fn soak_bound<W: Write>(
 ///
 /// `mappings` lacks a parent, `OwnerLock::acquire` fails, or the parent violates the directory requirements above.
 pub(super) fn owner_lock(mappings: &Path) -> Result<OwnerLock, String> {
+    if !super::acceptance::names_mappings(mappings) {
+        return Err(format!(
+            "a mappings path whose last component is `mappings`: {}",
+            mappings.display()
+        ));
+    }
     let state = mappings.parent().ok_or("a state directory")?;
     let lock = OwnerLock::acquire(state).map_err(|error| format!("owner lock: {error}"))?;
     lock.check_authority_directory().map_err(|error| {
@@ -537,13 +555,21 @@ pub(super) fn owner_lock(mappings: &Path) -> Result<OwnerLock, String> {
     Ok(lock)
 }
 
+/// All three fields come from a single `lock.mappings()` read, whose instance and boot [`recorded`] matched against
+/// the host's.
+pub(super) struct Recorded {
+    pub(super) instance: String,
+    pub(super) boot: String,
+    pub(super) nvme: NvmeBinding,
+}
+
 /// `recorded` returns the NVMe binding only when both recorded identifiers match the host's current instance and boot.
 ///
 /// # Errors
 ///
 /// `lock.mappings()` fails, the host cannot supply both identifiers, the instance or boot differs from the
 /// recorded value, or the mappings lack an NVMe binding.
-pub(super) fn recorded(lock: &OwnerLock) -> Result<NvmeBinding, String> {
+pub(super) fn recorded(lock: &OwnerLock) -> Result<Recorded, String> {
     let recorded = lock
         .mappings()
         .map_err(|error| format!("mappings: {error:?}"))?;
@@ -553,9 +579,12 @@ pub(super) fn recorded(lock: &OwnerLock) -> Result<NvmeBinding, String> {
     recorded
         .check_current(&instance, &boot)
         .map_err(|error| format!("mappings: {error:?}"))?;
-    recorded
-        .nvme
-        .ok_or_else(|| "the mappings record no volume".to_owned())
+    let nvme = recorded.nvme.ok_or("the mappings record no volume")?;
+    Ok(Recorded {
+        instance: recorded.instance,
+        boot: recorded.boot,
+        nvme,
+    })
 }
 
 /// Cleans up a startup that failed with `error` after the storage
