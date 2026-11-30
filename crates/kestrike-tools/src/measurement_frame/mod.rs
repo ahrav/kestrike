@@ -7,6 +7,7 @@ pub(crate) mod edits_support;
 mod floors;
 mod lister;
 mod log;
+mod numbers;
 mod patterns;
 mod policy;
 mod records;
@@ -26,6 +27,10 @@ pub use comparison::check_comparison;
 pub use floors::floor_kind;
 pub use lister::{Declaration, rust_declarations};
 pub use log::check_log;
+pub use numbers::{
+    Contrast, Observation, Ranks, block_contrast, finite, observation, order_bound, order_rank,
+    ranks, term_drift, tolerance_of,
+};
 pub use patterns::{BytesPattern, COMMIT, DECLARATION, PATHED, Pattern, SNAKE, TICKET, VARIANT};
 pub use policy::{check_policy, outcome};
 pub use records::{
