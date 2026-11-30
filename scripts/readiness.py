@@ -286,7 +286,8 @@ nor that a wave is authorized. Every pass prints NOT READY, because a verdict ne
               naming the stated and the rerun's `run_status` and `verdict`. Either seal refusal reads MISSING; a record
               that differs from the rerun's reads FAILED when the rerun reads DISPROVEN and MISSING otherwise. A null or
               absent `evidence`, or a directory the game-day judge refuses (its refusal passed on, a wrong-shaped
-              directory or a file over its size limit among them), leaves the record unconfirmed: a grade it would read
+              directory or a file over its size limit among them), or a rerun whose exit contradicts its record's
+              verdict, leaves the record unconfirmed: a grade it would read
               VERIFIED reads UNVERIFIED with that reason. For every other package the record's `verdict` and
               `objectives` are its producer's attestation: the judge checks the record's bindings and reads the outcome
               as stated, and since no script re-derives that outcome, a grade it would read VERIFIED reads UNVERIFIED
@@ -2468,7 +2469,8 @@ def confirmation(ev, identity):
     beside the rerun's when a key of the record is absent from the rerun's record, or the reverse, or reads another
     canonical JSON value there. Either seal refusal grades MISSING; a record that differs from the rerun's grades FAILED
     when the rerun reads DISPROVEN and MISSING otherwise. The doubt, which demotes a VERIFIED grade to UNVERIFIED, is
-    the reason no rerun confirms the record: no evidence named, an absent directory, or the judge's refusal of it. A
+    the reason no rerun confirms the record: no evidence named, an absent directory, the judge's refusal of it, or
+    the rerun's exit against its own record's verdict. A
     record the rerun reproduces under the pinned seal gives (None, None)."""
     run, pinned, again = ev["record"], ev["input"]["seal_sha256"], ev["rerun"]
     seal = run.get("seal")
@@ -2509,6 +2511,10 @@ def exit_code(child):
     except ChildProcessError:
         child.returncode = 0
         return None
+    except BaseException:
+        child.kill()
+        child.wait()
+        raise
     return child.returncode
 
 
@@ -2518,8 +2524,9 @@ def rerun(evidence, catalog, fis):
     absent, and {missing: reason, image_sha256} when the judge refuses the directory, fails on it or exits against its
     record's verdict. The tool exits 0 on a HELD record and 1 on any other, and a record is admitted at that pair
     alone. At exit 2 the refusal passed on is the standard error from the first line that starts with
-    `gameday-judge: ` to its end: a name the tool quotes can hold a line feed, and the tool writes nothing else
-    there, so no name moves the refusal's start. The rerun starts GAMEDAY_COMMAND
+    `gameday-judge: ` to its end: a name the tool quotes can hold a line feed, and the one line the tool writes
+    ahead of that line, the usage line of a refused command line, quotes no name, so no name moves the refusal's
+    start. The rerun starts GAMEDAY_COMMAND
     with no standard input, no BASH_ENV and no deadline and reads the child's
     wait status itself: a wait that finds no child gives {missing: reason, image_sha256: None}. The launcher builds the
     tool for this call alone, in a directory inside the scratch directory of mode 0700 that this call makes under the
@@ -3295,13 +3302,13 @@ def modified_files(root=ROOT):
             with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
                 code = exit_code(subprocess.Popen(["git", "--no-optional-locks", "-C", str(root), *args], stdout=out,
                                                   stderr=err))
+                if code is None:
+                    raise Refusal(f"the checkout's state cannot be read: the exit status of git {args[0]} was lost")
                 out.seek(0)
                 err.seek(0)
                 printed, said = out.read(), err.read()
         except OSError as error:
             raise Refusal(f"the checkout's state cannot be read: {error}") from error
-        if code is None:
-            raise Refusal(f"the checkout's state cannot be read: the exit status of git {args[0]} was lost")
         if code != 0:
             raise Refusal(f"the checkout's state cannot be read: git {args[0]} exited {code}: {said.strip()}")
         return printed

@@ -5870,7 +5870,8 @@ def built_judge():
     directory = tempfile.mkdtemp(prefix="readiness-tool-", dir=ROOT / "target")
     atexit.register(shutil.rmtree, directory, True)
     subprocess.run((*LAUNCHER, "--fresh-build", directory, rd.GAMEDAY_TOOL, "--help"), stdin=subprocess.DEVNULL,
-                   capture_output=True, check=True)
+                   capture_output=True, check=True,
+                   env={name: value for name, value in os.environ.items() if name != "BASH_ENV"})
     binary, = Path(directory).glob("*/debug/kestrike-tools")
     return ("sh", "-c", 'binary=$0 top=$1; shift 3; exec "$binary" "$top" "$@"', str(binary), str(ROOT))
 
@@ -6171,16 +6172,16 @@ class Admission(unittest.TestCase):
         try:
             kept = os.dup(0)
         except OSError:
-            kept = None
+            os.close(read)
+            os.close(write)
+            raise
         os.dup2(read, 0)
+        os.set_inheritable(0, True)
         try:
             yield
         finally:
-            if kept is None:
-                os.close(0)
-            else:
-                os.dup2(kept, 0)
-                os.close(kept)
+            os.dup2(kept, 0)
+            os.close(kept)
             os.close(read)
             os.close(write)
 
@@ -6231,6 +6232,15 @@ class Admission(unittest.TestCase):
                     "echo 'gameday-judge: an earlier sentence; no record written' >&2\n"
                     "echo 'gameday-judge: the last sentence; no record written' >&2\nexit 2\n", "UNVERIFIED", "refuses",
                     "an earlier sentence; no record written\ngameday-judge: the last sentence", None),
+                "exit 2 with a line ahead of a refusal of two lines": (
+                    "echo 'a line of the shell' >&2\nprintf 'gameday-judge: notes\\nold is no file; no record "
+                    "written\\n' >&2\nexit 2\n", "UNVERIFIED", "refuses", "notes\nold is no file", None),
+                "exit 2 with two lines and no line of the tool": (
+                    "echo 'the first line' >&2\necho 'the second line' >&2\nexit 2\n", "UNVERIFIED", "refuses",
+                    "the second line", None),
+                "exit 2 with a line of the tool over two lines and off the refusal's form": (
+                    "echo 'a line of the shell' >&2\nprintf 'gameday-judge: a record\\nmay stand\\n' >&2\nexit 2\n",
+                    "UNVERIFIED", "refuses", "gameday-judge: a record\nmay stand", None),
                 "exit 2 with a refusal that holds a line separator": (
                     "printf 'gameday-judge: notes\\342\\200\\250old is no file of the layout; no record written\\n' >&2\n"
                     "exit 2\n", "UNVERIFIED", "refuses", "notes\u2028old is no file of the layout", None),
@@ -6276,8 +6286,8 @@ class Admission(unittest.TestCase):
         under HOLDING's budgets and DISPROVEN under `passing()`'s, each at both exits: the pair the tool gives is
         admitted, and the other is refused with the exit and the verdict and keeps the image digest."""
         image = "34" * 32
-        for holding, verdict, given in ((True, "HELD", 0), (False, "DISPROVEN", 1)):
-            record = held_record(holding)
+        for holding, verdict, given in ((True, "HELD", 0), (False, "DISPROVEN", 1), (True, "INCONCLUSIVE", 1)):
+            record = {**held_record(holding), "verdict": verdict} if verdict == "INCONCLUSIVE" else held_record(holding)
             self.assertEqual(record["verdict"], verdict)
             written = self.root / f"{verdict}.json"
             written.write_text(json.dumps(record))
@@ -7157,13 +7167,20 @@ class Command(unittest.TestCase):
                 self.assertEqual(rd.modified_files(Path(temp)), [], flag)
             with self.assertRaises(rd.Refusal) as caught:
                 rd.modified_files(Path(temp) / "absent")
-            self.assertIn("cannot be read", str(caught.exception))
+            self.assertIn("cannot be read: git status exited 128: ", str(caught.exception))
+            self.assertIn(str(Path(temp) / "absent"), str(caught.exception))
             # Calling libc.signal directly leaves Python's recorded SIGCHLD handler unchanged. The kernel then
             # discards git's exit status because SIG_IGN is the active SIGCHLD disposition.
             tracked.write_text("edited again\n")
             libc = ctypes.CDLL(None)
             libc.signal.restype, libc.signal.argtypes = ctypes.c_void_p, (ctypes.c_int, ctypes.c_void_p)
             self.assertEqual(rd.modified_files(Path(temp)), ["tracked.txt"])
+            undecodable = os.path.join(os.fsencode(temp), b"\xff")
+            Path(os.fsdecode(undecodable)).write_bytes(b"committed")
+            git("config", "core.quotePath", "false")
+            git("add", "--all")
+            git("commit", "--quiet", "-m", "a name off UTF-8")
+            Path(os.fsdecode(undecodable)).write_bytes(b"edited")
             previous = signal.getsignal(signal.SIGCHLD)
             libc.signal(signal.SIGCHLD, 1)
             try:
@@ -7173,6 +7190,36 @@ class Command(unittest.TestCase):
                 signal.signal(signal.SIGCHLD, previous)
             self.assertEqual(str(caught.exception), "the checkout's state cannot be read: the exit status of git "
                              "status was lost")
+
+    def test_a_wait_that_raises_ends_the_git_child_before_the_error_goes_on(self):
+        with tempfile.TemporaryDirectory(prefix="readiness-") as temp:
+            stand_in = Path(temp) / "git"
+            stand_in.write_text(f"#!/bin/sh\nexec {shutil.which('sleep')} 600\n")
+            stand_in.chmod(0o755)
+            started, calls, real_popen, real_wait = [], [], subprocess.Popen, os.waitpid
+
+            def popen(*args, **kwargs):
+                started.append(real_popen(*args, **kwargs))
+                return started[-1]
+
+            def waitpid(pid, options):
+                calls.append(pid)
+                if len(calls) == 1:
+                    raise KeyboardInterrupt
+                return real_wait(pid, options)
+
+            try:
+                with mock.patch.dict(os.environ, {"PATH": f"{temp}:{os.environ['PATH']}"}), \
+                        mock.patch.object(subprocess, "Popen", popen), mock.patch.object(os, "waitpid", waitpid), \
+                        self.assertRaises(KeyboardInterrupt):
+                    rd.modified_files(Path(temp))
+                child, = started
+                self.assertEqual((calls[0], child.returncode), (child.pid, -signal.SIGKILL))
+            finally:
+                for child in started:
+                    if child.returncode is None:
+                        child.kill()
+                        child.wait()
 
     def test_judge_refuses_a_checkout_at_another_commit_than_the_inputs_revision(self):
         with tempfile.TemporaryDirectory(prefix="readiness-") as temp:

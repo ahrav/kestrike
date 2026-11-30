@@ -888,8 +888,9 @@ leaves the record unconfirmed with
 `the game-day judge's exit <code> contradicts its record's verdict <verdict>`.
 At exit 2 it passes on the tool's refusal from the first line of standard error
 that starts with `gameday-judge: ` to the end: a name the refusal quotes can
-hold a line feed, and the tool writes its refusal and nothing else there, so
-no name moves the place where the refusal starts. Either seal refusal reads MISSING; a record that differs
+hold a line feed, and the one line the tool writes ahead of that line is the
+usage line of a refused command line, which quotes no name, so no name moves
+the place where the refusal starts. Either seal refusal reads MISSING; a record that differs
 from the rerun's reads FAILED when the rerun reads DISPROVEN and MISSING
 otherwise. Absent evidence, or evidence the game-day judge refuses, leaves a
 HELD record UNVERIFIED with that reason. For every other package `judge` reads
@@ -957,9 +958,12 @@ in a clone may resolve dependencies, as `docs/agents/tools.md` states. It create
 Exit 2 acknowledges no record of this run, and an entry at FILE after it is
 no judged record: one that stood before the run, one another writer made
 during it (the message says it appeared), or this run's record whose removal
-after a failed directory sync is not known to be durable (the message says it
-may stand). These statements assume a local file system with POSIX file and
-directory sync. A staging run, the
+after a failed directory sync is not known to be durable, or whose link
+returned an error that the tool could not read from the two names (in both
+the message says it may stand). These statements assume a local file system
+with POSIX file and directory sync: the look behind a link error tells the two
+names apart by device and inode number and reads an absent name as the
+directory serves it. A staging run, the
 simulated rehearsal and the stop controller write the one layout below; every
 file is a regular file of at most 64 MiB holding JSON or JSON lines with
 exactly the keys listed, and a time is seconds on the clock `package.json`
@@ -1051,7 +1055,8 @@ directory, synced, then linked to FILE's name, which fails where an entry
 stands there, and the directory synced. Behind an error of that link the tool
 reads both names once in the directory it holds open, with no link followed:
 where both are one file the link was made and the publication goes on; where
-FILE's name is absent the run ends with the error's line; where another file
+FILE's name is absent the run ends with the error's line, which for the error
+"the name exists" is the line of an entry that appeared; where another file
 stands there it is left as it stands, and the run ends with the line of an
 entry that appeared. Three arguments serve
 `scripts/readiness.py`, which starts the tool for its rerun, and change
@@ -1390,7 +1395,9 @@ directory lies inside DIR; and a failed write. The record's directory is opened 
 the kernel resolves the path given (a missing or non-directory component before `..` is refused), and every check and
 entry acts on that descriptor: the containment check on the directory it names, then a new file created there with
 the mode an ordinary create gets (the umask or the directory's default ACL), synced, linked to FILE's name (which fails
-if an entry appeared there) and the directory synced. When that sync fails the record is removed and the directory
+if an entry appeared there) and the directory synced. Behind an error of that link the judge reads both names once on
+the descriptor, with no link followed: both one file is a link that was made, and the publication goes on to the
+directory sync; a read that fails exits 2 naming the record that may stand. When that sync fails the record is removed and the directory
 synced again; when the removal or that sync fails too, the judge exits 2 naming the record that may stand, which is no
 judged record. A failed close of the directory after these steps leaves the outcome, and a standard error that cannot
 be written leaves exit 2. The descriptor keeps the record in the directory that was checked; it does not stop another
