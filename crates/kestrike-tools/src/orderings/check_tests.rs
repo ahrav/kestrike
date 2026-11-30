@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
@@ -6171,4 +6172,218 @@ fn a_module_named_with_a_lone_surrogate_is_one_nothing_declares() {
         Some(TREE.to_owned())
     );
     assert_eq!(lookup(&named(&[&surrogate, &inline])), None);
+}
+
+const LONE: &str = "a carriage return with no line feed behind it";
+
+#[test]
+fn a_rust_source_with_a_lone_carriage_return_is_refused_once_beside_its_crlf_control() {
+    let line_of = |path: &str, marker: &str| {
+        let before = committed(path);
+        let before = before.split(marker).next().expect("the marker stands");
+        before.matches('\n').count() + 1
+    };
+    let declaration = "\nmod fill;\n";
+    let at = line_of(FILL, ANCHOR);
+    let before = |planted: &str| source(FILL, ANCHOR, &format!("{planted}{ANCHOR}"));
+    let rows: [(&str, &str, String, usize); 5] = [
+        (
+            "a line comment's tail that reads as a live attribute",
+            FILL,
+            before("// note\r#[cfg(test)]\n"),
+            at,
+        ),
+        (
+            "a commented fence that reads as a site",
+            FILL,
+            before("// note\rfence(Ordering::SeqCst);\n"),
+            at,
+        ),
+        (
+            "between two tokens outside a comment",
+            FILL,
+            before("fn stray()\r{}\n"),
+            at,
+        ),
+        (
+            "the file's last byte",
+            FILL,
+            format!("{}\r", committed(FILL)),
+            committed(FILL).matches('\n').count() + 1,
+        ),
+        (
+            "a module file below the root",
+            STORAGE,
+            source(STORAGE, declaration, &format!("\n// a\rb{declaration}")),
+            line_of(STORAGE, declaration) + 1,
+        ),
+    ];
+    for (label, path, planted, line) in rows {
+        let (report, code) = checked(vec![(path, text(planted.clone()))]);
+        assert_eq!(code, 1, "{label}: {report:?}");
+        let listed = messages_of(&report, "scope file");
+        assert_eq!(listed.len(), items(member(&report, "refusals")).len());
+        assert_eq!(listed[0], format!("{path}:{line}: {LONE}"), "{label}");
+        let unlisted = " is listed and the kernel package includes no production file there";
+        assert!(
+            listed[1..].iter().all(|other| other.ends_with(unlisted)),
+            "{label}: {listed:?}"
+        );
+        assert_eq!(listed.len() > 1, path == STORAGE, "{label}: {listed:?}");
+        let fed = |end: &str| checked(vec![(path, text(planted.replace('\r', end)))]);
+        assert_eq!(fed("\r\n"), fed("\n"), "{label}'s control");
+    }
+}
+
+#[test]
+fn a_crate_source_with_a_lone_carriage_return_is_refused_where_its_tokens_are_read() {
+    let holder = "crates/kestrike/src/failover/reconcile_tests.rs";
+    let expected = checked(vec![]);
+    assert_eq!(expected.1, 0, "{:?}", expected.0);
+    let lone = |path: &str| format!("{}// a\rb\n", committed(path));
+    for path in [SLOT, holder] {
+        assert_eq!(checked(vec![(path, text(lone(path)))]), expected, "{path}");
+    }
+    let moved = source(
+        STORAGE,
+        "\nmod fill;\n",
+        "\n#[path = \"fill_v2.rs\"]\nmod fill;\n",
+    );
+    let decoy = format!(
+        "{}#[path = \"../storage/fill.rs\"]\nmod decoy;\n",
+        lone(holder)
+    );
+    let naming = |end: &str| {
+        checked(vec![
+            (STORAGE, text(moved.clone())),
+            (holder, text(decoy.replace('\r', end))),
+        ])
+    };
+    let (report, code) = naming("\r");
+    assert_eq!(code, 1, "{report:?}");
+    let line = committed(holder).matches('\n').count() + 1;
+    let listed = messages_of(&report, "scope file");
+    let refusal = format!("{holder}:{line}: {LONE}");
+    assert_eq!(
+        listed.iter().filter(|found| **found == refusal).count(),
+        1,
+        "{listed:?}"
+    );
+    let elsewhere = format!("{FILL} is declared only by a path attribute outside its module files");
+    assert!(!listed.iter().any(|found| found.starts_with(&elsewhere)));
+    let fed = naming("\n");
+    assert!(
+        messages_of(&fed.0, "scope file")
+            .iter()
+            .any(|found| found.starts_with(&elsewhere)),
+        "{:?}",
+        fed.0
+    );
+    assert_eq!(naming("\r\n"), fed);
+    let junk = "crates/kestrike/src/storage/junk.rs";
+    let no_rust = "fn planted() {\u{a0}}\n";
+    let attribute = "#[path = \"junk.rs\"]\nmod junk;\n";
+    let lending = |end: &str| {
+        let lender = format!("{}{attribute}", lone(holder)).replace('\r', end);
+        checked(vec![(holder, text(lender)), (junk, text(String::new()))])
+    };
+    let (report, code) = lending("\r");
+    assert_eq!(code, 1, "{report:?}");
+    assert_eq!(messages_of(&report, "scope file"), [refusal]);
+    assert_eq!(lending("\n"), expected);
+    assert_eq!(lending("\r\n"), expected);
+    let searching = |end: &str| {
+        let module = format!("\n// a\rb\n{attribute}mod fill;\n").replace('\r', end);
+        let (report, _) = checked(vec![
+            (STORAGE, text(source(STORAGE, "\nmod fill;\n", &module))),
+            (junk, text(no_rust.to_owned())),
+        ]);
+        messages_of(&report, "scope file")
+            .iter()
+            .filter(|found| found.starts_with(junk))
+            .count()
+    };
+    assert_eq!(
+        [searching("\r"), searching("\n"), searching("\r\n")],
+        [0, 1, 1]
+    );
+}
+
+#[test]
+fn a_path_holder_lends_the_name_its_bytes_hold_where_its_path_holds_a_lone_carriage_return() {
+    let holder = "crates/kestrike/src/failover/reconcile_tests.rs";
+    let expected = checked(vec![]);
+    assert_eq!(expected.1, 0, "{:?}", expected.0);
+    let file = |end: &str| format!("crates/kestrike/src/storage/ju{end}nk.rs");
+    let lending = |end: &str, standing: &str| {
+        let lender = format!(
+            "{}#[path = \"ju{end}nk.rs\"]\nmod junk;\n",
+            committed(holder)
+        );
+        let standing = file(standing);
+        let read = reader(vec![
+            (holder, text(lender)),
+            (&standing, text(String::new())),
+        ]);
+        let asked = RefCell::new(BTreeSet::new());
+        let recording = |path: &str| {
+            asked.borrow_mut().insert(path.to_owned());
+            read(path)
+        };
+        let found = check(&recording, &top(), &top(), EXTERNAL, &package_sources);
+        (found, asked.into_inner())
+    };
+    let (found, asked) = lending("\r", "\n");
+    assert_eq!(found, expected);
+    assert!(!asked.contains(&file("\n")), "{asked:?}");
+    let ((report, code), _) = lending("\r", "\r");
+    assert_eq!(code, 1, "{report:?}");
+    let line = committed(holder).matches('\n').count() + 1;
+    assert_eq!(
+        messages_of(&report, "scope file"),
+        [format!("{holder}:{line}: {LONE}")]
+    );
+    for end in ["\r\n", "\n"] {
+        let (found, asked) = lending(end, "\n");
+        assert_eq!(found, expected, "{end:?}");
+        assert!(asked.contains(&file("\n")), "{end:?}: {asked:?}");
+    }
+}
+
+#[test]
+fn a_file_with_crlf_line_ends_and_a_record_with_any_line_ends_read_as_the_committed_tree() {
+    let expected = checked(vec![]);
+    assert_eq!(expected.1, 0, "{:?}", expected.0);
+    for path in [FILL, STORAGE, TREE, LIB, SLOT] {
+        let fed = committed(path).replace('\n', "\r\n");
+        assert_eq!(checked(vec![(path, text(fed))]), expected, "{path}");
+    }
+    for end in ["\r\n", "\r"] {
+        let fed = committed(CATALOG).replace('\n', end);
+        assert_eq!(checked(vec![(CATALOG, text(fed))]), expected, "{end:?}");
+    }
+    let split = |end: &str| {
+        let attribute = format!("\n#[path = \"fill{end}.rs\"]\nmod fill;\n");
+        checked(vec![(
+            STORAGE,
+            text(source(STORAGE, "\nmod fill;\n", &attribute)),
+        )])
+    };
+    let fed = split("\n");
+    let listed = messages_of(&fed.0, "scope file");
+    assert!(
+        listed.iter().any(|found| found.contains("fill\\n.rs")),
+        "{listed:?}"
+    );
+    assert_eq!(split("\r\n"), fed);
+    let broken = |end: &str| checked(vec![(CATALOG, text(format!("{{{end}{end}]")))]);
+    let (report, code) = broken("\n");
+    assert_eq!(code, 2, "{report:?}");
+    assert!(
+        matches!(member(&report, "error"), Value::String(error) if error.to_string().ends_with(" at byte 3")),
+        "{report:?}"
+    );
+    for end in ["\r\n", "\r"] {
+        assert_eq!(broken(end), (report.clone(), code), "{end:?}");
+    }
 }

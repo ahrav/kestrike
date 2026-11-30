@@ -1,5 +1,6 @@
 //! The rules over the warm-recovery measurement records.
 
+mod binding;
 mod bound;
 mod calibration;
 mod campaign;
@@ -47,6 +48,7 @@ mod verdict;
 mod vocabulary;
 
 pub use crate::hit_gate::{Kind, Refusal};
+pub use binding::{demote, hit_gate};
 pub use bound::{
     Control, Sets, Stratum, aa_control, bound_entries, decide, inputs, member_bound, member_keys,
     outcome_keys, timed,
