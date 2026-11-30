@@ -25,10 +25,9 @@
 //! a link that a user other than the real user and root owns in a directory its group or every user can
 //! write. In a directory writable only by its owner, the directory owner's trust extends to links in that directory.
 //! The tool checks each entry's ownership using the UID that `stat` reports for the entry.
-//! On Linux, [`walked`] opens each entry of the path once and reads its status, its mount id, its
-//! filesystem and a link's text through that descriptor. [`walked`] holds every descriptor until
-//! it has read [`MOUNTS`]: a held descriptor keeps its mount, so a mount id that the listing
-//! holds names the mount the entry was opened on.
+//! On Linux, [`finish_walk`] opens each entry of the path once and reads its status, its mount id, its
+//! filesystem and a link's text through that descriptor. [`finish_walk`] holds each descriptor
+//! through the read of [`MOUNTS`], so the kernel keeps each mount id allocated through the read.
 //! [`foreign_entry`] tests the owner of each entry along the path, the filesystem root included.
 //! A link passes the owner test when the tool's real user or root owns it, and when the directory that holds it gives its group and other users no write access.
 //! A path directory passes the owner test if its owner UID matches the tool's real UID or if both the directory and [`OVERFLOW`] report owner UID 0. Root in the initial namespace owns [`OVERFLOW`].
@@ -84,7 +83,7 @@ use std::thread;
 use crate::environ::Environ;
 use crate::git::{self, GitError};
 use crate::hook::{Check, LAUNCHER, TOOLS_TARGET, argument, short};
-use crate::ownership::{self, Opened, SHARED, TOOLCHAIN_FILES, ignored, real_uid, status};
+use crate::ownership::{self, Opened, SHARED, TOOLCHAIN_FILES, ignored, real_uid};
 use crate::text::{Text, strip_str};
 
 use super::cancel::{self, Unwaited};
@@ -111,8 +110,11 @@ const CONFIGURATION_LIMIT: u64 = 1 << 20;
 /// or remove the entry.
 const STICKY: u32 = 0o1000;
 
-/// [`walked`] follows Linux's limit of 40 symbolic links per path resolution.
+/// [`finish_walk`] follows Linux's limit of 40 symbolic links per path resolution.
 const MAX_LINKS: usize = 40;
+
+#[cfg(target_os = "linux")]
+const LINK_TEXT_LIMIT: usize = 65_536;
 
 /// The kernel refuses a path of `PATH_MAX` bytes or more with `ENAMETOOLONG`.
 const PATH_LIMIT: usize = libc::PATH_MAX.unsigned_abs() as usize;
@@ -135,7 +137,7 @@ const MOUNTS: &str = "self/mountinfo";
 
 const MOUNTS_LIMIT: u64 = 1 << 22;
 
-/// [`walked`] holds at most `HELD` entries of one path open at once.
+/// [`finish_walk`] holds at most `HELD` entries of one path open at once.
 const HELD: usize = 256;
 
 /// The kernel reserves `u32::MAX` as the invalid user id.
@@ -1058,7 +1060,7 @@ fn pinned(_: &Path) -> Option<File> {
 }
 
 #[cfg(target_os = "linux")]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Open {
     Directory,
     Probe,
@@ -1080,12 +1082,12 @@ fn opened(dir: Option<BorrowedFd<'_>>, name: &CStr, open: Open) -> io::Result<Ow
     // SAFETY: `name` is NUL-terminated and outlives the call, and a descriptor in `dir` is open
     // for its borrow. Each flag set opens an existing entry, so `openat` takes only `dirfd`,
     // `path`, and `flags`.
-    let opened = unsafe { libc::openat(dir, name.as_ptr(), flags) };
-    if opened < 0 {
+    let fd = unsafe { libc::openat(dir, name.as_ptr(), flags) };
+    if fd < 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: a return of 0 or more is a new descriptor that this call alone owns.
-    Ok(unsafe { OwnedFd::from_raw_fd(opened) })
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 #[cfg(target_os = "linux")]
@@ -1100,13 +1102,23 @@ fn open_at(dir: &File, name: &str, open: Open) -> Option<File> {
 /// truncated text produce the same count.
 #[cfg(target_os = "linux")]
 fn link_text(dir: BorrowedFd<'_>, name: &CStr, limit: usize) -> io::Result<Vec<u8>> {
+    link_bytes(limit, |text| {
+        let (to, size) = (text.as_mut_ptr().cast(), text.len());
+        // SAFETY: `name` is NUL-terminated and outlives the call, `dir` is open for its borrow, and
+        // `to` is writable for `size` bytes.
+        let read = unsafe { libc::readlinkat(dir.as_raw_fd(), name.as_ptr(), to, size) };
+        usize::try_from(read).map_err(|_| io::Error::last_os_error())
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn link_bytes(
+    limit: usize,
+    read: impl FnOnce(&mut [u8]) -> io::Result<usize>,
+) -> io::Result<Vec<u8>> {
     let mut text = vec![0u8; limit];
-    let (to, size) = (text.as_mut_ptr().cast(), text.len());
-    // SAFETY: `name` is NUL-terminated and outlives the call, `dir` is open for its borrow, and
-    // `to` is writable for `size` bytes.
-    let read = unsafe { libc::readlinkat(dir.as_raw_fd(), name.as_ptr(), to, size) };
-    let read = usize::try_from(read).map_err(|_| io::Error::last_os_error())?;
-    if read >= size {
+    let read = read(&mut text)?;
+    if read >= limit {
         return Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG));
     }
     text.truncate(read);
@@ -1182,8 +1194,6 @@ fn procfs(read: libc::c_int, found: libc::statfs) -> io::Result<bool> {
 
 #[cfg(target_os = "linux")]
 fn filesystem(file: &File) -> io::Result<bool> {
-    use std::os::fd::AsRawFd;
-
     let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
     // SAFETY: `found` is writable for one `statfs`, and the descriptor is open for the borrow of `file`.
     let read = unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) };
@@ -1214,42 +1224,67 @@ pub(super) fn linked(on_procfs: &[io::Result<bool>; 2]) -> Option<Exposure> {
     }
 }
 
-/// `mount_id` returns the id of the mount that the descriptor `held` stands on, or `None` when
-/// the kernel reports none, as Linux before 5.8 does, and when `statx` fails with `ENOSYS`.
-///
-/// # Errors
-///
-/// `statx` fails with an error other than `ENOSYS`.
 #[cfg(target_os = "linux")]
 fn mount_id(held: BorrowedFd<'_>) -> io::Result<Option<u64>> {
-    let (flags, mask) = (libc::AT_EMPTY_PATH, libc::STATX_MNT_ID);
+    mount_id_with(|name, flags, mask| statx(held, name, flags, mask))
+}
+
+/// The mount id is kernel data. `DONT_SYNC` lets FUSE supply cached attributes for this request.
+/// If the mount-ID lookup returns `ENOSYS`, `mount_id_with` probes syscall availability with a null path.
+#[cfg(target_os = "linux")]
+fn mount_id_with(
+    mut query: impl FnMut(Option<&CStr>, libc::c_int, libc::c_uint) -> io::Result<libc::statx>,
+) -> io::Result<Option<u64>> {
+    let flags = libc::AT_EMPTY_PATH | libc::AT_STATX_DONT_SYNC;
+    match query(Some(c""), flags, libc::STATX_MNT_ID) {
+        Ok(found) => Ok((found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found.stx_mnt_id)),
+        Err(error) if error.raw_os_error() == Some(libc::ENOSYS) => {
+            if query(None, 0, 0).is_err_and(|error| error.raw_os_error() == Some(libc::ENOSYS)) {
+                Ok(None)
+            } else {
+                Err(error)
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn statx(
+    held: BorrowedFd<'_>,
+    name: Option<&CStr>,
+    flags: libc::c_int,
+    mask: libc::c_uint,
+) -> io::Result<libc::statx> {
     let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
-    let (held, path, to) = (held.as_raw_fd(), c"".as_ptr(), found.as_mut_ptr());
-    // SAFETY: `path` points at a NUL-terminated string of static lifetime, `held` is open for its
-    // borrow, and `to` is writable for one `statx`.
+    let path = name.map_or(std::ptr::null(), CStr::as_ptr);
+    let to = found.as_mut_ptr();
+    type Word = libc::c_long;
+    // SAFETY: `path` is either null for the availability probe or a borrowed NUL-terminated string.
+    // `held` is open for its borrow, and `to` is writable for one `statx`. The arguments are long
+    // words for musl's `syscall`; the zero sixth word is unused by the kernel's `statx`.
     let read = unsafe {
         libc::syscall(
             libc::SYS_statx,
-            held,
-            path,
-            flags,
-            mask,
-            to,
-            0 as libc::c_long,
+            Word::from(held.as_raw_fd()),
+            path as usize as Word,
+            Word::from(flags),
+            mask as Word,
+            to as usize as Word,
+            0 as Word,
         )
     };
     if read != 0 {
-        let error = io::Error::last_os_error();
-        let absent = error.raw_os_error() == Some(libc::ENOSYS);
-        return if absent { Ok(None) } else { Err(error) };
+        return Err(io::Error::last_os_error());
     }
-    // SAFETY: the zeroed bytes are a valid `statx`, and a call that returned 0 has written the
-    // mask and each field the mask names.
-    let found = unsafe { found.assume_init() };
-    Ok((found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found.stx_mnt_id))
+    // SAFETY: the zeroed bytes are a valid `statx`, and a call that returned 0 wrote the mask and
+    // each field the mask names.
+    Ok(unsafe { found.assume_init() })
 }
 
-/// `remapped` expects `mounts` in [`MOUNTS`] format, including the final newline.
+/// `remapped` expects `mounts` in [`MOUNTS`] format, including the final newline. It uses line
+/// feeds as record boundaries. A filesystem that emits an unescaped line feed followed by a
+/// record-shaped continuation can make that continuation look like a genuine record.
 pub(super) fn remapped(
     mounts: Option<&[u8]>,
     id: u64,
@@ -1303,11 +1338,11 @@ pub(super) fn remapped(
     }
 }
 
-/// The result of [`foreign_entry`]'s walk of a path.
+/// The result of [`finish_walk`] of a path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Walk {
-    /// Every entry passed the walk's checks. The walk read all four fields through its descriptor
-    /// for the resolved directory.
+    /// Every entry passed the walk's checks. All four fields come from its saved status for
+    /// the directory it reached.
     Reached {
         device: u64,
         inode: u64,
@@ -1351,6 +1386,10 @@ pub(super) struct Status {
 }
 
 impl Status {
+    fn identity(self) -> (u64, u64) {
+        (self.device, self.inode)
+    }
+
     fn of(found: &fs::Metadata) -> Self {
         let kind = if found.is_dir() {
             Kind::Directory
@@ -1369,9 +1408,9 @@ impl Status {
     }
 }
 
-/// The reads [`walked`] makes of the entries on a path. `Held` keeps one entry open, and each
-/// read after `open` takes the `Held` value, so the status, the mount id, the filesystem and the
-/// link text of an entry all come from the object that `open` returned.
+/// Each read takes the entry token returned by `open`. The Linux backend holds all entry data
+/// to the object named by that token's descriptor. The path backend uses saved status and
+/// resolves link text by name.
 pub(super) trait Entries {
     type Held;
 
@@ -1385,14 +1424,13 @@ pub(super) trait Entries {
     /// reports none.
     fn mount(&self, held: &Self::Held) -> io::Result<Option<u64>>;
 
-    /// `filesystems` returns whether `holder` stands on procfs, then whether `link` does.
-    fn filesystems(&self, holder: &Self::Held, link: &Self::Held) -> [io::Result<bool>; 2];
+    fn procfs(&self, entry: &Self::Held) -> io::Result<bool>;
 
     /// `target` returns the text of the link `link`.
     fn target(&self, link: &Self::Held) -> io::Result<PathBuf>;
 }
 
-/// The host's file system as [`walked`] reads it.
+#[cfg(target_os = "linux")]
 pub(super) struct Kernel;
 
 #[cfg(target_os = "linux")]
@@ -1404,13 +1442,7 @@ impl Entries for Kernel {
     fn open(&self, above: Option<&File>, name: &OsStr) -> io::Result<File> {
         let name = CString::new(name.as_bytes())?;
         let above = above.map(File::as_fd);
-        let held = match opened(above, &name, Open::Directory) {
-            Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
-                opened(above, &name, Open::Probe)
-            }
-            held => held,
-        };
-        held.map(File::from)
+        directory_or_entry(|kind| opened(above, &name, kind)).map(File::from)
     }
 
     fn status(&self, held: &File) -> io::Result<Status> {
@@ -1421,49 +1453,63 @@ impl Entries for Kernel {
         mount_id(held.as_fd())
     }
 
-    fn filesystems(&self, holder: &File, link: &File) -> [io::Result<bool>; 2] {
-        [filesystem(holder), filesystem(link)]
+    fn procfs(&self, entry: &File) -> io::Result<bool> {
+        filesystem(entry)
     }
 
     fn target(&self, link: &File) -> io::Result<PathBuf> {
-        let text = link_text(link.as_fd(), c"", PATH_LIMIT)?;
+        let text = link_text(link.as_fd(), c"", LINK_TEXT_LIMIT + 1)?;
         Ok(PathBuf::from(OsString::from_vec(text)))
     }
 }
 
-/// `Held` is the entry's path, and each read names the entry by that path. `mount` returns
-/// `None`, so [`walked`] applies neither mount rule.
-#[cfg(not(target_os = "linux"))]
-impl Entries for Kernel {
-    type Held = PathBuf;
+#[cfg(target_os = "linux")]
+fn directory_or_entry<T>(mut open: impl FnMut(Open) -> io::Result<T>) -> io::Result<T> {
+    match open(Open::Directory) {
+        Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => open(Open::Probe),
+        opened => opened,
+    }
+}
 
-    fn open(&self, above: Option<&PathBuf>, name: &OsStr) -> io::Result<PathBuf> {
-        let mut path = above.map_or_else(|| PathBuf::from(name), |above| above.join(name));
-        fs::symlink_metadata(&path)?;
+#[cfg(not(target_os = "linux"))]
+use ByPath as Kernel;
+
+/// The path backend saves each lookup's status for the walk and reads link targets by name.
+#[cfg(any(test, not(target_os = "linux")))]
+struct ByPath;
+
+#[cfg(any(test, not(target_os = "linux")))]
+impl Entries for ByPath {
+    type Held = (PathBuf, Status);
+
+    fn open(&self, above: Option<&Self::Held>, name: &OsStr) -> io::Result<Self::Held> {
+        let mut path = above.map_or_else(|| PathBuf::from(name), |above| above.0.join(name));
+        let found = Status::of(&fs::symlink_metadata(&path)?);
         if name == ".." {
             path.pop();
             path.pop();
         }
-        Ok(path)
+        Ok((path, found))
     }
 
-    fn status(&self, held: &PathBuf) -> io::Result<Status> {
-        fs::symlink_metadata(held).map(|found| Status::of(&found))
+    fn status(&self, held: &Self::Held) -> io::Result<Status> {
+        Ok(held.1)
     }
 
-    fn mount(&self, _: &PathBuf) -> io::Result<Option<u64>> {
+    fn mount(&self, _: &Self::Held) -> io::Result<Option<u64>> {
         Ok(None)
     }
 
-    fn filesystems(&self, _: &PathBuf, _: &PathBuf) -> [io::Result<bool>; 2] {
-        [Ok(false), Ok(false)]
+    fn procfs(&self, _: &Self::Held) -> io::Result<bool> {
+        Ok(false)
     }
 
-    fn target(&self, link: &PathBuf) -> io::Result<PathBuf> {
-        fs::read_link(link)
+    fn target(&self, link: &Self::Held) -> io::Result<PathBuf> {
+        fs::read_link(&link.0)
     }
 }
 
+#[cfg(test)]
 pub(super) fn foreign_entry(
     trusted: Option<&Path>,
     path: &Path,
@@ -1474,30 +1520,7 @@ pub(super) fn foreign_entry(
     walked(trusted, path, user, mapping, &Kernel, listing)
 }
 
-/// `walked` resolves the absolute `path` from the root. It opens each name through the entry it
-/// holds for the directory above and follows each link through the text of the link it holds.
-/// A name that `walked` looks up a second time in one directory resolves to the entry it holds
-/// for that name. For `..`, `walked` opens `..` in the directory it stands in and steps to the
-/// entry it holds for the directory above when the device and the inode of the two are equal;
-/// `/..` stays `/`.
-/// `walked` judges each link with [`planted`] and each directory, `/` and the last one included,
-/// with [`barred`]. Before it looks up a name other than `..` in a directory, it judges that
-/// directory's mode with [`writable`]. It tests each link's two filesystems with [`linked`].
-/// `walked` calls `listing` for the bytes of [`MOUNTS`] after its last open and before it drops
-/// an entry, and checks recorded mount ids against those bytes until [`remapped`] reports an
-/// exposure or the ids run out: a held entry keeps its mount, so the kernel gives that mount's
-/// id to no other mount before the read. A refusal by [`remapped`] outranks the walk's other
-/// results.
-/// `walked` accepts `trusted` and each ancestor of `trusted`.
-/// `walked` holds one entry for `/`, for each name it looks up in a directory and for each `..`
-/// it opens, [`HELD`] at most, and drops them all when it returns.
-///
-/// # Errors
-///
-/// [`Unusable::Fault`] for a relative `path`, for an open or a status error other than an absent
-/// path's, for a link that cannot be read, for a mount error other than `EPERM` and `EACCES`,
-/// for a `..` whose device or inode differs from the held directory above, and for a path that
-/// needs more than [`HELD`] entries.
+#[cfg(test)]
 pub(super) fn walked<E: Entries>(
     trusted: Option<&Path>,
     path: &Path,
@@ -1506,11 +1529,54 @@ pub(super) fn walked<E: Entries>(
     entries: &E,
     listing: impl FnOnce() -> Option<Vec<u8>>,
 ) -> Result<Walk, Unusable> {
+    finish_walk(
+        trusted,
+        path,
+        user,
+        mapping,
+        entries,
+        (None, listing, |walk, _| walk),
+    )
+}
+
+/// `finish_walk` resolves the absolute `path` from the root. On Linux it opens each name through the entry it
+/// holds for the directory above and follows each link through the text of the link it holds.
+/// A name that `finish_walk` looks up a second time in one directory resolves to the entry it holds
+/// for that name. For `..`, `finish_walk` opens `..` in the directory it stands in and steps to the
+/// entry it holds for the directory above when their device, inode and any two reported mount IDs match;
+/// `/..` stays `/`.
+/// `finish_walk` judges each link with [`planted`] and each directory, `/` and the last one included,
+/// with [`barred`]. Before it looks up a name other than `..` in a directory, it judges that
+/// directory's mode with [`writable`]. It tests each link's two filesystems with [`linked`].
+/// The early listing can refuse a known FUSE or ID-mapped mount before the walk descends into it.
+/// `finish_walk` calls `listing` after the last open, while the walk holds all its entries. Their
+/// mount IDs stay allocated through this read. The final read governs every pass and any mount
+/// refusal still pending after the early check.
+/// `finish_walk` accepts `trusted` and each ancestor of `trusted`.
+/// `finish_walk` holds one entry for `/`, for each name it looks up in a directory and for each `..`
+/// it opens, [`HELD`] at most, and drops them all after the final judgment.
+///
+/// # Errors
+///
+/// [`Unusable::Fault`] for a relative `path`, for an open or a status error other than an absent
+/// path's, for a link that cannot be read, for a mount error other than `EPERM` and `EACCES`,
+/// for a `..` whose identity differs from the held directory above, and for a path that
+/// needs more than [`HELD`] entries.
+fn finish_walk<E: Entries, T>(
+    trusted: Option<&Path>,
+    path: &Path,
+    user: u32,
+    mapping: Mapping,
+    entries: &E,
+    (early, listing, finish): (
+        Option<&[u8]>,
+        impl FnOnce() -> Option<Vec<u8>>,
+        impl FnOnce(Result<Walk, Unusable>, Option<u64>) -> T,
+    ),
+) -> T {
     if !path.is_absolute() {
-        return Err(Unusable::Fault(format!(
-            "{}: the walk takes an absolute path",
-            shown(path)
-        )));
+        let error = Unusable::Fault(format!("{}: the walk takes an absolute path", shown(path)));
+        return finish(Err(error), None);
     }
     let mut walker = Walker {
         entries,
@@ -1521,29 +1587,35 @@ pub(super) fn walked<E: Entries>(
         failed_status: None,
         seen: HashMap::new(),
         mounts: Vec::new(),
+        leaf_mount: None,
+        early,
+        stopped_on_mount: false,
     };
-    let end = match walker.stepped(path) {
-        Ok(reached) => Ok(reached),
-        Err(end) => end,
-    };
+    let end = walker.stepped(path).or_else(|end| end);
     let listed = listing();
     let refused = walker.mounts.iter().find_map(|(id, at)| {
         remapped(listed.as_deref(), *id, user, mapping)
             .map(|exposure| Walk::Foreign(at.clone(), exposure))
     });
+    let answer = if walker.stopped_on_mount {
+        end
+    } else {
+        refused.map_or(end, Ok)
+    };
+    let result = finish(answer, walker.leaf_mount);
     drop(walker);
-    refused.map_or(end, Ok)
+    result
 }
 
 /// How a walk ends before its last name.
 type End = Result<Walk, Unusable>;
 
 fn names(path: &Path) -> Vec<OsString> {
-    let stepped =
+    let looked_up =
         |name: &Component<'_>| matches!(name, Component::ParentDir | Component::Normal(_));
     let mut names: Vec<_> = path
         .components()
-        .filter(stepped)
+        .filter(looked_up)
         .map(|name| name.as_os_str().to_owned())
         .collect();
     names.reverse();
@@ -1553,6 +1625,7 @@ fn names(path: &Path) -> Vec<OsString> {
 struct Hold<H> {
     held: H,
     found: Status,
+    mount: Option<u64>,
 }
 
 struct Walker<'a, E: Entries> {
@@ -1569,6 +1642,9 @@ struct Walker<'a, E: Entries> {
     /// Each mount id read for an entry that `trusted` leaves to the walk's checks, beside the
     /// first such entry's path.
     mounts: Vec<(u64, PathBuf)>,
+    leaf_mount: Option<u64>,
+    early: Option<&'a [u8]>,
+    stopped_on_mount: bool,
 }
 
 impl<E: Entries> Walker<'_, E> {
@@ -1583,6 +1659,7 @@ impl<E: Entries> Walker<'_, E> {
         above: Option<usize>,
         name: &OsStr,
         at: &Path,
+        mounted_at: &Path,
     ) -> Result<(usize, bool), End> {
         let key = above.map(|above| (above, name.to_owned()));
         if let Some(entry) = key.as_ref().and_then(|key| self.seen.get(key)) {
@@ -1591,8 +1668,8 @@ impl<E: Entries> Walker<'_, E> {
         let fault = |error: io::Error| Err(Unusable::Fault(format!("{}: {error}", shown(at))));
         if self.holds.len() >= HELD {
             return Err(Err(Unusable::Fault(format!(
-                "{}: the scratch path leads through more than {HELD} entries, the most the tool \
-                 holds open at once; set TMPDIR to a directory on a shorter path",
+                "{}: the scratch path leads through more than {HELD} entries, the most one walk \
+                 holds; set TMPDIR to a directory on a shorter path",
                 shown(at)
             ))));
         }
@@ -1611,17 +1688,20 @@ impl<E: Entries> Walker<'_, E> {
                 return Err(fault(error));
             }
         };
-        self.holds.push(Hold { held, found });
+        self.holds.push(Hold {
+            held,
+            found,
+            mount: None,
+        });
         let entry = self.holds.len() - 1;
         if let Some(key) = key {
             self.seen.insert(key, entry);
         }
+        self.record_mount(entry, mounted_at)?;
         Ok((entry, true))
     }
 
-    /// `placed` reads the mount id of the entry at `entry` and records a new id beside `at`
-    /// unless `trusted` covers `at`.
-    fn placed(&mut self, entry: usize, at: &Path) -> Result<(), End> {
+    fn record_mount(&mut self, entry: usize, at: &Path) -> Result<(), End> {
         let id = match self.entries.mount(&self.holds[entry].held) {
             Ok(id) => id,
             Err(error) => match error.raw_os_error() {
@@ -1631,11 +1711,18 @@ impl<E: Entries> Walker<'_, E> {
                 _ => return Err(Err(Unusable::Fault(format!("{}: {error}", shown(at))))),
             },
         };
+        self.holds[entry].mount = id;
         if let Some(id) = id
             && !self.covered(at)
             && !self.mounts.iter().any(|(known, _)| *known == id)
         {
             self.mounts.push((id, at.to_path_buf()));
+            if let Some(exposure) = remapped(self.early, id, self.user, self.mapping)
+                && exposure != Exposure::Unlisted
+            {
+                self.stopped_on_mount = true;
+                return Err(Ok(Walk::Foreign(at.to_path_buf(), exposure)));
+            }
         }
         Ok(())
     }
@@ -1646,8 +1733,7 @@ impl<E: Entries> Walker<'_, E> {
     fn stepped(&mut self, path: &Path) -> Result<Walk, End> {
         let top = Path::new("/");
         let mut at = top.to_path_buf();
-        let (root, _) = self.hold(None, top.as_os_str(), &at)?;
-        self.placed(root, &at)?;
+        let (root, _) = self.hold(None, top.as_os_str(), &at, &at)?;
         let owner = self.holds[root].found.owner;
         if !self.covered(&at) && barred(owner, 0, self.user, self.mapping) {
             return Err(Ok(Walk::Foreign(at, Exposure::Planted)));
@@ -1659,43 +1745,41 @@ impl<E: Entries> Walker<'_, E> {
             let here = chain[chain.len() - 1];
             let holder = self.holds[here].found;
             if name == ".." {
-                at.push(&name);
-                let (entry, fresh) = self.hold(Some(here), &name, &at)?;
+                let parent_at = at.parent().unwrap_or(top);
+                let (entry, fresh) = self.hold(Some(here), &name, &at.join(&name), parent_at)?;
                 at.pop();
-                at.pop();
+                let parent_index = chain.len().saturating_sub(2);
                 if fresh {
-                    self.placed(entry, &at)?;
-                    let above = self.holds[chain[chain.len().saturating_sub(2)]].found;
-                    let found = self.holds[entry].found;
-                    if (found.device, found.inode) != (above.device, above.inode) {
+                    let above = &self.holds[chain[parent_index]];
+                    let reached = &self.holds[entry];
+                    let changed_mount =
+                        matches!((reached.mount, above.mount), (Some(a), Some(b)) if a != b);
+                    if reached.found.identity() != above.found.identity() || changed_mount {
                         return Err(Err(Unusable::Fault(format!(
                             "{}: the entry changed while it was read",
                             shown(&at)
                         ))));
                     }
                 }
-                chain.truncate(chain.len().max(2) - 1);
+                chain.truncate(parent_index + 1);
                 continue;
             }
             if writable(holder.mode) {
                 return Err(Ok(Walk::Foreign(at, Exposure::Writable)));
             }
             at.push(&name);
-            let (entry, fresh) = self.hold(Some(here), &name, &at)?;
-            if fresh {
-                self.placed(entry, &at)?;
-            }
+            let (entry, fresh) = self.hold(Some(here), &name, &at, &at)?;
             let found = self.holds[entry].found;
             let judged = fresh && !self.covered(&at);
             match found.kind {
                 Kind::Link => {
-                    let exposure = judged.then(|| {
-                        let (holder, link) = (&self.holds[here].held, &self.holds[entry].held);
-                        linked(&self.entries.filesystems(holder, link))
+                    let probed = judged.then(|| {
+                        let (directory, link) = (&self.holds[here].held, &self.holds[entry].held);
+                        linked(&[self.entries.procfs(directory), self.entries.procfs(link)])
                     });
-                    let planted =
+                    let foreign =
                         judged && planted(found.owner, holder.mode, self.user, self.mapping);
-                    let exposure = exposure.flatten().or(planted.then_some(Exposure::Linked));
+                    let exposure = probed.flatten().or(foreign.then_some(Exposure::Linked));
                     if let Some(exposure) = exposure {
                         return Err(Ok(Walk::Foreign(at, exposure)));
                     }
@@ -1730,7 +1814,9 @@ impl<E: Entries> Walker<'_, E> {
                 Kind::Other => return Err(Ok(Walk::Missing(at, Gap::Other))),
             }
         }
-        let found = self.holds[chain[chain.len() - 1]].found;
+        let leaf = &self.holds[chain[chain.len() - 1]];
+        self.leaf_mount = leaf.mount;
+        let found = leaf.found;
         Ok(Walk::Reached {
             device: found.device,
             inode: found.inode,
@@ -1744,7 +1830,7 @@ impl<E: Entries> Walker<'_, E> {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Unusable {
     /// The scratch parent `parent` is refused for `at`: itself, by [`exposed`], a directory its path is
-    /// reached through, by [`writable`], or a link or a directory on the way, by [`foreign_entry`].
+    /// reached through, by [`writable`], or a link or a directory on the way, by [`finish_walk`].
     /// `pre-push: <sentence>` names both and the cause, and the exit is 2.
     Exposed {
         parent: PathBuf,
@@ -2112,7 +2198,21 @@ pub(super) fn checked_under(
             root,
         }));
     }
-    checked_with(kernel(under(top)), trusted, chosen)
+    let open = under(top);
+    let listing = std::cell::RefCell::new(open(MOUNTS).filter(on_procfs));
+    let first = std::cell::Cell::new(true);
+    let file = kernel(open);
+    checked_with(
+        |name, limit| {
+            if name == MOUNTS && !first.replace(false) {
+                content(listing.borrow_mut().take()?, limit)
+            } else {
+                file(name, limit)
+            }
+        },
+        trusted,
+        chosen,
+    )
 }
 
 fn unread(chosen: &OsStr, refusal: impl FnOnce(PathBuf) -> Unusable) -> Unusable {
@@ -2134,7 +2234,7 @@ fn bounded(chosen: &OsStr) -> Result<PathBuf, Unusable> {
 }
 
 /// `checked_with` reads [`OVERFLOW`] and [`MAP`] through `file` and judges `chosen` by
-/// [`Reading::owners`], handing [`judged`] a reader of [`MOUNTS`] through `file`. When
+/// [`Reading::owners`], reading [`MOUNTS`] through `file` before and after the walk. When
 /// [`Reading::blind`] holds, `checked_with` reports [`Unusable::Blind`]. Cancellation and failure
 /// to resolve `chosen` to an absolute path take precedence over that report.
 pub(super) fn checked_with(
@@ -2148,22 +2248,10 @@ pub(super) fn checked_with(
         return Err(unread(chosen, |parent| Unusable::Blind { parent }));
     }
     let listing = || file(MOUNTS, MOUNTS_LIMIT).map(|(mounts, _)| mounts);
-    judged(trusted, chosen, user, reading.owners(), listing)
+    judged_with_listings(trusted, chosen, user, reading.owners(), listing, listing)
 }
 
-/// `judged` makes `chosen` absolute against the working directory and reads, for the real user `user`
-/// and `mapping`,
-/// the status of each directory in which that path looks a name up, from the root down and through the
-/// links along the path, and the owner of each entry [`foreign_entry`] tests.
-///
-/// # Errors
-///
-/// [`Unusable::Cancelled`] where a signal is recorded once the statuses are read, whatever the reads
-/// gave; else [`Unusable::Exposed`] for the first directory above the path that is [`writable`], for the
-/// entry [`foreign_entry`] returns, or for the path itself where [`exposed`] refuses it, and
-/// [`Unusable::Fault`] where the working directory cannot be read, for each fault of [`walked`], and
-/// when `stat` of the path fails, finds the path absent, finds a non-directory, or reports another
-/// device or inode than the directory the walk reached.
+#[cfg(test)]
 pub(super) fn judged(
     trusted: Option<&Path>,
     chosen: &OsStr,
@@ -2171,10 +2259,73 @@ pub(super) fn judged(
     mapping: Mapping,
     listing: impl FnOnce() -> Option<Vec<u8>>,
 ) -> Result<PathBuf, Unusable> {
-    let walk = |parent: &Path| foreign_entry(trusted, parent, user, mapping, listing);
-    judged_by(chosen, user, mapping, walk, status)
+    judged_with_listings(trusted, chosen, user, mapping, || None, listing)
 }
 
+/// Makes `chosen` absolute, walks its entries, and confirms the final directory's identity while
+/// the walked entries are still held. An unresolved path or an absolute path of `PATH_LIMIT`
+/// bytes or more faults before the walk. An indistinct owner map refuses at that point too.
+/// During the walk a lookup can report a missing entry, an exposure or a fault. Final resolution
+/// faults if it fails or names a different directory. Unsafe owner or mode refuses the directory.
+/// A recorded signal takes precedence over all results.
+fn judged_with_listings(
+    trusted: Option<&Path>,
+    chosen: &OsStr,
+    user: u32,
+    mapping: Mapping,
+    early: impl FnOnce() -> Option<Vec<u8>>,
+    listing: impl FnOnce() -> Option<Vec<u8>>,
+) -> Result<PathBuf, Unusable> {
+    judge_absolute(chosen, mapping, |parent| {
+        let early = early();
+        let path = parent.clone();
+        let finish = |walk, mount| judgment(parent, user, mapping, walk, mount, resolved);
+        finish_walk(
+            trusted,
+            &path,
+            user,
+            mapping,
+            &Kernel,
+            (early.as_deref(), listing, finish),
+        )
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn resolved(path: &Path) -> io::Result<Option<(Status, Option<u64>)>> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let flags = libc::O_PATH | libc::O_DIRECTORY;
+    match OpenOptions::new().read(true).custom_flags(flags).open(path) {
+        Ok(file) => Ok(Some((Kernel.status(&file)?, Kernel.mount(&file)?))),
+        Err(error) if ignored(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn resolved(path: &Path) -> io::Result<Option<(Status, Option<u64>)>> {
+    match fs::metadata(path) {
+        Ok(found) => Ok(Some((Status::of(&found), None))),
+        Err(error) if ignored(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn judge_absolute(
+    chosen: &OsStr,
+    mapping: Mapping,
+    judge: impl FnOnce(PathBuf) -> Result<PathBuf, Unusable>,
+) -> Result<PathBuf, Unusable> {
+    let read = bounded(chosen).and_then(|parent| match mapping {
+        Mapping::Indistinct { overflow } => Err(Unusable::Indistinct { parent, overflow }),
+        _ => judge(parent),
+    });
+    cancel::check().map_err(Unusable::Cancelled)?;
+    read
+}
+
+#[cfg(test)]
 pub(super) fn judged_by(
     chosen: &OsStr,
     user: u32,
@@ -2182,46 +2333,56 @@ pub(super) fn judged_by(
     walk: impl FnOnce(&Path) -> Result<Walk, Unusable>,
     status: impl FnOnce(&Path) -> Result<Option<fs::Metadata>, crate::ownership::PathError>,
 ) -> Result<PathBuf, Unusable> {
-    let fault = |error: crate::ownership::PathError| Unusable::Fault(error.to_string());
-    let read = || {
-        let parent = bounded(chosen)?;
-        if let Mapping::Indistinct { overflow } = mapping {
-            return Err(Unusable::Indistinct { parent, overflow });
-        }
-        let (at, exposure) = match walk(&parent)? {
-            Walk::Missing(at, gap) => return Err(Unusable::Missing { parent, at, gap }),
-            Walk::Foreign(at, exposure) => (at, exposure),
-            Walk::Reached {
-                device,
-                inode,
-                owner,
-                mode,
-            } => {
-                let same = status(&parent).map_err(fault)?.is_some_and(|found| {
-                    found.is_dir() && (found.dev(), found.ino()) == (device, inode)
-                });
-                if !same {
-                    return Err(Unusable::Fault(format!(
-                        "{}: the path resolves to another entry than the directory its names \
-                         and links give",
-                        shown(&parent)
-                    )));
-                }
-                match exposed(owner, mode, user, mapping) {
-                    Some(exposure) => (parent.clone(), exposure),
-                    None => return Ok(parent),
-                }
-            }
-        };
-        Err(Unusable::Exposed {
-            parent,
-            at,
-            exposure,
+    judge_absolute(chosen, mapping, |parent| {
+        let walked = walk(&parent);
+        judgment(parent, user, mapping, walked, None, |path| {
+            status(path)
+                .map(|entry| entry.map(|found| (Status::of(&found), None)))
+                .map_err(|error| io::Error::new(error.error().kind(), error.error().to_string()))
         })
+    })
+}
+
+fn judgment(
+    parent: PathBuf,
+    user: u32,
+    mapping: Mapping,
+    walk: Result<Walk, Unusable>,
+    mount: Option<u64>,
+    resolve: impl FnOnce(&Path) -> io::Result<Option<(Status, Option<u64>)>>,
+) -> Result<PathBuf, Unusable> {
+    let (at, exposure) = match walk? {
+        Walk::Missing(at, gap) => return Err(Unusable::Missing { parent, at, gap }),
+        Walk::Foreign(at, exposure) => (at, exposure),
+        Walk::Reached {
+            device,
+            inode,
+            owner,
+            mode,
+        } => {
+            let found = resolve(&parent)
+                .map_err(|error| Unusable::Fault(format!("{}: {error}", shown(&parent))))?;
+            let Some((found, _)) = found.filter(|(found, id)| {
+                found.kind == Kind::Directory && found.identity() == (device, inode) && *id == mount
+            }) else {
+                return Err(Unusable::Fault(format!(
+                    "{}: the path resolves to another entry than the directory its names and links give",
+                    shown(&parent)
+                )));
+            };
+            match exposed(owner, mode, user, mapping)
+                .or_else(|| exposed(found.owner, found.mode, user, mapping))
+            {
+                Some(exposure) => (parent.clone(), exposure),
+                None => return Ok(parent),
+            }
+        }
     };
-    let read = read();
-    cancel::check().map_err(Unusable::Cancelled)?;
-    read
+    Err(Unusable::Exposed {
+        parent,
+        at,
+        exposure,
+    })
 }
 
 /// `scratch` refuses the run where [`parent`] refuses the directory its worktrees go under. The tool

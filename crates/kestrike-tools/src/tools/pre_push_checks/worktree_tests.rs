@@ -31,13 +31,8 @@ pub(crate) fn judged(
 }
 
 pub(crate) fn held(path: &std::path::Path) -> std::io::Result<Held> {
-    let mut held = Kernel.open(None, "/".as_ref())?;
-    for name in path.components() {
-        if let std::path::Component::Normal(name) = name {
-            held = Kernel.open(Some(&held), name)?;
-        }
-    }
-    Ok(held)
+    assert!(path.is_absolute());
+    Kernel.open(None, path.as_os_str())
 }
 
 fn status_of(path: &std::path::Path) -> Status {
@@ -54,23 +49,19 @@ fn link_filesystems(
     holder: &std::path::Path,
     link: &std::path::Path,
 ) -> [std::io::Result<bool>; 2] {
-    let holder = held(holder).expect("the holder opens");
-    let [first, _] = Kernel.filesystems(&holder, &holder);
-    let second = held(link).and_then(|link| {
-        let [_, second] = Kernel.filesystems(&holder, &link);
-        second
-    });
-    [first, second]
+    [holder, link].map(|path| held(path).and_then(|entry| Kernel.procfs(&entry)))
 }
 
 type Mount<'a> = &'a dyn Fn(&Held) -> Option<std::io::Result<Option<u64>>>;
-type Links<'a> = &'a dyn Fn(&Held, &Held) -> Option<[std::io::Result<bool>; 2]>;
+type Probe<'a> = &'a dyn Fn(&Held) -> Option<std::io::Result<bool>>;
+type Owner<'a> = &'a dyn Fn(Status) -> u32;
 
-/// `Stubbed` reads through [`Kernel`]. Where `mount` or `links` returns `Some`, that value
-/// replaces the kernel's mount id or the kernel's answer on a link's two filesystems.
+/// `Stubbed` reads through [`Kernel`]. Where `mount` or `probe` returns `Some`, that value
+/// replaces the kernel's mount id or the kernel's answer about an entry's filesystem.
 struct Stubbed<'a> {
     mount: Mount<'a>,
-    links: Links<'a>,
+    probe: Probe<'a>,
+    owner: Owner<'a>,
 }
 
 impl Entries for Stubbed<'_> {
@@ -81,15 +72,17 @@ impl Entries for Stubbed<'_> {
     }
 
     fn status(&self, held: &Held) -> std::io::Result<Status> {
-        Kernel.status(held)
+        let mut found = Kernel.status(held)?;
+        found.owner = (self.owner)(found);
+        Ok(found)
     }
 
     fn mount(&self, held: &Held) -> std::io::Result<Option<u64>> {
         (self.mount)(held).unwrap_or_else(|| Kernel.mount(held))
     }
 
-    fn filesystems(&self, holder: &Held, link: &Held) -> [std::io::Result<bool>; 2] {
-        (self.links)(holder, link).unwrap_or_else(|| Kernel.filesystems(holder, link))
+    fn procfs(&self, entry: &Held) -> std::io::Result<bool> {
+        (self.probe)(entry).unwrap_or_else(|| Kernel.procfs(entry))
     }
 
     fn target(&self, link: &Held) -> std::io::Result<std::path::PathBuf> {
@@ -107,10 +100,14 @@ fn holds(held: &Held, path: &std::path::Path) -> bool {
 pub(crate) struct Counted {
     pub(crate) held: std::cell::Cell<usize>,
     pub(crate) opened: std::cell::Cell<usize>,
-    fail_status: Option<&'static str>,
+    fail_status: Option<Status>,
+    fail_open: Option<(Status, &'static str, i32)>,
+    fail_mount: Option<Status>,
+    fail_target: Option<Status>,
+    fixed_mount: Option<u64>,
 }
 
-pub(crate) struct Count<'a>(Held, &'a std::cell::Cell<usize>, bool);
+pub(crate) struct Count<'a>(Held, &'a std::cell::Cell<usize>);
 
 impl Drop for Count<'_> {
     fn drop(&mut self) {
@@ -126,29 +123,50 @@ impl<'a> Entries for &'a Counted {
         above: Option<&Count<'a>>,
         name: &std::ffi::OsStr,
     ) -> std::io::Result<Count<'a>> {
+        if let Some((parent, leaf, errno)) = self.fail_open
+            && name == leaf
+            && above.is_some_and(|entry| Kernel.status(&entry.0).ok() == Some(parent))
+        {
+            return Err(std::io::Error::from_raw_os_error(errno));
+        }
         let held = Kernel.open(above.map(|above| &above.0), name)?;
         self.held.set(self.held.get() + 1);
         self.opened.set(self.opened.get() + 1);
-        let fails = self.fail_status.is_some_and(|failed| name == failed);
-        Ok(Count(held, &self.held, fails))
+        Ok(Count(held, &self.held))
     }
 
     fn status(&self, held: &Count<'a>) -> std::io::Result<Status> {
-        if held.2 {
+        let found = Kernel.status(&held.0)?;
+        if Some(found) == self.fail_status {
             return Err(std::io::Error::from_raw_os_error(libc::EIO));
         }
-        Kernel.status(&held.0)
+        Ok(found)
     }
 
     fn mount(&self, held: &Count<'a>) -> std::io::Result<Option<u64>> {
+        if self
+            .fail_mount
+            .is_some_and(|failed| Kernel.status(&held.0).ok() == Some(failed))
+        {
+            return Err(std::io::Error::from_raw_os_error(libc::EPERM));
+        }
+        if self.fixed_mount.is_some() {
+            return Ok(self.fixed_mount);
+        }
         Kernel.mount(&held.0)
     }
 
-    fn filesystems(&self, holder: &Count<'a>, link: &Count<'a>) -> [std::io::Result<bool>; 2] {
-        Kernel.filesystems(&holder.0, &link.0)
+    fn procfs(&self, entry: &Count<'a>) -> std::io::Result<bool> {
+        Kernel.procfs(&entry.0)
     }
 
     fn target(&self, link: &Count<'a>) -> std::io::Result<std::path::PathBuf> {
+        if self
+            .fail_target
+            .is_some_and(|failed| Kernel.status(&link.0).ok() == Some(failed))
+        {
+            return Err(std::io::Error::from_raw_os_error(libc::EIO));
+        }
         Kernel.target(&link.0)
     }
 }
@@ -2383,6 +2401,7 @@ fn a_link_is_refused_where_a_filesystem_is_procfs_or_its_query_fails() {
     if mounted {
         assert_eq!(known(proc, &proc.join("self")), [Ok(true), Ok(true)]);
         assert_eq!(known(&holder, &proc.join("self")), [Ok(false), Ok(true)]);
+        assert_eq!(known(proc, &holder.join("link")), [Ok(true), Ok(false)]);
     }
     let me = crate::ownership::real_uid();
     let mounts = listing(&scratch.0);
@@ -2465,7 +2484,8 @@ fn the_walk_tests_the_mount_of_a_directory_on_the_way_and_of_a_link_itself() {
     let host = host_mapping(me);
     let unnumbered = Stubbed {
         mount: &|_| Some(Ok(None)),
-        links: &|_, _| None,
+        probe: &|_| None,
+        owner: &|found| found.owner,
     };
     for (trusted, path, target) in [(top, &task, task.as_path()), (&scratch.0, &link, proc)] {
         assert_eq!(
@@ -2518,18 +2538,23 @@ fn the_walk_tests_the_mount_of_a_directory_on_the_way_and_of_a_link_itself() {
     );
 }
 
-/// The start 40 links from the directory reaches it, and the start 41 links away stops at the
-/// 41st link it reads.
 #[test]
 fn the_listing_must_name_the_mount_of_an_opened_ancestor() {
+    use std::os::unix::fs::DirBuilderExt;
+
     let scratch = crate::paths::tests::Scratch::new("held-mount");
     let ancestor = scratch.0.join("ancestor");
     let leaf = ancestor.join("leaf");
-    std::fs::create_dir_all(&leaf).expect("the directories are made");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&leaf)
+        .expect("the directories are made");
     let me = crate::ownership::real_uid();
     let entries = Stubbed {
         mount: &|entry| Some(Ok(Some(if holds(entry, &ancestor) { 7 } else { 8 }))),
-        links: &|_, _| None,
+        probe: &|_| None,
+        owner: &|found| found.owner,
     };
     let walk = |line: &str| {
         walked(
@@ -3217,8 +3242,12 @@ fn the_walk_refuses_an_entry_whose_mount_or_link_the_kernel_leaves_unread() {
     std::os::unix::fs::symlink("private", &link).expect("the link is made");
     let me = crate::ownership::real_uid();
     let listed = listing(&scratch.0);
-    let walk = |path: &Path, mounts: Option<&str>, mount: Mount<'_>, links: Links<'_>| {
-        let entries = Stubbed { mount, links };
+    let walk = |path: &Path, mounts: Option<&str>, mount: Mount<'_>, probe: Probe<'_>| {
+        let entries = Stubbed {
+            mount,
+            probe,
+            owner: &|found| found.owner,
+        };
         let listing = || mounts.map(|mounts| mounts.as_bytes().to_vec());
         walked(
             Some(&scratch.0),
@@ -3229,7 +3258,7 @@ fn the_walk_refuses_an_entry_whose_mount_or_link_the_kernel_leaves_unread() {
             listing,
         )
     };
-    let (real, probes): (Mount<'_>, Links<'_>) = (&|_| None, &|_, _| None);
+    let (real, probes): (Mount<'_>, Probe<'_>) = (&|_| None, &|_| None);
     let top = Path::new("/");
     let refused = |path: &Path, exposure| Ok(Walk::Foreign(path.to_path_buf(), exposure));
     assert_eq!(
@@ -3266,20 +3295,28 @@ fn the_walk_refuses_an_entry_whose_mount_or_link_the_kernel_leaves_unread() {
         walk(&private, None, unnumbered, probes),
         Ok(reached(&private))
     );
-    let unprobed: Links<'_> = &|_, _| Some([Ok(false), Err(io::Error::other("a failed query"))]);
+    let unprobed: Probe<'_> =
+        &|entry| holds(entry, &link).then(|| Err(io::Error::other("a failed query")));
     assert_eq!(
         walk(&link, Some(&listed), real, unprobed),
         refused(&link, Exposure::Unprobed)
     );
-    let on_procfs: Links<'_> = &|holder, entry| {
-        Some([
-            Ok(holds(holder, &scratch.0) && holds(entry, &link)),
-            Ok(false),
-        ])
+    let seen = std::cell::RefCell::new(Vec::new());
+    let on_procfs: Probe<'_> = &|entry| {
+        let status = Kernel.status(entry).expect("the status reads");
+        seen.borrow_mut().push(status.identity());
+        Some(Ok(holds(entry, &scratch.0)))
     };
     assert_eq!(
         walk(&link, Some(&listed), real, on_procfs),
         refused(&link, Exposure::Procfs)
+    );
+    assert_eq!(
+        seen.into_inner(),
+        [
+            status_of(&scratch.0).identity(),
+            status_of(&link).identity()
+        ]
     );
 }
 
@@ -3413,10 +3450,9 @@ fn the_walk_takes_a_fuse_mount_by_its_maker_and_the_user_it_is_given() {
     }
 }
 
-/// `Swapped` reads through [`Kernel`] and calls `swap` after its first open of `name`.
 #[cfg(target_os = "linux")]
 struct Swapped<'a> {
-    name: &'a str,
+    original: Status,
     swap: &'a dyn Fn(),
     done: std::cell::Cell<bool>,
 }
@@ -3427,7 +3463,8 @@ impl Entries for Swapped<'_> {
 
     fn open(&self, above: Option<&Held>, name: &std::ffi::OsStr) -> std::io::Result<Held> {
         let held = Kernel.open(above, name)?;
-        if name == self.name && !self.done.replace(true) {
+        if !self.done.get() && Kernel.status(&held)?.identity() == self.original.identity() {
+            self.done.set(true);
             (self.swap)();
         }
         Ok(held)
@@ -3441,8 +3478,8 @@ impl Entries for Swapped<'_> {
         Kernel.mount(held)
     }
 
-    fn filesystems(&self, holder: &Held, link: &Held) -> [std::io::Result<bool>; 2] {
-        Kernel.filesystems(holder, link)
+    fn procfs(&self, entry: &Held) -> std::io::Result<bool> {
+        Kernel.procfs(entry)
     }
 
     fn target(&self, link: &Held) -> std::io::Result<std::path::PathBuf> {
@@ -3480,7 +3517,7 @@ fn an_entry_renamed_away_after_its_open_is_judged_by_the_status_of_the_entry_the
     };
     let walk = |swap: &dyn Fn()| {
         let entries = Swapped {
-            name: "private",
+            original: status_of(&at("private")),
             swap,
             done: std::cell::Cell::new(false),
         };
@@ -3510,6 +3547,67 @@ fn an_entry_renamed_away_after_its_open_is_judged_by_the_status_of_the_entry_the
     });
     assert_eq!(held, writable);
     assert_eq!(walk(&|| ()), Ok(kept));
+}
+
+#[cfg(target_os = "linux")]
+struct TestMount<'a>(Option<&'a std::path::Path>);
+
+#[cfg(target_os = "linux")]
+impl<'a> TestMount<'a> {
+    fn start(path: &'a std::path::Path) -> Option<Self> {
+        use std::os::unix::ffi::OsStrExt;
+        let name =
+            std::ffi::CString::new(path.as_os_str().as_bytes()).expect("mount path is NUL-free");
+        // SAFETY: the static strings and the NUL-terminated name live through mount.
+        let mounted = unsafe {
+            libc::mount(
+                c"tmpfs".as_ptr(),
+                name.as_ptr(),
+                c"tmpfs".as_ptr(),
+                0,
+                c"mode=0700".as_ptr().cast(),
+            )
+        };
+        if mounted == 0 {
+            return Some(Self(Some(path)));
+        }
+        let error = std::io::Error::last_os_error();
+        if matches!(
+            error.raw_os_error(),
+            Some(libc::EPERM | libc::EACCES | libc::ENODEV)
+        ) {
+            eprintln!("skipped: tmpfs is unavailable in the private namespace: {error}");
+            return None;
+        }
+        panic!("tmpfs mount failed: {error}");
+    }
+
+    fn detach(mut self) {
+        let path = self.0.expect("the mount was made");
+        assert!(Self::remove(path).is_ok());
+        self.0 = None;
+    }
+
+    fn remove(path: &std::path::Path) -> std::io::Result<()> {
+        use std::os::unix::ffi::OsStrExt;
+        let name =
+            std::ffi::CString::new(path.as_os_str().as_bytes()).expect("mount path is NUL-free");
+        // SAFETY: the NUL-terminated name lives through umount2.
+        if unsafe { libc::umount2(name.as_ptr(), libc::MNT_DETACH) } == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for TestMount<'_> {
+    fn drop(&mut self) {
+        if let Some(path) = self.0 {
+            let _ = Self::remove(path);
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -3556,37 +3654,102 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
             "{output}\n{}",
             String::from_utf8_lossy(&run.stderr)
         );
-        eprint!("{}", String::from_utf8_lossy(&run.stderr));
+        let errors = String::from_utf8_lossy(&run.stderr);
+        if !output
+            .lines()
+            .any(|line| line == "held tmpfs checks completed")
+        {
+            assert!(
+                errors.contains("skipped:"),
+                "the isolated run must assert or explain its skip: {output}\n{errors}"
+            );
+            eprint!("{errors}");
+        } else {
+            assert!(!errors.contains("skipped:"), "{errors}");
+            println!("held tmpfs checks completed");
+        }
         return;
     }
+
+    // SAFETY: `unshare` takes a flag and touches no caller memory. The case mounts only after
+    // entering a fresh mount namespace.
+    assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNS) }, 0);
+    assert!(
+        Command::new("mount")
+            .args(["--make-rprivate", "/"])
+            .status()
+            .expect("mount starts")
+            .success()
+    );
 
     let scratch = crate::paths::tests::Scratch::new("held-overmount");
     let parent = scratch.0.join("parent");
     std::fs::create_dir(&parent).expect("the mount point is made");
-    let Some(original_mount) = mount_of(&parent) else {
+    let Some(original) = mount_of(&parent) else {
         eprintln!("skipped: the kernel does not report mount ids");
         return;
     };
-    let original = reached(&parent);
     let ordinary = listing(&scratch.0);
+    let marked = ordinary.replace(
+        &mount_line(original, "rw,relatime"),
+        &mount_line(original, "rw,idmapped"),
+    );
+    assert_ne!(marked, ordinary);
     let me = crate::ownership::real_uid();
-    let mounted = std::cell::Cell::new(false);
+    let baseline = reached(&parent);
+    let control = |listed: &str| {
+        foreign_entry(
+            Some(&scratch.0),
+            &parent,
+            me,
+            Mapping::Whole,
+            Some(listed.as_bytes()),
+        )
+    };
+    assert_eq!(control(&ordinary), Ok(baseline));
+    let current = std::cell::RefCell::new(None);
     let entries = Swapped {
-        name: "parent",
+        original: status_of(&parent),
+        done: std::cell::Cell::new(false),
+        swap: &|| *current.borrow_mut() = TestMount::start(&parent),
+    };
+    let walk = walked(
+        Some(&scratch.0),
+        &parent,
+        me,
+        Mapping::Whole,
+        &entries,
+        || Some(marked.as_bytes().to_vec()),
+    );
+    assert!(
+        entries.done.get(),
+        "the walk reaches the entry before the mount is placed"
+    );
+    let Some(placed) = current.take() else { return };
+    assert_ne!(
+        mount_of(&parent).expect("the new mount has an id"),
+        original
+    );
+    assert_eq!(walk, Ok(Walk::Foreign(parent.clone(), Exposure::Mapped)));
+    assert_eq!(
+        control(&marked),
+        Ok(Walk::Foreign(parent.clone(), Exposure::Unlisted))
+    );
+    placed.detach();
+
+    let before = TestMount::start(&parent).expect("the first mount starts again");
+    let id = mount_of(&parent).expect("the first mount has an id");
+    let listing =
+        || std::fs::read_to_string("/proc/thread-self/mountinfo").expect("mountinfo reads");
+    assert_eq!(control(&listing()), Ok(reached(&parent)));
+    let current = std::cell::RefCell::new(Some(before));
+    let entries = Swapped {
+        original: status_of(&parent),
         done: std::cell::Cell::new(false),
         swap: &|| {
-            let run = Command::new("mount")
-                .args(["-t", "tmpfs", "-o", "mode=0700", "tmpfs"])
-                .arg(&parent)
-                .output()
-                .expect("mount starts");
-            if !run.status.success() {
-                eprintln!(
-                    "skipped: the private namespace cannot mount tmpfs: {}",
-                    String::from_utf8_lossy(&run.stderr).trim()
-                );
-            }
-            mounted.set(run.status.success());
+            current.take().expect("the first mount was made").detach();
+            *current.borrow_mut() =
+                Some(TestMount::start(&parent).expect("the replacement mount starts"));
         },
     };
     let walk = walked(
@@ -3595,27 +3758,30 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
         me,
         Mapping::Whole,
         &entries,
-        || Some(ordinary.clone().into_bytes()),
+        || {
+            let listing = listing();
+            let replacement = mount_of(&parent).expect("the replacement mount has an id");
+            assert_ne!(id, replacement);
+            let has_id = |id| {
+                listing.lines().any(|line| {
+                    line.split(' ')
+                        .next()
+                        .and_then(|name| name.parse::<u64>().ok())
+                        == Some(id)
+                })
+            };
+            assert!(!has_id(id));
+            assert!(has_id(replacement));
+            Some(listing.into_bytes())
+        },
     );
-    if !mounted.get() {
-        return;
-    }
-    let replaced = mount_of(&parent);
-    let control = foreign_entry(
-        Some(&scratch.0),
-        &parent,
-        me,
-        Mapping::Whole,
-        Some(ordinary.as_bytes()),
-    );
-    let unmount = Command::new("umount")
-        .arg(&parent)
-        .status()
-        .expect("umount starts");
-    assert!(unmount.success());
-    assert_ne!(replaced, Some(original_mount));
-    assert_eq!(walk, Ok(original));
-    assert_eq!(control, Ok(Walk::Foreign(parent, Exposure::Unlisted)));
+    assert!(entries.done.get(), "the walk reaches the held tmpfs");
+    assert_eq!(walk, Ok(Walk::Foreign(parent.clone(), Exposure::Unlisted)));
+    current
+        .take()
+        .expect("the replacement mount was made")
+        .detach();
+    println!("held tmpfs checks completed");
 }
 
 /// At the read of the listing the walk holds each entry it opened, and it opens none after the
@@ -3633,7 +3799,7 @@ fn the_listing_is_read_while_the_walk_holds_every_entry_it_opened() {
     let me = crate::ownership::real_uid();
     let mounts = listing(&scratch.0);
     let entries = scratch.0.components().count() + 2;
-    for fail_status in [None, Some("private")] {
+    for fail_status in [None, Some(status_of(&private))] {
         let counted = Counted {
             fail_status,
             ..Counted::default()
@@ -3683,60 +3849,104 @@ fn the_walk_drops_every_entry_it_opened_whatever_its_result() {
     std::fs::write(at("file"), "").expect("the file is written");
     symlink("loop", at("loop")).expect("the link is made");
     let me = crate::ownership::real_uid();
-    let mounts = listing(&scratch.0);
-    let walk = |path: &str, listed: bool| {
-        let counted = Counted::default();
-        let listing = || listed.then(|| mounts.clone().into_bytes());
-        let path = at(path);
-        let walk = walked(
+    let mounts = mount_line(7, "rw");
+    let walk = |path: &str, listed: bool, mut counted: Counted| {
+        counted.fixed_mount = Some(7);
+        let label = at(path);
+        let calls = std::cell::Cell::new(None);
+        let answer = walked(
             Some(&scratch.0),
-            &path,
+            &label,
             me,
             Mapping::Whole,
             &&counted,
-            listing,
+            || {
+                assert_eq!(calls.replace(Some(counted.opened.get())), None);
+                assert_eq!(counted.held.get(), counted.opened.get());
+                Some(if listed {
+                    mounts.as_bytes().to_vec()
+                } else {
+                    Vec::new()
+                })
+            },
         );
-        assert_eq!(counted.held.get(), 0, "{}", path.display());
-        assert!(counted.opened.get() > 0, "{}", path.display());
-        walk
+        assert_eq!(counted.held.get(), 0, "{}", label.display());
+        assert_eq!(calls.get(), Some(counted.opened.get()));
+        assert!(counted.opened.get() > 0);
+        (answer, counted.opened.get())
     };
-    assert_eq!(walk("private", true), Ok(reached(&at("private"))));
+    let plain = |path, listed| walk(path, listed, Counted::default()).0;
+    let mismatch = |path| Ok(Walk::Foreign(at(path), Exposure::Unlisted));
+    assert_eq!(plain("private", true), Ok(reached(&at("private"))));
+    assert_eq!(plain("private", false), mismatch("private"));
     assert_eq!(
-        walk("absent/below", true),
-        Ok(Walk::Missing(at("absent"), Gap::Absent))
+        walk("private/../closed", true, Counted::default()),
+        (
+            Ok(reached(&at("closed"))),
+            scratch.0.components().count() + 3
+        )
     );
+    for (path, gap) in [
+        ("closed/absent", Gap::Absent),
+        ("file/below", Gap::Other),
+        ("loop", Gap::Looped),
+    ] {
+        let entry = match gap {
+            Gap::Other => "file",
+            _ => path,
+        };
+        assert_eq!(plain(path, true), Ok(Walk::Missing(at(entry), gap)));
+        let first = if path == "closed/absent" {
+            "closed"
+        } else {
+            entry
+        };
+        assert_eq!(plain(path, false), mismatch(first));
+    }
     assert_eq!(
-        walk("file/below", true),
-        Ok(Walk::Missing(at("file"), Gap::Other))
-    );
-    assert_eq!(
-        walk("loop", true),
-        Ok(Walk::Missing(at("loop"), Gap::Looped))
-    );
-    assert_eq!(
-        walk("open/leaf", true),
+        plain("open/leaf", true),
         Ok(Walk::Foreign(at("open"), Exposure::Writable))
     );
-    if mount_of(&at("private")).is_some() {
+    assert_eq!(
+        plain("closed/below", true),
+        Ok(reached(&at("closed/below")))
+    );
+    let opened = |errno| Counted {
+        fail_open: Some((status_of(&at("closed")), "below", errno)),
+        ..Counted::default()
+    };
+    let fault = |path, errno| {
+        let error = std::io::Error::from_raw_os_error(errno);
+        Err(Unusable::Fault(format!("{}: {error}", at(path).display())))
+    };
+    for errno in [libc::EACCES, libc::EMFILE] {
         assert_eq!(
-            walk("private", false),
-            Ok(Walk::Foreign(at("private"), Exposure::Unlisted))
+            walk("closed/below", true, opened(errno)).0,
+            fault("closed/below", errno)
+        );
+        assert_eq!(
+            walk("closed/below", false, opened(errno)).0,
+            mismatch("closed")
         );
     }
-    std::fs::set_permissions(at("closed"), std::fs::Permissions::from_mode(0o000))
-        .expect("the mode is set");
-    let unsearched = walk("closed/below", true);
-    std::fs::set_permissions(at("closed"), std::fs::Permissions::from_mode(0o700))
-        .expect("the mode is restored");
-    // SAFETY: `geteuid` takes no argument and touches no memory.
-    if unsafe { libc::geteuid() } == 0 {
-        eprintln!("skipped: id 0 searches a directory of mode 0000, so the open below it succeeds");
-    } else {
-        assert!(
-            matches!(unsearched, Err(Unusable::Fault(_))),
-            "{unsearched:?}"
-        );
-    }
+    let denied = Counted {
+        fail_mount: Some(status_of(&at("closed/below"))),
+        ..Counted::default()
+    };
+    assert_eq!(
+        walk("closed/below", true, denied).0,
+        Ok(Walk::Foreign(
+            at("closed/below"),
+            Exposure::Denied(libc::EPERM)
+        ))
+    );
+    symlink("private", at("via")).expect("the link is made");
+    let bad_link = Counted {
+        fail_target: Some(status_of(&at("via"))),
+        ..Counted::default()
+    };
+    assert_eq!(plain("via", true), Ok(reached(&at("private"))));
+    assert_eq!(walk("via", true, bad_link).0, fault("via", libc::EIO));
 }
 
 /// `Shifted` reads through [`Kernel`] and adds `device` and `inode` to the status of each entry
@@ -3744,6 +3954,7 @@ fn the_walk_drops_every_entry_it_opened_whatever_its_result() {
 struct Shifted {
     device: u64,
     inode: u64,
+    parent_mount: u64,
 }
 
 impl Entries for Shifted {
@@ -3768,15 +3979,11 @@ impl Entries for Shifted {
     }
 
     fn mount(&self, held: &(Held, bool)) -> std::io::Result<Option<u64>> {
-        Kernel.mount(&held.0)
+        Ok(Some(if held.1 { self.parent_mount } else { 7 }))
     }
 
-    fn filesystems(
-        &self,
-        holder: &(Held, bool),
-        link: &(Held, bool),
-    ) -> [std::io::Result<bool>; 2] {
-        Kernel.filesystems(&holder.0, &link.0)
+    fn procfs(&self, entry: &(Held, bool)) -> std::io::Result<bool> {
+        Kernel.procfs(&entry.0)
     }
 
     fn target(&self, link: &(Held, bool)) -> std::io::Result<std::path::PathBuf> {
@@ -3794,11 +4001,15 @@ fn a_parent_step_is_taken_only_where_its_device_and_inode_are_those_of_the_held_
     std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))
         .expect("the mode is set");
     let me = crate::ownership::real_uid();
-    let mounts = listing(&scratch.0);
+    let mounts = [mount_line(7, "rw"), mount_line(8, "rw")].concat();
     let path = private.join("../private");
-    let walk = |device: u64, inode: u64| {
+    let walk = |device: u64, inode: u64, parent_mount: u64| {
         let listing = || Some(mounts.clone().into_bytes());
-        let entries = Shifted { device, inode };
+        let entries = Shifted {
+            device,
+            inode,
+            parent_mount,
+        };
         walked(
             Some(&scratch.0),
             &path,
@@ -3808,14 +4019,14 @@ fn a_parent_step_is_taken_only_where_its_device_and_inode_are_those_of_the_held_
             listing,
         )
     };
-    assert_eq!(walk(0, 0), Ok(reached(&private)));
+    assert_eq!(walk(0, 0, 7), Ok(reached(&private)));
     let changed = format!(
         "{}: the entry changed while it was read",
         scratch.0.display()
     );
-    for (device, inode) in [(1, 0), (0, 1)] {
+    for (device, inode, mount) in [(1, 0, 7), (0, 1, 7), (0, 0, 8)] {
         assert_eq!(
-            walk(device, inode),
+            walk(device, inode, mount),
             Err(Unusable::Fault(changed.clone())),
             "{device} {inode}"
         );
@@ -3853,8 +4064,7 @@ fn a_path_through_more_entries_than_the_walk_holds_is_refused_at_the_first_entry
     };
     assert_eq!(walk(last), (Ok(reached(last)), 0, super::HELD));
     let refused = format!(
-        "{}: the scratch path leads through more than 256 entries, the most the tool holds open \
-         at once; set TMPDIR to a directory on a shorter path",
+        "{}: the scratch path leads through more than 256 entries, the most one walk holds; set TMPDIR to a directory on a shorter path",
         deep.display()
     );
     assert_eq!(walk(&deep), (Err(Unusable::Fault(refused)), 0, super::HELD));
@@ -3887,4 +4097,330 @@ fn a_name_looked_up_again_in_one_directory_resolves_to_the_entry_the_walk_holds(
     assert_eq!(walk, Ok(reached(&private)));
     let entries = scratch.0.components().count() + 3;
     assert_eq!((counted.held.get(), counted.opened.get()), (0, entries));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_mount_id_request_requires_its_mask_bit_and_probes_syscall_availability() {
+    use std::collections::VecDeque;
+    use std::io;
+    let error = |errno| Err(io::Error::from_raw_os_error(errno));
+    let flags = libc::AT_EMPTY_PATH | libc::AT_STATX_DONT_SYNC;
+    let request = (Some(c""), flags, libc::STATX_MNT_ID);
+    let availability = (None, 0, 0);
+    let result = |reads: Vec<_>| {
+        let mut reads = VecDeque::from(reads);
+        let answer = super::mount_id_with(|name, flags, mask| {
+            let (next, reply) = reads.pop_front().expect("the call is expected");
+            assert_eq!((name, flags, mask), next);
+            reply
+        });
+        assert!(reads.is_empty());
+        answer.map_err(|error| error.raw_os_error())
+    };
+    for (mask, id) in [
+        (libc::STATX_MNT_ID, Some(7)),
+        (libc::STATX_INO, None),
+        (0, None),
+    ] {
+        // SAFETY: all-zero bytes are valid for the integer fields of statx.
+        let mut found: libc::statx = unsafe { std::mem::zeroed() };
+        found.stx_mask = mask;
+        found.stx_mnt_id = 7;
+        assert_eq!(result(vec![(request, Ok(found))]), Ok(id));
+    }
+    assert_eq!(
+        result(vec![
+            (request, error(libc::ENOSYS)),
+            (availability, error(libc::ENOSYS))
+        ]),
+        Ok(None)
+    );
+    assert_eq!(
+        result(vec![
+            (request, error(libc::ENOSYS)),
+            (availability, error(libc::EFAULT))
+        ]),
+        Err(Some(libc::ENOSYS))
+    );
+    for errno in [libc::EPERM, libc::EACCES, libc::EIO] {
+        assert_eq!(result(vec![(request, error(errno))]), Err(Some(errno)));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_entry_open_uses_the_probe_only_after_enotdir() {
+    use super::Open::{Directory, Probe};
+    for errno in [
+        None,
+        Some(libc::ENOTDIR),
+        Some(libc::EACCES),
+        Some(libc::ENOENT),
+    ] {
+        let mut calls = Vec::new();
+        let answer = super::directory_or_entry(|kind| {
+            calls.push(kind);
+            match (kind, errno) {
+                (Directory, Some(errno)) => Err(std::io::Error::from_raw_os_error(errno)),
+                (kind, _) => Ok(kind),
+            }
+        });
+        let (expected, actions) = match errno {
+            None => (Ok(Directory), vec![Directory]),
+            Some(libc::ENOTDIR) => (Ok(Probe), vec![Directory, Probe]),
+            Some(errno) => (Err(Some(errno)), vec![Directory]),
+        };
+        assert_eq!(answer.map_err(|error| error.raw_os_error()), expected);
+        assert_eq!(calls, actions);
+    }
+}
+
+#[test]
+fn the_path_backend_keeps_the_status_of_the_actual_parent_lookup() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+    let scratch = crate::paths::tests::Scratch::new("by-path");
+    let at = |name: &str| scratch.0.join(name);
+    let private = std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(at("real/dir/leaf"));
+    private.expect("the directories are made");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(at("base"))
+        .expect("the directory is made");
+    symlink("../real/dir", at("base/alias")).expect("the link is made");
+    symlink("loop", at("loop")).expect("the loop is made");
+    let parent = super::ByPath
+        .open(None, at("base/alias").as_os_str())
+        .expect("the link is read");
+    let actual = super::ByPath
+        .open(Some(&parent), "..".as_ref())
+        .expect("the parent is read");
+    assert_eq!(actual.0, at("base"));
+    assert_eq!(actual.1, status_of(&at("real")));
+    assert_ne!(actual.1.identity(), status_of(&at("base")).identity());
+    let me = crate::ownership::real_uid();
+    let walk = |path: &std::path::Path| {
+        walked(
+            Some(&scratch.0),
+            path,
+            me,
+            Mapping::Whole,
+            &super::ByPath,
+            || None,
+        )
+    };
+    assert_eq!(
+        walk(&at("base/alias/../dir/leaf")),
+        Ok(reached(&at("real/dir/leaf")))
+    );
+    assert_eq!(walk("/..".as_ref()), Ok(reached("/".as_ref())));
+    assert_eq!(
+        walk(&at("real/missing")),
+        Ok(Walk::Missing(at("real/missing"), Gap::Absent))
+    );
+    std::fs::write(at("file"), "").expect("the file is made");
+    assert_eq!(
+        walk(&at("file/leaf")),
+        Ok(Walk::Missing(at("file"), Gap::Other))
+    );
+    assert_eq!(
+        walk(&at("loop")),
+        Ok(Walk::Missing(at("loop"), Gap::Looped))
+    );
+    std::fs::set_permissions(at("real"), std::fs::Permissions::from_mode(0o777))
+        .expect("the mode is set");
+    assert_eq!(
+        walk(&at("real/dir")),
+        Ok(Walk::Foreign(at("real"), Exposure::Writable))
+    );
+}
+
+#[test]
+fn final_confirmation_checks_the_mount_id_and_can_only_veto_a_safe_status() {
+    use super::Kind;
+    use std::path::PathBuf;
+    let parent = PathBuf::from("/parent");
+    let walked = Status {
+        kind: Kind::Directory,
+        owner: 1000,
+        mode: 0o700,
+        device: 2,
+        inode: 3,
+    };
+    let run = |held: Option<u64>, id: Option<u64>, found: Status| {
+        let walk = Ok(Walk::Reached {
+            device: 2,
+            inode: 3,
+            owner: 1000,
+            mode: 0o700,
+        });
+        super::judgment(parent.clone(), 1000, Mapping::Whole, walk, held, |_| {
+            Ok(Some((found, id)))
+        })
+    };
+    for id in [None, Some(7)] {
+        assert_eq!(run(id, id, walked), Ok(parent.clone()));
+    }
+    for (first, last) in [(Some(7), Some(8)), (Some(7), None), (None, Some(7))] {
+        let error = run(first, last, walked).expect_err("a differing mount is refused");
+        assert_eq!(error, Unusable::Fault("/parent: the path resolves to another entry than the directory its names and links give".into()));
+    }
+    for (metadata, exposure) in [
+        (
+            Status {
+                owner: 1001,
+                ..walked
+            },
+            Exposure::Owned(1001),
+        ),
+        (
+            Status {
+                mode: 0o777,
+                ..walked
+            },
+            Exposure::Writable,
+        ),
+    ] {
+        assert_eq!(
+            run(Some(7), Some(7), metadata),
+            Err(Unusable::Exposed {
+                parent: parent.clone(),
+                at: parent.clone(),
+                exposure,
+            })
+        );
+    }
+}
+
+#[test]
+fn the_walk_uses_the_link_s_owner_in_a_sticky_holder_and_the_target_s_owner_afterward() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let scratch = crate::paths::tests::Scratch::new("held-independent-owners");
+    let (holder, target) = (scratch.0.join("holder"), scratch.0.join("target"));
+    for (path, mode) in [(&holder, 0o1777), (&target, 0o700)] {
+        std::fs::create_dir(path).expect("the directory is made");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("the mode is set");
+    }
+    let link = holder.join("link");
+    symlink("../target", &link).expect("the link is made");
+    let identities = [&holder, &link, &target].map(|path| status_of(path).identity());
+    let run = |user, ids: [u32; 3]| {
+        let entries = Stubbed {
+            mount: &|_| Some(Ok(None)),
+            probe: &|_| Some(Ok(false)),
+            owner: &|found| {
+                identities
+                    .iter()
+                    .position(|&key| key == found.identity())
+                    .map_or(user, |at| ids[at])
+            },
+        };
+        walked(Some(&holder), &link, user, Mapping::Whole, &entries, || {
+            None
+        })
+    };
+    assert_eq!(
+        run(1000, [1000, 1001, 0]),
+        Ok(Walk::Foreign(link.clone(), Exposure::Linked))
+    );
+    assert_eq!(
+        run(1000, [1001, 1000, 0]),
+        Ok({
+            let status = status_of(&target);
+            Walk::Reached {
+                device: status.device,
+                inode: status.inode,
+                owner: 0,
+                mode: status.mode,
+            }
+        })
+    );
+    assert_eq!(
+        run(1000, [0, 1000, 1001]),
+        Ok(Walk::Foreign(target, Exposure::Owned(1001)))
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_link_reader_keeps_full_targets_up_to_its_own_byte_bound() {
+    let limit = super::LINK_TEXT_LIMIT;
+    let read = |length: usize| {
+        super::link_bytes(limit + 1, |scratch| {
+            assert_eq!(scratch.len(), limit + 1);
+            scratch[..length].fill(0xff);
+            Ok(length)
+        })
+    };
+    for length in [super::PATH_LIMIT, limit] {
+        assert_eq!(
+            read(length).expect("the full target fits"),
+            vec![0xff; length]
+        );
+    }
+    assert_eq!(
+        read(limit + 1)
+            .expect_err("a full buffer is refused")
+            .raw_os_error(),
+        Some(libc::ENAMETOOLONG)
+    );
+}
+
+#[test]
+fn an_early_mount_refusal_stops_before_the_next_open_but_an_early_pass_needs_the_final_record() {
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = crate::paths::tests::Scratch::new("held-early-refusal");
+    let parent = scratch.0.join("mnt");
+    let leaf = parent.join("leaf");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&leaf)
+        .expect("the directories are made");
+    let me = crate::ownership::real_uid();
+    let ordinary = mount_line(7, "rw");
+    let mapped = mount_line(7, "rw,idmapped");
+    let run = |early: &str, last: &str| {
+        let counted = Counted {
+            fixed_mount: Some(7),
+            ..Counted::default()
+        };
+        let read = std::cell::Cell::new(None);
+        let answer = super::finish_walk(
+            Some(&scratch.0),
+            &leaf,
+            me,
+            Mapping::Whole,
+            &&counted,
+            (
+                Some(early.as_bytes()),
+                || {
+                    read.set(Some(counted.held.get()));
+                    Some(last.as_bytes().to_vec())
+                },
+                |result, _| result,
+            ),
+        );
+        assert_eq!(read.get(), Some(counted.opened.get()));
+        assert_eq!(counted.held.get(), 0);
+        (answer, counted.opened.get())
+    };
+    let through_parent = scratch.0.components().count() + 1;
+    let refused = || Ok(Walk::Foreign(parent.clone(), Exposure::Mapped));
+    assert_eq!(run(&mapped, &ordinary), (refused(), through_parent));
+    let passed = (Ok(reached(&leaf)), through_parent + 1);
+    assert_eq!(run(&ordinary, &ordinary), passed);
+    assert_eq!(run("", &ordinary), passed);
+    assert_eq!(run(&ordinary, &mapped), (refused(), through_parent + 1));
+    assert_eq!(
+        run(&ordinary, ""),
+        (
+            Ok(Walk::Foreign(parent, Exposure::Unlisted)),
+            through_parent + 1
+        )
+    );
 }
