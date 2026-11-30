@@ -632,7 +632,8 @@ impl Fleet<'_> {
     }
 
     /// Joins `tenure`'s bring-up on cell `at`, which [`Fleet::rise`] started, to the bring-ups in progress; `None`
-    /// runs `then` at once with no tenure, as a bring-up that ended before its first poll.
+    /// runs `then` at once with no tenure, as a bring-up that ended before its first poll. An incarnation the
+    /// caller logged for this bring-up ([`Fleet::restart_rising`]) takes the bring-up's tenure for its key.
     pub(super) fn queue_rise(
         &mut self,
         live: &mut Live<'_>,
@@ -640,6 +641,7 @@ impl Fleet<'_> {
         (tenure, source): (Option<Tenure>, Source),
         then: Then,
     ) -> Result<(), Stopped> {
+        self.restart_queued(at, tenure);
         let Some(tenure) = tenure else {
             return self.risen(live, at, None, then, self.round);
         };
@@ -740,6 +742,7 @@ impl Fleet<'_> {
             let held = live[at].as_ref().filter(|serving| serving.tenure == tenure);
             let Some(serving) = held else {
                 self.rises.remove(index);
+                self.restart_risen(at, tenure, false);
                 self.risen(live, at, None, then, self.round)?;
                 continue;
             };
@@ -758,6 +761,7 @@ impl Fleet<'_> {
                 }
                 if !self.opened(live, at, source) {
                     self.rises.remove(index);
+                    self.restart_risen(at, tenure, false);
                     self.risen(live, at, None, then, self.round)?;
                     continue;
                 }
@@ -778,6 +782,7 @@ impl Fleet<'_> {
                 return Err(self.stalled(Some(at), "the client session"));
             }
             self.rises.remove(index);
+            self.restart_risen(at, tenure, true);
             self.risen(live, at, Some(tenure), then, active)?;
             // The sweep ran fleet turns, so a rise ahead of this one may have ended its phase.
             index = 0;
@@ -796,7 +801,6 @@ impl Fleet<'_> {
         then: Then,
         active: u64,
     ) -> Result<(), Stopped> {
-        self.restart_risen(at, tenure);
         self.reread_hosts(at);
         let Some(tenure) = tenure else {
             return Ok(());

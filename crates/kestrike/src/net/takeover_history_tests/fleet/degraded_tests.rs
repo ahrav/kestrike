@@ -868,7 +868,7 @@ pub(super) fn a_call_sent_during_a_control_plane_outage_fails_the_plane_attempt_
 /// a run of rows that ended before the outage does not count. A designation before a store window's heal is no
 /// repair after it. A store window with no closing counts fails by its rule text.
 /// `judged-ticks-plan-no-replacement` marks the report `Unrun` if a fault-span tick or the first tick after the heal
-/// plans a replacement step.
+/// plans a replacement step, whether or not the tick logged a request.
 #[test]
 fn each_dependency_fault_witness_reads_unrun_without_its_event_and_a_dropped_census_entry_fails() {
     let dropped = "a census entry reserved before a control-plane outage was dropped or moved during it with its host not owner";
@@ -973,6 +973,10 @@ fn each_dependency_fault_witness_reads_unrun_without_its_event_and_a_dropped_cen
     let outage = store.degraded.windows[0].fired..healed;
     let faulted = tick_at(&store, |tick| outage.contains(&tick.round));
     assert_eq!(unrun(&replace(&store, faulted)), Some(oracles::UNTABLED));
+    // A replacement step has no bound whatever its tick logged: the tick with no request row reads untabled too.
+    let mut unsent = store.clone();
+    unsent.degraded.ticks[faulted].sent.clear();
+    assert_eq!(unrun(&replace(&unsent, faulted)), Some(oracles::UNTABLED));
     let mut prompt = run_shared(&Config::store_latency(1)).expect("a run inside the limits");
     assert_eq!(hosts::expected(&prompt), Verdict::Pass);
     let healed = prompt.degraded.windows[0].healed().expect("the heal");
@@ -997,13 +1001,14 @@ fn each_dependency_fault_witness_reads_unrun_without_its_event_and_a_dropped_cen
         .expect("the first window");
     assert!(!recovery.contains(&prompt.degraded.ticks[resumed].round));
     assert_eq!(unrun(&replace(&prompt, resumed)), Some(oracles::UNTABLED));
+    assert_eq!(unrun(&replace(&silent, resumed)), Some(oracles::UNTABLED));
     prompt.degraded.delayed = 0;
     assert_eq!(unrun(&prompt), Some(oracles::LATENCY_DEFERRED));
 }
 
 /// A tick's bound is its survey and its own steps: a designation reads its volume record twice beside the survey's
 /// read and one more read of that record passes the bound, a volume no shard of the zone names allows no request,
-/// and a plan with a replacement step has no bound.
+/// and a plan with a replacement step has no bound, with or without a request row of the tick.
 #[test]
 fn a_tick_s_requests_are_bounded_by_its_survey_and_its_own_steps() {
     let report = run_shared(&Config::plane_outage(1)).expect("a run inside the limits");
@@ -1049,6 +1054,8 @@ fn a_tick_s_requests_are_bounded_by_its_survey_and_its_own_steps() {
         (replacing.allowed(&volume), replacing.over()),
         (None, Err(()))
     );
+    replacing.sent.clear();
+    assert_eq!(replacing.over(), Err(()));
 }
 
 fn episode(at: u64, scope: Vec<usize>, action: Action, heal: Option<u64>) -> Episode {

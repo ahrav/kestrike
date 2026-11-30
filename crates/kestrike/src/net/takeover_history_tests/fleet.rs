@@ -3358,10 +3358,15 @@ struct Fleet<'c> {
     viewed: std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<Key, u64>>>,
     /// The bring-ups in progress in a host scenario, in the order they started ([`owners::Rise`]).
     rises: Vec<owners::Rise>,
-    /// The incarnations of a restart or takeover cell whose tenure's bring-up is in progress: the cell, the
+    /// The incarnation [`Fleet::restart_rising`] logged for the bring-up its caller queues next: the cell, the
     /// incarnation's place in the log, the rounds a latency window charged its requests and the rounds its bring-up
-    /// waited (`Fleet::restart_rising`).
-    restart_rises: Vec<(usize, usize, u64, u64)>,
+    /// waited. [`Fleet::queue_rise`] takes it for that cell, so no bring-up queued later reads it.
+    restart_logged: Option<(usize, usize, u64, u64)>,
+    /// The logged incarnations whose tenure's bring-up is in progress: the cell and the tenure of that bring-up,
+    /// which key the entry ([`Fleet::restart_queued`]), the incarnation's place in the log, the rounds a latency
+    /// window charged its requests and the rounds its bring-up waited. The end of a bring-up reads the entry of its
+    /// own cell and tenure ([`Fleet::restart_risen`]), whichever other bring-up of the cell ended before it.
+    restart_rises: Vec<((usize, Tenure), usize, u64, u64)>,
     /// The first value each read through an owner process's store returned since the last incarnation began
     /// ([`Fleet::restart_start`]): `owners::Returning` over every owner-process client keeps it, and
     /// [`Fleet::restart_close`] logs the shard record the incarnation's own reads received.
@@ -3665,6 +3670,7 @@ impl<'c> Fleet<'c> {
             tallied: Default::default(),
             viewed: Default::default(),
             rises: Vec::new(),
+            restart_logged: None,
             restart_rises: Vec::new(),
             owner_replies: Default::default(),
             owner_writes: Default::default(),
