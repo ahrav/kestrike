@@ -138,21 +138,20 @@ enum Member {
     Inferred,
 }
 
-fn member(roots: &Roots, member: Member) -> String {
+fn differ(one: &Roots, other: &Roots, member: Member) -> bool {
     match member {
-        Member::Library => format!("{:?}", roots.library()),
-        Member::Autobins => format!("{:?}", roots.autobins()),
-        Member::Named => format!("{:?}", roots.named()),
-        Member::Inferred => format!("{:?}", roots.inferred()),
+        Member::Library => one.library() != other.library(),
+        Member::Autobins => one.autobins() != other.autobins(),
+        Member::Named => one.named() != other.named(),
+        Member::Inferred => one.inferred() != other.inferred(),
     }
 }
 
 fn contrast(malformed: &str, taken: &str, read: Member) {
     let (one, other) = (agreed(malformed), agreed(taken));
-    assert_ne!(
-        member(&one, read),
-        member(&other, read),
-        "{malformed} beside {taken}"
+    assert!(
+        differ(&one, &other, read),
+        "{malformed} beside {taken}: {one:?} and {other:?}"
     );
 }
 
