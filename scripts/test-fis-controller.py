@@ -2211,6 +2211,132 @@ class Controller(unittest.TestCase):
         run.run_deadline = None
         self.assertGreater(run.window(5.0) - time.monotonic(), 4.0, "with no run deadline the window is its own")
 
+    def test_a_case_whose_log_fails_to_close_is_recorded_so_cleanup_ends_it(self):
+        """The case is recorded ahead of the close of its log. A close that fails behind a start that succeeded
+        leaves a case that cleanup ends by its abandon path, and the close-out acts on what that end records: a
+        case that ends at the abandon mark leaves no doubt, and the marker that stood is removed; a case that ends
+        at SIGTERM with the held exit gives exit 4; a case that stays through the mark and SIGTERM is killed, so
+        the final marker holds the host and the exit is 4. The close is failed through a stand-in for the
+        script's `os` that raises `EBADF` behind the real close of the case's log alone."""
+        spec = importlib.util.spec_from_file_location("fis_controller", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.manifest(duration_seconds=1)
+
+        class Shut:
+            log = None
+
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+            def open(self, path, *rest):
+                descriptor = os.open(path, *rest)
+                if str(path).endswith(".case.log"):
+                    self.log = descriptor
+                return descriptor
+
+            def close(self, descriptor):
+                os.close(descriptor)
+                if descriptor == self.log:
+                    self.log = None
+                    raise OSError(9, os.strerror(9))
+
+        module.os = Shut()
+        module.Episode.validate = lambda self, *_, **__: None
+        module.close_seconds = lambda *_: 0.5
+        operator = {**self.operator, "effect_timeout_seconds": 1}
+        failed = "the controller failed: OSError: [Errno 9] Bad file descriptor"
+        killed = "the lane was killed; its case may still hold the devices"
+        pid = self.state / "case.pid"
+        marker = self.state / "custody" / "fis-unit.json"
+        # Each case ends by itself within 20 s, so a run of this test against a script that loses the case's
+        # handle leaves no process behind for long.
+        turns = "for _ in $(seq 400); do {} sleep 0.05; done; exit 7"
+        rows = {
+            "the case reads the abandon mark": (turns.format('[ -e "$KESTRIKE_FIS_ABANDONED" ] && exit 1;'), 1, 1),
+            "the case ends at SIGTERM with the held exit": ('trap "exit 4" TERM; ' + turns.format(""), 4, 4),
+            "the case stays": ('trap "" TERM; ' + turns.format(""), -9, 4),
+        }
+        for name, (script, exit_code, code) in rows.items():
+            with self.subTest(name), unittest.mock.patch.dict(
+                    os.environ, KESTRIKE_MAPPINGS=str(self.state / "mappings"), FAKE_PID=str(pid)):
+                pid.unlink(missing_ok=True)
+                lane = shlex.join(["bash", "-c", 'echo $$ > "$FAKE_PID"; ' + script, "case"])
+                args = argparse.Namespace(hardware_manifest=str(self.hardware_manifest), aws="true", aws_seconds=10.0,
+                                          poll=0.05, episode="unit", custody=str(self.state / "custody"),
+                                          observer=str(self.state / "observer"),
+                                          artifacts=str(self.state / "artifacts"), lane=lane, manifest="")
+                marker.parent.mkdir(exist_ok=True)
+                marker.write_text("{}")
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    got, section = module.episode(args, self.loaded, "fis-read-latency", operator)
+                self.assertEqual(section["first_failure"], failed)
+                self.assertEqual((section["verdict"], section["status"]), ("INCONCLUSIVE", "CONTROLLER_LOST"))
+                self.assertEqual(out.getvalue(), f"fis-read-latency: INCONCLUSIVE: {failed}\n")
+                self.assertEqual(section["case_exit"], exit_code, "cleanup ended the case it found recorded")
+                with self.assertRaises(ProcessLookupError, msg="the case has ended and was reaped"):
+                    os.kill(int(pid.read_text()), 0)
+                self.assertEqual(got, code, json.dumps(section))
+                if exit_code < 0:
+                    self.assertEqual(section["custody_unknown"], killed)
+                    self.assertEqual(section["quarantine"], str(marker))
+                    record = json.loads(marker.read_text())
+                    self.assertEqual(record["custody"], f"the case's custody is unknown (after the episode): {killed}")
+                    self.assertNotIn("durable", record, "a case in doubt alone is a process hazard a reboot ends")
+                else:
+                    self.assertNotIn("custody_unknown", section)
+                    self.assertNotIn("quarantine", section)
+                    self.assertFalse(marker.exists(), "the marker that stood is removed where nothing is in doubt")
+
+    def test_a_case_found_dead_by_a_signal_or_held_behind_a_failed_cleanup_holds_the_host(self):
+        """Behind a failure that leaves cleanup with no exit of the case recorded, a case the look finds ended by
+        a signal or with the held exit leaves custody in doubt, as its ordinary end does: the final marker is
+        written and the exit is 4. Another exit is a confirmed end: the control row, where the marker that stood
+        is removed. A recorded exit and a recorded doubt stand as they are."""
+        spec = importlib.util.spec_from_file_location("fis_controller", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.manifest(duration_seconds=1)
+        args = argparse.Namespace(hardware_manifest=str(self.hardware_manifest), aws="true", aws_seconds=10.0,
+                                  poll=0.05, episode="unit", custody=str(self.state / "custody"),
+                                  observer=str(self.state / "observer"), artifacts=str(self.state / "artifacts"),
+                                  lane="true", manifest="")
+        marker = self.state / "custody" / "fis-unit.json"
+        signalled = ("cleanup failed and the lane's supervisor died by signal 9; its case group may still hold the "
+                     "devices")
+        rows = {
+            "dead by a signal": ("kill -KILL $$", {}, 4, signalled),
+            "the held exit": ("exit 4", {}, 4, "cleanup failed and the case left custody held"),
+            "another exit": ("exit 1", {}, 2, None),
+            "a recorded exit": ("kill -KILL $$", {"case_exit": 1}, 2, None),
+            "a recorded doubt": ("exit 4", {"custody_unknown": "recorded"}, 4, "recorded"),
+        }
+        for name, (script, recorded, code, reason) in rows.items():
+            with self.subTest(name):
+                def broken_cleanup(self, script=script, recorded=recorded):
+                    self.case = subprocess.Popen(["bash", "-c", script])
+                    self.case.wait()
+                    self.section.update(recorded)
+                    raise OSError(28, os.strerror(28))
+
+                module.Episode.cleanup = broken_cleanup
+                marker.parent.mkdir(exist_ok=True)
+                marker.write_text("{}")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    got, section = module.episode(args, self.loaded, "fis-read-latency", self.operator)
+                self.assertEqual(section["cleanup_failure"], "OSError: [Errno 28] No space left on device")
+                self.assertEqual(section.get("case_exit"), recorded.get("case_exit"))
+                self.assertEqual(section.get("custody_unknown"), reason)
+                self.assertEqual(got, code, json.dumps(section))
+                if reason is None:
+                    self.assertNotIn("quarantine", section)
+                    self.assertFalse(marker.exists(), "the marker that stood is removed where nothing is in doubt")
+                else:
+                    self.assertEqual(section["quarantine"], str(marker))
+                    self.assertEqual(json.loads(marker.read_text())["custody"],
+                                     f"the case's custody is unknown (after the episode): {reason}")
+
     def test_a_cleanup_that_fails_partway_still_leaves_the_quarantine_marker_and_the_receipt(self):
         """A cleanup error leaves whatever it did not confirm unconfirmed: the episode records the failure, writes
         the durable marker for a live experiment and still writes its receipt."""
@@ -2832,7 +2958,7 @@ class Controller(unittest.TestCase):
         self.assertEqual(self.call_sites(source), (self.SOURCE_REQUESTS, self.SOURCE_LAUNCHES))
         handler = '        self.section["status"] = "CONTROLLER_LOST"\n        raise KeyboardInterrupt\n'
         cleanup = "        self.delete_template()\n\n    def reconcile(self, cut):\n"
-        spawned = "        self.case = case\n"
+        spawned = "            self.case = case\n"
         planted = {
             "a detach request": (handler, '        self.aws("ec2", "detach-volume", "--force")\n' + handler,
                                  (self.SOURCE_REQUESTS | {("ec2", "detach-volume")}, self.SOURCE_LAUNCHES)),
@@ -2840,7 +2966,7 @@ class Controller(unittest.TestCase):
                                      (self.SOURCE_REQUESTS | {("ec2", None)}, self.SOURCE_LAUNCHES)),
             "a direct launch": (cleanup, '        subprocess.run([self.args.aws, "ec2", "detach-volume"])\n' + cleanup,
                                 (self.SOURCE_REQUESTS, sorted(self.SOURCE_LAUNCHES + [("cleanup", "subprocess.run")]))),
-            "a second case": (spawned, spawned + "        subprocess.Popen(argv)\n",
+            "a second case": (spawned, spawned + "            subprocess.Popen(argv)\n",
                               (self.SOURCE_REQUESTS, sorted(self.SOURCE_LAUNCHES + [("run", "subprocess.Popen")]))),
         }
         for name, (anchor, replacement, found) in planted.items():

@@ -38,7 +38,8 @@ pub enum IdentityPart {
 /// `Row` when the table has no row for the recorded kind and PCI pair;
 /// `SerialRule` when the row uses [`SerialRule::VolumeId`] and
 /// `serial_of(&binding.volume)` returns `None` or a serial other than
-/// `binding.serial`.
+/// `binding.serial`, or the row uses [`SerialRule::Stated`] and
+/// [`is_serial`] refuses `binding.serial`.
 pub(crate) fn recorded_identity(binding: &NvmeBinding) -> Result<AcceptedIdentity, IdentityPart> {
     let row = IDENTITIES
         .iter()

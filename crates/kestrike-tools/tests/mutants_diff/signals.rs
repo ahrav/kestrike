@@ -25,6 +25,7 @@ use super::fixture::{
 const ROLE: &str = "MUTANTS_DIFF_WINDOW";
 const PLACE: &str = "MUTANTS_DIFF_PLACE";
 const ARGS: &str = "MUTANTS_DIFF_ARGS";
+/// The environment variable named by `STARTED` identifies the window's start directory.
 const STARTED: &str = "MUTANTS_DIFF_STARTED";
 const PASSED: &str = "the window passed: ";
 const SPAWN_CASE: &str = "mutants_diff::signals::a_signal_during_a_spawn_stops_the_new_process";
@@ -220,6 +221,7 @@ fn a_killed_runner_stops_the_tool() {
 
 /// `start_window` starts this test executable again for the test `name` with `window` in [`ROLE`], in
 /// `cwd` with `env`, and fails the case unless that run passes.
+/// The window must claim its start token for the case to pass.
 fn start_window(name: &str, window: &str, cwd: &Path, env: &fixture::Env) {
     let mut command = Command::new(std::env::current_exe().expect("the test executable is known"));
     command

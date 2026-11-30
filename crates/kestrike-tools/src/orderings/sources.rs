@@ -3,12 +3,6 @@
 //! file the package includes from the crate, a loom test's model source and its message literals, the
 //! `check!` messages of a kernel text, and the tests and bindings a row may cite.
 //!
-//! A loom test is named by its whole module path. Its model source is the one module file that path
-//! reaches from `crates/kestrike/src/mod.rs`: each module the path names is loaded by a declaration
-//! the reading of a parent's module declarations finds in its parent, a `#[path]` one or a bare `mod name;`, and the last file reached
-//! declares the remaining module inline. A module that its parent declares more than once, inline or
-//! by two files, has none.
-//!
 //! An included file stands as production when a chain of live declarations from a crate root (`mod.rs`,
 //! `lib.rs` or `main.rs` of the crate's source directory) loads it, and as excluded when every chain
 //! that loads it passes a test-only item. A bare `mod name;` loads `name.rs` or `name/mod.rs` from the
@@ -23,12 +17,11 @@
 //! Repository paths are texts relative to the checkout's top. A path joins with `/`, drops empty and
 //! `.` components and keeps `..`, and a root of exactly two slashes stays. A path attribute's target
 //! names its file by the place its walk reaches, each link followed before the `..` after it, as the
-//! compiler opens it, and a model source is named by the path the compiler records, the target joined
-//! to its module file's directory with each `..`, each `.` and each empty component as written.
+//! compiler opens the target.
 //! Paths sort component by component, and the include defects by their file's path as text. A
 //! refusal is the catalog check's `scope file` refusal with its sentence, in the order the rules meet it; the classification gives each
-//! distinct sentence once. Offsets are byte offsets of the source, which its scanned texts share, and
-//! each window before a bracket spans 40 code points of the source. A word edge of a pattern stands
+//! distinct sentence once. Offsets are byte offsets of the source, which its scanned texts share. A
+//! word edge of a pattern stands
 //! where [`is_word`] holds on one side only, a letter, a number or `_` of any script.
 //!
 //! Each function trusts the directories its caller names, the kernel package, the checkout root and
@@ -40,15 +33,23 @@
 //! refuses a path outside the checkout gives the error of [`Outside::into_error`], which no function
 //! here reads as a missing file.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
 use std::io;
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::sites::{GAP, MACRO, call_end, closed_end, line_of, opener};
-use crate::classes::{SPACE, WORD, bounded_iter, captures_bounded, compiled, is_word};
+use super::check_guard::KEYWORDS;
+use super::sites::{
+    Members, SourceRefusal, direct_entries, ident, in_production, lexed_alike, line_of, opener,
+};
+use crate::classes::{SPACE, WORD, bounded_iter, compiled, is_word};
 use crate::genmc::{INCLUDED, check_names, is_file, no_nul, read_text, under_target, walk};
 use crate::json::{Text, Value};
 use crate::paths::{
@@ -56,8 +57,9 @@ use crate::paths::{
     single, within,
 };
 use crate::production_text::blanked;
-use crate::rust_text::{Lexeme, back, blank, code, lexemes};
-use crate::text::{is_space, newlines};
+use crate::rust_text::{Lexeme, blank, code, lexemes};
+use crate::rust_tokens::{self, Bracket, Entry, Kind as Token, LiteralKind, Tokens};
+use crate::text::newlines;
 
 /// The crate whose module tree holds the model sources and the included production files.
 const CRATE: &str = "crates/kestrike/src";
@@ -151,6 +153,25 @@ impl Refusal {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unread {
+    Outside(Outside),
+    NoRust {
+        file: String,
+        line: usize,
+        reason: String,
+    },
+}
+
+impl fmt::Display for Unread {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unread::Outside(outside) => outside.fmt(f),
+            Unread::NoRust { file, line, reason } => write!(f, "{file}:{line}: {reason}"),
+        }
+    }
+}
+
 /// The suffix of `path`'s name: from its last `.`, unless that `.` leads or ends the name.
 fn name_suffix(path: &str) -> &str {
     let name = name(path);
@@ -241,20 +262,7 @@ static DECLARED: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-static INLINE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"mod{SPACE}+(?:r#)?({WORD}+){SPACE}*\{{")));
-
-static BARE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"mod{SPACE}+(?:r#)?({WORD}+){SPACE}*;")));
-
 pub(super) static INCLUDE: LazyLock<Regex> = LazyLock::new(|| compiled("include"));
-
-/// An assertion, a panic or an `expect` named at the end of a window before its bracket.
-static DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(&format!(
-        r"(?:(?:assert|assert_eq|assert_ne|debug_assert|debug_assert_eq|debug_assert_ne|panic|unreachable)!|\.{GAP}*expect){GAP}*\z"
-    ))
-});
 
 /// The name of the macro whose last argument is a kernel's message.
 const CHECK: &str = "check";
@@ -267,9 +275,6 @@ const LEXER_SPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{200e}\u{200f}\u{2028}\u{202
 /// [`LEXER_SPACE`], with at most one comma in it, and then a closing bracket.
 static LAST_ARGUMENT: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"\A[{LEXER_SPACE}]*(?:,[{LEXER_SPACE}]*)?[)\]}}]")));
-
-/// The code points of the source in each window before a bracket.
-const WINDOW: usize = 40;
 
 /// The `(start, end)` of each path attribute of `text` in order, each search resuming at the end of the
 /// last: `#[path` or `#![path` with no word character after `path`, or `#[cfg_attr(` with a `path` that
@@ -346,8 +351,6 @@ type Spelling = (String, Result<String, Outside>);
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Loads {
     bare: BTreeSet<String>,
-    /// Each file a path attribute loads, by the place [`placed`] gives its target, with the names it
-    /// is declared under.
     attributed: BTreeMap<String, BTreeSet<String>>,
     /// Under each declared name, each path attribute in the module file's order.
     written: BTreeMap<String, Vec<Spelling>>,
@@ -355,7 +358,6 @@ struct Loads {
 }
 
 impl Loads {
-    /// Whether a path attribute loads `path`, when `attribute`, or else a bare declaration.
     fn holds(&self, path: &str, attribute: bool) -> bool {
         if attribute {
             self.attributed.contains_key(path)
@@ -365,237 +367,913 @@ impl Loads {
     }
 }
 
-/// What the module declarations of the module file `module`, whose text is `source` and whose bare
-/// declarations load from the directory `child`, load: when `live`, the declarations outside test-only
-/// items, else every declaration outside comments and literals. `bare` holds `name.rs` and `name/mod.rs`
-/// of each bare `mod name;`; `attributed` holds each file a path attribute loads with the names it is
-/// declared under, a name inside inline modules prefixed by theirs and
-/// `::`; `refusals` holds a declaration among a macro's tokens, a path attribute that holds an escape,
-/// and a path attribute the reading cannot pair with a declaration.
-///
-/// A path attribute's file is the place its target reaches under the checkout `root`, as [`placed`]
-/// follows it from the directory the attribute loads from. An attribute whose target [`placed`]
-/// refuses loads no file of `attributed`, and `written` keeps its refusal, named by the module file,
-/// the attribute's line, the target's lexical normal form and its text as written.
-///
-/// Among a macro's tokens a path attribute or a `mod` keyword is refused and loads nothing: a
-/// definition's body declares only where it is invoked, and an invocation may drop its tokens or turn
-/// them into a declaration. A macro found among the tokens of an earlier one has no tokens of its own.
-/// A macro's tokens are those between its brackets, which both stay in the reading, so an inline
-/// module that holds a macro call closes where it is written; a bracket that never closes takes the
-/// rest of the text as its tokens.
-fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Loads {
-    let (text, scanned) = if live {
-        blanked(source)
-    } else {
-        (source.to_owned(), code(source))
-    };
-    let (text, scanned) = (text.as_str(), scanned.as_str());
-    let mut found = Loads::default();
-    let mut view = scanned.to_owned();
-    for head in bounded_iter(&MACRO, scanned) {
-        let whole = head.get_match();
-        let open = whole.end() - 1;
-        if !matches!(view.as_bytes()[open], b'(' | b'[' | b'{') {
-            continue;
-        }
-        let end = closed_end(&view, open).map_or(view.len(), |past| past - 1);
-        let tokens = &view[whole.end()..end];
-        if mod_keywords(tokens).next().is_some() || !path_attributes(tokens).is_empty() {
-            found.refusals.push(Refusal::scope(format!(
-                "{module}:{}: a module declaration inside a macro's tokens, which the scope rule \
-                 cannot read",
-                line_of(&view, whole.start())
-            )));
-        }
-        let hidden = blank(tokens);
-        view.replace_range(whole.end()..end, &hidden);
+/// One path attribute of a `mod` declaration. `direct` is true for `#[path = ...]` and false for a
+/// `path` in `cfg_attr`, `cooked` is true for a cooked string literal, `target` is the literal's
+/// content, and `hash` and `line` place the attribute's `#`.
+struct PathAttribute {
+    hash: usize,
+    line: usize,
+    direct: bool,
+    cooked: bool,
+    target: String,
+}
+
+/// One `mod` declaration among the direct entries of a group.
+struct Declaration {
+    /// The offset of its first attribute, doc comment, `pub` or `mod`.
+    start: usize,
+    /// The offset past its `;` or past an inline module's closing brace.
+    end: usize,
+    /// The names of the inline modules around it, outermost first.
+    prefix: Vec<String>,
+    name: String,
+    /// The token table index of an inline module's brace group.
+    body: Option<usize>,
+    /// Its outer path attributes in source order.
+    paths: Vec<PathAttribute>,
+    malformed: bool,
+    /// True where every group enclosing the declaration, up to the file's top, is an inline module's
+    /// body.
+    scoped: bool,
+}
+
+/// What a group's direct entries are: a module's items (the file's top, or the body of an inline
+/// module that stands among items), code, or an attribute's arguments.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Items,
+    Code,
+    Arguments,
+}
+
+/// The names one macro invocation holds directly behind `mod`, at any depth. A name's first flag is
+/// true where a brace group follows it in which every `mod` stands before a name and a brace group,
+/// and every `mod` of the invocation stands before a name. Its second flag is true where its `mod`
+/// is a direct entry of the invocation's group.
+type Forms = Vec<(String, bool, bool)>;
+
+/// The macro paths whose invocation declares no module, each compared with an invocation's path as
+/// its tokens spell it. An entry opens with `::` and a crate's name, and the lookup takes that name
+/// for the crate the toolchain ships: under a root's `extern crate .. as core` or a dependency
+/// renamed to `core`, `::core::compile_error` still matches by its spelling.
+const CLEARED: [&str; 1] = ["::core::compile_error"];
+
+/// `lib.rs`, the root of the crate's library target, includes `mod.rs` at the crate root via
+/// `::core::include!("mod.rs");`.
+const WRAPPERS: [&str; 1] = ["lib.rs"];
+
+/// The declarations, macros and path attributes of one module file's tokens.
+#[derive(Default)]
+struct Declarations {
+    /// Sorted by `start`.
+    items: Vec<Declaration>,
+    /// Each macro's line, the byte range between its brackets, and whether its entries hold `mod`
+    /// or an attribute that names `path`.
+    macros: Vec<(usize, Range<usize>, bool)>,
+    /// The count of attributes that name `path`.
+    attributes: usize,
+    /// The groups whose direct entries hold an inner path attribute; `None` stands for the top.
+    inner: BTreeSet<Option<usize>>,
+    /// Under each module's inline prefix, joined by `::` and empty for the top, the forms of each
+    /// opaque macro invocation that starts an item of that module. An invocation is opaque unless
+    /// its path stands on [`CLEARED`] and its tokens hold no `mod`.
+    opaque: BTreeMap<String, Vec<Forms>>,
+    /// The count of item invocations at the top that read `::core::include!("mod.rs");`.
+    splices: usize,
+}
+
+fn keyword(source: &str, entry: &Entry, word: &str) -> bool {
+    matches!(entry.kind(), Token::Ident { raw: false }) && source[entry.range()] == *word
+}
+
+fn folded(name: &str) -> String {
+    name.replace('\u{212a}', "K")
+}
+
+fn sign(source: &str, entry: &Entry, sign: &str) -> bool {
+    matches!(entry.kind(), Token::Punct) && source[entry.range()] == *sign
+}
+
+fn bracket(entry: &Entry) -> Option<Bracket> {
+    match entry.kind() {
+        Token::Group { bracket, .. } => Some(*bracket),
+        _ => None,
     }
-    let inline: Vec<(String, usize, usize)> = bounded_iter(&INLINE, &view)
-        .map(|block| {
-            let open = block.get_match().end() - 1;
-            let name = block
-                .get(1)
-                .expect("INLINE has group 1")
-                .as_str()
-                .to_owned();
-            (name, open, call_end(&view, open))
-        })
-        .collect();
-    let enclosing = |offset: usize| -> Vec<&str> {
-        inline
+}
+
+/// The index in `items` of a macro's token group where a macro starts at `at`: the group behind a
+/// name and `!`, or behind `macro_rules`, `!` and a name. A keyword counts as a name.
+fn macro_tokens(source: &str, items: &[(usize, &Entry)], at: usize) -> Option<usize> {
+    let entry = |offset: usize| items.get(at + offset).map(|&(_, entry)| entry);
+    let name = ident(source, entry(0)?)?;
+    if !sign(source, entry(1)?, "!") {
+        return None;
+    }
+    let rules = name == "macro_rules" && entry(2).and_then(|entry| ident(source, entry)).is_some();
+    let group = if rules { 3 } else { 2 };
+    bracket(entry(group)?).map(|_| at + group)
+}
+
+/// The path of the macro invocation whose name stands at `at` in `items`, where the invocation
+/// starts an item: the path opens `items` or stands behind a `;`, a group or a doc comment. The path
+/// runs through the `::`-joined names ending at `at` and includes any `::` or `$` that stands
+/// directly before the first of them. An unraw name of [`KEYWORDS`] at `at` names no macro.
+fn item_path(source: &str, items: &[(usize, &Entry)], at: usize) -> Option<String> {
+    let entry = |at: usize| items[at].1;
+    if KEYWORDS.iter().any(|word| keyword(source, entry(at), word)) {
+        return None;
+    }
+    let mut start = at;
+    while start >= 2
+        && sign(source, entry(start - 1), "::")
+        && ident(source, entry(start - 2)).is_some()
+    {
+        start -= 2;
+    }
+    if start >= 1
+        && ["::", "$"]
             .iter()
-            .filter(|&&(_, low, high)| low < offset && offset < high)
-            .map(|(name, _, _)| name.as_str())
+            .any(|lead| sign(source, entry(start - 1), lead))
+    {
+        start -= 1;
+    }
+    let starts = start.checked_sub(1).is_none_or(|before| {
+        let before = entry(before);
+        sign(source, before, ";")
+            || bracket(before).is_some()
+            || matches!(before.kind(), Token::DocComment)
+    });
+    starts.then(|| {
+        items[start..=at]
+            .iter()
+            .map(|(_, entry)| &source[entry.range()])
             .collect()
+    })
+}
+
+/// Whether the attribute whose bracket group is `group` names `path`: its first entry is `path`, or
+/// it is `cfg_attr` and its parenthesis group holds `path` directly before `=` at any depth outside a
+/// macro's tokens.
+fn names_path(source: &str, tokens: &Tokens, group: usize) -> bool {
+    let held = direct_entries(tokens, Some(group));
+    match held.as_slice() {
+        [(_, first), ..] if ident(source, first) == Some("path") => true,
+        [(_, first), (list, second), ..]
+            if ident(source, first) == Some("cfg_attr")
+                && bracket(second) == Some(Bracket::Parenthesis) =>
+        {
+            let mut groups = vec![*list];
+            while let Some(group) = groups.pop() {
+                let items = direct_entries(tokens, Some(group));
+                let hidden: BTreeSet<usize> = (0..items.len())
+                    .filter_map(|at| macro_tokens(source, &items, at))
+                    .collect();
+                for (at, &(index, entry)) in items.iter().enumerate() {
+                    if ident(source, entry) == Some("path")
+                        && items
+                            .get(at + 1)
+                            .is_some_and(|(_, next)| sign(source, next, "="))
+                    {
+                        return true;
+                    }
+                    if bracket(entry).is_some() && !hidden.contains(&at) {
+                        groups.push(index);
+                    }
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn path_value(source: &str, entries: &[(usize, &Entry)]) -> Option<(bool, Range<usize>)> {
+    let [(_, name), (_, equals), (_, literal)] = entries else {
+        return None;
     };
-    let mut marked = BTreeSet::new();
-    for declared in DECLARED.captures_iter(text) {
-        let start = declared.get_match().start();
-        if view.as_bytes()[start] != b'#' {
-            continue;
+    if ident(source, name) != Some("path")
+        || !sign(source, equals, "=")
+        || !source[literal.range()].ends_with(['"', '#'])
+    {
+        return None;
+    }
+    match literal.kind() {
+        Token::Literal {
+            kind: LiteralKind::Str,
+            content: Some(content),
+        } => Some((true, content.clone())),
+        Token::Literal {
+            kind: LiteralKind::RawStr,
+            content: Some(content),
+        } => Some((false, content.clone())),
+        _ => None,
+    }
+}
+
+fn held_paths(source: &str, tokens: &Tokens, hash: &Entry, group: usize) -> Vec<PathAttribute> {
+    let attribute = |direct: bool, (cooked, content): (bool, Range<usize>)| PathAttribute {
+        hash: hash.range().start,
+        line: hash.line(),
+        direct,
+        cooked,
+        target: source[content].to_owned(),
+    };
+    let held = direct_entries(tokens, Some(group));
+    if let Some(value) = path_value(source, &held) {
+        return vec![attribute(true, value)];
+    }
+    let mut lists = match held.as_slice() {
+        [(_, name), (list, entry)]
+            if ident(source, name) == Some("cfg_attr")
+                && bracket(entry) == Some(Bracket::Parenthesis) =>
+        {
+            vec![*list]
         }
-        marked.insert(declared.name("mod").expect("DECLARED has mod").start());
-        let inside = enclosing(start);
-        let target = declared.name("path").expect("DECLARED has path").as_str();
-        if target.contains('\\') {
-            found.refusals.push(Refusal::scope(format!(
-                "{module}:{}: the path attribute holds an escape the scope rule cannot read",
-                line_of(text, start)
+        _ => return Vec::new(),
+    };
+    let mut values = Vec::new();
+    while let Some(list) = lists.pop() {
+        let held = direct_entries(tokens, Some(list));
+        let Some(comma) = held.iter().position(|(_, entry)| sign(source, entry, ",")) else {
+            continue;
+        };
+        for chunk in held[comma + 1..].split(|(_, entry)| sign(source, entry, ",")) {
+            if let Some(value) = path_value(source, chunk) {
+                values.push(value);
+            } else if let [(_, name), (nested, entry)] = chunk
+                && ident(source, name) == Some("cfg_attr")
+                && bracket(entry) == Some(Bracket::Parenthesis)
+            {
+                lists.push(*nested);
+            }
+        }
+    }
+    values.sort_by_key(|(_, content)| content.start);
+    values
+        .into_iter()
+        .map(|value| attribute(false, value))
+        .collect()
+}
+
+fn declaration_at(
+    source: &str,
+    tokens: &Tokens,
+    items: &[(usize, &Entry)],
+    at: usize,
+    prefix: &[String],
+    scoped: bool,
+) -> Option<Declaration> {
+    if !keyword(source, items[at].1, "mod") {
+        return None;
+    }
+    let name = ident(source, items.get(at + 1)?.1)?.to_owned();
+    let (index, last) = *items.get(at + 2)?;
+    let body = match bracket(last) {
+        Some(Bracket::Brace) => Some(index),
+        None if sign(source, last, ";") => None,
+        _ => return None,
+    };
+    let entry = |at: usize| items[at].1;
+    let mut start = at;
+    if start >= 1 && keyword(source, entry(start - 1), "pub") {
+        start -= 1;
+    } else if start >= 2
+        && bracket(entry(start - 1)) == Some(Bracket::Parenthesis)
+        && keyword(source, entry(start - 2), "pub")
+    {
+        start -= 2;
+    }
+    let mut attributes = Vec::new();
+    loop {
+        if start >= 1 && matches!(entry(start - 1).kind(), Token::DocComment) {
+            start -= 1;
+        } else if start >= 2
+            && bracket(entry(start - 1)) == Some(Bracket::Square)
+            && sign(source, entry(start - 2), "#")
+        {
+            attributes.push((entry(start - 2), items[start - 1].0));
+            start -= 2;
+        } else {
+            break;
+        }
+    }
+    let unusable = |group: usize| {
+        let held = direct_entries(tokens, Some(group));
+        held.first()
+            .is_some_and(|(_, name)| ident(source, name) == Some("path"))
+            && path_value(source, &held).is_none()
+    };
+    let outer = attributes.iter().any(|&(_, group)| unusable(group));
+    let paths: Vec<PathAttribute> = attributes
+        .into_iter()
+        .rev()
+        .flat_map(|(hash, group)| held_paths(source, tokens, hash, group))
+        .collect();
+    let held = body.map_or_else(Vec::new, |body| direct_entries(tokens, Some(body)));
+    let inner = !paths.iter().any(|path| path.direct)
+        && held.windows(3).any(|at| {
+            sign(source, at[0].1, "#") && sign(source, at[1].1, "!") && unusable(at[2].0)
+        });
+    Some(Declaration {
+        start: entry(start).range().start,
+        end: last.range().end,
+        prefix: prefix.to_vec(),
+        name,
+        body,
+        paths,
+        malformed: outer || inner,
+        scoped,
+    })
+}
+
+/// Each thread keeps the results of [`rust_tokens::read`] for at most `KEPT` texts.
+const KEPT: usize = 16;
+
+type Kept = (String, Result<Rc<Tokens>, rust_tokens::Refusal>);
+
+thread_local! {
+    static KEPT_TABLES: RefCell<VecDeque<Kept>> = const { RefCell::new(VecDeque::new()) };
+}
+
+fn kept_tokens(source: &str) -> Result<Rc<Tokens>, rust_tokens::Refusal> {
+    KEPT_TABLES.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if let Some((_, found)) = kept.iter().find(|(text, _)| text == source) {
+            return found.clone();
+        }
+        let found = rust_tokens::read(source).map(Rc::new);
+        if kept.len() == KEPT {
+            kept.pop_front();
+        }
+        kept.push_back((source.to_owned(), found.clone()));
+        found
+    })
+}
+
+fn declarations(
+    source: &str,
+    production: Option<&str>,
+) -> Result<Declarations, rust_tokens::Refusal> {
+    let tokens = kept_tokens(source)?;
+    let entries = tokens.entries();
+    let live =
+        |entry: &Entry| production.is_none_or(|text| in_production(text, entry.range().start));
+    let path_attribute = |items: &[(usize, &Entry)], at: usize| {
+        let inner = items
+            .get(at + 1)
+            .is_some_and(|(_, entry)| sign(source, entry, "!"));
+        let group = items.get(at + 1 + usize::from(inner))?.0;
+        let named = sign(source, items[at].1, "#")
+            && bracket(&entries[group]) == Some(Bracket::Square)
+            && names_path(source, &tokens, group);
+        named.then_some((inner, group))
+    };
+    let mut found = Declarations::default();
+    let mut groups: Vec<(Option<usize>, Vec<String>, Reach)> =
+        vec![(None, Vec::new(), Reach::Items)];
+    while let Some((group, prefix, reach)) = groups.pop() {
+        let mut items = direct_entries(&tokens, group);
+        items.retain(|(_, entry)| live(entry));
+        let mut hidden = BTreeSet::new();
+        let mut bodies = BTreeMap::new();
+        let mut arguments = BTreeSet::new();
+        for at in 0..items.len() {
+            if let Some(held) = macro_tokens(source, &items, at) {
+                if let Token::Group { open, close, .. } = items[held].1.kind() {
+                    let inside: Vec<usize> = (items[held].0 + 1..entries.len())
+                        .take_while(|&index| entries[index].range().start < *close)
+                        .filter(|&index| live(&entries[index]))
+                        .collect();
+                    if held == at + 2
+                        && reach == Reach::Items
+                        && let Some(path) = item_path(source, &items, at)
+                    {
+                        let mods: Vec<usize> = inside
+                            .iter()
+                            .copied()
+                            .filter(|&index| keyword(source, &entries[index], "mod"))
+                            .collect();
+                        let named = |index: usize| {
+                            let level = entries[index].group();
+                            let beside = |at: usize| {
+                                entries
+                                    .get(index + at)
+                                    .filter(|entry| entry.group() == level)
+                            };
+                            let name = beside(1)
+                                .filter(|entry| {
+                                    !KEYWORDS.iter().any(|word| keyword(source, entry, word))
+                                })
+                                .and_then(|entry| ident(source, entry))?;
+                            let body =
+                                beside(2).filter(|entry| bracket(entry) == Some(Bracket::Brace));
+                            Some((name, body.map(Entry::range)))
+                        };
+                        let loose: Vec<usize> = mods
+                            .iter()
+                            .filter(|&&index| named(index).and_then(|(_, body)| body).is_none())
+                            .map(|&index| entries[index].range().start)
+                            .collect();
+                        let unnamed = mods.iter().any(|&index| named(index).is_none());
+                        let forms: Forms = mods
+                            .iter()
+                            .filter_map(|&index| {
+                                let (name, body) = named(index)?;
+                                let braced = body.is_some_and(|body| {
+                                    let next = loose.partition_point(|&start| start < body.start);
+                                    loose.get(next).is_none_or(|&start| start >= body.end)
+                                });
+                                let outer = entries[index].group() == Some(items[held].0);
+                                Some((name.to_owned(), braced && !unnamed, outer))
+                            })
+                            .collect();
+                        if !mods.is_empty() || !CLEARED.contains(&path.as_str()) {
+                            let module = found.opaque.entry(prefix.join("::")).or_default();
+                            module.push(forms);
+                        }
+                        let spliced = prefix.is_empty()
+                            && path == "::core::include"
+                            && bracket(items[held].1) == Some(Bracket::Parenthesis)
+                            && matches!(inside.as_slice(), [only]
+                                if source[entries[*only].range()] == *"\"mod.rs\"")
+                            && items
+                                .get(held + 1)
+                                .is_some_and(|(_, next)| sign(source, next, ";"));
+                        found.splices += usize::from(spliced);
+                    }
+                    let marked = inside.iter().any(|&index| {
+                        let entry = &entries[index];
+                        if keyword(source, entry, "mod") {
+                            return true;
+                        }
+                        if !sign(source, entry, "#") {
+                            return false;
+                        }
+                        let siblings: Vec<(usize, &Entry)> = (index..entries.len().min(index + 3))
+                            .take_while(|&next| entries[next].group() == entry.group())
+                            .map(|next| (next, &entries[next]))
+                            .collect();
+                        path_attribute(&siblings, 0).is_some()
+                    });
+                    found
+                        .macros
+                        .push((items[at].1.line(), open + 1..*close, marked));
+                }
+                hidden.insert(held);
+            }
+            if sign(source, items[at].1, "#") {
+                let inner = items
+                    .get(at + 1)
+                    .is_some_and(|(_, entry)| sign(source, entry, "!"));
+                arguments.insert(at + 1 + usize::from(inner));
+            }
+            if let Some((inner, index)) = path_attribute(&items, at) {
+                found.attributes += 1;
+                if inner && !held_paths(source, &tokens, items[at].1, index).is_empty() {
+                    found.inner.insert(group);
+                }
+            }
+            let declaration = (reach != Reach::Arguments)
+                .then(|| {
+                    declaration_at(source, &tokens, &items, at, &prefix, reach == Reach::Items)
+                })
+                .flatten();
+            if let Some(declaration) = declaration {
+                if let Some(body) = declaration.body {
+                    bodies.insert(body, declaration.name.clone());
+                }
+                found.items.push(declaration);
+            }
+        }
+        for (at, &(index, entry)) in items.iter().enumerate() {
+            if bracket(entry).is_some() && !hidden.contains(&at) {
+                let mut inside = prefix.clone();
+                inside.extend(bodies.get(&index).cloned());
+                let attributed = arguments.contains(&at) && bracket(entry) == Some(Bracket::Square);
+                let within = if reach == Reach::Arguments || attributed {
+                    Reach::Arguments
+                } else if bodies.contains_key(&index) {
+                    reach
+                } else {
+                    Reach::Code
+                };
+                groups.push((Some(index), inside, within));
+            }
+        }
+    }
+    found.items.sort_by_key(|declaration| declaration.start);
+    found.macros.sort_by_key(|(_, tokens, _)| tokens.start);
+    Ok(found)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    Full,
+    Live,
+    Lookup,
+}
+
+#[derive(Default)]
+struct Modules {
+    loads: Loads,
+    inline: BTreeMap<String, bool>,
+    undecided: BTreeSet<String>,
+    names: BTreeSet<String>,
+    moved: bool,
+    opaque: BTreeMap<String, Vec<Forms>>,
+    recorded: BTreeMap<String, String>,
+    bare: BTreeSet<String>,
+    kin: BTreeMap<String, Vec<Spelling>>,
+}
+
+fn modules(
+    root: &Path,
+    module: &str,
+    child: &str,
+    source: &str,
+    reading: Reading,
+) -> Result<Modules, SourceRefusal> {
+    let live = reading == Reading::Live;
+    let lookup = reading == Reading::Lookup;
+    let (text, mut view): (Cow<'_, str>, String) = if live {
+        let (text, view) = blanked(source);
+        (Cow::Owned(text), view)
+    } else {
+        (Cow::Borrowed(source), code(source))
+    };
+    let read = declarations(source, live.then_some(&*text)).map_err(SourceRefusal::Tokens)?;
+    if live {
+        let tokens = kept_tokens(source).map_err(SourceRefusal::Tokens)?;
+        lexed_alike(source, &tokens).map_err(|line| SourceRefusal::Apart { line })?;
+    }
+    let mut found = Modules {
+        moved: read.inner.contains(&None),
+        ..Modules::default()
+    };
+    for (line, tokens, marked) in &read.macros {
+        let held = &view[tokens.clone()];
+        if *marked || mod_keywords(held).next().is_some() || !path_attributes(held).is_empty() {
+            found.loads.refusals.push(Refusal::scope(format!(
+                "{module}:{line}: a module declaration inside a macro's tokens, which the scope rule \
+                 cannot read"
             )));
+        }
+        let blanked = blank(held);
+        view.replace_range(tokens.clone(), &blanked);
+    }
+    let starts: BTreeSet<usize> = DECLARED
+        .find_iter(&text)
+        .map(|whole| whole.start())
+        .filter(|&start| view.as_bytes()[start] == b'#')
+        .collect();
+    let mut paired = 0;
+    for declaration in &read.items {
+        if lookup && !declaration.scoped {
             continue;
         }
+        let words = |name: &String| name.chars().all(|c| is_word(c) && c != '\u{212a}');
+        if !lookup
+            && !declaration
+                .prefix
+                .iter()
+                .chain([&declaration.name])
+                .all(words)
+        {
+            let refusal = Refusal::scope(format!(
+                "{module}:{}: a module declaration whose name the scope rule cannot read",
+                line_of(source, declaration.start)
+            ));
+            if !found.loads.refusals.contains(&refusal) {
+                found.loads.refusals.push(refusal);
+            }
+            continue;
+        }
+        let inside = &declaration.prefix;
+        let nested = inside.join("/");
         let base = if inside.is_empty() {
             parent(module)
         } else {
-            joined(child, &inside.join("/"))
+            joined(child, &nested)
         };
-        let recorded = joined(&base, target);
-        let place = placed(root, &recorded).map_err(|outside| {
-            outside.named(format!(
-                "{module}:{}: the target {} of the path attribute {}",
-                line_of(text, start),
-                normpath(&recorded),
-                Text::from(target).repr()
-            ))
-        });
-        let mut names = inside.clone();
-        names.push(declared.name("name").expect("DECLARED has name").as_str());
-        let name = names.join("::");
-        if let Ok(place) = &place {
-            let declared = found.attributed.entry(place.clone()).or_default();
-            declared.insert(name.clone());
-        }
         let spelled = if inside.is_empty() {
             directory(module)
         } else {
-            under(child, &inside.join("/"))
+            under(child, &nested)
         };
-        let spellings = found.written.entry(name).or_default();
-        spellings.push((under(&spelled, target), place));
+        let mut names = inside.clone();
+        names.push(declaration.name.clone());
+        let name = names.join("::");
+        if lookup {
+            found.names.insert(name.clone());
+        }
+        if declaration.malformed {
+            found.undecided.insert(name.clone());
+        }
+        if let Some(body) = declaration.body {
+            let pathed = found.inline.entry(name).or_default();
+            *pathed |= !declaration.paths.is_empty() || read.inner.contains(&Some(body));
+            continue;
+        }
+        if let Some(at) = declaration
+            .paths
+            .iter()
+            .position(|attribute| attribute.direct)
+        {
+            let target = &declaration.paths[at].target;
+            let spelling = under(&spelled, target);
+            let differs = found
+                .recorded
+                .insert(name.clone(), spelling.clone())
+                .is_some_and(|first| first != spelling);
+            if differs
+                || declaration.paths[..at]
+                    .iter()
+                    .any(|attribute| attribute.target != *target)
+            {
+                found.undecided.insert(name.clone());
+            }
+        } else {
+            found.bare.insert(name.clone());
+            let home = joined(child, &nested);
+            let file = &declaration.name;
+            found
+                .loads
+                .bare
+                .insert(joined(&home, &format!("{file}.rs")));
+            found
+                .loads
+                .bare
+                .insert(joined(&home, &format!("{file}/mod.rs")));
+        }
+        let first = declaration
+            .paths
+            .iter()
+            .position(|attribute| attribute.direct && attribute.cooked);
+        for (index, attribute) in declaration.paths.iter().enumerate() {
+            let span = attribute.hash..declaration.end;
+            let pair = Some(index) == first
+                && starts.contains(&attribute.hash)
+                && DECLARED
+                    .find(&text[span.clone()])
+                    .is_some_and(|whole| whole.start() == 0 && whole.end() == span.len());
+            paired += usize::from(pair);
+            let target = attribute.target.as_str();
+            if attribute.cooked && target.contains('\\') {
+                found.loads.refusals.push(Refusal::scope(format!(
+                    "{module}:{}: the path attribute holds an escape the scope rule cannot read",
+                    attribute.line
+                )));
+                found.undecided.insert(name.clone());
+                continue;
+            }
+            let recorded = joined(&base, target);
+            let place = placed(root, &recorded).map_err(|outside| {
+                outside.named(format!(
+                    "{module}:{}: the target {} of the path attribute {}",
+                    attribute.line,
+                    normpath(&recorded),
+                    Text::from(target).repr()
+                ))
+            });
+            if pair && let Ok(place) = &place {
+                let declared = found.loads.attributed.entry(place.clone()).or_default();
+                declared.insert(name.clone());
+            }
+            let spelling = (under(&spelled, target), place);
+            let kin = found.kin.entry(folded(&name)).or_default();
+            kin.push(spelling.clone());
+            let spellings = found.loads.written.entry(name.clone()).or_default();
+            spellings.push(spelling);
+        }
     }
-    if path_attributes(&view).len() != marked.len() {
-        found.refusals.push(Refusal::scope(format!(
+    if !lookup && (path_attributes(&view).len() != paired || read.attributes != paired) {
+        found.loads.refusals.push(Refusal::scope(format!(
             "{module} holds a path attribute the scope rule cannot read"
         )));
     }
-    for declaration in bounded_iter(&BARE, &view) {
-        let start = declaration.get_match().start();
-        if marked.contains(&start) {
-            continue;
-        }
-        let name = declaration.get(1).expect("BARE has group 1").as_str();
-        let home = joined(child, &enclosing(start).join("/"));
-        found.bare.insert(joined(&home, &format!("{name}.rs")));
-        found.bare.insert(joined(&home, &format!("{name}/mod.rs")));
-    }
-    found
+    found.opaque = read.opaque;
+    Ok(found)
 }
 
-/// (the name, the text) of the model source of loom test `test`, read down from the crate's
-/// `mod.rs` through `read`: each module the path names is loaded by a declaration the reading of module declarations finds in its
-/// parent with comments and literals passed over, and the last file reached declares the remaining
-/// module inline. `None` when a declaration or the file it loads is missing, or when a parent declares
-/// one module more than once, inline, by two files or by path attributes that reach two places, which
-/// only a `cfg` this lookup does not evaluate tells apart. A read error counts as a missing file, so
-/// `name/mod.rs` stands for a `name.rs` that cannot be read.
+fn no_rust(file: &str, refusal: &SourceRefusal) -> Unread {
+    Unread::NoRust {
+        file: file.to_owned(),
+        line: refusal.line(),
+        reason: refusal.to_string(),
+    }
+}
+
+fn refused(module: &str, refusal: &SourceRefusal) -> Loads {
+    Loads {
+        refusals: vec![Refusal::scope(no_rust(module, refusal).to_string())],
+        ..Loads::default()
+    }
+}
+
+#[cfg(test)]
+fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Loads {
+    let reading = if live { Reading::Live } else { Reading::Full };
+    modules(root, module, child, source, reading)
+        .map_or_else(|refusal| refused(module, &refusal), |found| found.loads)
+}
+
+/// The module file that holds loom test `test`, with its text, or `None` where the tokens of the
+/// module files on the test's path leave that file undecided.
 ///
-/// The name is the path the compiler records for the file, which a panic in it reports: a module
-/// file's directory joined with a path attribute's target as written or with a bare declaration's file
-/// name, each `..`, each `.` and each empty component of the target kept. A module file's directory
-/// is its name up to the last component, as [`Path::parent`] gives it. Where several path
-/// attributes of one module reach one place, the first names it. Each file is read at the place
-/// [`placed`] gives its name under the checkout `root`, and a module's children load from the
-/// directory of its name.
+/// The walk starts at the crate's `mod.rs` and seeks each module of the test's path among the items
+/// at file scope or in the current inline module. The walk follows a unique match when the
+/// containing module has no opaque macro invocations among its items. A module that nothing
+/// declares under an entered inline module ends the walk in the enclosing file when the inline
+/// module has no opaque invocation, or when the undeclared module is last in the path and the inline
+/// module's one opaque invocation meets three conditions. Among the direct entries of its group,
+/// `mod` precedes a name whose [`folded`] value equals the undeclared module's and a brace group. At
+/// every depth of its tokens, each `mod` precedes a name. At every depth, each `mod` before a name
+/// [`folded`] equal to the module's or, for a module's name outside ASCII, before a name outside
+/// ASCII, precedes that name and a brace group in which each `mod` precedes a name and a brace
+/// group. All other combinations of matching declarations and opaque invocations yield `None`. The
+/// walk uses tokens as written, including `cfg` attributes and macro invocations. The walk returns a
+/// newly reached file before reading its declarations if the path is exhausted on entry. At the
+/// crate root the walk follows a unique match when each file of [`WRAPPERS`] is readable, holds
+/// `::core::include!("mod.rs");` as its one opaque item invocation, and gives each module at its top
+/// another name than the match.
 ///
 /// # Errors
 ///
-/// A module file outside the checkout, which is not read: the refusal of [`placed`] for the file's
-/// name, or the refusal that `loads` names by a path attribute. Every path attribute that declares a
-/// module of the test's path is held, under whatever `cfg` it stands.
+/// [`Unread::Outside`] when the walk cannot establish that a path or a path attribute's target stays
+/// within the checkout, and [`Unread::NoRust`] when the token reader refuses a module file whose
+/// declarations the walk reads.
 pub fn module_file(
     test: &str,
     root: &Path,
     read: Reader<'_>,
-) -> Result<Option<(String, String)>, Outside> {
-    let text_at = |path: &str| text_or_none(root, &placed(root, path)?, read);
+) -> Result<Option<(String, String)>, Unread> {
+    let text_at = |path: &str| {
+        placed(root, path)
+            .and_then(|placed| text_or_none(root, &placed, read))
+            .map_err(Unread::Outside)
+    };
     let mut names: Vec<&str> = test.split("::").collect();
     names.pop();
     let mut names = names.as_slice();
     let mut home = CRATE.to_owned();
     let mut path = under(&home, "mod.rs");
-    let mut text = text_at(&path)?;
-    while let (Some(current), Some((&first, rest))) = (&text, names.split_first()) {
-        let scanned = code(current);
-        let declared = loads(root, &path, &home, current, false);
-        let mut places = BTreeSet::new();
-        let spellings = declared.written.get(first).map_or(&[][..], Vec::as_slice);
-        for (_, place) in spellings {
-            places.insert(place.clone()?);
-        }
-        let inline = opens_inline(&scanned, first);
-        let bare = declared
-            .bare
-            .contains(&joined(&home, &format!("{first}.rs")));
-        if places.len() + usize::from(bare) + usize::from(inline) != 1 {
+    let mut by_path = false;
+    let mut at_root = true;
+    loop {
+        let Some(text) = text_at(&path)? else {
             return Ok(None);
-        }
-        if inline {
-            break;
-        }
-        let files: Vec<String> = match spellings.first() {
-            None => vec![
-                under(&home, &format!("{first}.rs")),
-                under(&home, &format!("{first}/mod.rs")),
-            ],
-            Some((recorded, _)) => vec![recorded.clone()],
         };
-        let mut chosen = None;
-        for file in &files {
-            if text_at(file)?.is_some() {
-                chosen = Some(file.clone());
-                break;
+        if names.is_empty() {
+            return Ok(Some((path, text)));
+        }
+        let declared = modules(root, &path, &home, &text, Reading::Lookup)
+            .map_err(|refusal| no_rust(&path, &refusal))?;
+        let mut pathed = declared.moved && !by_path;
+        let mut prefix: Vec<&str> = Vec::new();
+        let (chosen, next, moved_here) = loop {
+            let Some((&first, rest)) = names.split_first() else {
+                return Ok(Some((path, text)));
+            };
+            let first = first.strip_prefix("r#").unwrap_or(first);
+            if first.contains('/') {
+                return Ok(None);
             }
-        }
-        let chosen = chosen.unwrap_or_else(|| files[0].clone());
-        home = if !spellings.is_empty() || name(&chosen) == "mod.rs" {
-            directory(&chosen)
-        } else {
-            under(&directory(&chosen), stem(&chosen))
+            let mut within = prefix.clone();
+            within.push(first);
+            let key = within.join("::");
+            let head = prefix
+                .iter()
+                .map(|name| format!("{name}::"))
+                .collect::<String>();
+            let spellings = declared
+                .loads
+                .written
+                .get(&key)
+                .map_or(&[][..], Vec::as_slice);
+            let inline = declared.inline.get(&key).copied();
+            if pathed && !spellings.is_empty() {
+                for (recorded, place) in declared.kin.get(&folded(&key)).into_iter().flatten() {
+                    if let Err(outside) = place
+                        && recorded.starts_with('/')
+                    {
+                        return Err(Unread::Outside(outside.clone()));
+                    }
+                }
+                return Ok(None);
+            }
+            let mut places = BTreeSet::new();
+            for (_, place) in spellings {
+                places.insert(place.clone().map_err(Unread::Outside)?);
+            }
+            let sought = folded(first);
+            let alike = |name: &str| {
+                !name.contains("::")
+                    && (folded(name) == sought || (!name.is_ascii() && !first.is_ascii()))
+            };
+            let spelled_otherwise = declared
+                .names
+                .range(head.clone()..)
+                .map_while(|name| name.strip_prefix(&head))
+                .any(|name| name != first && alike(name));
+            if spelled_otherwise {
+                for (recorded, place) in declared.kin.get(&folded(&key)).into_iter().flatten() {
+                    if let Err(outside) = place
+                        && (!pathed || recorded.starts_with('/'))
+                    {
+                        return Err(Unread::Outside(outside.clone()));
+                    }
+                }
+                return Ok(None);
+            }
+            if declared.undecided.contains(&key) {
+                return Ok(None);
+            }
+            let bare = declared.bare.contains(&key);
+            let opaque = declared
+                .opaque
+                .get(&prefix.join("::"))
+                .map_or(&[][..], Vec::as_slice);
+            let emitted = || {
+                let [forms] = opaque else {
+                    return false;
+                };
+                rest.is_empty()
+                    && forms
+                        .iter()
+                        .any(|(name, _, outer)| *outer && folded(name) == sought)
+                    && forms
+                        .iter()
+                        .all(|(name, braced, _)| *braced || !alike(name))
+            };
+            match places.len() + usize::from(bare) + usize::from(inline.is_some()) {
+                0 if !prefix.is_empty() && (opaque.is_empty() || emitted()) => {
+                    return Ok(Some((path, text)));
+                }
+                1 if opaque.is_empty() => {}
+                _ => return Ok(None),
+            }
+            if at_root && prefix.is_empty() {
+                for wrapper in WRAPPERS {
+                    let file = under(CRATE, wrapper);
+                    let Some(text) = text_at(&file)? else {
+                        return Ok(None);
+                    };
+                    let held = declarations(&text, None)
+                        .map_err(|refusal| no_rust(&file, &SourceRefusal::Tokens(refusal)))?;
+                    let named = |declaration: &Declaration| {
+                        declaration.scoped
+                            && declaration.prefix.is_empty()
+                            && alike(&declaration.name)
+                    };
+                    if held.opaque.get("").map_or(0, Vec::len) != 1
+                        || held.splices != 1
+                        || held.items.iter().any(named)
+                    {
+                        return Ok(None);
+                    }
+                }
+            }
+            names = rest;
+            if let Some(on) = inline {
+                pathed |= on;
+                prefix = within;
+                continue;
+            }
+            if pathed {
+                return Ok(None);
+            }
+            let base = if prefix.is_empty() {
+                home.clone()
+            } else {
+                under(&home, &prefix.join("/"))
+            };
+            let files: Vec<String> = match spellings.first() {
+                None => vec![
+                    under(&base, &format!("{first}.rs")),
+                    under(&base, &format!("{first}/mod.rs")),
+                ],
+                Some((recorded, _)) => vec![recorded.clone()],
+            };
+            let mut chosen = None;
+            for file in &files {
+                if text_at(file)?.is_some() {
+                    chosen = Some(file.clone());
+                    break;
+                }
+            }
+            let chosen = chosen.unwrap_or_else(|| files[0].clone());
+            let next = if spellings.is_empty() {
+                under(&base, first)
+            } else {
+                directory(&chosen)
+            };
+            break (chosen, next, !spellings.is_empty());
         };
-        text = text_at(&chosen)?;
+        home = next;
         path = chosen;
-        names = rest;
+        by_path = moved_here;
+        at_root = false;
     }
-    Ok(text.map(|text| (path, text)))
-}
-
-/// Whether `scanned` opens an inline module named `name`: `mod` with no word character before it, white
-/// space, an optional `r#`, `name` as written, optional white space and `{`. The white space after `mod`
-/// may end inside `name` when `name` opens with white space.
-fn opens_inline(scanned: &str, name: &str) -> bool {
-    scanned.match_indices("mod").any(|(at, _)| {
-        if scanned[..at].chars().next_back().is_some_and(is_word) {
-            return false;
-        }
-        let rest = &scanned[at + 3..];
-        let spaces: Vec<usize> = rest
-            .char_indices()
-            .take_while(|&(_, c)| is_space(u32::from(c)))
-            .map(|(offset, c)| offset + c.len_utf8())
-            .collect();
-        spaces.iter().any(|&after| {
-            let tail = &rest[after..];
-            [tail.strip_prefix("r#"), Some(tail)]
-                .into_iter()
-                .flatten()
-                .filter_map(|tail| tail.strip_prefix(name))
-                .any(|tail| {
-                    tail.trim_start_matches(|c: char| is_space(u32::from(c)))
-                        .starts_with('{')
-                })
-        })
-    })
 }
 
 /// The text of the model source [`module_file`] finds for loom test `test`.
@@ -603,85 +1281,91 @@ fn opens_inline(scanned: &str, name: &str) -> bool {
 /// # Errors
 ///
 /// The refusal of [`module_file`].
-pub fn module_source(test: &str, root: &Path, read: Reader<'_>) -> Result<Option<String>, Outside> {
+pub fn module_source(test: &str, root: &Path, read: Reader<'_>) -> Result<Option<String>, Unread> {
     Ok(module_file(test, root, read)?.map(|(_, text)| text))
 }
 
 /// The contents of the string literals of `text` passed to an assertion, a panic or an `expect`.
-pub fn diagnostics(text: &str) -> Vec<String> {
-    diagnostic_sites(text)
+pub fn diagnostics(text: &str) -> Result<Vec<String>, rust_tokens::Refusal> {
+    Ok(diagnostic_sites(text)?
         .into_iter()
         .map(|(content, _)| content)
-        .collect()
+        .collect())
 }
 
-/// The count of commas of its bracket before the message argument of the macro or method `name`, as
-/// [`DIAGNOSTIC`] names it from its first letter on: 1 for `assert!` and `debug_assert!`, 2 for their `_eq` and `_ne` forms, and
-/// 0 for `panic!`, `unreachable!` and `expect` (Rust standard library, the macros' and
-/// `Option::expect`'s documentation).
-fn message_commas(name: &str) -> usize {
-    match name.trim_end_matches(|c: char| {
-        matches!(c, '!' | '\u{200e}' | '\u{200f}') || is_space(u32::from(c))
-    }) {
-        "assert" | "debug_assert" => 1,
-        "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => 2,
-        _ => 0,
+fn message_commas(name: &str) -> Option<usize> {
+    match name {
+        "assert" | "debug_assert" => Some(1),
+        "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => Some(2),
+        "panic" | "unreachable" => Some(0),
+        _ => None,
     }
 }
 
-/// Whether the string literal at `start` of `view`, whose innermost open bracket is the one at
-/// `index`, stands at the argument after `commas` commas of that bracket, or after a `<`, a `>` or a
-/// `|` of the bracket's own depth, where generic arguments or closure parameters can hold commas.
-fn at_message(view: &str, index: usize, start: usize, commas: usize) -> bool {
-    let (mut depth, mut counted, mut angled) = (0_usize, 0_usize, false);
-    for byte in view.as_bytes()[index + 1..start].iter().copied() {
-        match byte {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-            b',' if depth == 0 => counted += 1,
-            b'<' | b'>' | b'|' if depth == 0 => angled = true,
-            _ => {}
-        }
-    }
-    angled || counted == commas
-}
-
-/// (content, line) of each string literal of `text` whose innermost open bracket follows, within 40
-/// code points, the name of an assertion macro, `panic!`, `unreachable!` or an `expect` method, and that
-/// stands at that macro's or method's message argument as [`at_message`] reads it; the line is that of
-/// the macro or method name, where a panic it raises reports its location.
-pub fn diagnostic_sites(text: &str) -> Vec<(String, usize)> {
-    let view = code(text);
+pub fn diagnostic_sites(text: &str) -> Result<Vec<(String, usize)>, rust_tokens::Refusal> {
+    let tokens = rust_tokens::read(text)?;
+    let groups = tokens
+        .entries()
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| matches!(entry.kind(), Token::Group { .. }))
+        .map(|(index, _)| Some(index));
     let mut found = Vec::new();
-    for (kind, start, end) in lexemes(text) {
-        if kind != Lexeme::String {
-            continue;
+    for holder in std::iter::once(None).chain(groups) {
+        let around = Members::new(text, direct_entries(&tokens, holder));
+        for at in 0..around.len() {
+            let Some(Token::Group { bracket, .. }) = around.entry(at).map(|entry| entry.kind())
+            else {
+                continue;
+            };
+            let named = match at.checked_sub(1).and_then(|before| around.sign(before)) {
+                Some("!") => at
+                    .checked_sub(2)
+                    .filter(|&name| {
+                        name.checked_sub(1).and_then(|dollar| around.sign(dollar)) != Some("$")
+                    })
+                    .and_then(|name| Some((name, message_commas(around.ident(name)?)?))),
+                _ if *bracket == Bracket::Parenthesis
+                    && around.ident(at.wrapping_sub(1)) == Some("expect") =>
+                {
+                    at.checked_sub(2)
+                        .filter(|&dot| around.sign(dot) == Some("."))
+                        .map(|dot| (dot + 1, 0))
+                }
+                _ => None,
+            };
+            let (Some((name, commas)), Some(group)) = (named, around.index(at)) else {
+                continue;
+            };
+            let members = Members::new(text, direct_entries(&tokens, Some(group)));
+            let (arguments, _) = members.split();
+            let message = arguments
+                .get(commas)
+                .filter(|argument| argument.len() == 1)
+                .and_then(|argument| members.entry(argument.start));
+            let content = match message.map(Entry::kind) {
+                Some(Token::Literal {
+                    kind:
+                        LiteralKind::Str
+                        | LiteralKind::RawStr
+                        | LiteralKind::ByteStr
+                        | LiteralKind::RawByteStr
+                        | LiteralKind::CStr
+                        | LiteralKind::RawCStr,
+                    content: Some(content),
+                }) => content.clone(),
+                _ => continue,
+            };
+            if let Some(entry) = around.entry(name) {
+                found.push((content.start, text[content].to_owned(), entry.line()));
+            }
         }
-        let Some(index) = opener(&view, start) else {
-            continue;
-        };
-        let window = back(text, index, WINDOW);
-        let Some(named) = captures_bounded(&DIAGNOSTIC, &view[window..index], 0) else {
-            continue;
-        };
-        let name = named.get_match().as_str();
-        let leading = name.len()
-            - name
-                .trim_start_matches(['.', ' ', '\t', '\n', '\u{200e}', '\u{200f}'])
-                .len();
-        if !at_message(&view, index, start, message_commas(&name[leading..])) {
-            continue;
-        }
-        let macro_at = window + named.get_match().start() + leading;
-        let lexeme = &text[start..end];
-        let open = lexeme.find('"').expect("a string lexeme holds a quote");
-        let close = lexeme.rfind('"').expect("a string lexeme holds a quote");
-        found.push((
-            lexeme[open + 1..close.max(open + 1)].to_owned(),
-            line_of(text, macro_at),
-        ));
     }
-    found
+    found.sort_by_key(|&(start, ..)| start);
+    Ok(found
+        .into_iter()
+        .map(|(_, content, line)| (content, line))
+        .collect())
 }
 
 /// (path, line) of the one assertion, panic or `expect` in the model source of loom test `test` whose
@@ -696,11 +1380,16 @@ pub fn loom_site(
     failure: &str,
     root: &Path,
     read: Reader<'_>,
-) -> Result<Option<(String, usize)>, Outside> {
+) -> Result<Option<(String, usize)>, Unread> {
     let Some((path, text)) = module_file(test, root, read)? else {
         return Ok(None);
     };
-    let lines: Vec<usize> = diagnostic_sites(&text)
+    let sites = diagnostic_sites(&text).map_err(|refusal| Unread::NoRust {
+        file: path.clone(),
+        line: refusal.line(),
+        reason: refusal.reason().to_string(),
+    })?;
+    let lines: Vec<usize> = sites
         .into_iter()
         .filter(|(content, _)| content.contains(failure))
         .map(|(_, line)| line)
@@ -1035,7 +1724,10 @@ pub fn include_defects(
 }
 
 /// The crate sources under the tree `tree`, relative to it and in component order, whose text holds a
-/// path attribute, each read with `read_file`; a source that cannot be read holds none.
+/// path attribute. `read` gives each source's text by its path relative to `tree`, the path a holder
+/// is listed and read again under, so a reader that keeps each path's first result reads each source
+/// once; a source whose path is no UTF-8, which `read` cannot name, is read where it stands. A source
+/// that cannot be read holds none.
 ///
 /// The crate's source directory and each source stand under `tree`, as [`confined`] and [`within`]
 /// decide it: the directory is asked before it is listed, and each source before it is read and
@@ -1044,12 +1736,10 @@ pub fn include_defects(
 /// # Errors
 ///
 /// `path_holders` returns an error of [`walk`] or [`is_file`], the error of [`Outside::into_error`] for
-/// the source directory or a source that leaves `tree`, and an error of kind
-/// [`io::ErrorKind::InvalidData`] for a path that is no UTF-8.
-fn path_holders(
-    tree: &Path,
-    read_file: &dyn Fn(&Path) -> io::Result<String>,
-) -> io::Result<Vec<String>> {
+/// the source directory or a source that leaves `tree`, the error of a read that `read` refuses as
+/// outside the checkout, and an error of kind [`io::ErrorKind::InvalidData`] for a path that is no
+/// UTF-8.
+fn path_holders(tree: &Path, read: Reader<'_>) -> io::Result<Vec<String>> {
     let directory = confined(tree, Path::new(CRATE)).map_err(Outside::into_error)?;
     let mut sources: Vec<PathBuf> = walk(&directory)?
         .into_iter()
@@ -1062,8 +1752,17 @@ fn path_holders(
         if !is_file(&path)? {
             continue;
         }
-        if !path_attributes(&read_file(&path).unwrap_or_default()).is_empty() {
-            holders.push(text_of(path.strip_prefix(tree).unwrap_or(&path))?);
+        let relative = path.strip_prefix(tree).unwrap_or(&path);
+        let text = match relative.to_str() {
+            Some(relative) => read(relative),
+            None => read_text(&path),
+        };
+        let text = match text {
+            Err(error) if Outside::of(&error).is_some() => return Err(error),
+            text => text.unwrap_or_default(),
+        };
+        if !path_attributes(&text).is_empty() {
+            holders.push(text_of(relative)?);
         }
     }
     Ok(holders)
@@ -1114,6 +1813,7 @@ pub struct Scope {
     included: Vec<String>,
     excluded: Vec<String>,
     refusals: Vec<Refusal>,
+    unread: BTreeSet<String>,
 }
 
 impl Scope {
@@ -1134,6 +1834,10 @@ impl Scope {
     pub fn refusals(&self) -> &[Refusal] {
         &self.refusals
     }
+
+    pub fn unread(&self) -> &BTreeSet<String> {
+        &self.unread
+    }
 }
 
 /// The state of one classification: the texts read, the readings made and the standings found.
@@ -1145,7 +1849,8 @@ struct Classifier<'r> {
     parsed: BTreeMap<(String, String, bool), Loads>,
     places: BTreeMap<String, Standings>,
     holders: Vec<String>,
-    pathed: BTreeSet<String>,
+    pathed: BTreeMap<String, BTreeSet<String>>,
+    lexed: BTreeMap<String, bool>,
     scope: Scope,
     /// The module files whose standings are being found, one inside the next.
     depth: usize,
@@ -1189,7 +1894,14 @@ impl Classifier<'_> {
             let Some(Source::Text(text)) = self.texts.get(module) else {
                 unreachable!("a module file is parsed after its text is read");
             };
-            let found = loads(self.root, module, child, text, live);
+            let reading = if live { Reading::Live } else { Reading::Full };
+            let found = match modules(self.root, module, child, text, reading) {
+                Ok(found) => found.loads,
+                Err(refusal) => {
+                    self.scope.unread.insert(module.to_owned());
+                    refused(module, &refusal)
+                }
+            };
             for refusal in found.refusals.clone() {
                 self.once(refusal.message);
             }
@@ -1225,7 +1937,11 @@ impl Classifier<'_> {
     /// The module files whose bare declarations load from `directory`, the directory of `file`: its
     /// `mod.rs` and sibling `D.rs` (the roots for the crate's source directory), then in component order
     /// each file of the directory that a path attribute of a path holder or of those module files names.
-    fn searched(&mut self, file: &str, directory: &str) -> io::Result<Vec<String>> {
+    fn searched(
+        &mut self,
+        file: &str,
+        directory: &str,
+    ) -> io::Result<(Vec<String>, BTreeSet<String>)> {
         let named: Vec<String> =
             if directory != CRATE && !directory.starts_with(&format!("{CRATE}/")) {
                 Vec::new()
@@ -1234,12 +1950,21 @@ impl Classifier<'_> {
             } else {
                 vec![joined(directory, "mod.rs"), with_suffix(directory, ".rs")?]
             };
-        let mut names = self.pathed.clone();
+        let mut names = BTreeSet::new();
         for module in &named {
-            if let Source::Text(text) = self.source(module)? {
+            if let Source::Text(text) = self.source(module)?
+                && kept_tokens(&text).is_ok()
+            {
                 names.extend(declared_names(&text));
             }
         }
+        let lent: BTreeSet<String> = self
+            .pathed
+            .keys()
+            .filter(|name| !names.contains(*name))
+            .cloned()
+            .collect();
+        names.extend(lent.iter().cloned());
         let mut others: Vec<String> = names
             .iter()
             .filter(|name| *name != "mod.rs" && single(name.as_ref()))
@@ -1247,7 +1972,32 @@ impl Classifier<'_> {
             .filter(|module| module != file && !named.contains(module))
             .collect();
         others.sort_by(|left, right| parts(left).cmp(&parts(right)));
-        Ok(named.into_iter().chain(others).collect())
+        let lent = others
+            .iter()
+            .filter(|module| lent.contains(name(module)))
+            .cloned()
+            .collect();
+        Ok((named.into_iter().chain(others).collect(), lent))
+    }
+
+    fn vouched(&mut self, name: &str) -> bool {
+        let holders = self.pathed.get(name).cloned().unwrap_or_default();
+        let mut vouched = false;
+        for holder in holders {
+            if !self.lexed.contains_key(&holder) {
+                let refusal = match self.texts.get(&holder) {
+                    Some(Source::Text(text)) => kept_tokens(text).err().map(SourceRefusal::Tokens),
+                    _ => None,
+                };
+                if let Some(refusal) = &refusal {
+                    self.scope.unread.insert(holder.clone());
+                    self.once(no_rust(&holder, refusal).to_string());
+                }
+                self.lexed.insert(holder.clone(), refusal.is_none());
+            }
+            vouched |= self.lexed[&holder];
+        }
+        vouched
     }
 
     /// The standings of [`Classifier::place`] for `file`, and the module files whose bare declarations
@@ -1258,7 +2008,7 @@ impl Classifier<'_> {
         } else {
             parent(file)
         };
-        let modules = self.searched(file, &directory)?;
+        let (mut modules, lent) = self.searched(file, &directory)?;
         let extra: Vec<String> = self
             .roots
             .iter()
@@ -1268,9 +2018,18 @@ impl Classifier<'_> {
             .collect();
         let file_name = name(file).to_owned();
         let mut found: Standings = [None, None];
+        let mut dropped = BTreeSet::new();
         for module in modules.iter().chain(&extra) {
             let home = modules.contains(module);
-            let source = self.source(module)?;
+            let read = self.source(module);
+            if lent.contains(module)
+                && !matches!(read, Ok(Source::Absent))
+                && !self.vouched(name(module))
+            {
+                dropped.insert(module.clone());
+                continue;
+            }
+            let source = read?;
             if let (Source::Failed(error), true) = (&source, home) {
                 self.once(format!(
                     "{module} cannot be read to classify {file}: {error}"
@@ -1293,6 +2052,10 @@ impl Classifier<'_> {
             };
             let anywhere = self.parse(module, &child, false);
             let loaded = [anywhere.holds(file, false), anywhere.holds(file, true)];
+            if self.scope.unread.contains(module.as_str()) {
+                found[0] = first(found[0], Some(Standing::Unreadable));
+                continue;
+            }
             for attribute in [false, true] {
                 if !loaded[usize::from(attribute)] {
                     continue;
@@ -1317,6 +2080,7 @@ impl Classifier<'_> {
                 *slot = first(*slot, state);
             }
         }
+        modules.retain(|module| !dropped.contains(module));
         Ok((found, modules))
     }
 }
@@ -1325,16 +2089,18 @@ impl Classifier<'_> {
 /// lists them, classified by the declarations that load each one, relative to the checkout `root`.
 ///
 /// `package_walk` lists the sources that the scope rule classifies. The path holders are the crate
-/// sources under `tree` whose text holds a path attribute; each holder and each module file is read
-/// through `read`. A source of the package that resolves inside it is passed over, one outside
-/// `root` is refused, and each other is production, excluded, refused as declared only by a path
-/// attribute elsewhere, refused as declared by no module file. A module file of its directory that
-/// cannot be read is refused by name, and the file takes the standing its other declarations give
-/// it, in neither list when they give none. A crate source that cannot be read from `tree`, or a
-/// holder `read` fails on, holds no path attribute. Each module file and holder is read where
-/// [`confined_text`] finds it under `root`. The crate's source directory or a crate source that leaves
-/// `tree` through a link, and a module file or a holder outside the checkout, end the classification
-/// at once, unread.
+/// sources under `tree` whose text holds a path attribute. Each crate source is listed under `tree`
+/// and read through `read` by its path relative to `tree`, and each module file is read through
+/// `read`, both where [`confined_text`] finds the path under `root`. When a crate source's path
+/// contains invalid UTF-8, the scan reads the file directly under `tree`. A source of the package
+/// that resolves inside it is passed over, one outside `root` is refused, and each other is
+/// production, excluded, refused as declared only by a path attribute elsewhere, refused as declared
+/// by no module file. A module file of its directory that cannot be read is refused by name, and the
+/// file takes the standing its other declarations give it, in neither list when they give none.
+/// Unless the read reports a path outside the checkout, the classifier treats an unreadable crate
+/// source as having no path attributes. A read refused as outside the checkout ends the
+/// classification at once, as does a crate source, a module file or a holder that leaves `tree` or
+/// the checkout through a link.
 ///
 /// # Errors
 ///
@@ -1342,7 +2108,8 @@ impl Classifier<'_> {
 /// for a source, the package or `root`, an error of kind [`io::ErrorKind::InvalidData`] for a path that is no
 /// UTF-8, an error for an included file at the top of the checkout whose standing depends on a
 /// sibling named after the top's own empty name, and the error of [`Outside::into_error`] for the first
-/// source outside the checkout.
+/// source outside the checkout, including any crate source that [`confined_text`] or `read` refuses
+/// as outside.
 pub fn scope_files(
     package: &Path,
     root: &Path,
@@ -1359,13 +2126,17 @@ pub fn scope_files(
         parsed: BTreeMap::new(),
         places: BTreeMap::new(),
         holders: Vec::new(),
-        pathed: BTreeSet::new(),
+        pathed: BTreeMap::new(),
+        lexed: BTreeMap::new(),
         scope: Scope::default(),
         depth: 0,
     };
-    for holder in path_holders(tree, &read_text)? {
+    for holder in path_holders(tree, &confining)? {
         if let Source::Text(text) = classifier.source(&holder)? {
-            classifier.pathed.extend(declared_names(&text));
+            for name in declared_names(&text) {
+                let holders = classifier.pathed.entry(name).or_default();
+                holders.insert(holder.clone());
+            }
             classifier.holders.push(holder);
         }
     }
@@ -1516,6 +2287,9 @@ pub struct References {
     bindings: BTreeMap<Text, Value>,
     kernels: BTreeMap<String, String>,
     messages: BTreeMap<String, Vec<String>>,
+    /// The kernel package's texts as [`kernel_sources`] returns them.
+    pub(super) sources: BTreeMap<String, String>,
+    pub(super) unproven: Vec<(Text, Option<Value>)>,
 }
 
 impl References {
@@ -1672,15 +2446,25 @@ pub fn references(
         })
         .collect();
     let kernels = sources
-        .into_iter()
-        .map(|(path, text)| (path, newlines(text)))
+        .iter()
+        .map(|(path, text)| (path.clone(), newlines(text.clone())))
         .collect();
+    let unproven = cases
+        .iter()
+        .filter(|(name, _)| !positive[1].contains(*name))
+        .map(|&(name, case)| {
+            let file = lookup(&Member::Value(case), "file", "a GenMC case")?.cloned();
+            Ok((name.clone(), file))
+        })
+        .collect::<Result<_, ReferenceError>>()?;
     Ok(References {
         positive,
         twins: [controls, violations, sometimes],
         bindings,
         kernels,
         messages,
+        sources,
+        unproven,
     })
 }
 
