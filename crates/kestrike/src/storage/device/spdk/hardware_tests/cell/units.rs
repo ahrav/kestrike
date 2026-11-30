@@ -10,6 +10,7 @@ use super::rules::Opening;
 pub(crate) const POLL: Duration = Duration::from_millis(50);
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::cell::commands::owner";
 const LIVE: [&str; 4] = ["active", "activating", "deactivating", "reloading"];
+const ENDED: [&str; 2] = ["inactive", "failed"];
 
 pub(crate) trait Units {
     fn active(&mut self, prefix: &str) -> Result<Vec<String>, String>;
@@ -27,18 +28,54 @@ pub(crate) fn unit_name(base: &Base, ordinal: u64) -> String {
     format!("{}{ordinal}", prefix(base))
 }
 
-pub(crate) fn live_units(listing: &str, prefix: &str) -> Vec<String> {
-    let live = |line: &str| {
+pub(crate) fn live_units(listing: &str, prefix: &str) -> Result<Vec<String>, String> {
+    let mut live = Vec::new();
+    for line in listing.lines() {
         let mut columns = line.split_whitespace();
-        let unit = columns.next()?.strip_suffix(".service")?;
-        let ordinal = unit.strip_prefix(prefix)?;
-        let state = columns.nth(1)?;
-        (!ordinal.is_empty()
-            && ordinal.bytes().all(|byte| byte.is_ascii_digit())
-            && LIVE.contains(&state))
-        .then(|| unit.to_owned())
-    };
-    listing.lines().filter_map(live).collect()
+        let Some(unit) = columns
+            .next()
+            .and_then(|name| name.strip_suffix(".service"))
+        else {
+            continue;
+        };
+        let canonical = unit.strip_prefix(prefix).is_some_and(|ordinal| {
+            ordinal
+                .parse::<u64>()
+                .is_ok_and(|number| number > 0 && number.to_string() == ordinal)
+        });
+        if !canonical {
+            continue;
+        }
+        match columns.nth(1) {
+            Some(state) if LIVE.contains(&state) => live.push(unit.to_owned()),
+            Some(state) if ENDED.contains(&state) => {}
+            state => return Err(format!("the unit {unit} reads the state {state:?}")),
+        }
+    }
+    Ok(live)
+}
+
+pub(crate) fn list_words(prefix: &str) -> Vec<String> {
+    let words = [
+        "list-units",
+        "--all",
+        "--plain",
+        "--no-legend",
+        "--full",
+        "--type=service",
+        "--",
+    ];
+    let mut words: Vec<String> = words.map(str::to_owned).to_vec();
+    words.push(format!("{prefix}*"));
+    words
+}
+
+pub(crate) fn stop_words(unit: &str) -> Vec<String> {
+    vec![
+        "stop".to_owned(),
+        "--".to_owned(),
+        format!("{unit}.service"),
+    ]
 }
 
 pub(crate) fn run_words(
@@ -107,18 +144,9 @@ impl<C: FnMut() -> Option<u64>> Systemd<C> {
 
 impl<C: FnMut() -> Option<u64>> Units for Systemd<C> {
     fn active(&mut self, prefix: &str) -> Result<Vec<String>, String> {
-        let words = [
-            "list-units",
-            "--all",
-            "--plain",
-            "--no-legend",
-            "--full",
-            "--type=service",
-        ];
-        let mut words: Vec<String> = words.map(str::to_owned).to_vec();
-        words.push(format!("{prefix}*"));
+        let words = list_words(prefix);
         match self.ran("systemctl", &words)? {
-            (true, listing) => Ok(live_units(&listing, prefix)),
+            (true, listing) => live_units(&listing, prefix),
             (false, _) => Err("systemctl list-units failed".to_owned()),
         }
     }
@@ -131,8 +159,7 @@ impl<C: FnMut() -> Option<u64>> Units for Systemd<C> {
     }
 
     fn stop(&mut self, unit: &str) -> Result<(), String> {
-        self.ran("systemctl", &["stop".to_owned(), format!("{unit}.service")])
-            .map(drop)
+        self.ran("systemctl", &stop_words(unit)).map(drop)
     }
 }
 

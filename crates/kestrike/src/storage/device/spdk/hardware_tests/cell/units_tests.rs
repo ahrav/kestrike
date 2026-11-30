@@ -6,7 +6,8 @@ use super::owner::{OpenRecord, Opened};
 use super::owner_tests::Scratch;
 use super::state;
 use super::units::{
-    OWNER_CASE, Units, awaited, ended, live_units, run_words, stop_exit, unit_name,
+    OWNER_CASE, Units, awaited, ended, list_words, live_units, run_words, stop_exit, stop_words,
+    unit_name,
 };
 
 #[derive(Default)]
@@ -157,11 +158,35 @@ made-run-1-4-4.service loaded failed failed four
 made-run-1-4-5-1.service loaded active running another run
 made-run-1-4-x.service loaded active running no ordinal
 made-run-1-4-6.scope loaded active running no service
+made-run-1-4-07.service loaded active running leading zero
+made-run-1-4-0.service loaded active running zero
+made-run-1-4-99999999999999999999.service loaded active running past u64
 other-4-1.service loaded active running other
 ";
     assert_eq!(
-        live_units(listing, "made-run-1-4-"),
+        live_units(listing, "made-run-1-4-").unwrap(),
         ["made-run-1-4-1", "made-run-1-4-2"]
+    );
+    let unknown = "made-run-1-4-1.service loaded maintenance dead one\n";
+    assert!(live_units(unknown, "made-run-1-4-").is_err());
+    let short = "made-run-1-4-1.service loaded\n";
+    assert!(live_units(short, "made-run-1-4-").is_err());
+    assert_eq!(
+        list_words("-dash-1-4-"),
+        [
+            "list-units",
+            "--all",
+            "--plain",
+            "--no-legend",
+            "--full",
+            "--type=service",
+            "--",
+            "-dash-1-4-*",
+        ]
+    );
+    assert_eq!(
+        stop_words("-dash-1-4-1"),
+        ["stop", "--", "-dash-1-4-1.service"]
     );
     let env = [("KESTRIKE_CELL_RUN".to_owned(), "made-run-1".to_owned())];
     let words = run_words("made-run-1-4-1", 60, &env, Path::new("/opt/kestrike-test"));
