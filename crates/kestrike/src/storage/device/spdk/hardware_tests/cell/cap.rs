@@ -28,6 +28,10 @@ impl<D: Disk> Capped<D> {
         }
         Ok(Self { disk, bytes })
     }
+
+    pub(crate) fn into_inner(self) -> D {
+        self.disk
+    }
 }
 
 // SAFETY: every method forwards to the inner driver, whose contract holds each call; the reported capacity is at

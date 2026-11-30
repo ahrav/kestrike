@@ -1,0 +1,129 @@
+//! The records of a measured run: the identity line, the mappings file's step, and the run's end with `RECORD`.
+
+use serde_json::{Value, json};
+
+use super::inputs::Inputs;
+use super::owner::FORM;
+use super::phases::Ran;
+
+pub(crate) const IDENTITY: &str = "cell-identity";
+pub(crate) const SAMPLES: &str = "cell-samples";
+pub(crate) const RECORD: &str = "cell-record";
+pub(crate) const LOAD_SOURCE: &str = "/proc/loadavg";
+const LIMIT_NOTE: &str = "the command reached its limit: on a host with no IOMMU the owner is a killed owner, \
+                          and the host is rebooted before the next bind";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Binding {
+    Bind,
+    Reuse,
+    RemoveThenBind,
+    Refuse,
+}
+
+/// The step for the mappings file: `current` is `None` for an absent file and otherwise whether it is of this boot, and `kernel` is whether the controller reads on its kernel driver.
+pub(crate) fn binding(current: Option<bool>, kernel: bool) -> Binding {
+    match (current, kernel) {
+        (None, _) => Binding::Bind,
+        (Some(true), _) => Binding::Reuse,
+        (Some(false), true) => Binding::RemoveThenBind,
+        (Some(false), false) => Binding::Refuse,
+    }
+}
+
+pub(crate) fn identity(inputs: &Inputs, serial: &str, namespace: &str) -> String {
+    let value = json!({
+        "form": FORM,
+        "run": inputs.run,
+        "cycle": inputs.cycle,
+        "bytes": inputs.bytes,
+        "serial": serial,
+        "namespace": namespace,
+    });
+    format!("{value}\n")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Provenance {
+    pub(crate) executable_sha256: Option<String>,
+    pub(crate) tools_sha256: Option<String>,
+    pub(crate) workload_sha256: String,
+    pub(crate) samples_sha256: Option<String>,
+    pub(crate) load_start: Option<String>,
+    pub(crate) load_end: Option<String>,
+    pub(crate) limit_reached: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Released {
+    pub(crate) release: Result<(), String>,
+    pub(crate) kernel_read: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Ended {
+    pub(crate) exit: i32,
+    pub(crate) measures: Vec<String>,
+    pub(crate) record: Value,
+}
+
+/// The run's end: exit 0 with the judge's lines where every phase ran, the device was released and the judge returned `Ok`, and exit 1 with no line otherwise. `judge` is called only behind a whole run and a release.
+pub(crate) fn ended(
+    (inputs, kind): (&Inputs, &str),
+    ran: Result<&Ran, String>,
+    released: Released,
+    judge: impl FnOnce(&str) -> Result<Vec<String>, String>,
+    provenance: Provenance,
+) -> Ended {
+    let cut = match &ran {
+        Err(refused) => Some(refused.clone()),
+        Ok(ran) => ran.cut.clone(),
+    };
+    let ran = ran.ok();
+    let whole = ran.filter(|ran| ran.cut.is_none() && ran.samples.whole());
+    let verdict = match (whole, &released.release) {
+        (Some(ran), Ok(())) if !provenance.limit_reached => Some(judge(ran.samples.text())),
+        _ => None,
+    };
+    let measures = match &verdict {
+        Some(Ok(lines)) => lines.clone(),
+        _ => Vec::new(),
+    };
+    let exit = i32::from(!matches!(verdict, Some(Ok(_))));
+    let opens: Vec<Value> = ran.map_or(Vec::new(), |ran| {
+        ran.opens.iter().map(|open| open.json()).collect()
+    });
+    let record = json!({
+        "form": FORM,
+        "run": inputs.run,
+        "cycle": inputs.cycle,
+        "kind": kind,
+        "seed": inputs.seed,
+        "class": inputs.class,
+        "commit": inputs.commit,
+        "executable_sha256": provenance.executable_sha256,
+        "tools_sha256": provenance.tools_sha256,
+        "rustc": env!("KESTRIKE_RUSTC_VERSION"),
+        "load_source": LOAD_SOURCE,
+        "load_start": provenance.load_start,
+        "load_end": provenance.load_end,
+        "workload_sha256": provenance.workload_sha256,
+        "samples_sha256": provenance.samples_sha256,
+        "opens": opens,
+        "cut": cut,
+        "release": released.release.err(),
+        "kernel_read": released.kernel_read,
+        "judge": verdict.and_then(Result::err),
+        "measures": measures.len(),
+        "verdict": if exit == 0 && measures.is_empty() { Some("none") } else { None },
+        "limit": if provenance.limit_reached { Some(LIMIT_NOTE) } else { None },
+        "authority": "fixture",
+        "coverage": "harness",
+        "exit": exit,
+    });
+    Ended {
+        exit,
+        measures,
+        record,
+    }
+}

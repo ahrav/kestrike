@@ -1241,6 +1241,19 @@ class SelectTests(unittest.TestCase):
             [f"{name} is diagnostic-replay; an ignored PUT or upload test is flaky-quarantine so the nightly job repeats it"],
         )
 
+    def test_the_cell_commands_take_the_class_the_hardware_lane_passes_over(self):
+        cell = [row for row in REGISTRY["rows"] if "::hardware_tests::cell::" in row["id"]]
+        self.assertEqual(sorted((row["cfg"], row["id"].rsplit("::", 1)[-1]) for row in cell), [("miri", "measure"), ("ordinary", "measure")])
+        self.assertEqual({row["class"] for row in cell}, {"cell-privileged"})
+        self.assertIn("cell-privileged", select_tests.CLASSES)
+        self.assertEqual(self.with_registry(self.registry(lambda rows: None))[0], 0)
+        def unknown(rows):
+            next(row for row in rows if row["class"] == "cell-privileged")["class"] = "cell"
+
+        code, report = self.with_registry(self.registry(unknown))
+        self.assertEqual(code, 1, report)
+        self.assertIn("not one of", report["reason"])
+
     def test_a_row_with_two_classes_or_an_unknown_class_fails(self):
         def second_class(rows):
             row = next(row for row in rows if row["cfg"] == "ordinary" and row["id"] == "storage::churn_tests::churn_replay")

@@ -182,6 +182,7 @@ CLASSES = {
     "flaky-quarantine",
     "diagnostic-replay",
     "hardware-privileged",
+    "cell-privileged",
     "guest-privileged",
     "compatibility-exclusion",
     "brittle-bound",

@@ -2,11 +2,16 @@
 
 mod cap;
 mod cap_tests;
+mod device;
+mod inputs;
+mod measure;
+mod measure_tests;
 mod ops;
 mod owner;
 mod owner_tests;
 mod phases;
 mod phases_tests;
+mod record;
 mod samples;
 mod sim;
 mod state;
@@ -14,3 +19,4 @@ mod tape;
 mod tape_tests;
 mod timed;
 mod timed_tests;
+mod tools;
