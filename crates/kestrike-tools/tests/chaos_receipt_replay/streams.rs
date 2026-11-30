@@ -3,9 +3,8 @@ use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
-use super::{COPY, Run, Tree, defaulted, finished, waited};
+use super::{COPY, Run, Tree, defaulted, finished, recorded, started, waited};
 
 fn refused_runs(tree: &Tree, count: usize) {
     named_runs(tree, count, 3);
@@ -93,6 +92,39 @@ fn catches(pid: u32, signal: libc::c_int) -> bool {
         .is_some_and(|mask| mask >> (signal - 1) & 1 == 1)
 }
 
+/// `reopened` holds once the tool `pid` holds a second descriptor on the pipe its descriptor `stream`
+/// names. The tool opens its output pipe again for the write of its text and keeps that descriptor
+/// until the text is written, so the second descriptor shows the tool at that write.
+fn reopened(pid: u32, stream: u32) -> bool {
+    let Ok(pipe) = fs::read_link(format!("/proc/{pid}/fd/{stream}")) else {
+        return false;
+    };
+    fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .filter(|entry| fs::read_link(entry.path()).is_ok_and(|link| link == pipe))
+            .count()
+            >= 2
+    })
+}
+
+/// `runs` holds while the record of the unreaped tool `pid` shows a state other than an ended
+/// process's.
+fn runs(pid: u32) -> bool {
+    fs::read(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| recorded(&stat))
+        .is_some_and(|(_, state, _)| state != b'Z' && state != b'X')
+}
+
+/// `status_flags` reads the file status flags of the open file description `end` names.
+fn status_flags(end: &OwnedFd) -> libc::c_int {
+    // SAFETY: `fcntl` with `F_GETFL` takes a descriptor and touches no memory of the caller.
+    unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFL) }
+}
+
+/// The tool has opened its full pipe again and its record shows it running when the signal is sent,
+/// so the signal meets the tool in the wait for room in that pipe.
 #[test]
 fn a_sigterm_while_an_output_stream_is_full_exits_143() {
     for stream in ["stdout", "stderr"] {
@@ -109,7 +141,7 @@ fn a_sigterm_while_an_output_stream_is_full_exits_143() {
                 .env("TMPDIR", tree.tmp.join("missing"))
                 .stderr(Stdio::from(write));
         }
-        let mut child = command.spawn().expect("the tool starts");
+        let child = started(&mut command);
         drop(command);
         assert!(
             waited(|| catches(child.id(), libc::SIGTERM)),
@@ -121,9 +153,12 @@ fn a_sigterm_while_an_output_stream_is_full_exits_143() {
                 "the replay ends ahead of the tool's lines"
             );
         }
-        std::thread::sleep(Duration::from_millis(200));
         assert!(
-            child.try_wait().expect("the tool is polled").is_none(),
+            waited(|| reopened(child.id(), if stream == "stdout" { 1 } else { 2 })),
+            "{stream}: the tool opens its full pipe again, as it does for the write of its text"
+        );
+        assert!(
+            runs(child.id()),
             "{stream}: the tool waits on its full pipe"
         );
         assert_eq!(
@@ -131,14 +166,7 @@ fn a_sigterm_while_an_output_stream_is_full_exits_143() {
             capacity,
             "{stream}: the full pipe takes no byte"
         );
-        let tool = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
-        // SAFETY: `kill` takes two integers; `child` is held unreaped until `finished` waits for it, so
-        // `tool` names the tool.
-        assert_eq!(
-            unsafe { libc::kill(tool, libc::SIGTERM) },
-            0,
-            "the signal is sent"
-        );
+        crate::pre_push_checks::push::signal(child.id(), libc::SIGTERM);
         let run = finished(child);
         assert_eq!(run.code, Some(143), "{stream}: {run:?}");
         assert!(tree.left().is_empty(), "{:?}", tree.left());
@@ -146,12 +174,23 @@ fn a_sigterm_while_an_output_stream_is_full_exits_143() {
     }
 }
 
+/// A clone of the write end stays open across the run, so the flags read behind the tool's exit are
+/// those of the open file description the tool wrote to. The clone is closed before the read to the
+/// pipe's end.
 fn read_after_the_exit(tree: &Tree, read: OwnedFd, write: OwnedFd) -> (Run, String) {
+    let kept = write.try_clone().expect("the write end is duplicated");
+    let flags = status_flags(&kept);
     let mut command = tree.command();
     command.stdout(Stdio::from(write));
-    let child = command.spawn().expect("the tool starts");
+    let child = started(&mut command);
     drop(command);
     let run = finished(child);
+    assert_eq!(
+        status_flags(&kept),
+        flags,
+        "the pipe the tool was given keeps its file status flags"
+    );
+    drop(kept);
     let mut bytes = String::new();
     File::from(read)
         .read_to_string(&mut bytes)
@@ -210,11 +249,19 @@ fn refusals_near_a_pipe_s_capacity_fit_it_where_the_reader_waits_for_the_exit() 
 }
 
 fn packets_after_the_exit(tree: &Tree, read: OwnedFd, write: OwnedFd) -> (Run, Vec<Vec<u8>>) {
+    let kept = write.try_clone().expect("the write end is duplicated");
+    let flags = status_flags(&kept);
     let mut command = tree.command();
     command.stdout(Stdio::from(write));
-    let child = command.spawn().expect("the tool starts");
+    let child = started(&mut command);
     drop(command);
     let run = finished(child);
+    assert_eq!(
+        status_flags(&kept),
+        flags,
+        "the pipe the tool was given keeps its file status flags"
+    );
+    drop(kept);
     let mut reader = File::from(read);
     let mut buffer = vec![0; 4 * page()];
     let mut packets = Vec::new();
@@ -294,7 +341,7 @@ fn a_file_size_limit_refuses_the_copy_and_ends_a_full_output_file_with_exit_1() 
     tree.write("chaos/large", &"x".repeat(8192));
     let mut command = tree.command();
     limited(&mut command, 4096);
-    let run = finished(command.spawn().expect("the tool starts"));
+    let run = finished(started(&mut command));
     assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
     assert!(
         run.stdout.starts_with(
@@ -313,7 +360,7 @@ fn a_file_size_limit_refuses_the_copy_and_ends_a_full_output_file_with_exit_1() 
         if let Some(bytes) = limit {
             limited(&mut command, bytes);
         }
-        let run = finished(command.spawn().expect("the tool starts"));
+        let run = finished(started(&mut command));
         assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{limit:?}");
         let written = fs::metadata(&out).expect("the output file stands").len();
         match limit {

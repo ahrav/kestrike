@@ -96,6 +96,7 @@ impl Tree {
             ("REPLAY_LOG".into(), self.scratch.0.join("log").into()),
             ("UNDER".into(), under.into()),
             ("OTHER".into(), self.scratch.0.join("other").into()),
+            ("TREE".into(), self.root().into()),
         ]
     }
 
@@ -1004,10 +1005,14 @@ fn a_signal_recorded_while_a_judge_runs_kills_that_judge_and_removes_the_scratch
     assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new());
 }
 
+/// The signal is recorded once the scratch tree stands. The count of the bulk entries copied, read
+/// behind the record, shows the copy unfinished then, and the copy ends ahead of the first judge's
+/// start, so that count ties the record to a place ahead of the start. An attempt whose count shows the
+/// copy finished says nothing of the place and is run again on a fresh tree, up to twenty times.
 #[test]
 fn a_signal_recorded_before_the_first_judge_starts_none() {
     const BULK: usize = 3000;
-    for recorded in [false, true] {
+    let attempt = |recorded: bool| -> bool {
         let tree = Tree::new("replay-early-signal");
         tree.stored(&held());
         tree.judge(COPY);
@@ -1039,11 +1044,11 @@ fn a_signal_recorded_before_the_first_judge_starts_none() {
             )
         });
         let attempts = LIMITS.with_borrow(Vec::len);
+        assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new());
         if recorded {
-            assert!(
-                copied.is_some_and(|copied| copied < BULK),
-                "the signal is recorded during the copy: {copied:?}"
-            );
+            if copied.is_none_or(|copied| copied >= BULK) {
+                return false;
+            }
             assert_eq!(
                 replayed,
                 Err(Stopped::Interrupted(Interrupted(libc::SIGINT)))
@@ -1059,8 +1064,13 @@ fn a_signal_recorded_before_the_first_judge_starts_none() {
             );
             assert_eq!(attempts, 1);
         }
-        assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new());
-    }
+        true
+    };
+    assert!(attempt(false));
+    assert!(
+        (0..20).any(|_| attempt(true)),
+        "none of twenty attempts recorded the signal while the copy ran"
+    );
 }
 
 #[test]
@@ -1192,9 +1202,8 @@ fn the_tree_under_judgment_is_left_as_it_was() {
         let tree = Tree::new("replay-unchanged");
         tree.stored(&held());
         symlink("receipts", tree.root().join("chaos/link")).expect("linked");
-        let marker = tree.root().join("chaos/marker");
         let judge = if writes {
-            format!("{COPY}printf x > '{}'\n", marker.display())
+            format!("{COPY}printf x > \"$TREE/chaos/marker\"\n")
         } else {
             COPY.to_owned()
         };
@@ -1246,11 +1255,13 @@ fn a_denied_status_read_ends_the_walk_of_the_runs_with_the_paths_found_before_it
             .collect()
     };
     // The file system determines the listing's order, and the case needs a run on each side of the
-    // denied link in that order.
+    // denied link in that order. The link's name sorts between two runs' names, and the first link is
+    // made between two runs, so a listing by name or by creation puts it between them; a listing in
+    // another order gets 32 names to try.
     runs[..10].iter().for_each(record);
     let mut between = None;
     for at in 0..32 {
-        let name = format!("denied-{at}");
+        let name = format!("r09-denied-{at}");
         symlink(locked.join("inner"), runs_dir.join(&name)).expect("linked");
         if at == 0 {
             runs[10..].iter().for_each(record);
@@ -1262,10 +1273,7 @@ fn a_denied_status_read_ends_the_walk_of_the_runs_with_the_paths_found_before_it
         }
         fs::remove_file(runs_dir.join(&name)).expect("the link is removed");
     }
-    let Some(denied) = between else {
-        eprintln!("the denied walk is passed over: no link name lists between two runs");
-        return;
-    };
+    let denied = between.expect("one link name of 32 lists between two runs");
     let line = |run: &str| {
         format!(
             "chaos/runs/{run}/run.json has system_build 'x', not 64 lowercase hexadecimal digits"
@@ -1511,6 +1519,70 @@ fn a_record_or_a_judge_s_receipt_that_is_a_fifo_is_refused_at_once() {
     );
 }
 
+/// An inotify watch of one directory: the kernel queues an event as each entry is made in the
+/// directory or moved into it, so an entry made and removed again is seen whatever the file system's
+/// timestamps resolve.
+struct Watch(std::os::fd::OwnedFd);
+
+impl Watch {
+    fn of(directory: &Path) -> Self {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(directory.as_os_str().as_bytes()).expect("a path");
+        // SAFETY: `inotify_init1` takes a flag word; a return of 0 or more is a new descriptor that this
+        // call alone owns. `inotify_add_watch` reads the NUL-terminated `path`, which outlives the call.
+        unsafe {
+            let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+            assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+            let watch = Self(std::os::fd::OwnedFd::from_raw_fd(fd));
+            let added = libc::inotify_add_watch(
+                watch.0.as_raw_fd(),
+                path.as_ptr(),
+                libc::IN_CREATE | libc::IN_MOVED_TO,
+            );
+            assert!(added >= 0, "{}", std::io::Error::last_os_error());
+            watch
+        }
+    }
+
+    /// `made` takes the queued events and returns the names of the entries made or moved in.
+    fn made(&self) -> Vec<String> {
+        use std::os::fd::AsRawFd;
+        let mut names = Vec::new();
+        let mut buffer = [0u8; 4096];
+        loop {
+            // SAFETY: `read` writes at most `buffer.len()` bytes into `buffer`.
+            let count =
+                unsafe { libc::read(self.0.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
+            let Ok(count) = usize::try_from(count) else {
+                let error = std::io::Error::last_os_error();
+                assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}");
+                return names;
+            };
+            // An event is a header of four 32-bit words, the last the length of the name that follows,
+            // which is padded with NUL bytes.
+            let mut at = 0;
+            while at < count {
+                let length = u32::from_ne_bytes(
+                    buffer[at + 12..at + 16]
+                        .try_into()
+                        .expect("the length word"),
+                ) as usize;
+                let name = &buffer[at + 16..at + 16 + length];
+                let end = name.iter().position(|&byte| byte == 0).unwrap_or(length);
+                names.push(String::from_utf8_lossy(&name[..end]).into_owned());
+                at += 16 + length;
+            }
+            if count == 0 {
+                return names;
+            }
+        }
+    }
+}
+
+/// The watches of the directory inside the tree and of `chaos` itself record every entry made there,
+/// one made and removed again included. The control is a parent beside the tree, whose watch records
+/// the scratch tree the replay makes and removes.
 #[test]
 fn a_scratch_parent_inside_the_tree_s_chaos_stops_the_replay_before_it_makes_an_entry() {
     let tree = Tree::new("replay-inside");
@@ -1520,14 +1592,8 @@ fn a_scratch_parent_inside_the_tree_s_chaos_stops_the_replay_before_it_makes_an_
     fs::create_dir_all(&inside).expect("made");
     let alias = tree.path("alias");
     symlink(&inside, &alias).expect("linked");
-    let changed = |path: &Path| {
-        fs::metadata(path)
-            .and_then(|status| status.modified())
-            .expect("a time")
-    };
+    let watches = [Watch::of(&inside), Watch::of(&tree.root().join("chaos"))];
     for under in [inside.clone(), tree.root().join("chaos"), alias] {
-        let before = (changed(&inside), changed(&tree.root().join("chaos")));
-        std::thread::sleep(Duration::from_millis(20));
         let stopped = replay(&tree.root(), &under, &tree.environ(), &Interrupt::new());
         let Err(Stopped::Scratch(sentence)) = stopped else {
             panic!("{} gives {stopped:?}", under.display());
@@ -1540,25 +1606,24 @@ fn a_scratch_parent_inside_the_tree_s_chaos_stops_the_replay_before_it_makes_an_
             under.display()
         );
         assert_eq!(
-            (changed(&inside), changed(&tree.root().join("chaos"))),
-            before,
-            "no entry was made and removed under {} at any time",
+            watches.each_ref().map(Watch::made),
+            [Vec::<String>::new(), Vec::new()],
+            "no entry was made under {} at any time",
             under.display()
         );
     }
     assert_eq!(tree.calls(), 0);
-    let beside = changed(&tree.under());
-    std::thread::sleep(Duration::from_millis(20));
+    let beside = Watch::of(&tree.under());
     assert_eq!(
         lines_of(&tree),
         Vec::<String>::new(),
         "a parent beside the tree replays"
     );
     assert_eq!(tree.calls(), 1);
-    assert_ne!(
-        changed(&tree.under()),
-        beside,
-        "the scratch tree made and removed under a parent beside the tree changes its time"
+    let made = beside.made();
+    assert!(
+        matches!(made.as_slice(), [name] if name.starts_with("chaos-replay-")),
+        "the watch of a parent beside the tree records the scratch tree made and removed there: {made:?}"
     );
 }
 
@@ -1572,10 +1637,16 @@ fn a_judge_that_removes_its_own_scratch_tree_leaves_the_lines_and_the_runs() {
         r#"{"system_build": "x"}"#,
     );
     let lines = lines_of(&tree);
-    assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(
-        lines[0].contains(" has no receipt of its judge to compare with "),
-        "{lines:?}"
+        tree.path("log.gone").exists(),
+        "the judge ran past its guard and found its scratch top's name free behind the removal"
+    );
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(
+        lines[0],
+        path_of(&format!(
+            " has no receipt of its judge to compare with on chaos/runs/{RUN}: No such file or directory (os error 2); the judge exits 0 with ''"
+        ))
     );
     assert!(lines[1].starts_with(&format!("chaos/runs/{RUN}/run.json has system_build 'x'")));
     assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new());
@@ -1590,15 +1661,25 @@ case \"${here#\"$UNDER\"/}\" in */*) exit 9 ;; chaos-replay-*) ;; *) exit 9 ;; e
 /// `$UNDER/top`; otherwise the stand-in exits with status 9.
 const TOP_GUARD: &str = "[ \"$(/bin/pwd -P)\" = \"$UNDER/top\" ] || exit 9\n";
 
-const REMOVES_ITSELF: &str = "/bin/rm -rf \"$PWD\"\n";
+/// The stand-in leaves the mark `log.gone` once its scratch top's name holds no entry.
+const REMOVES_ITSELF: &str =
+    "top=$PWD\ncd /\n/bin/rm -rf \"$top\"\n[ -e \"$top\" ] || : > \"$REPLAY_LOG.gone\"\n";
 
 const LOCKS_ITS_PARENT: &str = "/bin/cp chaos/stored.json \"$5\"\n/bin/chmod 500 \"$PWD/..\"\n";
 
 const MOVES_ITSELF: &str = "top=$PWD\n/bin/mv \"$top\" \"$top.moved\" && /bin/ln -s \"$OTHER\" \"$top\" && /bin/chmod 500 \"${top%/*}\"\n";
 
+/// The first `REMOVER` judge of a run removes its scratch top, leaves the mark `log.gone` once the
+/// top's name holds no entry, and leaves the mark `log.held` where a descriptor of its parent, the
+/// replaying process, names the removed top. With `PLANT` set it then makes a directory of that mode
+/// under the top's name. Each later judge writes the stored receipt.
 const REMOVER: &str = "/usr/bin/stat -c '%a %u' . >> \"$REPLAY_LOG.tops\"\n\
 if [ ! -e \"$REPLAY_LOG.removed\" ]; then\n\
   : > \"$REPLAY_LOG.removed\"; top=$PWD; was=$(/usr/bin/stat -c %i .); cd /; /bin/rm -rf \"$top\"\n\
+  [ -e \"$top\" ] || : > \"$REPLAY_LOG.gone\"\n\
+  for held in /proc/$PPID/fd/*; do\n\
+    [ \"$(/usr/bin/readlink \"$held\" 2>/dev/null)\" = \"$top (deleted)\" ] && : > \"$REPLAY_LOG.held\"\n\
+  done\n\
   if [ -n \"${PLANT-}\" ]; then\n\
     /bin/mkdir -m \"$PLANT\" \"$top\" && printf '%s\\n' \"$top\" > \"$REPLAY_LOG.planted\"\n\
     printf '%s %s\\n' \"$was\" \"$(/usr/bin/stat -c %i \"$top\")\" > \"$REPLAY_LOG.inodes\"\n\
@@ -1617,6 +1698,19 @@ fn planted_apart(tree: &Tree) {
     assert_ne!(
         made, planted,
         "the planted directory has another inode number than the top the replay made"
+    );
+}
+
+/// The first judge found its scratch top's name free behind its removal, and a descriptor of the
+/// replaying process named the removed top then.
+fn removed_while_held(tree: &Tree) {
+    assert!(
+        tree.path("log.gone").exists(),
+        "the first judge removed its scratch top"
+    );
+    assert!(
+        tree.path("log.held").exists(),
+        "the replaying process holds a descriptor on the removed top while the judge runs"
     );
 }
 
@@ -1649,6 +1743,7 @@ fn removed_then(tree: &Tree, plant: Option<&str>) -> Result<Vec<String>, Stopped
 fn a_scratch_top_that_a_judge_removed_is_made_again_with_mode_700_for_the_next_judge() {
     let tree = Tree::new("replay-top-again");
     let lines = removed_then(&tree, None).expect("lines");
+    removed_while_held(&tree);
     assert_eq!(
         lines,
         [path_of(&format!(
@@ -1674,6 +1769,7 @@ fn a_scratch_top_name_that_holds_another_directory_stops_the_replay_and_stays() 
     let planted =
         fs::read_to_string(tree.path("log.planted")).expect("the stand-in planted a directory");
     let planted = PathBuf::from(planted.trim_end());
+    removed_while_held(&tree);
     planted_apart(&tree);
     assert_eq!(
         stopped,
@@ -2073,6 +2169,63 @@ fn taken(tree: &Tree, scratch: &Path) -> PathBuf {
     away
 }
 
+/// The top's name is taken ahead of the receipt's replay: the held top is moved away and another
+/// directory stands under its name, so the comparison ahead of the judge's start is the one that
+/// refuses. The control keeps the top under its name and starts the judge.
+#[test]
+fn another_entry_at_the_scratch_name_ahead_of_a_judge_s_start_stops_the_replay_with_no_judge() {
+    for replaced in [false, true] {
+        let tree = Tree::new("replay-top-ahead");
+        tree.stored(&held());
+        let (scratch, top) = held_top(&tree);
+        fs::create_dir(scratch.join("chaos")).expect("the copy's directory is made");
+        fs::write(scratch.join("chaos/judge.sh"), COPY).expect("the judge is written");
+        fs::write(scratch.join("chaos/stored.json"), held()).expect("the receipt is written");
+        if replaced {
+            taken(&tree, &scratch);
+        }
+        let rows =
+            format!(r#"{{"scenarios": [{{"id": "{ROW}", "judge": "chaos/judge.sh {ROW}"}}]}}"#);
+        let ledger =
+            Ledger::new(&json::parse(&rows).expect("the ledger parses")).expect("the rows");
+        let environ = tree.environ();
+        let interrupt = Interrupt::new();
+        let judging = Judging {
+            top: &top,
+            environ: &environ,
+            interrupt: &interrupt,
+            limit: JUDGE_WAIT,
+            ledger: &ledger,
+        };
+        let stored = json::parse(&held()).expect("the receipt parses");
+        let replayed = receipt::replay(&judging, Path::new(&path_of("")), &stored)
+            .map(|lines| lines.iter().map(ToString::to_string).collect::<Vec<_>>())
+            .map_err(in_words);
+        if replaced {
+            assert_eq!(
+                replayed,
+                Err(format!(
+                    "stopped: the scratch tree {} holds another entry than the directory the replay made",
+                    scratch.display()
+                ))
+            );
+            assert_eq!(tree.calls(), 0, "no judge starts");
+            assert_eq!(
+                fs::read_dir(&scratch).expect("lists").count(),
+                0,
+                "the directory that took the top's name gains no entry"
+            );
+        } else {
+            assert_eq!(replayed, Ok(Vec::new()));
+            assert_eq!(
+                tree.calls(),
+                1,
+                "the top under its own name starts its judge"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_receipt_s_directories_are_made_beneath_the_held_top_and_never_at_its_name() {
     let tree = Tree::new("replay-top-below");
@@ -2287,9 +2440,23 @@ fn a_locked_directory_of_the_scratch_tree_is_opened_and_removed_and_a_locked_par
     let tree = Tree::new("replay-locked");
     tree.stored(&held());
     tree.judge(&format!(
-        "{GUARD}{COPY}/bin/mkdir locked && printf x > locked/file && /bin/chmod 500 locked\n"
+        "{GUARD}{COPY}/bin/mkdir locked && printf x > locked/file && /bin/chmod 500 locked\n\
+         /usr/bin/stat -c '%a %n' \"$PWD/locked\" \"$PWD/locked/file\" > \"$REPLAY_LOG.locked\"\n"
     ));
     assert_eq!(lines_of(&tree), Vec::<String>::new());
+    let locked = fs::read_to_string(tree.path("log.locked")).expect("the judge read its directory");
+    let entries: Vec<(&str, &str)> = locked
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .collect();
+    let [("500", directory), (_, file)] = entries.as_slice() else {
+        panic!("the judge left a directory of mode 500 that holds a file: {locked}");
+    };
+    assert!(
+        Path::new(directory).starts_with(tree.under()) && Path::new(file).starts_with(directory),
+        "the locked directory stood in the scratch tree: {locked}"
+    );
+    assert!(!Path::new(directory).exists(), "{directory} is removed");
     assert_eq!(
         tree.scratch_trees(),
         Vec::<PathBuf>::new(),

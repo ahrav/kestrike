@@ -1497,8 +1497,9 @@ fn bounded(
     super::captured_within(child.released(), limit, interrupt)
 }
 
-/// `watched` captures the child of `script` with no limit and sets `turned` at each poll of the child,
-/// so a case can record a signal behind the capture's first turn.
+/// `watched` captures the child of `script` against the limit [`WAIT`], which a capture that misses a
+/// recorded signal reaches, and sets `turned` at each poll of the child, so a case can record a signal
+/// behind the capture's first turn.
 fn watched(
     script: &str,
     marker: &Path,
@@ -1514,7 +1515,7 @@ fn watched(
     super::turns(
         child.child(),
         readers,
-        None,
+        Instant::now().checked_add(WAIT),
         interrupt,
         &mut poll,
         &Instant::now,

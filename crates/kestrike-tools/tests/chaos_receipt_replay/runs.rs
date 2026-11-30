@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 
-use super::{COPY, Run, Tree, finished, receipt, waited};
+use super::{COPY, Run, Tree, finished, receipt, started, waited};
 
 fn place(tree: &Tree) -> PathBuf {
     let written = fs::read_to_string(tree.marked(".where")).expect("the judge wrote its place");
@@ -55,7 +55,7 @@ fn a_umask_that_withholds_the_owner_s_read_bit_leaves_an_accepted_tree_at_exit_0
             Ok(())
         });
     }
-    let child = command.spawn().expect("the tool starts");
+    let child = started(&mut command);
     assert!(waited(|| tree.marked(".held").exists()), "the judge runs");
     let tops = tree.left();
     assert_eq!(tops.len(), 1, "{tops:?}");
@@ -120,15 +120,30 @@ fn run_with(tree: &Tree, extra: &[(&str, &OsString)]) -> Run {
     for (name, value) in extra {
         command.env(name, value);
     }
-    finished(command.spawn().expect("the tool starts"))
+    finished(started(&mut command))
 }
 
+/// The stand-in `python3` is the process the tool starts, and it copies the environment block it was
+/// started with before a shell adds to it. The block equals the tool's own environment, the variables
+/// a shell sets for itself included as the tool was given them.
 #[test]
 fn the_judges_start_with_the_tools_own_environment() {
-    let tree = Tree::new(&format!("/usr/bin/env -0 > \"$MARK.env\"\n{COPY}"));
-    let odd = OsString::from("a b\nc=d");
-    let empty = OsString::new();
-    let extra = [("ODD", &odd), ("EMPTY", &empty)];
+    let tree = Tree::new(COPY);
+    tree.python(
+        "#!/bin/sh\n/bin/cat \"/proc/$$/environ\" > \"$MARK.env\" || exit 9\nshift 2\nexec /bin/sh \"$@\"\n",
+    );
+    let extra: Vec<(&str, OsString)> = [
+        ("ODD", "a b\nc=d"),
+        ("EMPTY", ""),
+        ("PWD", "/a/place"),
+        ("OLDPWD", "/another/place"),
+        ("SHLVL", "7"),
+        ("_", "/a/program"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name, OsString::from(value)))
+    .collect();
+    let extra: Vec<(&str, &OsString)> = extra.iter().map(|(name, value)| (*name, value)).collect();
     let run = run_with(&tree, &extra);
     assert_eq!(
         (run.code, run.stderr.as_str()),
@@ -136,7 +151,7 @@ fn the_judges_start_with_the_tools_own_environment() {
         "{}",
         run.stdout
     );
-    let written = fs::read(tree.marked(".env")).expect("the judge wrote its environment");
+    let written = fs::read(tree.marked(".env")).expect("the stand-in wrote its environment");
     let mut seen: Vec<(Vec<u8>, Vec<u8>)> = written
         .split(|&byte| byte == 0)
         .filter(|entry| !entry.is_empty())
@@ -147,11 +162,10 @@ fn the_judges_start_with_the_tools_own_environment() {
                 .expect("NAME=VALUE");
             (entry[..at].to_vec(), entry[at + 1..].to_vec())
         })
-        .filter(|(name, _)| !matches!(name.as_slice(), b"PWD" | b"SHLVL" | b"_" | b"OLDPWD"))
         .collect();
     seen.sort();
     let mut command = tree.command();
-    for (name, value) in extra {
+    for (name, value) in &extra {
         command.env(name, value);
     }
     let mut given: Vec<(Vec<u8>, Vec<u8>)> = command
@@ -179,7 +193,7 @@ fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
         } else {
             command.env_remove("TMPDIR");
         }
-        let run = finished(command.spawn().expect("the tool starts"));
+        let run = finished(started(&mut command));
         assert_eq!(
             (run.code, run.stderr.as_str()),
             (Some(0), ""),
@@ -269,7 +283,7 @@ fn an_ignored_sigchld_is_refused_on_standard_error_before_the_first_judge() {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        let run = finished(command.spawn().expect("the tool starts"));
+        let run = finished(started(&mut command));
         assert_eq!(
             (run.code, run.stdout.as_str(), run.stderr.as_str()),
             (Some(code), "", stderr),
@@ -290,7 +304,7 @@ fn a_failed_write_to_standard_output_exits_1_with_nothing_on_standard_error() {
         if full {
             command.stdout(fs::File::create("/dev/full").expect("/dev/full opens"));
         }
-        let run = finished(command.spawn().expect("the tool starts"));
+        let run = finished(started(&mut command));
         assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{full}");
         assert_eq!(run.stdout.is_empty(), full, "{}", run.stdout);
         assert!(tree.left().is_empty(), "{:?}", tree.left());
