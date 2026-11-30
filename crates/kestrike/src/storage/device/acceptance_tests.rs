@@ -505,6 +505,29 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
             [ACCEPTED_S1, ACCEPTED_S2],
         ),
         (
+            "a normal unit of 8 blocks over a power-fail unit of 4: 2 KiB",
+            facts(Fields {
+                awun: 7,
+                awupf: 3,
+                ..NVME_CD01
+            }),
+            Some((4, UnitSource::Standard)),
+            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "a namespace normal unit of 8 blocks over a power-fail unit of 4: 2 KiB",
+            facts(Fields {
+                nsfeat: 2,
+                nawun: 7,
+                nawupf: 3,
+                ..NVME_CD01
+            }),
+            Some((4, UnitSource::Standard)),
+            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
             "seven vendor blocks: 3,584 bytes",
             facts(Fields {
                 nsfeat: 0x10,
@@ -539,6 +562,17 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
         (
             "hdd cd02: a write cache",
             facts(HDD_CD02),
+            None,
+            [cached, cached],
+            [cached, cached],
+        ),
+        (
+            "a write cache beside another vendor unit",
+            facts(Fields {
+                vwc: 1,
+                vendor: Some((15, 7, 31)),
+                ..HDD_8061
+            }),
             None,
             [cached, cached],
             [cached, cached],
