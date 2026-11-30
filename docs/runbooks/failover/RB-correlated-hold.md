@@ -31,7 +31,8 @@ before its provider call until `Reconciler::release_hold`, the operator's write 
 (`failover/loss.rs`, `failover/reconcile.rs`). `add_spare` and `flip` refuse while the receipt holds the volume.
 A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is retained by the decision for
 every evidence, given no standby need, and refused by the flip and by `Reconciler::replacement` with
-`SingleReach`, so no receipt and no hold exist for it. The loop leaves the active device of a `Reach::Instance`
+`SingleReach`, so the loop writes no receipt and latches no hold for it; a receipt stored beside it drives no
+step. The loop leaves the active device of a `Reach::Instance`
 shard out of the zone's evidence, so its absence from the provider's volume listing leaves every other shard's
 judgement complete. The active volume of a `Reach::Attached` shard counts like any other volume of the zone: while
 it lists impaired or lost, a loss beside it holds, and while the listing omits it, no other shard's loss confirms.
