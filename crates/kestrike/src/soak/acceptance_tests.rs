@@ -7,9 +7,9 @@ use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
 use crate::native::{Environment, registration_tests};
 use crate::storage::device::connect::stop;
-use crate::storage::device::{Call, Scripted, calls, recorded_attach};
+use crate::storage::device::{Call, Live, Scripted, calls, recorded_attach};
 use crate::storage::{
-    CommandToken, DeviceRange, Disk, DmaRange, Provenance, RefusalReason, ReservationCommand,
+    CommandToken, DeviceRange, Disk, DmaRange, RefusalReason, ReservationCommand,
 };
 
 /// The scripted controller's Get Features reads back this host identifier.
@@ -21,16 +21,16 @@ fn own() -> Pair {
 }
 
 struct Ran {
-    out: String,
     first_line: String,
     judged: Judged,
     stopped: bool,
+    printed: Result<(), String>,
     calls: Vec<Call>,
     maps: usize,
 }
 
-fn run(row: usize, live_serial: Option<&'static str>, bdf: &str) -> Ran {
-    let setup = recorded_attach(row, live_serial, bdf);
+fn run(row: usize, live: Live, bdf: &str, out: &mut dyn std::io::Write) -> Ran {
+    let setup = recorded_attach(row, live, bdf);
     let mappings = setup.lock.mappings().unwrap();
     let nvme = mappings.nvme.clone().unwrap();
     let first_line = format!(
@@ -39,29 +39,30 @@ fn run(row: usize, live_serial: Option<&'static str>, bdf: &str) -> Ran {
     );
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let (registration, maps) = registration_tests::registered_counted(&env, &arena);
-    let provenance = Provenance {
-        instance: &mappings.instance,
-        boot: &mappings.boot,
-        own: own(),
-    };
-    let mut out = Vec::new();
-    let (judged, watchdog) = step::<Scripted>(
+    let stepped = step::<Scripted>(
         setup.host(),
         &setup.lock,
         registration,
-        provenance,
+        own(),
         limits().unwrap(),
-        &mut out,
+        out,
     )
     .unwrap();
     Ran {
-        out: String::from_utf8(out).unwrap(),
         first_line,
-        judged,
-        stopped: watchdog.is_some(),
+        judged: stepped.judged,
+        stopped: stepped.watchdog.is_some(),
+        printed: stepped.printed,
         calls: calls(),
         maps: maps(),
     }
+}
+
+fn printing(row: usize, live: Live, bdf: &str) -> (String, Ran) {
+    let mut out = Vec::new();
+    let ran = run(row, live, bdf, &mut out);
+    assert_eq!(ran.printed, Ok(()));
+    (String::from_utf8(out).unwrap(), ran)
 }
 
 const COMMANDS: [Call; 4] = [Call::Submit, Call::Register, Call::Report, Call::Acquire];
@@ -72,7 +73,7 @@ const PAIR: &str = "host_id=7065727369737465642d657868696421 key=000000010000000
 
 #[test]
 fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver() {
-    let ran = run(0, None, "0000:ab:1a.0");
+    let (out, ran) = printing(0, Live::Recorded, "0000:ab:1a.0");
     let expected = [
         &format!("{INSTANCE} address=0000:ab:1a.0 kind=ebs serial=vol0123456789abcdef0 nsid=1"),
         "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512 capacity=68719476736",
@@ -85,11 +86,17 @@ fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver(
         "",
     ]
     .join("\n");
-    assert_eq!(ran.out, expected);
-    assert_eq!(ran.out.lines().next(), Some(ran.first_line.as_str()));
+    assert_eq!(out, expected);
+    assert_eq!(out.lines().next(), Some(ran.first_line.as_str()));
     assert_eq!((ran.judged, ran.stopped), (Judged::Accepted, true));
     let at = |call| ran.calls.iter().position(|&c| c == call);
-    assert!(at(Call::Registers) < at(Call::Free), "{:?}", ran.calls);
+    let (Some(read), Some(free)) = (at(Call::Registers), at(Call::Free)) else {
+        panic!(
+            "the stop read the registers and freed the queue pair: {:?}",
+            ran.calls
+        )
+    };
+    assert!(read < free, "{:?}", ran.calls);
     assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
     assert!(
         !COMMANDS.iter().any(|call| ran.calls.contains(call)),
@@ -130,7 +137,7 @@ fn the_nvme_and_each_hdd_step_print_every_supply_without_a_mechanism() {
     ];
     for (row, kind, model, cache, atomics, ownership) in cases {
         let bdf = format!("0000:ab:1b.{row}");
-        let ran = run(row, None, &bdf);
+        let (out, ran) = printing(row, Live::Recorded, &bdf);
         let expected = [
             format!("{INSTANCE} address={bdf} {kind} nsid=1"),
             format!("{model} capacity=68719476736"),
@@ -143,8 +150,8 @@ fn the_nvme_and_each_hdd_step_print_every_supply_without_a_mechanism() {
             String::new(),
         ]
         .join("\n");
-        assert_eq!(ran.out, expected, "row {row}");
-        assert_eq!(ran.out.lines().next(), Some(ran.first_line.as_str()));
+        assert_eq!(out, expected, "row {row}");
+        assert_eq!(out.lines().next(), Some(ran.first_line.as_str()));
         assert_eq!((ran.judged, ran.stopped), (Judged::Refused, false));
         assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
         let mut unissued = [Call::GetFeature, Call::AllocQpair]
@@ -161,9 +168,9 @@ fn the_nvme_and_each_hdd_step_print_every_supply_without_a_mechanism() {
 
 #[test]
 fn an_attach_refusal_other_than_unsupplied_prints_its_code_and_the_value_read() {
-    let ran = run(0, Some("vol0fedcba9876543210"), "0000:ab:1c.0");
+    let (out, ran) = printing(0, Live::Serial("vol0fedcba9876543210"), "0000:ab:1c.0");
     assert_eq!(
-        ran.out,
+        out,
         "kestrike-soak: attach: identity part=serial read=\"vol0fedcba9876543210\"\n"
     );
     assert_eq!((ran.judged, ran.stopped), (Judged::Refused, false));
@@ -178,7 +185,7 @@ fn an_attach_refusal_other_than_unsupplied_prints_its_code_and_the_value_read() 
 #[test]
 fn the_step_s_driver_refuses_a_well_formed_read_write_and_reservation_command_not_verified() {
     let bdf = "0000:ab:1c.1";
-    let setup = recorded_attach(0, None, bdf);
+    let setup = recorded_attach(0, Live::Recorded, bdf);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let (mut registration, maps) = registration_tests::registered_counted(&env, &arena);
     let limits = limits().unwrap();
@@ -212,6 +219,73 @@ fn the_step_s_driver_refuses_a_well_formed_read_write_and_reservation_command_no
     assert_eq!(calls().last(), Some(&Call::Detach));
     assert!(!COMMANDS.iter().any(|call| calls().contains(call)));
     assert_eq!(maps(), 0, "the registration is never mapped");
+}
+
+#[test]
+fn an_attached_ebs_driver_with_a_refused_supply_prints_its_record_refused_then_stops() {
+    let (out, ran) = printing(0, Live::VolatileCache, "0000:ab:1d.0");
+    let expected = [
+        &format!("{INSTANCE} address=0000:ab:1d.0 kind=ebs serial=vol0123456789abcdef0 nsid=1"),
+        "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512 capacity=68719476736",
+        PAIR,
+        "S1 derive refusal=ineligible-volatile-write-cache volatile_write_cache=true",
+        "S2 derive refusal=ineligible-volatile-write-cache sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=none",
+        "S3 nvme-reservations extended_host_id=true reservations=true share_fits=true",
+        "S4 control-plane-listing reading=nothing-at-attach",
+        "verdict=refused",
+        "",
+    ]
+    .join("\n");
+    assert_eq!(out, expected);
+    assert_eq!((ran.judged, ran.stopped), (Judged::Refused, true));
+    assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
+    assert!(
+        !COMMANDS.iter().any(|call| ran.calls.contains(call)),
+        "{:?}",
+        ran.calls
+    );
+    assert_eq!(ran.maps, 0, "the registration is never mapped");
+}
+
+struct Closed;
+
+impl std::io::Write for Closed {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_closed_standard_output_still_stops_an_attached_driver_and_returns_its_watchdog() {
+    let attached = run(0, Live::Recorded, "0000:ab:1d.1", &mut Closed);
+    let refusal = Err("standard output: broken pipe".to_owned());
+    assert_eq!(attached.printed, refusal);
+    assert_eq!(
+        (attached.judged, attached.stopped),
+        (Judged::Accepted, true)
+    );
+    assert_eq!(
+        attached.calls.last(),
+        Some(&Call::Detach),
+        "{:?}",
+        attached.calls
+    );
+    let unsupplied = run(1, Live::Recorded, "0000:ab:1d.2", &mut Closed);
+    assert_eq!(unsupplied.printed, refusal);
+    assert_eq!(
+        (unsupplied.judged, unsupplied.stopped),
+        (Judged::Refused, false)
+    );
+    assert_eq!(
+        unsupplied.calls.last(),
+        Some(&Call::Detach),
+        "{:?}",
+        unsupplied.calls
+    );
 }
 
 #[test]

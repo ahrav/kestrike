@@ -469,7 +469,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         &self.acceptance
     }
 
-    pub fn attach_without_authority(
+    /// `connect_locked` with `admitted` absent, so the driver it returns installs no attach authority.
+    ///
+    /// # Errors
+    ///
+    /// This method propagates all errors from [`connect_locked`](Self::connect_locked).
+    pub(crate) fn attach_without_authority(
         host: &Host,
         lock: &'l OwnerLock,
         registration: &mut ArenaRegistration<'_>,

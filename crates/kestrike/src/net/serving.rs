@@ -29,6 +29,20 @@ pub(crate) struct Serving {
 
 impl Serving {
     pub(crate) fn start(limit: Duration) -> Self {
+        #[cfg_attr(
+            not(test),
+            expect(unused_mut, reason = "only the test build records the limit")
+        )]
+        let mut serving = Self::installed();
+        eprintln!("owner serving until {limit:?} or SIGTERM");
+        #[cfg(test)]
+        {
+            serving.limit = limit;
+        }
+        serving
+    }
+
+    pub(crate) fn installed() -> Self {
         assert!(
             !ACTIVE.swap(true, Ordering::Relaxed),
             "one serving loop owns SIGTERM at a time"
@@ -52,12 +66,11 @@ impl Serving {
             ACTIVE.store(false, Ordering::Relaxed);
             panic!("SIGTERM accepts the close handler");
         }
-        eprintln!("owner serving until {limit:?} or SIGTERM");
         Self {
             #[cfg(test)]
             start: Instant::now(),
             #[cfg(test)]
-            limit,
+            limit: Duration::MAX,
             #[cfg(test)]
             reported: false,
             previous,

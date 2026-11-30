@@ -112,7 +112,7 @@ impl fmt::Display for SupplyVerdict {
             Self::Accepted(mechanism) => f.write_str(mechanism.code()),
             Self::Refused(SupplyRefusal::NoMechanism) => f.write_str("no-mechanism"),
             Self::Refused(SupplyRefusal::Derive(refusal)) => {
-                write!(f, "derive refusal={refusal:?}")
+                write!(f, "derive refusal={refusal}")
             }
         }
     }
@@ -156,7 +156,7 @@ pub struct OwnershipReading {
     pub extended_host_id: bool,
     /// ONCS bit 5: the controller supports reservations.
     pub reservations: bool,
-    /// Whether the reservation share and its Report buffer fit the queue
+    /// Whether the reservation share and its AcceptanceReport buffer fit the queue
     /// limits the driver derived.
     pub share_fits: bool,
 }
@@ -362,8 +362,8 @@ impl DeviceAcceptance {
         (self.verdicts().iter()).all(|verdict| matches!(verdict, SupplyVerdict::Accepted(_)))
     }
 
-    pub fn report<'r>(&'r self, provenance: Provenance<'r>) -> Report<'r> {
-        Report {
+    pub fn report<'r>(&'r self, provenance: Provenance<'r>) -> AcceptanceReport<'r> {
+        AcceptanceReport {
             record: self,
             provenance: Some(provenance),
         }
@@ -379,14 +379,14 @@ pub struct Provenance<'r> {
     pub own: Pair,
 }
 
-pub struct Report<'r> {
+pub struct AcceptanceReport<'r> {
     record: &'r DeviceAcceptance,
     provenance: Option<Provenance<'r>>,
 }
 
 impl fmt::Display for DeviceAcceptance {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Report {
+        AcceptanceReport {
             record: self,
             provenance: None,
         }
@@ -394,7 +394,7 @@ impl fmt::Display for DeviceAcceptance {
     }
 }
 
-impl fmt::Display for Report<'_> {
+impl fmt::Display for AcceptanceReport<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let record = self.record;
         let identity = &record.identity;
@@ -445,7 +445,7 @@ impl<T: fmt::Display> fmt::Display for Observation<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Read(reading) => reading.fmt(f),
-            Self::Undecodable(malformed) => write!(f, "undecodable={malformed:?}"),
+            Self::Undecodable(malformed) => write!(f, "undecodable={malformed}"),
         }
     }
 }

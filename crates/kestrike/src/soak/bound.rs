@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::{Closed, Soak, SoakConfig, SoakFailure};
-use crate::bind::{Host, Mappings, NvmeBinding, OwnerLock};
+use crate::bind::{Host, NvmeBinding, OwnerLock};
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
@@ -449,7 +449,7 @@ pub fn soak_bound<W: Write>(
             .map_err(|error| format!("serving inputs: {error}"))?;
     let mut lock = owner_lock(mappings)?;
     let receipt = receipt(lock.state_dir())?;
-    let nvme = recorded(&lock)?.1;
+    let nvme = recorded(&lock)?;
     let session = super::store::session(&mut lock, &nvme.volume)?;
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
@@ -537,14 +537,11 @@ pub(super) fn owner_lock(mappings: &Path) -> Result<OwnerLock, String> {
     Ok(lock)
 }
 
-/// `recorded` returns the mappings `lock` holds and their NVMe binding, after checking that the mappings match the
-/// current instance and boot.
-///
 /// # Errors
 ///
 /// `lock.mappings()` fails, the host cannot supply both identifiers, the instance or boot differs from the
 /// recorded value, or the mappings lack an NVMe binding.
-pub(super) fn recorded(lock: &OwnerLock) -> Result<(Mappings, NvmeBinding), String> {
+pub(super) fn recorded(lock: &OwnerLock) -> Result<NvmeBinding, String> {
     let recorded = lock
         .mappings()
         .map_err(|error| format!("mappings: {error:?}"))?;
@@ -554,8 +551,9 @@ pub(super) fn recorded(lock: &OwnerLock) -> Result<(Mappings, NvmeBinding), Stri
     recorded
         .check_current(&instance, &boot)
         .map_err(|error| format!("mappings: {error:?}"))?;
-    let nvme = (recorded.nvme.clone()).ok_or("the mappings record no volume")?;
-    Ok((recorded, nvme))
+    recorded
+        .nvme
+        .ok_or_else(|| "the mappings record no volume".to_owned())
 }
 
 /// Cleans up a startup that failed with `error` after the storage

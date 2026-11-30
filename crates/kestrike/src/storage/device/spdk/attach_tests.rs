@@ -735,16 +735,30 @@ fn recorded_setup(recorded: &Recorded, bdf: &str) -> crate::bind::authority_test
     setup
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Live {
+    Recorded,
+    Serial(&'static str),
+    VolatileCache,
+}
+
 pub(crate) fn recorded_attach(
     row: usize,
-    live_serial: Option<&'static str>,
+    live: Live,
     bdf: &str,
 ) -> crate::bind::authority_tests::Setup {
     let recorded = RECORDED[row];
     let setup = recorded_setup(&recorded, bdf);
-    let live = Recorded {
-        serial: live_serial.unwrap_or(recorded.serial),
-        ..recorded
+    let live = match live {
+        Live::Recorded => recorded,
+        Live::Serial(serial) => Recorded { serial, ..recorded },
+        Live::VolatileCache => Recorded {
+            fields: Fields {
+                vwc: 1,
+                ..recorded.fields
+            },
+            ..recorded
+        },
     };
     SCRIPT.take();
     script_recorded(bdf, &live, super::super::identify_fixture::SECTORS);

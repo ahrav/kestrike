@@ -142,8 +142,8 @@ mod table_unaligned_tests;
 mod torn_write;
 
 pub use acceptance::{
-    AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading, Mechanism,
-    Observation, OwnershipReading, Provenance, Report, Supply, SupplyRefusal, SupplySlot,
+    AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
+    Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal, SupplySlot,
     SupplyVerdict, mechanism,
 };
 pub use arena::{
@@ -193,7 +193,7 @@ pub use spdk::CanaryError;
 pub use spdk::connect;
 #[cfg(test)]
 pub(crate) use spdk::{
-    Call, Scripted, calls, recorded_attach, scripted_attached, scripted_device_commanded,
+    Call, Live, Scripted, calls, recorded_attach, scripted_attached, scripted_device_commanded,
     scripted_reserving, scripted_silent, scripted_silent_at, scripted_table, withdraw_with,
 };
 pub use spdk::{
