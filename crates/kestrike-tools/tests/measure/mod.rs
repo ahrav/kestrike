@@ -1,5 +1,5 @@
 //! The `measure-tape tape` command must reproduce `tape.jsonl` byte for byte for `workload.json` at
-//! seed 16.
+//! seed 6.
 
 use std::collections::HashMap;
 use std::fs;
@@ -13,7 +13,7 @@ use kestrike_tools::python::hexdigest;
 use kestrike_tools::rust_tokens::{self, Bracket, Kind};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
-const SEED: &str = "16";
+const SEED: &str = "6";
 
 fn package() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -45,13 +45,13 @@ fn tape_of(workload: &Path, seed: &str) -> Output {
 /// A second copy of the SplitMix64 draw, so the golden tape is checked against code apart from the
 /// module that wrote it.
 fn draw(seed: u64, c: u64, i: u64) -> u64 {
-    let mut z = seed
-        .wrapping_add(c << 40)
-        .wrapping_add(i)
-        .wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
+    let splitmix = |state: u64| {
+        let mut z = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    splitmix(splitmix(seed).wrapping_add(c << 40).wrapping_add(i))
 }
 
 /// A scratch directory made by exclusive create under the build tree's own temporary directory.
@@ -104,7 +104,7 @@ fn the_golden_tape_follows_the_schedule_and_misses_exactly_where_the_draw_says()
         .collect();
     let digest = hexdigest(&made);
     assert_eq!(member(&lines[0], "workload_sha256"), &Value::Text(digest));
-    assert_eq!(integer(member(&lines[0], "seed")), 16);
+    assert_eq!(integer(member(&lines[0], "seed")), 6);
     let (population, rate) = (
         workload.population_objects(),
         workload.requests_per_second(),
@@ -130,11 +130,11 @@ fn the_golden_tape_follows_the_schedule_and_misses_exactly_where_the_draw_says()
         let i = i as u64;
         assert_eq!(integer(&row[0]), i * 1_000_000 / rate, "open row {i}");
         let key = integer(&row[2]);
-        if draw(16, 1, i) % 100 < 25 {
+        if draw(6, 1, i) % 100 < 25 {
             expected_misses += 1;
             miss_keys.push(key);
         } else {
-            assert_eq!(key, draw(16, 2, i) % population, "open row {i}");
+            assert_eq!(key, draw(6, 2, i) % population, "open row {i}");
         }
     }
     let offset = |row: &Value| match row {
@@ -165,7 +165,7 @@ fn the_golden_tape_follows_the_schedule_and_misses_exactly_where_the_draw_says()
         let Value::Array(row) = row else {
             panic!("saturation row {i} is no array");
         };
-        assert_eq!(integer(&row[2]), draw(16, 3, i as u64) % population);
+        assert_eq!(integer(&row[2]), draw(6, 3, i as u64) % population);
     }
     for line in &lines[1..] {
         if let Value::Array(row) = line {
@@ -355,7 +355,7 @@ fn a_usage_fault_exits_2_with_no_output() {
         &["tape", "--workload", workload, "--seed"],
         &["tape", "--workload", workload, "--seed", "x"],
         &["tape", "--workload", workload, "--seed", "-1"],
-        &["tape", "--workload", workload, "--seed", "+16"],
+        &["tape", "--workload", workload, "--seed", "+6"],
         &["tape", "--workload", workload, "--seed", ""],
         &["tape", &format!("--workload={workload}"), "--seed", SEED],
         &["tape", "--seed", SEED, "--workload", "--seed"],
@@ -700,7 +700,7 @@ fn the_golden_samples_file_names_the_made_workload_and_holds_the_five_phases_in_
     assert_eq!(keys, ["form", "kind", "seed", "workload_sha256", "run"]);
     assert_eq!(member(&lines[0], "form"), &Value::Integer(1));
     assert_eq!(member(&lines[0], "kind"), &Value::Text("made".into()));
-    assert_eq!(member(&lines[0], "seed"), &Value::Integer(16));
+    assert_eq!(member(&lines[0], "seed"), &Value::Integer(6));
     assert_eq!(member(&lines[0], "workload_sha256"), &Value::Text(digest));
     assert!(matches!(member(&lines[0], "run"), Value::Text(_)));
     let names = ["load", "steady", "saturation", "restart", "refill"];

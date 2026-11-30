@@ -29,5 +29,5 @@
     "restart_span_s": 3,
     "refill_cap_s": 60
   },
-  "seeds": [16, 5]
+  "seeds": [6, 5]
 }

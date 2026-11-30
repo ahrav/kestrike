@@ -60,10 +60,11 @@ fn integer(value: &Value) -> u64 {
 
 #[test]
 fn draw_is_the_first_splitmix64_output_of_its_state() {
-    assert_eq!(draw(0, 0, 0), 0xE220_A839_7B1D_CDAF);
-    assert_eq!(draw(u64::MAX, 0, 1), draw(0, 0, 0));
-    assert_eq!(draw(5, 2, 7), draw(5 + (2 << 40) + 7, 0, 0));
+    assert_eq!(draw(0, 0, 0), 0xA706_DD2F_4D19_7E6F);
+    assert_eq!(draw(16, 1, 0), 0x72FF_C5DE_C3D7_9DEB);
+    assert_eq!(draw(5, 2, 7), reference(5, 2, 7));
     assert_eq!(draw(0, 1 << 24, 0), draw(0, 0, 0));
+    assert_ne!(draw(1, 0, 0), draw(0, 0, 1));
 }
 
 #[test]
@@ -107,14 +108,39 @@ fn one_workload_and_one_seed_give_one_tape_and_another_seed_another() {
     );
 }
 
-/// SplitMix64 written apart from `draw`: one step of the generator from the stream's start state.
+/// The test's independent SplitMix64 implementation computes the expected draw.
 fn reference(seed: u64, c: u64, i: u64) -> u64 {
-    let mut state = seed.wrapping_add(c.wrapping_mul(1 << 40)).wrapping_add(i);
-    state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
+    let step = |state: u64| {
+        let mut z = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    step(
+        step(seed)
+            .wrapping_add(c.wrapping_mul(1 << 40))
+            .wrapping_add(i),
+    )
+}
+
+#[test]
+fn the_tapes_of_adjacent_seeds_share_no_shifted_run() {
+    let population = 50;
+    let made = workload(population, "1,2", 30, "0.25", "0,1,2,3,4,5,6,7,8");
+    let open = |seed: u64| -> Vec<(bool, u64)> {
+        let rows = &sections(&tape(&made, seed))["open"];
+        let row = |row: &Vec<Value>| match integer(&row[2]) {
+            key if key >= population => (true, 0),
+            key => (false, key),
+        };
+        rows.iter().take(65).map(row).collect()
+    };
+    for seed in 0..8 {
+        let (this, next) = (open(seed), open(seed + 1));
+        assert_eq!(this.len(), 65);
+        let shifted = (0..64).all(|i| next[i] == this[i + 1]);
+        assert!(!shifted, "seed {} replays seed {seed} one row on", seed + 1);
+    }
 }
 
 #[test]

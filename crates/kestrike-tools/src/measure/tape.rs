@@ -3,26 +3,32 @@
 
 use std::io::{self, Write};
 
-use super::workload::{DURATION_MAX_S, POPULATION_MAX, RATE_MAX, SEED_LIMIT, Workload};
+use super::workload::{DURATION_MAX_S, POPULATION_MAX, RATE_MAX, Workload};
 
 pub const FORM: u64 = 1;
 
-/// Stream `c` starts at `seed + c * 2^STREAM_BITS`, wrapping at 2^64. The assertion keeps the
-/// largest seed plus the largest index of a stream below 2^STREAM_BITS, so the streams of one seed
-/// occupy disjoint state ranges.
+/// Stream `c` starts at `splitmix(seed) + c * 2^STREAM_BITS` modulo 2^64. The assertion keeps every
+/// index a tape draws below 2^STREAM_BITS, so for a fixed seed the streams 1 to 4 occupy disjoint
+/// state ranges.
 const STREAM_BITS: u32 = 40;
-const _: () = assert!(SEED_LIMIT + POPULATION_MAX + RATE_MAX * DURATION_MAX_S <= 1 << STREAM_BITS);
+const _: () = assert!(POPULATION_MAX + RATE_MAX * DURATION_MAX_S <= 1 << STREAM_BITS);
 
-/// The first output of a SplitMix64 generator whose state starts at `seed + c * 2^40 + i`, wrapping
-/// at 2^64 (Steele, Lea and Flood, *Fast Splittable Pseudorandom Number Generators*, OOPSLA 2014).
-pub fn draw(seed: u64, c: u64, i: u64) -> u64 {
-    let state = seed
-        .wrapping_add(c.wrapping_shl(STREAM_BITS))
-        .wrapping_add(i);
+/// The first output of a SplitMix64 generator whose state starts at `state` (Steele, Lea and Flood,
+/// *Fast Splittable Pseudorandom Number Generators*, OOPSLA 2014).
+fn splitmix(state: u64) -> u64 {
     let mut z = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
+}
+
+/// The inner `splitmix` makes the offset between adjacent seeds' stream starts seed-dependent.
+pub fn draw(seed: u64, c: u64, i: u64) -> u64 {
+    splitmix(
+        splitmix(seed)
+            .wrapping_add(c.wrapping_shl(STREAM_BITS))
+            .wrapping_add(i),
+    )
 }
 
 #[derive(Debug)]
