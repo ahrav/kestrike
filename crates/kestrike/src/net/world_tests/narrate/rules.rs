@@ -337,10 +337,21 @@ const HISTORY_SHARED: &[&str] = &[
     "a known attempt result changed",
     "a publication before every write of its attempt delivered success",
     "a publication acknowledged without a clock sample",
+    "a production report disagreed with the independent count",
+    "a changed retry replayed the attempt",
     "a source slot took a fragment the receipt base had passed",
     "attempt activity after a known result",
     "a source slot was taken after the attempt's result or cancel",
     "a source slot named a fragment beyond the attempt's manifest",
+    "a hit at or past the deadline",
+    "the attempt's receipt base or grant regressed",
+    "the rows of one attempt name two serials",
+    "delivered identity differs from the acquired content",
+    "an attempt validated one fragment twice",
+    "the attempt's phases are out of order",
+    "a visibility end by expiry before the deadline",
+    "expiry removed a label before its deadline",
+    "an exclusive custodian retook an incarnation it had returned",
 ];
 
 /// The cluster checker and the tenure-binding history steps raise the same

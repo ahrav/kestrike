@@ -3054,6 +3054,12 @@ pub(super) fn successive_controls_on(root: u64) {
             .successive_cell()
             .expect("a successive cell");
         assert_eq!(judged(&report), Some(rule), "{} {plant:?}", cell.name());
+        // The returning cell's competing write names a waiting standby's host owner, and that wait's period ends
+        // `Rerun(RoleChanged)` with no handoff: the host scenario's outcome fails by the wait-exit rule.
+        if (cell, plant) == (Cell::Returning, Plant::DoubleWinner) {
+            let outcome = hosts::expected(&report);
+            assert_eq!(outcome.rule(), Some(hosts::WAIT_EXIT), "{outcome:?}");
+        }
         if plant == Plant::StaleDeviceEffect {
             stale_effect_is_after_the_fence(&report);
         }
