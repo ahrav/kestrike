@@ -540,9 +540,10 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
     let plan = workload
         .plan(&inputs.run, inputs.bytes, limit_us)
         .ok_or("KESTRIKE_CELL_WORKLOAD: a figure past the address space")?;
-    if inputs.bytes != workload.volume_bytes() || plan.shape.layout().is_err() {
+    if inputs.bytes != workload.volume_bytes() {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
+    (plan.shape.large_objects()).map_err(|error| format!("KESTRIKE_CELL_BYTES: {error}"))?;
     let (tools, tools_sha256) = pinned(&mut inputs)?;
     if (inputs.targets.as_deref()).is_some_and(|targets| regular(targets).is_err()) {
         return Err("KESTRIKE_CELL_TARGETS".to_owned());

@@ -33,6 +33,20 @@ fn device(inputs: &Inputs, step: Binding) -> Device {
     }
 }
 
+/// If another test forks while the owner lock is held, the child can keep the lock held after the parent drops it, until exec. `freed` retries `step` on owner-lock refusal.
+fn freed<T>(mut step: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let mut tries = 0;
+    loop {
+        match step() {
+            Err(refused) if refused.contains("the owner lock") && tries < 400 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            done => return done,
+        }
+    }
+}
+
 fn unprobed(_: &crate::bind::OwnerLock) -> Result<Device, String> {
     panic!("the device was probed")
 }
@@ -61,12 +75,13 @@ fn a_reused_binding_needs_its_identity_record_and_a_fresh_bind_writes_one() {
     let user = owner(dir);
     let line = identity(&inputs, "vol0abc", "nvme1n1");
     let held = || state::read(dir, "cell-identity").unwrap();
-    let reused = admit(&inputs, user, |_| Ok(device(&inputs, Binding::Reuse)));
+    let reused = freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Reuse))));
     assert!(reused.err().unwrap().contains("no identity record"));
     assert_eq!(held(), None);
 
     std::fs::write(dir.join("cell-record"), "an earlier run's record\n").unwrap();
-    let (admitted, lock) = admit(&inputs, user, |_| Ok(device(&inputs, Binding::Bind))).unwrap();
+    let fresh = freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Bind))));
+    let (admitted, lock) = fresh.unwrap();
     assert_eq!(admitted, device(&inputs, Binding::Bind));
     assert_eq!(held().as_deref(), Some(line.as_str()));
     assert!(!dir.join("cell-record").exists());
@@ -74,30 +89,32 @@ fn a_reused_binding_needs_its_identity_record_and_a_fresh_bind_writes_one() {
     assert!(locked.contains("the owner lock"), "{locked}");
     drop(lock);
 
-    admit(&inputs, user, |_| Ok(device(&inputs, Binding::Reuse))).unwrap();
+    freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Reuse)))).unwrap();
     for (serial, namespace) in [("vol0abc", "nvme2n1"), ("vol0abd", "nvme1n1")] {
         let other = Device {
             serial: serial.to_owned(),
             namespace: namespace.to_owned(),
             ..device(&inputs, Binding::Reuse)
         };
-        let refused = admit(&inputs, user, |_| Ok(other)).err().unwrap();
+        let refused = freed(|| admit(&inputs, user, |_| Ok(other.clone())));
+        let refused = refused.err().unwrap();
         assert!(refused.contains("of another run"), "{refused}");
     }
     let short = Device {
         size: inputs.bytes + 4095,
         ..device(&inputs, Binding::Reuse)
     };
-    let refused = admit(&inputs, user, |_| Ok(short)).err().unwrap();
+    let refused = freed(|| admit(&inputs, user, |_| Ok(short.clone())));
+    let refused = refused.err().unwrap();
     assert_eq!(refused, "KESTRIKE_CELL_BYTES");
     assert_eq!(held().as_deref(), Some(line.as_str()));
 
     std::fs::write(dir.join("cell-identity"), format!("{line}{line}")).unwrap();
-    let longer = admit(&inputs, user, |_| Ok(device(&inputs, Binding::Bind)));
+    let longer = freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Bind))));
     assert!(longer.err().unwrap().contains("of another run"));
     std::fs::remove_file(dir.join("cell-identity")).unwrap();
     std::fs::create_dir(dir.join("cell-identity")).unwrap();
-    let special = admit(&inputs, user, |_| Ok(device(&inputs, Binding::Bind)));
+    let special = freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Bind))));
     assert!(special.err().unwrap().starts_with("KESTRIKE_CELL_STATE: "));
 }
 
@@ -349,6 +366,63 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
 }
 
 #[test]
+fn a_metadata_prefix_that_fills_the_volume_is_refused_ahead_of_any_effect() {
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    let mut whole = super::measure_tests::variables(&state);
+    let workload = scratch.path().join("workload.json");
+    let populous = super::measure_tests::WORKLOAD.replace(
+        "\"population_objects\":8",
+        "\"population_objects\":16777216",
+    );
+    assert_ne!(populous, super::measure_tests::WORKLOAD);
+    std::fs::write(&workload, populous).unwrap();
+    let path = workload.to_str().unwrap().to_owned();
+    whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
+    let refused = checked(&|name| whole.get(name).cloned()).err().unwrap();
+    assert!(
+        refused.contains("the metadata prefix fills the volume"),
+        "{refused}"
+    );
+    assert!(!state.exists());
+}
+
+#[test]
+fn a_run_cut_by_an_unacknowledged_fill_or_at_the_samples_limit_ends_with_exit_1() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let mut refusing = super::phases_tests::plan();
+    refusing.shape.keys = 3;
+    let cut = super::phases_tests::ran(&refusing, &scratch).0;
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&cut),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(end.record["cut"], "fill refused");
+    assert_eq!(end.record["measures"], 0);
+
+    let mut bounded = super::phases_tests::plan();
+    bounded.samples_limit = 2000;
+    let cut = super::phases_tests::ran(&bounded, &scratch).0;
+    assert!(cut.samples.text().len() <= 2000 && !cut.samples.whole());
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&cut),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    let named = end.record["cut"].as_str().unwrap();
+    assert_eq!(named, "samples: the file would pass 2000 bytes");
+}
+
+#[test]
 fn the_samples_are_published_under_the_owner_lock_with_their_digest() {
     let scratch = Scratch::new();
     let dir = scratch.path();
@@ -356,7 +430,8 @@ fn the_samples_are_published_under_the_owner_lock_with_their_digest() {
     assert!(published(dir, SAMPLES).is_none());
     assert!(!dir.join("cell-samples").exists());
     drop(other);
-    let (lock, digest) = published(dir, SAMPLES).unwrap();
+    let written = freed(|| published(dir, SAMPLES).ok_or("the owner lock".to_owned()));
+    let (lock, digest) = written.unwrap();
     assert_eq!(digest, sha256_of(SAMPLES.as_bytes()));
     let held = state::read(dir, "cell-samples").unwrap();
     assert_eq!(held.as_deref(), Some(SAMPLES));
