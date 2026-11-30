@@ -507,6 +507,22 @@ pub(crate) fn published(state: &Path, text: &str) -> Option<(OwnerLock, String)>
     Some((lock, sha256_of(text.as_bytes())))
 }
 
+pub(crate) fn guarded(
+    kept: bool,
+    judge: impl FnOnce() -> Result<Vec<String>, String>,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    limit_us: u64,
+) -> Result<Vec<String>, String> {
+    if !kept {
+        return Err("the samples file was not published".to_owned());
+    }
+    let lines = judge()?;
+    match clock() {
+        Some(now) if now < limit_us => Ok(lines),
+        _ => Err("the judge ended past the limit".to_owned()),
+    }
+}
+
 pub(crate) fn persisted(dir: &Path) -> io::Result<()> {
     (dir.ancestors().skip(1)).try_for_each(|above| File::open(above)?.sync_all())
 }
@@ -555,6 +571,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
     if inputs.bytes != workload.volume_bytes() {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
+    (plan.shape.layout()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     (plan.shape.large_objects()).map_err(|error| format!("KESTRIKE_CELL_BYTES: {error}"))?;
     let (tools, tools_sha256) = pinned(&mut inputs)?;
     if (inputs.targets.as_deref()).is_some_and(|targets| regular(targets).is_err()) {
@@ -666,15 +683,10 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     provenance.load_end = load();
     provenance.limit_reached = clock_us().is_none_or(|now| now >= limit_us);
     let kept = held.is_some();
+    let mut after = clock_us;
     let judge = || {
-        if !kept {
-            return Err("the samples file was not published".to_owned());
-        }
-        let lines = judged(&inputs, &workload.kind, &samples, (&mut now, limit_us))?;
-        match clock_us() {
-            Some(now) if now < limit_us => Ok(lines),
-            _ => Err("the judge ended past the limit".to_owned()),
-        }
+        let judge = || judged(&inputs, &workload.kind, &samples, (&mut now, limit_us));
+        guarded(kept, judge, &mut after, limit_us)
     };
     let ended = ended(
         (&inputs, &workload.kind),

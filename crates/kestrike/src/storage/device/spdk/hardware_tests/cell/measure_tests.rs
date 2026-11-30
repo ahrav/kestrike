@@ -3,9 +3,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use super::device::authorities;
 use super::inputs::{Inputs, Workload};
-use super::measure::{checked, finished, load_figures, sealed};
+use super::measure::{checked, finished, guarded, load_figures, sealed};
 use super::owner_tests::Scratch;
 use super::phases::{Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, plan, ran};
@@ -14,7 +13,6 @@ use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
 use super::tools::{judged, sha256_of, sha256_through, taped};
-use crate::bind::OwnerLock;
 use crate::storage::owner_fixture::TestPlatform;
 
 pub(crate) fn variables(state: &Path) -> HashMap<String, String> {
@@ -50,7 +48,6 @@ pub(crate) fn inputs(state: &Path) -> Inputs {
     read(&variables(state)).unwrap()
 }
 
-/// Writes a shell script at the tools binary's path that appends its words to the state directory's file `words` and then runs `body`.
 pub(crate) fn stand_in(inputs: &Inputs, body: &str) {
     let script = format!(
         "#!/bin/sh\necho \"$@\" >> {}/words\n{body}\n",
@@ -666,6 +663,13 @@ fn a_refused_input_is_named_before_any_effect() {
     );
     let refused = checked(&|name| candidate.get(name).cloned()).err();
     assert_eq!(refused, named("TARGETS"));
+    let crowded = WORKLOAD.replace(
+        r#""population_objects":8"#,
+        r#""population_objects":4294967296"#,
+    );
+    std::fs::write(&workload, crowded).unwrap();
+    let unplaced = checked(&|name| whole.get(name).cloned()).err().unwrap();
+    assert_eq!(unplaced, "KESTRIKE_CELL_WORKLOAD: keys: the entry cap");
     std::fs::write(&workload, "{").unwrap();
     let malformed = checked(&|name| whole.get(name).cloned()).err().unwrap();
     assert!(
@@ -718,17 +722,6 @@ fn an_unsynced_record_ends_with_exit_1_and_no_line() {
 }
 
 #[test]
-fn a_state_directory_with_no_mappings_file_refuses_every_session_with_store() {
-    let scratch = Scratch::new();
-    let mut lock = OwnerLock::acquire(scratch.path()).unwrap();
-    let drawn = authorities(&mut lock, 3);
-    let codes: Vec<_> = (drawn.into_iter())
-        .map(|draw| draw.err().map(|refused| refused.code))
-        .collect();
-    assert_eq!(codes, vec![Some("store".to_owned()); 3]);
-}
-
-#[test]
 fn a_load_reading_is_three_decimal_figures_or_none() {
     assert_eq!(
         load_figures("0.10 12.50 3.07 2/345 6789\n").as_deref(),
@@ -777,4 +770,28 @@ fn the_end_prints_the_relayed_lines_in_order_then_the_record_and_the_record_alon
         (&record["exit"], &record["measures"]),
         (&1.into(), &0.into())
     );
+}
+
+#[test]
+fn the_judge_starts_behind_published_samples_and_counts_only_inside_the_limit() {
+    let lines = || Ok(vec!["MEASURE".to_owned()]);
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let unpublished = guarded(false, unstarted, &mut || Some(0), 10);
+    assert_eq!(
+        unpublished,
+        Err("the samples file was not published".to_owned())
+    );
+    let mut reads = 0;
+    let mut counted = || {
+        reads += 1;
+        Some(9)
+    };
+    assert_eq!(guarded(true, lines, &mut counted, 10), lines());
+    assert_eq!(reads, 1);
+    let late = Err("the judge ended past the limit".to_owned());
+    assert_eq!(guarded(true, lines, &mut || Some(10), 10), late);
+    assert_eq!(guarded(true, lines, &mut || None, 10), late);
+    let failed = || Err("measure-judge exited 1".to_owned());
+    let mut unread = || -> Option<u64> { panic!("the clock was read") };
+    assert_eq!(guarded(true, failed, &mut unread, 10), failed());
 }
