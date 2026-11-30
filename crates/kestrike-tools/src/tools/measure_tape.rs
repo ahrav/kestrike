@@ -6,7 +6,8 @@
 //! The status is 1 for a workload file `run` cannot read or refuses, and for a seed outside `seeds`.
 //! The status is 2 for a usage fault and for a run on a system other than Linux. A run that exits 1
 //! or 2 leaves standard output empty.
-//! The status is 3 where `tape::write` returns a write error.
+//! The status is 3 where writing the tape or duplicating standard output returns an error; standard
+//! output may then hold a partial tape.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};

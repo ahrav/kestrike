@@ -1570,6 +1570,12 @@ fn standby_need_dropped_on(root: u64) {
 /// happened.
 #[test]
 fn the_census_and_settle_oracles_fail_each_rule_by_name_and_read_a_missing_event_unrun() {
+    // Each unserved shard here ends under a blocker outside the two volume-side ones, so F5 reads an empty volume
+    // log.
+    let unfaulted = (
+        &super::volumes::VolumeLog::default(),
+        &oracles::EndFaults::default(),
+    );
     let over_cap = "a zone's census lists more shards than its cap";
     let uncovered_rule = "a shard record names a designated standby with no census entry";
     let unsettled_rule = "a shard reached neither a serving owner with an enrolled standby nor a named blocker within the settle bound";
@@ -1624,27 +1630,27 @@ fn the_census_and_settle_oracles_fail_each_rule_by_name_and_read_a_missing_event
     }];
     let mut log = ReconLog::default();
     assert_eq!(
-        oracles::settled(&served, &log),
+        oracles::settled(&served, &log, unfaulted),
         Verdict::Unrun(oracles::NO_SETTLE)
     );
     log.settle = Some(SettlePhase {
         started: 0,
         turns: Some(3),
     });
-    assert_eq!(oracles::settled(&served, &log), Verdict::Pass);
+    assert_eq!(oracles::settled(&served, &log, unfaulted), Verdict::Pass);
     let unsettled = Verdict::Fail(unsettled_rule, "shard 1".into());
-    assert_eq!(oracles::settled(&silent, &log), unsettled);
+    assert_eq!(oracles::settled(&silent, &log, unfaulted), unsettled);
     let full = Refused::row(Blocker::CensusFull);
     let mut backed = log.clone();
     backed.enter(1, full.clone(), Blocker::CensusFull);
-    assert_eq!(oracles::settled(&held, &backed), Verdict::Pass);
+    assert_eq!(oracles::settled(&held, &backed, unfaulted), Verdict::Pass);
     let mut unbacked = log.clone();
     unbacked.enter(
         1,
         Refused::row(Blocker::RetirementRequested),
         Blocker::CensusFull,
     );
-    let judged = oracles::settled(&held, &unbacked);
+    let judged = oracles::settled(&held, &unbacked, unfaulted);
     assert_eq!(
         judged,
         Verdict::Fail(unbacked_rule, "shard 1 CensusFull".into())
@@ -1655,18 +1661,18 @@ fn the_census_and_settle_oracles_fail_each_rule_by_name_and_read_a_missing_event
     elsewhere
         .blockers
         .push((2, 1, Blocker::CensusFull, Some(1)));
-    let judged = oracles::settled(&held, &elsewhere);
+    let judged = oracles::settled(&held, &elsewhere, unfaulted);
     assert_eq!(judged, census_full, "another shard's refusal");
     let mut after = log.clone();
     after.blockers.push((1, 1, Blocker::CensusFull, Some(2)));
     after.refusals.push((2, 1, full.clone()));
-    let judged = oracles::settled(&held, &after);
+    let judged = oracles::settled(&held, &after, unfaulted);
     assert_eq!(judged, census_full, "a later refusal");
     let closed = [oracles::Settled {
         blocker: Some(Blocker::AttachClosed),
         ..held[0]
     }];
-    let judged = oracles::settled(&closed, &backed);
+    let judged = oracles::settled(&closed, &backed, unfaulted);
     let at = "shard 1 Some(AttachClosed)".to_owned();
     assert_eq!(judged, Verdict::Fail(unbacked_rule, at));
     let stale = [oracles::Settled {
@@ -1676,19 +1682,19 @@ fn the_census_and_settle_oracles_fail_each_rule_by_name_and_read_a_missing_event
     let stale_rule = "a shard that serves with an enrolled standby carries a blocker";
     let at = "shard 1 Some(CensusFull)".to_owned();
     assert_eq!(
-        oracles::settled(&stale, &backed),
+        oracles::settled(&stale, &backed, unfaulted),
         Verdict::Fail(stale_rule, at)
     );
     // The settle phase samples `Settled::settled`; its per-shard result must agree with `oracles::settled` for a
     // single shard.
     for (state, log) in [(&served, &log), (&held, &backed)] {
         assert!(state[0].settled(), "{state:?}");
-        assert_eq!(oracles::settled(state, log), Verdict::Pass);
+        assert_eq!(oracles::settled(state, log, unfaulted), Verdict::Pass);
     }
     for state in [&silent, &stale] {
         assert!(!state[0].settled(), "{state:?}");
         assert!(matches!(
-            oracles::settled(state, &backed),
+            oracles::settled(state, &backed, unfaulted),
             Verdict::Fail(..)
         ));
     }
@@ -1698,12 +1704,12 @@ fn the_census_and_settle_oracles_fail_each_rule_by_name_and_read_a_missing_event
         started: 0,
         turns: Some(bound),
     });
-    assert_eq!(oracles::settled(&served, &within), Verdict::Pass);
+    assert_eq!(oracles::settled(&served, &within, unfaulted), Verdict::Pass);
     for turns in [Some(bound + 1), None] {
         let mut late = log.clone();
         late.settle = Some(SettlePhase { started: 0, turns });
         assert_eq!(
-            oracles::settled(&served, &late).rule(),
+            oracles::settled(&served, &late, unfaulted).rule(),
             Some(unsettled_rule),
             "{turns:?}"
         );
@@ -1713,6 +1719,12 @@ fn the_census_and_settle_oracles_fail_each_rule_by_name_and_read_a_missing_event
 /// Each blocker entry names its own earlier refusal of its shard.
 #[test]
 fn each_blocker_names_a_refusal_of_its_own() {
+    // Each unserved shard here ends under a blocker outside the two volume-side ones, so F5 reads an empty volume
+    // log.
+    let unfaulted = (
+        &super::volumes::VolumeLog::default(),
+        &oracles::EndFaults::default(),
+    );
     use super::reconcile::{ReconLog, SettlePhase};
     use crate::failover::standbys::Refusal as P;
     let held = |blocker| {
@@ -1733,7 +1745,7 @@ fn each_blocker_names_a_refusal_of_its_own() {
     let mut once = log.clone();
     once.enter(1, reserve(P::Full), Blocker::CensusFull);
     assert_eq!(once.blockers, [(2, 1, Blocker::CensusFull, Some(1))]);
-    assert_eq!(oracles::settled(&full, &once), Verdict::Pass);
+    assert_eq!(oracles::settled(&full, &once, unfaulted), Verdict::Pass);
 
     for (refusal, case) in [
         (Some(1), "the first blocker's refusal"),
@@ -1742,16 +1754,24 @@ fn each_blocker_names_a_refusal_of_its_own() {
     ] {
         let mut again = once.clone();
         again.blockers.push((3, 1, Blocker::CensusFull, refusal));
-        assert_eq!(oracles::settled(&full, &again), unbacked, "{case}");
+        assert_eq!(
+            oracles::settled(&full, &again, unfaulted),
+            unbacked,
+            "{case}"
+        );
         // Only the matching refusal at the sequence number the blocker names can back that entry.
         again.refusals.push((3, 1, reserve(P::Full)));
         again.blockers[1].0 = 4;
-        assert_eq!(oracles::settled(&full, &again), unbacked, "{case}, spare");
+        assert_eq!(
+            oracles::settled(&full, &again, unfaulted),
+            unbacked,
+            "{case}, spare"
+        );
     }
     let mut twice = once.clone();
     twice.refusals.push((3, 1, reserve(P::Full)));
     twice.blockers.push((4, 1, Blocker::CensusFull, Some(3)));
-    assert_eq!(oracles::settled(&full, &twice), Verdict::Pass);
+    assert_eq!(oracles::settled(&full, &twice, unfaulted), Verdict::Pass);
 
     // A blocker can name an earlier matching refusal even when later entries exist for the same shard.
     let mut delayed = log.clone();
@@ -1765,16 +1785,23 @@ fn each_blocker_names_a_refusal_of_its_own() {
     delayed.refusals.push((5, 1, reserve(P::Headroom)));
     let closed = Blocker::AttachClosed;
     delayed.blockers.push((6, 1, closed, Some(2)));
-    assert_eq!(oracles::settled(&held(closed), &delayed), Verdict::Pass);
+    assert_eq!(
+        oracles::settled(&held(closed), &delayed, unfaulted),
+        Verdict::Pass
+    );
 
     let report = run_shared(&Config::census_full(1)).expect("a run inside the limits");
     let shards = &report.evidence.settled;
+    let faults = (&report.volumes, &report.end_faults());
     assert!(!report.recon.blockers.is_empty());
-    assert_eq!(oracles::settled(shards, &report.recon), Verdict::Pass);
+    assert_eq!(
+        oracles::settled(shards, &report.recon, faults),
+        Verdict::Pass
+    );
     for entry in 0..report.recon.blockers.len() {
         let mut edited = report.recon.clone();
         edited.blockers[entry].3 = None;
-        let judged = oracles::settled(shards, &edited);
+        let judged = oracles::settled(shards, &edited, faults);
         assert_eq!(judged.rule(), Some(unbacked_rule), "entry {entry}");
     }
 }
@@ -1785,6 +1812,12 @@ fn each_blocker_names_a_refusal_of_its_own() {
 /// which takes precedence over `UNSETTLED`.
 #[test]
 fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
+    // Each unserved shard here ends under a blocker outside the two volume-side ones, so F5 reads an empty volume
+    // log.
+    let unfaulted = (
+        &super::volumes::VolumeLog::default(),
+        &oracles::EndFaults::default(),
+    );
     use super::reconcile::{ReconLog, SettlePhase};
     let shard = |n| crate::net::ownership::Shard::new(n).unwrap();
     let silent = oracles::Settled {
@@ -1840,12 +1873,12 @@ fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
         ([held, stale], &late, stale_rule, stale_at),
     ];
     for (shards, log, rule, at) in &cases {
-        let judged = oracles::settled(shards, log);
+        let judged = oracles::settled(shards, log, unfaulted);
         assert_eq!(judged, Verdict::Fail(rule, (*at).into()), "{shards:?}");
     }
     let mut entered = backed.clone();
     entered.enter(1, Refused::row(Blocker::CensusFull), Blocker::CensusFull);
-    let judged = oracles::settled(&[silent, held], &entered);
+    let judged = oracles::settled(&[silent, held], &entered, unfaulted);
     assert_eq!(judged, Verdict::Fail(oracles::UNSETTLED, "shard 1".into()));
 
     let double = passing(&Config::double_loss(1));
@@ -1856,7 +1889,12 @@ fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
         report.recon.blockers = log.blockers.clone();
         report.recon.premise_failed = true;
         report.evidence.settled = shards.to_vec();
-        report.verdicts.settles = oracles::settled(&report.evidence.settled, &report.recon);
+        let faults = report.end_faults();
+        report.verdicts.settles = oracles::settled(
+            &report.evidence.settled,
+            &report.recon,
+            (&report.volumes, &faults),
+        );
         report.credit()
     };
     for (shards, log, rule, at) in &cases {

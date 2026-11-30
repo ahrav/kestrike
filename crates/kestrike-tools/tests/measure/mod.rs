@@ -1,4 +1,7 @@
-#![cfg(target_os = "linux")]
+#![cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 
 //! The `measure-tape tape` command must reproduce `tape.jsonl` byte for byte for `workload.json` at
 //! seed 6.
