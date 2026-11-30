@@ -53,8 +53,8 @@ use crate::net::{
 };
 use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AuthorityReport, Disk, EngineBudget, MetadataOutcome, PhysicalClock, Platform, RECOVERY_PHASES,
-    Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
+    AuthorityReport, Basis, Disk, EngineBudget, MetadataOutcome, PhysicalClock, Platform,
+    RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
 };
 
 /// The storage side of one attach, as [`Volume::attach`] takes it; the arena comes with the [`Tenure`].
@@ -200,11 +200,22 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
             && owner.format().is_err();
         if !refused {
             let now = now_us();
-            if let Some(records) = records.filter(|records| records.due(owner))
-                && let Err(error) = records.read(owner, now)
-                && error != StoreError::Unavailable
-            {
-                return Rising::Short(Exit::Fault(read_error(&error).to_owned()));
+            match records {
+                Some(records) => {
+                    let read = records.due(owner).then(|| records.read(owner, now));
+                    if let Some(Err(error)) = read
+                        && error != StoreError::Unavailable
+                    {
+                        let class = crate::failover::report::StoreClass::from(&error);
+                        return Rising::Short(Exit::Fault(format!("{class:?}")));
+                    }
+                }
+                None if owner.window_basis() == Some(Basis::Record) => {
+                    return Rising::Short(Exit::Fault(
+                        "renewal: a record-basis tenure with no store handle".to_owned(),
+                    ));
+                }
+                None => {}
             }
             owner.poll(now);
             if owner.readiness().initializing() {
@@ -226,24 +237,6 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
             owner.volume_metadata_outcome(),
             owner.tenure().target(),
         )),
-    }
-}
-
-fn read_error(error: &StoreError) -> &'static str {
-    match error {
-        StoreError::Unavailable => "Unavailable",
-        StoreError::Refused(_) => "Refused",
-        StoreError::Unknown => "Unknown",
-        StoreError::Absent => "Absent",
-        StoreError::Codec(_) => "Codec",
-        StoreError::Successor(_) => "Successor",
-        StoreError::Flip(_) => "Flip",
-        StoreError::Stale(_) => "Stale",
-        StoreError::AttemptsExhausted => "AttemptsExhausted",
-        StoreError::Regression(_) => "Regression",
-        StoreError::Withdrawn => "Withdrawn",
-        StoreError::Namespace => "Namespace",
-        StoreError::Log => "Log",
     }
 }
 

@@ -31,6 +31,7 @@ use crate::storage::{
 const DELTA: u64 = 1_000;
 const PERIOD: u64 = 100;
 const STEP: u64 = 10;
+const OFFSET: u64 = 10 * DELTA;
 
 /// Reads that start during `outage` return `Err(Unavailable)`; each read advances the serving clock by `latency`.
 #[derive(Clone)]
@@ -96,6 +97,10 @@ impl World {
     fn now(&self) -> u64 {
         self.clock.get()
     }
+
+    fn serving(&self) -> u64 {
+        OFFSET + self.clock.get()
+    }
 }
 
 fn own() -> Pair {
@@ -145,7 +150,7 @@ fn tenure<'a>(
     let bounds = Bounds::new(8, 1, DELTA, PERIOD, PERIOD, 0).expect("bounds");
     let serving = OwnerClock {
         strategy: Strategy::Honest {
-            offset_us: 0,
+            offset_us: OFFSET,
             error_us: 0,
         },
         now: Rc::clone(&world.clock),
@@ -184,6 +189,14 @@ macro_rules! started {
 }
 
 type Serving<'s, 'a, 'm> = Owner<'s, 'a, 'm, TestPlatform, SimDisk, Mux<'a>>;
+
+type PollCase<'r> = (
+    Option<&'r ShardRecord>,
+    &'r crate::failover::records::VolumeRecord,
+    &'r [String],
+    fn(&crate::failover::poll::Verdict) -> bool,
+    &'static str,
+);
 
 fn turn(
     owner: &mut Serving<'_, '_, '_>,
@@ -229,7 +242,7 @@ fn cross(owner: &mut Serving<'_, '_, '_>, control: &SimControl, gate: &HostGate,
 
 fn window_start(owner: &Serving<'_, '_, '_>, world: &World) -> Option<u64> {
     let age = owner.authority_report().report_age_us?;
-    Some(world.now() - age)
+    Some(world.serving() - age)
 }
 
 fn expired() -> Option<AuthorityRefusal> {
@@ -283,7 +296,7 @@ fn an_outage_from_the_crossing_holds_the_bring_up_until_a_naming_read_opens_the_
             assert_eq!(rising, Rising::Initializing);
         }
         let sent_at = renewal.sent_at().expect("the naming read");
-        assert!(sent_at >= outage);
+        assert!(sent_at >= OFFSET + outage);
         assert_eq!(
             window_start(&owner, &world),
             Some(sent_at),
@@ -311,7 +324,7 @@ fn from_live_a_read_gap_past_the_window_or_a_failed_read_stops_admission_and_a_n
         rise(&mut owner, &control, &gate, &mut renewal, &world);
         let last = renewal.sent_at().expect("a naming read");
         assert_eq!(owner.authority_report().refusal, None);
-        advance(&mut owner, &world, last + DELTA - 1 - world.now());
+        advance(&mut owner, &world, last + DELTA - 1 - world.serving());
         assert_eq!(owner.authority_report().refusal, None, "inside the window");
         advance(&mut owner, &world, 1);
         assert_eq!(
@@ -455,6 +468,22 @@ fn a_read_steps_refresh_only_on_a_record_that_names_all_four_fields_and_withdraw
         withdrawn(Cause::Regression),
         "an earlier attempt"
     );
+    let mixed = |g: i64, a: i32| {
+        move |record: &mut ShardRecord| {
+            generation(g)(record);
+            attempts(a)(record);
+        }
+    };
+    assert_eq!(
+        judged(mixed(1, -1)),
+        withdrawn(Cause::Flipped),
+        "a later generation at an earlier attempt is above the tenure"
+    );
+    assert_eq!(
+        judged(mixed(-1, 1)),
+        withdrawn(Cause::Regression),
+        "an earlier generation at a later attempt is below the tenure"
+    );
     assert_eq!(
         judged(|record| record.active = VolumeId::new("vol-0f").unwrap()),
         withdrawn(Cause::Flipped),
@@ -501,7 +530,7 @@ fn slow_naming_answer() {
         assert_eq!(renewal.read(&mut owner, world.now()), Ok(()));
         let sent_at = renewal.sent_at().expect("the naming read");
         assert_eq!(
-            world.now(),
+            world.serving(),
             sent_at + DELTA + 1,
             "premise: the answer outlived its window"
         );
@@ -509,6 +538,11 @@ fn slow_naming_answer() {
             owner.authority_report().refusal,
             expired(),
             "a confirmation older than the window admits nothing"
+        );
+        assert_eq!(
+            window_start(&owner, &world),
+            Some(sent_at),
+            "the late answer renews from its own send sample"
         );
         assert_eq!(owner.authority_state(), State::Serving);
     });
@@ -527,26 +561,43 @@ fn control_a_renewal_from_the_answer_time_admits_a_confirmation_older_than_the_w
     slow_naming_answer();
 }
 
-/// The first bring-up turn after `cross` reads through the caller-supplied `client`.
+#[derive(Debug, PartialEq)]
+struct Turned {
+    rising: Rising,
+    state: State,
+    cause: Option<Cause>,
+    window: (Option<u64>, Option<u64>, Option<u64>),
+}
+
+/// The naming read establishes an open serving window before the read under test.
 fn turned<S: Store, L: crate::storage::store::WatermarkLog>(
     mut client: Client<S, L>,
-) -> (Rising, State, Option<Cause>) {
+) -> (Turned, u64, u64) {
     let world = World::new();
     started!(world, owner, control, gate);
     inline(|| {
         cross(&mut owner, &control, &gate, &world);
+        let mut naming_client = world.client();
+        let mut naming = Renewal::new(&mut naming_client, volume());
+        let rising = turn(&mut owner, &control, &gate, Some(&mut naming), &world);
+        assert_eq!(rising, Rising::Initializing);
+        let opened = naming.sent_at().expect("the naming read");
+        assert_eq!(
+            owner.serving_window(),
+            (Some(opened), Some(opened + DELTA), None)
+        );
+        world.clock.set(world.now() + PERIOD);
         let mut renewal = Renewal::new(&mut client, volume());
         let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
-        assert_eq!(
-            owner.authority_flip(),
-            None,
-            "a read error requests no flip"
-        );
-        (
+        let sent_at = renewal.sent_at().expect("the read under test");
+        assert_eq!(owner.authority_flip(), None, "no read requests a flip");
+        let turned = Turned {
             rising,
-            owner.authority_state(),
-            owner.authority_withdrawal(),
-        )
+            state: owner.authority_state(),
+            cause: owner.authority_withdrawal(),
+            window: owner.serving_window(),
+        };
+        (turned, opened, sent_at)
     })
 }
 
@@ -561,34 +612,50 @@ fn fault(name: &str) -> Rising {
     Rising::Short(Exit::Fault(name.to_owned()))
 }
 
+fn closed(rising: Rising, (opened, sent_at): (u64, u64)) -> Turned {
+    Turned {
+        rising,
+        state: State::Recovering,
+        cause: None,
+        window: (Some(opened), Some(sent_at), Some(sent_at)),
+    }
+}
+
 #[test]
 fn each_read_error_at_the_bring_up_ends_as_its_ticket_states() {
     let (_, record) = shard_now(&World::new().store);
     let open = |store: Shared, log: MemLog| Client::open(store, log).expect("a client");
+    let check = |client, rising: Rising, case: &str| {
+        let (turned, opened, sent_at) = turned(client);
+        assert!(
+            sent_at > opened,
+            "premise: the failing read follows the naming one"
+        );
+        assert_eq!(turned, closed(rising, (opened, sent_at)), "{case}");
+    };
     let unavailable = holding(&record);
     unavailable.schedule(Arm::Unavailable);
-    assert_eq!(
-        turned(open(unavailable, MemLog::default())),
-        (Rising::Initializing, State::Recovering, None),
-        "an unavailable read keeps the state and the bring-up goes on"
+    check(
+        open(unavailable, MemLog::default()),
+        Rising::Initializing,
+        "an unavailable read keeps the state and the bring-up goes on",
     );
-    assert_eq!(
-        turned(open(Shared::new(), MemLog::default())),
-        (fault("Absent"), State::Recovering, None)
+    check(
+        open(Shared::new(), MemLog::default()),
+        fault("Absent"),
+        "absent",
     );
     let mut garbled = Shared::new();
     garbled.write(&key(), &Write::Create(vec![7; 9]));
-    assert_eq!(
-        turned(open(garbled, MemLog::default())),
-        (fault("Codec"), State::Recovering, None)
-    );
+    check(open(garbled, MemLog::default()), fault("Codec"), "codec");
     let foreign = ShardRecord {
         namespace: Namespace::new(*b"another-store-01").unwrap(),
         ..record
     };
-    assert_eq!(
-        turned(open(holding(&foreign), MemLog::default())),
-        (fault("Namespace"), State::Recovering, None)
+    check(
+        open(holding(&foreign), MemLog::default()),
+        fault("Namespace"),
+        "namespace",
     );
     let mut withdrawn = open(holding(&foreign), MemLog::default());
     assert_eq!(
@@ -596,14 +663,11 @@ fn each_read_error_at_the_bring_up_ends_as_its_ticket_states() {
         Some(StoreError::Namespace),
         "premise: a namespace error withdraws the client"
     );
-    assert_eq!(
-        turned(withdrawn),
-        (fault("Withdrawn"), State::Recovering, None)
-    );
+    check(withdrawn, fault("Withdrawn"), "withdrawn");
     let failing = MemLog::default();
     let client = open(holding(&record), failing.clone());
     failing.fail.set(true);
-    assert_eq!(turned(client), (fault("Log"), State::Recovering, None));
+    check(client, fault("Log"), "log");
     let marked = MemLog::default();
     let later = holding(&record);
     for _ in 0..2 {
@@ -614,17 +678,68 @@ fn each_read_error_at_the_bring_up_ends_as_its_ticket_states() {
         read.is_ok(),
         "premise: the mark rises to the third version: {read:?}"
     );
+    let (turned, _, _) = turned(open(holding(&record), marked));
     assert_eq!(
-        turned(open(holding(&record), marked)),
-        (
-            fault("Regression"),
-            State::Withdrawn,
-            Some(Cause::Regression)
-        ),
+        turned,
+        Turned {
+            rising: fault("Regression"),
+            state: State::Withdrawn,
+            cause: Some(Cause::Regression),
+            window: (None, None, None),
+        },
         "a client regression withdraws the machine first"
     );
 }
 
+#[test]
+fn a_bring_up_read_that_names_a_later_tenure_withdraws_and_holds() {
+    use crate::failover::records::Host;
+    let (_, bumped) = shard_now(&World::new().store);
+    let record = ShardRecord {
+        attempts: bumped.attempts + 1,
+        ..bumped
+    };
+    let held = Rising::Short(Exit::Held {
+        recovery: crate::failover::retire::Target::of(&record),
+    });
+    let later = [
+        ShardRecord {
+            attempts: record.attempts + 1,
+            ..record
+        },
+        ShardRecord {
+            owner: Host::new(99).unwrap(),
+            ..record
+        },
+    ];
+    for superseding in later {
+        let client = Client::open(holding(&superseding), MemLog::default()).expect("a client");
+        let (turned, _, _) = turned(client);
+        assert_eq!(
+            turned,
+            Turned {
+                rising: held.clone(),
+                state: State::Withdrawn,
+                cause: Some(Cause::Flipped),
+                window: (None, None, None),
+            },
+            "{superseding:?}"
+        );
+    }
+}
+
+#[test]
+fn a_record_basis_bring_up_with_no_store_handle_ends_short_of_live() {
+    let world = World::new();
+    started!(world, owner, control, gate);
+    inline(|| {
+        cross(&mut owner, &control, &gate, &world);
+        assert_eq!(
+            turn(&mut owner, &control, &gate, None, &world),
+            fault("renewal: a record-basis tenure with no store handle")
+        );
+    });
+}
 #[test]
 fn the_owner_poll_of_a_record_basis_tenure_answers_from_the_records_and_never_continue() {
     use crate::failover::poll::{Reads, Verdict};
@@ -647,16 +762,49 @@ fn the_owner_poll_of_a_record_basis_tenure_answers_from_the_records_and_never_co
             attempts: shard.attempts + 1,
             ..shard
         };
-        let cases = [
+        let retired = VolumeRecord {
+            state: crate::failover::records::VolumeState::Retired,
+            ..record.value().clone()
+        };
+        let none: [String; 0] = [];
+        let cases: [PollCase<'_>; 5] = [
             (
                 Some(&shard),
-                Verdict::Unobserved,
+                record.value(),
+                &listed,
+                |verdict| *verdict == Verdict::Unobserved,
                 "a naming record with no Report",
             ),
-            (None, Verdict::Unobserved, "an unread shard record"),
-            (Some(&later), Verdict::Deposed, "a later tenure's record"),
+            (
+                None,
+                record.value(),
+                &listed,
+                |verdict| *verdict == Verdict::Unobserved,
+                "an unread shard record",
+            ),
+            (
+                Some(&later),
+                record.value(),
+                &listed,
+                |verdict| *verdict == Verdict::Deposed,
+                "a later tenure's record",
+            ),
+            (
+                Some(&shard),
+                record.value(),
+                &none,
+                |verdict| *verdict == Verdict::Unobserved,
+                "a listing without the own attachment",
+            ),
+            (
+                Some(&shard),
+                &retired,
+                &listed,
+                |verdict| matches!(verdict, Verdict::Retire(_) | Verdict::Deposed),
+                "a retired volume record",
+            ),
         ];
-        for (shard, expected, case) in cases {
+        for (shard, volume, listed, expected, case) in cases {
             let polled = owner.poll_report();
             assert!(
                 polled.is_err(),
@@ -666,14 +814,41 @@ fn the_owner_poll_of_a_record_basis_tenure_answers_from_the_records_and_never_co
             let report = report.as_ref().map_err(|refusal| **refusal);
             let reads = Reads {
                 shard,
-                volume: Some(record.value()),
-                listed: Some(&listed),
+                volume: Some(volume),
+                listed: Some(listed),
                 peers: &[],
             };
             let sent_at = owner.serving_sample();
             let verdict = owner.owner_poll(&holder, report, &reads, sent_at, world.now());
             assert_ne!(verdict, Verdict::Continue, "{case}");
-            assert_eq!(verdict, expected, "{case}");
+            assert!(expected(&verdict), "{case}: {verdict:?}");
         }
     });
+}
+
+#[test]
+fn a_read_on_a_report_basis_volume_sends_nothing_and_keeps_its_window() {
+    use crate::storage::gate_fixture::{arena, attach_reserving, ticks};
+    let arena = arena();
+    let storage = crate::storage::owner_fixture::storage(8);
+    let (mut attached, control, _registry) =
+        attach_reserving(&storage, &arena, ServingAuthority::fixture());
+    ticks(&mut attached, &control, 64);
+    assert_eq!(
+        attached.window_basis(),
+        Some(crate::storage::Basis::Report),
+        "premise"
+    );
+    let before = attached.serving_window();
+    let store = Shared::new();
+    let mut client = Client::open(store.clone(), MemLog::default()).expect("a client");
+    let mut renewal = Renewal::new(&mut client, volume());
+    assert_eq!(renewal.read(&mut attached, 0), Ok(()));
+    assert!(
+        !renewal.due(&attached),
+        "a Report-basis volume reads nothing"
+    );
+    assert_eq!(attached.serving_window(), before, "both bounds stay");
+    assert_eq!(store.0.borrow().requests(&key()), 0, "no store request");
+    assert_eq!(renewal.sent_at(), None);
 }

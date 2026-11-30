@@ -2345,6 +2345,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.report_period()
     }
 
+    pub(crate) fn serving_now(&mut self, now_us: u64) -> u64 {
+        let now = self.volume.serving_now();
+        self.observe_authority(now_us);
+        now
+    }
+
+    #[cfg(test)]
+    pub(crate) fn serving_window(&self) -> (Option<u64>, Option<u64>, Option<u64>) {
+        self.volume.serving_window()
+    }
+
     /// Whether a withdrawal cause named a later tenure of the shard (`Machine::has_successor`), in any state and
     /// after any first withdrawal cause: a later shard record, a store write refused for a later tenure, or a
     /// coverage page fenced by a later activated session.

@@ -1,5 +1,5 @@
 //! [`Renewal`] reads the shard record for a tenure whose fencing value states [`Basis::Record`] and steps the
-//! owner's serving machine according to the read result.
+//! tenure's serving machine according to the read result.
 //!
 //! RECORD-WINDOW: [`Renewal::read`] samples `sent_at` on the tenure's serving clock, then sends exactly one read of
 //! the shard record. A record that names the tenure's generation, owner, attempt and active volume steps
@@ -17,7 +17,7 @@ use crate::failover::serving::{Cause, Event, State};
 use crate::net::ownership::Shard;
 use crate::net::{Datagrams, Owner};
 use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
-use crate::storage::{Basis, Disk, Platform};
+use crate::storage::{Basis, Disk, Platform, Session, Volume};
 
 trait ShardRead {
     fn read_shard(&mut self, shard: Shard) -> Result<Read<ShardRecord>, StoreError>;
@@ -29,7 +29,69 @@ impl<S: Store, L: WatermarkLog> ShardRead for Client<S, L> {
     }
 }
 
-/// A store client and the active volume of one tenure, with the serving-clock sample of the last read sent.
+/// [`Renewal`] uses [`Tenancy`] to step a tenure's serving authority.
+pub trait Tenancy {
+    fn session(&self) -> &Session;
+    fn basis(&self) -> Option<Basis>;
+    fn state(&self) -> State;
+    fn report_period(&self) -> u64;
+    /// `last_sample` returns the authority's latest serving-clock sample.
+    fn last_sample(&self) -> u64;
+    /// `sample` returns a fresh serving-clock sample. [`Owner`] passes `now_us` to `serving_now`; [`Volume`] calls
+    /// `serving_now()`.
+    fn sample(&mut self, now_us: u64) -> u64;
+    fn step(&mut self, event: Event, now_us: u64);
+}
+
+impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Tenancy for Owner<'_, 'a, '_, P, D, T> {
+    fn session(&self) -> &Session {
+        self.tenure()
+    }
+    fn basis(&self) -> Option<Basis> {
+        self.window_basis()
+    }
+    fn state(&self) -> State {
+        self.authority_state()
+    }
+    fn report_period(&self) -> u64 {
+        Owner::report_period(self)
+    }
+    fn last_sample(&self) -> u64 {
+        self.serving_sample()
+    }
+    fn sample(&mut self, now_us: u64) -> u64 {
+        self.serving_now(now_us)
+    }
+    fn step(&mut self, event: Event, now_us: u64) {
+        self.authority_event(event, now_us);
+    }
+}
+
+impl<P: Platform, D: Disk> Tenancy for Volume<'_, '_, P, D> {
+    fn session(&self) -> &Session {
+        self.tenure()
+    }
+    fn basis(&self) -> Option<Basis> {
+        self.window_basis()
+    }
+    fn state(&self) -> State {
+        self.authority_state()
+    }
+    fn report_period(&self) -> u64 {
+        Volume::report_period(self)
+    }
+    fn last_sample(&self) -> u64 {
+        self.serving_sample()
+    }
+    fn sample(&mut self, _now_us: u64) -> u64 {
+        self.serving_now()
+    }
+    fn step(&mut self, event: Event, _now_us: u64) {
+        self.authority_event(event);
+    }
+}
+
+/// `sent_at` records the serving-clock sample taken before the latest shard read. One handle serves one tenure.
 pub struct Renewal<'c> {
     client: &'c mut dyn ShardRead,
     volume: VolumeId,
@@ -49,56 +111,53 @@ impl<'c> Renewal<'c> {
         self.sent_at
     }
 
-    /// Each call reads the shard record once and applies the result to `owner`'s serving machine, observing the
-    /// authority at `now_us`, the caller's turn clock. `sent_at` is the owner's serving sample
-    /// ([`Owner::serving_sample`]) taken before the read.
+    /// A naming answer renews the window from the pre-read serving-clock sample `sent_at`; `now_us` is the caller's
+    /// turn time. `read` requires `tenancy.basis() == Some(Basis::Record)` to issue a shard read and step
+    /// `tenancy`.
     ///
     /// # Errors
     ///
     /// `read` returns the client error after applying the corresponding serving event: `StoreError::Unavailable`
     /// after `Event::ReadFailed`, `StoreError::Regression` after the withdrawal, and every other error after the
     /// window's close.
-    pub fn read<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
-        &mut self,
-        owner: &mut Owner<'_, 'a, '_, P, D, T>,
-        now_us: u64,
-    ) -> Result<(), StoreError> {
-        let sent_at = owner.serving_sample();
+    pub fn read(&mut self, tenancy: &mut impl Tenancy, now_us: u64) -> Result<(), StoreError> {
+        if tenancy.basis() != Some(Basis::Record) {
+            return Ok(());
+        }
+        let sent_at = tenancy.sample(now_us);
         self.sent_at = Some(sent_at);
-        let (shard, target) = (owner.tenure().shard(), owner.tenure().target());
+        let (shard, target) = (tenancy.session().shard(), tenancy.session().target());
         let read = self.client.read_shard(shard);
         let event = match &read {
             Ok(read) if names(read.value(), shard, target, self.volume) => {
                 #[cfg(test)]
-                let sent_at = plant::answered(owner, sent_at, now_us);
+                let sent_at = plant::answered(tenancy, sent_at, now_us);
                 Event::Refresh { at: sent_at }
             }
             Ok(read) => {
                 let record = read.value();
-                match (record.generation, record.attempts) < (target.generation, target.attempts) {
-                    true => Event::Withdraw(Cause::Regression),
-                    false => Event::Withdraw(Cause::Flipped),
+                if (record.generation, record.attempts) < (target.generation, target.attempts) {
+                    Event::Withdraw(Cause::Regression)
+                } else {
+                    Event::Withdraw(Cause::Flipped)
                 }
             }
             Err(StoreError::Unavailable) => Event::ReadFailed { sent_at },
             Err(StoreError::Regression(_)) => Event::Withdraw(Cause::Regression),
             Err(_) => Event::Expire { now: sent_at },
         };
-        owner.authority_event(event, now_us);
+        tenancy.step(event, now_us);
         read.map(drop)
     }
 
-    /// Whether a bring-up turn reads before its poll: `owner`'s machine crossed on [`Basis::Record`], is in
-    /// `Recovering` or `Serving`, and either this handle sent no read or the owner's serving sample reads at least
-    /// the last `sent_at` plus the bounds' Report period.
-    pub(crate) fn due<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
-        &self,
-        owner: &Owner<'_, 'a, '_, P, D, T>,
-    ) -> bool {
-        owner.window_basis() == Some(Basis::Record)
-            && matches!(owner.authority_state(), State::Recovering | State::Serving)
+    /// A read is due for a machine that crossed on [`Basis::Record`] and is in `Recovering` or `Serving`: the first
+    /// read at once, and each later one once the latest serving sample reaches the last `sent_at` plus the bounds'
+    /// Report period.
+    pub(crate) fn due(&self, tenancy: &impl Tenancy) -> bool {
+        tenancy.basis() == Some(Basis::Record)
+            && matches!(tenancy.state(), State::Recovering | State::Serving)
             && self.sent_at.is_none_or(|sent_at| {
-                owner.serving_sample() >= sent_at.saturating_add(owner.report_period())
+                tenancy.last_sample() >= sent_at.saturating_add(tenancy.report_period())
             })
     }
 }
@@ -117,26 +176,18 @@ fn names(record: &ShardRecord, shard: Shard, target: Target, volume: VolumeId) -
 pub(crate) mod plant {
     use std::cell::Cell;
 
-    use crate::failover::serving::Event;
-    use crate::net::{Datagrams, Owner};
-    use crate::storage::{Disk, Platform};
+    use super::Tenancy;
 
     thread_local! {
         pub(crate) static NAMES_ANY: Cell<bool> = const { Cell::new(false) };
         pub(crate) static AT_ANSWER: Cell<bool> = const { Cell::new(false) };
     }
 
-    /// Renewal uses `sent_at` by default. With `AT_ANSWER` set, renewal uses the serving sample taken after
-    /// `Event::Terminal { lineage: 0 }`.
-    pub(super) fn answered<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
-        owner: &mut Owner<'_, 'a, '_, P, D, T>,
-        sent_at: u64,
-        now_us: u64,
-    ) -> u64 {
-        if !AT_ANSWER.get() {
-            return sent_at;
+    pub(super) fn answered(tenancy: &mut impl Tenancy, sent_at: u64, now_us: u64) -> u64 {
+        if AT_ANSWER.get() {
+            tenancy.sample(now_us)
+        } else {
+            sent_at
         }
-        owner.authority_event(Event::Terminal { lineage: 0 }, now_us);
-        owner.serving_sample()
     }
 }

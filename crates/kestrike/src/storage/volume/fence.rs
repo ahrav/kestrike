@@ -349,6 +349,22 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         self.authority.bounds.report_period()
     }
 
+    pub(crate) fn serving_now(&mut self) -> u64 {
+        self.authority_deadlines();
+        self.authority_effects();
+        self.authority.now
+    }
+
+    #[cfg(test)]
+    pub(crate) fn serving_window(&self) -> (Option<u64>, Option<u64>, Option<u64>) {
+        let machine = &self.authority.machine;
+        (
+            machine.window_start(),
+            machine.window_end(),
+            machine.expired_at(),
+        )
+    }
+
     /// Whether the serving machine withdrew, closed or reached its window's end while the gate runs. A gated machine
     /// gains a window when its gate's Report renews one; before that, any expiry, a Report timeout or a clock fault,
     /// counts as the window's end.

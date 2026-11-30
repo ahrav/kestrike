@@ -346,32 +346,32 @@ fn both_read_events_update_the_withhold_alike_on_either_basis() {
 
 #[test]
 fn a_report_basis_window_keeps_both_bounds_across_refresh_and_read_failed() {
-    let (mut machine, token) = serving(&Fenced::assumed_for(own()));
-    assert_eq!(
-        machine.step(own_report(10)),
-        renewed(State::Serving, 10 + DELTA)
-    );
-    let before = window(&machine);
-    assert_eq!(before, (Some(10), Some(10 + DELTA), None));
-    for event in [
-        Event::Refresh { at: SENT },
-        Event::ReadFailed { sent_at: SENT + 10 },
-        Event::Refresh { at: SENT + 20 },
-    ] {
+    let report = Fenced::assumed_for(own());
+    for (mut machine, token) in [recovering(&report), serving(&report)] {
+        let state = machine.state();
+        assert_eq!(machine.step(own_report(10)), renewed(state, 10 + DELTA));
+        let before = window(&machine);
+        assert_eq!(before, (Some(10), Some(10 + DELTA), None));
+        for event in [
+            Event::Refresh { at: SENT },
+            Event::ReadFailed { sent_at: SENT + 10 },
+            Event::Refresh { at: SENT + 20 },
+        ] {
+            assert_eq!(
+                machine.step(event),
+                Outcome::Stayed(Reason::Availability),
+                "{state:?}: {event:?}"
+            );
+            assert_eq!(window(&machine), before, "{state:?}: {event:?}");
+        }
         assert_eq!(
-            machine.step(event),
-            Outcome::Stayed(Reason::Availability),
-            "{event:?}"
+            root(&machine, token, 10 + DELTA - 1),
+            Outcome::Admitted(token)
         );
-        assert_eq!(window(&machine), before, "{event:?}");
+        assert_eq!(
+            root(&machine, token, SENT + 20 + DELTA - 1),
+            denied(Denial::WindowExpired),
+            "a read event extends no Report-basis window in {state:?}"
+        );
     }
-    assert_eq!(
-        machine.admit_at(Operation::Read, token, 10 + DELTA - 1),
-        Ok(token)
-    );
-    assert_eq!(
-        machine.admit_at(Operation::Read, token, SENT + 20 + DELTA - 1),
-        Err(Denial::WindowExpired),
-        "a read event extends no Report-basis window"
-    );
 }
