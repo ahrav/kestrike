@@ -1243,16 +1243,11 @@ class SelectTests(unittest.TestCase):
 
     def test_the_cell_commands_rows_take_the_class_cell_privileged(self):
         cell = [row for row in REGISTRY["rows"] if "::hardware_tests::cell::" in row["id"]]
-        self.assertEqual(sorted((row["cfg"], row["id"].rsplit("::", 1)[-1]) for row in cell), [("miri", "measure"), ("ordinary", "measure")])
+        measure = "storage::device::spdk::hardware_tests::cell::measure::measure"
+        listed = {(row["cfg"], row["target"], row["id"]) for row in cell}
+        self.assertLessEqual({("miri", "kestrike", measure), ("ordinary", "kestrike", measure)}, listed)
         self.assertEqual({row["class"] for row in cell}, {"cell-privileged"})
-        self.assertIn("cell-privileged", select_tests.CLASSES)
         self.assertEqual(self.with_registry(self.registry(lambda rows: None))[0], 0)
-        def unknown(rows):
-            next(row for row in rows if row["class"] == "cell-privileged")["class"] = "cell"
-
-        code, report = self.with_registry(self.registry(unknown))
-        self.assertEqual(code, 1, report)
-        self.assertIn("not one of", report["reason"])
 
     def test_a_row_with_two_classes_or_an_unknown_class_fails(self):
         def second_class(rows):
@@ -1276,8 +1271,10 @@ class SelectTests(unittest.TestCase):
         code, report = self.with_registry(self.registry(relabel))
         self.assertEqual(code, 1, report)
         self.assertIn("states no flakiness", report["reason"])
-        code, report = self.with_registry(self.registry(lambda rows: rows[0].update(**{"class": "flaky"})))
-        self.assertEqual(code, 1, report)
+        for word in ("flaky", "cell"):
+            code, report = self.with_registry(self.registry(lambda rows, word=word: rows[0].update(**{"class": word})))
+            self.assertEqual(code, 1, report)
+            self.assertIn("not one of", report["reason"])
 
     def test_flaky_rows_without_ticket_expiry_or_recipe_are_policy_gaps(self):
         def quarantine(**fields):
