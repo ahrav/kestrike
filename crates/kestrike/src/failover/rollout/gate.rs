@@ -214,7 +214,8 @@ impl State {
 /// Why the gate refused, waits, holds or halts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
-    /// The gate has not rebuilt its accounting since its start, or the loop is in its warm-up.
+    /// The gate has not rebuilt its accounting since its start, the loop is in its warm-up, or the loop has not yet
+    /// accepted a report of every zone host since its start.
     Rebuilding,
     /// No wave is installed.
     NoWave,
@@ -1155,6 +1156,11 @@ impl Gate {
             return Some(Reason::StoreRegression);
         }
         let started = self.wave.as_ref()?;
+        // The planted reading: a finished release's build inputs are unread.
+        #[cfg(test)]
+        if started.finished() && super::tests::planted(super::tests::Plant::FinishedBuildsUnread) {
+            return None;
+        }
         for fact in &observation.hosts {
             let Some(report) = fact.report.filter(|_| fact.fresh) else {
                 continue;
@@ -1510,6 +1516,11 @@ impl Gate {
         observation: &Observation<'_>,
         except: Option<ExitOperation>,
     ) -> Option<Reason> {
+        // The planted reading: no host's unknown build holds the wave or a delivery.
+        #[cfg(test)]
+        if super::tests::planted(super::tests::Plant::BuildUnread) {
+            return None;
+        }
         let unknown = (observation.hosts.iter()).any(|fact| {
             let built = observation
                 .report(fact.host)
