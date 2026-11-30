@@ -383,6 +383,68 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_bound_bump_commits_the_binding_on_its_read_version_alone() {
+        use crate::failover::attachments::InstanceId;
+        use crate::failover::records::{Execution, Reach};
+        let binding = TenureBinding {
+            instance: InstanceId::new("i-0123456789abcdef0").unwrap(),
+            execution: Execution::new(*b"incarnat"),
+        };
+        let shared = seeded();
+        let mut writer = client(&shared);
+        let read = writer
+            .read::<ShardRecord>(Key::Shard(record().shard))
+            .unwrap();
+        let commits = shared.0.borrow().commit_count(&Key::Shard(record().shard));
+        assert!(matches!(
+            writer.bump_bound(&read, binding),
+            Err(StoreError::Codec(_))
+        ));
+        assert_eq!(
+            shared.0.borrow().commit_count(&Key::Shard(record().shard)),
+            commits,
+            "a Shared record refuses before any request"
+        );
+        let single = ShardRecord {
+            reach: Reach::Instance,
+            spare: None,
+            attempts: 2,
+            ..record()
+        };
+        let store = crate::storage::store::sim::Shared::new();
+        client(&store).create_shard(single).unwrap();
+        let mut writer = client(&store);
+        let read = writer
+            .read::<ShardRecord>(Key::Shard(single.shard))
+            .unwrap();
+        let mut other = client(&store);
+        let stale = other.read::<ShardRecord>(Key::Shard(single.shard)).unwrap();
+        let bumped = writer.bump_bound(&read, binding).unwrap();
+        assert_eq!(bumped.attempt(), 2);
+        assert_eq!(
+            *bumped.committed().value(),
+            ShardRecord {
+                attempts: 3,
+                binding: Some(binding),
+                ..single
+            }
+        );
+        assert_eq!(
+            other.bump_bound(&stale, binding).map(drop),
+            Err(StoreError::Refused(Refusal::Condition)),
+            "a bound bump on another read version commits nothing"
+        );
+        let exhausted = ShardRecord {
+            attempts: ATTEMPTS_MAX,
+            ..single
+        };
+        assert_eq!(
+            bound(&exhausted, binding),
+            Err(TenureRefusal::AttemptsExhausted)
+        );
+    }
+
     /// Every distinct ordering of `events` in which each reconciler's first event, its read, precedes its second.
     fn permutations(
         events: &[usize],
