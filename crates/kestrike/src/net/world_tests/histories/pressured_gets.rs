@@ -80,7 +80,7 @@ fn mark_reads_held(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 
 /// Installs `rules` on client 1's link, with one tap after them that captures each frame's committed
 /// decision.
-fn set_rules(world: &mut Mixed<'_, '_, '_>, rules: Vec<Rule>) {
+pub(super) fn set_rules(world: &mut Mixed<'_, '_, '_>, rules: Vec<Rule>) {
     let taps = [rules.len()];
     let chain = Chain::new(rules, &taps, &MANIFEST).expect("a bounded chain");
     world.scene.nets[LINK].borrow_mut().set_rules(chain);
