@@ -25,6 +25,7 @@ pub(crate) const FORM: u64 = 1;
 const DELTA_UNITS: u64 = 32;
 const GUARD_LIMIT: usize = 1 << 26;
 
+/// A refused open or attach; `code` becomes the open record's `reason_code`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Refused {
     pub(crate) code: String,
@@ -72,8 +73,8 @@ impl Cut {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 /// What sizes a tenure's storage and arena: the byte count the owner may write, the most keys it holds, the size classes and the operations in flight.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Shape {
     pub(crate) bytes: u64,
     pub(crate) keys: u64,
@@ -222,6 +223,7 @@ impl Shape {
 
 /// A [`Rig`] whose attach and driver stop return their refusal as a value, with the device's serial and the session source. `authority` gives a fixture authority under the store's next session, or `Refused` with the code `store`.
 pub(crate) trait CellRig<'a>: Rig<'a> {
+    /// The rig's drivers draw their buffers from this arena.
     fn arena(&self) -> &'a BufferArena<TestPlatform>;
 
     fn serial(&self) -> &str;
@@ -230,16 +232,20 @@ pub(crate) trait CellRig<'a>: Rig<'a> {
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused>;
 
+    /// Attaches `storage`'s volume over a fresh driver under `authority`. A refused attach stops that driver before it returns.
     fn try_attach<'s>(
         &mut self,
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused>;
 
+    /// A fresh driver whose reported capacity is the byte count the owner may write.
     fn driver(&mut self) -> Result<Self::Disk, Refused>;
 
+    /// Advances the device of a driver that a command table holds.
     fn service(&mut self);
 
+    /// If stopping `disk` fails, `Cut::what` identifies the failed step.
     fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut>;
 }
 
@@ -260,8 +266,8 @@ impl Opened {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 /// The open record: `open` is `cold`, `warm` or `refused`, and `reason_code` is the deciding outcome's label, the refusing error's variant name or a fixed word. `fallback` marks a cold open the harness made behind an owner file it did not load.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OpenRecord {
     pub(crate) open: Opened,
     pub(crate) reason_code: String,
@@ -288,6 +294,7 @@ impl OpenRecord {
     }
 }
 
+/// Each `open` takes fresh `Storages` for its tenure to borrow. It uses `first` for the initial attach and `fallback` so a cold attach after a refused warm load starts with an empty index.
 #[derive(Default)]
 pub(crate) struct Storages {
     first: OnceCell<Storage<TestPlatform>>,
@@ -321,8 +328,8 @@ pub(crate) struct Tenure<'s, 'a, D: crate::storage::Disk> {
     pub(crate) marks: Marks,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 /// The owner file a clean stop writes behind its checkpoint units: the device's serial, the tenure's session and the checkpoint, in one line that parses only if writing it again gives the same bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OwnerFile {
     pub(crate) serial: String,
     pub(crate) session: u64,
@@ -699,6 +706,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
     Ok(file)
 }
 
+/// `stop` ends the tenure by closing the volume and stopping the driver. It preserves the owner file.
 pub(crate) fn stop<'a, R: CellRig<'a>>(
     rig: &mut R,
     tenure: Tenure<'_, 'a, R::Disk>,

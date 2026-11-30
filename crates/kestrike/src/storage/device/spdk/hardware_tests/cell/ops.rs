@@ -46,7 +46,7 @@ pub(crate) struct Request {
     pub(crate) class: usize,
 }
 
-/// The owner seam's operations: `start` begins one or returns its outcome at once, and `step` runs the device and the volume once and reports each operation that ended.
+/// `start` begins an operation or returns its outcome at once. If `start` returns `None`, `step` on the same instance reports completion under the id passed to `start`.
 pub(crate) trait Ops {
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome>;
 

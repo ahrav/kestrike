@@ -66,7 +66,7 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         self.admit(device)?;
-        // SAFETY: the caller holds the read's contract, which the inner driver states.
+        // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
         unsafe { self.disk.submit_read(token, device, memory) }
     }
 
@@ -77,7 +77,7 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         self.admit(device)?;
-        // SAFETY: the caller holds the write's contract, which the inner driver states.
+        // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
         unsafe { self.disk.submit_write(token, device, memory) }
     }
 
@@ -95,7 +95,7 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         command: ReservationCommand,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        // SAFETY: the caller holds the reservation command's contract, which the inner driver states.
+        // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
         unsafe { self.disk.submit_reservation(token, command, memory) }
     }
 
