@@ -1757,6 +1757,15 @@ impl Gate {
     /// Whether every host of `color` in the zone holds a verified action of `release` with full evidence for each
     /// shard it owns. A host that owns no shard reads done.
     fn color_done(&self, observation: &Observation<'_>, release: &Release, color: Color) -> bool {
+        // The planted reading: every color after the release's first is done.
+        #[cfg(test)]
+        if release.colors.first() != Some(&color)
+            && super::tests::replaces(super::tests::Plant::LaterColorDone, || {
+                !self.color_done(observation, release, color)
+            })
+        {
+            return true;
+        }
         // The planted reading: the color is done once each shard of its hosts holds evidence, basic or full.
         #[cfg(test)]
         {

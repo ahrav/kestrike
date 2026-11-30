@@ -55,6 +55,14 @@ pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) ->
     {
         return Grade::Healthy { full: true };
     }
+    #[cfg(test)]
+    if (fact.record).is_some_and(|record| record.owner == serving && record.attempts > attempts)
+        && super::tests::replaces(super::tests::Plant::HealthyAtBump, || {
+            grade(action, observation, bounds) != Grade::Healthy { full: true }
+        })
+    {
+        return Grade::Healthy { full: true };
+    }
     let (Some(record), Some(report)) = (fact.record, observation.report(serving)) else {
         return Grade::Inconclusive;
     };
