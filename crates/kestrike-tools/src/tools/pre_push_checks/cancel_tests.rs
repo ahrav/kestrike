@@ -1050,6 +1050,81 @@ fn a_walk_reads_early_and_final_mount_listings_after_validating_the_path() {
     assert_eq!(recorded, (Err(Unusable::Cancelled(128 + 15)), 2));
 }
 
+/// Each arm hands `checked_with` one listing for its first read and one for its second, and
+/// counts at the second read the process's descriptors that name `mnt` and `leaf`. A first
+/// listing that marks the mount of `mnt` ID-mapped ends the walk at `mnt`, ahead of the open of
+/// `leaf`, and the ordinary second listing leaves that refusal in force. A second listing that
+/// marks the mount refuses after the walk opened `leaf`.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_first_listing_stops_the_checked_walk_and_the_second_decides_the_entries_it_opened() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    use super::super::worktree::tests::{listing, mount_line, mount_of};
+    use super::super::worktree::{Exposure, Unusable, checked_with};
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("scratch-listing-order");
+    let mnt = scratch.0.join("mnt");
+    let leaf = mnt.join("leaf");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&leaf)
+        .expect("the directories are made");
+    let Some(id) = mount_of(&mnt) else {
+        eprintln!("skipped: the kernel does not report mount ids");
+        return;
+    };
+    let ordinary = listing(&scratch.0);
+    let mapped = ordinary.replace(
+        &mount_line(id, "rw,relatime"),
+        &mount_line(id, "rw,idmapped"),
+    );
+    assert_ne!(mapped, ordinary);
+    let named = |path: &std::path::Path| {
+        std::fs::read_dir("/proc/self/fd")
+            .expect("the descriptors are listed")
+            .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+            .filter(|target| target == path)
+            .count()
+    };
+    let check = |first: &str, second: &str| {
+        let reads = std::cell::Cell::new(0);
+        let held = std::cell::Cell::new(None);
+        let file = |name: &str, limit| match (name, limit) {
+            ("self/uid_map", 11_220) => Some((b"0 0 4294967295\n".to_vec(), 0)),
+            ("self/mountinfo", 4_194_304) => {
+                reads.set(reads.get() + 1);
+                let text = if reads.get() == 1 {
+                    assert_eq!((named(&mnt), named(&leaf)), (0, 0));
+                    first
+                } else {
+                    held.set(Some((named(&mnt), named(&leaf))));
+                    second
+                };
+                Some((text.as_bytes().to_vec(), 0))
+            }
+            _ => None,
+        };
+        let judged = checked_with(file, Some(&scratch.0), leaf.as_os_str());
+        assert_eq!((reads.get(), named(&mnt), named(&leaf)), (2, 0, 0));
+        (judged, held.get())
+    };
+    let refused = || {
+        Err(Unusable::Exposed {
+            parent: leaf.clone(),
+            at: mnt.clone(),
+            exposure: Exposure::Mapped,
+        })
+    };
+    assert_eq!(
+        check(&ordinary, &ordinary),
+        (Ok(leaf.clone()), Some((1, 1)))
+    );
+    assert_eq!(check(&mapped, &ordinary), (refused(), Some((1, 0))));
+    assert_eq!(check(&ordinary, &mapped), (refused(), Some((1, 1))));
+}
+
 #[test]
 fn under_an_unread_map_a_reported_0_is_root_s_only_beside_an_overflow_file_owned_by_0() {
     use super::super::worktree::{Exposure, Unusable, checked_with, tests::listings};

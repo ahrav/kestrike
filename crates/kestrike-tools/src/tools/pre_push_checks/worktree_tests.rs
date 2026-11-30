@@ -496,7 +496,7 @@ pub(crate) fn reached(directory: &std::path::Path) -> Walk {
     }
 }
 
-fn mount_line(id: u64, options: &str) -> String {
+pub(crate) fn mount_line(id: u64, options: &str) -> String {
     format!("{id} 1 0:1 / / {options} shared:1 - none none rw,idmapped\n")
 }
 
@@ -3583,6 +3583,27 @@ impl<'a> TestMount<'a> {
         panic!("tmpfs mount failed: {error}");
     }
 
+    /// `bind` mounts the directory `path` over itself: the mount's root has the directory's
+    /// device and inode and a mount id of its own.
+    fn bind(path: &'a std::path::Path) -> Self {
+        use std::os::unix::ffi::OsStrExt;
+        let name =
+            std::ffi::CString::new(path.as_os_str().as_bytes()).expect("mount path is NUL-free");
+        // SAFETY: the NUL-terminated name lives through mount, which reads a bind mount's source
+        // and target alone.
+        let mounted = unsafe {
+            libc::mount(
+                name.as_ptr(),
+                name.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND,
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(mounted, 0, "{}", std::io::Error::last_os_error());
+        Self(Some(path))
+    }
+
     fn detach(mut self) {
         let path = self.0.expect("the mount was made");
         assert!(Self::remove(path).is_ok());
@@ -3782,7 +3803,43 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
         .take()
         .expect("the replacement mount was made")
         .detach();
-    println!("held tmpfs checks completed");
+
+    let leaf = scratch.0.join("leaf");
+    std::fs::create_dir(&leaf).expect("the directory is made");
+    let (identity, walked_mount) = (status_of(&leaf).identity(), mount_of(&leaf));
+    let bound = std::cell::RefCell::new(None);
+    let confirmed = |at_final_listing: &dyn Fn()| {
+        let reads = std::cell::Cell::new(0);
+        let file = |name: &str, _: u64| match name {
+            "self/uid_map" => Some((b"0 0 4294967295\n".to_vec(), 0)),
+            "self/mountinfo" => {
+                reads.set(reads.get() + 1);
+                if reads.get() == 2 {
+                    at_final_listing();
+                }
+                Some((ordinary.as_bytes().to_vec(), 0))
+            }
+            _ => None,
+        };
+        let result = super::checked_with(file, Some(&scratch.0), leaf.as_os_str());
+        assert_eq!(reads.get(), 2);
+        result
+    };
+    assert_eq!(confirmed(&|| {}), Ok(leaf.clone()));
+    let moved = confirmed(&|| *bound.borrow_mut() = Some(TestMount::bind(&leaf)));
+    assert_eq!(status_of(&leaf).identity(), identity);
+    assert_ne!(mount_of(&leaf), walked_mount);
+    assert_eq!(
+        moved,
+        Err(Unusable::Fault(format!(
+            "{}: the path resolves to another entry than the directory its names and links give",
+            leaf.display()
+        )))
+    );
+    bound.take().expect("the bind mount was made").detach();
+    assert_eq!(mount_of(&leaf), walked_mount);
+    assert_eq!(confirmed(&|| {}), Ok(leaf.clone()));
+    println!("\nheld tmpfs checks completed");
 }
 
 /// At the read of the listing the walk holds each entry it opened, and it opens none after the
@@ -3951,12 +4008,14 @@ fn the_walk_drops_every_entry_it_opened_whatever_its_result() {
 }
 
 /// `Shifted` reads through [`Kernel`] and adds `device` and `inode` to the status of each entry
-/// it opened under the name `..`.
+/// it opened under the name `..`. `parent_mode` replaces the mode of such an entry, and
+/// `link_owner` the owner of each link.
 struct Shifted {
     device: u64,
     inode: u64,
     parent_mount: u64,
     parent_mode: Option<u32>,
+    link_owner: Option<u32>,
 }
 
 impl Entries for Shifted {
@@ -3977,6 +4036,9 @@ impl Entries for Shifted {
             found.device += self.device;
             found.inode += self.inode;
             found.mode = self.parent_mode.unwrap_or(found.mode);
+        }
+        if found.kind == super::Kind::Link {
+            found.owner = self.link_owner.unwrap_or(found.owner);
         }
         Ok(found)
     }
@@ -4013,6 +4075,7 @@ fn a_parent_step_is_taken_only_where_its_device_and_inode_are_those_of_the_held_
             inode,
             parent_mount,
             parent_mode,
+            link_owner: None,
         };
         walked(
             Some(&scratch.0),
@@ -4038,6 +4101,106 @@ fn a_parent_step_is_taken_only_where_its_device_and_inode_are_those_of_the_held_
             Err(Unusable::Fault(changed.clone())),
             "{device} {inode}"
         );
+    }
+}
+
+/// The path ends at a `..` step, so the directory it reaches is read three times: at its own
+/// open, at the `..` step and at the final confirmation. The first and the last read give mode
+/// 0700 in both arms. The arms differ in the mode the `..` step reads.
+#[test]
+fn a_mode_read_at_a_final_parent_step_reaches_the_judgment_of_the_directory() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let scratch = crate::paths::tests::Scratch::new("parent-leaf");
+    let private = scratch.0.join("private");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(private.join("inner"))
+        .expect("the directories are made");
+    let me = crate::ownership::real_uid();
+    let path = private.join("inner/..");
+    let judged = |parent_mode| {
+        let entries = Shifted {
+            device: 0,
+            inode: 0,
+            parent_mount: 7,
+            parent_mode,
+            link_owner: None,
+        };
+        let confirm = |walk, mount| {
+            super::judgment(path.clone(), me, Mapping::Whole, walk, mount, |last| {
+                let found = status_of(last);
+                assert_eq!(found.mode & 0o7777, 0o700);
+                Ok(Some((found, Some(7))))
+            })
+        };
+        let listing = || Some(mount_line(7, "rw").into_bytes());
+        super::finish_walk(
+            Some(&scratch.0),
+            &path,
+            me,
+            Mapping::Whole,
+            &entries,
+            (None, listing, confirm),
+        )
+    };
+    assert_eq!(judged(None), Ok(path.clone()));
+    assert_eq!(judged(Some(0o40700)), Ok(path.clone()));
+    assert_eq!(judged(Some(0o41777)), Ok(path.clone()));
+    assert_eq!(
+        judged(Some(0o40777)),
+        Err(Unusable::Exposed {
+            parent: path.clone(),
+            at: path.clone(),
+            exposure: Exposure::Writable,
+        })
+    );
+}
+
+/// The holder reads mode 0700 at its own open. A `..` step reads it again ahead of the lookup of
+/// a link in it, fresh in the first path and held from an earlier lookup in the second. The
+/// refusal needs both a group write bit in that second read and a link of another account.
+#[test]
+fn a_holder_s_write_bits_read_at_a_parent_step_reach_the_owner_test_of_a_link_in_it() {
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+
+    let scratch = crate::paths::tests::Scratch::new("parent-holder");
+    let holder = scratch.0.join("holder");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(holder.join("inner"))
+        .expect("the directories are made");
+    let link = holder.join("link");
+    symlink("inner", &link).expect("the link is made");
+    let me = crate::ownership::real_uid();
+    let other = if me == 4242 { 4243 } else { 4242 };
+    let walk = |path: &str, parent_mode, link_owner| {
+        let entries = Shifted {
+            device: 0,
+            inode: 0,
+            parent_mount: 7,
+            parent_mode,
+            link_owner,
+        };
+        let listing = || Some(mount_line(7, "rw").into_bytes());
+        walked(
+            Some(&scratch.0),
+            &holder.join(path),
+            me,
+            Mapping::Whole,
+            &entries,
+            listing,
+        )
+    };
+    let passed = || Ok(reached(&holder.join("inner")));
+    let refused = || Ok(Walk::Foreign(link.clone(), Exposure::Linked));
+    for path in ["inner/../link", "link/../link"] {
+        assert_eq!(walk(path, Some(0o41770), Some(other)), refused(), "{path}");
+        assert_eq!(walk(path, Some(0o40700), Some(other)), passed(), "{path}");
+        assert_eq!(walk(path, None, Some(other)), passed(), "{path}");
+        assert_eq!(walk(path, Some(0o41770), None), passed(), "{path}");
     }
 }
 
@@ -4301,6 +4464,49 @@ fn final_confirmation_checks_the_mount_id_and_can_only_veto_a_safe_status() {
             })
         );
     }
+}
+
+/// The final open returns a file's own status, and the confirmation refuses it by its kind:
+/// the walk's result names the file's device, inode and mount in the first arm, so those three
+/// match. The control hands the same confirmation a directory.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_final_confirmation_refuses_a_path_whose_last_entry_is_no_directory() {
+    let scratch = crate::paths::tests::Scratch::new("final-kind");
+    let (file, directory) = (scratch.0.join("file"), scratch.0.join("directory"));
+    std::fs::write(&file, "").expect("the file is written");
+    std::fs::create_dir(&directory).expect("the directory is made");
+    let me = crate::ownership::real_uid();
+    let confirm = |path: &std::path::Path| {
+        let (found, mount) = super::resolved(path)
+            .expect("the final open succeeds")
+            .expect("the entry stands");
+        assert_eq!(found, status_of(path));
+        let walk = Ok(Walk::Reached {
+            device: found.device,
+            inode: found.inode,
+            owner: found.owner,
+            mode: 0o700,
+        });
+        let judged = super::judgment(
+            path.to_path_buf(),
+            me,
+            Mapping::Whole,
+            walk,
+            mount,
+            super::resolved,
+        );
+        (found.kind, judged)
+    };
+    assert_eq!(
+        confirm(&directory),
+        (super::Kind::Directory, Ok(directory.clone()))
+    );
+    let refused = Unusable::Fault(format!(
+        "{}: the path resolves to another entry than the directory its names and links give",
+        file.display()
+    ));
+    assert_eq!(confirm(&file), (super::Kind::Other, Err(refused)));
 }
 
 #[test]

@@ -1341,8 +1341,9 @@ pub(super) fn remapped(
 /// The result of [`finish_walk`] of a path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Walk {
-    /// Every entry passed the walk's checks. All four fields come from its saved status for
-    /// the directory it reached.
+    /// Every entry passed the walk's checks. The fields come from the walk's first status of the
+    /// directory it reached. Where [`writable`] held for a status that a `..` step read for that
+    /// directory, `mode` also holds each group and other write bit read and drops the sticky bit.
     Reached {
         device: u64,
         inode: u64,
@@ -1548,6 +1549,9 @@ pub(super) fn walked<E: Entries>(
 /// `finish_walk` judges each link with [`planted`] and each directory, `/` and the last one included,
 /// with [`barred`]. Before it looks up a name other than `..` in a directory, it judges that
 /// directory's mode with [`writable`]. It tests each link's two filesystems with [`linked`].
+/// A status that a fresh `..` reads counts for the held directory above: its group and other write
+/// bits join the mode that [`planted`] and [`barred`] read for that directory, and its
+/// [`writable`] result refuses the next lookup there and the directory where the path ends there.
 /// The early listing can refuse a known FUSE or ID-mapped mount before the walk descends into it.
 /// `finish_walk` calls `listing` after the last open, while the walk holds all its entries. Their
 /// mount IDs stay allocated through this read. The final read governs every pass and any mount
@@ -1626,6 +1630,9 @@ struct Hold<H> {
     held: H,
     found: Status,
     mount: Option<u64>,
+    /// The group and other write bits of every status read for the entry.
+    shared: u32,
+    /// [`writable`] held for a status read for the entry.
     writable: bool,
 }
 
@@ -1693,6 +1700,7 @@ impl<E: Entries> Walker<'_, E> {
             held,
             found,
             mount: None,
+            shared: found.mode & SHARED,
             writable: writable(found.mode),
         });
         let entry = self.holds.len() - 1;
@@ -1745,7 +1753,7 @@ impl<E: Entries> Walker<'_, E> {
         let mut followed = 0;
         while let Some(name) = rest.pop() {
             let here = chain[chain.len() - 1];
-            let holder = self.holds[here].found;
+            let holder = self.holds[here].found.mode | self.holds[here].shared;
             if name == ".." {
                 let parent_at = at.parent().unwrap_or(top);
                 let (entry, fresh) = self.hold(Some(here), &name, &at.join(&name), parent_at)?;
@@ -1763,7 +1771,9 @@ impl<E: Entries> Walker<'_, E> {
                             shown(&at)
                         ))));
                     }
-                    self.holds[parent].writable |= reached.writable;
+                    let (shared, unsafe_mode) = (reached.shared, reached.writable);
+                    self.holds[parent].shared |= shared;
+                    self.holds[parent].writable |= unsafe_mode;
                 }
                 chain.truncate(parent_index + 1);
                 continue;
@@ -1774,15 +1784,14 @@ impl<E: Entries> Walker<'_, E> {
             at.push(&name);
             let (entry, fresh) = self.hold(Some(here), &name, &at, &at)?;
             let found = self.holds[entry].found;
-            let judged = fresh && !self.covered(&at);
+            let judged = !self.covered(&at);
             match found.kind {
                 Kind::Link => {
-                    let probed = judged.then(|| {
+                    let probed = (fresh && judged).then(|| {
                         let (directory, link) = (&self.holds[here].held, &self.holds[entry].held);
                         linked(&[self.entries.procfs(directory), self.entries.procfs(link)])
                     });
-                    let foreign =
-                        judged && planted(found.owner, holder.mode, self.user, self.mapping);
+                    let foreign = judged && planted(found.owner, holder, self.user, self.mapping);
                     let exposure = probed.flatten().or(foreign.then_some(Exposure::Linked));
                     if let Some(exposure) = exposure {
                         return Err(Ok(Walk::Foreign(at, exposure)));
@@ -1805,7 +1814,7 @@ impl<E: Entries> Walker<'_, E> {
                     rest.extend(names(&target));
                 }
                 Kind::Directory => {
-                    if judged && barred(found.owner, holder.mode, self.user, self.mapping) {
+                    if judged && barred(found.owner, holder, self.user, self.mapping) {
                         let exposure = if rest.is_empty() {
                             Exposure::Owned(found.owner)
                         } else {
@@ -1821,11 +1830,16 @@ impl<E: Entries> Walker<'_, E> {
         let leaf = &self.holds[chain[chain.len() - 1]];
         self.leaf_mount = leaf.mount;
         let found = leaf.found;
+        let mode = if leaf.writable {
+            (found.mode | leaf.shared) & !STICKY
+        } else {
+            found.mode
+        };
         Ok(Walk::Reached {
             device: found.device,
             inode: found.inode,
             owner: found.owner,
-            mode: found.mode,
+            mode,
         })
     }
 }
@@ -2295,12 +2309,17 @@ fn judged_with_listings(
     })
 }
 
+/// `resolved` follows `path` through its links and reads the status and mount ID of the entry it
+/// names, whatever its kind. [`judgment`] accepts a directory alone.
 #[cfg(target_os = "linux")]
 fn resolved(path: &Path) -> io::Result<Option<(Status, Option<u64>)>> {
     use std::os::unix::fs::OpenOptionsExt;
 
-    let flags = libc::O_PATH | libc::O_DIRECTORY;
-    match OpenOptions::new().read(true).custom_flags(flags).open(path) {
+    match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open(path)
+    {
         Ok(file) => Ok(Some((Kernel.status(&file)?, Kernel.mount(&file)?))),
         Err(error) if ignored(&error) => Ok(None),
         Err(error) => Err(error),

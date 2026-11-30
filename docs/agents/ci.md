@@ -1628,7 +1628,13 @@ entry it holds for that name. For a `..` the walk opens `..` in the
 directory it stands in and steps to the directory it holds above where the
 device and inode match and any two reported mount IDs match; where they differ, the push
 ends with exit 1 and
-`pre-push-checks: ENTRY: the entry changed while it was read`. The walk
+`pre-push-checks: ENTRY: the entry changed while it was read`. A mode read
+at a `..` step counts for the directory above. Its group and other write
+bits join those that the owner tests read for that directory's links and
+directories, a link or directory held from an earlier lookup included. Where
+the mode gives such access without the sticky bit, the next lookup in that
+directory is refused, and so is the directory itself where the path ends
+there. The walk
 keeps every descriptor open through the mount listing and the final path check.
 A walk holds at most 256 entries, including `/`, each new lookup in a held
 directory and each `..` it opens. A path can reach this limit below `PATH_MAX`.
@@ -1780,7 +1786,9 @@ way for a failed entry or link read, unless a mount refusal or signal takes
 precedence. The Linux link reader takes up to 65,536 bytes from the held link;
 a longer target returns `ENAMETOOLONG`. Failure to make a relative `TMPDIR`
 absolute gives the system's error. At final confirmation the tool compares
-device, inode and mount ID (if either observation reports one). A final owner
+device, inode and mount ID (if either observation reports one). Its open
+takes the entry the pathname resolves to with `O_PATH` alone, and the
+comparison accepts a directory alone. A final owner
 or mode that fails the same policy also vetoes the result. The final comparison
 checks the directory the pathname resolves to at that moment. The following
 `mkdir` resolves the path again. A push that adds no worktree
