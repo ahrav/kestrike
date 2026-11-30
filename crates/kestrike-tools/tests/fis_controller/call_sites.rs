@@ -28,22 +28,40 @@ const LAUNCHES: [(&str, &str); 4] = [
     ("src/hardware_host/launch.rs", "git_revision"),
 ];
 
-const BARRED: [&str; 9] = [
+const STARTS: [(&str, &str, &str); 9] = [
+    ("src/fis_controller/aws.rs", "call", "child"),
+    ("src/fis_controller/aws.rs", "call", "output"),
+    ("src/fis_controller/aws.rs", "starts", "child"),
+    ("src/fis_controller/aws.rs", "starts", "spawn"),
+    ("src/fis_controller/judge.rs", "judge", "output"),
+    ("src/fis_controller/lane_case.rs", "start", "spawn"),
+    ("src/fis_controller/lane_case.rs", "start", "spawn_holding"),
+    ("src/hardware_host/launch.rs", "git_revision", "output"),
+    ("src/hardware_host/reservation.rs", "spawn_holding", "spawn"),
+];
+
+const BARRED: [&str; 13] = [
     "fork",
     "vfork",
+    "forkpty",
+    "daemon",
     "clone",
     "clone3",
     "syscall",
+    "fexecve",
     "posix_spawn",
     "posix_spawnp",
     "system",
     "popen",
+    "dlopen",
 ];
 
 /// A request's service and verb, each `None` where no literal gives it.
 type Shape = (Option<String>, Option<String>);
 
 type Launch = (String, String);
+
+type Start = (String, String, String);
 
 struct Source {
     path: String,
@@ -87,21 +105,30 @@ fn sources() -> (Vec<(String, String)>, Vec<String>) {
     (scanned, unit)
 }
 
-/// Whether a scanned file names `unit`'s file in a `#[path]` behind `#[cfg(test)]` one or two lines
-/// above it.
 fn test_only(sources: &[(String, String)], unit: &str) -> bool {
-    let file = unit.rsplit('/').next().expect("a file name");
+    let (dir, file) = unit.rsplit_once('/').expect("a file in a directory");
     let quoted = format!("\"{file}\"");
-    sources.iter().any(|(_, text)| {
+    let plain = format!("mod {};", file.trim_end_matches(".rs"));
+    let mut declared = false;
+    for (path, text) in sources {
+        if path.rsplit_once('/').map(|(here, _)| here) != Some(dir) {
+            continue;
+        }
         let lines: Vec<&str> = text.lines().collect();
-        lines.iter().enumerate().any(|(at, line)| {
-            line.contains("#[path")
-                && line.contains(&quoted)
-                && lines[at.saturating_sub(2)..at]
-                    .iter()
-                    .any(|above| above.trim() == "#[cfg(test)]")
-        })
-    })
+        for (at, line) in lines.iter().enumerate() {
+            if !(line.contains("#[path") && line.contains(&quoted) || line.contains(&plain)) {
+                continue;
+            }
+            if !lines[at.saturating_sub(2)..at]
+                .iter()
+                .any(|above| above.trim() == "#[cfg(test)]")
+            {
+                return false;
+            }
+            declared = true;
+        }
+    }
+    declared
 }
 
 fn parsed(sources: &[(String, String)]) -> Vec<Source> {
@@ -127,6 +154,39 @@ fn name(token: Option<&Token>) -> Option<&str> {
         Some(Token::Ident(name)) => Some(name),
         _ => None,
     }
+}
+
+fn free_call(t: &[Token], at: usize, callee: &str) -> bool {
+    at > 0
+        && ident(t.get(at), callee)
+        && punct(t.get(at + 1), '(')
+        && !punct(t.get(at - 1), '.')
+        && !ident(t.get(at - 1), "fn")
+}
+
+fn holder(sources: &[Source], file: usize, at: usize) -> Launch {
+    let t = &sources[file].tokens;
+    let held = enclosing(t, at).and_then(|f| name(t.get(f + 1)));
+    (
+        sources[file].path.clone(),
+        held.unwrap_or_default().to_owned(),
+    )
+}
+
+/// A `>` behind `-` ends an arrow inside a bound, so the depth skips it.
+fn angle_close(t: &[Token], open: usize) -> usize {
+    let mut depth = 0usize;
+    for at in open..t.len() {
+        if punct(t.get(at), '<') {
+            depth += 1;
+        } else if punct(t.get(at), '>') && !punct(t.get(at.wrapping_sub(1)), '-') {
+            depth -= 1;
+            if depth == 0 {
+                return at;
+            }
+        }
+    }
+    t.len()
 }
 
 fn opens(token: &Token) -> bool {
@@ -184,19 +244,7 @@ fn enclosing(t: &[Token], at: usize) -> Option<usize> {
 fn parameters(t: &[Token], f: usize) -> (Vec<String>, bool) {
     let mut open = f + 2;
     if punct(t.get(open), '<') {
-        let mut depth = 0usize;
-        while open < t.len() {
-            if punct(t.get(open), '<') {
-                depth += 1;
-            } else if punct(t.get(open), '>') {
-                depth -= 1;
-                if depth == 0 {
-                    break;
-                }
-            }
-            open += 1;
-        }
-        open += 1;
+        open = angle_close(t, open) + 1;
     }
     assert!(punct(t.get(open), '('), "a function's parameters open");
     let mut method = false;
@@ -418,6 +466,9 @@ fn sequence(sources: &[Source], file: usize, range: Range<usize>, depth: usize) 
         None
     };
     if let Some(open) = open {
+        if !kept(t, close(t, open) + 1, range.end) {
+            return vec![(None, None)];
+        }
         let listed = items(t, open);
         let nth = |n: usize| {
             listed.get(n).map_or(vec![None], |item| {
@@ -430,7 +481,7 @@ fn sequence(sources: &[Source], file: usize, range: Range<usize>, depth: usize) 
             .flat_map(|a| second.iter().map(move |b| (a.clone(), b.clone())))
             .collect();
     }
-    let Some(head) = name(t.get(at)) else {
+    let Some(head) = name(t.get(at)).filter(|_| kept(t, at + 1, range.end)) else {
         return vec![(None, None)];
     };
     let meant = meant(sources, file, at, head);
@@ -443,16 +494,62 @@ fn sequence(sources: &[Source], file: usize, range: Range<usize>, depth: usize) 
         .collect()
 }
 
+/// `sequence` treats the method chains `kept` accepts as preserving the first two words.
+fn kept(t: &[Token], mut from: usize, end: usize) -> bool {
+    while from < end {
+        let Some(method) = name(t.get(from + 1)).filter(|_| punct(t.get(from), '.')) else {
+            return false;
+        };
+        let mut open = from + 2;
+        if punct(t.get(open), ':') && punct(t.get(open + 1), ':') && punct(t.get(open + 2), '<') {
+            open = angle_close(t, open + 2) + 1;
+        }
+        if !punct(t.get(open), '(') {
+            return false;
+        }
+        let shut = close(t, open);
+        let admitted = match method {
+            "iter" | "into_iter" | "copied" | "cloned" | "collect" => shut == open + 1,
+            "chain" => true,
+            "map" => converts(&t[open + 1..shut]),
+            _ => false,
+        };
+        if !admitted {
+            return false;
+        }
+        from = shut + 1;
+    }
+    from == end
+}
+
+fn converts(closure: &[Token]) -> bool {
+    let Some(Token::Ident(param)) = closure.get(1) else {
+        return false;
+    };
+    let head = [
+        Token::Punct('|'),
+        Token::Ident(param.clone()),
+        Token::Punct('|'),
+        Token::Ident("Text".to_owned()),
+        Token::Punct(':'),
+        Token::Punct(':'),
+        Token::Ident("from".to_owned()),
+        Token::Punct('('),
+    ];
+    let tail = [Token::Ident(param.clone()), Token::Punct(')')];
+    closure.starts_with(&head)
+        && matches!(
+            &closure[head.len().min(closure.len())..],
+            rest if rest == tail || (rest.first() == Some(&Token::Punct('*')) && rest[1..] == tail)
+        )
+}
+
 fn requests(sources: &[Source]) -> BTreeSet<Shape> {
     let mut found = BTreeSet::new();
     for (file, source) in sources.iter().enumerate() {
         let t = &source.tokens;
         for at in 1..t.len() {
-            if ident(t.get(at), "words")
-                && punct(t.get(at + 1), '(')
-                && !punct(t.get(at - 1), '.')
-                && !ident(t.get(at - 1), "fn")
-            {
+            if free_call(t, at, "words") {
                 let first = items(t, at + 1)
                     .into_iter()
                     .next()
@@ -466,7 +563,7 @@ fn requests(sources: &[Source]) -> BTreeSet<Shape> {
 
 fn launches(sources: &[Source]) -> Vec<Launch> {
     let mut found = Vec::new();
-    for source in sources {
+    for (file, source) in sources.iter().enumerate() {
         let t = &source.tokens;
         for at in 0..t.len() {
             let new = ident(t.get(at), "Command")
@@ -480,11 +577,34 @@ fn launches(sources: &[Source]) -> Vec<Launch> {
                     && punct(t.get(at - 2), ':')
                     && punct(t.get(at - 1), ':');
                 (method && called == "exec" && punct(t.get(at + 1), '('))
-                    || (of_libc && (BARRED.contains(&called) || called.starts_with("exec")))
+                    || (of_libc && barred(called))
             });
             if new || barred {
-                let holder = enclosing(t, at).and_then(|f| name(t.get(f + 1)));
-                found.push((source.path.clone(), holder.unwrap_or_default().to_owned()));
+                found.push(holder(sources, file, at));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn starts(sources: &[Source]) -> Vec<Start> {
+    let mut found = Vec::new();
+    for (file, source) in sources.iter().enumerate() {
+        let t = &source.tokens;
+        for at in 1..t.len() {
+            let Some(called) = name(t.get(at)) else {
+                continue;
+            };
+            let method = punct(t.get(at - 1), '.') && punct(t.get(at + 1), '(');
+            let runs = method
+                && punct(t.get(at + 2), ')')
+                && ["spawn", "output", "status"].contains(&called)
+                || method && ["spawn_holding", "child"].contains(&called)
+                || called == "output" && free_call(t, at, "output");
+            if runs {
+                let (path, held) = holder(sources, file, at);
+                found.push((path, held, called.to_owned()));
             }
         }
     }
@@ -499,24 +619,64 @@ const SENDERS: [(&str, bool, usize); 4] = [
     ("starts", true, 1),
 ];
 
-fn defines_words(sources: &[Source], callee: &str) -> bool {
-    sources.iter().any(|source| {
+/// `builds` requires at least one definition of `callee`. Each body must end in `words(..)`,
+/// `Ok(words(..))` or `Some(words(..))`; a `return` token anywhere in the body disqualifies it.
+fn builds(sources: &[Source], callee: &str) -> bool {
+    let mut defined = false;
+    for source in sources {
         let t = &source.tokens;
-        (0..t.len()).any(|f| {
-            ident(t.get(f), "fn")
-                && ident(t.get(f + 1), callee)
-                && (f..t.len())
-                    .find(|&open| punct(t.get(open), '{'))
-                    .is_some_and(|open| {
-                        (open..close(t, open)).any(|w| {
-                            ident(t.get(w), "words")
-                                && punct(t.get(w + 1), '(')
-                                && !punct(t.get(w - 1), '.')
-                                && !ident(t.get(w - 1), "fn")
-                        })
-                    })
-        })
-    })
+        for f in 0..t.len() {
+            if !(ident(t.get(f), "fn") && ident(t.get(f + 1), callee)) {
+                continue;
+            }
+            defined = true;
+            let Some(open) = (f..t.len()).find(|&open| punct(t.get(open), '{')) else {
+                return false;
+            };
+            let end = close(t, open);
+            let (mut depth, mut tail) = (0usize, open + 1);
+            for at in open + 1..end {
+                if opens(&t[at]) {
+                    depth += 1;
+                } else if closes(&t[at]) {
+                    depth -= 1;
+                } else if depth == 0 && punct(t.get(at), ';') {
+                    tail = at + 1;
+                }
+            }
+            let mut last = end;
+            if (ident(t.get(tail), "Ok") || ident(t.get(tail), "Some"))
+                && punct(t.get(tail + 1), '(')
+                && close(t, tail + 1) + 1 == end
+            {
+                tail += 2;
+                last = end - 1;
+            }
+            let unchanged = free_call(t, tail, "words") && close(t, tail + 1) + 1 == last;
+            if !unchanged || (open..end).any(|w| ident(t.get(w), "return")) {
+                return false;
+            }
+        }
+    }
+    defined
+}
+
+/// `borrowed` accepts zero or more `?` or `.as_deref()` suffixes in any order across `from..end`.
+fn borrowed(t: &[Token], mut from: usize, end: usize) -> bool {
+    while from < end {
+        if punct(t.get(from), '?') {
+            from += 1;
+        } else if punct(t.get(from), '.')
+            && ident(t.get(from + 1), "as_deref")
+            && punct(t.get(from + 2), '(')
+            && punct(t.get(from + 3), ')')
+        {
+            from += 4;
+        } else {
+            return false;
+        }
+    }
+    from == end
 }
 
 /// `sourced` returns one entry per origin: `None` for a call of `words` or of a function that calls
@@ -540,8 +700,12 @@ fn sourced(
         return vec![Some((file, at))];
     };
     if punct(t.get(at + 1), '(') {
-        let called = head == "words" || defines_words(sources, head);
+        let called = (head == "words" || builds(sources, head))
+            && borrowed(t, close(t, at + 1) + 1, range.end);
         return vec![(!called).then_some((file, at))];
+    }
+    if !borrowed(t, at + 1, range.end) {
+        return vec![Some((file, at))];
     }
     let meant = meant(sources, file, at, head);
     if meant.is_empty() {
@@ -579,12 +743,7 @@ fn sends(sources: &[Source]) -> Vec<Launch> {
                 offending.push((file, at));
             }
             for (file, at) in offending {
-                let t = &sources[file].tokens;
-                let holder = enclosing(t, at).and_then(|f| name(t.get(f + 1)));
-                found.push((
-                    sources[file].path.clone(),
-                    holder.unwrap_or_default().to_owned(),
-                ));
+                found.push(holder(sources, file, at));
             }
         }
     }
@@ -660,8 +819,10 @@ fn crate_paths(sources: &[Source]) -> Vec<String> {
     for source in sources {
         let t = &source.tokens;
         for at in 0..t.len() {
-            let prefixed =
-                ident(t.get(at), "crate") && punct(t.get(at + 1), ':') && punct(t.get(at + 2), ':');
+            let prefixed = (ident(t.get(at), "crate")
+                || ident(t.get(at), "super") && source.path.ends_with("/mod.rs"))
+                && punct(t.get(at + 1), ':')
+                && punct(t.get(at + 2), ':');
             let start = if prefixed {
                 at + 3
             } else if at > 0 && punct(t.get(at - 1), ':') {
@@ -683,8 +844,12 @@ fn crate_paths(sources: &[Source]) -> Vec<String> {
             } else if punct(t.get(start + 3), '{') {
                 items(t, start + 3)
                     .into_iter()
-                    .filter_map(|item| name(t.get(item.start)))
+                    .filter_map(|item| {
+                        name(t.get(item.start)).or(punct(t.get(item.start), '*').then_some("*"))
+                    })
                     .collect()
+            } else if punct(t.get(start + 3), '*') {
+                vec!["*"]
             } else {
                 name(t.get(start + 3)).into_iter().collect()
             };
@@ -703,12 +868,53 @@ fn crate_paths(sources: &[Source]) -> Vec<String> {
     found
 }
 
+fn barred(called: &str) -> bool {
+    BARRED.contains(&called) || called.starts_with("exec")
+}
+
+fn escapes(sources: &[Source]) -> Vec<String> {
+    let mut found = Vec::new();
+    for source in sources {
+        let t = &source.tokens;
+        for at in 0..t.len() {
+            if ident(t.get(at), "super")
+                && punct(t.get(at + 1), ':')
+                && punct(t.get(at + 2), ':')
+                && ident(t.get(at + 3), "super")
+            {
+                found.push(format!("{}: super::super", source.path));
+            }
+            if !ident(t.get(at), "use") {
+                continue;
+            }
+            let end = (at..t.len())
+                .find(|&end| punct(t.get(end), ';'))
+                .unwrap_or(t.len());
+            let held = &t[at..end];
+            let has = |word: &str| held.iter().any(|token| ident(Some(token), word));
+            if (has("std") || has("libc")) && has("as") {
+                found.push(format!("{}: a use item renames", source.path));
+            }
+            let takes = held.iter().any(|token| {
+                punct(Some(token), '*') || name(Some(token)).is_some_and(barred)
+            });
+            if has("libc") && takes {
+                found.push(format!("{}: a use item takes from libc", source.path));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
 #[derive(Debug, PartialEq)]
 struct Scanned {
     shapes: BTreeSet<Shape>,
     launches: Vec<Launch>,
+    starts: Vec<Start>,
     sends: Vec<Launch>,
     paths: Vec<String>,
+    escapes: Vec<String>,
 }
 
 fn scan(sources: &[(String, String)]) -> Scanned {
@@ -716,8 +922,10 @@ fn scan(sources: &[(String, String)]) -> Scanned {
     Scanned {
         shapes: requests(&parsed),
         launches: launches(&parsed),
+        starts: starts(&parsed),
         sends: sends(&parsed),
         paths: crate_paths(&parsed),
+        escapes: escapes(&parsed),
     }
 }
 
@@ -726,8 +934,10 @@ struct Change {
     add: Option<Shape>,
     drop: Option<(&'static str, &'static str)>,
     launch: Option<(&'static str, &'static str)>,
-    send: Option<(&'static str, &'static str)>,
+    start: Option<(&'static str, &'static str, &'static str)>,
+    send: &'static [(&'static str, &'static str)],
     path: Option<&'static str>,
+    escape: Option<&'static str>,
 }
 
 fn owned((path, holder): (&str, &str)) -> Launch {
@@ -751,8 +961,19 @@ fn expected(change: Change) -> Scanned {
     Scanned {
         shapes,
         launches,
-        sends: change.send.into_iter().map(owned).collect(),
+        starts: {
+            let mut starts: Vec<Start> = STARTS
+                .iter()
+                .copied()
+                .chain(change.start)
+                .map(|(path, held, called)| (path.to_owned(), held.to_owned(), called.to_owned()))
+                .collect();
+            starts.sort();
+            starts
+        },
+        sends: change.send.iter().copied().map(owned).collect(),
         paths: change.path.into_iter().map(str::to_owned).collect(),
+        escapes: change.escape.into_iter().map(str::to_owned).collect(),
     }
 }
 
@@ -775,6 +996,19 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
         );
     }
     assert!(!test_only(&sources, "src/fis_controller/aws.rs"));
+    let declared = |text: &str| vec![("src/a/x.rs".to_owned(), text.to_owned())];
+    let gated = "#[cfg(test)]\n#[path = \"x_tests.rs\"]\nmod tests;\n";
+    assert!(test_only(&declared(gated), "src/a/x_tests.rs"));
+    assert!(
+        !test_only(&declared(gated), "src/b/x_tests.rs"),
+        "a declaration in another directory names another file"
+    );
+    for second in ["#[path = \"x_tests.rs\"]\nmod again;\n", "mod x_tests;\n"] {
+        assert!(
+            !test_only(&declared(&format!("{gated}\n\n{second}")), "src/a/x_tests.rs"),
+            "{second} declares the file outside tests"
+        );
+    }
     assert_eq!(scan(&sources), expected(Change::default()));
     let planted = [
         (
@@ -804,6 +1038,7 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
             "        let _ = std::process::Command::new(\"aws\").args([\"ec2\", \"detach-volume\"]).spawn();\n",
             Change {
                 launch: Some(("src/fis_controller/cleanup.rs", "cleanup")),
+                start: Some(("src/fis_controller/cleanup.rs", "cleanup", "spawn")),
                 ..Change::default()
             },
         ),
@@ -814,6 +1049,7 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
             "        let _second = Command::new(program).spawn();\n",
             Change {
                 launch: Some(("src/fis_controller/lane_case.rs", "start")),
+                start: Some(("src/fis_controller/lane_case.rs", "start", "spawn")),
                 ..Change::default()
             },
         ),
@@ -823,7 +1059,7 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
             "        if self.cleaned {\n",
             "        let _ = ask(seam, &self.deadlines, record, Some(&[OsString::from(\"ec2\"), OsString::from(\"detach-volume\")]), None);\n",
             Change {
-                send: Some(("src/fis_controller/cleanup.rs", "cleanup")),
+                send: &[("src/fis_controller/cleanup.rs", "cleanup")],
                 ..Change::default()
             },
         ),
@@ -848,8 +1084,135 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
                 ..Change::default()
             },
         ),
+        (
+            "a bound with an arrow",
+            "src/fis_controller/cleanup.rs",
+            "use crate::text::{Text, text};\n",
+            "fn relayed<F: Fn(&Text) -> bool>(verb: &Text, _keep: F) -> Option<Vec<OsString>> { words(&[&Text::from(\"ec2\"), verb], None) }\n\
+             fn relaying() { let _ = relayed(&Text::from(\"detach-volume\"), |_: &Text| true); }\n",
+            Change {
+                add: Some((literal("ec2"), literal("detach-volume"))),
+                ..Change::default()
+            },
+        ),
+        (
+            "a second start of git's command",
+            "src/hardware_host/launch.rs",
+            "    let done = command.output().map_err(RevisionError::Start)?;\n",
+            "    let _again = command.output();\n",
+            Change {
+                start: Some(("src/hardware_host/launch.rs", "git_revision", "output")),
+                ..Change::default()
+            },
+        ),
+        (
+            "a start of the call's command elsewhere",
+            "src/fis_controller/aws.rs",
+            "        Ok(true)\n    }\n",
+            "\n    fn again(&self, words: &[OsString]) {\n        let _ = self.child(words);\n    }\n",
+            Change {
+                start: Some(("src/fis_controller/aws.rs", "again", "child")),
+                ..Change::default()
+            },
+        ),
+        (
+            "a renamed import",
+            "src/fis_controller/aws.rs",
+            "use std::process::{Child, Command, Stdio};\n",
+            "use std::process::Command as Started;\n",
+            Change {
+                escape: Some("src/fis_controller/aws.rs: a use item renames"),
+                ..Change::default()
+            },
+        ),
+        (
+            "a grouped libc import",
+            "src/fis_controller/stop.rs",
+            "use std::ffi::OsString;\n",
+            "use libc::{fork};\n",
+            Change {
+                escape: Some("src/fis_controller/stop.rs: a use item takes from libc"),
+                ..Change::default()
+            },
+        ),
+        (
+            "a glob libc import",
+            "src/fis_controller/stop.rs",
+            "use std::ffi::OsString;\n",
+            "use libc::*;\n",
+            Change {
+                escape: Some("src/fis_controller/stop.rs: a use item takes from libc"),
+                ..Change::default()
+            },
+        ),
+        (
+            "a pseudo-terminal fork",
+            "src/fis_controller/stop.rs",
+            "        let id = self.acknowledged()?;\n",
+            "        let _ = unsafe { libc::forkpty(a, b, c, d) };\n",
+            Change {
+                launch: Some(("src/fis_controller/stop.rs", "by_id")),
+                ..Change::default()
+            },
+        ),
+        (
+            "a parent-relative launcher",
+            "src/fis_controller/stop.rs",
+            "        let id = self.acknowledged()?;\n",
+            "        let _ = super::super::host_stop::launch(record, &call);\n",
+            Change {
+                escape: Some("src/fis_controller/stop.rs: super::super"),
+                ..Change::default()
+            },
+        ),
+        (
+            "a glob of a crate module",
+            "src/fis_controller/stop.rs",
+            "use crate::host_stop::Record;\n",
+            "use crate::host_stop::*;\n",
+            Change {
+                path: Some("src/fis_controller/stop.rs: crate::host_stop::*"),
+                ..Change::default()
+            },
+        ),
     ];
-    for (name, path, anchor, line, change) in planted {
+    let rewritten = [
+        (
+            "a reordered sequence",
+            "src/fis_controller/stop.rs",
+            "call_words.iter().collect::<Vec<_>>()",
+            "call_words.iter().skip(1).collect::<Vec<_>>()",
+            Change {
+                add: Some((None, None)),
+                drop: Some(("ec2", "describe-volume-status")),
+                ..Change::default()
+            },
+        ),
+        (
+            "a helper that returns its own vector",
+            "src/fis_controller/stop.rs",
+            "        Ok(words(&[&fis, &verb, &flag, &id], self.operator))\n",
+            "        let _ = words(&[&fis, &verb, &flag, &id], self.operator);\n        Ok(Some(vec![OsString::from(\"ec2\"), OsString::from(\"detach-volume\")]))\n",
+            Change {
+                send: &[
+                    ("src/fis_controller/stop.rs", "await_end"),
+                    ("src/fis_controller/stop.rs", "request_stop"),
+                ],
+                ..Change::default()
+            },
+        ),
+    ];
+    let planted = planted
+        .into_iter()
+        .map(|(name, path, anchor, line, change)| {
+            (name, path, anchor, format!("{anchor}{line}"), change)
+        })
+        .chain(
+            rewritten
+                .into_iter()
+                .map(|(name, path, from, to, change)| (name, path, from, to.to_owned(), change)),
+        );
+    for (name, path, anchor, with, change) in planted {
         let mut changed = sources.clone();
         let (_, text) = changed
             .iter_mut()
@@ -860,7 +1223,7 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
             1,
             "{name}: the anchor stands once"
         );
-        *text = text.replacen(anchor, &format!("{anchor}{line}"), 1);
+        *text = text.replacen(anchor, &with, 1);
         assert_eq!(scan(&changed), expected(change), "{name}");
     }
 }
