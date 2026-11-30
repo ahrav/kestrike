@@ -9,7 +9,7 @@ use std::fmt;
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::process::{ChildStderr, ChildStdout, Command, ExitStatus, Output, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use super::sigchld::waitable;
@@ -104,7 +104,7 @@ fn at_parent_death(command: &mut Command) {
 /// ended nor was stopped runs [`Held::stop`], so a panic between the start and the return triggers
 /// an attempt to send `SIGKILL` to the child's group.
 struct Held {
-    id: libc::pid_t,
+    child: Child,
     ended: Option<ExitStatus>,
     stopped: bool,
 }
@@ -125,18 +125,22 @@ impl Held {
             .stderr(Stdio::piped())
             .spawn()
             .expect("the binary starts");
-        let held = Self {
-            id: libc::pid_t::try_from(child.id()).expect("a process id fits"),
-            ended: None,
-            stopped: false,
-        };
         let streams = Streams {
             out: child.stdout.take(),
             err: child.stderr.take(),
             stdout: Vec::new(),
             stderr: Vec::new(),
         };
+        let held = Self {
+            child,
+            ended: None,
+            stopped: false,
+        };
         (held, streams)
+    }
+
+    fn id(&self) -> libc::pid_t {
+        libc::pid_t::try_from(self.child.id()).expect("a process id fits")
     }
 
     /// `probe` returns the cached exit status if present. Otherwise, it polls `waitpid` once. A
@@ -154,7 +158,7 @@ impl Held {
         let mut report = 0;
         // SAFETY: `waitpid` writes the report into a local of this frame, and `id` names this
         // thread's unreaped child.
-        let reported = unsafe { libc::waitpid(self.id, &mut report, libc::WNOHANG) };
+        let reported = unsafe { libc::waitpid(self.id(), &mut report, libc::WNOHANG) };
         if reported == -1 {
             let error = io::Error::last_os_error();
             return match error.kind() {
@@ -162,7 +166,7 @@ impl Held {
                 _ => Err(error),
             };
         }
-        if reported == self.id {
+        if reported == self.id() {
             let status = ExitStatus::from_raw(report);
             if status.code().is_some() || status.signal().is_some() {
                 self.ended = Some(status);
@@ -185,7 +189,7 @@ impl Held {
         // SAFETY: `kill` takes a process group and a signal number and touches no memory of this
         // process. The group's leader stands unreaped and SIGCHLD was waitable at the start, so
         // the group is this child's while this thread is the leader's one waiter.
-        let killed = match unsafe { libc::kill(-self.id, libc::SIGKILL) } {
+        let killed = match unsafe { libc::kill(-self.id(), libc::SIGKILL) } {
             0 => Ok(()),
             _ => Err(io::Error::last_os_error()),
         };
