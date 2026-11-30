@@ -507,3 +507,50 @@ fn zeroing_refuses_a_driver_of_another_capacity_with_nothing_changed() {
         assert!(owner.is_some() && store.is_dir(), "{bytes}");
     }
 }
+
+fn together<'a>(
+    rig: &mut Sim<'a>,
+    dir: &std::path::Path,
+    tenure: &mut Tenure<'_, 'a, Capped<SimDisk>>,
+    (shape, requests): (&Shape, &[Request]),
+) -> Vec<Outcome> {
+    let mut ops = Local::new(rig, dir, tenure, SEED, &shape.classes).expect("a reader");
+    let mut outcomes: Vec<_> = (requests.iter().enumerate())
+        .map(|(id, request)| ops.start(id as u64, *request))
+        .collect();
+    assert_eq!(outcomes, vec![None; requests.len()]);
+    let mut ended = Vec::new();
+    for _ in 0..65536 {
+        if ops.in_flight() == 0 {
+            break;
+        }
+        ops.step(&mut ended);
+        for (id, outcome) in ended.drain(..) {
+            assert_eq!(outcomes[id as usize].replace(outcome), None, "id {id}");
+        }
+    }
+    (outcomes.into_iter())
+        .map(|outcome| outcome.expect("ended"))
+        .collect()
+}
+
+#[test]
+fn a_tenure_holds_as_many_fills_in_flight_as_its_concurrency() {
+    let wide = Shape {
+        concurrency: 8,
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = wide.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, wide.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages);
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let fills: Vec<_> = (0..8).map(|key| request(Op::Fill, key)).collect();
+    let acked = together(&mut rig, scratch.path(), &mut tenure, (&wide, &fills));
+    assert_eq!(acked, [Outcome::Acked; 8]);
+    let gets = [request(Op::Get, 1); 8];
+    let hits = together(&mut rig, scratch.path(), &mut tenure, (&wide, &gets));
+    assert_eq!(hits, [Outcome::Hit; 8]);
+    stop(&mut rig, tenure).unwrap();
+}

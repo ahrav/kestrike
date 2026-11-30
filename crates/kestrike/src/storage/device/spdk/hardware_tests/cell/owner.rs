@@ -92,6 +92,16 @@ impl Shape {
         Ok(payload)
     }
 
+    /// Each multi-extent object uses one slot and more than `EXTENT_PAYLOAD` bytes, so both the slot count and `payload / EXTENT_PAYLOAD` bound how many a tenure can hold at once.
+    pub(crate) fn large_objects(&self) -> Result<u64, String> {
+        if self.largest()? as u64 <= EXTENT_PAYLOAD {
+            return Ok(0);
+        }
+        let payload = self.payload(&self.layout()?)? as u64;
+        let slots = self.keys.checked_add(1).ok_or("keys: past u64")?;
+        Ok(slots.min(payload / EXTENT_PAYLOAD))
+    }
+
     pub(crate) fn arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
         let slots = self.concurrency.max(4) + 4;
         pools_with(platform, (slots, BUFFER), (2 * slots, BUFFER), BUFFER, 2)
@@ -125,7 +135,7 @@ impl Shape {
                     .unwrap_or(0),
             ),
             lease_limit: 2 * self.concurrency as usize + 16,
-            object_rights: 8,
+            object_rights: (self.concurrency as usize + 1).max(8),
             reader_limit: 2,
             volume,
         };
@@ -133,7 +143,7 @@ impl Shape {
             .validate()
             .map_err(|error| format!("storage config: {error:?}"))?;
         let limits = [slots; SHARDS];
-        let fills = [4; SHARDS];
+        let fills = [self.concurrency.max(1) as usize; SHARDS];
         let index = IndexConfig {
             shards: ShardLimits::Explicit(&limits),
             load: Ratio {
