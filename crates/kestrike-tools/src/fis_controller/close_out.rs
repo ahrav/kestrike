@@ -171,13 +171,13 @@ impl<C: Case> Closing<'_, '_, C> {
         })
         .and_then(|result| result.map_err(Fault::Failed));
         self.late(record);
-        match cleaned {
-            Ok(()) => Ok(()),
-            Err(Fault::Failed(failure @ Failure::Overflow(_))) => Err(Stopped::Failed(failure)),
-            Err(fault) => {
-                self.escaped(&fault);
-                Ok(())
-            }
+        let Err(fault) = cleaned else {
+            return Ok(());
+        };
+        self.escaped(&fault);
+        match fault {
+            Fault::Failed(failure @ Failure::Overflow(_)) => Err(Stopped::Failed(failure)),
+            _ => Ok(()),
         }
     }
 
@@ -185,7 +185,13 @@ impl<C: Case> Closing<'_, '_, C> {
         let episode = &mut *self.episode;
         let progress = episode.progress();
         unconfirmed(&mut episode.section, &progress, fault.classed());
-        if matches!(fault, Fault::Panicked(_)) && progress.lost_creation.is_some() {
+        // A panic or an overflow left cleanup with steps unrun, so behind the arming the fault's
+        // end is unconfirmed whatever the steps that ran recorded.
+        let cut = matches!(
+            fault,
+            Fault::Panicked(_) | Fault::Failed(Failure::Overflow(_))
+        );
+        if cut && progress.lost_creation.is_some() {
             episode.insert("fault_end_unconfirmed", Value::Bool(true));
         }
         let running = episode.case.as_mut().is_some_and(running);
@@ -217,6 +223,12 @@ impl<C: Case> Closing<'_, '_, C> {
     /// holds is written as the final marker, so the host stays quarantined behind the error; with no
     /// doubt, the marker that stands stays as it is. A marker that cannot be written is named on
     /// `err`, the one record of it on this path.
+    ///
+    /// The step leaves a marker at least as strong as the one that stood. An overflow that leaves
+    /// cleanup behind the arming has recorded the fault's end as unconfirmed, so the final marker is
+    /// durable, as the arming marker was, and names the template while its deletion is unconfirmed.
+    /// A cleanup that ran to its end has recorded each doubt it could not resolve, and the final
+    /// marker names those.
     fn hold(&mut self, files: &impl Files, record: &mut Record<'_>, err: &mut dyn Write) {
         debug_assert!(!record.is_armed());
         if !self.doubt() {

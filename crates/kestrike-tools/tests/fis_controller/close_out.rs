@@ -2058,6 +2058,11 @@ fn overflowed(label: &str, stays: bool, writes: impl FnOnce(&Scene) -> Writes) -
 }
 
 fn sleep_overflow(closed: &Closed) {
+    sleep_overflow_behind(closed);
+    assert_eq!(closed.count("fis create-experiment-template"), 0);
+}
+
+fn sleep_overflow_behind(closed: &Closed) {
     let Err(Stopped::Failed(Failure::Overflow(sentence))) = &closed.result else {
         panic!("the sleep's overflow leaves the episode: {closed:?}");
     };
@@ -2069,7 +2074,6 @@ fn sleep_overflow(closed: &Closed) {
     );
     assert!(closed.receipt.is_none(), "no receipt: {closed:?}");
     assert!(closed.out.is_empty(), "no verdict line: {:?}", closed.out);
-    assert_eq!(closed.count("fis create-experiment-template"), 0);
 }
 
 #[test]
@@ -2112,14 +2116,6 @@ fn an_overflow_with_nothing_in_doubt_leaves_a_marker_that_stands_as_it_was() {
         closed.marker.as_deref(),
         Some(&b"{}"[..]),
         "the marker that stood is neither lifted nor written again"
-    );
-
-    let doubted = overflowed("close-overflow-standing-doubt", true, standing);
-    sleep_overflow(&doubted);
-    assert_eq!(
-        doubted.marker_text(),
-        KILLED,
-        "with custody unknown the final marker takes the name"
     );
 }
 
@@ -2206,4 +2202,81 @@ fn a_signal_stored_beside_an_overflow_ends_in_the_marker_and_the_receipt_and_one
     assert_eq!(quiet.marker.as_deref(), Some(&b"{}"[..]));
     assert_eq!(delivered.stored(), None);
     assert_eq!(quiet.count("ec2 describe-volumes"), 0, "{:?}", quiet.calls);
+}
+
+/// A run that the third describe ends behind the template's creation, so the arming marker stands
+/// and the template with it. The case ignores the abandon mark and is killed in cleanup. With poll
+/// and effect timeout past the clock's range, the sleep behind the first deletion call or the first
+/// listing call that gets no reply leaves cleanup.
+fn cleaned_behind_the_arming(label: &str, delete_failures: usize, list_failures: usize) -> Closed {
+    let mut scene = Scene::new(label, LATENCY);
+    scene.poll = 1e300;
+    scene.contract = crate::fis_support::operator("10000000000");
+    let lane = LanePlan::default();
+    let closing = Closing {
+        exit: -9,
+        ignore_abandon: true,
+        stays: true,
+        ..Closing::of(&lane)
+    };
+    let run = Run {
+        aws: Aws {
+            volumes_later: Some((3, untagged())),
+            delete_failures,
+            list_failures,
+            ..Aws::default()
+        },
+        closing: Some(closing),
+        lane,
+        ..Run::default()
+    };
+    scene.closed_over(run, Vec::new(), &kestrike_tools::host_stop::Disk)
+}
+
+fn durable(closed: &Closed) -> bool {
+    let Value::Object(record) = closed.marker_record() else {
+        panic!("the marker is an object");
+    };
+    record.get("durable") == Some(&Value::Bool(true))
+}
+
+/// An overflow that leaves cleanup behind the arming leaves a final marker as strong as the arming
+/// marker: durable, and naming the template while its deletion is unconfirmed. With the deletion
+/// confirmed and the listing behind it cut short, the marker stays durable and names the fault's
+/// end. Control arm: a cleanup whose deletion and listing completed names the case's custody alone.
+#[test]
+fn an_overflow_that_leaves_cleanup_behind_the_arming_leaves_a_durable_final_marker() {
+    let closed = cleaned_behind_the_arming("close-overflow-deletion", 1, 0);
+    sleep_overflow_behind(&closed);
+    assert_eq!(closed.count("fis delete-experiment-template"), 1);
+    assert_eq!(closed.count("fis list-experiments"), 0);
+    assert!(durable(&closed), "{:?}", closed.marker_record());
+    let custody = closed.marker_text();
+    assert!(
+        custody.starts_with(
+            "the FIS template EXT1 may remain and admits starts (after the episode); delete it or confirm the tag request=template-"
+        ),
+        "{custody}"
+    );
+    assert!(custody.ends_with(KILLED), "{custody}");
+    assert!(closed.err.is_empty(), "{:?}", closed.err);
+
+    let unlisted = cleaned_behind_the_arming("close-overflow-listing", 0, 1);
+    sleep_overflow_behind(&unlisted);
+    assert_eq!(unlisted.count("fis delete-experiment-template"), 1);
+    assert_eq!(unlisted.count("fis list-experiments"), 1);
+    assert!(durable(&unlisted), "{:?}", unlisted.marker_record());
+    let custody = unlisted.marker_text();
+    assert!(
+        custody.starts_with("the FIS fault's end is unconfirmed (after the episode): experiment "),
+        "{custody}"
+    );
+    assert!(!custody.contains("may remain"), "{custody}");
+    assert!(custody.ends_with(KILLED), "{custody}");
+
+    let deleted = cleaned_behind_the_arming("close-overflow-deletion-control", 0, 0);
+    assert_eq!(deleted.code(), 4, "{deleted:?}");
+    assert_eq!(deleted.count("fis list-experiments"), 1);
+    assert_eq!(deleted.marker_text(), KILLED);
+    assert!(!durable(&deleted), "{:?}", deleted.marker_record());
 }
