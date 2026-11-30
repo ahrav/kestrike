@@ -1,11 +1,15 @@
 //! The drawn fault rounds of `Scenario::Cycles` on the `large` layout: each root draws [`ROUNDS`] rounds of legal
 //! fault kinds, [`SPAN_ROUNDS`] apart from [`FIRST_ROUND`], against a slot ledger that keeps every drawn episode
-//! within the hosts' tenure slots. A crash round fires at a drawn offset into its span ([`OFFSETS`]), and each span
-//! runs a background workload of a GET, a FILL and an INVALIDATE on its serving tenures ([`Fleet::background`]), so a
-//! crash can drop an owner while it holds a GET or an INVALIDATE. Before each round and after the last the fleet
-//! samples every serving tenure's transient counts and storage tables (the boundary ledger), and the crash-window
-//! census reads which required sites the crash windows reached, from the production owners the crash dropped.
-//! Replaying a run reproduces its sequence of fault rounds.
+//! within the hosts' tenure slots. A crash round draws an offset into its span ([`OFFSETS`]), and each span runs a
+//! background workload of a GET, a FILL and an INVALIDATE on its serving tenures ([`Fleet::background`]), so a crash
+//! can drop an owner while it holds a GET or an INVALIDATE. Before each round and after the last the fleet samples
+//! every serving tenure's transient counts and storage tables (the boundary ledger), and the crash-window census
+//! reads which required sites the crash windows reached, from the production owners the crash dropped. A drawn round
+//! is the earliest round its episodes fire at. The fleet samples a boundary once every episode of the rounds before
+//! it fired and the fleet is at rest ([`Fleet::boundary`], [`Fleet::rested`]), and a round's episodes and its span's
+//! workload wait for the boundary before the round ([`Fleet::bounded`]): an episode fires at its drawn round or,
+//! where its boundary is sampled later, right after the boundary, and a crash drawn after the workload as many rounds
+//! after the workload as it drew. Replaying a run reproduces its sequence of fault rounds.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -544,15 +548,20 @@ fn beside(topology: &Topology, at: usize) -> Option<usize> {
         .find(|&other| other != at && topology.placements[other].zone == zone)
 }
 
+/// The place of the operator's release among the three episodes of a drawn volume loss ([`Kind::episodes`]), behind
+/// the impairment and the loss.
+const RELEASE_EPISODE: usize = 2;
+
 /// The episodes of one drawn round: one, or for a composed kind the host's crash and the store fault of its owner
 /// processes (`restarting::owner_actor`) or of its taking standby's agent, or for a volume loss the impairment beside
 /// it, the loss and the operator's release. `commit` is whether an unknown reply's write commits, and `taker` the
-/// standby a [`Kind::LossUnknown`] arms.
+/// standby a [`Kind::LossUnknown`] arms, which the draw reads for that kind alone: [`targets`] admits a host for it
+/// only when a standby on another host takes each shard it owns.
 fn episodes(
     kind: Kind,
     target: u64,
     at: u64,
-    (commit, taker): (bool, usize),
+    (commit, taker): (bool, Option<usize>),
     topology: &Topology,
 ) -> Vec<Episode> {
     let crash = |heal| Episode {
@@ -579,7 +588,7 @@ fn episodes(
             },
         ],
         Kind::RestartUnknown => vec![crash(super::restarting::DOWN_ROUNDS), arm(target as usize)],
-        Kind::LossUnknown => vec![crash(LOSS_ROUNDS), arm(taker)],
+        Kind::LossUnknown => vec![crash(LOSS_ROUNDS), arm(taker.expect("a known standby"))],
         Kind::VolumeLoss => {
             let at_cell = target as usize;
             let beside = beside(topology, at_cell).expect("a shard beside the lost volume");
@@ -703,7 +712,11 @@ pub(super) fn draw(
             }
             _ => false,
         };
-        let taker = ledger.taker(target as usize).unwrap_or_default();
+        // The standby a loss with an unknown reply arms, read before the ledger's loss takes it.
+        let taker = match kind {
+            Kind::LossUnknown => ledger.taker(target as usize),
+            _ => None,
+        };
         match kind {
             Kind::Restart | Kind::RestartOutage => ledger.restart(target as usize),
             Kind::RestartUnknown => {
@@ -831,8 +844,9 @@ pub(crate) struct CycleLog {
     pub(crate) crashes: u32,
     /// Each boundary's shards with no serving tenure, by boundary and shard: unjudged at that boundary.
     pub(crate) unserved: Vec<(u32, u32)>,
-    /// The count of episodes fired when each boundary was sampled, by boundary.
-    pub(crate) fired_at: Vec<usize>,
+    /// What the fault script held when each boundary was sampled, by boundary: the count of episodes fired, and
+    /// whether each fired episode that has a heal had healed (`Faults::healed`).
+    pub(crate) fired_at: Vec<(usize, bool)>,
     pub(crate) work: Work,
     /// The drawn reconciler crashes that dropped a running loop.
     pub(crate) reconciler_crashes: u32,
@@ -845,6 +859,9 @@ pub(crate) struct CycleLog {
 }
 
 impl CycleLog {
+    /// The report's line of the log: the drawn rounds, then what the boundary witness reads, the boundaries sampled,
+    /// the count of samples, the unserved entries and each boundary's record of the fault script, then the crash
+    /// windows' and the workload's counts.
     pub(super) fn line(&self) -> String {
         let kinds: Vec<String> = (self.kinds.iter())
             .map(|(kind, target)| format!("{}:{target}", kind.name()))
@@ -857,9 +874,11 @@ impl CycleLog {
             .map(|w| format!("{}:{}/{}", w.member, w.gets, w.invalidations))
             .collect();
         format!(
-            "cycles rounds {kinds:?} boundaries {} samples {} crashes {} reached {reached:?} work spans {} gets {} served {} interrupted {} fills {} held {} acknowledged {} windows {windows:?} delayed rounds {} messages {}",
+            "cycles rounds {kinds:?} boundaries {} samples {} unserved {:?} fired {:?} crashes {} reached {reached:?} work spans {} gets {} served {} interrupted {} fills {} held {} acknowledged {} windows {windows:?} delayed rounds {} messages {}",
             self.sampled,
             self.samples.len(),
+            self.unserved,
+            self.fired_at,
             self.crashes,
             work.spans,
             work.gets,
@@ -1194,7 +1213,7 @@ impl Fleet<'_> {
             .iter()
             .filter(|fired| fired.is_some())
             .count();
-        self.cycles.fired_at.push(fired);
+        self.cycles.fired_at.push((fired, self.faults.healed()));
         if (round as usize) < ROUNDS {
             self.cycles.work.bounded.push(self.round);
         }
@@ -1253,33 +1272,34 @@ pub(crate) fn broken(report: &Report) -> Option<Verdict> {
     None
 }
 
+/// The episodes the drawn rounds `kinds` install: [`Kind::episodes`] of each round's kind.
+fn drawn_episodes(kinds: &[Drawn]) -> usize {
+    kinds.iter().map(|(kind, _)| kind.episodes()).sum()
+}
+
 pub(crate) fn witnesses(report: &Report) -> Vec<(bool, &'static str)> {
     let log = &report.cycles;
-    let fired = report
-        .hosts
-        .fired
-        .iter()
-        .filter(|fired| fired.is_some())
-        .count();
-    // A composed round fires two episodes: every drawn episode fires.
-    let episodes = report.hosts.fired.len();
+    // Every drawn episode fires: the hosts' log holds a firing round for each episode the drawn rounds install, a
+    // composed round's two and a volume loss's three among them, and for no other.
+    let fired = &report.hosts.fired;
+    let fired = fired.len() == drawn_episodes(&log.kinds) && fired.iter().all(Option::is_some);
     // Each drawn reconciler crash dropped a running loop: one that fired on a reconciler already down counts none.
     let crashes = (log.kinds.iter()).filter(|(kind, _)| *kind == Kind::ReconcilerCrash);
     let dropped = log.reconciler_crashes as usize == crashes.count();
     let read = (log.samples.iter())
         .all(|b| b.transients.is_some() && !matches!(b.tables, Tables::Unreadable(_)));
+    // Each boundary holds a sample: one that names every shard unserved read no tenure's counts or tables.
+    let sampled =
+        (0..=ROUNDS as u32).all(|round| log.samples.iter().any(|sample| sample.round == round));
     let untouched = match report.verdicts.untouched {
         Verdict::Pass => true,
         Verdict::Unrun(why) => why == super::oracles::NO_OVERLAP,
         _ => false,
     };
     vec![
-        (
-            fired == episodes && log.kinds.len() == ROUNDS && dropped,
-            CYCLE_ROUNDS,
-        ),
+        (fired && log.kinds.len() == ROUNDS && dropped, CYCLE_ROUNDS),
         (boundaries_complete(report), CYCLE_BOUNDARIES),
-        (read && !log.samples.is_empty(), CYCLE_UNREAD),
+        (read && sampled, CYCLE_UNREAD),
         (untouched, CYCLE_UNTOUCHED),
         (worked(&log.work), CYCLE_WORK),
         (windowed(report), CYCLE_WINDOWS),
@@ -1299,11 +1319,13 @@ pub(crate) fn lost(report: &Report) -> bool {
     lost_and_released(&drawn, &report.volumes)
 }
 
-/// Whether a run that drew a window of device errors failed a device command in one: a run that drew none passes.
-/// The count is the run's and no window's, so a window that failed no command beside one that did passes.
+/// Whether the run's failed device commands follow its draw: a run that drew a window of device errors failed a
+/// device command in one, and a run that drew none failed no device command, since the fleet fails a command only in
+/// a window ([`Fleet::device_errors`]). The count is the run's and no window's, so a window that failed no command
+/// beside one that did passes.
 pub(crate) fn errored(report: &Report) -> bool {
     let drawn = (report.cycles.kinds.iter()).any(|(kind, _)| *kind == Kind::DeviceError);
-    !drawn || report.volumes.errored > 0
+    drawn == (report.volumes.errored > 0)
 }
 
 /// Whether the background workload ran in every drawn span once the hosts had started, each inside its span at the
@@ -1345,9 +1367,12 @@ pub(crate) fn windowed(report: &Report) -> bool {
 
 /// Whether the run sampled a boundary before each drawn round and after the last, and each boundary names every
 /// shard of the run's shape once, as a sample of its serving tenure or as unserved: boundary `k` was sampled with
-/// exactly the episodes of the `k` rounds before it fired, and the last with all of them. Episodes fire in script
-/// order. Each drawn round's episodes fire together, in a later round than the preceding group's, so the episodes
-/// fired by boundary `k` are those of the script's first `k` rounds.
+/// exactly the episodes of the `k` rounds before it fired, each of them that has a heal healed, and the last with all
+/// of them. Episodes fire in script order. Each drawn round's episodes fire together, in a later round than the
+/// preceding group's, so the episodes fired by boundary `k` are those of the script's first `k` rounds. The one
+/// episode that fires apart from its round's is a volume loss's release ([`RELEASE_EPISODE`]), in a later round
+/// than the loss. A sample taken while a fired episode awaits its heal judges the tenures under that fault and not
+/// at rest. The log draws [`ROUNDS`] rounds, so its boundaries' records number the boundaries.
 pub(crate) fn boundaries_complete(report: &Report) -> bool {
     let log = &report.cycles;
     let boundaries = ROUNDS + 1;
@@ -1366,34 +1391,36 @@ pub(crate) fn boundaries_complete(report: &Report) -> bool {
             .clone()
             .all(|shard| named.get(&(round, shard)) == Some(&1))
     });
-    let mut fired = vec![0];
+    // Each boundary's count of fired episodes, sampled with every one of them that has a heal healed.
+    let mut fired = vec![(0, true)];
     for (kind, _) in &log.kinds {
-        fired.push(fired[fired.len() - 1] + kind.episodes());
+        fired.push((fired[fired.len() - 1].0 + kind.episodes(), true));
     }
     // The episodes of one drawn round fire in one round, and each drawn round's in a later round than the last's. A
-    // volume loss's operator release fires on its own clock after the loss, before the next drawn round.
+    // volume loss's operator release fires on its own clock after the loss, before the next drawn round: its trigger
+    // reads the round of the loss, which the fleet sets once the loss's round fired its episodes, so the release
+    // fires in a later round than the loss.
     let mut later = Vec::new();
     for (kind, _) in &log.kinds {
         for episode in 0..kind.episodes() {
-            later.push(match (kind, episode) {
-                (_, 0) => Some(true),
-                (Kind::VolumeLoss, 2) => None,
-                _ => Some(false),
-            });
+            later.push(matches!(
+                (kind, episode),
+                (_, 0) | (Kind::VolumeLoss, RELEASE_EPISODE)
+            ));
         }
     }
     let rounds = &report.hosts.fired;
-    let in_order = rounds.len() == fired[fired.len() - 1]
+    let in_order = rounds.len() == drawn_episodes(&log.kinds)
         && rounds.len() == later.len()
         && rounds.iter().all(Option::is_some)
         && (1..rounds.len()).all(|episode| match later[episode] {
-            Some(true) => rounds[episode - 1] < rounds[episode],
-            Some(false) => rounds[episode - 1] == rounds[episode],
-            None => rounds[episode - 1] <= rounds[episode],
+            true => rounds[episode - 1] < rounds[episode],
+            false => rounds[episode - 1] == rounds[episode],
         });
     log.sampled as usize == boundaries
         && named.len() == boundaries * shards.count()
         && every
+        && fired.len() == boundaries
         && log.fired_at == fired
         && in_order
 }
@@ -1438,8 +1465,10 @@ pub(crate) fn discovery(roots: std::ops::RangeInclusive<u64>) -> Result<Vec<Stri
 /// # Errors
 ///
 /// When a run stops, ends without credit pass or replays to another report: the count of such runs, each with its
-/// root and its reason, the run lines so far and the report lines of the first that ran. A planted form that reads
-/// another verdict than its own returns that verdict, and a census that refuses the runs returns its refusal.
+/// root and its reason, the run lines so far and the report lines of the first of them that ended with a report; a
+/// stopped run has none. The first passing run's report returns the error of [`controls`], which refuses a report
+/// with no boundary sample and a planted form that reads otherwise than its own, each passing run's report the
+/// error of [`unwindowed`], and a census that refuses the runs returns its refusal.
 pub(crate) fn discover(configs: impl Iterator<Item = Config>) -> Result<Vec<String>, String> {
     discover_by(configs, replay)
 }
@@ -1759,7 +1788,8 @@ impl Reconciled {
     /// another reconciler of `named`'s zone ticked in its rounds `fired..healed`; an outage stopped a request of
     /// `named` in them and none of that peer's, and the fleet took a latency charge of `named` in the rounds
     /// `fired..=healed` and none of that peer's, the heal's round holding the charge of a request sent in the last
-    /// round in force.
+    /// round in force. A charge is a row of one round or more: a row that charged no round defers no tick, so it
+    /// reaches neither the named reconciler nor its peer.
     pub(crate) fn reaches(
         degraded: &super::degraded::DegradedLog,
         (episode, action): (usize, Action),
@@ -1797,8 +1827,9 @@ impl Reconciled {
         let of_actor = |actor: u32| (sent.iter()).filter(move |((of, _), _)| *of == actor);
         let stopped = |actor: u32| of_actor(actor).map(|(_, sent)| sent.stopped).sum::<u64>();
         let charged = |actor: u32| {
-            (degraded.charges.iter())
-                .any(|&(of, round, _)| of == actor && (window.fired..=healed).contains(&round))
+            (degraded.charges.iter()).any(|&(of, round, charge)| {
+                of == actor && charge > 0 && (window.fired..=healed).contains(&round)
+            })
         };
         let outage = action == Action::Outage;
         let took = if outage {
@@ -1839,8 +1870,8 @@ pub(crate) fn reconciled_config(root: u64) -> Config {
 /// Runs the drawn cycles of [`reconciled_config`] on each of `roots`: each
 /// run must end with credit pass beside an equal replay, every reconciler of the four must have ticked, and each
 /// drawn reconciler fault must have reached the one reconciler it names while the other reconciler of its zone ticked
-/// ([`Reconciled::complete`]). Returns one line a run and a closing line with the reconcilers that ticked and the
-/// faults that reached their named reconciler.
+/// ([`Reconciled::complete`]). Returns one line a run, with the reconcilers that ticked and the drawn faults beside
+/// those that reached their named reconciler, and a closing line with the runs and the faults summed over them.
 ///
 /// # Errors
 ///
@@ -1920,24 +1951,39 @@ fn unwindowed(report: &Report) -> Result<(), String> {
 /// unreadable tables read `Unrun(CYCLE_UNREAD)`. The witnesses' controls: a round that did not fire, a drawn round
 /// the log lacks and one dropped reconciler loop more than the drawn reconciler crashes read `Unrun(CYCLE_ROUNDS)`,
 /// and an untouched-shards check that is unrun for a reason other than `NO_OVERLAP` reads `Unrun(CYCLE_UNTOUCHED)`.
-/// Five controls read `Unrun(CYCLE_BOUNDARIES)`: a boundary short of the count, a duplicate `(round, shard)` sample,
-/// a boundary missing one shard's sample, a boundary sampled after its round's episode fired, and a report whose
-/// first episodes of rounds one and two fired in each other's places. A report short of one shard of the shape, with
-/// that shard's boundary entries, misses `CYCLE_BOUNDARIES` in [`witnesses`]. Ten workloads read `Unrun(CYCLE_WORK)`:
+/// A hosts' log short of its last episode's firing round misses the rounds witness first in [`witnesses`], which its
+/// control reads alone, since the dependency-fault judgments hold that log to the driver's log of firings and
+/// refuse the copy first.
+/// The boundary witness's controls read `Unrun(CYCLE_BOUNDARIES)`: a boundary short of the count, a duplicate
+/// `(round, shard)` sample, a boundary missing one shard's sample, a boundary sampled after its round's episode
+/// fired, a boundary sampled while a fired episode awaited its heal, an entry outside the shape, at a round past the
+/// last boundary or for a shard past the shape's, and a report whose first episodes of rounds one and two fired in
+/// each other's places; on a report that drew a volume loss one more does, the report whose release fired in the
+/// round of its loss. A report short of one shard of the shape with that shard's boundary entries computes no
+/// verdict, since the outcome's other judges index the report's shard list by shard number: its control reads
+/// [`witnesses`] alone, where the boundary witness is the first one the report misses. So do the controls of a
+/// report whose first two drawn rounds fired in one round and of one whose first drawn round of several episodes
+/// fired its first episode a round before its second, which the dependency-fault judgments would refuse first; a
+/// report that drew no round of several episodes plants no such copy. A log short of its last drawn round, with
+/// that round's episodes and the last boundary's record, misses the boundary witness behind the rounds witness.
+/// Ten workloads read `Unrun(CYCLE_WORK)`:
 /// one that held no INVALIDATE in any span, sent no GET or published no FILL, one that ran in one span fewer, one
 /// short of its last boundary's round, one that ran a span before the hosts started, a round before its work round or
 /// a round after it beside a boundary sampled at its round, one whose span held no INVALIDATE on a tenure it admits,
 /// and one whose held count is above its spans' sum.
 /// A census that credits the persistence site while no crash window held an INVALIDATE, a crash with no window, and
 /// a counted crash with its window beyond the host crashes the drawn kinds define read `Unrun(CYCLE_WINDOWS)`. A
-/// receipt cleared for a shard whose volume loss the run did not draw reads `Unrun(CYCLE_LOSSES)`.
+/// receipt cleared for a shard whose volume loss the run did not draw reads `Unrun(CYCLE_LOSSES)`. A count of failed
+/// device commands that crosses the report's draw reads `Unrun(CYCLE_ERRORS)`: one failed command on a report that
+/// drew no window of device errors, and none on a report that drew one.
 ///
-/// If the boundaries name every shard as unserved, the run yields `Verdict::Unrun(CYCLE_UNREAD)`.
+/// If the boundaries name every shard as unserved, the run yields `Verdict::Unrun(CYCLE_UNREAD)`, and so does a run
+/// one of whose boundaries names every shard as unserved, planted at each boundary in turn.
 ///
 /// # Errors
 ///
 /// A report with no boundary sample, and the verdict of the first altered copy that reads another verdict than its
-/// planted form's.
+/// planted form's or, for a copy read through [`witnesses`], the witness it misses in place of its form's.
 fn controls(report: &Report) -> Result<(), String> {
     if report.cycles.samples.is_empty() {
         return Err("the boundary controls need a report with a boundary sample".to_owned());
@@ -2075,6 +2121,16 @@ fn controls(report: &Report) -> Result<(), String> {
             whole(&|report| report.volumes.cleared.push(u32::MAX)),
             CYCLE_LOSSES,
         ),
+        // The count of failed device commands against the report's draw: one failed command on a run that drew no
+        // window of device errors, and none on a run that drew one.
+        (
+            whole(&|report| {
+                let mut kinds = report.cycles.kinds.iter();
+                let drawn = kinds.any(|(kind, _)| *kind == Kind::DeviceError);
+                report.volumes.errored = u32::from(!drawn);
+            }),
+            CYCLE_ERRORS,
+        ),
     ];
     // A duplicate `(round, shard)` sample yields `Verdict::Unrun(CYCLE_BOUNDARIES)`.
     let twice = whole(&|report| {
@@ -2112,29 +2168,53 @@ fn controls(report: &Report) -> Result<(), String> {
         edit(&mut report.cycles);
         super::hosts::expected(&report)
     };
-    // A boundary missing one shard's sample, and a boundary sampled after its round's episode fired, each read
-    // unrun by the boundary witness.
+    // A boundary missing one shard's sample, a boundary sampled after its round's episode fired, and a boundary
+    // sampled while a fired episode awaited its heal each read unrun by the boundary witness.
     let skipped = [
         incomplete(&|log| {
             log.samples.remove(0);
         }),
-        incomplete(&|log| log.fired_at[1] += 1),
+        incomplete(&|log| log.fired_at[1].0 += 1),
+        incomplete(&|log| log.fired_at[1].1 = false),
     ];
     for verdict in skipped {
         if verdict != Verdict::Unrun(CYCLE_BOUNDARIES) {
             return Err(format!("an incomplete boundary read {verdict:?}"));
         }
     }
+    // A boundary that names every shard as unserved read no tenure: each boundary in turn reads unrun by the witness
+    // of the boundary reads, with every shard still named once.
+    for round in 0..=ROUNDS as u32 {
+        let verdict = incomplete(&|log| {
+            let of_round = log.samples.iter().filter(|sample| sample.round == round);
+            let named: Vec<(u32, u32)> = of_round.map(|sample| (round, sample.shard)).collect();
+            log.samples.retain(|sample| sample.round != round);
+            log.unserved.extend(named);
+        });
+        if verdict != Verdict::Unrun(CYCLE_UNREAD) {
+            return Err(format!(
+                "a report whose boundary {round} names every shard unserved read {verdict:?}"
+            ));
+        }
+    }
     // A report that lacks one shard of the run's shape, with every boundary entry of that shard, misses the boundary
-    // witness. The control reads the witnesses alone: the outcome's other judges index the report's shard list by
-    // shard number.
+    // witness and no witness ahead of it. The control reads the witnesses alone: the outcome's other judges index
+    // the report's shard list by shard number.
     let mut short = report.clone();
     let dropped = short.shards.pop().map(|shard| shard.placement.shard.get());
     let kept = |shard: u32| Some(shard) != dropped;
     short.cycles.samples.retain(|sample| kept(sample.shard));
     short.cycles.unserved.retain(|&(_, shard)| kept(shard));
-    if !witnesses(&short).contains(&(false, CYCLE_BOUNDARIES)) {
-        return Err("a report short of one shard reached the boundary witness".to_owned());
+    let first_missed = |report: &Report| {
+        let mut witnesses = witnesses(report).into_iter();
+        let missed = witnesses.find(|(reached, _)| !reached);
+        missed.map(|(_, witness)| witness)
+    };
+    let missed = first_missed(&short);
+    if missed != Some(CYCLE_BOUNDARIES) {
+        return Err(format!(
+            "a report short of one shard missed {missed:?} first"
+        ));
     }
     // Reversing the first episodes of rounds one and two preserves each boundary's episode count.
     let mut swapped = report.clone();
@@ -2151,6 +2231,94 @@ fn controls(report: &Report) -> Result<(), String> {
     if verdict != Verdict::Unrun(CYCLE_BOUNDARIES) {
         return Err(format!(
             "a report with two episodes out of order read {verdict:?}"
+        ));
+    }
+    // A volume loss's release that both logs hold in the round of its loss misses the boundary witness: the release
+    // fires in a later round than the loss.
+    let mut first = 0;
+    for &(kind, _) in &report.cycles.kinds {
+        if kind == Kind::VolumeLoss {
+            let release = first + RELEASE_EPISODE;
+            let mut early = report.clone();
+            let lost = early.hosts.fired[release - 1];
+            early.hosts.fired[release] = lost;
+            for firing in &mut early.degraded.firings {
+                if firing.episode == release {
+                    firing.round = lost.expect("a loss that fired");
+                }
+            }
+            let verdict = super::hosts::expected(&early);
+            if verdict != Verdict::Unrun(CYCLE_BOUNDARIES) {
+                return Err(format!(
+                    "a report whose release fired in its loss's round read {verdict:?}"
+                ));
+            }
+        }
+        first += kind.episodes();
+    }
+    // An entry outside the shape, at a round past the last boundary or for a shard past the shape's, leaves every
+    // shard of every boundary named once: the count of named keys alone refuses it.
+    let shards = report.config.shape.shards;
+    for outside in [(ROUNDS as u32 + 1, 1), (0, shards + 1)] {
+        let verdict = incomplete(&|log| log.unserved.push(outside));
+        if verdict != Verdict::Unrun(CYCLE_BOUNDARIES) {
+            return Err(format!(
+                "a report that names {outside:?} outside its shape read {verdict:?}"
+            ));
+        }
+    }
+    // Round one's episodes at the firing round of round two's first episode keep every group in one round and the
+    // script's order: only the rule that a drawn round fires in a later round than the one before it refuses the
+    // copy. The control reads the witnesses alone: the dependency-fault judgments read the same firing rounds beside
+    // the driver's log of them and refuse the copy first.
+    let mut level = report.clone();
+    let later = level.hosts.fired[other];
+    level.hosts.fired[..other].fill(later);
+    let missed = first_missed(&level);
+    if missed != Some(CYCLE_BOUNDARIES) {
+        return Err(format!(
+            "a report whose first two rounds fired in one round missed {missed:?} first"
+        ));
+    }
+    // The first drawn round of several episodes, with its first episode one round before its second: the episodes
+    // keep the script's order and each drawn round a later round than the one before it, so only the rule that a
+    // round's episodes fire in one round refuses the copy. A report with no such round plants nothing.
+    let composed = (report.cycles.kinds.iter()).position(|(kind, _)| kind.episodes() > 1);
+    if let Some(round) = composed {
+        let first = drawn_episodes(&report.cycles.kinds[..round]);
+        let mut split = report.clone();
+        split.hosts.fired[first] = split.hosts.fired[first].map(|at| at - 1);
+        let missed = first_missed(&split);
+        if missed != Some(CYCLE_BOUNDARIES) {
+            return Err(format!(
+                "a report whose round of several episodes fired in two rounds missed {missed:?} first"
+            ));
+        }
+    }
+    // A log short of its last drawn round, with that round's episodes and the last boundary's record, keeps its
+    // sampled count and names every shard at each of the seventeen boundaries, and each record it holds reads its
+    // round's count: only the count of the drawn rounds refuses the copy. The rounds witness misses it first, so the
+    // control reads the boundary witness's entry of the list.
+    let mut cut = report.clone();
+    let lacked = cut.cycles.kinds.pop();
+    let lacked = lacked.map_or(0, |(kind, _)| kind.episodes());
+    cut.cycles.fired_at.pop();
+    let kept = cut.hosts.fired.len() - lacked;
+    cut.hosts.fired.truncate(kept);
+    if !witnesses(&cut).contains(&(false, CYCLE_BOUNDARIES)) {
+        return Err(
+            "a report short of its last drawn round reached the boundary witness".to_owned(),
+        );
+    }
+    // A hosts' log short of its last episode holds no unfired entry: the rounds witness misses it first, by the
+    // count of the episodes the drawn rounds install. The control reads the witnesses alone: the dependency-fault
+    // judgments hold the log to the driver's log of firings and refuse the copy first.
+    let mut unlogged = report.clone();
+    unlogged.hosts.fired.pop();
+    let missed = first_missed(&unlogged);
+    if missed != Some(CYCLE_ROUNDS) {
+        return Err(format!(
+            "a report short of its last episode's firing round missed {missed:?} first"
         ));
     }
     Ok(())
@@ -2180,6 +2348,11 @@ mod tests {
             report.summary()
         );
         assert!(!report.cycles.windows.is_empty(), "root 1 crashes a host");
+        let composed = |(kind, _): &Drawn| kind.episodes() > 1;
+        assert!(
+            report.cycles.kinds.iter().any(composed),
+            "root 1 draws a round of several episodes, which the controls split"
+        );
         assert_eq!(controls(&report), Ok(()));
         let mut cleared = report;
         cleared.cycles.windows.clear();
@@ -2214,11 +2387,51 @@ mod tests {
         assert_eq!(controls(&quiet), Ok(()));
     }
 
+    /// The device-error witness follows the draw in both directions. Root 1 of the `large` layout draws no window of
+    /// device errors and fails no device command, so it reaches the witness; the same report with one failed command
+    /// misses it, and reads unrun by it. The report with a window as its first drawn kind misses the witness while no
+    /// command failed and reaches it with one.
+    #[test]
+    fn the_device_error_witness_follows_the_draw_in_both_directions() {
+        let report = run_shared(&Config::large(1)).expect("a run inside the limits");
+        let windowed = |(kind, _): &Drawn| *kind == Kind::DeviceError;
+        assert!(!report.cycles.kinds.iter().any(windowed), "no window");
+        assert_eq!(report.volumes.errored, 0);
+        assert!(errored(&report), "no window and no failed command");
+        let mut failed = report.clone();
+        failed.volumes.errored = 1;
+        assert!(!errored(&failed), "a failed command outside a window");
+        assert_eq!(hosts::expected(&failed), Verdict::Unrun(CYCLE_ERRORS));
+        let mut drawn = report;
+        drawn.cycles.kinds[0].0 = Kind::DeviceError;
+        assert!(!errored(&drawn), "a window that failed no command");
+        drawn.volumes.errored = 1;
+        assert!(errored(&drawn), "a window that failed a command");
+    }
+
+    /// The cycles line prints the lists the boundary witness reads beside the sample count: the unserved entries, to
+    /// hold against the shards of each boundary, and each boundary's count of fired episodes with whether the fault
+    /// script had healed, to hold against the episodes of the printed rounds.
+    #[test]
+    fn the_cycles_line_prints_the_unserved_entries_and_each_boundary_s_record() {
+        let log = CycleLog {
+            sampled: 2,
+            unserved: vec![(1, 7)],
+            fired_at: vec![(0, true), (3, false)],
+            ..CycleLog::default()
+        };
+        let line = log.line();
+        let lists =
+            " boundaries 2 samples 0 unserved [(1, 7)] fired [(0, true), (3, false)] crashes 0 ";
+        assert!(line.contains(lists), "{line}");
+    }
+
     /// A drawn reconciler crash counts as a fired round only when it dropped a running loop. Root 2 of the `large`
     /// layout draws two reconciler crashes, one in its last round, and each dropped a loop: the run passes, and its
     /// controls read their verdicts, the log that lacks its last round among them, planted with the loop that round
     /// dropped. The same report with one loop fewer dropped, as a crash that fired on a reconciler still down
-    /// leaves it, reads the rounds witness unrun.
+    /// leaves it, reads the rounds witness unrun. Root 2 also draws a volume loss, so its controls hold the report
+    /// whose release fired in the round of its loss.
     #[test]
     fn a_drawn_reconciler_crash_that_dropped_no_loop_leaves_the_rounds_witness_unrun() {
         let report = run_shared(&Config::large(2)).expect("a run inside the limits");
@@ -2227,6 +2440,11 @@ mod tests {
         let crashes = report.cycles.kinds.iter().filter(|drawn| crashed(drawn));
         assert_eq!(crashes.count(), 2);
         assert_eq!(report.cycles.reconciler_crashes, 2);
+        let lost = |(kind, _): &Drawn| *kind == Kind::VolumeLoss;
+        assert!(
+            report.cycles.kinds.iter().any(lost),
+            "root 2 loses a volume"
+        );
         assert_eq!(
             hosts::expected(&report),
             Verdict::Pass,

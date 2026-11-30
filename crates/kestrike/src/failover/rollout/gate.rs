@@ -280,7 +280,8 @@ pub enum Reason {
     /// watches each unreleased action, and each restart of the installed release from its basic evidence to its full
     /// evidence while its host owns the shard.
     RestartRefused,
-    /// A shard record changed owner with no transfer of the gate behind it.
+    /// A shard record changed owner with no transfer of the gate behind it, or a watched transfer's target holds the
+    /// shard by a takeover (`took_over` in `grade.rs`).
     Takeover,
     /// A host at the target digest reports a withdrawal other than the planned one.
     Withdrawal,
