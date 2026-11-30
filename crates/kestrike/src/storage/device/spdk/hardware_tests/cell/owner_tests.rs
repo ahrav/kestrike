@@ -1911,7 +1911,7 @@ fn a_driver_that_fails_to_start_behind_the_removal_leaves_a_cold_device() {
     let storages = Storages::default();
     let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
     drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
-    clean_stop(&mut rig, scratch.path(), &shape(), tenure).unwrap();
+    clean_stop(&mut rig, tenure).unwrap();
     let short = shape().bytes as usize - crate::storage::IO_UNIT;
     rig.media.borrow_mut().truncate(short);
     let whole = rig.media.borrow().to_vec();
