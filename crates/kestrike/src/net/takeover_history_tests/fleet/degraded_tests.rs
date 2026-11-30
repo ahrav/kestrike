@@ -44,6 +44,15 @@ pub(super) fn judged(report: &Report) -> Option<&'static str> {
     oracles::degraded(report).and_then(|verdict| verdict.rule())
 }
 
+/// The rule and the place of the dependency-fault judgment `report` fails.
+#[track_caller]
+pub(super) fn failed_at(report: &Report) -> (&'static str, String) {
+    match oracles::degraded(report) {
+        Some(Verdict::Fail(rule, at)) => (rule, at),
+        other => panic!("a failed judgment: {other:?}"),
+    }
+}
+
 /// The witness `report` lacks.
 pub(super) fn unrun(report: &Report) -> Option<&'static str> {
     match hosts::expected(report) {
@@ -1800,8 +1809,9 @@ fn a_dependency_fault_report_is_bound_to_its_script_its_logged_ticks_and_the_rec
 /// A stuck-enrollment report that holds no row of the waiting shard gets a verdict from the host rules. The passing
 /// report is cut to the rows ahead of the waiting shard's, with its record histories kept. The three witnesses
 /// that read the waiting shard's volume, number and zone are unreached and the heal witness stands. The host rules
-/// read no activation for a history whose shard has no row, and return the run's judgment: the stuck host's outage
-/// fired with no row to confirm its trigger by.
+/// read no activation for a history whose shard has no row, and return the run's judgment: the report's shard
+/// rows are fewer than its shape's shards, which fails the shard-row rule ahead of the stuck host's outage, fired
+/// with no row to confirm its trigger by.
 #[test]
 fn a_stuck_enrollment_report_with_no_row_of_the_waiting_shard_is_judged_and_reaches_no_witness_of_it()
  {
@@ -1819,7 +1829,7 @@ fn a_stuck_enrollment_report_with_no_row_of_the_waiting_shard_is_judged_and_reac
             (false, oracles::RELEASE_PLANNED),
         ]
     );
-    assert_eq!(hosts::expected(&short).rule(), Some(oracles::UNFIRED));
+    assert_eq!(hosts::expected(&short).rule(), Some(oracles::SHARD_ROWS));
 }
 
 /// The stuck-enrollment witnesses and bound bind their rows to the stuck host, its zone and the rounds: a detach
@@ -1901,7 +1911,8 @@ fn a_designation_of_a_shard_no_crash_reached_is_no_repair_after_the_heal() {
 /// names another host or none. With every designation's host rewritten to a host the fleet does not hold, or to the
 /// lost host H5, the store scenarios read `repaired-after-heal` `Unrun` and the control-plane scenario reads
 /// `attach-deferred` `Unrun`; so does a designation moved to a round in which no tick planned it, or in which only
-/// a tick of another zone or of a host's actor did.
+/// a tick of another zone, of a host's actor or of the actor after the shape's one reconciler did. Under the second
+/// reconciler of a shape of two a zone that last tick is one of the zone's loops and bears the designation out.
 #[test]
 fn a_designation_the_ticks_and_the_record_history_do_not_bear_out_is_no_repair() {
     let cells = [
@@ -1921,10 +1932,13 @@ fn a_designation_the_ticks_and_the_record_history_do_not_bear_out_is_no_repair()
         assert_eq!(altered(&|d| d.host = H5), Some(witness));
         assert_eq!(altered(&|d| d.round += 1), Some(witness));
         // The tick that planned a designation is one of the loop of its shard's zone: with each row moved a round
-        // on, a tick of that round that plans it under a host's actor, or that names a zone the fleet does not
-        // hold, bears it out no more than no tick does.
+        // on, a tick of that round that plans it under a host's actor or under the actor after the shape's one
+        // reconciler, or that names a zone the fleet does not hold, bears it out no more than no tick does.
         let zone = report.shards[0].placement.zone.0;
-        for (actor, of_zone) in [(0, 99), (0, zone), (reconciler(), 99)] {
+        let shape = report.config.shape;
+        assert_eq!((shape.zones, shape.reconcilers), (1, 1));
+        let next = reconciler() + 1;
+        for (actor, of_zone) in [(0, 99), (0, zone), (reconciler(), 99), (next, zone)] {
             let mut forged = report.clone();
             for at in 0..forged.recon.designations.len() {
                 forged.recon.designations[at].round += 1;
@@ -1937,6 +1951,10 @@ fn a_designation_the_ticks_and_the_record_history_do_not_bear_out_is_no_repair()
             }
             assert_eq!(judged(&forged), None, "{witness} {actor} {of_zone}");
             assert_eq!(unrun(&forged), Some(witness), "{actor} {of_zone}");
+            if actor == next {
+                forged.config.shape.reconcilers = 2;
+                assert_eq!(unrun(&forged), None, "{witness}: the second reconciler");
+            }
         }
     }
 }
@@ -2445,7 +2463,8 @@ fn passes(report: &Report) -> bool {
 /// acknowledgement fewer or one more than its shards, whose first shard's acknowledged INVALIDATEs lack the
 /// workload's object, or whose hosts' boot list lacks a shard; and the store-fault report with its zone's booted row
 /// removed, moved to the round of a later tick, or moved to a round with no tick of that zone, or with the zone
-/// taken out of the loops' booted zones (`ReconLog::booted`).
+/// taken out of the loops' booted zones (`ReconLog::booted`), or with the row's tick logged under a host's actor or
+/// under the actor after the shape's one reconciler, which is a tick of the zone's loops on a shape of two a zone.
 #[test]
 fn a_when_window_fires_in_the_round_its_predicates_rows_first_make_it_hold() {
     // A serving-fault window's rounds are bound to the serving phase's counts, which a moved window leaves.
@@ -2513,6 +2532,18 @@ fn a_when_window_fires_in_the_round_its_predicates_rows_first_make_it_hold() {
     let mut unbooted = store.clone();
     assert!(unbooted.recon.booted.remove(&zone));
     assert_eq!(judged(&unbooted), Some(oracles::UNFIRED));
+    let shape = store.config.shape;
+    assert_eq!((shape.zones, shape.reconcilers), (1, 1));
+    let first = tick_at(&store, |tick| (tick.zone, tick.round) == (zone, round));
+    let under = |actor: u32, reconcilers: u8| {
+        let mut foreign = store.clone();
+        foreign.degraded.ticks[first].actor = actor;
+        foreign.config.shape.reconcilers = reconcilers;
+        judged(&foreign)
+    };
+    assert_eq!(under(reconciler() + 1, 1), Some(oracles::UNFIRED));
+    assert_eq!(under(0, 1), Some(oracles::UNFIRED));
+    assert_eq!(under(reconciler() + 1, 2), None);
 }
 
 /// A store window whose episode's trigger counts takeovers fires at the episodes that first read the count at its
@@ -2608,10 +2639,12 @@ fn an_after_window_fires_at_the_episodes_that_first_read_its_count() {
     assert_eq!(judged(&doubled), unfired);
     assert_eq!(run(&|run| run.round += 1), unfired);
     assert_eq!(run(&|run| run.takeover = false), unfired);
-    assert_eq!(
-        run(&|run| run.ending = super::restarting::Ending::Waits),
-        unfired
-    );
+    let refused = super::restarting::Ending::Refused {
+        check: None,
+        store: None,
+        held: None,
+    };
+    assert_eq!(run(&|run| run.ending = refused.clone()), unfired);
 }
 
 /// A window held on a reconciler's plan fires in the round after the first logged tick whose plan holds the step
@@ -2964,4 +2997,513 @@ fn volume_cycles(root: u64) -> Config {
         drawn,
         ..Config::large(root)
     }
+}
+
+/// A run whose reconcilers run holds one settled row for each shard row, in the rows' order, so the recovery
+/// judgment reads every shard. A store-outage report whose third shard ends unserved with no blocker fails the
+/// recovery judgment; the same report with that shard's settled row cut, with no settled row, and with the row
+/// before it in that row's place, fails the shard-rows rule. A restart cell runs no reconciler, holds no settled
+/// row and passes.
+#[test]
+fn a_reconciler_run_s_settled_rows_are_one_for_each_shard_row() {
+    let store = passing(&Config::store_outage(1));
+    let rows = store.evidence.settled.iter().map(|settled| settled.shard);
+    let shards = store.shards.iter().map(|shard| shard.placement.shard);
+    assert!(rows.eq(shards));
+    let at = 2;
+    let mut unserved = store.clone();
+    let row = &mut unserved.evidence.settled[at];
+    (row.served, row.blocker) = (false, None);
+    assert_eq!(judged(&unserved), Some(oracles::UNRECOVERED));
+    let mut cut = unserved.clone();
+    cut.evidence.settled.remove(at);
+    assert_eq!(judged(&cut), Some(oracles::SHARD_ROWS));
+    let mut none = unserved.clone();
+    none.evidence.settled.clear();
+    assert_eq!(judged(&none), Some(oracles::SHARD_ROWS));
+    let mut repeated = unserved.clone();
+    repeated.evidence.settled[at] = repeated.evidence.settled[at - 1];
+    assert_eq!(judged(&repeated), Some(oracles::SHARD_ROWS));
+    let cell = super::restarting::Cell::Outage;
+    let restart = super::volume_tests::passing(&Config::restart(1, cell));
+    assert!(!restart.config.scenario.repairs());
+    assert!(restart.evidence.settled.is_empty());
+    assert_eq!(judged(&restart), None);
+}
+
+/// Asserts that `report` fails the fault bound by a tick's survey scope.
+#[track_caller]
+fn unscoped(report: &Report) {
+    let (rule, place) = failed_at(report);
+    assert_eq!(rule, oracles::FAULT_BOUND);
+    assert!(place.ends_with("a survey scope past its zone"), "{place}");
+}
+
+/// A tick names the zone the shape gives its reconciler, so its survey scope is that zone's. A store-outage tick
+/// of zone 1's reconciler that names a second zone with no shard and no volume fails the fault bound by its scope,
+/// before its census read is counted; the same tick with that read logged, and counted in the window, as a read of
+/// the second zone's census, which the scope it names would allow, fails the fault bound by its scope as well. The
+/// count of a census read is its own check: the tick as the run logged it, in scope, with one read of the second
+/// zone's census in it and in the window fails the fault bound at that key. The shape runs `reconcilers` loops a
+/// zone, zone by zone, under the actors that follow its members: with the window's reach widened to the actor after
+/// the one reconciler, a tick of zone 1 under that actor fails the fault bound by its scope, as one that names a
+/// second zone does, and is in scope on a shape of two reconcilers a zone, where the widened reach then fails as
+/// unscripted.
+#[test]
+fn a_tick_s_survey_scope_is_the_zone_of_its_reconciler() {
+    let store = passing(&Config::store_outage(1));
+    assert_eq!(
+        (store.config.shape.zones, store.config.shape.reconcilers),
+        (1, 1)
+    );
+    let fired = store.degraded.windows[0].fired;
+    let at = tick_at(&store, |tick| tick.round >= fired);
+    let (own, other) = (Key::Standbys(Zone(1)), Key::Standbys(Zone(2)));
+    let read = Sent {
+        reads: 1,
+        writes: 0,
+        stopped: 1,
+    };
+    assert_eq!(store.degraded.ticks[at].sent, [(own, read)]);
+    let mut rezoned = store.clone();
+    let tick = &mut rezoned.degraded.ticks[at];
+    (tick.zone, tick.shards, tick.volumes) = (2, Vec::new(), Vec::new());
+    unscoped(&rezoned);
+    rezoned.degraded.ticks[at].sent = vec![(other, read)];
+    let actor = rezoned.degraded.ticks[at].actor;
+    let Close::Healed { counts, after, .. } = &mut rezoned.degraded.windows[0].close else {
+        panic!("a healed window");
+    };
+    for counts in [Some(counts), after.as_mut()].into_iter().flatten() {
+        let sent = counts.get_mut(&(actor, own)).expect("the census reads");
+        (sent.reads, sent.stopped) = (sent.reads - 1, sent.stopped - 1);
+        let sent = counts.entry((actor, other)).or_default();
+        (sent.reads, sent.stopped) = (sent.reads + 1, sent.stopped + 1);
+    }
+    unscoped(&rezoned);
+    let mut foreign = store.clone();
+    send(&mut foreign, at, other, (1, 0));
+    let (rule, place) = failed_at(&foreign);
+    assert_eq!(rule, oracles::FAULT_BOUND);
+    assert!(place.contains(&format!("{other:?}")), "{place}");
+
+    // One more tick of the fault with no request, under the actor after the shape's one reconciler, which the
+    // window reaches too.
+    let mut second = store.clone();
+    let next = reconciler() + 1;
+    second.degraded.windows[0].reach = Reach::Listed(vec![reconciler(), next]);
+    let more = Tick {
+        actor: next,
+        steps: Vec::new(),
+        sent: Vec::new(),
+        ..store.degraded.ticks[at].clone()
+    };
+    second.degraded.ticks.push(more);
+    unscoped(&second);
+    let mut past = second.clone();
+    let tick = past.degraded.ticks.last_mut().expect("the tick");
+    (tick.zone, tick.shards, tick.volumes) = (2, Vec::new(), Vec::new());
+    unscoped(&past);
+    second.config.shape.reconcilers = 2;
+    assert_eq!(judged(&second), Some(oracles::UNSCRIPTED));
+}
+
+/// Splits tick `at` of `report`, whose requests are reads of one key, into one tick a read, each in the tick's
+/// round and place in the log, with the stopped requests on the first of them: the ticks' requests sum to the
+/// tick's, so a store window's counts stay as they are.
+fn split(report: &mut Report, at: usize) {
+    let whole = report.degraded.ticks.remove(at);
+    let [(key, sent)] = whole.sent[..] else {
+        panic!("a tick with requests of one key: {whole:?}");
+    };
+    assert_eq!(sent.writes, 0, "{whole:?}");
+    for read in (0..sent.reads).rev() {
+        let stopped = u64::from(read < sent.stopped);
+        let one = Sent {
+            reads: 1,
+            writes: 0,
+            stopped,
+        };
+        let part = Tick {
+            sent: vec![(key, one)],
+            ..whole.clone()
+        };
+        report.degraded.ticks.insert(at, part);
+    }
+}
+
+/// A copy of tick `at` of `report` with no step and no request, logged right after it.
+fn repeat(report: &mut Report, at: usize) -> &mut Tick {
+    let again = Tick {
+        steps: Vec::new(),
+        sent: Vec::new(),
+        ..report.degraded.ticks[at].clone()
+    };
+    report.degraded.ticks.insert(at + 1, again);
+    &mut report.degraded.ticks[at + 1]
+}
+
+/// Asserts that `report` fails `bound` by two ticks of one reconciler inside a tick period.
+#[track_caller]
+fn crowded(report: &Report, bound: &'static str) {
+    let (rule, place) = failed_at(report);
+    assert_eq!(rule, bound);
+    assert!(place.ends_with("two ticks of a period"), "{place}");
+}
+
+/// A reconciler ticks once a tick period, so the fault bound, which allows a tick one request of a record per
+/// intended operation, reads the reconciler's ticks of the span a period apart: a store-outage tick with two more
+/// census reads fails the fault bound by its count, and split into three ticks of its round, one read each, by two
+/// ticks of a period.
+#[test]
+fn a_tick_over_its_fault_bound_split_into_ticks_of_one_round_fails_the_fault_bound() {
+    let census = Key::Standbys(Zone(1));
+    let store = passing(&Config::store_outage(1));
+    let fired = store.degraded.windows[0].fired;
+    let outage = tick_at(&store, |tick| tick.round >= fired);
+    let mut stormed = store.clone();
+    send(&mut stormed, outage, census, (2, 0));
+    assert_eq!(judged(&stormed), Some(oracles::FAULT_BOUND));
+    split(&mut stormed, outage);
+    assert_eq!(stormed.degraded.ticks.len(), store.degraded.ticks.len() + 2);
+    crowded(&stormed, oracles::FAULT_BOUND);
+}
+
+/// The tick the heal bound judges past the first recovery window is its reconciler's one tick of its period: the
+/// tick a latency charge deferred, with two more census reads, fails the heal bound by its count, and by two ticks
+/// of a period with one more tick of one read logged ahead of it in its round, or one round before it.
+#[test]
+fn a_second_tick_inside_the_period_of_the_tick_judged_after_the_heal_fails_the_heal_bound() {
+    use super::reconcile::TICK_ROUNDS;
+    let census = Key::Standbys(Zone(1));
+    let slow = passing(&Config::store_latency(1));
+    let healed = slow.degraded.windows[0].healed().expect("the heal");
+    let (recovery, _) = slow.degraded.windows[0].first().expect("the first window");
+    let resumed = tick_at(&slow, |tick| tick.round >= healed);
+    let late = slow.degraded.ticks[resumed].round;
+    assert!(late > recovery.end + TICK_ROUNDS);
+    let mut burst = slow.clone();
+    send(&mut burst, resumed, census, (2, 0));
+    assert_eq!(judged(&burst), Some(oracles::HEAL_BOUND));
+    let one = Sent {
+        reads: 1,
+        ..Sent::default()
+    };
+    for round in [late, late + 1 - TICK_ROUNDS] {
+        let ahead = Tick {
+            round,
+            steps: Vec::new(),
+            sent: vec![(census, one)],
+            ..burst.degraded.ticks[resumed].clone()
+        };
+        let mut hidden = burst.clone();
+        hidden.degraded.ticks.insert(resumed, ahead);
+        crowded(&hidden, oracles::HEAL_BOUND);
+    }
+}
+
+/// A control-plane outage's listings are bounded by the ticks of its zone's loops, a tick period apart: one more
+/// instance listing in the outage fails the listing bound by its count, and by two ticks of a period with one more
+/// tick of the outage and its status row.
+#[test]
+fn a_second_tick_of_a_period_allows_a_control_plane_outage_no_listing() {
+    let plane = passing(&Config::plane_outage(1));
+    let row = &plane.degraded.planes[0];
+    let down = row.fired..row.healed.expect("the heal");
+    let inside = tick_at(&plane, |tick| down.contains(&tick.round));
+    let mut listed = plane.clone();
+    listed.degraded.planes[0].during.push(Event::Instances);
+    assert_eq!(judged(&listed), Some(oracles::PLANE_BOUND));
+    repeat(&mut listed, inside);
+    listed.degraded.planes[0].complete.push((false, false));
+    crowded(&listed, oracles::PLANE_BOUND);
+}
+
+/// The first recovery window after a control-plane outage is bounded as the outage is: one more instance listing
+/// in it fails the heal listing bound by its count, and by two ticks of a period with one more tick of the window.
+#[test]
+fn a_second_tick_of_a_period_allows_a_first_recovery_window_no_listing() {
+    let plane = passing(&Config::plane_outage(1));
+    let row = &plane.degraded.planes[0];
+    let healed = row.healed.expect("the heal");
+    let first = healed..healed + RECOVERY_ROUNDS;
+    let after = tick_at(&plane, |tick| first.contains(&tick.round));
+    let mut relisted = plane.clone();
+    let events = relisted.degraded.planes[0].first.as_mut();
+    events
+        .expect("a first recovery window")
+        .push(Event::Instances);
+    assert_eq!(judged(&relisted), Some(oracles::PLANE_HEAL_BOUND));
+    repeat(&mut relisted, after);
+    crowded(&relisted, oracles::PLANE_HEAL_BOUND);
+}
+
+/// The ticks that allow a control-plane outage its listings are those of the reconcilers the shape runs in its
+/// zone. In the outage report with one more instance listing than its ticks allow, one more tick of the outage
+/// with its status row allows no listing under the actor after the shape's one reconciler, or under a host's
+/// actor, so its status row is one more than the outage's ticks; under the second reconciler of a shape of two a
+/// zone it is a tick of the zone's loops, and the report passes.
+#[test]
+fn a_control_plane_outage_counts_the_ticks_of_its_zone_s_reconcilers() {
+    let plane = passing(&Config::plane_outage(1));
+    assert_eq!(
+        (plane.config.shape.zones, plane.config.shape.reconcilers),
+        (1, 1)
+    );
+    let row = &plane.degraded.planes[0];
+    let down = row.fired..row.healed.expect("the heal");
+    let inside = tick_at(&plane, |tick| down.contains(&tick.round));
+    assert_eq!(plane.degraded.ticks[inside].actor, reconciler());
+    let mut listed = plane.clone();
+    listed.degraded.planes[0].during.push(Event::Instances);
+    listed.degraded.planes[0].complete.push((false, false));
+    for actor in [reconciler() + 1, 0] {
+        let mut another = listed.clone();
+        repeat(&mut another, inside).actor = actor;
+        assert_eq!(
+            judged(&another),
+            Some(oracles::PLANE_STATUS),
+            "actor {actor}"
+        );
+    }
+    let mut second = listed.clone();
+    repeat(&mut second, inside).actor = reconciler() + 1;
+    second.config.shape.reconcilers = 2;
+    assert_eq!(judged(&second), None);
+}
+
+/// A bound reads its ticks against the reconciler's whole run, so a span's end parts no two ticks of a period. In the
+/// store-outage report the reconciler ticks in the last round of the fault and in the last round of the first
+/// recovery window: one more tick with no request in the round after that window fails the heal bound, which reads
+/// the window's tick, and one in the round of the heal fails the fault bound, which reads the fault's last tick
+/// ahead of it. The same tick a tick period after the window's tick, which no bound reads, passes.
+#[test]
+fn two_ticks_of_a_period_that_the_end_of_a_store_window_s_span_parts_fail_its_bound() {
+    use super::reconcile::TICK_ROUNDS;
+    let store = passing(&Config::store_outage(1));
+    let healed = store.degraded.windows[0].healed().expect("the heal");
+    let (recovery, _) = store.degraded.windows[0].first().expect("the first window");
+    let last = tick_at(&store, |tick| tick.round == recovery.end - 1);
+    let mut after = store.clone();
+    repeat(&mut after, last).round = recovery.end;
+    crowded(&after, oracles::HEAL_BOUND);
+    let mut apart = store.clone();
+    repeat(&mut apart, last).round = recovery.end - 1 + TICK_ROUNDS;
+    assert_eq!(judged(&apart), None);
+    let faulted = tick_at(&store, |tick| tick.round == healed - 1);
+    let mut parted = store.clone();
+    repeat(&mut parted, faulted).round = healed;
+    crowded(&parted, oracles::FAULT_BOUND);
+}
+
+/// The heal parts no two ticks of a period where the first recovery window holds one tick alone. The store-latency
+/// report's reconciler does not tick from the charged tick to the tick its charge deferred: one more tick with no
+/// request in the fault's last round and one in the round of the heal are each the one tick of their span, and fail
+/// the fault bound as two ticks of a period; a tick period apart they pass.
+#[test]
+fn two_ticks_of_a_period_that_the_heal_parts_fail_the_fault_bound() {
+    use super::reconcile::TICK_ROUNDS;
+    let slow = passing(&Config::store_latency(1));
+    let healed = slow.degraded.windows[0].healed().expect("the heal");
+    let (recovery, _) = slow.degraded.windows[0].first().expect("the first window");
+    assert_eq!(recovery.start, healed);
+    let charged = tick_at(&slow, |tick| tick.round + TICK_ROUNDS >= healed) - 1;
+    let fired = slow.degraded.windows[0].fired;
+    let silent = slow.degraded.ticks[charged].round + TICK_ROUNDS..healed + TICK_ROUNDS;
+    assert!(fired <= slow.degraded.ticks[charged].round);
+    assert!(
+        slow.degraded
+            .ticks
+            .iter()
+            .all(|tick| !silent.contains(&tick.round))
+    );
+    let pair = |before: u64| {
+        let mut parted = slow.clone();
+        repeat(&mut parted, charged).round = before;
+        repeat(&mut parted, charged + 1).round = healed;
+        parted
+    };
+    crowded(&pair(healed - 1), oracles::FAULT_BOUND);
+    assert_eq!(judged(&pair(healed - TICK_ROUNDS)), None);
+}
+
+/// A control-plane outage and its first recovery window read their ticks as a store window's spans do. In the
+/// outage report the zone's reconciler ticks in the last round of the outage and in the last round of the first
+/// recovery window: one more tick in the round after that window fails the heal listing bound, and one in the round
+/// of the heal fails the outage's listing bound, which reads the outage's last tick ahead of it. The same tick a
+/// tick period after the window's tick passes.
+#[test]
+fn two_ticks_of_a_period_that_the_end_of_a_control_plane_span_parts_fail_its_listing_bound() {
+    use super::reconcile::TICK_ROUNDS;
+    let plane = passing(&Config::plane_outage(1));
+    let healed = plane.degraded.planes[0].healed.expect("the heal");
+    let first = healed..healed + RECOVERY_ROUNDS;
+    let last = tick_at(&plane, |tick| tick.round == first.end - 1);
+    let mut after = plane.clone();
+    repeat(&mut after, last).round = first.end;
+    crowded(&after, oracles::PLANE_HEAL_BOUND);
+    let mut apart = plane.clone();
+    repeat(&mut apart, last).round = first.end - 1 + TICK_ROUNDS;
+    assert_eq!(judged(&apart), None);
+    let down = tick_at(&plane, |tick| tick.round == healed - 1);
+    let mut parted = plane.clone();
+    repeat(&mut parted, down).round = healed;
+    crowded(&parted, oracles::PLANE_BOUND);
+}
+
+/// A copy of `report`, whose shape runs one reconciler in its one zone, with each of that reconciler's ticks that
+/// `of` holds for logged under `actor`, on a shape of `reconcilers` reconcilers a zone.
+fn relogged(
+    report: &Report,
+    of: impl Fn(&Tick) -> bool,
+    (actor, reconcilers): (u32, u8),
+) -> Report {
+    let shape = report.config.shape;
+    assert_eq!((shape.zones, shape.reconcilers), (1, 1));
+    let mut foreign = report.clone();
+    let mut found = 0;
+    for tick in foreign.degraded.ticks.iter_mut().filter(|tick| of(tick)) {
+        assert_eq!(tick.actor, reconciler());
+        tick.actor = actor;
+        found += 1;
+    }
+    assert!(found > 0, "a tick to log under actor {actor}");
+    foreign.config.shape.reconcilers = reconcilers;
+    foreign
+}
+
+/// A tick credits a witness as a tick of its zone's loops: it names the zone under the actor of a reconciler the
+/// shape runs in it. With the ticks inside a control-plane outage logged under the actor after the shape's one
+/// reconciler, or under a host's actor, the outage holds no tick of the zone's loop; a status row of a
+/// control-plane outage or of a store outage on an actuated tick under such an actor names no blocker for the
+/// deferred attach or the blocked store; with the ticks whose plans
+/// hold the stuck shard's detach, or its release, logged so, the stuck-enrollment report holds no such plan of the
+/// zone's loop, and with the tick that recorded the shard's attach logged so, its window is unfired, as the
+/// control-plane outage is with the ticks that reserved a replacement logged so; a write of the stuck shard's
+/// volume record under such an actor ahead of the tick that plans its attach leaves the window unfired too. On a
+/// shape of two reconcilers a zone the actor after the first is the zone's second loop, and each witness stands.
+#[test]
+fn a_tick_under_an_actor_of_no_reconciler_of_its_zone_credits_no_witness() {
+    use super::degraded::STUCK_CELL;
+    let strangers = [(reconciler() + 1, 1), (0, 1), (0, 2)];
+    let second = (reconciler() + 1, 2);
+    let plane = passing(&Config::plane_outage(1));
+    let row = &plane.degraded.planes[0];
+    let down = row.fired..row.healed.expect("the heal");
+    let inside = |tick: &Tick| down.contains(&tick.round);
+    let ticked = |report: &Report| {
+        let witnesses = oracles::plane_witnesses(report);
+        let mut ticked = witnesses
+            .iter()
+            .filter(|(_, of)| *of == oracles::PLANE_TICKED);
+        let (Some((ticked, _)), None) = (ticked.next(), ticked.next()) else {
+            panic!("one outage tick witness");
+        };
+        *ticked
+    };
+    assert!(ticked(&plane));
+    for under in strangers {
+        assert!(!ticked(&relogged(&plane, inside, under)), "{under:?}");
+    }
+    assert!(ticked(&relogged(&plane, inside, second)));
+
+    // A status row is one of an actuated tick of its zone's loops. With the ticks of a fault unactuated, no row
+    // names its blocker there; a copy of each of them, actuated, with no plan and no request, under a stranger
+    // carries no row either, and under the zone's second loop it carries one.
+    let rows = |report: &Report, rounds: &std::ops::Range<u64>, under: Option<(u32, u8)>| {
+        let mut forged = report.clone();
+        let faulted = |tick: &&mut Tick| rounds.contains(&tick.round);
+        let mut copies = Vec::new();
+        for tick in forged.degraded.ticks.iter_mut().filter(faulted) {
+            assert_eq!(tick.actor, reconciler());
+            tick.actuated = false;
+            copies.push(Tick {
+                actuated: true,
+                steps: Vec::new(),
+                sent: Vec::new(),
+                ..tick.clone()
+            });
+        }
+        assert!(!copies.is_empty());
+        if let Some((actor, reconcilers)) = under {
+            copies.iter_mut().for_each(|tick| tick.actor = actor);
+            forged.degraded.ticks.extend(copies);
+            forged.config.shape.reconcilers = reconcilers;
+        }
+        forged
+    };
+    let deferred = |report: &Report| {
+        let witnesses = oracles::plane_witnesses(report);
+        witnesses.contains(&(true, oracles::ATTACH_DEFERRED))
+    };
+    let store = passing(&Config::store_outage(1));
+    let (outage, _) = store.degraded.windows[0].during().expect("a healed window");
+    let blocked = |report: &Report| {
+        let witnesses = oracles::store_outage_witnesses(report);
+        witnesses.contains(&(true, oracles::STORE_BLOCKED))
+    };
+    type Credited<'a> = &'a dyn Fn(&Report) -> bool;
+    let cells: [(&Report, &std::ops::Range<u64>, Credited); 2] =
+        [(&plane, &down, &deferred), (&store, &outage, &blocked)];
+    for (report, rounds, credited) in cells {
+        let id = report.config.scenario;
+        assert!(credited(report), "{id:?}");
+        assert!(!credited(&rows(report, rounds, None)), "{id:?}");
+        for under in strangers {
+            let forged = rows(report, rounds, Some(under));
+            assert!(!credited(&forged), "{id:?} {under:?}");
+        }
+        assert!(credited(&rows(report, rounds, Some(second))), "{id:?}");
+    }
+
+    let enroll = passing(&Config::enroll_outage(1));
+    let shard = enroll.shards[STUCK_CELL].placement.shard.get();
+    let cells = [
+        (Kind::Detach, oracles::DETACH_REQUESTED),
+        (Kind::ReleaseAttach, oracles::RELEASE_PLANNED),
+    ];
+    for (kind, witness) in cells {
+        let plans = |tick: &Tick| tick.steps.contains(&(kind, shard));
+        let credited = |report: &Report| {
+            let witnesses = oracles::enroll_outage_witnesses(report);
+            witnesses.contains(&(true, witness))
+        };
+        assert!(credited(&enroll), "{kind:?}");
+        for under in strangers {
+            let foreign = relogged(&enroll, plans, under);
+            assert!(!credited(&foreign), "{kind:?} {under:?}");
+        }
+        assert!(credited(&relogged(&enroll, plans, second)), "{kind:?}");
+    }
+    let records = |tick: &Tick| tick.steps.contains(&(Kind::RecordAttach, shard));
+    for under in strangers {
+        let foreign = relogged(&enroll, records, under);
+        assert_eq!(judged(&foreign), Some(oracles::UNFIRED), "{under:?}");
+    }
+    assert_eq!(judged(&relogged(&enroll, records, second)), None);
+    // A write of the record ahead of the tick that plans its attach, under any actor, leaves the plan unbound.
+    let planning = tick_at(&enroll, records);
+    let record = Key::Volume(enroll.shards[STUCK_CELL].placement.volume);
+    let write = Sent {
+        writes: 1,
+        ..Sent::default()
+    };
+    for actor in [reconciler() + 1, 0] {
+        let mut early = enroll.clone();
+        let ahead = Tick {
+            actor,
+            steps: Vec::new(),
+            sent: vec![(record, write)],
+            ..enroll.degraded.ticks[planning].clone()
+        };
+        early.degraded.ticks.insert(planning, ahead);
+        assert_eq!(judged(&early), Some(oracles::UNFIRED), "actor {actor}");
+    }
+    // The control-plane outage's trigger is the reservation a tick of a zone's loop planned.
+    let reserves = |tick: &Tick| tick.steps.iter().any(|(kind, _)| *kind == Kind::Reserve);
+    for under in strangers {
+        let foreign = relogged(&plane, reserves, under);
+        assert_eq!(judged(&foreign), Some(oracles::UNFIRED), "{under:?}");
+    }
+    assert_eq!(judged(&relogged(&plane, reserves, second)), None);
 }

@@ -1069,6 +1069,7 @@ pub(crate) const PLANE_REPAIR: &str =
     "a zone loop planned a step other than a census release during its control-plane outage";
 pub(crate) const UNSCRIPTED: &str = "a dependency-fault run holds a store window or a control-plane outage that its script does not fire; or in the drawn cycles its logged rounds or its installed episodes are not its root's draw, or it holds no window for a store window or a control-plane outage its drawn rounds define";
 pub(crate) const UNPLANNED: &str = "a reconciler tick's plan holds census reservations or releases that the reconcilers' log does not count";
+pub(crate) const SHARD_ROWS: &str = "a report's shard rows are not one for each shard of its shape in shard order, or the settled rows of a run whose reconcilers run are not one for each shard row";
 pub(crate) const UNFIRED: &str = "a dependency-fault window fired in another round than the driver logged its episode's trigger holding";
 
 /// The most requests one count row of a report holds. A run sends far fewer, and the judgments' sums of rows at or
@@ -1162,6 +1163,45 @@ fn unclosed(report: &super::Report) -> Option<Verdict> {
     let plane = planes.find(|plane| plane.healed.is_some_and(|healed| healed < plane.fired))?;
     let at = format!("zone {} fired {}", plane.zone, plane.fired);
     Some(fail(UNCOUNTED, at))
+}
+
+/// Whether the report's shard rows are its shape's shards, one row a shard from shard 1 on. The host rules and a
+/// scenario's witnesses read a cell's row by its place in those rows, so `hosts::outcome` reads this ahead of them
+/// and leaves a report that fails it to the dependency-fault judgment ([`degraded`]), which fails it by a cell's
+/// rule or by [`SHARD_ROWS`].
+pub(crate) fn listed(report: &super::Report) -> bool {
+    let rows = report
+        .shards
+        .iter()
+        .map(|shard| shard.placement.shard.get());
+    rows.eq(1..=report.config.shape.shards)
+}
+
+/// The failure, by [`SHARD_ROWS`], of a report that holds other shard rows than its shape's shards, one row a shard
+/// from shard 1 on, as the fleet places and reports them: the judgments of each cell, of a restart cell's other
+/// shards and of the duties a store window faults read those rows, and would pass a shard whose row a report lacks
+/// or holds under another shard's number. In a run whose reconcilers run (`Scenario::repairs`) the fleet also writes
+/// one settled row a shard row, in the rows' order, which the recovery judgment ([`UNRECOVERED`]) reads; a run
+/// with no reconciler writes none, and that judgment reads none there.
+fn unlisted(report: &super::Report) -> Option<Verdict> {
+    let rows = || report.shards.iter().map(|shard| shard.placement.shard);
+    let shards = report.config.shape.shards;
+    if !listed(report) {
+        let held: Vec<u32> = rows().map(|shard| shard.get()).collect();
+        return Some(fail(
+            SHARD_ROWS,
+            format!("shard rows {held:?} of {shards} shards"),
+        ));
+    }
+    let settled = || report.evidence.settled.iter().map(|settled| settled.shard);
+    if report.config.scenario.repairs() && !settled().eq(rows()) {
+        let held: Vec<u32> = settled().map(|shard| shard.get()).collect();
+        return Some(fail(
+            SHARD_ROWS,
+            format!("settled rows {held:?} of {shards} shards"),
+        ));
+    }
+    None
 }
 
 /// One episode of a run's script as the dependency-fault judgments read it: its action, its store reach and its heal.
@@ -1448,33 +1488,42 @@ enum Held {
 /// (`HostLog::boot`) whose acknowledged INVALIDATEs hold the workload's object (`ShardReport::invalidated`,
 /// `fleet::BOOT_INVALIDATE`). [`Held::Booted`] holds that and one booted row ([`DegradedLog::booted`]) for each
 /// zone of the shape, each a zone the loops' log holds booted (`ReconLog::booted`) and logged by a tick of that
-/// zone in its round (`DegradedLog::ticks`). [`Held::Reserved`] holds from the first tick, in run order, whose plan
-/// reserved a replacement, which is also the first tick whose requests hold a write of its zone's census: the
-/// replacement's reservation is the loops' first census write. [`Held::AttachRecorded`] holds from the first tick
-/// of the stuck cell's zone loop whose plan holds the recorded attach of the cell's shard
-/// (`degraded::STUCK_CELL`), which is also the loop's first tick whose requests hold a write of that cell's
-/// volume record: the replacement's recorded attach is the loop's first write of that record
-/// ([`planned_write`]). A tick runs in its round after that round's episodes, so a tick's record holds from the
-/// next round's start. `None` when a record is missing, repeated or unbound.
+/// zone's loops ([`of_loop`]) in its round (`DegradedLog::ticks`). [`Held::Reserved`] holds from the first tick of
+/// a zone's loop, in run order, whose plan reserved a replacement, which is also the run's first tick whose requests
+/// hold a write of its zone's census: the replacement's reservation is the loops' first census write.
+/// [`Held::AttachRecorded`] holds from the first tick of the stuck cell's zone loop whose plan holds the recorded
+/// attach of the cell's shard (`degraded::STUCK_CELL`), which is also the run's first tick whose requests hold a
+/// write of that cell's volume record: the replacement's recorded attach is the first write of that record
+/// ([`planned_write`]). The planning tick is one of its zone's loops ([`of_loop`]), and the write is read over every
+/// tick of the run, so a tick under another actor plans nothing and an earlier write under any actor leaves the
+/// plan unbound. A tick runs in its round after that round's episodes, so a tick's record holds from the next
+/// round's start. `None` when a record is missing, repeated or unbound.
 ///
 /// [`DegradedLog::booted`]: super::degraded::DegradedLog::booted
 fn holds_from(report: &super::Report, held: Held) -> Option<u64> {
     use super::degraded::Kind;
     let degraded = &report.degraded;
-    let mut ticks = ticks_in_order(degraded);
+    let shape = &report.config.shape;
+    let ticks = ticks_in_order(degraded);
     match held {
         Held::Reserved => {
             let census = |tick: &super::degraded::Tick| {
                 crate::storage::store::Key::Standbys(crate::failover::standbys::Zone(tick.zone))
             };
-            return planned_write(&ticks, |&(kind, _)| kind == Kind::Reserve, census);
+            let reserved = |tick: &super::degraded::Tick| {
+                let mut steps = tick.steps.iter();
+                of_loop(shape, tick, tick.zone) && steps.any(|&(kind, _)| kind == Kind::Reserve)
+            };
+            return planned_write(&ticks, reserved, census);
         }
         Held::AttachRecorded => {
             let stuck = &report.shards.get(super::degraded::STUCK_CELL)?.placement;
             let record = crate::storage::store::Key::Volume(stuck.volume);
             let step = (Kind::RecordAttach, stuck.shard.get());
-            ticks.retain(|tick| of_loop(report, tick, stuck.zone.0));
-            return planned_write(&ticks, |of| *of == step, |_| record);
+            let recorded = |tick: &super::degraded::Tick| {
+                of_loop(shape, tick, stuck.zone.0) && tick.steps.contains(&step)
+            };
+            return planned_write(&ticks, recorded, |_| record);
         }
         Held::Acknowledged | Held::Booted => {}
     }
@@ -1492,8 +1541,8 @@ fn holds_from(report: &super::Report, held: Held) -> Option<u64> {
             let (Some(&(_, round)), None) = (rows.next(), rows.next()) else {
                 return None;
             };
-            let ticked =
-                (degraded.ticks.iter()).any(|tick| (tick.zone, tick.round) == (zone, round));
+            let mut ticks = degraded.ticks.iter();
+            let ticked = ticks.any(|tick| of_loop(shape, tick, zone) && tick.round == round);
             (report.recon.booted.contains(&zone) && ticked).then_some(())?;
             from = from.max(round.checked_add(1)?);
         }
@@ -1502,12 +1551,13 @@ fn holds_from(report: &super::Report, held: Held) -> Option<u64> {
     Some(from)
 }
 
-/// The round after the first of `ticks` whose plan holds a step `planned` passes, where that tick is also the first
-/// of `ticks` whose requests hold a write of the key `record` names for it (`Tick::sent`, which the store double
-/// counts). `None` when no tick plans such a step, none sent such a write, or the two are different ticks.
+/// The round after the first of `ticks` that `planned` passes, a tick of a loop whose plan holds the step, where
+/// that tick is also the first of `ticks` whose requests hold a write of the key `record` names for it
+/// (`Tick::sent`, which the store double counts). `None` when no tick plans such a step, none sent such a write, or
+/// the two are different ticks.
 fn planned_write(
     ticks: &[&super::degraded::Tick],
-    planned: impl Fn(&(super::degraded::Kind, u32)) -> bool,
+    planned: impl Fn(&super::degraded::Tick) -> bool,
     record: impl Fn(&super::degraded::Tick) -> crate::storage::store::Key,
 ) -> Option<u64> {
     let wrote = |tick: &&&super::degraded::Tick| {
@@ -1515,7 +1565,7 @@ fn planned_write(
         let mut sent = tick.sent.iter();
         sent.any(|(key, sent)| *key == record && sent.writes > 0)
     };
-    let step = ticks.iter().find(|tick| tick.steps.iter().any(&planned))?;
+    let step = ticks.iter().find(|tick| planned(tick))?;
     let write = ticks.iter().find(wrote)?;
     std::ptr::eq(*step, *write).then(|| step.round.checked_add(1))?
 }
@@ -1706,6 +1756,33 @@ fn unplanned(report: &super::Report) -> Option<Verdict> {
     ))
 }
 
+/// The zone of the reconciler whose store actor is `actor`, as the fleet starts the reconcilers of `shape`:
+/// `Shape::reconcilers` a zone, zone by zone from zone 1, under the actors that follow the members'. `None` for an
+/// actor of no reconciler of the shape.
+pub(crate) fn loop_zone(shape: &super::Shape, actor: u32) -> Option<u16> {
+    let index = actor.checked_sub(shape.members())?;
+    let zone = index.checked_div(u32::from(shape.reconcilers))?;
+    (zone < u32::from(shape.zones)).then(|| zone as u16 + 1)
+}
+
+/// The first of `ticks`, given in the order they ran, that its reconciler ran less than a tick period
+/// (`reconcile::TICK_ROUNDS`) after that reconciler's tick before it, where a bound reads one of the two (`read`),
+/// with the round of that earlier tick. The fleet ticks a reconciler at most once a period, and a bound that allows
+/// one request or one listing a tick bounds a reconciler only over ticks that lie a period apart. `ticks` are the
+/// ticks of the whole run and not those of the bound's span alone: a tick the bound reads and that reconciler's
+/// tick of the same period on the other side of the span's start or end are two ticks of one period as well.
+fn crowded<'a>(
+    ticks: impl IntoIterator<Item = &'a super::degraded::Tick>,
+    read: impl Fn(&super::degraded::Tick) -> bool,
+) -> Option<(&'a super::degraded::Tick, u64)> {
+    let mut last: BTreeMap<u32, &super::degraded::Tick> = BTreeMap::new();
+    ticks.into_iter().find_map(|tick| {
+        let before = last.insert(tick.actor, tick)?;
+        let near = tick.round.abs_diff(before.round) < super::reconcile::TICK_ROUNDS;
+        (near && (read(before) || read(tick))).then_some((tick, before.round))
+    })
+}
+
 /// The run's reconciler ticks in the order they ran: by round, and by log order within one round.
 fn ticks_in_order(log: &super::degraded::DegradedLog) -> Vec<&super::degraded::Tick> {
     let mut ticks: Vec<_> = log.ticks.iter().collect();
@@ -1725,7 +1802,11 @@ type Listing = (u8, Option<crate::failover::records::VolumeId>);
 /// the outage whose status read
 /// its instance or its volume listing complete, or a tick with no status, fails [`PLANE_STATUS`]; more instance
 /// listings or more volume listings than the outage's loop ticks, or more attachment listings of one volume than
-/// those ticks and the hosts' enrollment checks of that volume, fail [`PLANE_BOUND`], where each counted check of a
+/// those ticks and the hosts' enrollment checks of that volume, fail [`PLANE_BOUND`], where the loop ticks are the
+/// ticks that name the zone under the actor of a reconciler the shape runs in it ([`loop_zone`]), one of them that
+/// its reconciler ran less than a tick period from its tick before or after it, inside the outage or past its
+/// firing or its heal ([`crowded`]), fails [`PLANE_BOUND`] before the status rows are
+/// counted against them, and each counted check of a
 /// host and a volume (`Plane::enrolls`) must match one distinct attachment listing the zone double logged under
 /// that host's enrollment check of that volume in the window (`Plane::checks`), or it fails
 /// [`UNCHECKED_ENROLLMENT`]; a window with no closing
@@ -1733,14 +1814,12 @@ type Listing = (u8, Option<crate::failover::records::VolumeId>);
 /// between the firing and the closing reading fails [`PLANE_CALL`];
 /// and a census entry of the firing that the closing census lacks, whose host does not own the shard then, fails
 /// [`CENSUS_DROPPED`]; and more instance listings or more volume listings in the first recovery window than the
-/// loop's ticks in it fail [`PLANE_HEAL_BOUND`]. The census is read at the firing and at the close alone, so an
+/// loop's ticks in it, counted and read a tick period apart as the outage's are, fail [`PLANE_HEAL_BOUND`]. The census is read at the firing and at the close alone, so an
 /// entry dropped and restored between them passes. The report holds no record of the hosts' enrollment checks in
 /// the first recovery window, so that window's attachment listings are counted and not bounded.
-fn plane_verdict(
-    plane: &super::degraded::Plane,
-    log: &super::degraded::DegradedLog,
-) -> Option<Verdict> {
+fn plane_verdict(plane: &super::degraded::Plane, report: &super::Report) -> Option<Verdict> {
     use crate::failover::zone_loop::tests::world::Event;
+    let log = &report.degraded;
     let at = format!("zone {} fired {}", plane.zone, plane.fired);
     let mutating = |event: &Event| matches!(event, Event::Attach(..) | Event::Detach(..));
     if plane.during.iter().any(mutating) {
@@ -1760,8 +1839,18 @@ fn plane_verdict(
             format!("{at}: {kind:?} of shard {shard}"),
         ));
     }
-    // The outage's ticks are those the log holds inside it: each has one status row, and each allows one listing.
-    let ticks = log.ticks.iter().filter(inside).count();
+    // The outage's ticks are those of the zone's loops that the log holds inside it, a tick period apart for each
+    // loop: each has one status row, and each allows one listing.
+    let shape = &report.config.shape;
+    let looped = |tick: &&super::degraded::Tick| loop_zone(shape, tick.actor) == Some(plane.zone);
+    let ordered = ticks_in_order(log);
+    let ticking = || ordered.iter().copied().filter(looped);
+    if let Some((tick, before)) = crowded(ticking(), |tick| inside(&tick)) {
+        let (actor, round) = (tick.actor, tick.round);
+        let near = format!("{at} actor {actor} rounds {before} and {round}: two ticks of a period");
+        return Some(fail(PLANE_BOUND, near));
+    }
+    let ticks = ticking().filter(inside).count();
     let incomplete = |listed: &(bool, bool)| *listed == (false, false);
     if plane.complete.len() != ticks || !plane.complete.iter().all(incomplete) {
         return Some(fail(PLANE_STATUS, at));
@@ -1820,7 +1909,13 @@ fn plane_verdict(
         let window = healed..healed.saturating_add(super::faults::RECOVERY_ROUNDS);
         let recovering =
             |tick: &&super::degraded::Tick| tick.zone == plane.zone && window.contains(&tick.round);
-        let ticks = log.ticks.iter().filter(recovering).count();
+        if let Some((tick, before)) = crowded(ticking(), |tick| recovering(&tick)) {
+            let (actor, round) = (tick.actor, tick.round);
+            let near =
+                format!("{at} actor {actor} rounds {before} and {round}: two ticks of a period");
+            return Some(fail(PLANE_HEAL_BOUND, near));
+        }
+        let ticks = ticking().filter(recovering).count();
         let instances = first.iter().filter(|event| **event == Event::Instances);
         let volumes = first.iter().filter(|event| **event == Event::Volumes);
         let (instances, volumes) = (instances.count(), volumes.count());
@@ -1832,10 +1927,12 @@ fn plane_verdict(
     None
 }
 
-/// The request bound of one reconciler over one span of a store window. Each tick of the reconciler inside the span
-/// sends on each key at most the reads and writes of its intended operations (`Tick::allowed`), and the ticks'
-/// requests sum to the span's, so the reconciler sent no request outside a tick. A tick whose plan holds a
-/// replacement step, which the table of intended operations does not hold, reads `Unrun` by [`UNTABLED`].
+/// The request bound of one reconciler over one span of a store window. The reconciler's ticks inside the span lie
+/// a tick period apart, and a tick period from its tick before the span and its tick after it ([`crowded`]), each
+/// sends on each key at most the reads and writes of its intended
+/// operations (`Tick::allowed`), and the ticks' requests sum to the span's, so the reconciler sent no request
+/// outside a tick. A tick whose plan holds a replacement step, which the table of intended operations does not
+/// hold, reads `Unrun` by [`UNTABLED`].
 fn span_verdict(
     report: &super::Report,
     actor: u32,
@@ -1846,8 +1943,19 @@ fn span_verdict(
     use crate::storage::store::sim::Sent;
     let log = &report.degraded;
     let mut ticked: BTreeMap<Key, Sent> = BTreeMap::new();
-    let ticks = log.ticks.iter();
-    for tick in ticks.filter(|tick| tick.actor == actor && rounds.contains(&tick.round)) {
+    let ticks = ticks_in_order(log).into_iter();
+    let of_actor: Vec<_> = ticks.filter(|tick| tick.actor == actor).collect();
+    let inside = |tick: &super::degraded::Tick| rounds.contains(&tick.round);
+    // One tick's allowance bounds one tick period: requests logged as two ticks of a period are bounded by neither,
+    // and the span's start or end between the two leaves them two ticks of one period.
+    if let Some((tick, before)) = crowded(of_actor.iter().copied(), inside) {
+        let near = format!(
+            "{at} rounds {before} and {}: two ticks of a period",
+            tick.round
+        );
+        return Some(fail(rule, near));
+    }
+    for tick in of_actor.into_iter().filter(|tick| inside(tick)) {
         if !scoped(report, tick) {
             let scope = format!("{at} round {}: a survey scope past its zone", tick.round);
             return Some(fail(rule, scope));
@@ -1877,10 +1985,11 @@ fn span_verdict(
     (ticked != spanned).then(|| fail(rule, stray))
 }
 
-/// Whether `tick`'s survey scope is its zone's: its shards are the shards the fleet places in its zone, in placement
-/// order, and each volume it names is, for a shard of that scope, the placement's volume or the active or spare
-/// volume of a version of the shard's record. [`Tick::allowed`](super::degraded::Tick::allowed) grants the survey's
-/// reads from this scope.
+/// Whether `tick`'s survey scope is its zone's: it names the zone the shape gives its reconciler ([`of_loop`]),
+/// its shards are the shards the fleet places in that zone, in placement order, and each volume it names is, for a
+/// shard of that scope, the placement's volume or the active or spare volume of a version of the shard's record.
+/// [`Tick::allowed`](super::degraded::Tick::allowed) grants the survey's reads from this scope, the zone's census
+/// among them, so a tick that named another zone would be allowed that zone's census and no shard.
 fn scoped(report: &super::Report, tick: &super::degraded::Tick) -> bool {
     let placed = report.shards.iter().map(|shard| &shard.placement);
     let placed: Vec<_> = placed
@@ -1905,7 +2014,8 @@ fn scoped(report: &super::Report, tick: &super::degraded::Tick) -> bool {
             });
         placement.volume == *volume || recorded
     };
-    shards.eq(tick.shards.iter().copied())
+    of_loop(&report.config.shape, tick, tick.zone)
+        && shards.eq(tick.shards.iter().copied())
         && (tick.volumes.iter()).all(|(volume, shard)| named(volume, *shard))
 }
 
@@ -1953,7 +2063,10 @@ fn faulted(
 /// The request bounds of one store window, for each reconciler it faults: the fault span, from the firing to the
 /// heal or to the end of the run for a window that never healed, by [`FAULT_BOUND`], and then the first recovery
 /// window and the reconciler's first tick at or after the heal, which a latency charge can defer past that window,
-/// by [`HEAL_BOUND`]. A window the report holds open fails [`UNCOUNTED`].
+/// by [`HEAL_BOUND`]; that tick is the reconciler's one tick of its period, so a second one less than a tick period
+/// before or after it ([`crowded`]) fails [`HEAL_BOUND`] too. Each span reads its ticks against the reconciler's
+/// whole run, so two ticks of one period that the heal parts fail [`FAULT_BOUND`], and two that the end of the first
+/// recovery window parts fail [`HEAL_BOUND`]. A window the report holds open fails [`UNCOUNTED`].
 fn window_verdict(
     window: &super::faults::Window,
     report: &super::Report,
@@ -1980,6 +2093,20 @@ fn window_verdict(
             let inside = closed.is_some_and(|(rounds, _)| rounds.contains(&tick.round));
             (!inside).then_some(tick)
         });
+        // The tick judged past the first recovery window is the reconciler's one tick of its period: a second one
+        // of that period would take its requests, or stand in its place.
+        let twice = late.and_then(|late| {
+            let of_actor = ticks_in_order(log).into_iter();
+            let of_actor = of_actor.filter(|tick| tick.actor == actor);
+            crowded(of_actor, |tick| std::ptr::eq(tick, late))
+        });
+        if let Some((tick, before)) = twice {
+            let near = format!(
+                "{at} rounds {before} and {}: two ticks of a period",
+                tick.round
+            );
+            return Some(fail(HEAL_BOUND, near));
+        }
         if let Some(tick) = late.filter(|tick| !scoped(report, tick)) {
             let scope = format!("{at} round {}: a survey scope past its zone", tick.round);
             return Some(fail(HEAL_BOUND, scope));
@@ -2004,6 +2131,9 @@ fn window_verdict(
 /// ([`ranged`]), and so does a window or control-plane outage that closes before it fired ([`unclosed`]). Then a
 /// restart, takeover or successive cell's judgment of its owner-process incarnations ([`restart_verdict`],
 /// [`takeover_verdict`], [`successive_verdict`]), which runs in a cell with no store window too, over the whole run.
+/// Then, in every run, shard rows other than the shape's shards, or in a run whose reconcilers run settled rows
+/// other than one a shard row, by [`SHARD_ROWS`] ([`unlisted`]): a cell's judgment that read fewer rows than the
+/// shape's shards fails here.
 /// Then, in a run with a control-plane or store window: a control-plane window of a zone its script fires no outage
 /// for, by [`UNSCRIPTED`], or one that fired in another round than its episode's logged firing, by [`UNFIRED`]
 /// ([`unscripted_plane`], [`fired_by_trigger`]); each control-plane window's contract and listing bound
@@ -2030,6 +2160,9 @@ pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
     if let Some(failed) = failed.or_else(|| successive_verdict(report)) {
         return Some(failed);
     }
+    if let Some(failed) = unlisted(report) {
+        return Some(failed);
+    }
     let log = &report.degraded;
     if log.planes.is_empty() && log.windows.is_empty() {
         // A drawn-cycles report that holds no window is still read against its root's drawn rounds.
@@ -2040,7 +2173,7 @@ pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
     if let Some(failed) = unscripted_plane(report) {
         return Some(failed);
     }
-    let failed = (log.planes.iter()).find_map(|plane| plane_verdict(plane, log));
+    let failed = (log.planes.iter()).find_map(|plane| plane_verdict(plane, report));
     if failed.is_some() {
         return failed;
     }
@@ -2085,7 +2218,8 @@ pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
 }
 
 /// The shards for which a status row of an actuated tick inside `rounds` named `blocker`: a run of rows that
-/// started before `rounds` counts when one of its ticks falls inside.
+/// started before `rounds` counts when one of its ticks falls inside. The tick is one of its zone's loops
+/// ([`of_loop`]): a status row is a loop's, and a tick under another actor carries none.
 pub(crate) fn named(
     report: &super::Report,
     blocker: crate::failover::zone_loop::status::Blocker,
@@ -2095,7 +2229,8 @@ pub(crate) fn named(
     let runs = report.recon.runs.iter();
     let inside = runs.filter(|(shard, of, from, to)| {
         let row = |tick: &&super::degraded::Tick| {
-            let of_shard = tick.actuated && tick.shards.contains(shard);
+            let looped = of_loop(&report.config.shape, tick, tick.zone);
+            let of_shard = looped && tick.actuated && tick.shards.contains(shard);
             let in_run = tick.round >= *from && to.is_none_or(|to| tick.round < to);
             of_shard && in_run && rounds.contains(&tick.round)
         };
@@ -2111,10 +2246,11 @@ fn healed(log: &super::degraded::DegradedLog) -> bool {
     !(log.planes.is_empty() && log.windows.is_empty()) && planes && windows
 }
 
-/// Whether `tick` is a tick of the loop of `zone`: it names that zone under a reconciler's actor.
-fn of_loop(report: &super::Report, tick: &super::degraded::Tick, zone: u16) -> bool {
-    let reconcilers = report.config.shape.members()..super::DUTY_ACTORS;
-    tick.zone == zone && reconcilers.contains(&tick.actor)
+/// Whether `tick` is a tick of a loop of `zone`: it names that zone under the actor of a reconciler `shape` runs
+/// in it ([`loop_zone`]). A tick that names the zone under a host's actor, under an actor past the shape's
+/// reconcilers or under another zone's reconciler is no tick of the zone's loops, whatever its plan holds.
+pub(crate) fn of_loop(shape: &super::Shape, tick: &super::degraded::Tick, zone: u16) -> bool {
+    tick.zone == zone && loop_zone(shape, tick.actor) == Some(zone)
 }
 
 /// Whether the loop designated a host after a loss, for one of `shards` when given, at or after round `from`, by a
@@ -2130,7 +2266,7 @@ fn designated(report: &super::Report, shards: Option<&BTreeSet<u32>>, from: u64)
         let mut ticks = report.degraded.ticks.iter();
         placed.is_some_and(|placement| {
             ticks.any(|tick| {
-                let of_zone = of_loop(report, tick, placement.zone.0);
+                let of_zone = of_loop(&report.config.shape, tick, placement.zone.0);
                 of_zone && tick.round == round && tick.steps.contains(&step)
             })
         })
@@ -2246,7 +2382,8 @@ pub(crate) fn plane_witnesses(report: &super::Report) -> Vec<(bool, &'static str
     let ticked = planes.iter().all(|plane| {
         let outage = plane.fired..plane.healed.unwrap_or(report.degraded.end);
         let mut ticks = report.degraded.ticks.iter();
-        ticks.any(|tick| tick.zone == plane.zone && outage.contains(&tick.round))
+        let shape = &report.config.shape;
+        ticks.any(|tick| of_loop(shape, tick, plane.zone) && outage.contains(&tick.round))
     });
     // A takeover inside the outage moves a shard of the zone to another owner between the outage's two readings,
     // and the shard's record history holds that owner after the one it had at the firing.
@@ -2409,7 +2546,8 @@ pub(crate) fn enroll_outage_witnesses(report: &super::Report) -> Vec<(bool, &'st
     // The ticks in the order they ran, so the release's tick is later than the detach's by round.
     let ordered = ticks_in_order(log);
     let plans = |kind: Kind| {
-        let mut ticks = (ordered.iter()).filter(|tick| of_loop(report, tick, zone));
+        let shape = &report.config.shape;
+        let mut ticks = (ordered.iter()).filter(|tick| of_loop(shape, tick, zone));
         let tick = ticks.find(|tick| tick.steps.contains(&(kind, shard)))?;
         Some(tick.round)
     };
@@ -3153,7 +3291,9 @@ fn inherits(report: &super::Report, of: &super::restarting::Incarnation) -> bool
 /// writes. An incarnation ends
 /// at its first request an outage stops, and a role read at its first failed request: an unavailable one sends one
 /// read of the volume record, and any other one read of the volume record and one of the shard record, on those
-/// keys and with no write.
+/// keys and with no write. An incarnation whose role read returned a waiting role (`Ending::Waits`,
+/// `Ending::Unnamed`) ran nothing after it, and is bounded by those two reads too, none of them stopped: a stopped
+/// read failed, and a role read that failed ended the incarnation as `Ending::Unread`.
 fn restart_over(
     report: &super::Report,
     incarnation: &super::restarting::Incarnation,
@@ -3174,17 +3314,23 @@ fn restart_over(
         sum.writes += sent.writes;
         sum.stopped += sent.stopped;
     }
-    if let Ending::Unread { store } = incarnation.ending {
-        // A failed role read is one read of the volume record and then, when that read returned, one of the shard
-        // record; an unavailable one ends at the volume-record read.
-        let unavailable = store == StoreClass::Unavailable;
+    // A role read is one read of the volume record and then, when that read returned, one of the shard record: a
+    // failed one ends there, at the volume-record read when it is unavailable, and so does one that returned a
+    // waiting role.
+    let role_read = match incarnation.ending {
+        Ending::Unread { store } => Some(store == StoreClass::Unavailable),
+        Ending::Waits | Ending::Unnamed => Some(false),
+        _ => None,
+    };
+    let waited = matches!(incarnation.ending, Ending::Waits | Ending::Unnamed);
+    if let Some(unavailable) = role_read {
         let over = by_key.iter().find(|(key, sent)| {
             let reads = match key {
                 Key::Volume(of) if *of == incarnation.volume => 1,
                 Key::Shard(of) if of.get() == incarnation.shard && !unavailable => 1,
                 _ => 0,
             };
-            sent.reads > reads || sent.writes > 0
+            sent.reads > reads || sent.writes > 0 || (waited && sent.stopped > 0)
         });
         if let Some((key, sent)) = over {
             return Some((*key, *sent));
@@ -3261,15 +3407,18 @@ fn ended(window: &super::faults::Window) -> bool {
     matches!(window.close, super::faults::Close::Ended { .. })
 }
 
-/// The span every cell is bounded over, and the one span of a cell with no store window: every round of the run,
-/// with each owner actor's whole-run requests (`RestartLog::totals`).
-fn whole_run(log: &super::restarting::RestartLog) -> super::faults::Span {
-    (0..u64::MAX, log.totals.clone())
+/// The request bound of `actor`'s owner process over the whole run, the span every cell is bounded over and the one
+/// span of a cell with no store window: [`restart_span`] over every round a report can hold, with each owner actor's
+/// whole-run requests (`RestartLog::totals`). A span's range is half-open, and this one ends at the last round a
+/// report can hold, so the bound reads that end closed and holds the incarnations of that round.
+fn whole_run(report: &super::Report, actor: u32, rule: &'static str) -> Option<Verdict> {
+    let span = (0..u64::MAX, report.degraded.restarts.totals.clone());
+    restart_span(report, (actor, true), &span, rule)
 }
 
 /// The request bound of a restart cell over one span of its store window: each incarnation inside the span sends at
 /// most its intended operations on each key ([`restart_intended`]), and the requests of `actor`'s incarnations sum to
-/// that actor's requests in the span.
+/// that actor's requests in the span. With `ended` the span holds the incarnations of its end round too.
 fn restart_span(
     report: &super::Report,
     (actor, ended): (u32, bool),
@@ -3280,7 +3429,8 @@ fn restart_span(
     use crate::storage::store::sim::Sent;
     let log = &report.degraded.restarts;
     let mut summed: BTreeMap<Key, Sent> = BTreeMap::new();
-    // A window the run ended in takes its counts at the end of the run, after the last round's incarnations.
+    // `ended` closes the span's end: a window the run ended in takes its counts at the end of the run, after the
+    // last round's incarnations, and the whole run ends at the last round a report can hold.
     let inside = (log.incarnations.iter()).filter(|of| {
         let last = ended && of.round == rounds.end;
         of.actor == actor && (rounds.contains(&of.round) || last)
@@ -3322,8 +3472,8 @@ fn restart_span(
 /// The first failure by `rule` among the owner processes the incarnation log names. Each owner actor is one
 /// member's process, so an incarnation names the host the configured shape gives its actor's member: one under an
 /// actor of no member's owner process, or on another host, fails. Then the whole-run request bound
-/// ([`restart_span`] over [`whole_run`]) holds for every actor the log names, in an incarnation or in its whole-run
-/// counts, other than `judged`.
+/// ([`whole_run`]) holds for every actor the log names, in an incarnation or in its whole-run counts, other than
+/// `judged`.
 fn owners_bound(
     report: &super::Report,
     judged: Option<u32>,
@@ -3346,8 +3496,7 @@ fn owners_bound(
         .chain(counted)
         .filter(|actor| Some(*actor) != judged)
         .collect();
-    (actors.into_iter())
-        .find_map(|actor| restart_span(report, (actor, false), &whole_run(log), rule))
+    (actors.into_iter()).find_map(|actor| whole_run(report, actor, rule))
 }
 
 /// The incarnations of one cell that ran in one host's owner process, in the order they ran: those the log holds
@@ -3373,7 +3522,9 @@ fn own_incarnations(
 
 /// The boot tenure of cell `at`'s shard with the host that started it: the tenure of the shard record that names the
 /// cell's owner at attempt count `from`, the count the boot left. A judged cell's first incarnation read that count,
-/// and it is one above the shard's first record.
+/// and it is one above the shard's first record: `None` for any other count, which would read a later tenure as
+/// the boot. The first record and the boot's are records of the cell's shard, as the history they are filed under
+/// is: `None` where either names another shard, whose attempt count seeds no boot of this one.
 fn boot_of(
     report: &super::Report,
     at: usize,
@@ -3382,7 +3533,13 @@ fn boot_of(
     let cell = report.shards.get(at)?;
     let mut histories = report.evidence.histories.iter();
     let (_, history) = histories.find(|(shard, _)| *shard == cell.placement.shard)?;
-    let mut records = history.iter();
+    let own =
+        |record: &&crate::failover::records::ShardRecord| record.shard == cell.placement.shard;
+    let seeded = history.first().filter(own)?.attempts;
+    if seeded.checked_add(1) != Some(from) {
+        return None;
+    }
+    let mut records = history.iter().filter(own);
     let record = records.find(|record| (record.attempts, record.owner) == (from, cell.owner))?;
     let boot = crate::oracle::Tenure {
         g: record.generation.get(),
@@ -3402,6 +3559,24 @@ fn booted(
 ) -> bool {
     let first = activated.first().map(|(_, tenure, host)| (*tenure, *host));
     boot.is_some() && first == boot
+}
+
+/// Whether one of `incarnations` returned the tenure of `activation`, a row of a shard's activations, on that row's
+/// host: its bring-up opened a session under that tenure, and it ran on that host.
+fn returned<'a>(
+    incarnations: impl IntoIterator<Item = &'a &'a super::restarting::Incarnation>,
+    activation: &(
+        crate::net::ownership::Shard,
+        crate::oracle::Tenure,
+        crate::failover::records::Host,
+    ),
+) -> bool {
+    use super::restarting::Ending;
+    let (_, activated, host) = activation;
+    incarnations.into_iter().any(|of| {
+        let tenure = matches!(of.ending, Ending::Tenure { tenure, .. } if tenure == *activated);
+        tenure && of.host == host.get()
+    })
 }
 
 /// The incarnations a restart cell judges: the restarts of the faulted cell's shard in its owner's process.
@@ -3660,9 +3835,9 @@ fn restart_contract(
 /// faulted cell's shard in its owner's process ([`own_restarts`]). In order: a run with no such incarnation, a
 /// window over the owner process other than the one the cell's script names ([`owner_window`], `Cell::window`), or a
 /// window cell with no window or a window the report holds open, fails [`RESTART_UNJUDGED`]; the
-/// contract ([`restart_contract`]); each activation of the shard after its boot tenure is a tenure one of those
-/// incarnations returned, or the tenure of the takeover a held restart caused ([`superseding`]), by
-/// [`RESTART_MINTED`]; every other shard keeps its boot tenure and serves every GET offered it, by
+/// contract ([`restart_contract`]); the shard's first activation is its boot tenure ([`boot_of`]), and each later one
+/// is a tenure one of those incarnations returned, or the tenure of the takeover a held restart caused
+/// ([`superseding`]), on the host of the incarnation that returned it ([`returned`]), by [`RESTART_MINTED`]; every other shard keeps its boot tenure and serves every GET offered it, by
 /// [`RESTART_OTHERS`]; the request bound during the fault and in the first recovery window, by [`RESTART_BOUND`] and
 /// [`RESTART_HEAL_BOUND`], and in every cell the same bound over the whole run ([`whole_run`]), which holds the
 /// incarnations outside the two spans, by [`RESTART_BOUND`]; each incarnation of the log under its host's owner
@@ -3675,7 +3850,7 @@ fn restart_contract(
 /// Before that last rule, in every cell, each incarnation after a failed record read is the fleet's rerun of the
 /// process ([`restart_rerun`]), by [`RESTART_RERUN`].
 pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
-    use super::restarting::{Cell, Ending, owner_actor};
+    use super::restarting::{Cell, owner_actor};
     let cell = report.config.scenario.restart_cell()?;
     let log = &report.degraded.restarts;
     let actor = owner_actor(super::hosts::FAULTED);
@@ -3698,11 +3873,8 @@ pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
     let of_shard: Vec<_> = activated.filter(|(of, ..)| of.get() == shard).collect();
     let rounds = during.as_ref().map(|(rounds, _)| rounds);
     let superseding = superseding(report, &restarts, rounds);
-    let returned = |tenure: &crate::oracle::Tenure| {
-        (restarts.iter().chain(&superseding))
-            .any(|of| matches!(of.ending, Ending::Tenure { tenure: t, .. } if t == *tenure))
-    };
-    // The first activation is the shard's boot tenure; every later one is a tenure an incarnation returned.
+    // The first activation is the shard's boot tenure; every later one is a tenure an incarnation returned, on that
+    // incarnation's host.
     if !booted(
         &of_shard,
         boot_of(report, super::hosts::FAULTED, restarts[0].from),
@@ -3713,11 +3885,9 @@ pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
             format!("shard {shard} boot {first:?}"),
         ));
     }
-    if let Some((_, tenure, _)) = of_shard
-        .iter()
-        .skip(1)
-        .find(|(_, tenure, _)| !returned(tenure))
-    {
+    let minted = (of_shard.iter().skip(1))
+        .find(|activation| !returned(restarts.iter().chain(&superseding), activation));
+    if let Some((_, tenure, _)) = minted {
         return Some(fail(RESTART_MINTED, format!("shard {shard} {tenure:?}")));
     }
     let judged: Vec<_> = restarts.iter().chain(&superseding).copied().collect();
@@ -3744,7 +3914,7 @@ pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
         return Some(failed);
     }
     let (Some(window), Some(during)) = (window, during) else {
-        let bound = restart_span(report, (actor, false), &whole_run(log), RESTART_BOUND);
+        let bound = whole_run(report, actor, RESTART_BOUND);
         let bound = bound.or_else(|| uncommanded(report, &judged, RESTART_MINTED));
         return bound.or_else(|| restart_rerun(report, None));
     };
@@ -3759,7 +3929,7 @@ pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
         return failed;
     }
     // The incarnations outside the two spans hold the same bound, over the whole run.
-    if let Some(failed) = restart_span(report, (actor, false), &whole_run(log), RESTART_BOUND) {
+    if let Some(failed) = whole_run(report, actor, RESTART_BOUND) {
         return Some(failed);
     }
     if let Some(failed) = uncommanded(report, &judged, RESTART_MINTED) {
@@ -3991,8 +4161,8 @@ fn waited_under(report: &super::Report, from: u32, next: &super::restarting::Inc
 /// ([`own_takeovers`]), `None` in every other scenario. In order: a run with no takeover of s2, a window over the
 /// taker's owner process other than the one the cell's script names ([`owner_window`], `Takeover::window`), or a
 /// window cell with no closed window, fails [`TAKEOVER_UNJUDGED`]; a takeover that ended other than with a tenure logged no
-/// reservation command, by [`TAKEOVER_DEVICE`]; each activation of s2 after its boot tenure is a tenure a takeover
-/// or a restart of H5 returned, by [`TAKEOVER_MINTED`]; under latency the takeover's bring-up waited every charged
+/// reservation command, by [`TAKEOVER_DEVICE`]; the first activation of s2 is its boot tenure ([`boot_of`]), and each
+/// later one is a tenure a takeover or a restart of H5 returned, on H5 ([`returned`]), by [`TAKEOVER_MINTED`]; under latency the takeover's bring-up waited every charged
 /// round of its requests, by [`TAKEOVER_LATENCY`]; each takeover whose compare-and-swap's reply was unknown sent
 /// that write after its record reads ([`wrote_record`]) and ended with no hold, and the next by round ([`successor`])
 /// incarnation took the lineage arm one attempt above the committed write and served, or, when the write did not
@@ -4035,13 +4205,10 @@ pub(crate) fn takeover_verdict(report: &super::Report) -> Option<Verdict> {
             ));
         }
     }
-    let returned = |tenure: &crate::oracle::Tenure| {
-        (of_shard.iter())
-            .any(|of| matches!(of.ending, Ending::Tenure { tenure: t, .. } if t == *tenure))
-    };
     let activated = report.evidence.activations.iter();
     let activated: Vec<_> = activated.filter(|(of, ..)| of.get() == shard).collect();
-    // The first activation is the shard's boot tenure; every later one is a tenure an incarnation returned.
+    // The first activation is the shard's boot tenure; every later one is a tenure an incarnation returned, on that
+    // incarnation's host.
     if !booted(
         &activated,
         boot_of(report, super::hosts::TAKEN, of_shard[0].from),
@@ -4052,11 +4219,8 @@ pub(crate) fn takeover_verdict(report: &super::Report) -> Option<Verdict> {
             format!("shard {shard} boot {first:?}"),
         ));
     }
-    if let Some((_, tenure, _)) = activated
-        .iter()
-        .skip(1)
-        .find(|(_, tenure, _)| !returned(tenure))
-    {
+    let minted = (activated.iter().skip(1)).find(|activation| !returned(&of_shard, activation));
+    if let Some((_, tenure, _)) = minted {
         return Some(fail(TAKEOVER_MINTED, format!("shard {shard} {tenure:?}")));
     }
     for of in &of_shard {
@@ -4146,7 +4310,7 @@ pub(crate) fn takeover_verdict(report: &super::Report) -> Option<Verdict> {
         }
     }
     let (Some(window), Some(during)) = (window, during) else {
-        let bound = restart_span(report, (actor, false), &whole_run(log), TAKEOVER_BOUND);
+        let bound = whole_run(report, actor, TAKEOVER_BOUND);
         let bound = bound.or_else(|| owners_bound(report, Some(actor), TAKEOVER_BOUND));
         return bound.or_else(|| uncommanded(report, &of_shard, TAKEOVER_MINTED));
     };
@@ -4161,7 +4325,7 @@ pub(crate) fn takeover_verdict(report: &super::Report) -> Option<Verdict> {
         return failed;
     }
     // The incarnations outside the two spans hold the same bound, over the whole run.
-    if let Some(failed) = restart_span(report, (actor, false), &whole_run(log), TAKEOVER_BOUND) {
+    if let Some(failed) = whole_run(report, actor, TAKEOVER_BOUND) {
         return Some(failed);
     }
     // Each incarnation runs in its host's owner process, and every other owner process the log names holds the

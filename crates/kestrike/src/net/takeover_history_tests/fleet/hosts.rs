@@ -1985,6 +1985,14 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
 
 fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::Verdict> {
     use super::Verdict;
+    // The rules and the witnesses below read a cell's row by its place in the report's shard rows. A report whose
+    // rows are not its shape's shards is judged ahead of them, by the failure the dependency-fault judgment gives
+    // it, and reaches none of them.
+    if !super::oracles::listed(report)
+        && let Some(failed) = super::oracles::degraded(report)
+    {
+        return Err(failed);
+    }
     let log = &report.hosts;
     let taken: Vec<(u32, u64)> = (log.takeovers.iter())
         .filter(|attempt| attempt.refused.is_none())

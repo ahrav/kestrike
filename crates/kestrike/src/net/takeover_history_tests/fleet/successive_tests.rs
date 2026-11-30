@@ -3454,3 +3454,44 @@ fn a_returning_reply_of_a_version_before_the_bumps_write_reads_its_witness_unrun
         );
     }
 }
+
+/// A cell's report that lacks the row of its judged shard gets a verdict from the host rules, the failure the
+/// dependency-fault judgment gives it, and reaches no host rule and no witness of the cell: those read a cell's
+/// row by its place in the report's shard rows. A successive cell's report cut ahead of the taken shard's row
+/// holds a history of a shard it places no more, a takeover cell's cut there holds no takeover of the shard, and
+/// a restart cell's cut ahead of the restarting shard's row holds no incarnation of it.
+#[test]
+fn a_cell_s_report_with_its_judged_shard_s_row_cut_is_judged_ahead_of_its_witnesses() {
+    use super::restarting::{Cell as Restart, Takeover};
+    let cells = [
+        (
+            Config::successive(1, Cell::Returning),
+            hosts::TAKEN,
+            oracles::SUCCESSIVE_TWO_WINNERS,
+        ),
+        (
+            Config::takeover(1, Takeover::Outage),
+            hosts::TAKEN,
+            oracles::TAKEOVER_UNJUDGED,
+        ),
+        (
+            Config::restart(1, Restart::Outage),
+            hosts::FAULTED,
+            oracles::RESTART_UNJUDGED,
+        ),
+    ];
+    for (config, cell, rule) in cells {
+        let report = passing(&config);
+        let id = report.config.scenario;
+        assert_eq!(hosts::expected(&report), Verdict::Pass, "{id:?}");
+        let mut short = report.clone();
+        short.shards.truncate(cell);
+        let failed = oracles::degraded(&short);
+        assert_eq!(
+            failed.as_ref().and_then(Verdict::rule),
+            Some(rule),
+            "{id:?}"
+        );
+        assert_eq!(Some(hosts::expected(&short)), failed, "{id:?}");
+    }
+}

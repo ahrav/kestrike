@@ -10738,9 +10738,12 @@ fn a_drawn_loss_release_is_due_on_the_loss_clock_and_never_on_an_impairments() {
 /// position, a window that never healed, an outage that stopped no request of the named one, one that stopped a
 /// request of its peer, a latency with no charge of the named one in its rounds, with a row there that charged it no
 /// round or with a charge of its peer, and windows inside which no other reconciler
-/// of the named one's zone ticked, whether only the named one, only the other zone, or the peer one round before the
-/// firing or at the heal ticked. A latency draw reaches its window as an outage does, a peer's row that charged it no
-/// round leaves the peer spared, and a reconciler that never ticked fails `complete`.
+/// of the named one's zone ticked, whether only the named one, only the other zone, a reconciler of the other zone
+/// under the named one's zone, or the peer one round before the firing or at the heal ticked, and a named one whose
+/// first tick names the other zone, whose reconcilers then tick inside the window. A latency draw reaches its
+/// window as an outage does, a peer's row that charged it no round leaves the peer spared, and a reconciler that
+/// never ticked fails `complete`, also beside a tick under an actor of no reconciler of the shape, or one of its
+/// own under the other zone's name.
 #[test]
 fn a_reconciler_fault_reaches_its_named_reconciler_alone() {
     use super::cycles::{Kind as Drawn, Reconciled};
@@ -10753,7 +10756,7 @@ fn a_reconciler_fault_reaches_its_named_reconciler_alone() {
         reconcilers: 2,
         ..Config::large(1).shape
     };
-    assert_eq!(shape.hosts * u32::from(shape.zones), MEMBERS);
+    assert_eq!(shape.members(), MEMBERS);
     let tick = |actor: u32, zone: u16, round: u64| Tick {
         round,
         actor,
@@ -10808,7 +10811,7 @@ fn a_reconciler_fault_reaches_its_named_reconciler_alone() {
     let ticks = || ticks_at(120);
     let outage = || window(vec![14], healed(&named));
     let kinds = [(Drawn::ReconcilerOutage, 3)];
-    let reached = Reconciled::of(&log(ticks(), vec![outage()]), &kinds, MEMBERS);
+    let reached = Reconciled::of(&log(ticks(), vec![outage()]), &kinds, &shape);
     assert_eq!(
         reached,
         Reconciled {
@@ -10828,12 +10831,12 @@ fn a_reconciler_fault_reaches_its_named_reconciler_alone() {
         charges,
         ..log(ticks(), vec![delayed(&[(14, 2, 0)])])
     };
-    let read = Reconciled::of(&charged(vec![(14, 120, 3)]), &slow, MEMBERS);
+    let read = Reconciled::of(&charged(vec![(14, 120, 3)]), &slow, &shape);
     assert_eq!(read.reached, 1, "a latency: {read:?}");
-    let at_heal = Reconciled::of(&charged(vec![(14, 140, 3)]), &slow, MEMBERS);
+    let at_heal = Reconciled::of(&charged(vec![(14, 140, 3)]), &slow, &shape);
     assert_eq!(at_heal.reached, 1, "a charge taken at the heal's round");
     // A row of no rounds charged the peer nothing, so the peer stays spared.
-    let spared = Reconciled::of(&charged(vec![(14, 120, 3), (15, 121, 0)]), &slow, MEMBERS);
+    let spared = Reconciled::of(&charged(vec![(14, 120, 3), (15, 121, 0)]), &slow, &shape);
     assert_eq!(spared.reached, 1, "a peer's row of no rounds: {spared:?}");
     let failing = [
         (
@@ -10945,6 +10948,34 @@ fn a_reconciler_fault_reaches_its_named_reconciler_alone() {
             ),
         ),
         (
+            "only the other zone's reconciler names the zone inside",
+            &kinds,
+            log(
+                vec![
+                    tick(12, 1, 90),
+                    tick(13, 1, 92),
+                    tick(13, 2, 120),
+                    tick(14, 2, 94),
+                    tick(15, 2, 150),
+                ],
+                vec![outage()],
+            ),
+        ),
+        (
+            "the named one's first tick names the other zone",
+            &kinds,
+            log(
+                vec![
+                    tick(12, 1, 120),
+                    tick(13, 1, 92),
+                    tick(14, 1, 94),
+                    tick(14, 2, 96),
+                    tick(15, 2, 150),
+                ],
+                vec![outage()],
+            ),
+        ),
+        (
             "the peer before the firing",
             &kinds,
             log(ticks_at(99), vec![outage()]),
@@ -10956,7 +10987,7 @@ fn a_reconciler_fault_reaches_its_named_reconciler_alone() {
         ),
     ];
     for (what, drawn, degraded) in failing {
-        let read = Reconciled::of(&degraded, drawn, MEMBERS);
+        let read = Reconciled::of(&degraded, drawn, &shape);
         assert_eq!(
             (read.ticking, read.faults, read.reached),
             (4, 1, 0),
@@ -10964,15 +10995,24 @@ fn a_reconciler_fault_reaches_its_named_reconciler_alone() {
         );
         assert!(!read.complete(&shape), "{what}");
     }
-    let peer_at_fire = Reconciled::of(&log(ticks_at(100), vec![outage()]), &kinds, MEMBERS);
+    let peer_at_fire = Reconciled::of(&log(ticks_at(100), vec![outage()]), &kinds, &shape);
     assert_eq!(peer_at_fire.reached, 1, "the peer at the firing round");
     let silent = log(
         vec![tick(12, 1, 90), tick(14, 2, 94), tick(15, 2, 120)],
         vec![outage()],
     );
-    let read = Reconciled::of(&silent, &kinds, MEMBERS);
+    let read = Reconciled::of(&silent, &kinds, &shape);
     assert_eq!((read.ticking, read.reached), (3, 1));
     assert!(!read.complete(&shape), "a reconciler that never ticked");
+    // A tick under an actor past the shape's four reconcilers, under a host's actor, or of the silent reconciler
+    // under the other zone's name is no tick of a reconciler of the shape, and stands in for none.
+    for stranger in [tick(16, 1, 92), tick(0, 1, 92), tick(13, 2, 92)] {
+        let mut padded = silent.clone();
+        padded.ticks.push(stranger.clone());
+        let read = Reconciled::of(&padded, &kinds, &shape);
+        assert_eq!((read.ticking, read.reached), (3, 1), "{stranger:?}");
+        assert!(!read.complete(&shape), "{stranger:?}");
+    }
 }
 
 /// The rounds and the store windows on cell 3's serving duties that the watch from host round `from` to `now` shares,
