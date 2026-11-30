@@ -221,7 +221,10 @@ where
     let (recovered, kept) = keeping(cell, || {
         host::recover(
             &gate,
-            (role, host::Reached::Shared),
+            (
+                role,
+                host::Reached::of(&record, crate::failover::single_reach::execution(b"fleet")),
+            ),
             (&inputs, &peers),
             sources,
             fencer,

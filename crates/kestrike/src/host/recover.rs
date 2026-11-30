@@ -84,27 +84,18 @@ pub enum Role {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reached {
-    Shared,
-    Instance(Execution),
-    Attached(Execution),
-}
+pub struct Reached(Option<(Reach, Execution)>);
 
 impl Reached {
     pub fn of(record: &ShardRecord, execution: Execution) -> Self {
         match record.reach {
-            Reach::Shared => Self::Shared,
-            Reach::Instance => Self::Instance(execution),
-            Reach::Attached => Self::Attached(execution),
+            Reach::Shared => Self(None),
+            reach => Self(Some((reach, execution))),
         }
     }
 
     fn single(self) -> Option<(Reach, Execution)> {
-        match self {
-            Self::Shared => None,
-            Self::Instance(execution) => Some((Reach::Instance, execution)),
-            Self::Attached(execution) => Some((Reach::Attached, execution)),
-        }
+        self.0
     }
 }
 

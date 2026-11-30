@@ -22,6 +22,7 @@ use crate::failover::restart::tests::{host as owner_host, shard_record, store, v
 use crate::failover::restart::tests::{own, shard_now};
 use crate::failover::restart::{self as restart_seq, Check, Local, LocalSource};
 use crate::failover::retire::Target;
+use crate::failover::single_reach::tests::execution_bytes;
 use crate::failover::takeover::tests::{
     b_host, b_pair, c_host, c_pair, holder_of, instance_of, lineage, with_c, with_c_and_b,
 };
@@ -311,7 +312,10 @@ pub(crate) fn restarted_over<'a, S: crate::storage::store::Store>(
     let fencer = fencer_of(disk, identity.pair, arena, clock);
     recover(
         &HostGate::qualified(),
-        (Role::Restart, Reached::Shared),
+        (
+            Role::Restart,
+            Reached::of(&crate::storage::store_tests::record(), execution_bytes()),
+        ),
         (&inputs_of(identity.host), &[]),
         Sources {
             client: &mut Client::open(store, MemLog::default()).unwrap(),
@@ -356,7 +360,7 @@ pub(super) fn recovered_on<'a>(
     let fencer = fencer_of(disk, pair, arena, clock);
     recover(
         &HostGate::qualified(),
-        (role, Reached::Shared),
+        (role, Reached::of(&stored_shard(store), execution_bytes())),
         (&inputs(), &[]),
         Sources {
             client: &mut client(store),
@@ -429,6 +433,17 @@ fn fresh_driver(registry: &Control) -> (Reserving, SimControl) {
 /// The pair `role`'s owner issues as over `store`: a fresh role's is the fresh fixture's, and a restart's is the
 /// fresh fixture's when the active volume record records that pair for the owner, as a fresh tenure's enrollment
 /// leaves it (KEY-PER-ATTACH), and the restart fixture's otherwise. The read leaves the store's scheduled arms.
+pub(crate) fn stored_shard(store: &Shared) -> ShardRecord {
+    let bytes = store
+        .0
+        .borrow()
+        .current(&Key::Shard(shard()))
+        .unwrap()
+        .value
+        .clone();
+    ShardRecord::decode(&bytes).unwrap()
+}
+
 pub(crate) fn role_pair(role: Role, store: &Shared) -> crate::failover::evidence::Pair {
     let stored = |key: Key| Some(store.0.borrow().current(&key)?.value.clone());
     let fresh_owner = (stored(Key::Shard(shard())))
@@ -856,7 +871,7 @@ where
     let (mut client, recorder) = traced_client(store);
     let recovery = recover(
         &HostGate::qualified(),
-        (role, Reached::Shared),
+        (role, Reached::of(&stored_shard(store), execution_bytes())),
         (&inputs(), peers),
         Sources {
             client: &mut client,

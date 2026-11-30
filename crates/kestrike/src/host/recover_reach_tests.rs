@@ -324,3 +324,115 @@ fn a_single_reach_restart_over_a_reserving_fencer_refuses_its_statement_before_t
     assert!(matches!(fencer.release(), Release::Unconnected));
     assert_eq!(medium(&control), 0);
 }
+
+#[test]
+fn a_fence_minted_for_one_attach_admits_nothing_on_a_later_attach_of_the_same_pair() {
+    use crate::storage::device::{CommandToken, DeviceRange, Disk, DmaRange, RefusalReason};
+    let record = single(crate::failover::restart::tests::shard_record(3), instance());
+    let store = restart_store(record);
+    let device = media(MEDIA);
+    let arena = arena_with(16, 9);
+    let (first, _) = recovered(&store, (&device, true), &arena);
+    let first = tenure(first);
+    let earlier = first.authority.session().get();
+    assert_eq!(first.authority.session().target().attempts, 4);
+    drop(first);
+    for _ in 0..4 {
+        store.schedule(crate::storage::store::sim::Arm::Pass);
+    }
+    store.schedule(crate::storage::store::sim::Arm::Unavailable);
+    let (refused, control) = recovered(&store, (&device, true), &arena);
+    let Recovery::Ended(ended) = refused else {
+        panic!("a later attach whose bump returned no acknowledgment takes no tenure");
+    };
+    assert!(matches!(ended.exit, Exit::Held { .. }), "{:?}", ended.exit);
+    assert_eq!(
+        shard_now(&store).attempts,
+        4,
+        "the later attach holds no session of its own"
+    );
+    let Release::Driver(mut disk) = ended.device else {
+        panic!("the later attach's driver comes back");
+    };
+    let mut page = [0u8; 4096];
+    let memory = DmaRange::new(std::ptr::NonNull::from(&mut page).cast(), 0, 4096);
+    let range = DeviceRange::new(0, 4096).unwrap();
+    // SAFETY: the driver refuses the read before it reaches `page`, which outlives the driver.
+    let read = unsafe { disk.submit_read(CommandToken::from_raw(1), range, memory) };
+    assert_eq!(
+        read.map_err(|refusal| refusal.reason),
+        Err(RefusalReason::NotVerified),
+        "the earlier attach's fence opens nothing on the later attach"
+    );
+    assert_eq!(
+        control.refused(crate::storage::device::sim::Origin::Model),
+        1
+    );
+    drop(disk);
+    let (third, _) = recovered(&store, (&device, true), &arena);
+    let third = tenure(third);
+    assert_eq!(third.authority.session().target().attempts, 5);
+    assert!(third.authority.session().get() > earlier);
+    assert!(fenced_under(&store, third.authority.session()));
+}
+
+#[test]
+fn a_non_shared_record_reaches_no_plain_bump_through_the_dispatch_with_or_without_a_stored_binding()
+{
+    use crate::failover::records::{Execution, TenureBinding};
+    use crate::storage::store::Key;
+    let holder: Holder = *inputs().holder();
+    let ours = TenureBinding {
+        instance: holder.instance,
+        execution: execution_bytes(),
+    };
+    let earlier = TenureBinding {
+        execution: Execution::new(*b"earlier!"),
+        ..ours
+    };
+    let arena = arena_with(16, 9);
+    for reach in reaches() {
+        for stored in [None, Some(earlier)] {
+            for attempts in [3, 0] {
+                let record = ShardRecord {
+                    binding: stored,
+                    ..match attempts {
+                        0 => single(fresh_tests::shard_record(0), reach),
+                        _ => single(
+                            crate::failover::restart::tests::shard_record(attempts),
+                            reach,
+                        ),
+                    }
+                };
+                let store = match attempts {
+                    0 => fresh_store(record),
+                    _ => restart_store(record),
+                };
+                let commits = || store.0.borrow().commit_count(&Key::Shard(shard()));
+                let before = commits();
+                let device = media(MEDIA);
+                let (recovery, _) = recovered(&store, (&device, true), &arena);
+                let tenure = tenure(recovery);
+                let committed = shard_now(&store);
+                let case = format!("{reach:?} {stored:?} E = {attempts}");
+                assert_eq!(
+                    committed.binding,
+                    Some(ours),
+                    "{case}: the caller's binding"
+                );
+                assert_eq!(committed.attempts, attempts + 1, "{case}");
+                assert_eq!(
+                    tenure.authority.session().target(),
+                    crate::failover::retire::Target::of(&committed),
+                    "{case}"
+                );
+                let writes = if attempts == 0 { 2 } else { 1 };
+                assert_eq!(
+                    commits() - before,
+                    writes,
+                    "{case}: the bound bump alone moved E"
+                );
+            }
+        }
+    }
+}
