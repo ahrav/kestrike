@@ -4,11 +4,15 @@ use super::recover::{Role, role};
 use super::recover_tests::two_reads;
 use super::serve::wait;
 use super::{Exit, HostGate, Rerun};
+use crate::failover::records::Namespace;
 use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::restart::tests::{host as owner_host, shard_record, store};
 use crate::failover::takeover::tests::{b_host, c_host, holder_of, rewrite, with_c_and_b};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
-use crate::storage::store::{Client, Key};
+use crate::storage::store::{
+    Alarm, Client, Item, Key, Outcome, Regression, Store, StoreError, Unavailable, Version,
+    WatermarkLog, Write,
+};
 use crate::storage::store_tests::{client as store_client, shard};
 
 /// The requests `recorder` recorded since the last call, each as `(write, key)`.
@@ -46,17 +50,29 @@ fn waited_over(
     log: MemLog,
     host: crate::failover::records::Host,
     waiting: Role,
-    mut script: impl FnMut(u32, &AtomicBool),
+    script: impl FnMut(u32, &AtomicBool),
 ) -> Waited {
     let recorder = Recorder::new(store);
     let mut client = Client::open(recorder.clone(), log).unwrap();
+    waited_on(&recorder, &mut client, host, waiting, script)
+}
+
+/// [`waited`] over `client`, whose store requests `recorder` records; the calls are those since the recorder's last
+/// read.
+fn waited_on<S: Store, L: WatermarkLog>(
+    recorder: &Recorder,
+    client: &mut Client<S, L>,
+    host: crate::failover::records::Host,
+    waiting: Role,
+    mut script: impl FnMut(u32, &AtomicBool),
+) -> Waited {
     let stop = AtomicBool::new(false);
     let mut periods = 0;
     let exit = wait(
         &HostGate::qualified(),
         waiting,
         (shard(), &holder_of(host)),
-        &mut client,
+        client,
         &stop,
         || {
             periods += 1;
@@ -64,7 +80,7 @@ fn waited_over(
             script(periods, &stop);
         },
     );
-    let calls = keyed(&recorder);
+    let calls = keyed(recorder);
     Waited {
         exit,
         periods,
@@ -204,5 +220,100 @@ fn a_role_read_that_withdraws_the_client_ends_the_park() {
         store.0.borrow().commit_count(&Key::Shard(shard())),
         before + 1,
         "the one write is the script's"
+    );
+}
+
+/// A store whose every commit is reported one version above the version it committed at.
+struct Misreports(Recorder);
+
+impl Store for Misreports {
+    fn namespace(&self) -> Namespace {
+        self.0.namespace()
+    }
+
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.0.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        match self.0.write(key, write) {
+            Outcome::Committed(version) => {
+                Outcome::Committed(Version::new(version.get() + 1).unwrap())
+            }
+            outcome => outcome,
+        }
+    }
+}
+
+/// Bumps the shard record through `client` after `fault` ran, asserts that the bump returned `error` behind a
+/// commit and left the client withdrawn on `alarm`, and then parks over that client. The park ends
+/// `Rerun(Records)` at its first view period, and its role read issues no store request: the withdrawn client
+/// refuses it.
+fn a_committed_bump_withdraws_and_ends_the_park<S: Store>(
+    (store, recorder): (&Shared, &Recorder),
+    mut client: Client<S, MemLog>,
+    fault: impl FnOnce(),
+    (error, alarm): (StoreError, Alarm),
+) {
+    let key = Key::Shard(shard());
+    let before = store.0.borrow().commit_count(&key);
+    let read = client.read::<ShardRecord>(key).unwrap();
+    assert_eq!(client.alarm(), Alarm::Clear);
+    fault();
+    assert_eq!(client.bump(&read).map(drop), Err(error));
+    assert_eq!(
+        store.0.borrow().commit_count(&key),
+        before + 1,
+        "the store committed the bump"
+    );
+    assert_eq!(client.alarm(), alarm);
+    assert!(client.withdrawn());
+    keyed(recorder);
+    let waited = waited_on(
+        recorder,
+        &mut client,
+        owner_host(),
+        Role::Restart,
+        |_, _| {},
+    );
+    assert_eq!(waited.exit, Exit::Rerun(Rerun::Records));
+    assert_eq!(waited.periods, 1);
+    assert_eq!(waited.calls, [], "a withdrawn client issues no request");
+}
+
+/// A bump that returns `Log` committed in the store and withdrew the client on the log alarm: the watermark log
+/// refused the mark the commit raised. A process that parks over that client leaves the park at its first role
+/// read.
+#[test]
+fn a_park_over_a_client_whose_bump_returned_log_ends_at_its_first_role_read() {
+    let store = store(shard_record(0), with_c_and_b());
+    let recorder = Recorder::new(&store);
+    let log = MemLog::default();
+    let fail = log.fail.clone();
+    let client = Client::open(recorder.clone(), log).unwrap();
+    a_committed_bump_withdraws_and_ends_the_park(
+        (&store, &recorder),
+        client,
+        || fail.set(true),
+        (StoreError::Log, Alarm::Log),
+    );
+}
+
+/// A bump that returns `Regression` committed in the store and withdrew the client on the regression alarm: the
+/// store reported the commit at a version other than the one after the bump's condition. A process that parks over
+/// that client leaves the park at its first role read.
+#[test]
+fn a_park_over_a_client_whose_bump_returned_regression_ends_at_its_first_role_read() {
+    let store = store(shard_record(0), with_c_and_b());
+    let recorder = Recorder::new(&store);
+    let client = Client::open(Misreports(recorder.clone()), MemLog::default()).unwrap();
+    a_committed_bump_withdraws_and_ends_the_park(
+        (&store, &recorder),
+        client,
+        || {},
+        (
+            StoreError::Regression(Regression::Value(Key::Shard(shard()))),
+            Alarm::Regression,
+        ),
     );
 }

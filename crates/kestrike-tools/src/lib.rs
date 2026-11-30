@@ -35,6 +35,7 @@ pub mod links;
 pub mod measurement_frame;
 #[cfg(target_os = "linux")]
 pub mod natural;
+pub mod normal;
 pub mod orderings;
 pub mod ownership;
 pub mod paths;
