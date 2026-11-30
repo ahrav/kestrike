@@ -261,6 +261,10 @@ impl Ops for Inline<'_> {
 }
 
 fn inline(keys: &[u64]) -> (Vec<Sample>, Vec<&'static str>) {
+    inline_in(keys, Mode::Closed { cycle: false }, None)
+}
+
+fn inline_in(keys: &[u64], mode: Mode, until: Option<u64>) -> (Vec<Sample>, Vec<&'static str>) {
     let now = std::cell::Cell::new(1_000);
     let mut ops = Inline {
         now: &now,
@@ -273,13 +277,12 @@ fn inline(keys: &[u64]) -> (Vec<Sample>, Vec<&'static str>) {
         now.set(now.get() + 10);
         Some(now.get())
     };
-    let closed = Mode::Closed { cycle: false };
     let ended = run(
         &mut ops,
         &mut clock,
         (&rows, &CLASSES),
-        closed,
-        bounds(2, None),
+        mode,
+        bounds(2, until),
         &mut samples,
     );
     assert!(ended.is_ok());
@@ -298,6 +301,18 @@ fn an_outcome_at_start_ends_ahead_of_the_next_start_and_a_step_follows_each_pass
     assert_eq!(samples.len(), 7);
     assert_eq!(log[..4], ["start", "start", "step", "start"]);
     assert_eq!((samples[1].key, samples[1].outcome), (0, Outcome::Acked));
+
+    let (samples, log) = inline_in(&[0, 7], Mode::Closed { cycle: true }, Some(9_000));
+    assert!(samples.len() > 4);
+    for (at, word) in log[..9].iter().enumerate() {
+        assert_eq!(
+            *word == "step",
+            at % 3 == 2,
+            "a step behind each two starts: {log:?}"
+        );
+    }
+    let acked = samples.iter().position(|sample| sample.key == 0);
+    assert_eq!(acked, Some(1), "the pending fill ends at the first step");
 }
 
 #[test]
@@ -322,6 +337,31 @@ fn a_closed_miss_is_answered_by_a_fill_under_its_own_start() {
             .all(|sample| sample.intended_us == sample.start_us)
     );
     assert!(samples[1].start_us > samples[0].end_us);
+
+    let cycle = Mode::Closed { cycle: true };
+    let (ended, samples, _) = ran(&rows[..1], cycle, bounds(1, Some(1_500)), &[]);
+    assert_eq!(ended, Ok(()));
+    assert_eq!(
+        (samples[1].op, samples[1].outcome),
+        (Op::Fill, Outcome::Acked)
+    );
+    assert!(
+        samples.len() > 3
+            && samples[2..]
+                .iter()
+                .all(|sample| sample.outcome == Outcome::Hit)
+    );
+    assert!(
+        samples
+            .iter()
+            .all(|sample| sample.intended_us == sample.start_us)
+    );
+    assert!(samples.iter().all(|sample| sample.start_us < 1_500));
+
+    let far = [row(Some(u64::MAX), Op::Get, 0)];
+    let (ended, samples, _) = ran(&far, Mode::Open { begin_us: 2_000 }, bounds(1, None), &[]);
+    assert_eq!(ended, Err("a row past the clock".to_owned()));
+    assert!(samples.is_empty());
 }
 
 #[test]
