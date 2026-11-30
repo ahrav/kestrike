@@ -17,7 +17,7 @@ use super::super::profile::{
 };
 use super::checks::{IdentityPart, recorded_identity};
 use super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk, attached};
-use super::disk_tests::{Call, SCRIPT, Scripted, calls, facts};
+use super::disk_tests::{Call, SCRIPT, Scripted, calls, facts, namespace_handle};
 use super::limits::{LimitsError, NamespaceFacts};
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, NvmeBinding};
 use crate::native::{ArenaRegistration, Environment, Watchdog, registration_tests};
@@ -58,6 +58,7 @@ pub(super) fn script_controller(serial: &str, lbads: u32) {
         script.namespace_data = Some(namespace(1 << (30 - lbads), lbads));
         script.pci = Some((0x1d0f, 0x8061));
         script.facts = Some(facts());
+        script.namespace_count = 1;
         script.feature_host_id = *b"persisted-exhid!";
     });
 }
@@ -199,6 +200,7 @@ fn script_recorded(bdf: &str, live: &Recorded, sectors: u64) {
         script.namespace_data = Some(namespace);
         script.pci = Some(live.pci);
         script.facts = Some(NamespaceFacts { sectors, ..facts() });
+        script.namespace_count = 1;
         script.feature_host_id = *b"persisted-exhid!";
     });
     assert!(attached().insert(bdf.to_owned()));
@@ -298,6 +300,9 @@ enum Absent {
     OtherNamespace,
     BetweenActive,
     NoActive,
+    AboveActive,
+    AboveCount,
+    ListedAboveCount,
     Controller,
     ControllerAndNamespace,
 }
@@ -463,9 +468,27 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                 SpdkAttachError::Identity(IdentityPart::Namespace),
             ),
             (
-                "no-active-namespace",
+                "no-active-namespace-within-the-namespace-count",
                 *recorded,
                 Absent::NoActive,
+                SpdkAttachError::Identity(IdentityPart::Namespace),
+            ),
+            (
+                "inactive-id-above-the-last-active-id-within-the-namespace-count",
+                *recorded,
+                Absent::AboveActive,
+                SpdkAttachError::Identity(IdentityPart::Namespace),
+            ),
+            (
+                "unlisted-id-above-the-namespace-count",
+                *recorded,
+                Absent::AboveCount,
+                SpdkAttachError::Identity(IdentityPart::Namespace),
+            ),
+            (
+                "listed-id-above-the-namespace-count",
+                *recorded,
+                Absent::ListedAboveCount,
                 SpdkAttachError::Identity(IdentityPart::Namespace),
             ),
             (
@@ -525,21 +548,36 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
             let bdf = format!("scripted:differs-{index}-{part}");
             SCRIPT.take();
             script_recorded(&bdf, &live, 1 << 21);
-            SCRIPT.with_borrow_mut(|script| match absent {
-                Absent::Nothing => {}
-                Absent::Namespace => script.no_namespace = true,
-                Absent::OtherNamespace => script.active = Some(vec![2]),
-                Absent::BetweenActive => script.active = Some(vec![1, 3]),
-                Absent::NoActive => script.active = Some(Vec::new()),
-                Absent::Controller => script.controller = None,
-                Absent::ControllerAndNamespace => {
-                    script.controller = None;
-                    script.no_namespace = true;
+            SCRIPT.with_borrow_mut(|script| {
+                let listing = match absent {
+                    Absent::OtherNamespace => Some((vec![2], 2)),
+                    Absent::BetweenActive => Some((vec![1, 3], 3)),
+                    Absent::NoActive => Some((Vec::new(), 1)),
+                    Absent::AboveActive => Some((vec![1], 3)),
+                    Absent::AboveCount => Some((vec![1], 1)),
+                    Absent::ListedAboveCount => Some((vec![1, 2], 1)),
+                    _ => None,
+                };
+                if let Some((active, count)) = listing {
+                    script.active = Some(active);
+                    script.namespace_count = count;
+                }
+                match absent {
+                    Absent::Namespace => script.no_namespace = true,
+                    Absent::Controller => script.controller = None,
+                    Absent::ControllerAndNamespace => {
+                        script.controller = None;
+                        script.no_namespace = true;
+                    }
+                    _ => {}
                 }
             });
             let (nsid, walk) = match absent {
                 Absent::OtherNamespace | Absent::NoActive => (1, Some(1)),
-                Absent::BetweenActive => (2, Some(2)),
+                Absent::BetweenActive
+                | Absent::AboveActive
+                | Absent::AboveCount
+                | Absent::ListedAboveCount => (2, Some(2)),
                 _ => (1, None),
             };
             let refused = configure_binding(
@@ -559,9 +597,16 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                 (_, Some(steps)) => {
                     let mut order = vec![Call::ControllerData, Call::Pci];
                     order.resize(2 + steps, Call::ActiveNamespace);
+                    if matches!(absent, Absent::ListedAboveCount) {
+                        order.push(Call::Namespace);
+                    }
                     order
                 }
                 (_, None) => EARLY_DETACH[..4].to_vec(),
+            };
+            let looked_up = match walked.contains(&Call::Namespace) {
+                true => vec![nsid],
+                false => Vec::new(),
             };
             let field = matches!(
                 error,
@@ -578,6 +623,7 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                     .any(|call| order.contains(call))
                 || (field && order.contains(&Call::NamespaceData))
                 || order != [&walked[..], &[Call::Detach]].concat()
+                || SCRIPT.with_borrow(|script| script.lookups != looked_up)
                 || attached().contains(&bdf)
             {
                 wrong.push(format!(
@@ -1209,9 +1255,10 @@ fn an_ebs_write_cache_refuses_s1_and_s2_as_derive_and_leaves_the_driver_attached
     stop(disk, registration);
 }
 
+/// Setting `fr[0]` to `0x7f` preserves the identity match and makes decoding return `IdentifyMalformed::Text`.
 #[test]
 fn an_undecodable_snapshot_reads_undecodable_in_the_record_of_each_kind_s_attach() {
-    let malformed = super::super::IdentifyMalformed::SectorSize(8);
+    let malformed = super::super::IdentifyMalformed::Text;
     let derive = SupplyVerdict::Refused(SupplyRefusal::Derive(DeriveRefusal::Ineligible(
         ProfileRefusal::Malformed(malformed),
     )));
@@ -1225,15 +1272,9 @@ fn an_undecodable_snapshot_reads_undecodable_in_the_record_of_each_kind_s_attach
     let mut wrong = Vec::new();
     for (index, recorded) in RECORDED.iter().enumerate() {
         let bdf = format!("scripted:undecodable-{index}");
-        let live = Recorded {
-            fields: Fields {
-                lbads: 8,
-                ..recorded.fields
-            },
-            ..*recorded
-        };
         SCRIPT.take();
-        script_recorded(&bdf, &live, 1 << 21);
+        script_recorded(&bdf, recorded, 1 << 21);
+        SCRIPT.with_borrow_mut(|script| script.controller.as_mut().unwrap().fr[0] = 0x7f);
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
         let outcome = configure_binding(
@@ -1735,24 +1776,41 @@ fn the_s3_reading_holds_ctratt_bit_0_and_oncs_bit_5_apart_on_nvme() {
 }
 
 /// The scripted namespace takes 128 KiB commands and `CONFIG` asks for a depth of 8. A Report buffer of
-/// `64 * (registrants + 2)` bytes equals the 128 KiB limit at 2046 registrants.
+/// `64 * (registrants + 2)` bytes equals the 128 KiB limit at 2046 registrants. With `max_queue_size` 8 the derived
+/// depth is 6. With `max_transfer` 512 KiB the derived transfer is 256 KiB, which a Report buffer equals at 4094
+/// registrants.
 #[test]
 fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_the_transfer_limit()
 {
     let (ebs, nvme) = (RECORDED[0], RECORDED[1]);
+    let queue_of_8 = NamespaceFacts {
+        max_queue_size: 8,
+        ..facts()
+    };
+    let transfer_of_512_kib = NamespaceFacts {
+        max_transfer: 512 << 10,
+        ..facts()
+    };
     let mut wrong = Vec::new();
-    for (registrants, commands, fits) in [
-        (2046, 7, true),
-        (2047, 7, false),
-        (2046, 8, false),
-        (1, 2, true),
+    for (registrants, commands, injected, fits) in [
+        (2046, 7, facts(), true),
+        (2047, 7, facts(), false),
+        (2046, 8, facts(), false),
+        (1, 2, facts(), true),
+        (1, 5, queue_of_8, true),
+        (1, 6, queue_of_8, false),
+        (4094, 2, transfer_of_512_kib, true),
+        (4095, 2, transfer_of_512_kib, false),
     ] {
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
         let limits = crate::storage::ReservationLimits::new(registrants, commands, 10, 10).unwrap();
-        let bdf = format!("scripted:share-bound-nvme-{registrants}-{commands}");
+        let (queue, transfer) = (injected.max_queue_size, injected.max_transfer);
+        let case = format!("{registrants} {commands} over a queue of {queue} and {transfer} bytes");
+        let bdf = format!("scripted:share-bound-nvme-{registrants}-{commands}-{queue}");
         SCRIPT.take();
         script_recorded(&bdf, &nvme, 1 << 21);
+        SCRIPT.with_borrow_mut(|script| script.facts = Some(injected));
         let refused = configure_binding(
             &nvme.binding(&bdf, 1 << 30),
             &mut registration,
@@ -1768,11 +1826,12 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
             _ => None,
         };
         if read != Some(fits) {
-            wrong.push(format!("nvme {registrants} {commands}: {refused:?}"));
+            wrong.push(format!("nvme {case}: {refused:?}"));
         }
-        let bdf = format!("scripted:share-bound-ebs-{registrants}-{commands}");
+        let bdf = format!("scripted:share-bound-ebs-{registrants}-{commands}-{queue}");
         SCRIPT.take();
         script_recorded(&bdf, &ebs, 1 << 21);
+        SCRIPT.with_borrow_mut(|script| script.facts = Some(injected));
         let attached = configure_binding(
             &ebs.binding(&bdf, 1 << 30),
             &mut registration,
@@ -1791,7 +1850,7 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
             false => Err(SpdkAttachError::ReservationLimits),
         };
         if read != expected {
-            wrong.push(format!("ebs {registrants} {commands}: {read:?}"));
+            wrong.push(format!("ebs {case}: {read:?}"));
         }
         if let Ok(disk) = attached {
             stop(disk, registration);
@@ -1803,21 +1862,81 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
 #[test]
 fn the_scripted_lookup_answers_a_handle_for_an_inactive_id_within_the_namespace_count() {
     SCRIPT.take();
-    SCRIPT.with_borrow_mut(|script| script.active = Some(vec![2, 4]));
-    let held = |nsid| {
+    SCRIPT.with_borrow_mut(|script| {
+        script.active = Some(vec![2, 4]);
+        script.namespace_count = 6;
+    });
+    let lookup = |nsid| {
         // SAFETY: `Scripted` treats the dangling controller handle as opaque.
-        !unsafe {
+        unsafe {
             <Scripted as super::native::Native>::namespace(NonNull::dangling().as_ptr(), nsid)
         }
-        .is_null()
+        .addr()
     };
+    let handles = [0, 1, 2, 3, 4, 5, 6, 7].map(lookup);
     assert_eq!(
-        [0, 1, 2, 3, 4, 5].map(held),
-        [false, true, true, true, true, false],
-        "IDs 1 and 3 are inactive and within the count of 4"
+        handles.map(|handle| handle != 0),
+        [false, true, true, true, true, true, true, false],
+        "IDs 1, 3, 5 and 6 are inactive and within the count of 6"
     );
+    let mut distinct = handles[1..7].to_vec();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(distinct.len(), 6, "one handle for each ID: {handles:x?}");
+    assert_eq!(handles[1..7], [1, 2, 3, 4, 5, 6].map(namespace_handle));
     SCRIPT.with_borrow_mut(|script| script.no_namespace = true);
-    assert_eq!([1, 2, 4].map(held), [false; 3]);
+    assert_eq!([1, 2, 4].map(lookup), [0; 3]);
+}
+
+#[test]
+fn the_scripted_namespace_accessors_take_the_handle_of_the_last_successful_lookup_alone() {
+    use super::native::Native;
+    SCRIPT.take();
+    script_recorded("scripted:accessor-handles", &RECORDED[0], 1 << 21);
+    assert!(attached().remove("scripted:accessor-handles"));
+    SCRIPT.with_borrow_mut(|script| script.namespace_count = 2);
+    let ctrlr = NonNull::<spdk_sys::spdk_nvme_ctrlr>::dangling().as_ptr();
+    let data = |ns| {
+        // SAFETY: `Scripted` treats the namespace handle as opaque.
+        std::panic::catch_unwind(|| unsafe { Scripted::namespace_data(ns) }.is_null()).ok()
+    };
+    let facts = |ns| {
+        let mut opts = spdk_sys::spdk_nvme_io_qpair_opts::default();
+        // SAFETY: `Scripted` treats the controller and namespace handles as opaque.
+        let read = || unsafe { Scripted::namespace_facts(ctrlr, ns, &mut opts) }.sectors;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).ok()
+    };
+    let stale = std::ptr::without_provenance_mut(namespace_handle(1));
+    assert_eq!(
+        (data(stale), facts(stale)),
+        (None, None),
+        "before any lookup"
+    );
+    // SAFETY: `Scripted` treats the dangling controller handle as opaque.
+    let (first, second, beyond) = unsafe {
+        (
+            Scripted::namespace(ctrlr, 1),
+            Scripted::namespace(ctrlr, 2),
+            Scripted::namespace(ctrlr, 3),
+        )
+    };
+    assert!(beyond.is_null(), "ID 3 is above the count of 2");
+    assert_eq!(first, stale);
+    assert_eq!(
+        (data(second), facts(second)),
+        (Some(false), Some(1 << 21)),
+        "the handle of namespace 2, the last successful lookup"
+    );
+    assert_eq!(
+        (data(first), facts(first)),
+        (None, None),
+        "the handle of namespace 1, an earlier lookup"
+    );
+    assert_eq!(
+        (data(beyond), facts(beyond)),
+        (None, None),
+        "the null handle of the failed lookup"
+    );
 }
 
 #[test]
@@ -1826,7 +1945,10 @@ fn an_nvme_attach_walks_the_active_list_to_a_namespace_behind_two_others() {
     let nvme = RECORDED[1];
     SCRIPT.take();
     script_recorded(bdf, &nvme, 1 << 21);
-    SCRIPT.with_borrow_mut(|script| script.active = Some(vec![1, 2, 4]));
+    SCRIPT.with_borrow_mut(|script| {
+        script.active = Some(vec![1, 2, 4]);
+        script.namespace_count = 4;
+    });
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let refused = configure_binding(
@@ -1859,6 +1981,11 @@ fn an_nvme_attach_walks_the_active_list_to_a_namespace_behind_two_others() {
         "one walk call for each of the IDs 1, 2 and 4, then the lookup"
     );
     assert_eq!(SCRIPT.with_borrow(|script| script.lookups.clone()), [4]);
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.handles[6]),
+        namespace_handle(4),
+        "the namespace data is read through the handle the lookup of namespace 4 answered"
+    );
     assert!(!attached().contains(bdf));
 }
 
@@ -1868,7 +1995,10 @@ fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
     let ebs = RECORDED[0];
     SCRIPT.take();
     script_recorded(bdf, &ebs, 1 << 21);
-    SCRIPT.with_borrow_mut(|script| script.active = Some(vec![1, 2]));
+    SCRIPT.with_borrow_mut(|script| {
+        script.active = Some(vec![1, 2]);
+        script.namespace_count = 2;
+    });
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let disk = configure_binding(
@@ -1896,6 +2026,11 @@ fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
         SCRIPT.with_borrow(|script| script.lookups.clone()),
         [2],
         "the lookup names the recorded namespace"
+    );
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.handles[5]),
+        namespace_handle(2),
+        "the namespace data is read through the handle the lookup of namespace 2 answered"
     );
     assert_eq!(disk.acceptance().identity().nsid, 2);
     assert_eq!(disk.attach_facts().unwrap().identity.nsid, 2);
