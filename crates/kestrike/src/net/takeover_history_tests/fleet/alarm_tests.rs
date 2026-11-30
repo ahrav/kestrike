@@ -893,10 +893,11 @@ fn the_reconciler_read_scenarios_fire_the_reconciler_store_rows_and_their_contro
 }
 
 /// The quorum-loss witnesses bind to H4's outage. The run's `quorum-unreachable` run of s2 starts while H4 is down,
-/// and H5's recovery of s2 became active after H4's return. The report altered so that every such run of s2 starts
-/// at H4's return reads the blocker witness `Unrun`, and the report altered so that H5's recovery of s2 became
-/// active one round before H4's return reads the takeover witness `Unrun`, with the alarm rows and the takeover log
-/// unchanged.
+/// and H5's recovery of s2 became active after H4's return: it counts more than `QUORUM_DOWN_ROUNDS` rounds from the
+/// crash. The report altered so that every such run of s2 starts at H4's return reads the blocker witness `Unrun`,
+/// and the report altered so that H5's recovery of s2 counts `QUORUM_DOWN_ROUNDS` rounds, the count of a session
+/// that read active in H4's last outage turn, reads the takeover witness `Unrun`, with the alarm rows and the
+/// takeover log unchanged.
 #[test]
 fn the_quorum_loss_witnesses_read_unrun_outside_h4s_outage() {
     let report = run_shared(&Config::quorum_loss(1)).expect("a run that ends");
@@ -934,8 +935,8 @@ fn the_quorum_loss_witnesses_read_unrun_outside_h4s_outage() {
     let taken = (recoveries.iter_mut()).filter(|recovery| Some(recovery.host) == standby);
     let mut altered = 0;
     for recovery in taken {
-        assert!(recovery.rounds >= hosts::QUORUM_DOWN_ROUNDS, "{recovery:?}");
-        recovery.rounds = hosts::QUORUM_DOWN_ROUNDS - 1;
+        assert!(recovery.rounds > hosts::QUORUM_DOWN_ROUNDS, "{recovery:?}");
+        recovery.rounds = hosts::QUORUM_DOWN_ROUNDS;
         altered += 1;
     }
     assert_eq!(altered, 1, "H5's one recovery of s2");
@@ -987,9 +988,10 @@ fn the_quorum_loss_blocker_witness_reads_unrun_unless_s2_alone_entered_quorum_un
 }
 
 /// The quorum-loss takeover witness judges the takeover's own recovery, H5's first recovery of s2. Control: the
-/// report altered so that this recovery became active one round before H4's return, followed by a later recovery of
-/// s2 by H5 that counts `QUORUM_DOWN_ROUNDS` rounds after a crash, reads the takeover witness `Unrun`, with the
-/// takeover log unchanged. The later recovery alone, appended to the unaltered report, leaves the verdict `Pass`.
+/// report altered so that this recovery counts `QUORUM_DOWN_ROUNDS` rounds, as a session that read active in H4's
+/// last outage turn does, followed by a later recovery of s2 by H5 that counts more than `QUORUM_DOWN_ROUNDS` rounds
+/// after a crash, reads the takeover witness `Unrun`, with the takeover log unchanged. The later recovery alone,
+/// appended to the unaltered report, leaves the verdict `Pass`.
 #[test]
 fn control_an_early_takeover_with_a_later_recovery_of_h5_fails_the_quorum_loss_takeover_witness() {
     let report = run_shared(&Config::quorum_loss(1)).expect("a run that ends");
@@ -999,16 +1001,72 @@ fn control_an_early_takeover_with_a_later_recovery_of_h5_fails_the_quorum_loss_t
     let taken = (recoveries.iter()).position(|recovery| Some(recovery.host) == standby);
     let taken = taken.expect("H5's recovery of s2");
     let later = recoveries[taken];
-    assert!(later.after_crash && later.rounds >= hosts::QUORUM_DOWN_ROUNDS);
+    assert!(later.after_crash && later.rounds > hosts::QUORUM_DOWN_ROUNDS);
     let mut restarted = report.clone();
     restarted.shards[hosts::QUORUM_CELL].recoveries.push(later);
     assert_eq!(hosts::expected(&restarted), Verdict::Pass);
     let mut early = restarted;
-    early.shards[hosts::QUORUM_CELL].recoveries[taken].rounds = hosts::QUORUM_DOWN_ROUNDS - 1;
+    early.shards[hosts::QUORUM_CELL].recoveries[taken].rounds = hosts::QUORUM_DOWN_ROUNDS;
     assert_eq!(
         hosts::expected(&early),
         Verdict::Unrun("witness takeovers missing")
     );
+}
+
+/// The quorum-loss takeover witness reads H5's first recovery of s2 as the takeover's only when H5's takeover of s2
+/// is logged, the recovery follows a crash, and the report dates H4's outage: H0's crash and H4's fired in one
+/// round. Controls, each with H5's recovery and its count of rounds unchanged: the report with H5's takeover of s2
+/// logged as refused, and the report whose recovery follows no crash, each read the takeover witness `Unrun`; the
+/// report in which H0's crash fired a round after H4's dates no outage, so neither witness is reached.
+#[test]
+fn the_quorum_loss_takeover_witness_reads_unrun_without_its_takeover_its_crash_or_a_dated_outage() {
+    let report = run_shared(&Config::quorum_loss(1)).expect("a run that ends");
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    let reached = |report: &Report| -> Vec<(bool, &'static str)> {
+        let named = [hosts::QUORUM_UNREACHABLE, hosts::TAKEOVERS];
+        let mut situations = hosts::situations(report);
+        situations.retain(|(_, witness)| named.contains(witness));
+        situations
+    };
+    let both = |blocked, taken| {
+        vec![
+            (blocked, hosts::QUORUM_UNREACHABLE),
+            (taken, hosts::TAKEOVERS),
+        ]
+    };
+    assert_eq!(reached(&report), both(true, true));
+    let s2 = hosts::QUORUM_CELL as u32 + 1;
+    let standby = report.evidence.histories[hosts::QUORUM_CELL].1[0].standby;
+    let standby = standby.expect("s2's standby");
+    let recoveries = &report.shards[hosts::QUORUM_CELL].recoveries;
+    let taken = (recoveries.iter()).position(|recovery| recovery.host == standby);
+    let taken = taken.expect("H5's recovery of s2");
+    assert!(recoveries[taken].after_crash, "{:?}", recoveries[taken]);
+
+    let mut refused = report.clone();
+    let attempts = refused.hosts.takeovers.iter_mut();
+    let logged = attempts.filter(|attempt| (attempt.shard, attempt.host) == (s2, standby.get()));
+    let mut altered = 0;
+    for attempt in logged.filter(|attempt| attempt.refused.is_none()) {
+        attempt.refused = Some("TakeOver".to_owned());
+        altered += 1;
+    }
+    assert_eq!(altered, 1, "H5's one takeover of s2");
+    assert_eq!(reached(&refused), both(true, false));
+
+    let mut uncrashed = report.clone();
+    uncrashed.shards[hosts::QUORUM_CELL].recoveries[taken].after_crash = false;
+    assert_eq!(reached(&uncrashed), both(true, false));
+    assert_eq!(
+        hosts::expected(&uncrashed),
+        Verdict::Unrun(hosts::TAKEOVERS)
+    );
+
+    let mut undated = report.clone();
+    let down = undated.hosts.fired[1].expect("H4's crash");
+    assert_eq!(undated.hosts.fired[0], Some(down));
+    undated.hosts.fired[0] = Some(down + 1);
+    assert_eq!(reached(&undated), both(false, false));
 }
 
 /// The report's digest covers the alarm log: an edit of one sealed byte, of one record's receive time, of either

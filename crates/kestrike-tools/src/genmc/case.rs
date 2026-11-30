@@ -16,7 +16,7 @@ use super::refusal::{
     Code, Error, Refusal, lines, listed, lookup, member, open_file, openable, read_error,
     read_json, replaced, single, string, strings, tool_failure,
 };
-use crate::classes::{SPACE, compiled};
+use crate::classes::{NONSPACE, SPACE, compiled};
 use crate::json::{Integer, Text, Value};
 use crate::orderings::sources::{Unsited, check_site};
 use crate::ownership::status;
@@ -24,8 +24,6 @@ use crate::paths::{confined, plain, pure_bytes};
 use crate::python::{DIGIT, decimal, equal, less, repr, str_of};
 
 const EXPECTED: &str = "verification/genmc/expected.json";
-
-const NONSPACE: &str = r"[^\s\x1c-\x1f]";
 
 static ABORTS: LazyLock<Regex> = LazyLock::new(|| {
     compiled(

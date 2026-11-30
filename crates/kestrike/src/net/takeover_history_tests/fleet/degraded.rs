@@ -214,8 +214,11 @@ impl Tick {
     }
 
     /// The first key on which the tick sent more reads or writes than [`Tick::allowed`], with what it sent on the
-    /// key summed over its rows; `Err` when the plan holds a step with no footprint.
+    /// key summed over its rows; `Err` when the plan holds a step with no footprint, whatever the tick sent.
     pub(crate) fn over(&self) -> Result<Option<(Key, Sent)>, ()> {
+        if (self.steps.iter()).any(|(kind, _)| kind.footprint().is_none()) {
+            return Err(());
+        }
         for (key, _) in &self.sent {
             let (reads, writes) = self.allowed(key).ok_or(())?;
             let rows = self.sent.iter().filter(|(of, _)| of == key);
