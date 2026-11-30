@@ -14,6 +14,7 @@ const BLOCK: u128 = 4096;
 const PERCENT: u128 = 100;
 const SPLIT_MAX: usize = 63;
 const SPAN_PARTS: u128 = 1024;
+const UNALIGNED_NOTICE: &str = "fio: bs_unaligned may not work with raw io\n";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {
@@ -91,12 +92,10 @@ pub fn fit(workload: &Workload) -> Result<(), Refusal> {
         )));
     }
     let first = kept[0].0;
-    let smallest = kept.iter().map(|share| share.0).min().unwrap_or(BLOCK);
-    let floor = usize::from(kept.iter().any(|share| share.0 % smallest != 0));
-    if kept.len() + floor > SPLIT_MAX {
+    if kept.len() > SPLIT_MAX {
         return Err(Refusal::Unfit(format!(
             "sizes: the split takes {} entries where fio holds {SPLIT_MAX} without a notice",
-            kept.len() + floor
+            kept.len()
         )));
     }
     if kept.iter().all(|share| share.0 == first) && span % first != 0 {
@@ -120,14 +119,9 @@ pub fn jobs(workload: &Workload) -> Vec<Job> {
     let split = split(workload);
     let smallest = split.iter().map(|share| share.0).min().unwrap_or(BLOCK);
     let aligned = split.iter().all(|share| share.0 % smallest == 0);
-    let floor = (!aligned).then(|| format!("{BLOCK}/0"));
-    let bssplit = floor
-        .into_iter()
-        .chain(
-            split
-                .iter()
-                .map(|(size, percent)| format!("{size}/{percent}")),
-        )
+    let bssplit = split
+        .iter()
+        .map(|(size, percent)| format!("{size}/{percent}"))
         .collect::<Vec<String>>()
         .join(":");
     let rate = u128::from(workload.requests_per_second());
@@ -184,6 +178,9 @@ pub fn jobs(workload: &Workload) -> Vec<Job> {
             options.push(("norandommap", "1".to_owned()));
         }
         options.push(("bssplit", bssplit.clone()));
+        if !aligned {
+            options.push(("bs_unaligned", "1".to_owned()));
+        }
         options.extend(rate.map(|rate| ("rate", byte_rate(&split, rate).to_string())));
         options.push(("iodepth", depth.clone()));
         options
@@ -309,6 +306,12 @@ fn one_device(name: &str) -> bool {
 }
 
 pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
+    let unaligned = jobs(workload)
+        .iter()
+        .filter(|job| job.options.iter().any(|(key, _)| *key == "bs_unaligned"))
+        .count();
+    let notices = UNALIGNED_NOTICE.repeat(unaligned);
+    let output = output.strip_prefix(notices.as_bytes()).unwrap_or(output);
     let root = reader::parse(output).map_err(Refusal::Unreadable)?;
     let Value::Object(root) = &root else {
         return Err(Refusal::Shape("output".to_owned()));

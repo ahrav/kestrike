@@ -207,23 +207,70 @@ fn a_workload_whose_jobs_cannot_run_as_stated_is_refused_by_both_words() {
     assert_eq!(fit(&weights(&sizes(63, 8192), &ones(63))), Ok(()));
     let full = unfit(&weights(&sizes(64, 8192), &ones(64)));
     assert!(full.contains("takes 64 entries"), "{full}");
-    let floored = format!("8192, {}", sizes(63, 12288));
-    let floored = unfit(&weights(&floored, &ones(64)));
-    assert!(floored.contains("takes 65 entries"), "{floored}");
+    let unaligned = format!("8192, {}", sizes(62, 12288));
+    assert_eq!(fit(&weights(&unaligned, &ones(63))), Ok(()));
 }
 
 #[test]
-fn a_split_whose_sizes_are_no_multiples_of_the_smallest_starts_with_a_block_of_no_share() {
-    let find = |workload: &Workload| {
+fn a_split_whose_sizes_are_no_multiples_of_the_smallest_holds_no_entry_of_no_share_and_reads_unaligned()
+ {
+    let options = |workload: &Workload| {
         let jobs = jobs(workload);
-        let read = jobs.iter().find(|job| job.name() == "read").expect("read");
-        let option = read.options().iter().find(|(key, _)| *key == "bssplit");
-        option.expect("a split").1.clone()
+        let named = ["read", "write", "read-rate", "write-rate"];
+        let split: Vec<(String, Option<String>)> = named
+            .iter()
+            .map(|name| {
+                let job = jobs
+                    .iter()
+                    .find(|job| job.name() == *name)
+                    .expect("the job");
+                let value = |key: &str| {
+                    let found = job.options().iter().find(|(option, _)| *option == key);
+                    found.map(|(_, value)| value.clone())
+                };
+                (value("bssplit").expect("a split"), value("bs_unaligned"))
+            })
+            .collect();
+        split
     };
+    let mixed = weights("8192, 15743, 241011, 8076", "1, 1, 1, 1");
+    for (split, unaligned) in options(&mixed) {
+        assert_eq!(split, "8192/25:16384/25:241664/25:8192/25");
+        assert!(
+            split.split(':').all(|entry| !entry.ends_with("/0")),
+            "{split}"
+        );
+        assert_eq!(unaligned.as_deref(), Some("1"));
+    }
+    let text = job_file(&mixed).expect("the mixed workload fits");
+    assert_eq!(text.matches("bs_unaligned=1\n").count(), 4);
+    assert!(!text.contains("/0:") && !text.contains("/0\n"));
+    for (split, unaligned) in options(&weights("8192, 16384", "1, 1")) {
+        assert_eq!(split, "8192/50:16384/50");
+        assert_eq!(unaligned, None);
+    }
+}
+
+#[test]
+fn one_unaligned_notice_a_split_section_ahead_of_the_json_is_read_only_where_the_job_file_sets_bs_unaligned() {
+    let notice = "fio: bs_unaligned may not work with raw io\n";
+    let noted = |count: usize| format!("{}{OUTPUT}", notice.repeat(count));
+    assert!(matches!(refused(&noted(1)), Refusal::Unreadable(_)));
     let mixed = weights("8192, 12288", "1, 1");
-    assert_eq!(find(&mixed), "4096/0:8192/50:12288/50");
-    let multiples = weights("8192, 16384", "1, 1");
-    assert_eq!(find(&multiples), "8192/50:16384/50");
+    let derived = |output: &str| judge(&mixed, output.as_bytes());
+    let plain = derived(OUTPUT);
+    assert!(!matches!(derived(&noted(4)), Err(Refusal::Unreadable(_))));
+    assert_eq!(derived(&noted(4)), plain);
+    for count in [1, 2, 3, 5, 8] {
+        assert!(
+            matches!(derived(&noted(count)), Err(Refusal::Unreadable(_))),
+            "{count} notices"
+        );
+    }
+    let behind = format!("{{{notice}{}", &OUTPUT[1..]);
+    assert!(matches!(derived(&behind), Err(Refusal::Unreadable(_))));
+    let other = format!("fio: another notice\n{OUTPUT}");
+    assert!(matches!(derived(&other), Err(Refusal::Unreadable(_))));
 }
 
 #[test]
