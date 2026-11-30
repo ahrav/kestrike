@@ -589,7 +589,7 @@ fn a_region_no_argument_can_carry_is_no_reply_where_a_plain_region_s_limit_is_re
             describe_under(&contract, &clock, Vec::new(), &mut record, &wide, None);
         if refused {
             assert!(
-                matches!(answer, Err(Failure::Refused(_))),
+                matches!(answer, Err(Failure::Overflow(_))),
                 "{point:#x}: {answer:?}"
             );
         } else {
@@ -934,7 +934,7 @@ fn the_target_check_ends_on_a_signal_a_clock_error_or_a_limit_refusal() {
         &wide,
         None,
     );
-    assert!(matches!(answer, Err(Failure::Refused(_))), "{answer:?}");
+    assert!(matches!(answer, Err(Failure::Overflow(_))), "{answer:?}");
     assert_eq!(calls, 0, "a limit past the call's range makes no describe");
 }
 

@@ -19,6 +19,7 @@ use super::{Definitions, ENDING, Failed, Failure, Half, Links, Source, Started, 
 use crate::environ::Environ;
 use crate::json::Value;
 use crate::paths::tests::Scratch;
+use crate::restart::{Start, started_again};
 use crate::text::Text;
 
 /// The stand-in's first lines.
@@ -1084,10 +1085,12 @@ fn the_close_refuses_bytes_past_the_last_answer() {
 }
 
 const SIGCHLD_ROLE: &str = "KESTRIKE_LINKS_SIGCHLD_ROLE";
+const SIGCHLD_STARTED: &str = "KESTRIKE_LINKS_SIGCHLD_STARTED";
 
 #[test]
 fn a_start_under_an_auto_reaped_sigchld_is_refused_before_any_child() {
-    if let Some(role) = std::env::var_os(SIGCHLD_ROLE) {
+    if started_again(SIGCHLD_STARTED).is_some() {
+        let role = std::env::var_os(SIGCHLD_ROLE).expect("the role is given a mode");
         let (mode, dir) = role.as_bytes().split_at(
             role.as_bytes()
                 .iter()
@@ -1128,24 +1131,25 @@ fn a_start_under_an_auto_reaped_sigchld_is_refused_before_any_child() {
         let stand = Stand::new("links-sigchld", ANSWERS, &[LOADED]);
         let mut role = std::ffi::OsString::from(format!("{mode}:"));
         role.push(&stand.scratch.0);
-        let output = std::process::Command::new(
-            std::env::current_exe().expect("the test executable"),
-        )
-        .args([
-            "links::tests::a_start_under_an_auto_reaped_sigchld_is_refused_before_any_child",
-            "--exact",
-            "--test-threads=1",
-            "-q",
-        ])
-        .env(SIGCHLD_ROLE, role)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("the role runs");
+        let mut command =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"));
+        command
+            .args([
+                "links::tests::a_start_under_an_auto_reaped_sigchld_is_refused_before_any_child",
+                "--exact",
+                "--test-threads=1",
+                "-q",
+            ])
+            .env(SIGCHLD_ROLE, role)
+            .stdin(std::process::Stdio::null());
+        let started = Start::of(&mut command, SIGCHLD_STARTED);
+        let output = command.output().expect("the role runs");
         assert!(
             output.status.success(),
             "{mode}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        started.expect_taken();
         assert!(
             stand.scratch.0.join(format!("ran.{mode}")).exists(),
             "{mode}: the role ran"
@@ -1156,6 +1160,17 @@ fn a_start_under_an_auto_reaped_sigchld_is_refused_before_any_child() {
             "{mode}: whether a child started"
         );
     }
+}
+
+#[test]
+fn the_sigchld_role_runs_only_with_the_token_of_its_start() {
+    crate::restart::runs_its_own_rows(
+        module_path!(),
+        "a_start_under_an_auto_reaped_sigchld_is_refused_before_any_child",
+        SIGCHLD_STARTED,
+        &[SIGCHLD_ROLE],
+        3,
+    );
 }
 
 /// `state` is field 3 of `/proc/<pid>/stat`, or `None` where no process has that id.
@@ -1235,4 +1250,37 @@ fn an_inheritable_standard_error_above_two_stays_out_of_the_child() {
     assert!(numbers.contains(&kept.as_str()), "{listed}");
     assert!(!numbers.contains(&given.as_str()), "{listed}");
     drop(reader);
+}
+
+/// The path rule refuses an empty path, which normalizes to `.`, and passes `.` itself, which a
+/// pure POSIX path keeps as its own normal form.
+#[test]
+fn the_anchor_path_rule_refuses_the_empty_path_and_passes_one_dot() {
+    let spelled = |path: &str| super::anchor::spelled(&Text::from(path));
+    assert!(!spelled(""));
+    assert!(spelled("."));
+    assert!(spelled("crates/planted/item.rs"));
+    for path in [
+        "./x", "x//y", "x/", "x/./y", "x/.", "/x", "//x", "x/../y", "..",
+    ] {
+        assert!(!spelled(path), "{path}");
+    }
+}
+
+#[test]
+fn the_places_of_a_quote_overlap_reach_the_last_code_point_and_stop_at_a_longer_quote() {
+    let points = |text: &str| text.chars().map(u32::from).collect::<Vec<u32>>();
+    let places = |code: &str, quote: &str| {
+        let code = points(code);
+        super::anchor::places(&code, &code, &points(quote))
+    };
+    assert_eq!(places("aaa", "aa"), [0, 1]);
+    assert_eq!(places("xya", "a"), [2]);
+    assert_eq!(places("ab", "abc"), Vec::<usize>::new());
+    let (code, masked) = (points("say(\"ok\")"), points("say(\"   )"));
+    assert_eq!(
+        super::anchor::places(&code, &masked, &points("ok")),
+        Vec::<usize>::new()
+    );
+    assert_eq!(super::anchor::places(&code, &masked, &points("\"ok")), [4]);
 }

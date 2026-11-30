@@ -24,10 +24,11 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::bind::{Mappings, OwnerLock};
+use crate::bind::{Mappings, NvmeBinding, OwnerLock};
 use crate::failover::records::{Ancestry, Host, Namespace, ShardRecord, VolumeId};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::Session;
+use crate::storage::device::attaches_kind;
 use crate::storage::store::{
     Client, FileLog, ITEM_LIMIT, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable,
     Version, Watermark, WatermarkLog, Write,
@@ -272,6 +273,18 @@ fn store_dir(lock: &OwnerLock) -> Result<(PathBuf, u32), String> {
     Ok((dir, owner))
 }
 
+/// `session` obtains the run's session for `nvme.volume` from the store under `lock`. The kind check runs
+/// before the store directory is created and before any store file is opened.
+pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Session, String> {
+    if !attaches_kind(nvme.kind) {
+        return Err(format!(
+            "the mappings record kind {}, which the driver does not attach",
+            nvme.kind
+        ));
+    }
+    volume_session(lock, &nvme.volume)
+}
+
 /// The session of this run on `volume`, from the store in the state directory `lock` holds. The first run
 /// creates shard 1 at `g = 1`, `E = 0` with an empty watermark; every run bumps `E` from the value it reads. The
 /// lock keeps other processes off the store, and the exclusive borrow keeps a second call in this process from
@@ -284,7 +297,7 @@ fn store_dir(lock: &OwnerLock) -> Result<(PathBuf, u32), String> {
 /// record is; a watermark or record that does not load; a mappings volume ID that does not parse, or a shard
 /// record naming another volume or another host as owner; a shard record the codec refuses, as one of another format
 /// version is; a refused or unknown store result; an exhausted session.
-pub(super) fn session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String> {
+fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String> {
     let (dir, owner) = store_dir(lock)?;
     let store = LocalStore {
         dir: dir.clone(),
@@ -392,13 +405,12 @@ pub(crate) fn recorded_tenure_authority(
 
 #[cfg(test)]
 fn tenure_session(lock: &mut OwnerLock) -> Session {
-    let volume = lock
+    let nvme = lock
         .mappings()
         .unwrap()
         .nvme
-        .expect("the mappings record a volume")
-        .volume;
-    session(lock, &volume).unwrap()
+        .expect("the mappings record a volume");
+    session(lock, &nvme).unwrap()
 }
 
 #[cfg(test)]

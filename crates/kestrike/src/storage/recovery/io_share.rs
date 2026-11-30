@@ -159,13 +159,16 @@ impl IoShare {
             IoClass::Suffix if NO_RESERVE.with(std::cell::Cell::get) => self.bulk,
             IoClass::Suffix => self.suffix,
         };
+        let held = (self.held).saturating_add(u128::from(bytes) * u128::from(self.interval));
         #[cfg(test)]
         let room = if IGNORE.with(std::cell::Cell::get) {
+            if held > room {
+                BYPASSED.with(|bypassed| bypassed.set(true));
+            }
             u128::MAX
         } else {
             room
         };
-        let held = (self.held).saturating_add(u128::from(bytes) * u128::from(self.interval));
         let fits = held <= room;
         if fits {
             self.held = held;
@@ -215,6 +218,9 @@ impl IoShare {
 thread_local! {
     /// A planted defect: every charge fits.
     pub(crate) static IGNORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the armed [`IGNORE`] admitted a charge above its room on this thread since a test last cleared the
+    /// flag. The first such charge is one the limiter refuses unarmed: the bucket held the same bytes until it.
+    pub(crate) static BYPASSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A planted defect: suffix blocks take bulk room alone, with no reserve.
     pub(crate) static NO_RESERVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

@@ -317,6 +317,10 @@ const fn atomic_floor(kind: DeviceKind) -> Option<u64> {
     }
 }
 
+pub(crate) fn attaches_kind(kind: DeviceKind) -> bool {
+    mechanisms(kind).iter().all(Option::is_some)
+}
+
 fn observe<T>(
     decoded: Result<&IdentifyFacts, IdentifyMalformed>,
     read: impl FnOnce(&IdentifyFacts) -> T,
@@ -395,15 +399,16 @@ impl DeviceAcceptance {
             atomic_floor(kind).is_some_and(|floor| unit_bytes < floor)
         });
         let refusal = derived.err();
-        let verdict = |supply: Supply| match row[supply.index()] {
-            None => SupplyVerdict::Refused(SupplyRefusal::NoMechanism),
-            Some(mechanism) if assumed(kind) && supply != Supply::Ownership => {
-                SupplyVerdict::Accepted(mechanism)
+        let verdict = |supply: Supply| {
+            let assumed = assumed(kind) && supply != Supply::Ownership;
+            let mechanism = row[supply.index()].filter(|&mechanism| {
+                assumed || !(below_floor && mechanism == Mechanism::IdentifyAtomicUnit)
+            });
+            match mechanism {
+                None => SupplyVerdict::Refused(SupplyRefusal::NoMechanism),
+                Some(mechanism) if assumed => SupplyVerdict::Accepted(mechanism),
+                Some(mechanism) => mechanism.judge(refusal),
             }
-            Some(Mechanism::IdentifyAtomicUnit) if below_floor => {
-                SupplyVerdict::Refused(SupplyRefusal::NoMechanism)
-            }
-            Some(mechanism) => mechanism.judge(refusal),
         };
         let decoded = facts.identify.decoded();
         Self {
@@ -479,7 +484,8 @@ impl DeviceAcceptance {
     /// floor.
     pub fn unsupplied(&self) -> bool {
         self.verdicts()
-            .contains(&SupplyVerdict::Refused(SupplyRefusal::NoMechanism))
+            .iter()
+            .any(|verdict| matches!(verdict, SupplyVerdict::Refused(SupplyRefusal::NoMechanism)))
     }
 
     pub fn accepted(&self) -> bool {

@@ -2875,6 +2875,113 @@ fn a_lost_slot_host_whose_pair_key_refuses_its_end_keeps_its_attach_and_is_repla
     clean(&cell);
 }
 
+/// Runs the loop until shard 1's slot host holds a live, enrolled attach while the record names no standby, the
+/// tick before its designation, and returns that host.
+fn enrolled_slot_host(cell: &mut Cell) -> Host {
+    cell.run_until(40, |cell| {
+        let held = cell.volume(1);
+        let second = hosts_of(&held).get(1).copied();
+        second.is_some_and(|host| held.enrolled(host).is_some())
+    });
+    let enrolled = hosts_of(&cell.volume(1))[1];
+    assert_eq!(cell.shard(1).standby, None);
+    assert_eq!(slot_host(cell), enrolled);
+    enrolled
+}
+
+/// Ticks the loop until shard 1's record names a standby, 60 ticks at most, and returns the steps it planned and
+/// their outcomes.
+fn until_designated(cell: &mut Cell) -> (Vec<Step>, Vec<Outcome>) {
+    let (mut planned, mut seen) = (Vec::new(), Vec::new());
+    for _ in 0..60 {
+        let (survey, outcomes) = cell.tick();
+        planned.extend(survey.plan.steps);
+        seen.extend(outcomes);
+        if cell.shard(1).standby.is_some() {
+            break;
+        }
+    }
+    (planned, seen)
+}
+
+fn enrolls(step: &Step, of: Host) -> bool {
+    match *step {
+        Step::RecordAttach { host, .. }
+        | Step::Attach { host, .. }
+        | Step::Designate { host, .. } => host == of,
+        _ => false,
+    }
+}
+
+/// A draining slot host whose recorded pair is under a key other than its entry's and no spent key, which a retained
+/// record can hold (KEY-PER-ATTACH), takes no designation: its attach takes no end and stays live, the reservation
+/// moves its slot as it does for a lost host, and the loop designates the slot's new host.
+#[test]
+fn a_draining_slot_host_whose_pair_key_refuses_its_end_is_not_designated_and_its_slot_moves() {
+    let mut cell = Cell::new(6, 1);
+    let drained = enrolled_slot_host(&mut cell);
+    plant_volume(&cell, 1, |held| {
+        let attach = held.live(drained).unwrap();
+        let recorded = held.pairs.iter_mut().find(|pair| pair.attach == attach);
+        let older = crate::failover::evidence_tests::pair(drained.get() as u8, 3, 7).key;
+        assert_ne!(Some(older), attachment_key(attach));
+        recorded.unwrap().pair.key = older;
+    });
+    cell.drain(drained);
+    let (planned, seen) = until_designated(&mut cell);
+    let standby = cell.shard(1).standby;
+    assert!(standby.is_some_and(|named| named != drained), "{seen:?}");
+    let step = planned.iter().find(|step| enrolls(step, drained));
+    assert_eq!(step, None, "a step enrolls the draining host");
+    let end = Step::End {
+        shard: shard(1),
+        host: drained,
+    };
+    assert!(!planned.contains(&end), "{planned:?}");
+    assert!(cell.volume(1).enrolled(drained).is_some());
+    assert_eq!(Some(slot_host(&cell)), standby);
+    clean(&cell);
+}
+
+/// A draining slot host whose live entry binds no instance, which a retained format-2 record can hold, takes no
+/// designation: the reservation moves its slot, the new host's attach record binds the entry in the same write, and
+/// the loop then ends the drained host's attach and designates the slot's new host.
+#[test]
+fn a_draining_slot_host_whose_entry_binds_no_instance_yields_its_slot_and_is_ended_once_bound() {
+    let mut cell = Cell::new(6, 1);
+    let drained = enrolled_slot_host(&mut cell);
+    plant_volume(&cell, 1, |held| {
+        let attach = held.live(drained).unwrap();
+        let entry = held.events.iter_mut().find(|event| event.seq == attach);
+        entry.unwrap().instance = None;
+    });
+    cell.drain(drained);
+    let (planned, seen) = until_designated(&mut cell);
+    let standby = cell.shard(1).standby;
+    assert!(standby.is_some_and(|named| named != drained), "{seen:?}");
+    let step = planned.iter().find(|step| enrolls(step, drained));
+    assert_eq!(step, None, "a step enrolls the draining host");
+    let end = Step::End {
+        shard: shard(1),
+        host: drained,
+    };
+    let mut seen = seen;
+    for _ in 0..40 {
+        if cell.volume(1).ended(drained) {
+            break;
+        }
+        seen.extend(cell.tick().1);
+    }
+    let ended = seen.iter().find(|outcome| outcome.step == end);
+    assert_eq!(
+        ended.and_then(|outcome| outcome.reclaim),
+        Some(Reclaim::Ended)
+    );
+    assert!(cell.volume(1).ended(drained));
+    assert_eq!(Some(slot_host(&cell)), standby);
+    clean(&cell);
+}
+
 #[test]
 fn a_shard_that_leaves_the_directory_keeps_its_detach_time_for_the_settle_time() {
     for lingers in [false, true] {

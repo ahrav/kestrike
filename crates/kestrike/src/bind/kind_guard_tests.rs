@@ -22,7 +22,7 @@ const KIND: &str = "DeviceKind";
 
 /// `workspace` caches one snapshot per test process, pairing each `.rs` file under `crates/*/src` with its
 /// workspace-relative path and contents.
-fn workspace() -> &'static [(String, String)] {
+pub(crate) fn workspace() -> &'static [(String, String)] {
     static FILES: OnceLock<Vec<(String, String)>> = OnceLock::new();
     FILES.get_or_init(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -41,7 +41,7 @@ fn workspace() -> &'static [(String, String)] {
     })
 }
 
-fn test_source(path: &str) -> bool {
+pub(crate) fn test_source(path: &str) -> bool {
     let mut parts = path.rsplit('/');
     let name = parts.next().unwrap_or_default();
     name == "tests.rs" || name.ends_with("_tests.rs") || parts.any(|dir| dir.ends_with("_tests"))
@@ -114,6 +114,10 @@ fn a_planted_device_kind_under_index_fails_the_check_by_name_and_passes_under_a_
         "crates/kestrike/src/bin/kestrike-bind.rs.planted.rs",
         "crates/kestrike/src/bin/kestrike-bind-planted.rs",
         "crates/kestrike-tools/src/planted_kind.rs",
+        "crates/kestrike/src/index/contests.rs",
+        "crates/kestrike/src/index/tests_planted.rs",
+        "crates/kestrike/src/index/planted_tests.rs.rs",
+        "crates/kestrike/src/index/protests/kind.rs",
     ] {
         assert_eq!(
             planted(unlisted, text),

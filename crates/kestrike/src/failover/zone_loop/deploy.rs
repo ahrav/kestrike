@@ -27,12 +27,21 @@
 //! - TRANSFER-HOLDS-RECORDS: [`held`] names each shard whose unreleased transfer's record still names the outgoing
 //!   owner at the admitted tenure. `ZoneLoop::survey` hands those shards to the plan, which gives each no
 //!   reservation, designation, release or attach start and charges its start to none of the tick's admission
-//!   budgets (TRANSFER-HOLD in `zone_loop::plan`). [`withhold`] drops a designation that would pair an owner host
-//!   and a standby host that each hold an unreleased action or report an exit in progress or an active roll, unless
-//!   the owner reads lost, so a fresh takeover's designation goes ahead. When a shard's owner is lost and its named
-//!   standby is absent, lost, or holds a live attach of the active volume with no enrolled pair, [`need_of`] returns
-//!   [`Need::Fresh`] and [`held`] leaves the shard out, so the fresh takeover's steps go ahead while the action stays
-//!   in flight.
+//!   budgets (TRANSFER-HOLD in `zone_loop::plan`). [`withhold`] applies the gate's APART rule to the survey's
+//!   designations. It reads a host in flight by each form [`Gate::flight`] counts: the host holds an unreleased
+//!   action, reports an exit in progress or an active roll, or holds a slot of the installed wave
+//!   ([`Gate::slotted`]). It drops a designation for a shard whose owner host is in flight when the designated host
+//!   is in flight too or is the target of another owner's unreleased transfer. A designation for an owner that reads
+//!   lost goes ahead, so a fresh takeover's designation does. When a shard's owner is lost and its named standby is
+//!   absent, lost, or holds a live attach of the active volume with no enrolled pair, [`need_of`] returns
+//!   [`Need::Fresh`] and [`held`] leaves the shard out, so the fresh takeover's steps go ahead while the action
+//!   stays in flight.
+//! - HOLD-DUE: the plan latches a replacing shard's correlated hold as a `Replace` step of the tick whose survey
+//!   read the shard `Replacing` with no blocker (`plan::hold_due`), and the phase runs after that step over the
+//!   same survey. `ZoneLoop::gate_view` gives such a shard [`Blocker::CorrelatedHold`], so the gate halts
+//!   [`Reason::ReplacementHeld`] on the tick the hold comes due, as it does on the tick a loss with no receipt reads
+//!   held, and that tick's phase admits and sends nothing. The view reads the survey's evidence of the hold, not
+//!   the latch's write.
 //! - READ-ONLY: the phase reads the survey and the reports through shared borrows, and the request it hands to the
 //!   sink is its one effect.
 
@@ -42,6 +51,7 @@ use std::num::NonZeroU32;
 use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::report::HostReport;
+use crate::failover::rollout::grade::target;
 use crate::failover::rollout::{
     Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, Observation as View, Reason,
     RebuildError, ShardFact, State, TickOutcome,
@@ -52,8 +62,9 @@ use crate::failover::zone_loop::actuate::records;
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{Observation, ZoneView};
-use crate::failover::zone_loop::plan::{Plan, Step, Survey, need_of};
+use crate::failover::zone_loop::plan::{Plan, Step, Survey, hold_due, need_of};
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
+use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Alarm, Store, WatermarkLog};
 
@@ -297,6 +308,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         deploy.last = Some(outcome);
     }
 
+    /// The gate's view of the tick: the hosts the directory has not retired, each shard with the survey's state and
+    /// blocker, and the zone inputs. A shard the survey read `Replacing` whose records meet `plan::hold_due` carries
+    /// the correlated hold this tick's plan latches (HOLD-DUE).
     fn gate_view<'a>(
         &self,
         survey: &'a Survey,
@@ -331,11 +345,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     let standby = records.record.standby;
                     standby.is_some_and(|standby| records.active.enrolled(standby).is_some())
                 });
+                let latching = matches!(row.state, ShardState::Replacing { .. })
+                    && records.is_some_and(hold_due);
                 Some(ShardFact {
                     shard: seen.shard,
                     record: records.map(|records| &records.record),
                     state: row.state,
-                    blocker: row.blocker,
+                    blocker: match latching {
+                        true => Some(Blocker::CorrelatedHold),
+                        false => row.blocker,
+                    },
                     enrolled,
                 })
             })
@@ -421,7 +440,10 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeS
         .collect()
 }
 
-/// Drops each designation that would pair an owner host and a standby host in flight, unless the owner reads lost.
+/// Drops each designation that would pair an owner host in flight with a standby host that is in flight or is the
+/// target of another owner's unreleased transfer, unless the owner reads lost. A host is in flight while it holds an
+/// unreleased action, its report shows an exit in progress or an active roll, or it holds a slot of the installed
+/// wave ([`Gate::slotted`]).
 pub(super) fn withhold(deploy: Option<&Deploy>, observation: &Observation, plan: &mut Plan) {
     let (Some(deploy), Ok(view)) = (deploy, observation.zone.as_ref()) else {
         return;
@@ -437,14 +459,35 @@ pub(super) fn withhold(deploy: Option<&Deploy>, observation: &Observation, plan:
                 .is_some_and(crate::failover::rollout::grade::exiting)
         })
         .map(|host| host.entry.host);
+    let owned = |host| {
+        (view.shards.iter())
+            .filter_map(|seen| seen.records.as_ref().ok()?.as_ref())
+            .map(|records| &records.record)
+            .filter(move |record| record.owner == host)
+    };
+    let slotted = (view.hosts.iter())
+        .map(|host| &host.entry)
+        .filter(|entry| (deploy.gate).slotted(entry.host, entry.placement.color, owned(entry.host)))
+        .map(|entry| entry.host);
     let flying: BTreeSet<_> = (deploy.gate.unreleased().map(|action| action.host))
         .chain(exiting)
+        .chain(slotted)
         .collect();
+    // The target of an unreleased transfer runs that shard's warm takeover, so the gate refuses it as the standby of
+    // another owner in flight. A shard of the transfer's own host takes the designation: the gate admits that pair,
+    // and the transfer's request waits for a standby of every shard its host owns.
+    let taking = |host, owner| {
+        (deploy.gate.unreleased())
+            .any(|action| action.host != owner && target(action) == Some(host))
+    };
     let paired = |step: &Step| match *step {
         Step::Designate { shard, host, .. } => {
             let owner = records(view, shard).map(|records| records.record.owner);
-            flying.contains(&host)
-                && owner.is_some_and(|owner| flying.contains(&owner) && !lost(owner))
+            owner.is_some_and(|owner| {
+                (flying.contains(&host) || taking(host, owner))
+                    && flying.contains(&owner)
+                    && !lost(owner)
+            })
         }
         _ => false,
     };

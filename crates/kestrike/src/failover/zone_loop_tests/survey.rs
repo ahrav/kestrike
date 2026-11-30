@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::failover::loss::Health;
 use crate::failover::loss::tests::receipt;
-use crate::failover::reconcile::{Reconciler, StandbyGate};
+use crate::failover::reconcile::{Reconciler, StandbyGate, end_ready};
 use crate::failover::records::{
     ERA, EventKind, Host, Record, RecordedPair, ShardRecord, VolumeId, VolumeRecord, VolumeState,
     attachment_key,
@@ -286,6 +286,7 @@ fn plan_at(
     let context = Context {
         bounds,
         now_us,
+        tick: 1,
         warming,
         starts,
         exposure: &exposure,
@@ -314,6 +315,7 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[u32]) -> Plan {
     let context = Context {
         bounds,
         now_us: START,
+        tick: 1,
         warming: false,
         starts: &BTreeMap::new(),
         exposure: &exposure,
@@ -445,6 +447,51 @@ fn the_plan_is_identical_under_any_host_order() {
     zone.hosts.reverse();
     zone.shards.reverse();
     assert_eq!(plan_with(&forward, &bounds), plan_with(&reversed, &bounds));
+}
+
+/// The standby credit of HEADROOM reads a shard's record under any order of the view's shards. Host 12 holds the
+/// census entry of shard 2, which its report lists in the standby role on shard 2's active volume, and has one
+/// attachment slot free. The credit leaves that slot to shard 1: to its reservation, and to the attach of its created
+/// replacement volume when host 12 owns the shard. Each plan is the same with the view's shards reversed.
+#[test]
+fn a_standby_credit_is_identical_under_any_shard_order() {
+    let credited = |owner: u64| {
+        let mut scene = Scene::new(vec![
+            records(1, owner, None, volume_record()),
+            records(2, OWNER, Some(12), volume_record()),
+        ]);
+        scene
+            .listing
+            .hosts
+            .retain(|entry| [OWNER, 12].contains(&entry.host.get()));
+        scene.census = census_of(&[(scene.shards[1].record, 12)]);
+        let mut report = report_of(host(12), Gauge::known(1, 2), Gauge::known(0, 2));
+        let mut standby =
+            super::observe::entry(volume(2).as_str(), 2, record().generation.get(), 1);
+        standby.role = Some(crate::failover::report::RecordedRole::Standby);
+        report.entries.push(standby);
+        scene.reports.insert(12, report);
+        scene
+    };
+    let bounds = bounds_with(|config| config.enroll_inflight_max = 64);
+    let both = |scene: &Scene| {
+        let forward = scene.observation();
+        let mut reversed = forward.clone();
+        reversed.zone.as_mut().unwrap().shards.reverse();
+        (plan_with(&forward, &bounds), plan_with(&reversed, &bounds))
+    };
+    let (forward, reversed) = both(&credited(OWNER));
+    assert_eq!(reserves(&forward), [(1, 12)], "the reservation's slot");
+    assert_eq!(forward, reversed, "the reservation");
+    let mut replaced = credited(12);
+    created_receipt(&mut replaced.shards[0]);
+    let (forward, reversed) = both(&replaced);
+    assert_eq!(
+        replace_host(&forward, 1),
+        Some(Some(host(12))),
+        "the replacement's slot"
+    );
+    assert_eq!(forward, reversed, "the replacement");
 }
 
 #[test]
@@ -657,6 +704,7 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
         let context = Context {
             bounds: &bounds,
             now_us,
+            tick,
             warming: false,
             starts: &starts,
             exposure: &exposure,
@@ -1474,6 +1522,7 @@ fn new_reservations_order_by_need_then_exposure_then_owner_then_shard() {
     let context = Context {
         bounds: &bounds,
         now_us: START,
+        tick: 1,
         warming: false,
         starts: &starts,
         exposure: &exposure,
@@ -2138,6 +2187,7 @@ fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_sta
         let context = Context {
             bounds: &bounds,
             now_us: START,
+            tick: 1,
             warming: false,
             starts: &BTreeMap::new(),
             exposure: &exposure,
@@ -3563,6 +3613,122 @@ fn a_slot_host_ended_or_ending_holds_no_in_flight_unit() {
     assert!(moved.len() == 1 && moved[0].1 != 16, "{:?}", ending.steps);
 }
 
+/// Shard 1 under `standby`, its census slot naming host 16 at the record's target, where host 16 holds a live,
+/// enrolled attach `end_ready` refuses: its entry binds no instance, or with `bound` it binds one and its pair is under
+/// a key other than the entry's and no spent key.
+fn unendable_slot_scene(standby: Option<u64>, bound: bool) -> Scene {
+    let mut active = VolumeRecord {
+        volume: volume(1),
+        ..lineage(&[(host(16), c_pair())])
+    };
+    if bound {
+        bind(&mut active, 16);
+        let seq = active.live(host(16)).unwrap();
+        assert_ne!(Some(c_pair().key), attachment_key(seq));
+        let pinned = active.pairs.iter_mut().find(|pair| pair.attach == seq);
+        pinned.unwrap().pair.key = c_pair().key;
+    }
+    let mut scene = Scene::new(vec![records(1, OWNER, standby, active)]);
+    scene.census = census_of(&[(shard_record(1, OWNER, None), 16)]);
+    scene
+}
+
+fn drain(scene: &mut Scene, number: u64) {
+    let at = (scene.listing.hosts.iter()).position(|entry| entry.host == host(number));
+    scene.listing.hosts[at.unwrap()].state = DirectoryState::Draining;
+}
+
+/// A draining slot host the record names in no role takes no enrollment step. Where the plan cannot end its live
+/// attach, the host has failed for its slot as a lost host has: the slot holds no in-flight unit and the plan reserves
+/// it for another host, or for the live named standby alone, with no end of the attach. The same attach leaves an
+/// active host its slot and its designation.
+#[test]
+fn a_draining_slot_host_whose_attach_takes_no_end_yields_its_slot_and_takes_no_step() {
+    for bound in [false, true] {
+        let mut scene = unendable_slot_scene(None, bound);
+        let designate = Step::Designate {
+            shard: shard(1),
+            host: host(16),
+            target: Target::of(&scene.shards[0].record),
+        };
+        let active = scene.plan();
+        assert_eq!(active.steps, [designate], "an active slot host, {bound}");
+        assert_eq!(active.inflight, 1);
+        drain(&mut scene, 16);
+        let plan = scene.plan();
+        let moved = reserves(&plan);
+        assert!(moved.len() == 1 && moved[0].1 != 16, "{:?}", plan.steps);
+        assert_eq!(plan.steps.len(), 1, "{bound}: {:?}", plan.steps);
+        assert_eq!(plan.inflight, 0);
+
+        let mut displaced = unendable_slot_scene(Some(13), bound);
+        drain(&mut displaced, 16);
+        let plan = displaced.plan();
+        assert_eq!(reserves(&plan), [(1, 13)], "{bound}: {:?}", plan.steps);
+        assert_eq!(plan.steps.len(), 1, "{bound}: {:?}", plan.steps);
+        assert!(plan.shards[0].protected);
+
+        let mut stale = unendable_slot_scene(None, bound);
+        stale.shards[0].record.attempts = 2;
+        drain(&mut stale, 16);
+        let plan = stale.plan();
+        let moved = reserves(&plan);
+        assert!(moved.len() == 1 && moved[0].1 != 16, "{:?}", plan.steps);
+        assert_eq!(plan.steps.len(), 1, "{bound}: {:?}", plan.steps);
+    }
+}
+
+/// A draining slot host whose live entry binds no instance and holds no enrolled pair takes no attach request, and
+/// its slot moves to another host. An active host takes the request for the same entry.
+#[test]
+fn a_draining_slot_host_whose_unbound_entry_holds_no_pair_takes_no_attach_request() {
+    let mut scene = unendable_slot_scene(None, false);
+    let active = &mut scene.shards[0].active;
+    active.pairs.retain(|pair| pair.host != host(16));
+    assert_eq!(end_ready(active, host(16)), None);
+    let attach = Step::Attach {
+        shard: shard(1),
+        host: host(16),
+        target: Target::of(&scene.shards[0].record),
+    };
+    let plan = scene.plan();
+    assert_eq!(plan.steps, [attach], "an active slot host");
+    drain(&mut scene, 16);
+    let plan = scene.plan();
+    let moved = reserves(&plan);
+    assert!(moved.len() == 1 && moved[0].1 != 16, "{:?}", plan.steps);
+    assert_eq!(plan.steps.len(), 1, "{:?}", plan.steps);
+    assert_eq!(plan.inflight, 0);
+}
+
+/// A draining host the record names standby keeps its census slot and its role whatever its attach: with a live
+/// entry that binds no instance and holds no enrolled pair, the plan requests its attach and reserves no other
+/// host; with no live attach, the slot moves.
+#[test]
+fn a_draining_named_standby_keeps_the_slot_of_an_attach_that_takes_no_end() {
+    let mut scene = Scene::new(vec![reattached(1, OWNER, 16)]);
+    assert_eq!(end_ready(&scene.shards[0].active, host(16)), None);
+    scene.census = census_of(&[(scene.shards[0].record, 16)]);
+    drain(&mut scene, 16);
+    let attach = Step::Attach {
+        shard: shard(1),
+        host: host(16),
+        target: Target::of(&scene.shards[0].record),
+    };
+    let plan = scene.plan();
+    assert_eq!(plan.steps, [attach]);
+    assert_eq!(plan.inflight, 1);
+
+    let active = &mut scene.shards[0].active;
+    let seq = active.live(host(16)).unwrap();
+    let event = active.events.iter_mut().find(|event| event.seq == seq);
+    event.unwrap().kind = EventKind::Gone;
+    let plan = scene.plan();
+    let moved = reserves(&plan);
+    assert!(moved.len() == 1 && moved[0].1 != 16, "{:?}", plan.steps);
+    assert_eq!(plan.inflight, 0);
+}
+
 #[test]
 fn the_state_precedence_takes_the_first_state_that_holds() {
     let counts = core::cell::RefCell::new(Vec::new());
@@ -4951,7 +5117,8 @@ fn a_held_slot_on_a_volume_that_admits_no_reservation_reads_closed() {
 
 /// DIRECTORY-SCOPE: the in-flight count and the loss judgement cover the directory's shards. Beside four census
 /// entries of shards outside the view, each naming a live host, a listed shard starts its enrollment, records its
-/// attach and gets its lost-volume decision.
+/// attach and gets its lost-volume decision. The one step the plan adds for the four entries is the tick's release
+/// of one of them.
 #[test]
 fn census_slots_of_shards_outside_the_view_hold_no_in_flight_unit() {
     let outside: Vec<_> = (6..=9)
@@ -4974,10 +5141,128 @@ fn census_slots_of_shards_outside_the_view_hold_no_in_flight_unit() {
     let plan = reserved.plan();
     assert_eq!(plan.inflight, 1);
     assert!(
-        matches!(plan.steps[..], [Step::RecordAttach { .. }]),
+        matches!(
+            plan.steps[..],
+            [Step::RecordAttach { .. }, Step::Release { .. }]
+        ),
         "{:?}",
         plan.steps
     );
+    assert_eq!(releases(&plan), [7]);
+}
+
+/// The plan of `scene` at `START` on the survey of tick number `tick`.
+fn plan_on_tick(scene: &Scene, tick: u64) -> Plan {
+    let (bounds, exposure) = (bounds_with(|_| {}), Exposure::default());
+    let context = Context {
+        bounds: &bounds,
+        now_us: START,
+        tick,
+        warming: false,
+        starts: &BTreeMap::new(),
+        exposure: &exposure,
+        stuck: &BTreeSet::new(),
+        overdue: &BTreeSet::new(),
+        withheld: &BTreeSet::new(),
+    };
+    plan(&scene.observation(), &context)
+}
+
+/// The census entries of shards 6, 7 and 8, which no scene lists, naming hosts 16, 17 and 18 at each record's target.
+fn outside_slots() -> Vec<(ShardRecord, u64)> {
+    (6..=8)
+        .map(|n| (shard_record(n, OWNER, None), 10 + u64::from(n)))
+        .collect()
+}
+
+/// DIRECTORY-SCOPE: the release of a census entry outside the view is the plan's last step and carries the entry as
+/// the census holds it. Shard 1 reserves a standby and shard 2 replaces its lost volume; the release of shard 6's
+/// entry follows both.
+#[test]
+fn the_release_of_a_census_entry_outside_the_view_is_the_plans_last_step() {
+    let mut scene = Scene::standby_needs(2);
+    scene.shards[1].judgement.health = Some(Health::Lost);
+    let outside = shard_record(6, OWNER, None);
+    scene.census = census_of(&[(outside, 16)]);
+    let plan = plan_on_tick(&scene, 1);
+    let release = Step::Release {
+        shard: shard(6),
+        host: host(16),
+        target: Target::of(&outside),
+    };
+    assert!(
+        matches!(
+            plan.steps[..],
+            [Step::Reserve { .. }, Step::Replace { .. }, last] if last == release
+        ),
+        "{:?}",
+        plan.steps
+    );
+}
+
+/// The shard, host and target of each `Release` the plan of `scene` holds on the survey of tick number `tick`.
+fn asked(scene: &Scene, tick: u64) -> Vec<(u32, Host, Target)> {
+    let release = |step: &Step| match *step {
+        Step::Release {
+            shard,
+            host,
+            target,
+        } => Some((shard.get(), host, target)),
+        _ => None,
+    };
+    let steps = plan_on_tick(scene, tick).steps;
+    steps.iter().filter_map(release).collect()
+}
+
+/// DIRECTORY-SCOPE: a plan holds one release for the census entries outside the view, however many there are, so a
+/// tick spends at most one write on them.
+#[test]
+fn a_plan_holds_one_release_for_the_census_entries_outside_the_view() {
+    let mut scene = Scene::standby_needs(1);
+    scene.census = census_of(&outside_slots());
+    for tick in 1..=6 {
+        assert_eq!(asked(&scene, tick).len(), 1, "tick {tick}");
+    }
+}
+
+/// DIRECTORY-SCOPE: the census entries outside the view take turns by the tick number. Of three entries in shard
+/// order, tick `t` asks for entry `t % 3` with its own host and target, so three ticks in a row ask for each.
+#[test]
+fn the_census_entries_outside_the_view_take_turns_by_the_tick_number() {
+    let mut scene = Scene::standby_needs(1);
+    let slots = outside_slots();
+    scene.census = census_of(&slots);
+    for (tick, at) in [(1, 1), (2, 2), (3, 0), (4, 1), (5, 2), (6, 0)] {
+        let (record, named) = slots[at];
+        let turn = (record.shard.get(), host(named), Target::of(&record));
+        let asked = asked(&scene, tick);
+        assert!(asked.contains(&turn), "tick {tick}: {asked:?}");
+    }
+}
+
+/// DIRECTORY-SCOPE: a listed shard's census entry takes no turn. Shard 1's entry is its in-flight reservation and
+/// shard 2's names its standby; the plan judges both by their records and releases neither. With shard 6's entry
+/// beside them, every tick asks for shard 6's release and no other.
+#[test]
+fn a_listed_shards_census_entry_takes_no_turn_among_the_entries_outside_the_view() {
+    let mut scene = Scene::new(vec![
+        records(1, OWNER, None, volume_record()),
+        records(2, OWNER, Some(13), volume_record()),
+    ]);
+    let listed = [(scene.shards[0].record, 12), (scene.shards[1].record, 13)];
+    scene.census = census_of(&listed);
+    for tick in 1..=4 {
+        assert!(
+            releases(&plan_on_tick(&scene, tick)).is_empty(),
+            "tick {tick}"
+        );
+    }
+    let mut slots = listed.to_vec();
+    slots.push((shard_record(6, OWNER, None), 16));
+    scene.census = census_of(&slots);
+    for tick in 1..=4 {
+        assert_eq!(releases(&plan_on_tick(&scene, tick)), [6], "tick {tick}");
+    }
 }
 
 #[test]
@@ -5085,6 +5370,7 @@ fn a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair() {
         let context = Context {
             bounds: &bounds,
             now_us: START,
+            tick: 1,
             warming: false,
             starts: &BTreeMap::new(),
             exposure: &exposure,
@@ -6783,6 +7069,7 @@ fn an_unenrolled_named_standby_without_a_census_entry_is_the_only_host_its_shard
     let context = Context {
         bounds: &bounds,
         now_us: START,
+        tick: 1,
         warming: false,
         starts: &BTreeMap::new(),
         exposure: &exposure,
@@ -6860,6 +7147,7 @@ fn plan_stuck(scene: &Scene, stuck: &BTreeSet<(VolumeId, u32)>) -> Plan {
     let context = Context {
         bounds: &bounds,
         now_us: START,
+        tick: 1,
         warming: false,
         starts: &BTreeMap::new(),
         exposure: &exposure,
@@ -6900,26 +7188,21 @@ fn a_named_standby_whose_unenrolled_entry_is_stuck_reserves_the_failed_slot_host
 #[test]
 fn a_draining_named_standby_reserves_the_failed_slot_hosts_entry() {
     let mut scene = displaced_from_a_lost_slot_host();
-    let draining = scene
-        .listing
-        .hosts
-        .iter_mut()
-        .find(|entry| entry.host == host(13));
-    draining.unwrap().state = DirectoryState::Draining;
+    drain(&mut scene, 13);
     let plan = scene.plan();
     assert_eq!(reserves(&plan), [(1, 13)], "{:?}", plan.shards);
-    // Control: host 13 holds the shard's census entry at a stale target and the record names no standby, so
-    // `choose` reads 13 as the fixed entry host and only the record's naming decides whether a draining host passes.
+    // Control: host 13 holds the shard's census entry at a stale target and the record names no standby. Its live
+    // entry binds no instance, so the plan ends no attach of it: the record's naming alone kept its entry, and
+    // without it the draining host yields the entry to another host.
     let mut other = scene;
     other.shards[0].record.standby = None;
     other.shards[0].record.attempts = 2;
     other.census = census_of(&[(shard_record(1, OWNER, None), 13)]);
+    assert_eq!(end_ready(&other.shards[0].active, host(13)), None);
     let plan = other.plan();
-    assert!(reserves(&plan).is_empty(), "{:?}", plan.steps);
-    assert_eq!(
-        state_of(&plan, 1),
-        (ShardState::NoCandidate, Some(Blocker::NoEligibleHost))
-    );
+    let moved = reserves(&plan);
+    assert!(moved.len() == 1 && moved[0].1 != 13, "{:?}", plan.steps);
+    assert_eq!(plan.steps.len(), 1, "{:?}", plan.steps);
 }
 
 /// Standby 13 is named by shards 1 and 2 and reclaims both entries in one plan: each reclaim turns a role it holds
