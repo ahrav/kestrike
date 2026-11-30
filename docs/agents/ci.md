@@ -1700,7 +1700,10 @@ held descriptor keeps its mount ID allocated through the listing read.
 A detached mount has no genuine record in the listing, which normally
 leads to an unlisted refusal. The text parser cannot distinguish a
 record-shaped continuation from a genuine mount record where a filesystem
-supplies an unescaped line feed. An early FUSE or ID-mapped refusal stops
+supplies an unescaped line feed. Where the held mount has been detached and
+such a continuation carries its id, the walk passes that mount; planting the
+text takes the right to mount a filesystem that prints raw strings (CIFS,
+9p, AFS) in the pusher's mount namespace. An early FUSE or ID-mapped refusal stops
 the walk before it opens another entry. An absent mount in the early listing
 leaves the decision to the final read, which governs all passes and any mount
 refusal still pending. A server can observe and delay lookups before its
