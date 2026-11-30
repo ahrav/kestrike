@@ -1243,7 +1243,7 @@ class SelectTests(unittest.TestCase):
 
     def test_the_cell_commands_rows_take_the_class_cell_privileged(self):
         cell = [row for row in REGISTRY["rows"] if "::hardware_tests::cell::" in row["id"]]
-        self.assertEqual(sorted((row["cfg"], row["id"].rsplit("::", 1)[-1]) for row in cell), [("miri", "measure"), ("ordinary", "measure")])
+        self.assertEqual(sorted(((row["cfg"], row["id"].rsplit("::", 1)[-1]) for row in cell), key=lambda pair: (pair[1], pair[0])), [(cfg, case) for case in ("check", "fill", "measure", "owner", "start", "stop") for cfg in ("miri", "ordinary")])
         self.assertEqual({row["class"] for row in cell}, {"cell-privileged"})
         self.assertIn("cell-privileged", select_tests.CLASSES)
         self.assertEqual(self.with_registry(self.registry(lambda rows: None))[0], 0)

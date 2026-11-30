@@ -289,6 +289,30 @@ fn finished(inputs: &Inputs, ended: Ended) -> i32 {
     ended.exit
 }
 
+pub(crate) fn settled(
+    inputs: &Base,
+    serial: &str,
+    binder: &Binder<SysfsKernel>,
+    limit_us: u64,
+) -> Released {
+    let bound = fs::symlink_metadata(mappings_path(&inputs.state)).is_ok();
+    let freed = if bound {
+        (binder.release(&[])).map_err(|error| format!("release: {error}"))
+    } else {
+        Ok(())
+    };
+    match kernel_read(&inputs.device, serial, limit_us) {
+        Ok(read) => Released {
+            release: Ok(()),
+            kernel_read: Some(read),
+        },
+        Err(error) => Released {
+            release: Err(freed.err().unwrap_or(error)),
+            kernel_read: None,
+        },
+    }
+}
+
 pub(crate) struct Checked {
     pub(crate) inputs: Inputs,
     pub(crate) workload: Workload,

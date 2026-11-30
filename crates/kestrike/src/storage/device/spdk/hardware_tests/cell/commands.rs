@@ -1,0 +1,452 @@
+use std::path::Path;
+use std::time::Duration;
+
+use super::super::AbortOnUnwind;
+use super::channel::{Call, Remote};
+use super::device::{Spdk, authorities, bound, finish, no_iommu_allowed};
+use super::exercise::{
+    Exercise, Scene, USAGE, clean, end_record, last_start, open_record, opening, record_name,
+    serial_held, serve, start_record, started,
+};
+use super::inputs::{Base, Reader};
+use super::ledger::{Book, Ledger};
+use super::measure::{bind, clock_us, held, rooted, settled, tagged};
+use super::owner::{OpenRecord, Opened, Refused, Shape, Storages, open};
+use super::pattern::Pattern;
+use super::record::Released;
+use super::rules::Opening;
+use super::state;
+use super::units::{Systemd, Units, awaited, ended, run_words, stop_exit, unit_name};
+use crate::bind::{Binder, Host, SysfsKernel, WcManifest};
+use crate::net::serving::Serving;
+use crate::storage::os::clock_ticks;
+use crate::storage::owner_fixture::TestPlatform;
+
+const ORDINAL: &str = "ORDINAL";
+const PASSED: [&str; 10] = [
+    "RUN",
+    "CYCLE",
+    "DEVICE",
+    "BYTES",
+    "STATE",
+    "LIMIT_S",
+    "WC_MANIFEST",
+    "WORKLOAD",
+    "SEED",
+    "KEYS",
+];
+
+type Var<'v> = &'v dyn Fn(&str) -> Option<String>;
+
+fn usage(why: &str) -> i32 {
+    eprintln!("cell: {why}\n{USAGE}");
+    2
+}
+
+fn failed(why: &str) -> i32 {
+    eprintln!("cell: {why}");
+    1
+}
+
+fn limit_us(base: &Base) -> Option<u64> {
+    clock_us()?.checked_add(base.limit_s.checked_mul(1_000_000)?)
+}
+
+fn binder(base: &Base) -> Binder<SysfsKernel> {
+    Binder {
+        host: Host::system(),
+        kernel: SysfsKernel,
+        state_dir: base.state.clone(),
+    }
+}
+
+fn released(base: &Base, serial: &str, limit_us: u64) -> bool {
+    let Released {
+        release,
+        kernel_read,
+    } = settled(base, serial, &binder(base), limit_us);
+    if let Err(error) = &release {
+        eprintln!("cell: {error}");
+    }
+    let read = kernel_read.unwrap_or_else(|| "Unopened".to_owned());
+    tagged(
+        "RELEASE",
+        &serde_json::json!({"kernel_read": read}).to_string(),
+    );
+    release.is_ok()
+}
+
+fn refusal(code: &str) -> OpenRecord {
+    OpenRecord {
+        open: Opened::Refused,
+        reason_code: code.to_owned(),
+        generation: None,
+        session: None,
+        owner_file: false,
+        fallback: false,
+    }
+}
+
+fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> bool {
+    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let noted = |record: &OpenRecord| {
+        let line = open_record(base, ordinal, record);
+        state::publish(dir, &record_name("open", ordinal), line.as_bytes()).is_ok()
+    };
+    let (mut lock, env) = match bound(dir) {
+        Ok(bound) => bound,
+        Err(Refused { code }) => {
+            noted(&refusal(&code));
+            return false;
+        }
+    };
+    let authorities = authorities(&mut lock, 2);
+    let arena = shape.arena(TestPlatform::linux());
+    let guard = AbortOnUnwind;
+    let mut rig = Spdk {
+        lock: &lock,
+        env: &env,
+        arena: &arena,
+        registration: None,
+        authorities,
+        serial: serial.to_owned(),
+        bytes: shape.bytes,
+        unstopped: false,
+    };
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, dir, shape, &storages);
+    let served = match (tenure, noted(&record)) {
+        (Some(tenure), true) => serve(
+            &mut rig,
+            dir,
+            (shape, exercise.seed),
+            (&base.run, base.cycle),
+            tenure,
+            Serving::requested,
+            clock_us,
+        )
+        .map_err(|cut| eprintln!("cell: {}", cut.what))
+        .is_ok(),
+        (Some(tenure), false) => {
+            let _ = super::owner::stop(&mut rig, tenure);
+            false
+        }
+        (None, _) => false,
+    };
+    let idle = rig.registration.is_none() && !rig.unstopped;
+    drop(rig);
+    drop(guard);
+    if !idle {
+        std::mem::forget((env, arena, lock));
+        return false;
+    }
+    if let Err(error) = finish(env, arena) {
+        eprintln!("cell: {error}");
+        std::mem::forget(lock);
+        return false;
+    }
+    drop(lock);
+    let freed = binder(base)
+        .release(&[])
+        .map_err(|error| eprintln!("cell: release: {error}"));
+    served && freed.is_ok()
+}
+
+fn owner_command(var: Var<'_>) -> i32 {
+    let read = Exercise::read(var).and_then(|exercise| {
+        let ordinal = Reader(var).number(ORDINAL)?;
+        let (_, shape) = exercise.loaded()?;
+        let serial = serial_held(&exercise.base.state, &exercise.base)?;
+        started(&exercise.base.state, ordinal, &exercise.base)?;
+        Ok((exercise, ordinal, shape, serial))
+    });
+    let (exercise, ordinal, shape, serial) = match read {
+        Ok(read) => read,
+        Err(reason) => return usage(&reason),
+    };
+    let serving = Serving::start(Duration::MAX);
+    let status = i32::from(!tenure(&exercise, ordinal, &serial, &shape));
+    let line = end_record(ordinal, status);
+    let dir = &exercise.base.state;
+    let published = state::publish(dir, &record_name("end", ordinal), line.as_bytes());
+    drop(serving);
+    match published {
+        Ok(()) => status,
+        Err(_) => 1,
+    }
+}
+
+fn start_command(var: Var<'_>) -> i32 {
+    let first = clock_us();
+    let read = Exercise::read(var).and_then(|exercise| {
+        exercise.loaded()?;
+        let limit = limit_us(&exercise.base).ok_or("the clock")?;
+        Ok((exercise, first.ok_or("the clock")?, limit))
+    });
+    let (exercise, first, limit) = match read {
+        Ok(read) => read,
+        Err(reason) => return usage(&reason),
+    };
+    let (base, dir, host) = (
+        &exercise.base,
+        exercise.base.state.as_path(),
+        Host::system(),
+    );
+    let device = match held(base, &host) {
+        Ok(device) => device,
+        Err(reason) => return usage(&reason),
+    };
+    let mut units = Systemd {
+        clock: clock_us,
+        limit_us: limit,
+    };
+    match units.active(&super::units::prefix(base)) {
+        Ok(live) if live.is_empty() => {}
+        Ok(live) => return usage(&format!("the unit {} is still active", live.join(" "))),
+        Err(error) => return usage(&error),
+    }
+    let manifest = match WcManifest::read(&base.wc_manifest) {
+        Ok(manifest) => manifest,
+        Err(error) => return usage(&format!("KESTRIKE_CELL_WC_MANIFEST: {error:?}")),
+    };
+    let (Ok(last), Some((_, boot))) = (last_start(dir), host.instance_and_boot()) else {
+        return usage("the state directory or the host's boot id is unreadable");
+    };
+    let Some(ordinal) = last.checked_add(1) else {
+        return usage("the cycle's starts are past u64");
+    };
+    let micros = |clock| clock_ticks(clock).map(|ticks| ticks / 1_000);
+    let clocks = (
+        first,
+        micros(libc::CLOCK_BOOTTIME),
+        micros(libc::CLOCK_REALTIME),
+    );
+    let record = start_record(base, ordinal, &boot, clocks);
+    if let Err(error) = state::publish(dir, &record_name("start", ordinal), record.as_bytes()) {
+        return failed(&format!("the start record: {:?}", error.kind()));
+    }
+    if let Err(error) = bind(base, &device, &manifest, &binder(base)) {
+        return failed(&error);
+    }
+    let mut env: Vec<(String, String)> = (PASSED.iter())
+        .filter_map(|short| Some((Reader::name(short), Reader(var).set(short)?)))
+        .collect();
+    env.push((Reader::name(ORDINAL), ordinal.to_string()));
+    if no_iommu_allowed() {
+        env.push(("KESTRIKE_ALLOW_NO_IOMMU".to_owned(), "1".to_owned()));
+    }
+    let Ok(executable) = std::env::current_exe() else {
+        return failed("the test executable's path is unreadable");
+    };
+    let words = run_words(&unit_name(base, ordinal), base.limit_s, &env, &executable);
+    let opened = units
+        .run(&words)
+        .and_then(|()| awaited((dir, base, ordinal), &mut units, (&mut clock_us, limit)));
+    match opened {
+        Ok(Some((opening, line))) => {
+            tagged("OPEN", line.trim_end());
+            if opening.open != Opened::Refused {
+                return 0;
+            }
+        }
+        Ok(None) => eprintln!("cell: the unit ended with no open record"),
+        Err(error) => eprintln!("cell: {error}"),
+    }
+    let _ = ended(base, &mut units, (&mut clock_us, limit));
+    released(base, &device.serial, limit);
+    1
+}
+
+fn stop_command(var: Var<'_>) -> i32 {
+    let read = Exercise::read(var).and_then(|exercise| {
+        let serial = serial_held(&exercise.base.state, &exercise.base)?;
+        let limit = limit_us(&exercise.base).ok_or("the clock")?;
+        Ok((exercise, serial, limit))
+    });
+    let (exercise, serial, limit) = match read {
+        Ok(read) => read,
+        Err(reason) => return usage(&reason),
+    };
+    if !rooted(&Host::system()) {
+        return usage("the command runs as root in the host's PID namespace");
+    }
+    let base = &exercise.base;
+    let mut units = Systemd {
+        clock: clock_us,
+        limit_us: limit,
+    };
+    let ended = ended(base, &mut units, (&mut clock_us, limit));
+    let freed = released(base, &serial, limit);
+    let exit = ended.and_then(|ended_now| stop_exit(&base.state, base, ended_now));
+    match exit {
+        Ok(exit) if freed => exit,
+        Ok(_) => 1,
+        Err(error) => failed(&error),
+    }
+}
+
+fn last_open(exercise: &Exercise) -> Result<(u64, Opening), String> {
+    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    serial_held(dir, base)?;
+    let last =
+        last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
+    let (opening, _) = opening(dir, last, base)?.ok_or("the last start left no open record")?;
+    Ok((last, opening))
+}
+
+fn remote(
+    exercise: &Exercise,
+    pattern: &Pattern,
+    opening: &Opening,
+    limit: u64,
+) -> Result<impl Call, String> {
+    let base = &exercise.base;
+    let largest = (pattern.classes().iter())
+        .map(|class| class.metadata.saturating_add(class.body))
+        .max()
+        .unwrap_or(0);
+    let session = opening.session.ok_or("the open record names no session")?;
+    Remote::connect(
+        &base.state,
+        (&base.run, base.cycle, session),
+        largest,
+        (clock_us, limit),
+    )
+}
+
+fn fill_command(var: Var<'_>) -> i32 {
+    let read = Exercise::read(var).and_then(|exercise| {
+        let (pattern, _) = exercise.loaded()?;
+        let (_, opening) = last_open(&exercise)?;
+        let limit = limit_us(&exercise.base).ok_or("the clock")?;
+        Ok((exercise, pattern, opening, limit))
+    });
+    let (exercise, pattern, opening, limit) = match read {
+        Ok(read) => read,
+        Err(reason) => return usage(&reason),
+    };
+    let filled = remote(&exercise, &pattern, &opening, limit).and_then(|mut call| {
+        super::exercise::fill(
+            &mut call,
+            &exercise.base.state,
+            &exercise.header(),
+            &pattern,
+        )
+    });
+    match filled {
+        Ok(()) => 0,
+        Err(error) => failed(&error),
+    }
+}
+
+fn peer(exercise: &Exercise) -> Result<Option<(Opening, Ledger)>, String> {
+    let Some((open, ledger)) = &exercise.peer else {
+        return Ok(None);
+    };
+    let text = |path: &Path| {
+        let name = path.file_name().and_then(|name| name.to_str());
+        let read = (path.parent().zip(name)).map(|(dir, name)| state::read(dir, name));
+        match read {
+            Some(Ok(Some(text))) => Ok(text),
+            _ => Err(format!("{} is unreadable", Reader::name("PEER_OPEN"))),
+        }
+    };
+    let opening = Opening::parse(&text(open)?).ok_or("the peer's open record")?;
+    let ledger = Ledger::parse(&text(ledger)?, None)?;
+    let own = exercise.header();
+    if (ledger.header.seed, ledger.header.keys) != (own.seed, own.keys) {
+        return Err("the peer's ledger is of another seed or key count".to_owned());
+    }
+    Ok(Some((opening, ledger)))
+}
+
+fn check_command(var: Var<'_>) -> i32 {
+    let read = Exercise::read(var).and_then(|exercise| {
+        let (pattern, _) = exercise.loaded()?;
+        let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+        let (last, opening) = last_open(&exercise)?;
+        let start = started(dir, last, base)?;
+        let clean = clean(dir, last, &opening, base)?;
+        let (ledger, book) = match Book::open(dir, &exercise.header())? {
+            Some(held) => held,
+            None => {
+                Book::create(dir, &exercise.header())?;
+                Book::open(dir, &exercise.header())?.ok_or("no ledger stands")?
+            }
+        };
+        let peer = peer(&exercise)?;
+        let limit = limit_us(base).ok_or("the clock")?;
+        Ok((
+            exercise, pattern, opening, start, clean, ledger, book, peer, limit,
+        ))
+    });
+    let (exercise, pattern, opening, start, clean, ledger, mut book, peer, limit) = match read {
+        Ok(read) => read,
+        Err(reason) => return usage(&reason),
+    };
+    let boot = Host::system().instance_and_boot().map(|(_, boot)| boot);
+    let same = boot.as_deref() == Some(&start.boot_id);
+    let scene = Scene {
+        pattern: &pattern,
+        open: &opening,
+        clean,
+        event: exercise.event,
+        peer: peer.as_ref().map(|(opening, ledger)| (opening, ledger)),
+        start_us: same.then_some(start.monotonic_us),
+    };
+    let mut call = match opening.open {
+        Opened::Refused => None,
+        _ => match remote(&exercise, &pattern, &opening, limit) {
+            Ok(call) => Some(call),
+            Err(error) => return failed(&error),
+        },
+    };
+    let call = call.as_mut().map(|call| call as &mut dyn Call);
+    match super::exercise::check(&scene, (ledger, &mut book), call, &mut clock_us) {
+        Ok(result) => {
+            tagged("RESULT", &result.to_string());
+            let clock = serde_json::json!({
+                "source": if same { "monotonic" } else { "none" },
+                "boot_id": boot,
+                "start_boot_id": start.boot_id,
+            });
+            tagged("CLOCK", &clock.to_string());
+            0
+        }
+        Err(error) => failed(&error),
+    }
+}
+
+fn run(command: fn(Var<'_>) -> i32) -> ! {
+    std::process::exit(command(&|name| std::env::var(name).ok()))
+}
+
+#[test]
+#[ignore = "needs a cell: root, a bound EBS volume and the KESTRIKE_CELL_* variables of the usage text; start runs it as a unit"]
+fn owner() {
+    run(owner_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a bound or bindable EBS volume and the KESTRIKE_CELL_* variables of the usage text"]
+fn start() {
+    run(start_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a bound or bindable EBS volume and the KESTRIKE_CELL_* variables of the usage text"]
+fn stop() {
+    run(stop_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a bound or bindable EBS volume and the KESTRIKE_CELL_* variables of the usage text"]
+fn fill() {
+    run(fill_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a bound or bindable EBS volume and the KESTRIKE_CELL_* variables of the usage text"]
+fn check() {
+    run(check_command);
+}
