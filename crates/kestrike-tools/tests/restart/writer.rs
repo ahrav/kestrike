@@ -453,9 +453,10 @@ mod cases {
                 .any(|name| name == LIMITED_AT.as_bytes()),
             "this process started with a variable that a child inherits"
         );
+        let environment = environment.expect("the held writer's environment reads");
         assert_eq!(
-            environment.expect("the held writer's environment reads"),
-            b"",
+            environment.len(),
+            0,
             "the writer started with an empty environment"
         );
         assert_eq!(
