@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use super::{Launch, execute, stop};
 use crate::orderings::verdicts::{Verdict, loom_result};
 use crate::paths::tests::Scratch;
-use crate::process::tests::{Member, WATCH_BEGINS, group_script};
+use crate::process::tests::{
+    Held, Member, WATCH_BEGINS, group_script, open_record, pid_of, released,
+};
 use crate::process::{
     GroupStopped, INTERRUPT, Interrupt, Leader, install_handlers, leader_left_within,
 };
@@ -198,13 +200,14 @@ fn a_deadline_ends_the_whole_process_group() {
 }
 
 /// `leader` starts the group with a leader that ignores SIGTERM in a session of its own and returns once
-/// the leader has written its pid.
-fn leader(marker: &Path) -> Child {
+/// the leader has written its pid. The leader is [`Held`] from its spawn, so a failure here or in the
+/// case, ahead of the stop that reaps the leader, leaves no child unreaped.
+fn leader(marker: &Path) -> Held {
     let argv = group(marker, true);
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]);
     super::lead_session(&mut command);
-    let child = command.spawn().expect("the leader starts");
+    let child = Held(command.spawn().expect("the leader starts"));
     wait_for(&marker.join("leader"));
     child
 }
@@ -248,7 +251,7 @@ fn a_signal_while_a_child_starts_stops_that_child() {
     let interrupt = Interrupt::new();
     let started = std::cell::RefCell::new(None);
     let on_start = |child: &Child| {
-        *started.borrow_mut() = Some(child.id());
+        *started.borrow_mut() = Some(open_record(pid_of(child)));
         interrupt.record(libc::SIGTERM);
     };
     let launch = Launch {
@@ -274,19 +277,8 @@ fn a_signal_while_a_child_starts_stops_that_child() {
         start.elapsed()
     );
     assert!(!interrupt.held());
-    let pid = started.borrow().expect("the child started");
-    let pid = libc::pid_t::try_from(pid).expect("a pid");
-    // SAFETY: `waitpid` with a null status pointer and `WNOHANG` writes nothing and returns at once.
-    let waited = match unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) } {
-        -1 => std::io::Error::last_os_error().raw_os_error(),
-        0 => panic!("the child {pid} still runs"),
-        _ => panic!("the child {pid} had exited and the stop left it unreaped"),
-    };
-    assert_eq!(
-        waited,
-        Some(libc::ECHILD),
-        "the stop reaped the child {pid}, so this process has no such child to wait for"
-    );
+    let kept = started.take().expect("the child started");
+    assert!(released(&kept), "the stop reaped the child");
 }
 
 /// A signal recorded after a test's group has ended still ends the run, and the hold is released; a
