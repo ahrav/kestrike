@@ -168,7 +168,7 @@ impl Scripted {
         self.script
             .advance_and_wake(&self.shared, DEADLINE + Duration::from_secs(1));
         let start = Instant::now();
-        while Arc::strong_count(&self.shared) > 1
+        while Arc::strong_count(&self.shared) > 2
             && !watchdog::expired(&self.shared)
             && start.elapsed() < BOUND
         {

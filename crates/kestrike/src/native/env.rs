@@ -541,7 +541,7 @@ impl Environment {
     ///   ran.
     pub fn finish(self, watchdog: &Watchdog) -> Result<(), Unfinished> {
         self.finish_with(
-            || watchdog.expired(),
+            watchdog,
             // SAFETY: `finish_with` runs a finalizer only after it saw zero
             // live registrations, and every device stops before its
             // registration ends and detaches only against the undo's proof,
@@ -553,24 +553,20 @@ impl Environment {
         )
     }
 
-    /// [`finish`](Self::finish) with the watchdog and the native calls
-    /// supplied: `expired` is asked before each finalizer and again after
-    /// the last, and `finalize` receives [`Finalizer::Timers`] then
-    /// [`Finalizer::Environment`].
     pub(crate) fn finish_with(
         self,
-        expired: impl Fn() -> bool,
+        watchdog: &Watchdog,
         mut finalize: impl FnMut(Finalizer),
     ) -> Result<(), Unfinished> {
         let live = self.registrations.get();
         if live > 0 {
             return Err(Unfinished::Registered(self, live));
         }
-        if expired() {
+        if watchdog.expired() {
             return Err(Unfinished::Expired(self));
         }
         finalize(Finalizer::Timers);
-        if expired() {
+        if watchdog.expired() {
             return Err(Unfinished::Contained(Contained {
                 _owner_thread: PhantomData,
             }));
@@ -579,7 +575,7 @@ impl Environment {
         // `Ok` lets the caller go on to its later teardown steps, which an
         // expiry skips, so a finish whose watchdog had expired by the time
         // the environment finalizer returned ends contained.
-        if expired() {
+        if watchdog.disarm() {
             return Err(Unfinished::Contained(Contained {
                 _owner_thread: PhantomData,
             }));
@@ -594,9 +590,11 @@ mod init_tests;
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::sync::Arc;
 
     use super::*;
+    use crate::native::registration_tests::Recorder;
+    use crate::native::watchdog_tests::scripted;
 
     #[test]
     fn timers_initialized_by_another_driver_count_as_ready() {
@@ -615,18 +613,19 @@ mod tests {
     /// Setting expiry inside the finalizer callback lets the tests verify
     /// that each watchdog check runs after the finalizer it follows.
     fn finish(env: Environment, expiry: Expiry) -> (Result<(), Unfinished>, Vec<Finalizer>) {
-        let expired = Cell::new(matches!(expiry, Expiry::BeforeFinish));
-        let calls = RefCell::new(Vec::new());
-        let outcome = env.finish_with(
-            || expired.get(),
-            |finalizer| {
-                calls.borrow_mut().push(finalizer);
-                if matches!(expiry, Expiry::During(during) if during == finalizer) {
-                    expired.set(true);
-                }
-            },
-        );
-        (outcome, calls.into_inner())
+        let supervisor = Arc::new(Recorder::new());
+        let (watchdog, deadline) = scripted(supervisor);
+        if matches!(expiry, Expiry::BeforeFinish) {
+            assert!(deadline.pass(), "the deadline passed before the finish");
+        }
+        let mut calls = Vec::new();
+        let outcome = env.finish_with(&watchdog, |finalizer| {
+            calls.push(finalizer);
+            if matches!(expiry, Expiry::During(during) if during == finalizer) {
+                assert!(deadline.pass(), "the deadline passed in {finalizer:?}");
+            }
+        });
+        (outcome, calls)
     }
 
     /// A live registration refuses before either finalizer, ahead of an

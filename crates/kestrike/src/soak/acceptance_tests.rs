@@ -1069,6 +1069,7 @@ impl crate::native::Supervisor for Contained {
 fn a_deadline_that_passes_during_the_arena_s_release_contains_no_finished_teardown() {
     let supervisor = Arc::new(Contained::default());
     let (watchdog, deadline) = crate::native::watchdog_tests::scripted(supervisor.clone());
+    let released = AtomicBool::new(false);
     let finished = super::bound::torn_down(
         watchdog,
         |watchdog| {
@@ -1080,10 +1081,20 @@ fn a_deadline_that_passes_during_the_arena_s_release_contains_no_finished_teardo
                 !deadline.pass(),
                 "the deadline passed with the watchdog armed"
             );
+            released.store(true, Ordering::SeqCst);
             Ok(())
         },
     );
     assert_eq!(finished, Ok(()));
+    assert!(released.load(Ordering::SeqCst), "the arena was released");
+    assert_eq!(supervisor.0.load(Ordering::SeqCst), 0);
+    let (watchdog, _deadline) = crate::native::watchdog_tests::scripted(supervisor.clone());
+    let retained = super::bound::torn_down(
+        watchdog,
+        |_| Ok::<(), ()>(()),
+        || Err("arena release retained".to_owned()),
+    );
+    assert_eq!(retained, Err("arena release retained".to_owned()));
     assert_eq!(supervisor.0.load(Ordering::SeqCst), 0);
     let (watchdog, deadline) = crate::native::watchdog_tests::scripted(supervisor.clone());
     let expired = super::bound::torn_down(
@@ -1096,6 +1107,50 @@ fn a_deadline_that_passes_during_the_arena_s_release_contains_no_finished_teardo
         || panic!("an unfinished environment released its arena"),
     );
     assert_eq!(expired, Err("environment finish: \"Expired\"".to_owned()));
+    assert_eq!(supervisor.0.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_deadline_that_passes_behind_the_finish_s_last_check_contains_no_finished_teardown() {
+    let supervisor = Arc::new(Contained::default());
+    let (watchdog, deadline) = crate::native::watchdog_tests::scripted(supervisor.clone());
+    let finalized = std::cell::Cell::new(0);
+    let finished = super::bound::torn_down(
+        watchdog,
+        |watchdog| {
+            let finished = Environment::detached()
+                .finish_with(watchdog, |_| finalized.set(finalized.get() + 1));
+            assert!(
+                !deadline.pass(),
+                "the deadline passed behind the finish's last check"
+            );
+            finished
+        },
+        || Ok(()),
+    );
+    assert_eq!(finished, Ok(()));
+    assert_eq!(finalized.get(), 2, "both finalizers ran");
+    assert_eq!(supervisor.0.load(Ordering::SeqCst), 0);
+    let (watchdog, deadline) = crate::native::watchdog_tests::scripted(supervisor.clone());
+    let contained = super::bound::torn_down(
+        watchdog,
+        |watchdog| {
+            finalized.set(0);
+            Environment::detached().finish_with(watchdog, |_| {
+                finalized.set(finalized.get() + 1);
+                if finalized.get() == 2 {
+                    assert!(deadline.pass(), "the deadline passed in the last finalizer");
+                }
+            })
+        },
+        || panic!("a contained environment released its arena"),
+    );
+    assert!(
+        contained
+            .as_ref()
+            .is_err_and(|error| error.starts_with("environment finish: Contained")),
+        "{contained:?}"
+    );
     assert_eq!(supervisor.0.load(Ordering::SeqCst), 1);
 }
 

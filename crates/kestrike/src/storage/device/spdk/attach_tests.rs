@@ -1711,7 +1711,7 @@ fn teardown_after_a_refused_attach(
     .unwrap();
     let undone = registration.unregister(&watchdog).is_ok();
     let mut finalized = 0;
-    drop(env.finish_with(|| false, |_| finalized += 1));
+    drop(env.finish_with(&watchdog, |_| finalized += 1));
     (undone, finalized, attached().contains(bdf))
 }
 

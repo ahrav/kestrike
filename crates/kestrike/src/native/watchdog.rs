@@ -163,6 +163,16 @@ impl Watchdog {
         expired(&self.shared)
     }
 
+    pub fn disarm(&self) -> bool {
+        let (lock, wake) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        state.done = !state.expired;
+        let expired = state.expired;
+        drop(state);
+        wake.notify_all();
+        expired
+    }
+
     /// The state the worker decides under, for a test's supervisor to read
     /// at containment entry, and a wake of the worker's wait.
     #[cfg(test)]
