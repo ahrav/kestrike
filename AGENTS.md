@@ -88,11 +88,14 @@ block device.
   the pairing changed, and only then record the digest it prints. Before you
   cite a pass as evidence, read the header of `scripts/model-links.py`, which
   states what a pass shows and what it leaves unchecked.
-- Before pushing a change to `scripts/gameday-judge.py`, its self-test, a
-  file under `scripts/gameday-fixtures/` or a file the self-test reads
+- Before pushing a change to the game-day judge's Rust modules under
+  `crates/kestrike-tools/src/gameday/`, its tool root, its cases, a file under
+  `scripts/gameday-fixtures/` or another file they read
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
-  `python3 -I scripts/test-gameday-judge.py`. The pre-push hook runs it on the
-  pushed tips that need it; no CI job runs it yet.
+  `cargo test -p kestrike-tools --lib --test tools -- gameday:: gameday_judge::`.
+  The pre-push hook runs those cases on the pushed tips that need them; the
+  `workspace` job runs them with every case of the crate once its workflow is
+  enabled, and no CI job runs them until then.
 - Before pushing a change to the host stop controller's Rust modules, its cases,
   a file under `scripts/host-stop-fixtures/` or `scripts/gameday-fixtures/`, or
   another file they read ([the pre-push checks](docs/agents/ci.md#pre-push-checks)

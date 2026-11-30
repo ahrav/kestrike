@@ -328,7 +328,11 @@ pub(crate) struct ReconLog {
     pub(crate) blockers: Vec<(u64, u32, Blocker, Option<u64>)>,
     /// Each continuous run of the status rows that named one blocker for a shard: the shard, the blocker, the round
     /// of its first row and the round of the first row that named another or none, `None` when the run lasted to
-    /// the end; rounds since the hosts started, as a designation's round is.
+    /// the end; rounds since the hosts started, as a designation's round is. A shard has one stream of rows: every
+    /// reconciler of its zone adds the rows of each survey it actuates, in the order the fleet logs the actuations
+    /// ([`Fleet::collect`]). Where two reconcilers share a zone, two rows of one round that differ end a run in that
+    /// round, and the next row that names a blocker starts another, so a reader that needs one actor's runs runs one
+    /// reconciler a zone. The rows of a survey in warm-up are left out: they start no run and end none.
     pub(crate) runs: Vec<(u32, Blocker, u64, Option<u64>)>,
     pub(crate) crashed: Vec<String>,
     pub(crate) crash_writes: Vec<(usize, usize)>,
@@ -1244,7 +1248,7 @@ impl Fleet<'_> {
         Reconciler::new(client.expect("a reconciler's store client"))
     }
 
-    /// `member`'s enrollment client, whose reads list in `failed` each key whose returned value fails its decode.
+    /// `member`'s enrollment client, whose reads list in `failed` each key [`Decoding`] lists.
     pub(super) fn enroll_client(
         &self,
         member: usize,
@@ -1688,7 +1692,7 @@ impl Fleet<'_> {
         if self.reconcilers[r].zone_loop.is_none() {
             let opened = self.open_loop(r);
             self.reconcilers[r].zone_loop = Some(opened);
-            self.sealers.open(r, loop_now(TICK_ROUNDS));
+            self.sealers.open(r, TICK_ROUNDS * ROUND_US);
         }
         let now = loop_now(self.round);
         let zone = self.reconcilers[r].zone;
@@ -2450,6 +2454,12 @@ impl Fleet<'_> {
         self.recon.refused_full += 1;
     }
 
+    /// Collects one status row of cell `at`, of a survey out of warm-up: the row joins the shard's stream of blocker
+    /// runs ([`ReconLog::runs`]), and the cell takes the row's blocker, which the blocker log enters when the cell did
+    /// not carry it and no plant (`UnbackedBlocker`, `SilentBlocker`) alters the entry. The open run is found by the
+    /// shard alone, so the stream holds the rows of every reconciler of the shard's zone in the order
+    /// [`Fleet::logged`] collects them: a row whose blocker differs from the open run's ends that run at this round,
+    /// and when it names a blocker it starts the next run there, whichever reconciler's survey either row came from.
     fn collect(&mut self, at: usize, state: ShardState, blocker: Option<Blocker>) {
         let shard = self.cells[at].placement.shard.get();
         let guard = state == ShardState::NoCandidate && blocker == Some(Blocker::DeviceFailureHold);
@@ -2517,9 +2527,11 @@ impl Fleet<'_> {
         partitions.len() >= 2
     }
 
-    /// The local record `member` persists for its attach of cell `at`'s volume under `key`, the key
-    /// `enroll_standby` hands its persist (KEY-PER-ATTACH), so a retried enrollment of the same attach persists the
-    /// same pair.
+    /// The local record `member` persists for its attach of cell `at`'s volume under `key` (KEY-PER-ATTACH). An
+    /// enrollment period passes the key `enroll_standby` hands its persist, so a retried enrollment of the same
+    /// attach persists the same pair. [`Fleet::activate_fresh`] passes the key of the owner's live attach in the
+    /// replacement's volume record, or the member's seeded key when that record gives none, for the local record of
+    /// the replacement's owner.
     pub(super) fn local_record(
         &self,
         at: usize,

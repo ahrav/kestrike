@@ -82,8 +82,9 @@ fn each_scenario_fires_its_named_rows_and_a_removed_row_fails_by_the_rule_text()
 
 /// A run with no sealed record, or with reports and no status while its reconcilers run, reads
 /// `Unrun(NO_RECORDS)` whatever its expected set; a sealed record the readers refuse fails `UNREAD`, and a tick a
-/// writer refused for a reason other than its pacing, or an early tick no scenario scripts, fails `UNSEALED`; a
-/// configuration off its fixture's census cap and a run under a test's own fault script read `Unrun(NOT_JUDGED)`, and a run under a hostile configuration reads
+/// writer refused for a reason other than its pacing, or an early tick in the settle or in the two-reconciler
+/// race, fails `UNSEALED`; a configuration off its fixture's census cap and a run under a test's own fault script
+/// read `Unrun(NOT_JUDGED)`, and a run under a hostile configuration reads
 /// `Unrun(PLANTED)`. The fleet verdict over any scenario that did not pass, and over no scenario, reads
 /// `Unrun(INCOMPLETE)`, while one failure reads that failure. The status requirement follows the configuration, and
 /// a configuration off its fixture's census cap has no expected set.
@@ -134,10 +135,18 @@ fn a_run_with_no_sealed_record_is_not_run_and_a_scenario_with_no_set_makes_the_f
     unsealable.unsealable = 1;
     let refused = alarms::verdict(&unsealable, &Config::settle(1));
     assert_eq!(refused.rule(), Some(alarms::UNSEALED), "{refused:?}");
-    // One early tick outside the two-reconciler race fails a run that would pass.
+    // One early tick fails a run that would pass.
     let mut early = report.alarm_log.clone();
     early.unsealed = 1;
     let refused = alarms::verdict(&early, &Config::settle(1));
+    assert_eq!(refused.rule(), Some(alarms::UNSEALED), "{refused:?}");
+    // The two-reconciler race's run passes with no early tick, and one early tick fails it as it fails the settle.
+    let raced = run_shared(&Config::racing(1)).expect("a run that ends");
+    assert_eq!(raced.alarm_log.unsealed, 0);
+    assert_eq!(raced.alarms(), Verdict::Pass, "{}", raced.summary());
+    let mut early = raced.alarm_log.clone();
+    early.unsealed = 1;
+    let refused = alarms::verdict(&early, &Config::racing(1));
     assert_eq!(refused.rule(), Some(alarms::UNSEALED), "{refused:?}");
     // The status requirement follows the configuration: the settle's reports alone read not run under the settle,
     // whose reconciler runs, and pass under the host loss, which runs none and states the same empty set.

@@ -519,6 +519,11 @@ fn a_null_local_id_of_either_width_is_a_deletion() {
             assert_eq!(traced(), started, "{null}: a deletion starts a Git read");
             assert_eq!((checks(&plan), scans(&plan)), (vec![], vec![]), "{null}");
             assert_eq!(plan.guard().expect("the guard reads"), Vec::<String>::new());
+            assert_eq!(
+                traced(),
+                started,
+                "{null}: a deletion's guard starts a Git read"
+            );
         }
         plan.line(&line(&head, &held), |_| panic!("a based line has no note"))
             .expect("a line of two commits reads");
@@ -620,7 +625,7 @@ fn an_unrelated_edit_reads_no_self_test_presence() {
             "crates/kestrike-tools/tests/host_stop_controller/mod.rs",
             "",
         ),
-        ("scripts/test-gameday-judge.py", STUB),
+        ("crates/kestrike-tools/tests/gameday_judge.rs", ""),
     ]);
     let head = repository.commit(&[("crates/plain.rs", "edited\n")]);
     let trace = repository.top.join("../trace");
@@ -650,7 +655,7 @@ fn an_unrelated_edit_reads_no_self_test_presence() {
         !lookups
             .iter()
             .any(|line| line.contains("tests/host_stop_controller/mod.rs")
-                || line.contains("test-gameday-judge.py")),
+                || line.contains("tests/gameday_judge.rs")),
         "{traced}"
     );
 }
