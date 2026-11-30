@@ -470,18 +470,27 @@ situations it requires in the row's `judged` table, or, for a hostile
 entry, its profile, its credit and the count of situations it requires in
 the row's `hostile` table beside its alternative of the member expression;
 the catalog is kept by hand, so a
-scenario with no entry runs in no scheduled member. The lane's judges
-(`judge_fleet_scenarios`, `judge_fleet_cycles` and, for the rows that
-`FLEET_CYCLE_SETS` names, `judge_fleet_cycle_set` in
-`scripts/select-tests.py`) credit a member line only when it names those
-verdicts in their order with every required situation reached, a hostile
-line only when its credit and its count of required situations equal the
-table's, and a closing line only when it stands once and its totals agree
-with the run lines. A scenario line or a cycles root line outside the form
+scenario with no entry runs in no scheduled member. The lane's judges are
+in `scripts/select-tests.py`: `judge_fleet_scenarios` for the
+`fleet-scenarios` row, `judge_fleet_cycles` for the `fleet-cycles` row and
+`judge_fleet_cycle_set` for the rows that `FLEET_CYCLE_SETS` names.
+`judge_fleet_scenarios` credits a member line only when it names the
+verdicts the `judged` table holds for its scenario, in their order, with
+every required situation reached, and a hostile line only when its credit
+and its count of required situations equal the `hostile` table's.
+`judge_fleet_cycles` reads no table: the `fleet-cycles` row's member
+expression holds a root line's verdicts in their order with every
+situation reached, and the judge credits such a line only in the form of a
+passing legal run. Each of these two judges credits a closing line only
+when it stands once and its totals agree with the run lines. A
+scenario line or a cycles root line outside the form
 the judge reads blocks its row. The cycles' census is credited only when it reads both
 required sites covered and lists no gap, as the row's census witness states; the named counts of
 the situations line and of the drawn kinds are each at least 1 and are
-judged by their sums.
+judged by their sums. The root lines of the rows that `FLEET_CYCLE_SETS`
+names hold `credit pass` and their row's counts, with no verdict and no
+count of situations; the next paragraph states the rule of
+`judge_fleet_cycle_set` with those rows.
 
 The fast tier runs root 1 of the scenarios, cells and planted controls that
 its tests select, and the scheduled rows alone run the others, among them
@@ -531,7 +540,9 @@ reconciler crash (`cycles::reconciled_config`) on two reconcilers a zone
 on roots 1 and 2, each run credited with every reconciler ticking and each
 drawn reconciler fault's window naming the drawn reconciler alone while its
 zone's other reconciler ticks inside it, an outage stopping a request of
-the named one and none of its peer's; the row's witness reads store
+the named one and none of its peer's, and a latency charging the named one
+and not its peer in the rounds from the window's firing through its heal;
+the row's witness reads store
 windows, and a crash opens none. A set row's judge
 (`judge_fleet_cycle_set`) blocks the row when a line of its prefix is
 neither a root line in the form nor its one closing line, when a root
