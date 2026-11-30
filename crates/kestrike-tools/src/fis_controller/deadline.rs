@@ -156,6 +156,7 @@ pub fn call(
     deadline: Option<f64>,
 ) -> Result<Option<Value>, Failure> {
     record.read()?;
+    seam.command()?;
     let limit = deadlines.limit(seam.clocks(), deadline);
     record.read()?;
     let Some(limit) = limit? else {

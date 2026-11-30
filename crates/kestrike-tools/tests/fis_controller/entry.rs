@@ -557,3 +557,35 @@ fn an_input_file_that_is_no_utf_8_json_is_rejected_input_named_by_its_class() {
         no_call(&fixture, option);
     }
 }
+
+#[test]
+fn an_aws_command_that_does_not_split_fails_the_controller_at_its_first_call() {
+    let fixture = Fixture::new("entry-aws-split");
+    let environ = fixture.environ(&[]);
+    let mut args = table_args(&fixture, &Inputs::base());
+    spelled(&mut args, "--aws", "aws 'x".into());
+    let entered = enter(&args, &environ);
+    assert_eq!(entered.code, Some(1), "{entered:?}");
+    assert_eq!(
+        entered.out,
+        "fis-read-latency: INCONCLUSIVE: the controller failed: Stop: No closing quotation\n"
+    );
+    let receipt = fixture.at("artifacts/fis-fis-read-latency-e1.json");
+    let read = crate::fis_support::value(&fs::read_to_string(&receipt).expect("the receipt reads"));
+    let section = crate::fis_support::member(&read, &["fis"]);
+    assert_eq!(
+        crate::fis_support::member(section, &["status"]),
+        &kestrike_tools::json::Value::String(Text::from("CONTROLLER_LOST"))
+    );
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+    assert!(!fixture.at("artifacts/fis-e1.case.log").exists(), "no case started");
+    let mut inputs = Inputs::base();
+    if let kestrike_tools::json::Value::Object(operator) = &mut inputs.operator {
+        operator.insert("volumes", kestrike_tools::json::Value::Array(Vec::new()));
+    }
+    let mut args = table_args(&fixture, &inputs);
+    spelled(&mut args, "--aws", "aws 'x".into());
+    let entered = enter(&args, &environ);
+    assert!(!entered.out.contains("No closing quotation"), "{entered:?}");
+    assert!(entered.out.contains("empty target list"), "{entered:?}");
+}

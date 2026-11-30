@@ -41,6 +41,16 @@ pub trait Seam {
         limit: Duration,
     ) -> Result<Option<Value>, Interrupted>;
 
+    /// Returns `Ok(())` when the seam's AWS command splits into words. The default implementation
+    /// always returns `Ok(())`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the `Failure` from splitting the seam's AWS command into words.
+    fn command(&self) -> Result<(), Failure> {
+        Ok(())
+    }
+
     /// The clocks and the sleep.
     fn clocks(&mut self) -> &mut Self::Clocks;
 

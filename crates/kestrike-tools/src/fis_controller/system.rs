@@ -3,6 +3,7 @@ use std::io;
 use std::time::Duration;
 
 use super::aws::Aws;
+use super::failure::Failure;
 use super::judge::{Judged, Judgment, judge};
 use super::lane_case::{LaneCase, LaneStart};
 use super::seam::{Launch, Seam};
@@ -13,7 +14,7 @@ use crate::text::Text;
 
 #[derive(Debug)]
 pub struct Real {
-    aws: Option<Aws>,
+    aws: Result<Aws, Failure>,
     clocks: System,
     start: LaneStart,
 }
@@ -21,7 +22,7 @@ pub struct Real {
 impl Real {
     pub fn new(aws: &Text) -> Self {
         Self {
-            aws: Aws::new(aws).ok(),
+            aws: Aws::new(aws),
             clocks: System,
             start: LaneStart,
         }
@@ -39,9 +40,13 @@ impl Seam for Real {
         limit: Duration,
     ) -> Result<Option<Value>, Interrupted> {
         match &self.aws {
-            Some(aws) => aws.call(record, words, limit),
-            None => record.read().map(|()| None),
+            Ok(aws) => aws.call(record, words, limit),
+            Err(_) => record.read().map(|()| None),
         }
+    }
+
+    fn command(&self) -> Result<(), Failure> {
+        self.aws.as_ref().map(drop).map_err(Clone::clone)
     }
 
     fn clocks(&mut self) -> &mut System {
