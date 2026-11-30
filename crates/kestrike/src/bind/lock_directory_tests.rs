@@ -53,6 +53,11 @@ struct Observed {
 #[test]
 fn a_lock_directory_another_user_owns_is_refused_before_a_lock_entry_is_opened_or_made() {
     let _live = Live::enter();
+    let control = scratch("lock-directory-control");
+    set_mode(&control, 0o300);
+    let probe = kind(&fs::read_dir(&control));
+    set_mode(&control, 0o700);
+    fs::remove_dir(&control).unwrap();
     let dir = scratch("lock-directory-owner");
     let owner = fs::metadata(&dir).unwrap().uid();
     let others: Vec<u32> = [0, owner.wrapping_add(1)]
@@ -98,10 +103,6 @@ fn a_lock_directory_another_user_owns_is_refused_before_a_lock_entry_is_opened_o
         taken,
     };
     let refusals = vec![Err(io::ErrorKind::PermissionDenied); others.len()];
-    let listing = |mode| match mode {
-        0o300 if owner != 0 => Err(io::ErrorKind::PermissionDenied),
-        _ => Ok(()),
-    };
     assert_eq!(
         observed,
         Observed {
@@ -111,9 +112,9 @@ fn a_lock_directory_another_user_owns_is_refused_before_a_lock_entry_is_opened_o
             unowned_at_link: refusals,
             owned_at_link: Err(Some(libc::ELOOP)),
             target_absent: true,
-            taken: [0o700, 0o300].map(|mode| (
+            taken: [(0o700, Ok(())), (0o300, probe)].map(|(mode, listing)| (
                 mode,
-                listing(mode),
+                listing,
                 Ok(()),
                 Err(io::ErrorKind::WouldBlock)
             )),
@@ -194,7 +195,7 @@ fn the_lock_entry_opens_in_the_checked_directory_where_its_joined_path_exceeds_p
         dir.push("d".repeat(room.clamp(1, 200)));
     }
     let length = dir.as_os_str().len();
-    assert!(length < limit && length + 1 + entry.len() >= limit);
+    let straddles = length < limit && length + 1 + entry.len() >= limit;
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -209,12 +210,122 @@ fn the_lock_entry_opens_in_the_checked_directory_where_its_joined_path_exceeds_p
     drop(first);
     fs::remove_dir_all(&base).unwrap();
     assert_eq!(
-        (by_path.map(drop), taken, second, listed),
+        (straddles, by_path.map(drop), taken, second, listed),
         (
+            true,
             Err(Some(libc::ENAMETOOLONG)),
             Ok(()),
             Err(io::ErrorKind::WouldBlock),
             vec![entry]
         )
+    );
+}
+
+const LOCK_SOURCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/bind/lock.rs");
+
+const ENTRY_PATH: &str = r#"format!("/proc/self/fd/{}/{bdf}.lock", held.as_raw_fd())"#;
+
+const BY_DESCRIPTOR: [&str; 15] = [
+    "let",
+    "path",
+    "=",
+    "format",
+    "!",
+    "(",
+    "\"\"",
+    ",",
+    "held",
+    ".",
+    "as_raw_fd",
+    "(",
+    ")",
+    ")",
+    ";",
+];
+
+const HELD: [&str; 8] = [
+    "let",
+    "held",
+    "=",
+    "match",
+    "open_directory",
+    "(",
+    "dir",
+    ")",
+];
+
+const ENTRY_ARGUMENT: [&str; 7] = ["Path", "::", "new", "(", "&", "path", ")"];
+
+fn body<'a>(tokens: &[&'a str], function: &str) -> Option<Vec<&'a str>> {
+    let name = tokens
+        .windows(2)
+        .position(|pair| pair == ["fn", function])?;
+    let open = name + tokens[name..].iter().position(|token| *token == "{")?;
+    let mut depth = 0usize;
+    for (at, token) in tokens.iter().enumerate().skip(open) {
+        match *token {
+            "{" => depth += 1,
+            "}" => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(tokens[open + 1..at].to_vec());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn count(tokens: &[&str], run: &[&str]) -> usize {
+    tokens
+        .windows(run.len())
+        .filter(|window| *window == run)
+        .count()
+}
+
+fn entry_open_findings(source: &str) -> Vec<String> {
+    let tokens = crate::oracle::guard_tests::tokens(source);
+    let Some(body) = body(&tokens, "acquire_for_owner") else {
+        return vec!["no body of fn acquire_for_owner".to_owned()];
+    };
+    let mut found = Vec::new();
+    if source.matches(ENTRY_PATH).count() != 1 {
+        found.push(format!(
+            "the entry path {ENTRY_PATH} stands other than once"
+        ));
+    }
+    if count(&body, &HELD) != 1 {
+        found.push("held is not the open_directory descriptor of dir".to_owned());
+    }
+    if count(&body, &["let", "path"]) != 1 || count(&body, &BY_DESCRIPTOR) != 1 {
+        found.push("path is not built once from held's descriptor number".to_owned());
+    }
+    let calls: Vec<usize> = (1..body.len())
+        .filter(|&at| body[at - 1] == "lock_file" && body[at] == "(")
+        .collect();
+    let argument_ok = calls.len() == 1
+        && body[calls[0] + 1..]
+            .get(..ENTRY_ARGUMENT.len())
+            .is_some_and(|argument| argument == ENTRY_ARGUMENT)
+        && body.get(calls[0] + 1 + ENTRY_ARGUMENT.len()) == Some(&",");
+    if !argument_ok {
+        found.push("lock_file is not called once with Path::new(&path)".to_owned());
+    }
+    found
+}
+
+#[test]
+fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_source() {
+    let source = fs::read_to_string(LOCK_SOURCE).unwrap();
+    let by_path_open = "lock_file(&dir.join(format!(\"{bdf}.lock\")), 0o600)";
+    let planted = source.replace("lock_file(Path::new(&path), 0o600)", by_path_open);
+    assert_eq!(
+        (
+            entry_open_findings(&source),
+            planted != source,
+            entry_open_findings(&planted).is_empty()
+        ),
+        (Vec::<String>::new(), true, false)
     );
 }

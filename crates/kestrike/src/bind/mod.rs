@@ -104,8 +104,11 @@
 //!   the fixed `/proc/self` path, the owner of `/proc/self` and the lock
 //!   entry under `/proc/self/fd`, and `Host::netdev_on` reads `<attribute>`
 //!   and `device` through `/proc/self/fd/<n>`, where `<n>` is the device
-//!   directory's file descriptor; a mount over `/proc` determines what those
-//!   reads see. A bind and a release resolve all other paths under `proc`
+//!   directory's file descriptor, and [`Host::in_initial_pid_namespace`]
+//!   reads the metadata of `self/ns/pid` under the host's `proc` root. A
+//!   mount over `/proc` determines what the fixed-path reads see. It also
+//!   determines what the namespace check sees when the host's `proc` root is
+//!   `/proc`. A bind and a release resolve all other paths under `proc`
 //!   and `sys` through [`Host::shown`] and refuse a covered one as
 //!   unreadable. The
 //!   configfs listings and each process's directory are judged once for a
