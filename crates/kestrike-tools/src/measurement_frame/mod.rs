@@ -1,5 +1,6 @@
 //! The rules over the warm-recovery measurement records.
 
+mod campaign;
 pub(crate) mod child;
 mod comparison;
 #[cfg(test)]
@@ -30,6 +31,7 @@ mod values;
 mod vocabulary;
 
 pub use crate::hit_gate::{Kind, Refusal};
+pub use campaign::{admit_hosts, campaign_id, check_shape, is_revision, registration};
 pub use comparison::check_comparison;
 pub use floors::floor_kind;
 pub use gates::parent_gates;
