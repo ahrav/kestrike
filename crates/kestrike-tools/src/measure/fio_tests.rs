@@ -182,6 +182,15 @@ fn a_workload_whose_jobs_cannot_run_as_stated_is_refused_by_both_words() {
     assert_eq!(fit(&weights("8192, 12288", "1, 1")), Ok(()));
     assert_eq!(fit(&weights("4096, 1048576", "0, 1")), Ok(()));
     assert_eq!(fit(&made()), Ok(()));
+    let sizes = |count: u64, step: u64| {
+        let sizes: Vec<String> = (1..=count).map(|n| (n * step).to_string()).collect();
+        sizes.join(", ")
+    };
+    let ones = |count: usize| vec!["1"; count].join(", ");
+    assert_eq!(fit(&weights(&sizes(64, 8192), &ones(64))), Ok(()));
+    let floored = format!("8192, {}", sizes(63, 12288));
+    let floored = unfit(&weights(&floored, &ones(64)));
+    assert!(floored.contains("takes 65 entries"), "{floored}");
 }
 
 #[test]

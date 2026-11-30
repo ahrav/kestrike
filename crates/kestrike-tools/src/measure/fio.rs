@@ -13,6 +13,7 @@ pub const MEASURES: [&str; 7] = RAW;
 
 const BLOCK: u128 = 4096;
 const PERCENT: u128 = 100;
+const SPLIT_MAX: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {
@@ -81,6 +82,14 @@ pub fn fit(workload: &Workload) -> Result<(), Refusal> {
         )));
     }
     let first = kept[0].0;
+    let smallest = kept.iter().map(|share| share.0).min().unwrap_or(BLOCK);
+    let floor = usize::from(kept.iter().any(|share| share.0 % smallest != 0));
+    if kept.len() + floor > SPLIT_MAX {
+        return Err(Refusal::Unfit(format!(
+            "sizes: the split takes {} entries where fio holds {SPLIT_MAX}",
+            kept.len() + floor
+        )));
+    }
     if kept.iter().all(|share| share.0 == first) && span % first != 0 {
         return Err(Refusal::Unfit(format!(
             "sizes: writes of {first} bytes leave a remainder of the span of {span} bytes"
