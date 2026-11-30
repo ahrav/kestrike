@@ -519,6 +519,11 @@ fn a_null_local_id_of_either_width_is_a_deletion() {
             assert_eq!(traced(), started, "{null}: a deletion starts a Git read");
             assert_eq!((checks(&plan), scans(&plan)), (vec![], vec![]), "{null}");
             assert_eq!(plan.guard().expect("the guard reads"), Vec::<String>::new());
+            assert_eq!(
+                traced(),
+                started,
+                "{null}: a deletion's guard starts a Git read"
+            );
         }
         plan.line(&line(&head, &held), |_| panic!("a based line has no note"))
             .expect("a line of two commits reads");
