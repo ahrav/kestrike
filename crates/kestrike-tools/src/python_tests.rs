@@ -584,6 +584,68 @@ fn format_g_writes_six_significant_digits_as_python_formats_g() {
     }
 }
 
+/// Python 3.9.25 (`python3 -I`) printed each row's `expected` string for `format(value, '.4g')`.
+#[test]
+fn format_general_writes_four_significant_digits_as_python_formats_4g() {
+    let four = std::num::NonZeroUsize::new(4).expect("4 is above 0");
+    #[rustfmt::skip]
+    let rows: &[(&str, f64, &str)] = &[
+        ("format(0.15625, '.4g')", f64::from_bits(0x3fc4000000000000), "0.1562"),
+        ("format(0.15635, '.4g')", f64::from_bits(0x3fc40346dc5d6388), "0.1563"),
+        ("format(9.9996e-05, '.4g')", f64::from_bits(0x3f1a369e32eca291), "0.0001"),
+        ("format(9.9994e-05, '.4g')", f64::from_bits(0x3f1a367bd6d4d244), "9.999e-05"),
+        ("format(9999.6, '.4g')", f64::from_bits(0x40c387cccccccccd), "1e+04"),
+        ("format(9999.4, '.4g')", f64::from_bits(0x40c387b333333333), "9999"),
+        ("format(0.0, '.4g')", f64::from_bits(0x0000000000000000), "0"),
+        ("format(-0.0, '.4g')", f64::from_bits(0x8000000000000000), "-0"),
+        ("format(0.89996, '.4g')", f64::from_bits(0x3feccc78e9f6a93f), "0.9"),
+        ("format(0.89994, '.4g')", f64::from_bits(0x3feccc4ef88b9778), "0.8999"),
+        ("format(123456.0, '.4g')", f64::from_bits(0x40fe240000000000), "1.235e+05"),
+        ("format(1e-05, '.4g')", f64::from_bits(0x3ee4f8b588e368f1), "1e-05"),
+    ];
+    for &(call, value, expected) in rows {
+        assert_eq!(python::format_general(value, four), expected, "{call}");
+    }
+}
+
+/// Python 3.9.25 (`python3 -I`) printed each row's `expected` string for `format(value, '.70000g')`, a
+/// count past the precision the standard library's formatter takes.
+#[test]
+fn format_general_writes_the_exact_decimal_at_a_count_past_every_doubles_digits() {
+    let count = std::num::NonZeroUsize::new(70_000).expect("70,000 is above 0");
+    #[rustfmt::skip]
+    let rows: &[(&str, f64, &str)] = &[
+        ("format(0.1, '.70000g')", f64::from_bits(0x3fb999999999999a), "0.1000000000000000055511151231257827021181583404541015625"),
+        ("format(1e+22, '.70000g')", f64::from_bits(0x4480f0cf064dd592), "10000000000000000000000"),
+        ("format(2.0 ** -20, '.70000g')", f64::from_bits(0x3eb0000000000000), "9.5367431640625e-07"),
+        ("format(123456.789, '.70000g')", f64::from_bits(0x40fe240c9fbe76c9), "123456.789000000004307366907596588134765625"),
+        ("format(5e-324, '.70000g')", f64::from_bits(0x0000000000000001), "4.940656458412465441765687928682213723650598026143247644255856825006755072702087518652998363616359923797965646954457177309266567103559397963987747960107818781263007131903114045278458171678489821036887186360569987307230500063874091535649843873124733972731696151400317153853980741262385655911710266585566867681870395603106249319452715914924553293054565444011274801297099995419319894090804165633245247571478690147267801593552386115501348035264934720193790268107107491703332226844753335720832431936092382893458368060106011506169809753078342277318329247904982524730776375927247874656084778203734469699533647017972677717585125660551199131504891101451037862738167250955837389733598993664809941164205702637090279242767544565229087538682506419718265533447265625e-324"),
+        ("format(2.225073858507201e-308, '.70000g')", f64::from_bits(0x000fffffffffffff), "2.2250738585072008890245868760858598876504231122409594654935248025624400092282356951787758888037591552642309780950434312085877387158357291821993020294379224223559819827501242041788969571311791082261043971979604000454897391938079198936081525613113376149842043271751033627391549782731594143828136275113838604094249464942286316695429105080201815926642134996606517803095075913058719846423906068637102005108723282784678843631944515866135041223479014792369585208321597621066375401613736583044193603714778355306682834535634005074073040135602968046375918583163124224521599262546494300836851861719422417646455137135420132217031370496583210154654068035397417906022589503023501937519773030945763173210852507299305089761582519159720757232455434770912461317493580281734466552734375e-308"),
+        ("format(1.7976931348623157e+308, '.70000g')", f64::from_bits(0x7fefffffffffffff), "179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368"),
+    ];
+    for &(call, value, expected) in rows {
+        assert_eq!(python::format_general(value, count), expected, "{call}");
+    }
+}
+
+/// Python 3.9.25 (`python3 -I`) printed each row's `expected` string for its `format` call.
+#[test]
+fn format_general_writes_one_and_seventeen_significant_digits_as_python_formats_them() {
+    #[rustfmt::skip]
+    let rows: &[(&str, f64, usize, &str)] = &[
+        ("format(2.5, '.1g')", f64::from_bits(0x4004000000000000), 1, "2"),
+        ("format(3.5, '.1g')", f64::from_bits(0x400c000000000000), 1, "4"),
+        ("format(9.5, '.1g')", f64::from_bits(0x4023000000000000), 1, "1e+01"),
+        ("format(0.1, '.17g')", f64::from_bits(0x3fb999999999999a), 17, "0.10000000000000001"),
+        ("format(1e+16, '.17g')", f64::from_bits(0x4341c37937e08000), 17, "10000000000000000"),
+        ("format(1e+17, '.17g')", f64::from_bits(0x4376345785d8a000), 17, "1e+17"),
+    ];
+    for &(call, value, digits, expected) in rows {
+        let digits = std::num::NonZeroUsize::new(digits).expect("a count above 0");
+        assert_eq!(python::format_general(value, digits), expected, "{call}");
+    }
+}
+
 /// Each pair's `==` and `left in [right]`, each recorded from Python 3.9.25 (`python3 -I`) for the values
 /// `json.loads` gives for the two texts. For two scalars `in [right]` is set membership; for an array or an
 /// object, which a Python set refuses, it is the answer [`python::same`] gives. Two NaN operands
