@@ -3,15 +3,19 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use super::device::authorities;
 use super::inputs::{Inputs, Workload};
 use super::measure::{checked, sealed};
 use super::owner_tests::Scratch;
-use super::phases::Ran;
+use super::phases::{Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, plan, ran};
 use super::record::{Binding, Provenance, Released, binding, ended, identity};
+use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
-use super::tools::{judged, taped};
+use super::tools::{judged, sha256_of, sha256_through, taped};
+use crate::bind::OwnerLock;
+use crate::storage::owner_fixture::TestPlatform;
 
 pub(crate) fn variables(state: &Path) -> HashMap<String, String> {
     let state = state.to_str().unwrap();
@@ -67,6 +71,19 @@ fn digest() -> String {
     Tape::parse(TAPE).unwrap().header.workload_sha256
 }
 
+fn monotonic_us() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid, writable `timespec` for the call.
+    assert_eq!(
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) },
+        0
+    );
+    now.tv_sec as u64 * 1_000_000 + now.tv_nsec as u64 / 1_000
+}
+
 /// Each missing or malformed variable, a class outside the four, a targets file beside another class than `candidate` and a `candidate` with none are refused by the variable's name.
 #[test]
 fn a_missing_or_malformed_variable_is_refused_by_name() {
@@ -78,9 +95,11 @@ fn a_missing_or_malformed_variable_is_refused_by_name() {
         missing.remove(name);
         assert_eq!(read(&missing), Err(name.clone()));
     }
+    let (longest, longer) = ("r".repeat(64), "r".repeat(65));
     for (name, value) in [
         ("RUN", "a run"),
         ("RUN", ""),
+        ("RUN", longer.as_str()),
         ("CYCLE", "+1"),
         ("DEVICE", "/dev/../etc/passwd"),
         ("DEVICE", "nvme1n1"),
@@ -92,6 +111,11 @@ fn a_missing_or_malformed_variable_is_refused_by_name() {
         ("BYTES", "18446744073709551616"),
         ("STATE", "relative"),
         ("LIMIT_S", "0"),
+        ("LIMIT_S", "604801"),
+        ("WC_MANIFEST", "wc.json"),
+        ("WORKLOAD", "workload.json"),
+        ("TOOLS", "kestrike-tools"),
+        ("TOP", "."),
         ("SEED", "six"),
         ("COMMIT", "0123456789ABCDEF0123456789abcdef01234567"),
         ("COMMIT", "0123"),
@@ -103,8 +127,15 @@ fn a_missing_or_malformed_variable_is_refused_by_name() {
         malformed.insert(name.clone(), value.to_owned());
         assert_eq!(read(&malformed), Err(name), "{value}");
     }
+    let mut widest = whole.clone();
+    widest.insert("KESTRIKE_CELL_RUN".to_owned(), longest.clone());
+    widest.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), "604800".to_owned());
+    let read_widest = read(&widest).unwrap();
+    assert_eq!((read_widest.run, read_widest.limit_s), (longest, 604_800));
     let mut candidate = whole.clone();
     candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
+    assert_eq!(read(&candidate), Err("KESTRIKE_CELL_TARGETS".to_owned()));
+    candidate.insert("KESTRIKE_CELL_TARGETS".to_owned(), "t.json".to_owned());
     assert_eq!(read(&candidate), Err("KESTRIKE_CELL_TARGETS".to_owned()));
     candidate.insert("KESTRIKE_CELL_TARGETS".to_owned(), "/t.json".to_owned());
     assert_eq!(read(&candidate).unwrap().targets, Some("/t.json".into()));
@@ -126,27 +157,96 @@ fn a_workload_file_gives_its_plan_and_a_malformed_one_is_refused() {
     );
     let made = workload.plan("made-run-1", 67108864, u64::MAX).unwrap();
     assert_eq!(made, plan());
-    for (from, to) in [
-        ("\"kind\":\"made\",", "\"kind\":\"made\",\"extra\":1,"),
-        ("\"kind\":\"made\",", "\"kind\":\"made\",\"kind\":\"made\","),
-        ("\"seeds\":[6,5]", "\"seeds\":[]"),
-        (",\"seeds\":[6,5]", ""),
-        ("\"concurrency\":2", "\"concurrency\":0"),
-        ("\"steady_s\":2", "\"steady_s\":86401"),
-        ("\"weights\":[0,1]", "\"weights\":[1]"),
-        ("\"volume_gib\":1", "\"volume_gib\":-1"),
+    for (from, to, named) in [
         (
-            "\"metadata_bytes\":[64,256]",
-            "\"metadata_bytes\":[64,18446744073709551615]",
+            r#""kind":"made","#,
+            r#""kind":"made","extra":1,"#,
+            "`extra`",
         ),
         (
-            "\"object_bytes\":[4096,1048576]",
-            "\"object_bytes\":[4096,1073741825]",
+            r#""volume_gib":1,"#,
+            r#""volume_gib":1,"more":1,"#,
+            "`more`",
+        ),
+        (
+            r#""concurrency":2,"#,
+            r#""concurrency":2,"burst":1,"#,
+            "`burst`",
+        ),
+        (
+            r#""steady_s":2,"#,
+            r#""steady_s":2,"warm_s":1,"#,
+            "`warm_s`",
+        ),
+        (
+            r#""kind":"made","#,
+            r#""kind":"made","kind":"made","#,
+            "duplicate field `kind`",
+        ),
+        (r#""seeds":[6,5]"#, r#""seeds":[]"#, "seeds is out"),
+        (r#","seeds":[6,5]"#, "", "missing field `seeds`"),
+        (
+            r#""concurrency":2"#,
+            r#""concurrency":0"#,
+            "rates.concurrency is out",
+        ),
+        (
+            r#""requests_per_second":3"#,
+            r#""requests_per_second":0"#,
+            "rates.requests_per_second is out",
+        ),
+        (r#""steady_s":2"#, r#""steady_s":86401"#, "durations is out"),
+        (
+            r#""weights":[0,1]"#,
+            r#""weights":[1]"#,
+            "sizes.weights is out",
+        ),
+        (r#""volume_gib":1"#, r#""volume_gib":-1"#, "expected u64"),
+        (
+            r#""volume_gib":1"#,
+            r#""volume_gib":0"#,
+            "sizes.volume_gib is out",
+        ),
+        (
+            r#""volume_gib":1"#,
+            r#""volume_gib":1048576"#,
+            "sizes.volume_gib is out",
+        ),
+        (
+            r#""population_objects":8"#,
+            r#""population_objects":0"#,
+            "sizes.population_objects is out",
+        ),
+        (
+            r#""metadata_bytes":[64,256]"#,
+            r#""metadata_bytes":[64,18446744073709551615]"#,
+            "sizes.metadata_bytes is out",
+        ),
+        (
+            r#""metadata_bytes":[64,256]"#,
+            r#""metadata_bytes":[64]"#,
+            "sizes.metadata_bytes is out",
+        ),
+        (
+            r#""object_bytes":[4096,1048576]"#,
+            r#""object_bytes":[4096,1073741825]"#,
+            "sizes.metadata_bytes is out",
+        ),
+        (
+            r#""object_bytes":[4096,1048576]"#,
+            r#""object_bytes":[0,1048576]"#,
+            "sizes.object_bytes is out",
+        ),
+        (
+            r#""object_bytes":[4096,1048576]"#,
+            r#""object_bytes":[]"#,
+            "sizes is out",
         ),
     ] {
         let changed = WORKLOAD.replace(from, to);
         assert_ne!(changed, WORKLOAD);
-        assert!(Workload::parse(changed.as_bytes()).is_err(), "{to}");
+        let refused = Workload::parse(changed.as_bytes()).unwrap_err();
+        assert!(refused.contains(named), "{to}: {refused}");
     }
 }
 
@@ -183,18 +283,45 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     );
     let refused = taped(&inputs, ("made", &digest), (&mut clock(), u64::MAX));
     assert_eq!(refused, Err("measure-tape exited 1".to_owned()));
-    stand_in(&inputs, "exec sleep 600");
-    let unfinished = taped(&inputs, ("made", &digest), (&mut clock(), 20)).unwrap_err();
+    let pid = scratch.path().join("pid");
+    stand_in(
+        &inputs,
+        &format!("echo $$ > {}; exec sleep 600", pid.display()),
+    );
+    let mut polls = 0;
+    let mut started = || {
+        polls += 1;
+        let written = std::fs::read_to_string(&pid).is_ok_and(|text| text.ends_with('\n'));
+        Some(if written || polls > 20_000 { 20 } else { 0 })
+    };
+    let unfinished = taped(&inputs, ("made", &digest), (&mut started, 20)).unwrap_err();
     assert!(
         unfinished.contains("unfinished at the limit"),
         "{unfinished}"
     );
+    let child = std::fs::read_to_string(&pid).unwrap();
+    let entry = Path::new("/proc").join(child.trim());
+    assert!(child.trim().parse::<u32>().is_ok() && !entry.exists());
     let left: Vec<_> = std::fs::read_dir(scratch.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter(|name| name.starts_with('.'))
         .collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_file_of_several_blocks_hashes_as_its_bytes() {
+    let scratch = Scratch::new();
+    let bytes: Vec<u8> = (0..200_001u32).map(|at| (at % 251) as u8).collect();
+    let path = scratch.path().join("blocks");
+    std::fs::write(&path, &bytes).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    assert_eq!(sha256_through(&file).ok(), Some(sha256_of(&bytes)));
+    assert_eq!(
+        sha256_of(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
 }
 
 pub(crate) fn provenance() -> Provenance {
@@ -229,21 +356,27 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let inputs = inputs(scratch.path());
     let ran = whole(&scratch);
     std::fs::write(scratch.path().join("samples"), SAMPLES).unwrap();
-    let line =
-        "MEASURE {\"target\": \"made.fill-throughput\", \"value\": 1, \"low\": 1, \"high\": 1}";
-    stand_in(&inputs, &format!("echo '{line}'"));
+    let lines = [
+        r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#,
+        r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#,
+    ];
+    stand_in(
+        &inputs,
+        &format!("echo '{}'; echo '{}'", lines[0], lines[1]),
+    );
     let samples = scratch.path().join("samples");
     let judge = || judged(&inputs, &samples, (&mut clock(), u64::MAX));
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     assert_eq!(
         (end.exit, end.measures.as_slice()),
-        (0, [line.to_owned()].as_slice())
+        (0, lines.map(str::to_owned).as_slice())
     );
     let record = &end.record;
     for (key, value) in [
         ("commit", inputs.commit.as_str()),
         ("executable_sha256", &"e".repeat(64)),
         ("tools_sha256", &"f".repeat(64)),
+        ("samples_sha256", &"a".repeat(64)),
         ("rustc", env!("KESTRIKE_RUSTC_VERSION")),
         ("load_source", "/proc/loadavg"),
         ("load_start", "0.10 0.20 0.30"),
@@ -260,12 +393,17 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     }
     assert_eq!(
         (&record["seed"], &record["measures"], &record["exit"]),
-        (&6.into(), &1.into(), &0.into())
+        (&6.into(), &2.into(), &0.into())
     );
     assert!(record["verdict"].is_null() && record["cut"].is_null() && record["limit"].is_null());
     assert_eq!(record["opens"].as_array().unwrap().len(), 3);
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
-    assert!(words.contains("measure-judge samples --workload") && !words.contains("--targets"));
+    let handed = format!(
+        "measure-judge samples --workload {} --samples {}",
+        inputs.workload.display(),
+        samples.display()
+    );
+    assert_eq!(words, format!("{handed}\n"));
 
     let mut candidate = inputs.clone();
     candidate.class = "candidate".to_owned();
@@ -283,7 +421,72 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert_eq!(end.record["verdict"], "none");
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
     let targets = format!("--targets {}/targets.json", scratch.path().display());
-    assert!(words.trim_end().ends_with(&targets));
+    assert_eq!(words, format!("{handed}\n{handed} {targets}\n"));
+}
+
+#[test]
+fn a_kernel_read_that_names_an_error_leaves_the_exit_and_the_lines() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let line = r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#;
+    let unread = Released {
+        release: Ok(()),
+        kernel_read: Some("Uncategorized".to_owned()),
+    };
+    let judge = || Ok(vec![line.to_owned()]);
+    let end = ended((&inputs, "made"), Ok(&ran), unread, judge, provenance());
+    assert_eq!(
+        (end.exit, end.measures.as_slice()),
+        (0, [line.to_owned()].as_slice())
+    );
+    assert_eq!(end.record["kernel_read"], "Uncategorized");
+    assert_eq!(
+        (&end.record["exit"], &end.record["measures"]),
+        (&0.into(), &1.into())
+    );
+    assert!(end.record["release"].is_null());
+}
+
+#[test]
+fn a_refused_open_with_whole_samples_ends_with_exit_1_and_its_cut() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let (plan, tape) = (plan(), Tape::parse(TAPE).unwrap());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
+    rig.store_refuses = true;
+    let refused = five_phases(&mut rig, scratch.path(), &plan, &tape, clock());
+    assert!(refused.samples.whole());
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&refused),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(
+        (&end.record["exit"], &end.record["measures"]),
+        (&1.into(), &0.into())
+    );
+    assert_eq!(end.record["cut"], "open refused store");
+    assert_eq!(end.record["opens"][0]["open"], "refused");
+    assert!(end.record["judge"].is_null());
+
+    let mut cut = whole(&scratch);
+    cut.cut = Some("a cut behind whole samples".to_owned());
+    assert!(cut.samples.whole());
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&cut),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(end.record["cut"], "a cut behind whole samples");
 }
 
 /// A cut run, a refused release, a run that never began and a judge that exits other than 0 or prints another line each end with exit 1 and no `MEASURE` line; the judge starts only behind a whole run and a release.
@@ -306,6 +509,10 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
     );
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     assert_eq!(end.record["cut"], "refill-cap");
+    assert_eq!(
+        (&end.record["exit"], &end.record["measures"]),
+        (&1.into(), &0.into())
+    );
 
     let ran = whole(&scratch);
     let refused = Released {
@@ -345,9 +552,11 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
     );
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     assert_eq!(end.record["teardown"], "a driver stayed attached");
+    assert_eq!(end.record["exit"], 1);
     let end = ended((&inputs, "made"), Ok(&ran), refused, unstarted, limit);
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     assert_eq!(end.record["release"], "release: VfioInUse");
+    assert_eq!(end.record["exit"], 1);
     assert!(end.record["kernel_read"].is_null());
     let note = end.record["limit"].as_str().unwrap();
     assert!(note.contains("rebooted before the next bind"));
@@ -361,6 +570,7 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
         provenance(),
     );
     assert_eq!((end.exit, &end.record["cut"]), (1, &"bind: Posture".into()));
+    assert_eq!(end.record["exit"], 1);
 
     let samples = scratch.path().join("samples");
     for body in [
@@ -373,6 +583,10 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
         let judge = || judged(&inputs, &samples, (&mut clock(), u64::MAX));
         let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
         assert_eq!((end.exit, end.measures.len()), (1, 0), "{body}");
+        assert_eq!(
+            (&end.record["exit"], &end.record["measures"]),
+            (&1.into(), &0.into())
+        );
         assert!(end.record["judge"].is_string());
     }
 }
@@ -383,6 +597,7 @@ fn the_mappings_file_and_the_identity_record_decide_the_bind() {
     assert_eq!(binding(None, true), Binding::Bind);
     assert_eq!(binding(None, false), Binding::Bind);
     assert_eq!(binding(Some(true), false), Binding::Reuse);
+    assert_eq!(binding(Some(true), true), Binding::Reuse);
     assert_eq!(binding(Some(false), true), Binding::RemoveThenBind);
     assert_eq!(binding(Some(false), false), Binding::Refuse);
 
@@ -423,7 +638,11 @@ fn a_refused_input_is_named_before_any_effect() {
         changed.insert(format!("KESTRIKE_CELL_{name}"), value.to_owned());
         checked(&|name| changed.get(name).cloned()).err()
     };
+    let before_us = monotonic_us();
     let read = checked(&|name| whole.get(name).cloned()).ok().unwrap();
+    let after_us = monotonic_us();
+    let first_us = read.plan.limit_us - 600 * 1_000_000;
+    assert!((before_us..=after_us).contains(&first_us), "{first_us}");
     assert_eq!(read.plan.shape.bytes, 1073741824);
     assert_eq!(read.workload.kind, "made");
     let named = |name: &str| Some(format!("KESTRIKE_CELL_{name}"));
@@ -493,4 +712,15 @@ fn an_unsynced_record_ends_with_exit_1_and_no_line() {
         (&1.into(), &0.into())
     );
     assert!(unsynced.record["unsynced"].is_string());
+}
+
+#[test]
+fn a_state_directory_with_no_mappings_file_refuses_every_session_with_store() {
+    let scratch = Scratch::new();
+    let mut lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let drawn = authorities(&mut lock, 3);
+    let codes: Vec<_> = (drawn.into_iter())
+        .map(|draw| draw.err().map(|refused| refused.code))
+        .collect();
+    assert_eq!(codes, vec![Some("store".to_owned()); 3]);
 }
