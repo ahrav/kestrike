@@ -313,13 +313,14 @@ fn rows_hold(
             ));
         }
         if closed {
-            match ends.iter().position(|end| *end == row.start) {
-                Some(taken) if index >= concurrency => drop(ends.swap_remove(taken)),
-                None if index >= concurrency => {
-                    return Err(fault(
-                        row,
-                        "the row starts at the end of no earlier row of a worker",
-                    ));
+            let earliest = ends.iter().enumerate().min_by_key(|(_, end)| **end);
+            match earliest.map(|(taken, end)| (taken, *end)) {
+                Some((taken, end)) if index >= concurrency && end == row.start => {
+                    ends.swap_remove(taken);
+                }
+                _ if index >= concurrency => {
+                    let what = "the row starts at the earliest end that no row has taken";
+                    return Err(fault(row, what));
                 }
                 _ => {}
             }
@@ -355,7 +356,8 @@ fn rows_hold(
             *end = row.end.min(*end);
         }
     }
-    if let Some(miss) = misses.first() {
+    let later = |miss: &Row| phase.rows.iter().any(|row| row.start >= miss.end);
+    if let Some(miss) = misses.iter().find(|miss| name != "restart" || later(miss)) {
         return Err(fault(miss, "the miss has no fill behind it in its phase"));
     }
     if closed && most != concurrency {
@@ -372,10 +374,18 @@ fn rows_hold(
                 "a saturation worker starts at its phase's begin_us",
             ));
         }
-        if ends.iter().any(|end| *end != phase.end) {
-            let line = phase.line;
+        let line = phase.line;
+        let cutoff = phase
+            .begin
+            .saturating_add(workload.saturation_s() * SECOND_US);
+        if ends.iter().any(|end| *end < cutoff) {
             return Err(format!(
-                "line {line}: a saturation worker issues gets up to its phase's end_us"
+                "line {line}: a saturation worker issues gets up to begin_us + saturation_s"
+            ));
+        }
+        if ends.iter().max() != Some(&phase.end) {
+            return Err(format!(
+                "line {line}: saturation ends at the end of its last get"
             ));
         }
     }
@@ -428,14 +438,7 @@ fn saturation_holds(phase: &Phase, tape: &Tape, seconds: u64) -> Result<(), Stri
     if keys.len() <= tape.saturation.len() {
         return Err("saturation passes the end of its section".to_owned());
     }
-    let line = phase.line;
-    let span = seconds * SECOND_US;
-    if phase.end - phase.begin < span {
-        return Err(format!(
-            "line {line}: saturation lasts saturation_s or longer"
-        ));
-    }
-    let cutoff = phase.begin + span;
+    let cutoff = phase.begin.saturating_add(seconds * SECOND_US);
     match phase.rows.iter().find(|row| row.start >= cutoff) {
         Some(row) => Err(fault(
             row,
@@ -454,10 +457,10 @@ fn restart_holds(phase: &Phase, tape: &Tape, rows: u64, seconds: u64) -> Result<
             "line {line}: command_us + restart_span_s passes u64"
         ));
     };
-    match phase.rows.iter().find(|row| row.get && row.start >= cutoff) {
+    match phase.rows.iter().find(|row| row.start >= cutoff) {
         Some(row) => Err(fault(
             row,
-            "the get starts at or past command_us + restart_span_s",
+            "the row starts at or past command_us + restart_span_s",
         )),
         None => Ok(()),
     }
@@ -566,8 +569,10 @@ const FAULTS: &[(&[(&str, &str)], &str)] = &[
     (&[("[5000010,5000010,5000900,", "\n[5000010,5000010,5000900,")], "line 4: byte 0: the input ends before a whole value"),
     (&[(r#"5000890,"fill",0,"#, r#"5000890,"fill",1,"#), (r#"5000900,"fill",1,"#, r#"5000900,"fill",0,"#)], "load fills each key of the population once in order"),
     (&[("[5000890,5000890,5001780,", "[5000880,5000880,5001780,")], "line 5: 3 rows are in flight, above the concurrency of 2"),
-    (&[("[5000890,5000890,5001780,", "[5000895,5000895,5001780,")], "line 5: the row starts at the end of no earlier row of a worker"),
+    (&[("[5000890,5000890,5001780,", "[5000895,5000895,5001780,")], "line 5: the row starts at the earliest end that no row has taken"),
     (&[(r#""command_us":12400040}"#, r#""command_us":12405000}"#)], "line 47: the fill starts ahead of its phase's command_us"),
+    (&[("[5002680,5002680,5003570,", "[5003560,5003560,5004450,"), (LOAD_END, "{\"phase\":\"load\",\"end_us\":5004450}\n")], "line 10: the row starts at the earliest end that no row has taken"),
+    (&[("[12402560,12402560,12403360,", "[12403300,12403300,12404100,")], "line 55: the row starts at the earliest end that no row has taken"),
     (&[(r#"6000284,"get",4,"#, r#"6000284,"read",4,"#)], r#"line 13: "read" is no op"#),
     (&[(r#"6000284,"get",4,1048576,"hit"]"#, r#"6000284,"get",4,1048576,"acked"]"#)], r#"line 13: "acked" is no outcome of a get"#),
     (&[(r#"6000284,"get",4,1048576,"#, r#"6000284,"get",4,4096,"#)], "line 13: key 4 holds 1048576 object bytes"),
@@ -591,7 +596,7 @@ const FAULTS: &[(&[(&str, &str)], &str)] = &[
     (&[("{\"phase\":\"saturation\",\"end_us\":9100000}\n", "[9100000,9100000,9150000,\"get\",7,1048576,\"hit\"]\n[9100000,9100000,9150000,\"get\",2,1048576,\"hit\"]\n{\"phase\":\"saturation\",\"end_us\":9150000}\n")], "line 33: the get starts at or past begin_us + saturation_s"),
     (&[("[9866716,9950280,9950560,", "[9866716,9950020,9950560,")], "line 37: 3 rows are in flight, above the concurrency of 2"),
     (&[(LAST_REPLAY, "")], "restart replays the open section's first 9 rows"),
-    (&[(LAST_REPLAY, "[11866716,12200050,12200330,\"get\",1,1048576,\"hit\"]\n")], "line 44: the get starts at or past command_us + restart_span_s"),
+    (&[(LAST_REPLAY, "[11866716,12200050,12200330,\"get\",1,1048576,\"hit\"]\n")], "line 44: the row starts at or past command_us + restart_span_s"),
     (&[(r#"[12400100,12400100,12400900,"fill",0,1048576,"acked"]"#, r#"[12400100,12400100,12400900,"get",0,1048576,"miss"]"#)], "line 47: refill holds a get"),
     (&[(LAST_FILL, "")], "refill attempts each key of the population in order"),
 ];
@@ -686,6 +691,12 @@ fn a_restart_get_issued_one_microsecond_ahead_of_the_cutoff_passes() {
     let late = "[11866716,12200049,12200329,\"get\",1,1048576,\"hit\"]\n";
     assert_eq!(golden.matches(LAST_REPLAY).count(), 1);
     assert_eq!(checked(&golden.replacen(LAST_REPLAY, late, 1)), Ok(()));
+    let miss = "[11866716,12200049,12200329,\"get\",1,1048576,\"miss\"]\n";
+    assert_eq!(checked(&golden.replacen(LAST_REPLAY, miss, 1)), Ok(()));
+    let fill = "[11866716,12200329,12200500,\"fill\",1,1048576,\"acked\"]\n";
+    let filled = golden.replacen(LAST_REPLAY, &format!("{miss}{fill}"), 1);
+    let fault = "line 45: the row starts at or past command_us + restart_span_s".to_owned();
+    assert_eq!(checked(&filled), Err(fault));
 }
 
 #[test]
@@ -698,19 +709,19 @@ fn a_saturation_phase_that_leaves_its_closed_loop_idle_fails() {
             2,
             300,
             9_100_000,
-            Some("line 22: a saturation worker issues gets up to its phase's end_us"),
+            Some("line 22: a saturation worker issues gets up to begin_us + saturation_s"),
         ),
         (
             2,
             160_000,
             8_900_000,
-            Some("line 22: saturation lasts saturation_s or longer"),
+            Some("line 22: a saturation worker issues gets up to begin_us + saturation_s"),
         ),
         (
             1,
             100_000,
             9_100_000,
-            Some("line 22: saturation holds 1 rows in flight at most, not the concurrency of 2"),
+            Some("line 25: the row starts at the earliest end that no row has taken"),
         ),
     ] {
         let times = |row: usize, _| {
@@ -747,11 +758,21 @@ fn a_saturation_phase_that_leaves_its_closed_loop_idle_fails() {
         9 => [8_900_000, 8_900_000, 9_000_000],
         _ => times,
     };
-    let fault = "line 22: a saturation worker issues gets up to its phase's end_us".to_owned();
+    let fault = "line 22: a saturation worker issues gets up to begin_us + saturation_s".to_owned();
     assert_eq!(
         checked(&retimed(&golden, "saturation", early, None)),
         Err(fault)
     );
+    let same = |_: usize, times| times;
+    let open = retimed(&golden, "saturation", same, Some(9_100_500));
+    let fault = "line 22: saturation ends at the end of its last get".to_owned();
+    assert_eq!(checked(&open), Err(fault));
+    let apart = |row: usize, times| match row {
+        9 => [8_900_000, 8_900_000, 9_100_001],
+        _ => times,
+    };
+    let apart = retimed(&golden, "saturation", apart, Some(9_100_001));
+    assert_eq!(checked(&apart), Ok(()));
 }
 
 #[test]
