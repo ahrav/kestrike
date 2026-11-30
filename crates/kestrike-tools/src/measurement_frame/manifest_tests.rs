@@ -6,7 +6,9 @@ use super::{Roots, manifest_roots};
 use crate::json::Value;
 use crate::measurement_frame::replay::recorded;
 
-const DIFFERENCES: [&str; 16] = [
+const DIFFERENCES: [&str; 18] = [
+    "toml11_escape_x_bin",
+    "toml11_escape_e_bin",
     "lowercase_datetime",
     "array_of_tables_dotted",
     "toml11_inline_newline",
@@ -61,7 +63,12 @@ fn row(name: &str) -> (String, Option<Roots>) {
             .to_str()
             .expect("a recorded manifest is UTF-8")
             .to_owned();
-        if roots.get("raises").is_some() {
+        if let Some(raised) = roots.get("raises") {
+            assert!(
+                matches!(raised, Value::String(class) if *class == "RecursionError")
+                    && roots.len() == 1,
+                "{name} records one raise of RecursionError, not {roots:?}"
+            );
             return (text, None);
         }
         let flag = |key: &str| match roots.get(key) {
@@ -264,11 +271,8 @@ fn a_text_that_starts_with_u_feff_gives_no_root_though_the_reader_takes_it() {
     assert_eq!(agreed("bom"), Roots::none());
     let bare =
         manifest_roots(text.trim_start_matches('\u{feff}')).expect("the reader thread starts");
-    assert!(!bare.library() && bare.autobins());
-    assert_eq!(
-        agreed("bom_inside"),
-        manifest_roots(&row("bom_inside").0).expect("the reader thread starts")
-    );
+    assert_eq!(bare, agreed("lib_path_integer"));
+    assert_eq!(agreed("bom_inside"), agreed("lib_path_integer"));
 }
 
 fn differs(name: &str, parsed: bool, found: &Roots) {
@@ -437,4 +441,27 @@ fn signed_and_radix_integers_pass_and_a_prefix_without_digits_anywhere_gives_no_
         assert!(DeTable::parse(&row(name).0).is_ok(), "{name}");
         assert_eq!(agreed(name), Roots::none(), "{name}");
     }
+}
+
+#[test]
+fn an_escape_of_toml_1_1_decodes_to_its_character() {
+    for (name, path) in [
+        ("toml11_escape_x_bin", "src/x.rs"),
+        ("toml11_escape_e_bin", "src/\u{1b}.rs"),
+    ] {
+        assert_eq!(row(name).1, Some(Roots::none()), "{name}");
+        let found = Roots {
+            library: true,
+            autobins: true,
+            named: set(&[path]),
+            inferred: BTreeSet::new(),
+        };
+        differs(name, true, &found);
+    }
+}
+
+#[test]
+fn a_dotted_or_inline_key_decodes_to_the_table_its_header_gives() {
+    assert_eq!(agreed("key_dotted_kept"), agreed("key_inline_kept"));
+    assert_ne!(agreed("key_dotted_kept"), Roots::none());
 }

@@ -273,6 +273,14 @@ fn agreed(name: &str) -> Outcome {
     expected
 }
 
+fn differing(name: &str) -> Outcome {
+    let (found, mut sources) = walked(name, &recorded_files(name), &[]);
+    let mut first = std::collections::BTreeSet::new();
+    sources.retain(|digest| first.insert(digest.clone()));
+    assert_eq!(sources, listed(name), "the sources {name} lists");
+    found
+}
+
 fn contrast(changed: &str, taken: &str) {
     assert_ne!(agreed(changed), agreed(taken), "{changed} beside {taken}");
 }
@@ -501,13 +509,7 @@ fn a_letter_assigned_after_unicode_13_passes_the_word_class_of_a_path_line() {
         expected("beside_later_letter"),
         refused("no `mod helper;` line in src/lib.rs declares src/helper.rs")
     );
-    assert_eq!(
-        run(
-            "beside_later_letter",
-            &recorded_files("beside_later_letter")
-        ),
-        Outcome::Value(true)
-    );
+    assert_eq!(differing("beside_later_letter"), Outcome::Value(true));
     assert_eq!(agreed("beside_later_letter_ascii"), Outcome::Value(true));
 }
 
@@ -546,7 +548,7 @@ fn a_file_above_that_the_walk_meets_again_is_a_fault() {
         Outcome::Raises(Text::from("RecursionError"))
     );
     assert_eq!(
-        run("met_again", &recorded_files("met_again")),
+        differing("met_again"),
         Outcome::Raises(Text::from(
             "the walk meets d/lib.rs again through the same files"
         ))
@@ -639,11 +641,7 @@ fn a_file_above_whose_status_cannot_be_read_is_a_fault() {
         expected("parent_unsearchable"),
         Outcome::Raises(Text::from("PermissionError"))
     );
-    let (found, _) = walked(
-        "parent_unsearchable",
-        &recorded_files("parent_unsearchable"),
-        &[],
-    );
+    let found = differing("parent_unsearchable");
     let Outcome::Raises(sentence) = found else {
         panic!("an unsearchable directory above faults, not {found:?}");
     };
@@ -971,7 +969,7 @@ fn a_name_past_the_system_s_limit_is_a_fault() {
         expected("name_too_long"),
         Outcome::Raises(Text::from("OSError"))
     );
-    let Outcome::Raises(sentence) = run("name_too_long", &recorded_files("name_too_long")) else {
+    let Outcome::Raises(sentence) = differing("name_too_long") else {
         panic!("a name past the limit faults");
     };
     let prefix = format!(

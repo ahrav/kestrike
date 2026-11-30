@@ -804,6 +804,46 @@
    }
   ],
   [
+   "key_dotted_kept",
+   "package.name = \"p\"\npackage.autobins = true\nlib.path = \"src/lib.rs\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "key_inline_kept",
+   "package = { name = \"p\", autobins = true }\nlib = { path = \"src/lib.rs\" }\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "toml11_escape_x_bin",
+   "[package]\nname = \"p\"\n[[bin]]\npath = \"src/\\x78.rs\"\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "toml11_escape_e_bin",
+   "[package]\nname = \"p\"\n[[bin]]\npath = \"src/\\e.rs\"\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
    "bin_name_beside_integer",
    "bin = [{ name = \"ab\" }, 1]\n[package]\nname = \"p\"\n",
    {
