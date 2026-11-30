@@ -12,14 +12,14 @@ use super::inputs::{Base, Reader};
 use super::ledger::{Book, Ledger};
 use super::measure::{
     Device, NODE_POLL, admit, bind, clock_us, device, kernel_read, manifest, persisted, release,
-    tagged,
+    state_rule, tagged,
 };
 use super::owner::{OpenRecord, Opened, Shape, Storages, open};
 use super::pattern::Pattern;
 use super::record::Released;
 use super::rules::Opening;
 use super::state;
-use super::units::{Systemd, Units, awaited, ended, run_words, stop_exit, unit_name};
+use super::units::{POLL, Systemd, Units, awaited, ended, prefix, run_words, stop_exit, unit_name};
 use crate::bind::{Binder, Host, SysfsKernel, mappings_path, prepare_state_dir};
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -51,8 +51,44 @@ fn failed(why: &str) -> i32 {
     1
 }
 
-fn limit_us(base: &Base) -> Option<u64> {
-    clock_us()?.checked_add(base.limit_s.checked_mul(1_000_000)?)
+/// The deadline of one wait: `limit_s` seconds after the clock's reading at the call, so each wait has its own window.
+fn window(clock: &mut dyn FnMut() -> Option<u64>, limit_s: u64) -> Option<u64> {
+    clock()?.checked_add(limit_s.checked_mul(1_000_000)?)
+}
+
+/// Gives the unit manager's next calls a fresh window and returns its deadline.
+fn renewed<C: FnMut() -> Option<u64>>(units: &mut Systemd<C>, limit_s: u64) -> Result<u64, String> {
+    units.limit_us = window(&mut units.clock, limit_s).ok_or("the clock")?;
+    Ok(units.limit_us)
+}
+
+/// `stated` requires a root-owned state directory of mode 0700 outside `/run` before any read of a record, the
+/// mappings, the socket or the ledger there.
+pub(crate) fn stated(var: Var<'_>) -> Result<Exercise, String> {
+    let exercise = Exercise::read(var)?;
+    state_rule(&exercise.base.state, 0)
+        .map_err(|why| format!("{}: {why}", Reader::name("STATE")))?;
+    Ok(exercise)
+}
+
+/// `ceased` starts the `base.limit_s` window before it stops the unit of `ordinal` alone, and succeeds when the active
+/// listing omits that unit.
+pub(crate) fn ceased(
+    units: &mut dyn Units,
+    base: &Base,
+    ordinal: u64,
+    clock: &mut dyn FnMut() -> Option<u64>,
+) -> Result<(), String> {
+    let unit = unit_name(base, ordinal);
+    let limit = window(clock, base.limit_s).ok_or("the clock")?;
+    units.stop(&unit)?;
+    while units.active(&prefix(base))?.contains(&unit) {
+        if !clock().is_some_and(|now| now < limit) {
+            return Err(format!("the unit {unit} stayed active past the limit"));
+        }
+        std::thread::sleep(POLL);
+    }
+    Ok(())
 }
 
 fn binder(base: &Base) -> Binder<SysfsKernel> {
@@ -200,7 +236,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
-    let read = Exercise::read(var).and_then(|exercise| {
+    let read = stated(var).and_then(|exercise| {
         let ordinal = Reader(var).number(ORDINAL)?;
         let (_, shape) = exercise.loaded()?;
         let serial = serial_held(&exercise.base.state, &exercise.base)?;
@@ -227,10 +263,11 @@ fn start_command(var: Var<'_>) -> i32 {
     let first = clock_us();
     let read = Exercise::read(var).and_then(|exercise| {
         exercise.loaded()?;
-        let limit = limit_us(&exercise.base).ok_or("the clock")?;
-        Ok((exercise, first.ok_or("the clock")?, limit))
+        let manifest = manifest(&exercise.base.wc_manifest)
+            .map_err(|error| format!("{}: {error}", Reader::name("WC_MANIFEST")))?;
+        Ok((exercise, manifest, first.ok_or("the clock")?))
     });
-    let (exercise, first, limit) = match read {
+    let (exercise, manifest, first) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
@@ -239,25 +276,28 @@ fn start_command(var: Var<'_>) -> i32 {
         exercise.base.state.as_path(),
         Host::system(),
     );
+    let Some((_, boot)) = host.instance_and_boot() else {
+        return usage("the host's boot id is unreadable");
+    };
+    let Ok(executable) = std::env::current_exe() else {
+        return failed("the test executable's path is unreadable");
+    };
     let (device, lock) = match held(base, &host) {
         Ok(admitted) => admitted,
         Err(reason) => return usage(&reason),
     };
     let mut units = Systemd {
         clock: clock_us,
-        limit_us: limit,
+        limit_us: 0,
     };
-    match units.active(&super::units::prefix(base)) {
+    let listed = renewed(&mut units, base.limit_s).and_then(|_| units.active(&prefix(base)));
+    match listed {
         Ok(live) if live.is_empty() => {}
         Ok(live) => return usage(&format!("the unit {} is still active", live.join(" "))),
-        Err(error) => return usage(&error),
+        Err(error) => return failed(&error),
     }
-    let manifest = match manifest(&base.wc_manifest) {
-        Ok(manifest) => manifest,
-        Err(error) => return usage(&format!("KESTRIKE_CELL_WC_MANIFEST: {error}")),
-    };
-    let (Ok(last), Some((_, boot))) = (last_start(dir), host.instance_and_boot()) else {
-        return usage("the state directory or the host's boot id is unreadable");
+    let Ok(last) = last_start(dir) else {
+        return usage("the state directory is unreadable");
     };
     let Some(ordinal) = last.checked_add(1) else {
         return usage("the cycle's starts are past u64");
@@ -282,13 +322,11 @@ fn start_command(var: Var<'_>) -> i32 {
     if no_iommu_allowed() {
         env.push(("KESTRIKE_ALLOW_NO_IOMMU".to_owned(), "1".to_owned()));
     }
-    let Ok(executable) = std::env::current_exe() else {
-        return failed("the test executable's path is unreadable");
-    };
     let words = run_words(&unit_name(base, ordinal), base.limit_s, &env, &executable);
-    let opened = units
-        .run(&words)
-        .and_then(|()| awaited((dir, base, ordinal), &mut units, (&mut clock_us, limit)));
+    let opened = renewed(&mut units, base.limit_s)
+        .and_then(|_| units.run(&words))
+        .and_then(|()| renewed(&mut units, base.limit_s))
+        .and_then(|limit| awaited((dir, base, ordinal), &mut units, (&mut clock_us, limit)));
     match opened {
         Ok(Some((opening, line))) => {
             tagged(&mut std::io::stdout().lock(), "OPEN", line.trim_end());
@@ -299,18 +337,23 @@ fn start_command(var: Var<'_>) -> i32 {
         Ok(None) => eprintln!("cell: the unit ended with no open record"),
         Err(error) => eprintln!("cell: {error}"),
     }
-    let _ = ended(base, &mut units, (&mut clock_us, limit));
-    released(base, &device.serial, limit);
+    let ceased = renewed(&mut units, base.limit_s)
+        .and_then(|_| ceased(&mut units, base, ordinal, &mut clock_us));
+    if let Err(error) = ceased {
+        eprintln!("cell: {error}");
+    }
+    if let Some(limit) = window(&mut clock_us, base.limit_s) {
+        released(base, &device.serial, limit);
+    }
     1
 }
 
 fn stop_command(var: Var<'_>) -> i32 {
-    let read = Exercise::read(var).and_then(|exercise| {
+    let read = stated(var).and_then(|exercise| {
         let serial = serial_held(&exercise.base.state, &exercise.base)?;
-        let limit = limit_us(&exercise.base).ok_or("the clock")?;
-        Ok((exercise, serial, limit))
+        Ok((exercise, serial))
     });
-    let (exercise, serial, limit) = match read {
+    let (exercise, serial) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
@@ -320,10 +363,12 @@ fn stop_command(var: Var<'_>) -> i32 {
     let base = &exercise.base;
     let mut units = Systemd {
         clock: clock_us,
-        limit_us: limit,
+        limit_us: 0,
     };
-    let ended = ended(base, &mut units, (&mut clock_us, limit));
-    let freed = released(base, &serial, limit);
+    let ended = renewed(&mut units, base.limit_s)
+        .and_then(|limit| ended(base, &mut units, (&mut clock_us, limit)));
+    let freed =
+        window(&mut clock_us, base.limit_s).is_some_and(|limit| released(base, &serial, limit));
     let exit = ended.and_then(|ended_now| stop_exit(&base.state, base, ended_now));
     match exit {
         Ok(exit) if freed => exit,
@@ -341,18 +386,14 @@ fn last_open(exercise: &Exercise) -> Result<(u64, Opening), String> {
     Ok((last, opening))
 }
 
-fn remote(
-    exercise: &Exercise,
-    pattern: &Pattern,
-    opening: &Opening,
-    limit: u64,
-) -> Result<impl Call, String> {
+fn remote(exercise: &Exercise, pattern: &Pattern, opening: &Opening) -> Result<impl Call, String> {
     let base = &exercise.base;
     let largest = (pattern.classes().iter())
         .map(|class| class.metadata.saturating_add(class.body))
         .max()
         .unwrap_or(0);
     let session = opening.session.ok_or("the open record names no session")?;
+    let limit = window(&mut clock_us, base.limit_s).ok_or("the clock")?;
     Remote::connect(
         &base.state,
         (&base.run, base.cycle, session),
@@ -362,17 +403,16 @@ fn remote(
 }
 
 fn fill_command(var: Var<'_>) -> i32 {
-    let read = Exercise::read(var).and_then(|exercise| {
+    let read = stated(var).and_then(|exercise| {
         let (pattern, _) = exercise.loaded()?;
         let (_, opening) = last_open(&exercise)?;
-        let limit = limit_us(&exercise.base).ok_or("the clock")?;
-        Ok((exercise, pattern, opening, limit))
+        Ok((exercise, pattern, opening))
     });
-    let (exercise, pattern, opening, limit) = match read {
+    let (exercise, pattern, opening) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
-    let filled = remote(&exercise, &pattern, &opening, limit).and_then(|mut call| {
+    let filled = remote(&exercise, &pattern, &opening).and_then(|mut call| {
         super::exercise::fill(
             &mut call,
             &exercise.base.state,
@@ -408,7 +448,7 @@ fn peer(exercise: &Exercise) -> Result<Option<(Opening, Ledger)>, String> {
 }
 
 fn check_command(var: Var<'_>) -> i32 {
-    let read = Exercise::read(var).and_then(|exercise| {
+    let read = stated(var).and_then(|exercise| {
         let (pattern, _) = exercise.loaded()?;
         let (base, dir) = (&exercise.base, exercise.base.state.as_path());
         let (last, opening) = last_open(&exercise)?;
@@ -422,12 +462,9 @@ fn check_command(var: Var<'_>) -> i32 {
             }
         };
         let peer = peer(&exercise)?;
-        let limit = limit_us(base).ok_or("the clock")?;
-        Ok((
-            exercise, pattern, opening, start, clean, ledger, book, peer, limit,
-        ))
+        Ok((exercise, pattern, opening, start, clean, ledger, book, peer))
     });
-    let (exercise, pattern, opening, start, clean, ledger, mut book, peer, limit) = match read {
+    let (exercise, pattern, opening, start, clean, ledger, mut book, peer) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
@@ -443,7 +480,7 @@ fn check_command(var: Var<'_>) -> i32 {
     };
     let mut call = match opening.open {
         Opened::Refused => None,
-        _ => match remote(&exercise, &pattern, &opening, limit) {
+        _ => match remote(&exercise, &pattern, &opening) {
             Ok(call) => Some(call),
             Err(error) => return failed(&error),
         },

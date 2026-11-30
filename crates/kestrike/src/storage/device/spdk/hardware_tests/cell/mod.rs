@@ -5,6 +5,7 @@ mod cap_tests;
 mod channel;
 mod channel_tests;
 mod commands;
+mod commands_tests;
 mod device;
 mod device_tests;
 mod exercise;
