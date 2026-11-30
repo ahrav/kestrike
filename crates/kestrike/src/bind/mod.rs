@@ -128,6 +128,8 @@ mod eni_preflight_tests;
 #[cfg(test)]
 mod eni_tests;
 #[cfg(test)]
+mod entering_task_tests;
+#[cfg(test)]
 mod expected_identity_tests;
 #[cfg(test)]
 mod fault_tests;

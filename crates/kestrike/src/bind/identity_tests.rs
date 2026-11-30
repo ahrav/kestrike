@@ -5392,7 +5392,7 @@ fn an_entry_a_mount_covers_is_no_evidence_that_the_namespace_is_unused() {
         Ok(()),
         "premise: the host under a stock mount table is admitted"
     );
-    let rows: [(&str, &'static str); 13] = [
+    let rows: [(&str, &'static str); 14] = [
         ("/sys/class/block/nvme1n1/dev", "dev"),
         ("/sys/block/nvme1n1", "partitions"),
         ("/proc/swaps", "swaps"),
@@ -5407,6 +5407,7 @@ fn an_entry_a_mount_covers_is_no_evidence_that_the_namespace_is_unused() {
         ("/sys/class/nvme/nvme1/dev", "devices"),
         ("/proc/loadavg", "processes"),
         ("/proc/uptime", "processes"),
+        ("/proc/stat", "processes"),
         ("/proc/sys/kernel/osrelease", "processes"),
         ("/proc/sys", "processes"),
     ];

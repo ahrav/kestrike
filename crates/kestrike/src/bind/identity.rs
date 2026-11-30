@@ -292,7 +292,8 @@ impl Host {
     /// `Unverifiable("mounts")` when the mount table, read first, is
     /// unreadable. Every entry under `proc` or `sys` named below is
     /// unreadable where a mount of that table [covers](Self::shown) it,
-    /// and so are the host's last task ID and uptime, which the walk reads
+    /// and so are the host's last task ID, its uptime and its count of the
+    /// tasks it has entered in the process table, which the walk reads
     /// (`"processes"`).
     /// `Unverifiable` when the namespace's sysfs device number (`"dev"`)
     /// is missing or not `major:minor`, when the partition
@@ -493,10 +494,11 @@ impl Host {
             let (passed_through, passthrough_watch) =
                 self.passed_through(namespace, &mounts, &changes)?;
             // The ring pass judges a count without slot lines by the
-            // kernel's release, and the walk judges the processes it may
-            // have missed by the host's last task ID and uptime, so one of
-            // them under a mount is no evidence.
-            let walked = ["sys/kernel/osrelease", "loadavg", "uptime"];
+            // kernel's release, and the walk judges the tasks it may have
+            // missed by the host's last task ID, its uptime and its count of
+            // the tasks it has entered in the process table, so one of them
+            // under a mount is no evidence.
+            let walked = ["sys/kernel/osrelease", "loadavg", "uptime", "stat"];
             if self.process_covered(&mounts)
                 || (walked.iter()).any(|read| self.shown(&mounts, &self.proc.join(read)).is_err())
             {
