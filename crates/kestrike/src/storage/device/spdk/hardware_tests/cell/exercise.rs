@@ -157,9 +157,8 @@ pub(crate) fn last_start(dir: &Path) -> std::io::Result<u64> {
         let name = entry?.file_name();
         let ordinal = (name.to_str())
             .and_then(|name| name.strip_prefix("cell-start."))
-            .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
             .and_then(|digits| digits.parse::<u64>().ok())
-            .filter(|ordinal| name.to_str() == Some(&format!("cell-start.{ordinal}")));
+            .filter(|&ordinal| name.to_str() == Some(&record_name("start", ordinal)));
         last = last.max(ordinal.unwrap_or(0));
     }
     Ok(last)
@@ -272,6 +271,11 @@ pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, 
             .to_owned(),
         monotonic_us: (value["monotonic_us"].as_u64()).ok_or("the start record's clock")?,
     })
+}
+
+/// Monotonic readings share a time base only within the same boot.
+pub(crate) fn start_reading(started: &Started, boot: Option<&str>) -> Option<u64> {
+    (boot == Some(started.boot_id.as_str())).then_some(started.monotonic_us)
 }
 
 pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Result<bool, String> {

@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::channel::{Call, Desk, Replied, Reply, parse_reply, request_line};
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, check, clean, end_record, end_status, fill, last_start,
-    open_record, opening, record_name, serial_held, start_record, started,
+    open_record, opening, record_name, serial_held, start_reading, start_record, started,
 };
 use super::inputs::Base;
 use super::ledger::{Book, Header, LEDGER, Ledger};
@@ -189,7 +189,7 @@ impl Cycle {
                 clean: clean(dir, last, &noted, &self.base).unwrap(),
                 event,
                 peer,
-                start_us: (start.boot_id == BOOT).then_some(start.monotonic_us),
+                start_us: start_reading(&start, Some(BOOT)),
             };
             let (ledger, mut book) = self.ledger();
             let clock = Rc::clone(&self.clock);
@@ -631,20 +631,23 @@ fn fill_ends_where_the_owner_refuses_and_check_where_no_owner_answers() {
 }
 
 #[test]
-fn another_boot_gives_null_times() {
+fn a_start_of_another_boot_gives_null_times() {
     let (cycle, arena) = (Cycle::new(), arena());
     let mut rig = rig(&arena);
     cycle.filled(&mut rig, End::Clean);
     let pattern = pattern();
     let (_, value) = cycle.tenure(&mut rig, End::Clean, |call| {
         let (noted, _) = opening(cycle.dir(), 2, &cycle.base).unwrap().unwrap();
+        let start = started(cycle.dir(), 2, &cycle.base).unwrap();
+        assert_eq!(start_reading(&start, Some(BOOT)), Some(start.monotonic_us));
+        assert_eq!(start_reading(&start, None), None, "an unknown boot");
         let scene = Scene {
             pattern: &pattern,
             open: &noted,
             clean: true,
             event: Event::Plain,
             peer: None,
-            start_us: None,
+            start_us: start_reading(&start, Some("boot-b")),
         };
         let (ledger, mut book) = cycle.ledger();
         check(&scene, (ledger, &mut book), call, &mut || Some(9)).unwrap()
@@ -923,7 +926,9 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     assert!(clean(dir, 3, &third, base).is_err(), "a repeated key");
     std::fs::write(&path, "{\"form\":2,\"ordinal\":1,\"status\":0}\n").unwrap();
     assert!(clean(dir, 3, &third, base).is_err(), "another form");
-    std::fs::write(dir.join("cell-start.007"), "").unwrap();
+    for name in ["cell-start.007", "cell-start.+7", "cell-start."] {
+        std::fs::write(dir.join(name), "").unwrap();
+    }
     assert_eq!(last_start(dir).unwrap(), 0);
 }
 
@@ -1013,4 +1018,42 @@ fn an_acknowledgment_to_a_read_ends_check_with_no_result() {
             "after a refill: {after_refill}"
         );
     }
+}
+
+#[test]
+fn a_refused_refill_or_a_ledger_off_the_pattern_ends_check_with_no_result() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    dropped_then_admitted(&cycle, &mut rig);
+    let lines = cycle.ledger().0.lines.len();
+    let (admitted, result) = cycle.checked(&mut rig, Event::Plain, None, |call| {
+        Box::new(Planted {
+            inner: call,
+            plant: |request: &Request, reply: &mut Reply| {
+                if request.op == Op::Fill {
+                    reply.replied = Replied::Refused;
+                }
+            },
+        })
+    });
+    assert_eq!(admitted.open, Opened::Cold);
+    assert_eq!(
+        result,
+        Err("the owner answered Refused to a refill".to_owned())
+    );
+    assert_eq!(
+        cycle.ledger().0.lines.len(),
+        lines,
+        "a refused refill adds no line"
+    );
+
+    let key = key_of(Fate::Invalidated);
+    let (_, mut book) = cycle.ledger();
+    book.append(Op::Invalidate, key, 1, 1).unwrap();
+    drop(book);
+    let (_, result) = cycle.checked(&mut rig, Event::Plain, None, plain);
+    assert_eq!(
+        result,
+        Err("the ledger's lines are not the pattern's".to_owned())
+    );
 }
