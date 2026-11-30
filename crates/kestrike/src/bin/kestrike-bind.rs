@@ -21,10 +21,12 @@
 //! directory above it, the manifest and each approved module file must be
 //! root-owned and writable by root only.
 //!
-//! A bind of a volume ends each of its two checks for open descriptors only
-//! once the host has started no process or thread through one further
-//! listing of the process table and the 100 ms behind it. On a host that
-//! keeps starting them the bind refuses with
+//! A bind of a volume checks the volume twice, and each check reads the
+//! process table three times: once for open descriptors and, before and
+//! after that, for files registered with io_uring instances. Each of the
+//! three readings ends only once the host has started no process or thread
+//! through one further listing of the process table and the 100 ms behind
+//! it. On a host that keeps starting them the bind refuses with
 //! `Identity(Unverifiable("processes"))` before any driver write; run it
 //! again once the starts have stopped.
 //!
