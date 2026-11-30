@@ -730,6 +730,35 @@ fn a_repeat_on_either_side_of_the_index_reads_as_insertions_in_order() {
     }
 }
 
+/// `into_members` gives the members a read object holds, owned and in document order: a repeated key
+/// once, at its first place with its last value. A member under a key that holds a lone surrogate is
+/// moved out with its value, and an empty object gives no member.
+#[test]
+fn into_members_moves_each_member_out_in_document_order() {
+    let object = |text: &str| match parse(text) {
+        Ok(Value::Object(object)) => object,
+        other => panic!("{text} reads as an object, not {other:?}"),
+    };
+    let integer = |value: u64| Value::Integer(Integer::from(value));
+    let members: Vec<(Text, Value)> = object(r#"{"b":1,"a":[2],"b":3}"#).into_members().collect();
+    assert_eq!(
+        members,
+        [
+            (Text::from("b"), integer(3)),
+            (Text::from("a"), Value::Array(vec![integer(2)])),
+        ]
+    );
+    let lone = Text::from_code_points([0xd800]).expect("a code point");
+    let moved = object(r#"{"k":1,"\ud800":{"deep":[2]},"z":3}"#)
+        .into_members()
+        .find(|(key, _)| *key == lone)
+        .map(|(_, value)| value);
+    let mut deep = Object::new();
+    deep.insert("deep", Value::Array(vec![integer(2)]));
+    assert_eq!(moved, Some(Value::Object(deep)));
+    assert_eq!(object("{}").into_members().count(), 0);
+}
+
 /// Among 2,000 members of which every second one repeats an earlier key, the object holds the keys in
 /// the order they first appear, each with the value of `VALUES` at its place.
 #[test]

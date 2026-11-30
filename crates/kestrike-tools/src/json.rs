@@ -281,6 +281,12 @@ impl Object {
     pub fn iter(&self) -> impl Iterator<Item = &(Text, Value)> {
         self.0.iter()
     }
+
+    /// The members as owned pairs of key and value, in document order, so a caller moves a member out
+    /// whatever code points its key holds.
+    pub fn into_members(self) -> impl Iterator<Item = (Text, Value)> {
+        self.0.into_iter()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
