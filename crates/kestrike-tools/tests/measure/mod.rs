@@ -956,6 +956,10 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "use std::io::{self, Write};\nlet out = io::stdout();",
         "use std::{collections::HashSet, fmt};\nlet set = HashSet::<u8>::new();\nlet none = fmt::Error;",
         "enum Kind { First }\nlet kind = Kind::First;",
+        "enum E { V }\nuse E::V;\nlet v = V;",
+        "use E::V;\nenum E { V }",
+        "let name = AsRef::<str>::as_ref(&text);",
+        "let all = IntoIterator::into_iter(rows);",
         "fn first<T: Default, const N: usize>() -> T { T::default() }",
         "impl<'v, V: Clone> Holder<V> { fn held() -> V { V::clone(&Self::one()) } }",
         "fn each<F: Fn(u8) -> u8, T: Default>(f: F) -> T { T::default() }",
@@ -997,6 +1001,20 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
             "toml",
         ),
         ("fn f<const N: usize>() {}\nlet bits = N::BITS;", "N"),
+        ("fn sha2() {}\ntype T = sha2::Sha256;", "sha2"),
+        (
+            "mod inner { use std::io as sha2; }\nlet d = sha2::Sha256::digest(bytes);",
+            "sha2",
+        ),
+        (
+            "mod inner { pub struct sha2; }\nlet d = sha2::Sha256::digest(bytes);",
+            "sha2",
+        ),
+        (
+            "fn f() { struct libc; }\nlet flag = libc::O_NONBLOCK;",
+            "libc",
+        ),
+        ("fn f() { enum E { V } }\nuse E::V;", "E"),
     ]
     .into_iter()
     .filter(|(planted, name)| {
