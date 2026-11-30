@@ -14,7 +14,7 @@ use crate::storage::block_order::{ROOT_BYTES, block_bytes, block_order};
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::checkpoint::Checkpoint;
-use crate::storage::volume_fixture::{BUFFER, fenced, pools_with};
+use crate::storage::volume_fixture::{fenced, pools_with};
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
     BufferArena, Crc32c, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
@@ -26,6 +26,7 @@ const DELTA_UNITS: u64 = 32;
 const GUARD_LIMIT: usize = 1 << 26;
 pub(crate) const READ_COMMANDS: u32 = 4;
 pub(crate) const READ_AHEAD: u8 = 0;
+pub(crate) const BUFFER_BYTES: u32 = 16_384;
 
 /// A refused open or attach; `code` becomes the open record's `reason_code`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,7 +152,13 @@ impl Shape {
 
     pub(crate) fn arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
         let slots = self.concurrency.max(4) + 4;
-        pools_with(platform, (slots, BUFFER), (2 * slots, BUFFER), BUFFER, 2)
+        pools_with(
+            platform,
+            (slots, BUFFER_BYTES),
+            (2 * slots, BUFFER_BYTES),
+            BUFFER_BYTES,
+            2,
+        )
     }
 
     pub(crate) fn storage(&self) -> Result<Storage<TestPlatform>, String> {

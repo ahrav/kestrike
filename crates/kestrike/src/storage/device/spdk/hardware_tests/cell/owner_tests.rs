@@ -3,8 +3,8 @@
 use super::cap::Capped;
 use super::ops::{Class, Local, Op, Ops, Outcome, Request, content};
 use super::owner::{
-    CellRig, Cut, OpenRecord, Opened, OwnerFile, Refused, Shape, Storages, Tenure, clean_stop,
-    open, stop, zero,
+    BUFFER_BYTES, CellRig, Cut, OpenRecord, Opened, OwnerFile, Refused, Shape, Storages, Tenure,
+    clean_stop, open, stop, zero,
 };
 use super::sim::Sim;
 use super::state;
@@ -12,7 +12,7 @@ use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 use crate::failover::records::NamedCheckpoint;
 use crate::storage::device::sim::{Media, QuiesceMode, SimDisk};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::volume_fixture::{BUFFER, pools_with};
+use crate::storage::volume_fixture::pools_with;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{BufferArena, ReadEvent, ServingAuthority, Storage};
 
@@ -1382,9 +1382,9 @@ fn zeroing_writes_spans_no_longer_than_the_pool_buffers() {
     let unit = crate::storage::IO_UNIT as u32;
     let arena = pools_with(
         TestPlatform::heap(4096),
-        (slots, BUFFER),
+        (slots, BUFFER_BYTES),
         (slots, unit),
-        BUFFER,
+        BUFFER_BYTES,
         2,
     );
     let mut rig = Sim::new(&arena, shape().bytes);

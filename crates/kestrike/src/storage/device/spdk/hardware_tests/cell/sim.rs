@@ -3,13 +3,13 @@
 use std::rc::Rc;
 
 use super::cap::Capped;
-use super::owner::{CellRig, Cut, Refused, variant};
+use super::owner::{BUFFER_BYTES, CellRig, Cut, Refused, variant};
 use crate::storage::device::sim::{
     Media, QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::session_at;
-use crate::storage::volume_fixture::{BUFFER, DEPTH, TICK, config_for, facts_for, step};
+use crate::storage::volume_fixture::{DEPTH, TICK, config_for, facts_for, step};
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
     BufferArena, EngineBudget, IO_UNIT, ReadEvent, ServingAuthority, Storage, Volume,
@@ -67,7 +67,7 @@ impl<'a> Sim<'a> {
             capacity,
             ..config_for(7)
         };
-        let facts = facts_for(capacity, BUFFER);
+        let facts = facts_for(capacity, BUFFER_BYTES);
         let (disk, control) = sim_attached(config, Rc::clone(&self.media), facts);
         control.set_halted(self.halted);
         if let Some(mode) = self.quiesce {
