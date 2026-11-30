@@ -761,6 +761,7 @@ pub(crate) fn stop<'a, R: CellRig<'a>>(
     shut(rig, tenure.volume)
 }
 
+/// `zero` removes the owner file before it attaches the driver, so a zeroing that stops at any later step leaves a device whose next open is cold.
 pub(crate) fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &Path, shape: &Shape) -> Result<(), Cut> {
     use crate::storage::{CommandTable, DeviceRange, Disk, PoolKind, Terminal};
     let end = shape.prefix().map_err(Cut::new)?;

@@ -1897,3 +1897,23 @@ fn a_shape_whose_pools_the_arena_refuses_returns_the_refusal() {
     assert_eq!(refused.as_deref(), Some("concurrency: the buffer pools"));
     assert!(shape().try_arena(TestPlatform::heap(4096)).is_ok());
 }
+
+#[test]
+fn a_driver_that_fails_to_start_behind_the_removal_leaves_a_cold_device() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    clean_stop(&mut rig, scratch.path(), &shape(), tenure).unwrap();
+    let short = shape().bytes as usize - crate::storage::IO_UNIT;
+    rig.media.borrow_mut().truncate(short);
+    let whole = rig.media.borrow().to_vec();
+    let stops = rig.stops;
+    let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
+    assert_eq!((cut.what.as_str(), cut.unproven), ("PastDevice", false));
+    assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
+    assert!(rig.media.borrow()[..] == whole[..]);
+    assert_eq!((rig.stops, rig.contained), (stops, 0));
+}
