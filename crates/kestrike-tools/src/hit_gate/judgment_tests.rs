@@ -12,11 +12,11 @@ use crate::hit_gate::run_support::{
 };
 use crate::hit_gate::safety::tests::SAFETY;
 use crate::hit_gate::statistics::GRANTS;
-use crate::hit_gate::statistics::tests::{case, granting};
+use crate::hit_gate::statistics::tests::{case, granting, number};
 use crate::hit_gate::test_support::{
     CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, SEED, document, filled,
 };
-use crate::hit_gate::{ENVELOPE, Kind, Refusal};
+use crate::hit_gate::{ENVELOPE, Kind, Refusal, check};
 use crate::json::{self, Object, Value};
 use crate::python;
 use crate::text::Text;
@@ -40,8 +40,7 @@ fn written(receipt: &Value, dir: Option<&Path>) -> String {
         Some(dir) => {
             let path = dir.to_str().expect("the scratch path is UTF-8");
             let quoted = json::line(&self::text(path));
-            let escaped = &quoted[1..quoted.len() - 1];
-            text.replace(path, "{dir}").replace(escaped, "{dir}")
+            text.replace(&quoted[1..quoted.len() - 1], "{dir}")
         }
         None => text,
     }
@@ -54,6 +53,31 @@ fn agreed(name: &str, row: &str, receipt: &Value, dir: Option<&Path>) {
         as_text(at(recorded(name, row), "sha256")),
         "{name}, {row}: the receipt's text is not the gate's; {RECORD}"
     );
+}
+
+fn escaped_in(reasons: &mut Value) {
+    let Value::Array(reasons) = reasons else {
+        panic!("the reasons are a list, not {reasons:?}");
+    };
+    for reason in reasons {
+        let escaped = as_text(reason).replace('\u{378}', "\\u0378");
+        *reason = text(&escaped);
+    }
+}
+
+fn escaped_reasons(receipt: &Value) -> Value {
+    let mut receipt = receipt.clone();
+    escaped_in(at_mut(&mut receipt, "reasons"));
+    let mut cells = Object::new();
+    for (name, result) in as_object(at(&receipt, "cells")).iter() {
+        let mut result = result.clone();
+        if let Some(reasons) = as_object_mut(&mut result).get_mut("reasons") {
+            escaped_in(reasons);
+        }
+        cells.insert(name.clone(), result);
+    }
+    as_object_mut(&mut receipt).insert("cells", Value::Object(cells));
+    receipt
 }
 
 fn refused_as(name: &str, row: &str, found: &Refusal, dir: &Path) {
@@ -133,17 +157,7 @@ fn bound_runs_of_a_filled_manifest_pass_their_cell_and_render_a_receipt() {
             .collect(),
         other => panic!("the cell lists its runs, not {other:?}"),
     };
-    let scheduled: Vec<String> = positions(&arranged)
-        .iter()
-        .map(|p| {
-            episode(
-                &arranged,
-                CAMPAIGN,
-                [p.block, u64::from(p.slot), u64::from(p.repeat)],
-            )
-        })
-        .collect();
-    assert_eq!(ids, scheduled);
+    assert_eq!(ids, scheduled_ids(&arranged));
     let identity = at(idle, "identity");
     assert_eq!(
         *at(at(identity, "owner"), "volumes"),
@@ -286,10 +300,7 @@ fn faster_first_sample(_: &Arranged, campaign: &mut Value) {
     let Value::Array(fields) = &mut first else {
         panic!("a sample is a list");
     };
-    let end = as_text(&text(&json::line(&fields[3])))
-        .parse::<u64>()
-        .expect("an end")
-        - 50;
+    let end = number(&fields[3]) - 50;
     fields[3] = integer_value(end);
     lines[1] = json::text(&first);
     fs::write(&path, format!("{}\n", lines.join("\n"))).expect("the samples file is written");
@@ -612,12 +623,8 @@ fn an_owner_list_is_read_as_the_cell_reads_it() {
 fn the_candidate_may_resolve_other_dependencies_than_main() {
     let arranged = Arranged::new();
     let campaign = campaign(&arranged);
-    for (index, position) in positions(&arranged).iter().enumerate() {
-        if !position.null && position.arm == crate::hit_gate::Arm::B {
-            edit_receipts(&campaign, index, &|_, section| {
-                section.insert("dependencies", parsed(r#"["d", "e"]"#));
-            });
-        }
+    for index in revisions_at(&arranged).1 {
+        dependencies(&campaign, index, r#"["d", "e"]"#);
     }
     let name = "the_candidate_may_resolve_other_dependencies_than_main";
     assert_eq!(
@@ -1080,6 +1087,14 @@ fn identities() -> (Value, Value) {
     )
 }
 
+fn by_workload<'a>(
+    workload: &'a str,
+    rest: &'a Value,
+    named: &'a Value,
+) -> impl Fn(&Cell) -> Option<Value> + 'a {
+    move |cell| Some(if cell.0 == workload { named } else { rest }.clone())
+}
+
 fn inner(arguments: &Inner<'_>) -> Value {
     inner_judged(arguments).unwrap_or_else(|refusal| panic!("the judgment refused: {refusal}"))
 }
@@ -1133,11 +1148,12 @@ fn inner_judged(arguments: &Inner<'_>) -> Result<Value, Refusal> {
         .iter()
         .map(|item| Text::from(*item))
         .collect();
-    let shaped = shaped(&campaign).unwrap_or_else(|refusal| panic!("a shaped campaign: {refusal}"));
+    let campaign_shape =
+        shaped(&campaign).unwrap_or_else(|refusal| panic!("a shaped campaign: {refusal}"));
     judged(
         &document,
         &Text::from(DIGEST),
-        &shaped,
+        &campaign_shape,
         open,
         &stand,
         None,
@@ -1291,82 +1307,139 @@ fn templated(extra: &str) -> (Arranged, usize) {
     (arranged, template.chars().count() + 1)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum After {
+    Nothing,
+    Malformed,
+}
+
 #[test]
 fn each_form_of_the_run_identity_but_a_named_field_and_a_doubled_brace_is_a_fault() {
     let name = "each_form_of_the_run_identity_but_a_named_field_and_a_doubled_brace_is_a_fault";
     let run = || bare_run(CELL.0, CELL.1, CELL.2, [0, 0, 0]);
-    let rows: [(&str, &str, &str, bool, bool); 12] = [
+    let field = "a field of another name";
+    let brace = "a lone brace";
+    let position = "a positional field";
+    let rows: [(&str, &str, &str, &str, After); 18] = [
         (
             "a conversion",
             "{block!r}",
             "a conversion of a field",
-            true,
-            false,
+            "formats",
+            After::Nothing,
         ),
         (
             "a format specification",
             "{block:03}",
             "a format specification of a field",
-            true,
-            false,
+            "formats",
+            After::Nothing,
         ),
         (
             "an empty format specification",
             "{block:}",
             "a format specification of a field",
-            true,
-            false,
+            "formats",
+            After::Nothing,
         ),
-        ("a position", "{0}", "a positional field", false, false),
+        ("a position", "{0}", position, "IndexError", After::Nothing),
         (
             "a position in another script's digit",
             "{\u{660}}",
-            "a positional field",
-            false,
-            false,
+            position,
+            "IndexError",
+            After::Nothing,
         ),
         (
             "an automatic position",
             "{}",
-            "a positional field",
-            false,
-            false,
+            position,
+            "IndexError",
+            After::Nothing,
+        ),
+        ("another name", "{run}", field, "KeyError", After::Nothing),
+        (
+            "a superscript digit",
+            "{\u{b2}}",
+            field,
+            "KeyError",
+            After::Nothing,
         ),
         (
-            "another name",
-            "{run}",
-            "a field of another name",
-            false,
-            false,
+            "a digit Unicode 13.0 leaves unassigned",
+            "{\u{16ac0}}",
+            field,
+            "KeyError",
+            After::Nothing,
+        ),
+        (
+            "a position with a letter",
+            "{0x}",
+            field,
+            "KeyError",
+            After::Nothing,
         ),
         (
             "an attribute",
             "{campaign.__class__}",
             "an attribute of a field",
-            true,
-            false,
+            "formats",
+            After::Nothing,
         ),
         (
             "an index",
             "{campaign[0]}",
             "an index of a field",
-            true,
-            false,
+            "formats",
+            After::Nothing,
         ),
-        ("a lone opening brace", "{", "a lone brace", false, false),
-        ("a lone closing brace", "}", "a lone brace", false, false),
+        (
+            "a lone opening brace",
+            "{",
+            brace,
+            "ValueError",
+            After::Nothing,
+        ),
+        (
+            "a lone closing brace",
+            "}",
+            brace,
+            "ValueError",
+            After::Nothing,
+        ),
+        (
+            "an opening brace in a field's name",
+            "{camp{aign}",
+            brace,
+            "ValueError",
+            After::Nothing,
+        ),
+        (
+            "an opening brace in a position",
+            "{0{}",
+            brace,
+            "ValueError",
+            After::Nothing,
+        ),
+        (
+            "an opening brace in an attribute",
+            "{campaign.a{b}",
+            brace,
+            "ValueError",
+            After::Nothing,
+        ),
         (
             "a positional field before a run of malformed coordinates",
             "{0}",
-            "a positional field",
-            false,
-            true,
+            position,
+            "IndexError",
+            After::Malformed,
         ),
     ];
-    for (row, extra, kind, formatted, malformed_after) in rows {
+    for (row, extra, kind, script, after) in rows {
         let (arranged, at_code) = templated(extra);
         let mut runs = vec![run()];
-        if malformed_after {
+        if after == After::Malformed {
             runs.push(parsed(r#"{"workload": 1}"#));
         }
         let refusal = judged_by(&arranged, &plain(runs, &[])).expect_err(row);
@@ -1379,11 +1452,14 @@ fn each_form_of_the_run_identity_but_a_named_field_and_a_doubled_brace_is_a_faul
         );
         assert_eq!(refusal.sentence().to_string(), sentence, "{row}");
         let outcome = as_object(recorded(name, row));
-        let key = if formatted { "sha256" } else { "raises" };
-        assert!(
-            outcome.get(key).is_some(),
-            "{row}: the gate's outcome is {outcome:?}"
-        );
+        if script == "formats" {
+            assert!(
+                outcome.get("sha256").is_some(),
+                "{row}: the gate's outcome is {outcome:?}"
+            );
+        } else {
+            assert_eq!(as_text(at(recorded(name, row), "raises")), script, "{row}");
+        }
     }
     let (arranged, _) = templated("{0}");
     let receipt = receipt_of(&arranged, &plain(Vec::new(), &[]));
@@ -1408,6 +1484,18 @@ fn doubled_braces_in_the_run_identity_stand_for_one_brace() {
         "receipt",
         &receipt,
         None,
+    );
+    let receipt = receipt_of(&arranged, &campaign(&arranged));
+    let idle = cell(&receipt, IDLE);
+    assert_eq!(as_text(at(idle, "verdict")), "pass", "{idle:?}");
+    let Value::Array(runs) = at(idle, "runs") else {
+        panic!("the cell lists its runs");
+    };
+    assert_eq!(runs.len(), 16);
+    assert!(
+        runs.iter()
+            .all(|run| as_text(at(run, "id")).ends_with("-r0-{x}")),
+        "{runs:?}"
     );
 }
 
@@ -1542,27 +1630,18 @@ fn a_blocked_phase_or_workload_is_the_cells_one_reason() {
 fn each_run_off_the_schedule_leaves_the_cell_off_pass() {
     let name = "each_run_off_the_schedule_leaves_the_cell_off_pass";
     let arranged = Arranged::new();
-    let scheduled = || -> Vec<Value> {
-        positions(&arranged)
-            .iter()
-            .map(|p| {
-                bare_run(
-                    CELL.0,
-                    CELL.1,
-                    CELL.2,
-                    [p.block, u64::from(p.slot), u64::from(p.repeat)],
-                )
-            })
-            .collect()
-    };
+    let scheduled = || scheduled_bare(&arranged);
     let mut off = plain(scheduled(), &[]);
     run_at(&mut off, 15).insert("block", integer_value(9));
     let mut twice = plain(scheduled(), &[]);
     let slot = run_at(&mut twice, 14).get("slot").cloned().expect("a slot");
     run_at(&mut twice, 15).insert("slot", slot);
+    let mut more = scheduled();
+    more.push(bare_run(CELL.0, CELL.1, CELL.2, [9, 0, 0]));
     for (row, campaign) in [
         ("a run at a position off the schedule", off),
         ("two runs at one position", twice),
+        ("the schedule and one run more", plain(more, &[])),
     ] {
         let receipt = receipt_of(&arranged, &campaign);
         assert_eq!(
@@ -1574,26 +1653,52 @@ fn each_run_off_the_schedule_leaves_the_cell_off_pass() {
     }
 }
 
+fn granted_in_idle(arranged: &Arranged, campaign: &Value, grants: usize) -> (Value, usize) {
+    let digest = Text::from(DIGEST);
+    let used = std::cell::Cell::new(0);
+    let cells = |cell: &Cell, runs: &[Placed<'_>], pair: &Revisions<'_>| {
+        let judge = || judge_runs(&stand_in, &arranged.document, &digest, cell, runs, pair);
+        if (cell.0.to_str(), cell.1.to_str(), cell.2) != (Some(CELL.0), Some(CELL.1), CELL.2) {
+            return judge();
+        }
+        granting(grants, || {
+            let result = judge();
+            let left = GRANTS
+                .with(std::cell::Cell::get)
+                .expect("the case counts reservations");
+            used.set(grants - left);
+            result
+        })
+    };
+    let open_items = check(&arranged.document, &IDS).expect("the arranged manifest passes check");
+    let campaign_shape =
+        shaped(campaign).unwrap_or_else(|refusal| panic!("a shaped campaign: {refusal}"));
+    let receipt = judged(
+        &arranged.document,
+        &digest,
+        &campaign_shape,
+        open_items,
+        &cells,
+        None,
+        &Text::from(JUDGE),
+    )
+    .unwrap_or_else(|refusal| panic!("the judgment refused: {refusal}"));
+    (receipt, used.get())
+}
+
 #[test]
 fn a_rejected_reservation_in_the_cells_judgment_is_the_cells_one_fault() {
     let arranged = Arranged::new();
     let campaign = campaign(&arranged);
-    let (control, granted) = granting(usize::MAX, || {
-        let receipt = receipt_of(&arranged, &campaign);
-        let left = GRANTS
-            .with(std::cell::Cell::get)
-            .expect("the case counts reservations");
-        (receipt, usize::MAX - left)
-    });
+    let (control, granted) = granted_in_idle(&arranged, &campaign, usize::MAX);
     assert_eq!(verdict_at(&control, IDLE), "pass");
     assert!(as_object(cell(&control, IDLE)).get("identity").is_some());
-    let receipt = granting(granted - 1, || receipt_of(&arranged, &campaign));
+    assert_eq!(control, receipt_of(&arranged, &campaign));
+    let (receipt, _) = granted_in_idle(&arranged, &campaign, granted - 1);
     let idle = cell(&receipt, IDLE);
     assert_eq!(as_text(at(idle, "verdict")), "inconclusive", "{idle:?}");
-    let reasons = texts(at(idle, "reasons"));
-    assert_eq!(reasons.len(), 1, "{reasons:?}");
     assert_eq!(
-        reasons,
+        texts(at(idle, "reasons")),
         ["a block position's hit latencies do not fit in memory"]
     );
     assert_eq!(texts(at(idle, "bound")), ["i-client", "i-owner", "vol-1"]);
@@ -1611,13 +1716,7 @@ fn renamed(campaign: &mut Value) {
 fn each_campaign_level_reason_stands_alone_beside_the_recovery() {
     let name = "each_campaign_level_reason_stands_alone_beside_the_recovery";
     let (one, other) = identities();
-    let identity = |cell: &Cell| {
-        Some(if cell.0 == "large-object" {
-            other.clone()
-        } else {
-            one.clone()
-        })
-    };
+    let identity = by_workload("large-object", &one, &other);
     let another_id = |campaign: &mut Value| renamed(campaign);
     let seeded = format!(
         "the campaign id is not {CAMPAIGN}, the one campaign of this manifest and revision pair"
@@ -1809,11 +1908,12 @@ fn roles_that_hold_no_cell_case_are_the_cells_one_fault() {
     let cells = |cell: &Cell, runs: &[Placed<'_>], pair: &Revisions<'_>| {
         judge_runs(&stand_in, &document, &digest, cell, runs, pair)
     };
-    let shaped = shaped(&campaign).unwrap_or_else(|refusal| panic!("a shaped campaign: {refusal}"));
+    let campaign_shape =
+        shaped(&campaign).unwrap_or_else(|refusal| panic!("a shaped campaign: {refusal}"));
     let receipt = judged(
         &document,
         &digest,
-        &shaped,
+        &campaign_shape,
         Vec::new(),
         &cells,
         None,
@@ -1941,13 +2041,7 @@ fn runs_out_of_schedule_order_are_judged_by_their_positions() {
 fn the_campaigns_reasons_stand_in_the_order_of_the_judgments_steps() {
     let name = "the_campaigns_reasons_stand_in_the_order_of_the_judgments_steps";
     let (one, other) = identities();
-    let identity = |cell: &Cell| {
-        Some(if cell.0 == "large-object" {
-            other.clone()
-        } else {
-            one.clone()
-        })
-    };
+    let identity = by_workload("large-object", &one, &other);
     let repeated_and_unsafe = |campaign: &mut Value| {
         let Value::Array(runs) = at_mut(campaign, "runs") else {
             panic!("the runs are a list");
@@ -2005,9 +2099,16 @@ fn the_campaigns_reasons_stand_in_the_order_of_the_judgments_steps() {
     agreed(name, "a repeat, two identities and a gap", &receipt, None);
 }
 
-type Asked = Vec<(String, String)>;
+#[derive(Debug, PartialEq)]
+struct Call {
+    digest: String,
+    episode: String,
+    revision: String,
+}
 
-fn asked(arranged: &Arranged, campaign: &Value) -> (Value, Asked) {
+type Asked = Vec<Call>;
+
+fn asked(arranged: &Arranged, campaign: &Value, campaign_sha256: Option<&str>) -> (Value, Asked) {
     let calls = RefCell::new(Vec::new());
     let lane = |platforms: &Value,
                 name: &Text,
@@ -2015,10 +2116,14 @@ fn asked(arranged: &Arranged, campaign: &Value) -> (Value, Asked) {
                 receipts: &[Value],
                 digest: &Text,
                 revision: &Text| {
-        let episode = receipts.first().map_or_else(String::new, |receipt| {
+        let named = receipts.first().map_or_else(String::new, |receipt| {
             as_text(at(at(receipt, "hardware"), "episode")).to_owned()
         });
-        calls.borrow_mut().push((digest.to_string(), episode));
+        calls.borrow_mut().push(Call {
+            digest: digest.to_string(),
+            episode: named,
+            revision: revision.to_string(),
+        });
         stand_in(platforms, name, profile, receipts, digest, revision)
     };
     let receipt = judge(
@@ -2027,11 +2132,25 @@ fn asked(arranged: &Arranged, campaign: &Value) -> (Value, Asked) {
         &IDS,
         campaign,
         &lane,
-        None,
+        campaign_sha256.map(Text::from).as_ref(),
         &Text::from(JUDGE),
     )
     .unwrap_or_else(|refusal| panic!("the judgment refused: {refusal}"));
     (receipt, calls.into_inner())
+}
+
+fn episodes(calls: &Asked) -> Vec<String> {
+    calls.iter().map(|call| call.episode.clone()).collect()
+}
+
+fn scheduled_revisions(arranged: &Arranged) -> Vec<String> {
+    positions(arranged)
+        .iter()
+        .map(|p| {
+            let main = p.null || p.arm == crate::hit_gate::Arm::A;
+            (if main { MAIN } else { CANDIDATE }).to_owned()
+        })
+        .collect()
 }
 
 fn scheduled_ids(arranged: &Arranged) -> Vec<String> {
@@ -2065,41 +2184,102 @@ fn scheduled_bare(arranged: &Arranged) -> Vec<Value> {
 fn the_lane_is_asked_with_the_manifests_digest_about_each_scheduled_run_in_order() {
     let arranged = Arranged::new();
     let scheduled = scheduled_ids(&arranged);
-    let episodes = |calls: &Asked| -> Vec<String> {
-        calls.iter().map(|(_, episode)| episode.clone()).collect()
-    };
-    let (receipt, calls) = asked(&arranged, &campaign(&arranged));
+    let (receipt, calls) = asked(&arranged, &campaign(&arranged), None);
     assert_ne!(DIGEST, JUDGE);
-    assert!(
-        calls.iter().all(|(digest, _)| digest == DIGEST),
-        "{calls:?}"
-    );
+    assert!(calls.iter().all(|call| call.digest == DIGEST), "{calls:?}");
     assert_eq!(episodes(&calls), scheduled);
     assert!(
         written(&receipt, Some(arranged.dir())) == as_text(at(&RECORDED, "text")),
         "the receipt's text is not the gate's recorded text; {RECORD}"
     );
-    let (_, calls) = asked(&arranged, &campaign_with(&arranged, 200, Some(2), None));
+    let mut reversed = campaign(&arranged);
+    let Value::Array(runs) = at_mut(&mut reversed, "runs") else {
+        panic!("the runs are a list");
+    };
+    runs.reverse();
+    let (receipt, calls) = asked(&arranged, &reversed, None);
+    assert_eq!(episodes(&calls), scheduled);
+    assert!(written(&receipt, Some(arranged.dir())) == as_text(at(&RECORDED, "text")));
+    let (_, calls) = asked(
+        &arranged,
+        &campaign_with(&arranged, 200, Some(2), None),
+        None,
+    );
     assert_eq!(episodes(&calls), scheduled[..3]);
     let foreign = campaign(&arranged);
     edit_receipts(&foreign, 5, &|_, section| {
         section.insert("episode", text("e-other"));
     });
-    let (_, calls) = asked(&arranged, &foreign);
+    let (_, calls) = asked(&arranged, &foreign, None);
     let mut expected = scheduled[..5].to_vec();
     expected.push("e-other".to_owned());
     assert_eq!(episodes(&calls), expected);
-    let (receipt, calls) = asked(&arranged, &plain(scheduled_bare(&arranged), &[]));
+    let (receipt, calls) = asked(&arranged, &plain(scheduled_bare(&arranged), &[]), None);
     assert_eq!(episodes(&calls), [String::new()]);
     assert!(texts(at(cell(&receipt, IDLE), "reasons"))[0].contains("is uncredited"));
-    let mut off = plain(scheduled_bare(&arranged), &[]);
-    run_at(&mut off, 15).insert("block", integer_value(9));
-    let (receipt, calls) = asked(&arranged, &off);
-    assert_eq!(calls, Asked::new());
+    let bare = scheduled_bare(&arranged);
+    let mut short = bare.clone();
+    short.pop();
+    let mut long = bare.clone();
+    long.push(bare_run(CELL.0, CELL.1, CELL.2, [9, 0, 0]));
+    let mut twice = bare.clone();
+    let first = at(&twice[0], "slot").clone();
+    as_object_mut(&mut twice[15]).insert("slot", first);
+    as_object_mut(&mut twice[15]).insert("block", at(&bare[0], "block").clone());
+    as_object_mut(&mut twice[15]).insert("repeat", at(&bare[0], "repeat").clone());
+    let mut late = bare;
+    as_object_mut(&mut late[15]).insert("block", integer_value(9));
+    for (row, runs) in [
+        ("one run fewer", short),
+        ("one run more", long),
+        ("two runs at one position", twice),
+        ("the last run off the schedule", late),
+    ] {
+        let (receipt, calls) = asked(&arranged, &plain(runs, &[]), None);
+        assert_eq!(calls, Asked::new(), "{row}");
+        assert_eq!(
+            texts(at(cell(&receipt, IDLE), "reasons")),
+            ["the runs are not exactly the cell's schedule"],
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn the_manifests_the_campaigns_and_the_judges_digests_stand_apart() {
+    let arranged = Arranged::new();
+    let campaign_sha256 = "f".repeat(64);
+    assert!(DIGEST != campaign_sha256 && DIGEST != JUDGE && JUDGE != campaign_sha256);
+    let (receipt, calls) = asked(&arranged, &campaign(&arranged), Some(&campaign_sha256));
+    assert_eq!(episodes(&calls), scheduled_ids(&arranged));
+    assert!(calls.iter().all(|call| call.digest == DIGEST), "{calls:?}");
+    assert_eq!(as_text(at(&receipt, "manifest_sha256")), DIGEST);
+    assert_eq!(as_text(at(&receipt, "campaign_sha256")), campaign_sha256);
+    assert_eq!(as_text(at(&receipt, "judge_sha256")), JUDGE);
+    assert_eq!(verdict_at(&receipt, IDLE), "pass");
+    let name = "the_campaigns_digest_stands_in_the_receipt";
+    agreed(name, "a passing campaign", &receipt, Some(arranged.dir()));
+}
+
+#[test]
+fn unequal_null_and_candidate_blocks_keep_each_runs_revision() {
+    let mut arranged = Arranged::new();
+    let protocol = as_object_mut(at_mut(arranged.q_mut(), "protocol"));
+    protocol.insert("null_blocks", integer_value(2));
+    protocol.insert("blocks", integer_value(3));
+    let (receipt, calls) = asked(&arranged, &campaign(&arranged), None);
+    assert_eq!(calls.len(), 20);
+    assert_eq!(episodes(&calls), scheduled_ids(&arranged));
+    let revisions: Vec<String> = calls.iter().map(|call| call.revision.clone()).collect();
+    let expected = scheduled_revisions(&arranged);
     assert_eq!(
-        texts(at(cell(&receipt, IDLE), "reasons")),
-        ["the runs are not exactly the cell's schedule"]
+        expected.iter().filter(|revision| *revision == MAIN).count(),
+        14
     );
+    assert_eq!(revisions, expected);
+    assert_eq!(verdict_at(&receipt, IDLE), "pass");
+    let name = "unequal_null_and_candidate_blocks_keep_each_runs_revision";
+    agreed(name, "receipt", &receipt, Some(arranged.dir()));
 }
 
 #[test]
@@ -2120,7 +2300,7 @@ fn a_scratch_path_outside_ascii_is_written_as_dir() {
     assert!(!found.contains("\\u00e9"), "{found}");
 }
 
-fn copied_workload(q: &mut Object, name: &str) {
+fn copied_workload(q: &mut Object, name: impl Into<Text>) {
     let workloads = as_object_mut(q.get_mut("workloads").expect("workloads"));
     let spec = workloads
         .get(CELL.0)
@@ -2151,13 +2331,7 @@ fn an_unassigned_code_point_in_a_cells_name_stands_as_it_is_in_the_identities_re
     let unassigned = "w\u{378}";
     let (one, other) = identities();
     let receipt = inner(&Inner {
-        identity: &|cell| {
-            Some(if cell.0 == unassigned {
-                other.clone()
-            } else {
-                one.clone()
-            })
-        },
+        identity: &by_workload(unassigned, &one, &other),
         edit_q: &|q| copied_workload(q, unassigned),
         edit_campaign: &|campaign| runs_of(campaign, unassigned),
         ..Inner::default()
@@ -2178,7 +2352,7 @@ fn an_unassigned_code_point_in_a_cells_name_stands_as_it_is_in_the_identities_re
         "{reasons:?}"
     );
     assert_eq!(reasons[0].replace('\u{378}', "\\u0378"), gate[0]);
-    agreed(name, "receipt", &receipt, None);
+    agreed(name, "receipt", &escaped_reasons(&receipt), None);
 }
 
 #[test]
@@ -2213,6 +2387,34 @@ fn each_publish_cell_reaches_the_campaign_through_the_pacing() {
             parsed(
                 r#"{"verdict": "inconclusive", "permille": null, "reason": "no hit-gate verdict at 100 permille"}"#
             ),
+            "{row}"
+        );
+        agreed(name, &row, &receipt, None);
+        let failed = |cell: &Cell| {
+            let at_full = cell.0 == workload && cell.1 == "publish" && cell.2 == 100;
+            if at_full { "fail" } else { "pass" }
+        };
+        let receipt = inner(&Inner {
+            verdict_of: Some(&failed),
+            ..Inner::default()
+        });
+        let row = format!("{workload} fails at 100");
+        for other in [CELL.0, "large-object"] {
+            let expected = if other == workload { "fail" } else { "pass" };
+            assert_eq!(
+                verdict_at(&receipt, &format!("{other}/publish/100")),
+                expected,
+                "{row}"
+            );
+            assert_eq!(
+                verdict_at(&receipt, &format!("{other}/publish/50")),
+                "pass",
+                "{row}"
+            );
+        }
+        assert_eq!(
+            *at(&receipt, "pacing"),
+            parsed(r#"{"verdict": "pass", "permille": 50}"#),
             "{row}"
         );
         agreed(name, &row, &receipt, None);
@@ -2287,18 +2489,55 @@ fn identities_that_differ_in_key_order_alone_are_one_identity() {
     );
     assert_ne!(json::line(&one), json::line(&reordered));
     let receipt = inner(&Inner {
-        identity: &|cell| {
-            Some(if cell.0 == "large-object" {
-                reordered.clone()
-            } else {
-                one.clone()
-            })
-        },
+        identity: &by_workload("large-object", &one, &reordered),
         ..Inner::default()
     });
     assert_eq!(texts(at(&receipt, "reasons")), Vec::<String>::new());
     let name = "identities_that_differ_in_key_order_alone_are_one_identity";
     agreed(name, "inner", &receipt, None);
+    let whole = parsed(
+        r#"{"toolchain": {"rustc": "1", "n": 1}, "owner": {"instance": "i-owner", "volumes": ["vol-1"]}}"#,
+    );
+    let spelled = parsed(
+        r#"{"toolchain": {"rustc": "1", "n": 1.0}, "owner": {"instance": "i-owner", "volumes": ["vol-1"]}}"#,
+    );
+    assert!(python::equal(&whole, &spelled));
+    assert_ne!(json::line_sorted(&whole), json::line_sorted(&spelled));
+    let receipt = inner(&Inner {
+        identity: &by_workload("large-object", &whole, &spelled),
+        ..Inner::default()
+    });
+    let reasons = texts(at(&receipt, "reasons"));
+    assert_eq!(reasons.len(), 1, "{reasons:?}");
+    assert!(
+        reasons[0].starts_with("cells ['large-object/idle/0', ")
+            && reasons[0].ends_with(" than request-weighted/idle/0"),
+        "{reasons:?}"
+    );
+    agreed(name, "inner, a number spelled two ways", &receipt, None);
+    let arranged = Arranged::new();
+    let campaign = campaign(&arranged);
+    let runs = match at(&campaign, "runs") {
+        Value::Array(runs) => runs.len(),
+        other => panic!("the runs are a list, not {other:?}"),
+    };
+    for index in 0..runs {
+        let n = if index == 5 { "1.0" } else { "1" };
+        edit_receipts(&campaign, index, &|_, section| {
+            of(section, "toolchain").insert("n", parsed(n));
+        });
+    }
+    let receipt = receipt_of(&arranged, &campaign);
+    assert_eq!(
+        texts(at(cell(&receipt, IDLE), "reasons")),
+        ["Refusal: the runs differ in host, volume, PCI functions, ENI address or toolchain"]
+    );
+    agreed(
+        name,
+        "a number spelled two ways",
+        &receipt,
+        Some(arranged.dir()),
+    );
 }
 
 #[test]
@@ -2369,14 +2608,6 @@ fn revisions_at(arranged: &Arranged) -> (usize, Vec<usize>) {
     (main, candidates)
 }
 
-fn other_host(campaign: &Value) {
-    edit_receipts(campaign, 5, &|role, section| {
-        if role == "owner" {
-            section.insert("host", parsed(r#"{"instance": "i-other"}"#));
-        }
-    });
-}
-
 #[test]
 fn the_checks_across_a_cells_runs_stand_in_their_order() {
     let name = "the_checks_across_a_cells_runs_stand_in_their_order";
@@ -2391,18 +2622,18 @@ fn the_checks_across_a_cells_runs_stand_in_their_order() {
         let header = [("slots", integer_value(3))];
         (index == 4).then(|| arranged.samples_text(200, previous, Some(&rows(200, shift)), &header))
     };
-    let rows_of: Vec<(&str, Option<Replace<'_>>, Edit, String)> = vec![
+    let rows_of: Vec<(&str, Option<Replace<'_>>, Tamper, String)> = vec![
         (
             "the lines before the identity",
             Some(&reuse),
-            Box::new(|campaign: &mut Value| other_host(campaign)),
+            owner("host", r#"{"instance": "i-other"}"#),
             "Refusal: two runs hold the same sample lines".to_owned(),
         ),
         (
             "the identity before the dependencies",
             None,
-            Box::new(|campaign: &mut Value| {
-                other_host(campaign);
+            Box::new(|arranged: &Arranged, campaign: &mut Value| {
+                owner("host", r#"{"instance": "i-other"}"#)(arranged, campaign);
                 dependencies(campaign, 5, r#"["e"]"#);
             }),
             "Refusal: the runs differ in host, volume, PCI functions, ENI address or toolchain"
@@ -2411,8 +2642,8 @@ fn the_checks_across_a_cells_runs_stand_in_their_order() {
         (
             "main before the candidate",
             None,
-            Box::new(|campaign: &mut Value| {
-                let (main, candidates) = revisions_at(&Arranged::new());
+            Box::new(|arranged: &Arranged, campaign: &mut Value| {
+                let (main, candidates) = revisions_at(arranged);
                 dependencies(campaign, main, r#"["e"]"#);
                 dependencies(campaign, candidates[0], r#"["e"]"#);
             }),
@@ -2421,8 +2652,8 @@ fn the_checks_across_a_cells_runs_stand_in_their_order() {
         (
             "the dependencies before the plan",
             Some(&plan),
-            Box::new(|campaign: &mut Value| {
-                let (main, _) = revisions_at(&Arranged::new());
+            Box::new(|arranged: &Arranged, campaign: &mut Value| {
+                let (main, _) = revisions_at(arranged);
                 dependencies(campaign, main, r#"["e"]"#);
             }),
             main_differs,
@@ -2430,8 +2661,8 @@ fn the_checks_across_a_cells_runs_stand_in_their_order() {
         (
             "a candidate run alone",
             None,
-            Box::new(|campaign: &mut Value| {
-                let (_, candidates) = revisions_at(&Arranged::new());
+            Box::new(|arranged: &Arranged, campaign: &mut Value| {
+                let (_, candidates) = revisions_at(arranged);
                 dependencies(campaign, candidates[0], r#"["e"]"#);
             }),
             candidate_differs,
@@ -2440,7 +2671,7 @@ fn the_checks_across_a_cells_runs_stand_in_their_order() {
     for (row, replaced, tamper, reason) in rows_of {
         let arranged = Arranged::new();
         let mut campaign = campaign_with(&arranged, 200, None, replaced);
-        tamper(&mut campaign);
+        tamper(&arranged, &mut campaign);
         let receipt = receipt_of(&arranged, &campaign);
         assert_eq!(
             texts(at(cell(&receipt, IDLE), "reasons")),
@@ -2482,6 +2713,35 @@ fn a_dependency_list_is_digested_in_the_order_the_receipt_gives() {
         &receipt,
         Some(arranged.dir()),
     );
+    let keyed = parsed(r#"{"z": 1, "a": 2}"#);
+    assert_ne!(json::line(&keyed), json::line_sorted(&keyed));
+    let campaign = self::campaign(&arranged);
+    for &index in &candidates {
+        dependencies(&campaign, index, r#"{"z": 1, "a": 2}"#);
+    }
+    let receipt = receipt_of(&arranged, &campaign);
+    let idle = cell(&receipt, IDLE);
+    assert_eq!(as_text(at(idle, "verdict")), "pass", "{idle:?}");
+    assert_eq!(
+        as_text(at(at(at(idle, "identity"), "dependencies"), "candidate")),
+        python::hexdigest(br#"{"z": 1, "a": 2}"#)
+    );
+    agreed(
+        name,
+        "an object out of key order",
+        &receipt,
+        Some(arranged.dir()),
+    );
+    dependencies(&campaign, candidates[0], r#"{"a": 2, "z": 1}"#);
+    let receipt = receipt_of(&arranged, &campaign);
+    assert_eq!(
+        texts(at(cell(&receipt, IDLE), "reasons")),
+        [format!(
+            "Refusal: the runs of revision {CANDIDATE} built different dependencies"
+        )]
+    );
+    let row = "one run's object in another key order";
+    agreed(name, row, &receipt, Some(arranged.dir()));
 }
 
 fn repeated_twice(arranged: &mut Arranged) {
@@ -2535,6 +2795,48 @@ fn two_repeats_of_each_position_are_the_cells_schedule() {
         &receipt,
         None,
     );
+    let mut arranged = Arranged::new();
+    repeated_twice(&mut arranged);
+    let scheduled = scheduled_ids(&arranged);
+    assert!(scheduled.iter().any(|id| id.ends_with("-r1")));
+    let (receipt, calls) = asked(&arranged, &campaign(&arranged), None);
+    assert_eq!(episodes(&calls), scheduled);
+    let idle = cell(&receipt, IDLE);
+    assert_eq!(as_text(at(idle, "verdict")), "pass", "{idle:?}");
+    let evidence: Vec<String> = match at(idle, "runs") {
+        Value::Array(runs) => runs
+            .iter()
+            .map(|run| as_text(at(run, "id")).to_owned())
+            .collect(),
+        other => panic!("the cell lists its runs, not {other:?}"),
+    };
+    assert_eq!(evidence, scheduled);
+    agreed(
+        name,
+        "every position, chained",
+        &receipt,
+        Some(arranged.dir()),
+    );
+    let mut arranged = Arranged::new();
+    let interface = as_object_mut(at_mut(arranged.q_mut(), "interface"));
+    let template = as_text(interface.get("run_identity").expect("a run identity"))
+        .replace("{slot}", "{{slot}}");
+    interface.insert("run_identity", text(&template));
+    let one = episode(&arranged, CAMPAIGN, [0, 0, 0]);
+    assert_eq!(one, episode(&arranged, CAMPAIGN, [0, 1, 0]));
+    assert!(one.contains("-s{slot}-"), "{one}");
+    let runs = vec![
+        bare_run(CELL.0, CELL.1, CELL.2, [0, 0, 0]),
+        bare_run(CELL.0, CELL.1, CELL.2, [0, 1, 0]),
+    ];
+    let receipt = receipt_of(&arranged, &plain(runs, &[]));
+    assert_eq!(
+        texts(at(&receipt, "reasons")),
+        [format!(
+            "run {one} repeats an identity; a stopped repeat is missing, never retried"
+        )]
+    );
+    agreed(name, "one id at two positions", &receipt, None);
 }
 
 #[test]
@@ -2543,12 +2845,7 @@ fn faults_the_public_judge_reaches() {
     let mut arranged = Arranged::new();
     let surrogate = Text::from_code_points([0xd800, u32::from('w')])
         .expect("a lone surrogate is a code point of a text");
-    let workloads = as_object_mut(at_mut(arranged.q_mut(), "workloads"));
-    let spec = workloads
-        .get(CELL.0)
-        .cloned()
-        .expect("the nominal workload");
-    workloads.insert(surrogate.clone(), spec);
+    copied_workload(as_object_mut(arranged.q_mut()), surrogate.clone());
     let mut run = bare_run(CELL.0, CELL.1, CELL.2, [0, 0, 0]);
     as_object_mut(&mut run).insert("workload", Value::String(surrogate));
     let refusal = judged_by(&arranged, &plain(vec![run], &[])).expect_err("a surrogate key");
@@ -2562,7 +2859,6 @@ fn faults_the_public_judge_reaches() {
         as_text(at(recorded(name, row), "raises")),
         "UnicodeEncodeError"
     );
-    let arranged = Arranged::new();
     let refusal = judge(
         &parsed(r#"["a manifest"]"#),
         &Text::from(DIGEST),
@@ -2580,47 +2876,300 @@ fn faults_the_public_judge_reaches() {
     );
     let row = "a manifest that is a list";
     assert_eq!(as_text(at(recorded(name, row), "raises")), "TypeError");
-    toolchain_role(&arranged);
 }
 
-fn toolchain_role(arranged: &Arranged) {
-    let campaign = campaign(arranged);
-    every_run(&campaign, &|_, section| {
-        section.insert("toolchain", parsed(r#"{"instance": 7, "volumes": []}"#));
+fn toolchain_role(arranged: &mut Arranged, campaign: &Value, instance: &str) {
+    let section = format!(r#"{{"instance": {instance}, "volumes": []}}"#);
+    every_run(campaign, &|_, hardware| {
+        hardware.insert("toolchain", parsed(&section));
     });
-    let mut document = arranged.document.clone();
-    let interface = as_object_mut(at_mut(at_mut(&mut document, "qualification"), "interface"));
+    let profile = as_text(at(arranged.q(), "profile")).to_owned();
+    let roles = at_mut(
+        at_mut(at_mut(&mut arranged.document, "profiles"), &profile),
+        "roles",
+    );
+    as_object_mut(roles).insert("toolchain", parsed(r#"{"cases": []}"#));
+    let interface = as_object_mut(at_mut(arranged.q_mut(), "interface"));
     let mut roles = Object::new();
     roles.insert("toolchain", Value::Array(Vec::new()));
     for (role, cases) in as_object(interface.get("roles").expect("roles")).iter() {
         roles.insert(role.clone(), cases.clone());
     }
     interface.insert("roles", Value::Object(roles));
-    let digest = Text::from(DIGEST);
-    let cells = |cell: &Cell, runs: &[Placed<'_>], pair: &Revisions<'_>| {
-        judge_runs(&stand_in, &document, &digest, cell, runs, pair)
-    };
-    let shaped = shaped(&campaign).unwrap_or_else(|refusal| panic!("a shaped campaign: {refusal}"));
-    let receipt = judged(
-        &document,
-        &digest,
-        &shaped,
-        Vec::new(),
-        &cells,
-        None,
-        &Text::from(JUDGE),
-    )
-    .unwrap_or_else(|refusal| panic!("the judgment refused: {refusal}"));
-    let idle = cell(&receipt, IDLE);
+}
+
+fn client_alone_first(campaign: &mut Value) {
+    let receipts = receipt_paths(campaign, 0);
+    let client = receipts[1..].iter().map(|path| text(path)).collect();
+    run_at(campaign, 0).insert("receipts", Value::Array(client));
+}
+
+struct Seen<'a> {
+    reason: &'a str,
+    bound: &'a [&'a str],
+    reasons: &'a [String],
+}
+
+fn seen_in_idle(receipt: &Value, seen: &Seen<'_>, row: &str) {
+    let idle = cell(receipt, IDLE);
     assert_eq!(
-        texts(at(idle, "reasons")),
-        [
-            "the identity entry of the role at place 0 of qualification.interface.roles holds \
-             hardware that is no text: 7"
-        ]
+        as_text(at(idle, "verdict")),
+        "inconclusive",
+        "{row}: {idle:?}"
     );
-    assert_eq!(texts(at(idle, "bound")), Vec::<String>::new());
+    assert_eq!(texts(at(idle, "reasons")), [seen.reason], "{row}");
+    assert_eq!(texts(at(idle, "bound")), seen.bound, "{row}");
+    assert_eq!(texts(at(receipt, "reasons")), seen.reasons, "{row}");
+    assert_eq!(as_text(at(receipt, "verdict")), "inconclusive", "{row}");
+}
+
+const PLACE_0_NO_TEXT: &str = "the identity entry of the role at place 0 of qualification.interface.roles \
+     holds hardware that is no text: 7";
+
+#[test]
+fn a_role_named_toolchain_with_an_instance_that_is_no_text_is_the_cells_fault() {
     let name = "faults_the_public_judge_reaches";
+    let mut arranged = Arranged::new();
+    let campaign = campaign(&arranged);
+    toolchain_role(&mut arranged, &campaign, "7");
+    let receipt = receipt_of(&arranged, &campaign);
+    let seen = Seen {
+        reason: PLACE_0_NO_TEXT,
+        bound: &[],
+        reasons: &[],
+    };
+    seen_in_idle(&receipt, &seen, "a role named toolchain");
     let row = "a role named toolchain";
     assert_eq!(as_text(at(recorded(name, row), "raises")), "TypeError");
+    let mut arranged = Arranged::new();
+    let mut campaign = self::campaign(&arranged);
+    toolchain_role(&mut arranged, &campaign, "7");
+    client_alone_first(&mut campaign);
+    let receipt = receipt_of(&arranged, &campaign);
+    let row = "a role named toolchain on a first run of the client alone";
+    seen_in_idle(&receipt, &seen, row);
+    assert!(
+        texts(at(&receipt, "reasons"))
+            .iter()
+            .all(|reason| !reason.contains('7')),
+        "{receipt:?}"
+    );
+    let script = recorded(name, row);
+    assert_eq!(*at(at(script, "cell"), "bound"), parsed("[7]"));
+    assert_eq!(
+        texts(at(at(script, "cell"), "reasons")),
+        ["KeyError: 'owner'"]
+    );
+    assert_eq!(
+        texts(at(script, "reasons")),
+        [
+            "the admitted runs bind [7], which the safety manifest lists neither as creates nor as standing"
+        ]
+    );
+    assert_eq!(as_text(at(script, "verdict")), "inconclusive");
+    let mut arranged = Arranged::new();
+    let mut campaign = self::campaign(&arranged);
+    toolchain_role(&mut arranged, &campaign, r#""i-tool""#);
+    client_alone_first(&mut campaign);
+    let receipt = receipt_of(&arranged, &campaign);
+    let row = "a text toolchain instance on a first run of the client alone";
+    let script = recorded(name, row);
+    let gaps = texts(at(script, "reasons"));
+    assert_eq!(
+        gaps,
+        [
+            "the admitted runs bind ['i-tool'], which the safety manifest lists neither as creates nor as \
+          standing"
+        ]
+    );
+    let alone = "the receipts of an admitted run hold no section of the role at place 1 of \
+                 qualification.interface.roles";
+    let seen = Seen {
+        reason: alone,
+        bound: &["i-tool"],
+        reasons: &gaps,
+    };
+    seen_in_idle(&receipt, &seen, row);
+    assert_eq!(*at(at(script, "cell"), "bound"), parsed(r#"["i-tool"]"#));
+    agreed(name, row, &receipt, Some(arranged.dir()));
+}
+
+fn relabelled(arranged: &mut Arranged, campaign: &Value, key: &dyn Fn(usize) -> Value) {
+    let Value::Array(runs) = at(campaign, "runs") else {
+        panic!("the runs are a list");
+    };
+    for index in 0..runs.len() {
+        let key = key(index);
+        edit_receipts(campaign, index, &|role, hardware| {
+            let relabel = if role == "client" {
+                text("owner")
+            } else {
+                key.clone()
+            };
+            hardware.insert("role", relabel);
+        });
+    }
+    let profile = as_text(at(arranged.q(), "profile")).to_owned();
+    let roles = as_object_mut(at_mut(
+        at_mut(at_mut(&mut arranged.document, "profiles"), &profile),
+        "roles",
+    ));
+    let cases = at(&Value::Object(roles.clone()), "client").clone();
+    let owner = as_object_mut(roles.get_mut("owner").expect("an owner role"));
+    owner.insert("cases", at(&cases, "cases").clone());
+    roles.remove("client");
+    let interface = as_object_mut(at_mut(arranged.q_mut(), "interface"));
+    let client = at(interface.get("roles").expect("roles"), "client").clone();
+    let mut roles = Object::new();
+    roles.insert("owner", client);
+    interface.insert("roles", Value::Object(roles));
+}
+
+#[test]
+fn a_role_key_that_is_no_text_is_the_cells_fault_after_every_identity() {
+    let name = "faults_the_public_judge_reaches";
+    let fault = "an admitted run's identity holds a role key that is no text: 1";
+    let seen = Seen {
+        reason: fault,
+        bound: &["i-client"],
+        reasons: &[],
+    };
+    let mut arranged = Arranged::new();
+    let campaign = campaign(&arranged);
+    relabelled(&mut arranged, &campaign, &|_| integer_value(1));
+    let receipt = receipt_of(&arranged, &campaign);
+    let row = "a role key that is no text";
+    seen_in_idle(&receipt, &seen, row);
+    agreed(name, row, &receipt, Some(arranged.dir()));
+    let mut arranged = Arranged::new();
+    let campaign = self::campaign(&arranged);
+    relabelled(&mut arranged, &campaign, &|index| {
+        if index == 5 {
+            integer_value(1)
+        } else {
+            text("peer")
+        }
+    });
+    edit_receipts(&campaign, 3, &|role, hardware| {
+        if role == "peer" {
+            hardware.insert("host", parsed(r#"{"instance": "i-other"}"#));
+        }
+    });
+    let receipt = receipt_of(&arranged, &campaign);
+    let row = "a role key that is no text after another identity";
+    seen_in_idle(&receipt, &seen, row);
+    agreed(name, row, &receipt, Some(arranged.dir()));
+    let mut control = Arranged::new();
+    let campaign = self::campaign(&control);
+    relabelled(&mut control, &campaign, &|index| {
+        text(if index == 3 { "other" } else { "peer" })
+    });
+    let receipt = receipt_of(&control, &campaign);
+    assert_eq!(
+        texts(at(cell(&receipt, IDLE), "reasons")),
+        ["Refusal: the runs differ in host, volume, PCI functions, ENI address or toolchain"]
+    );
+}
+
+fn script_prefix(reason: &str, end: &str) -> String {
+    let at_end = reason
+        .find(end)
+        .unwrap_or_else(|| panic!("{reason:?} holds {end:?}"));
+    reason[..at_end + end.len()].to_owned()
+}
+
+#[test]
+fn a_receipt_that_cannot_be_read_or_parsed_is_the_cells_refusal_in_the_librarys_words() {
+    let name = "faults_the_public_judge_reaches";
+    let arranged = Arranged::new();
+    let mut missing = campaign(&arranged);
+    let absent = arranged.dir().join("absent.json");
+    let absent = absent.to_str().expect("a UTF-8 path").to_owned();
+    let Value::Array(receipts) = run_at(&mut missing, 5)
+        .get_mut("receipts")
+        .expect("receipts")
+    else {
+        panic!("the receipts are a list");
+    };
+    receipts[0] = text(&absent);
+    let garbled = campaign(&arranged);
+    fs::write(&receipt_paths(&garbled, 5)[0], "{").expect("the receipt is written");
+    for (row, campaign, end, suffix) in [
+        (
+            "a missing receipt",
+            missing,
+            " is unreadable: ",
+            "No such file or directory",
+        ),
+        (
+            "a receipt that is no JSON",
+            garbled,
+            " is not JSON: ",
+            "expected a key at byte 1",
+        ),
+    ] {
+        let receipt = receipt_of(&arranged, &campaign);
+        let idle = cell(&receipt, IDLE);
+        let reasons = texts(at(idle, "reasons"));
+        assert_eq!(reasons.len(), 1, "{row}: {idle:?}");
+        let dir = arranged.dir().to_str().expect("a UTF-8 path");
+        let found = reasons[0].replace(dir, "{dir}");
+        let script = recorded(name, row);
+        let gate = texts(at(at(script, "cell"), "reasons"));
+        assert_eq!(gate.len(), 1, "{row}");
+        assert_eq!(
+            script_prefix(&found, end),
+            script_prefix(&gate[0], end),
+            "{row}"
+        );
+        assert_eq!(&found[script_prefix(&found, end).len()..], suffix, "{row}");
+        assert_eq!(
+            texts(at(idle, "bound")),
+            texts(at(at(script, "cell"), "bound")),
+            "{row}"
+        );
+        assert_eq!(
+            texts(at(&receipt, "reasons")),
+            texts(at(script, "reasons")),
+            "{row}"
+        );
+        assert_eq!(as_text(at(idle, "verdict")), "inconclusive", "{row}");
+        assert_eq!(
+            as_text(at(&receipt, "verdict")),
+            as_text(at(script, "verdict")),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn an_unassigned_code_point_in_a_peer_stands_as_it_is_in_the_cells_reason() {
+    let name = "faults_the_public_judge_reaches";
+    let row = "an unassigned code point in a client's peer";
+    let arranged = Arranged::new();
+    let campaign = campaign(&arranged);
+    edit_receipts(&campaign, 5, &|role, hardware| {
+        if role == "client" {
+            of(first_case(hardware), "inputs").insert("KESTRIKE_PEER", text("10.0.1.\u{378}"));
+        }
+    });
+    let receipt = receipt_of(&arranged, &campaign);
+    let idle = cell(&receipt, IDLE);
+    let reasons = texts(at(idle, "reasons"));
+    let script = recorded(name, row);
+    let gate = texts(at(at(script, "cell"), "reasons"));
+    assert_eq!(reasons.len(), 1, "{reasons:?}");
+    assert!(
+        reasons[0].contains("routes to '10.0.1.\u{378}', not role owner's"),
+        "{reasons:?}"
+    );
+    assert_eq!(reasons[0].replace('\u{378}', "\\u0378"), gate[0]);
+    assert_eq!(
+        texts(at(idle, "bound")),
+        texts(at(at(script, "cell"), "bound"))
+    );
+    assert_eq!(
+        as_text(at(&receipt, "verdict")),
+        as_text(at(script, "verdict"))
+    );
 }

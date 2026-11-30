@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use super::campaign::tests::numbers;
+use super::judgment::formatted_id;
 use super::safety::tests::SAFETY;
 use super::test_support::{
     BUILD, CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, RATE, REQUESTS, SEED, document, filled, ids,
@@ -529,16 +530,8 @@ pub(crate) fn q_of(arranged: &Arranged) -> &Object {
 }
 
 pub(crate) fn counts(q: &Object) -> Counts {
-    let count = |key: &str| {
-        let Some(Value::Integer(count)) =
-            as_object(&q.get("protocol").cloned().expect("a protocol"))
-                .get(key)
-                .cloned()
-        else {
-            panic!("the protocol counts {key}");
-        };
-        count.to_string().parse().expect("a u32 count")
-    };
+    let protocol = q.get("protocol").expect("a protocol");
+    let count = |key: &str| u32::try_from(number(at(protocol, key))).expect("a u32 count");
     Counts {
         null_blocks: count("null_blocks"),
         blocks: count("blocks"),
@@ -553,38 +546,16 @@ pub(crate) fn positions(arranged: &Arranged) -> Vec<crate::hit_gate::Position> {
 }
 
 pub(crate) fn episode(arranged: &Arranged, campaign: &str, coordinates: [u64; 3]) -> String {
-    let template = as_text(at(at(arranged.q(), "interface"), "run_identity")).to_owned();
-    let [block, slot, repeat] = coordinates.map(|value| value.to_string());
-    let share = CELL.2.to_string();
-    let fields = [
-        ("campaign", campaign),
-        ("workload", CELL.0),
-        ("phase", CELL.1),
-        ("permille", share.as_str()),
-        ("block", block.as_str()),
-        ("slot", slot.as_str()),
-        ("repeat", repeat.as_str()),
-    ];
-    let mut id = String::new();
-    let mut rest = template.as_str();
-    while let Some(brace) = rest.find(['{', '}']) {
-        id.push_str(&rest[..brace]);
-        rest = &rest[brace..];
-        if rest.starts_with("{{") || rest.starts_with("}}") {
-            id.push_str(&rest[..1]);
-            rest = &rest[2..];
-            continue;
-        }
-        let end = rest.find('}').expect("each field of the template closes");
-        let (_, value) = fields
-            .iter()
-            .find(|(name, _)| *name == &rest[1..end])
-            .expect("each field of the template is named");
-        id.push_str(value);
-        rest = &rest[end + 1..];
-    }
-    id.push_str(rest);
-    id
+    let template = as_text(at(at(arranged.q(), "interface"), "run_identity"));
+    let cell = (Text::from(CELL.0), Text::from(CELL.1), CELL.2);
+    formatted_id(
+        &Text::from(template),
+        &Text::from(campaign),
+        &cell,
+        coordinates,
+    )
+    .unwrap_or_else(|refusal| panic!("the template formats a run's id: {refusal}"))
+    .to_string()
 }
 
 pub(crate) type Replace<'a> = &'a dyn Fn(&Arranged, usize, Value) -> Option<String>;
@@ -595,6 +566,16 @@ pub(crate) fn campaign_with(
     unchained: Option<usize>,
     replaced: Option<Replace<'_>>,
 ) -> Value {
+    let q = arranged.q();
+    assert_eq!(
+        (
+            weights(q),
+            number(at(at(q, "protocol"), "requests")),
+            number(at(q, "offered_rate"))
+        ),
+        (WEIGHTS.clone(), REQUESTS, RATE),
+        "the campaign builder writes the samples of the committed weights, REQUESTS and RATE"
+    );
     let mut runs = Vec::new();
     let mut previous = text("none");
     for (index, position) in positions(arranged).into_iter().enumerate() {
