@@ -100,9 +100,16 @@ fn byte_rate(split: &[(u128, u128)], requests: u128) -> u128 {
 
 pub fn jobs(workload: &Workload) -> Vec<Job> {
     let split = split(workload);
-    let bssplit = split
-        .iter()
-        .map(|(size, percent)| format!("{size}/{percent}"))
+    let smallest = split.iter().map(|share| share.0).min().unwrap_or(BLOCK);
+    let aligned = split.iter().all(|share| share.0 % smallest == 0);
+    let floor = (!aligned).then(|| format!("{BLOCK}/0"));
+    let bssplit = floor
+        .into_iter()
+        .chain(
+            split
+                .iter()
+                .map(|(size, percent)| format!("{size}/{percent}")),
+        )
         .collect::<Vec<String>>()
         .join(":");
     let rate = u128::from(workload.requests_per_second());

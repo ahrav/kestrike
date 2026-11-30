@@ -185,6 +185,20 @@ fn a_workload_whose_jobs_cannot_run_as_stated_is_refused_by_both_words() {
 }
 
 #[test]
+fn a_split_whose_sizes_are_no_multiples_of_the_smallest_starts_with_a_block_of_no_share() {
+    let find = |workload: &Workload| {
+        let jobs = jobs(workload);
+        let read = jobs.iter().find(|job| job.name() == "read").expect("read");
+        let option = read.options().iter().find(|(key, _)| *key == "bssplit");
+        option.expect("a split").1.clone()
+    };
+    let mixed = weights("8192, 12288", "1, 1");
+    assert_eq!(find(&mixed), "4096/0:8192/50:12288/50");
+    let multiples = weights("8192, 16384", "1, 1");
+    assert_eq!(find(&multiples), "8192/50:16384/50");
+}
+
+#[test]
 fn the_made_output_gives_the_seven_raw_lines() {
     let verdict = judge(&made(), OUTPUT.as_bytes()).expect("the output is judged");
     let lines: Vec<String> = verdict
