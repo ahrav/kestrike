@@ -1236,14 +1236,13 @@ impl<K: Kernel> Binder<K> {
         // Release requires a host identity row matching both the recorded
         // controller kind and PCI ID pair.
         let rows = self.host.identity_rows();
-        let controller: Vec<(u16, u16)> = (mappings.nvme.iter())
+        let controller = (mappings.nvme.as_ref())
             .filter(|n| (rows.iter()).any(|row| row.kind == n.kind && row.identity.pci == n.pci))
-            .map(|n| n.pci)
-            .collect();
+            .map(|n| n.pci);
         let devices: Vec<_> = mappings
             .nvme
             .iter()
-            .map(|n| (&n.bdf, &n.original_driver, &controller[..]))
+            .map(|n| (&n.bdf, &n.original_driver, controller.as_slice()))
             .chain(
                 mappings
                     .eni

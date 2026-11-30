@@ -433,6 +433,8 @@ fn attach_refuses_a_recorded_kind_other_than_ebs_before_the_device_lock_and_the_
         mappings.write(&setup.state.join("mappings")).unwrap();
         let host = setup.host().clone();
         bind_driver(&host, bdf, crate::bind::VFIO);
+        let locks = host.under_root(Path::new(DEVICE_LOCKS));
+        let held = DeviceLock::acquire(&locks, bdf).unwrap();
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
         SCRIPT.take();
@@ -445,16 +447,12 @@ fn attach_refuses_a_recorded_kind_other_than_ebs_before_the_device_lock_and_the_
             crate::storage::ReservationLimits::new(3, 2, 10, 20).unwrap(),
         );
         let error = refused.err();
-        let lock_free = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), bdf).is_ok();
+        drop(held);
         if error != Some(SpdkAttachError::Identity)
             || attached().contains(bdf)
             || !calls().is_empty()
-            || !lock_free
         {
-            wrong.push(format!(
-                "{kind} {device:04x}: {error:?} {:?} {lock_free}",
-                calls()
-            ));
+            wrong.push(format!("{kind} {device:04x}: {error:?} {:?}", calls()));
         }
     }
     assert_eq!(wrong, Vec::<String>::new());

@@ -269,7 +269,7 @@ impl Host {
     /// Resolution and release both check controller identity against
     /// [`IDENTITIES`].
     #[cfg(not(test))]
-    pub(crate) fn identity_rows(&self) -> [IdentityRow; 4] {
+    pub(crate) fn identity_rows(&self) -> [IdentityRow; IDENTITIES.len()] {
         IDENTITIES
     }
 
@@ -277,7 +277,7 @@ impl Host {
     /// [`IDENTITIES`], with this test host's identity in each row that
     /// names [`ControllerIdentity::EBS`].
     #[cfg(test)]
-    pub(crate) fn identity_rows(&self) -> [IdentityRow; 4] {
+    pub(crate) fn identity_rows(&self) -> [IdentityRow; IDENTITIES.len()] {
         IDENTITIES.map(|row| IdentityRow {
             identity: if row.identity == ControllerIdentity::EBS {
                 self.controller

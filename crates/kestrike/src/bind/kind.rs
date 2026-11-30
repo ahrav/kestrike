@@ -54,7 +54,16 @@ pub struct DeviceRequest<'r> {
 }
 
 impl<'r> DeviceRequest<'r> {
-    pub const fn ebs(volume: &'r str) -> Self {
+    pub fn stated(kind: Option<DeviceKind>, volume: &'r str, serial: Option<&'r str>) -> Self {
+        Self {
+            kind: kind.unwrap_or(DeviceKind::Ebs),
+            volume,
+            serial,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn ebs(volume: &'r str) -> Self {
         Self {
             kind: DeviceKind::Ebs,
             volume,

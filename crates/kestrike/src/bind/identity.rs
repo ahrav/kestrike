@@ -184,9 +184,10 @@ pub enum IdentityError {
     VolumeId,
     /// The stated serial fails [`is_serial`].
     SerialGrammar,
-    /// No controller's serial is the volume ID.
+    /// The lookup matches zero controllers. It uses the stated serial when
+    /// present and the volume ID's `vol` form otherwise.
     NotFound,
-    /// More than one controller reports the volume ID.
+    /// The lookup matches more than one controller.
     Duplicate,
     /// `KindModel` signals a model mismatch for `kind`. `read` is `None`
     /// when the resolver cannot read the model.

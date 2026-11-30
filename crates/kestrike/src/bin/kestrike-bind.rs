@@ -181,8 +181,12 @@ fn main() -> ExitCode {
                 .and_then(|()| text(is_volume_id, "a volume ID"))
                 .map(|v| volume = Some(v)),
             "--kind" => once(kind.is_some())
-                .and_then(|()| text(|v| DeviceKind::parse(v).is_some(), "ebs, nvme or hdd"))
-                .map(|v| kind = DeviceKind::parse(&v)),
+                .and_then(|()| text(|_| true, "text"))
+                .and_then(|v| {
+                    DeviceKind::parse(&v)
+                        .map(|parsed| kind = Some(parsed))
+                        .ok_or_else(|| usage("--kind needs ebs, nvme or hdd"))
+                }),
             "--serial" => once(serial.is_some())
                 .and_then(|()| text(is_serial, "1 to 20 characters from ! to ~ other than ="))
                 .map(|v| serial = Some(v)),
@@ -303,11 +307,9 @@ fn main() -> ExitCode {
                 }
             };
             let request = BindRequest {
-                device: volume.as_deref().map(|volume| DeviceRequest {
-                    kind: kind.unwrap_or(DeviceKind::Ebs),
-                    volume,
-                    serial: serial.as_deref(),
-                }),
+                device: volume
+                    .as_deref()
+                    .map(|volume| DeviceRequest::stated(kind, volume, serial.as_deref())),
                 eni: eni
                     .as_deref()
                     .zip(metadata.as_ref())

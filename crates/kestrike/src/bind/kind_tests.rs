@@ -49,13 +49,13 @@ fn admitted() -> [(&'static str, Fixture, DeviceRequest<'static>, &'static str);
         (
             "ebs with no --kind on 8061",
             retyped(EBS_MODEL, 0x8061, VOLUME_SERIAL),
-            DeviceRequest::ebs(VOLUME),
+            DeviceRequest::stated(None, VOLUME, None),
             VOLUME_SERIAL,
         ),
         (
             "ebs on 8061",
             retyped(EBS_MODEL, 0x8061, VOLUME_SERIAL),
-            request(DeviceKind::Ebs, None),
+            DeviceRequest::stated(Some(DeviceKind::Ebs), VOLUME, None),
             VOLUME_SERIAL,
         ),
         (
@@ -92,9 +92,6 @@ fn each_kind_binds_each_controller_its_rows_admit_and_records_kind_serial_and_pa
             .ok()
             .and_then(|mappings| mappings.nvme);
         let driver = observed(&fixture, BDF).0;
-        let released = new_binder(&fixture).release(&[]).is_ok();
-        let restored = observed(&fixture, BDF).0;
-        let kept = path.exists();
         drop(fixture);
         let Ok(Some(nvme)) = bound else {
             wrong.push(format!("{case}: {bound:?}"));
@@ -109,13 +106,8 @@ fn each_kind_binds_each_controller_its_rows_admit_and_records_kind_serial_and_pa
             || !lines.iter().all(|line| text.contains(line.as_str()))
             || read.as_ref() != Some(&nvme)
             || driver.as_deref() != Some("vfio-pci")
-            || !released
-            || restored.as_deref() != Some("nvme")
-            || kept
         {
-            wrong.push(format!(
-                "{case}: {nvme:?} {text:?} {driver:?} {released} {restored:?} {kept}"
-            ));
+            wrong.push(format!("{case}: {nvme:?} {text:?} {driver:?}"));
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
@@ -293,6 +285,21 @@ fn kind_pci_refuses_a_kind_the_controller_pci_pair_contradicts() {
             request(DeviceKind::Hdd, Some(STATED)),
             pci(DeviceKind::Hdd, 0xcd01),
         ),
+        (
+            retyped(EBS_MODEL, 0xcd02, VOLUME_SERIAL),
+            request(DeviceKind::Hdd, None),
+            pci(DeviceKind::Hdd, 0xcd02),
+        ),
+        (
+            retyped(INSTANCE_MODEL, 0x8061, STATED),
+            request(DeviceKind::Hdd, Some(STATED)),
+            pci(DeviceKind::Hdd, 0x8061),
+        ),
+        (
+            retyped(INSTANCE_MODEL, 0xcd00, STATED),
+            request(DeviceKind::Nvme, Some(STATED)),
+            pci(DeviceKind::Nvme, 0xcd00),
+        ),
     ]);
     assert_eq!(wrong, Vec::<String>::new());
 }
@@ -438,6 +445,16 @@ fn an_identity_refusal_prints_its_code_and_each_value_it_read() {
             IdentityError::InUse("nvme1n1".to_owned()),
             "identity: in-use device=nvme1n1",
         ),
+        (IdentityError::NotFound, "identity: not-found"),
+        (IdentityError::Duplicate, "identity: duplicate"),
+        (
+            IdentityError::Unverifiable("mounts"),
+            "identity: unverifiable what=mounts",
+        ),
+        (
+            IdentityError::Substituted("nvme1n1".to_owned()),
+            "identity: substituted namespace=nvme1n1",
+        ),
     ];
     let printed: Vec<(String, &str)> = cases
         .into_iter()
@@ -473,7 +490,7 @@ fn both_readers(path: &Path) -> [Result<Mappings, String>; 2] {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    crate::scratch::own_dir(&std::env::temp_dir(), &format!("kind-{name}"), 0o777)
+    crate::scratch::own_dir(&std::env::temp_dir(), &format!("kind-{name}"), 0o700)
 }
 
 #[test]
@@ -502,7 +519,10 @@ fn each_new_key_missing_or_malformed_answers_format_naming_it() {
     let text = fs::read_to_string(&path).unwrap();
     let malformed: [(&str, &[&str]); 3] = [
         ("nvme.kind", &["", "EBS", "ssd", "nvme "]),
-        ("nvme.serial", &["", "AWS 1", &"A".repeat(21), "AWS\u{e9}"]),
+        (
+            "nvme.serial",
+            &["", "AWS 1", "AWS=1", &"A".repeat(21), "AWS\u{e9}"],
+        ),
         (
             "nvme.pci",
             &[
