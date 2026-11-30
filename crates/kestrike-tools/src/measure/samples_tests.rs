@@ -129,10 +129,8 @@ fn the_golden_samples_file_reads_whole_with_its_five_phases() {
         refill.iter().filter(|word| **word == (fill, acked)).count(),
         7
     );
-    let begins = [5_000_000, 6_000_000, 8_100_000, 9_200_000, 12_700_000];
-    for (name, begin_us) in ORDER.into_iter().zip(begins) {
-        let phase = samples.phase(name).expect("each phase is present");
-        assert_eq!((phase.name(), phase.begin_us()), (name, begin_us));
+    for (at, name) in ORDER.into_iter().enumerate() {
+        assert_eq!(samples.phase(name), Some(&phases[at]), "{name:?}");
     }
 }
 
@@ -204,44 +202,56 @@ fn a_first_line_of_another_form_or_without_one_of_its_five_keys_is_refused_at_li
 
 #[test]
 fn a_phase_opened_out_of_order_is_refused_with_its_number() {
-    let steady_first = replaced(2, r#"{"phase":"steady","begin_us":5000000}"#);
-    assert_eq!(refused(&steady_first), (2, Problem::PhaseOrder));
-    let inside_load = inserted(3, r#"{"phase":"steady","begin_us":5000001}"#);
-    assert_eq!(refused(&inside_load), (3, Problem::PhaseOrder));
-    let skipped = replaced(12, r#"{"phase":"saturation","begin_us":6000000}"#);
-    assert_eq!(refused(&skipped), (12, Problem::PhaseOrder));
+    let steady_first = replaced(OPENS[0], r#"{"phase":"steady","begin_us":5000000}"#);
+    assert_eq!(refused(&steady_first), (OPENS[0], Problem::PhaseOrder));
+    let inside_load = inserted(OPENS[0] + 1, r#"{"phase":"steady","begin_us":5000001}"#);
+    assert_eq!(refused(&inside_load), (OPENS[0] + 1, Problem::PhaseOrder));
+    let skipped = replaced(OPENS[1], r#"{"phase":"saturation","begin_us":6000000}"#);
+    assert_eq!(refused(&skipped), (OPENS[1], Problem::PhaseOrder));
+    let skipped_early = replaced(OPENS[1], r#"{"phase":"saturation","begin_us":5000000}"#);
+    assert_eq!(refused(&skipped_early), (OPENS[1], Problem::PhaseOrder));
 }
 
 #[test]
 fn a_phase_opened_twice_is_refused_with_its_number() {
-    let closed_again = replaced(12, r#"{"phase":"load","begin_us":6000000}"#);
-    assert_eq!(refused(&closed_again), (12, Problem::OpenedTwice));
-    let open_again = inserted(3, r#"{"phase":"load","begin_us":5000001}"#);
-    assert_eq!(refused(&open_again), (3, Problem::OpenedTwice));
+    let closed_again = replaced(OPENS[1], r#"{"phase":"load","begin_us":6000000}"#);
+    assert_eq!(refused(&closed_again), (OPENS[1], Problem::OpenedTwice));
+    let closed_early = replaced(OPENS[1], r#"{"phase":"load","begin_us":5000000}"#);
+    assert_eq!(refused(&closed_early), (OPENS[1], Problem::OpenedTwice));
+    let open_again = inserted(OPENS[0] + 1, r#"{"phase":"load","begin_us":5000001}"#);
+    assert_eq!(refused(&open_again), (OPENS[0] + 1, Problem::OpenedTwice));
 }
 
 #[test]
 fn a_phase_left_open_at_the_end_of_the_file_is_refused_at_its_opening_line() {
-    assert_eq!(refused(&joined(&lines()[..10])), (2, Problem::LeftOpen));
-    assert_eq!(refused(&joined(&lines()[..56])), (47, Problem::LeftOpen));
+    let load = joined(&lines()[..CLOSES[0] - 1]);
+    assert_eq!(refused(&load), (OPENS[0], Problem::LeftOpen));
+    let refill = joined(&lines()[..CLOSES[4] - 1]);
+    assert_eq!(refused(&refill), (OPENS[4], Problem::LeftOpen));
 }
 
 #[test]
 fn a_close_of_a_phase_that_is_not_open_is_refused_with_its_number() {
-    let wrong = replaced(11, r#"{"phase":"steady","end_us":5003700}"#);
-    assert_eq!(refused(&wrong), (11, Problem::NotOpen));
-    let again = inserted(12, r#"{"phase":"load","end_us":5003700}"#);
-    assert_eq!(refused(&again), (12, Problem::NotOpen));
+    let wrong = replaced(CLOSES[0], r#"{"phase":"steady","end_us":5003700}"#);
+    assert_eq!(refused(&wrong), (CLOSES[0], Problem::NotOpen));
+    let again = inserted(OPENS[1], r#"{"phase":"load","end_us":5003700}"#);
+    assert_eq!(refused(&again), (OPENS[1], Problem::NotOpen));
 }
 
 #[test]
 fn a_row_outside_a_phase_is_refused_with_its_number() {
     let row = r#"[5000010,5000010,5000900,"fill",0,1048576,"acked"]"#;
-    assert_eq!(refused(&inserted(2, row)), (2, Problem::RowOutside));
-    assert_eq!(refused(&inserted(12, row)), (12, Problem::RowOutside));
+    assert_eq!(
+        refused(&inserted(OPENS[0], row)),
+        (OPENS[0], Problem::RowOutside)
+    );
+    assert_eq!(
+        refused(&inserted(OPENS[1], row)),
+        (OPENS[1], Problem::RowOutside)
+    );
     assert_eq!(
         refused(&format!("{GOLDEN}{row}\n")),
-        (58, Problem::RowOutside)
+        (CLOSES[4] + 1, Problem::RowOutside)
     );
 }
 
@@ -258,18 +268,22 @@ fn a_line_that_is_neither_a_phase_line_nor_a_row_is_refused_with_its_number() {
         r#"{"phase":"load","end_us":5003700,"command_us":5000000}"#,
     ];
     for line in lines {
-        assert_eq!(refused(&replaced(11, line)), (11, Problem::Shape), "{line}");
+        assert_eq!(
+            refused(&replaced(CLOSES[0], line)),
+            (CLOSES[0], Problem::Shape),
+            "{line}"
+        );
     }
     let opens = [
         (
-            2,
+            OPENS[0],
             r#"{"phase":"load","begin_us":5000000,"command_us":5000000}"#,
         ),
-        (2, r#"{"phase":"load"}"#),
-        (2, r#"{"phase":"load","begin_us":-1}"#),
-        (33, r#"{"phase":"restart","begin_us":9200000}"#),
+        (OPENS[0], r#"{"phase":"load"}"#),
+        (OPENS[0], r#"{"phase":"load","begin_us":-1}"#),
+        (OPENS[3], r#"{"phase":"restart","begin_us":9200000}"#),
         (
-            47,
+            OPENS[4],
             r#"{"phase":"refill","begin_us":12700000,"command_us":null}"#,
         ),
     ];
@@ -311,7 +325,12 @@ fn a_row_issued_before_its_intent_or_ended_before_its_start_is_refused_with_its_
     let backwards = r#"[5000310,5001201,5001200,"fill",1,1048576,"acked"]"#;
     assert_eq!(refused(&replaced(4, backwards)), (4, Problem::TimeOrder));
     let instant = r#"[5000310,5000310,5000310,"fill",1,1048576,"acked"]"#;
-    assert!(Samples::read(replaced(4, instant).as_bytes()).is_ok());
+    let samples = Samples::read(replaced(4, instant).as_bytes()).expect("an instant row reads");
+    let row = samples.phases()[0].rows()[1];
+    assert_eq!(
+        (row.intended_us(), row.start_us(), row.end_us()),
+        (5_000_310, 5_000_310, 5_000_310)
+    );
 }
 
 #[test]
@@ -327,7 +346,12 @@ fn a_row_that_ends_after_its_phase_is_refused_at_the_first_such_row() {
     let restart = r#"[10266666,10266670,12600001,"get",8,1048576,"miss"]"#;
     assert_eq!(refused(&replaced(36, restart)), (36, Problem::PastEnd));
     let at_end = r#"[5000010,5000010,5003700,"fill",0,1048576,"acked"]"#;
-    assert!(Samples::read(replaced(3, at_end).as_bytes()).is_ok());
+    let samples = Samples::read(replaced(3, at_end).as_bytes()).expect("a row ending at end_us");
+    let load = &samples.phases()[0];
+    assert_eq!(
+        (load.rows().len(), load.rows()[0].end_us(), load.end_us()),
+        (8, 5_003_700, 5_003_700)
+    );
 }
 
 #[test]
@@ -337,7 +361,7 @@ fn a_phase_closed_before_its_begin_is_refused_at_its_closing_line() {
     lines.splice(2..10, []);
     lines[2] = close.to_owned();
     let text = joined(&lines);
-    assert_eq!(refused(&text), (3, Problem::EndBeforeBegin));
+    assert_eq!(refused(&text), (3, Problem::CloseBeforeBegin));
     lines[2] = r#"{"phase":"load","end_us":5000000}"#.to_owned();
     let samples =
         Samples::read(joined(&lines).as_bytes()).expect("an empty phase of no span reads");
@@ -365,7 +389,7 @@ fn a_line_with_white_space_around_its_value_is_refused_with_its_number() {
     assert_eq!(refused(&crlf), (1, Problem::Space));
     let cases = [
         (4, " [5000310,5000310,5001200,\"fill\",1,1048576,\"acked\"]"),
-        (11, "{\"phase\":\"load\",\"end_us\":5003700}\t"),
+        (CLOSES[0], "{\"phase\":\"load\",\"end_us\":5003700}\t"),
     ];
     for (number, line) in cases {
         assert_eq!(
@@ -379,16 +403,10 @@ fn a_line_with_white_space_around_its_value_is_refused_with_its_number() {
 #[test]
 fn white_space_between_the_tokens_of_a_line_reads_as_the_compact_line() {
     let whole = Samples::read(GOLDEN.as_bytes()).expect("the golden file reads");
-    let spaced = replaced(
-        4,
-        "[5000310, 5000310,\t5001200 , \"fill\",1,1048576,\"acked\"]",
-    );
-    let spaced = spaced.replacen(
-        "{\"phase\":\"load\",\"end_us\":5003700}",
-        "{\"phase\": \"load\", \"end_us\": 5003700}",
-        1,
-    );
-    assert_eq!(Samples::read(spaced.as_bytes()), Ok(whole));
+    let mut spaced = lines();
+    spaced[3] = "[5000310, 5000310,\t5001200 , \"fill\",1,1048576,\"acked\"]".to_owned();
+    spaced[CLOSES[0] - 1] = "{\"phase\": \"load\", \"end_us\": 5003700}".to_owned();
+    assert_eq!(Samples::read(joined(&spaced).as_bytes()), Ok(whole));
 }
 
 #[test]
@@ -461,12 +479,20 @@ fn a_refusal_reads_as_its_line_number_and_its_problem() {
             "line 7: ends before its phase's begin_us",
         ),
         (
-            Problem::BeforeCommand,
-            "line 7: is intended before its phase's command_us",
+            Problem::EarlyIntent,
+            "line 7: is intended before its phase's command_us, or begin_us without one",
         ),
         (
-            Problem::EndBeforeBegin,
+            Problem::LateStart,
+            "line 7: starts a closed-loop request after its intended_us",
+        ),
+        (
+            Problem::CloseBeforeBegin,
             "line 7: closes its phase before its begin_us",
+        ),
+        (
+            Problem::UnansweredFill,
+            "line 7: is a fill with no earlier miss of its key and intended_us",
         ),
         (
             Problem::BeforePrevious,
@@ -502,13 +528,19 @@ fn a_row_that_ends_before_its_phase_begins_is_refused_with_its_number() {
         refused(&replaced(22, saturation)),
         (22, Problem::BeforeBegin)
     );
-    let at_begin = r#"[4999990,4999990,5000000,"fill",0,1048576,"acked"]"#;
-    let samples =
-        Samples::read(replaced(3, at_begin).as_bytes()).expect("a row ending at begin_us reads");
+    let at_begin = r#"[5000000,5000000,5000000,"fill",0,1048576,"acked"]"#;
+    let samples = Samples::read(replaced(3, at_begin).as_bytes()).expect("a row at begin_us reads");
     let row = samples.phases()[0].rows()[0];
     assert_eq!(
         (row.intended_us(), row.start_us(), row.end_us()),
-        (4_999_990, 4_999_990, 5_000_000)
+        (5_000_000, 5_000_000, 5_000_000)
+    );
+    let mut early_command = lines();
+    early_command[OPENS[3] - 1] =
+        r#"{"phase":"restart","begin_us":9200000,"command_us":9199999}"#.to_owned();
+    assert_eq!(
+        refused(&joined(&early_command)),
+        (OPENS[3], Problem::CommandBeforeBegin)
     );
 }
 
@@ -519,39 +551,189 @@ fn a_phase_opened_before_the_previous_phase_ends_is_refused_at_its_opening_line(
     let touching = replaced(21, r#"{"phase":"saturation","begin_us":8000100}"#);
     let samples = Samples::read(touching.as_bytes()).expect("a phase may begin at the last end");
     assert_eq!(samples.phases()[2].begin_us(), 8_000_100);
-    let command = r#"{"phase":"restart","begin_us":9200000,"command_us":9099999}"#;
-    assert_eq!(
-        refused(&replaced(33, command)),
-        (33, Problem::BeforePrevious)
-    );
-    let before_begin = r#"{"phase":"restart","begin_us":9200000,"command_us":9100000}"#;
+    for command in [9_099_999, 9_100_000, 9_199_999] {
+        let opener = format!(r#"{{"phase":"restart","begin_us":9200000,"command_us":{command}}}"#);
+        assert_eq!(
+            refused(&replaced(33, &opener)),
+            (33, Problem::CommandBeforeBegin),
+            "{opener}"
+        );
+    }
+    let at_begin = r#"{"phase":"restart","begin_us":9200000,"command_us":9200000}"#;
     let samples =
-        Samples::read(replaced(33, before_begin).as_bytes()).expect("a command at the last end");
+        Samples::read(replaced(33, at_begin).as_bytes()).expect("a command at its begin_us");
     let restart = &samples.phases()[3];
     assert_eq!(
         (restart.begin_us(), restart.command_us()),
-        (9_200_000, Some(9_100_000))
+        (9_200_000, Some(9_200_000))
     );
+    let late_begins = [
+        (
+            OPENS[3],
+            r#"{"phase":"restart","begin_us":9099999,"command_us":9200050}"#,
+        ),
+        (
+            OPENS[4],
+            r#"{"phase":"refill","begin_us":12599999,"command_us":12700040}"#,
+        ),
+    ];
+    for (line, opener) in late_begins {
+        assert_eq!(
+            refused(&replaced(line, opener)),
+            (line, Problem::BeforePrevious),
+            "{opener}"
+        );
+    }
+    let touching = r#"{"phase":"refill","begin_us":12600000,"command_us":12700040}"#;
+    let samples = Samples::read(replaced(OPENS[4], touching).as_bytes())
+        .expect("a commanded phase may begin at the last end");
+    assert_eq!(samples.phases()[4].begin_us(), 12_600_000);
 }
 
 #[test]
-fn a_row_intended_before_its_phase_s_command_is_refused_with_its_number() {
+fn a_row_intended_before_its_phase_s_origin_is_refused_with_its_number() {
     let restart = r#"[9200049,9600004,9600284,"get",5,1048576,"error"]"#;
     let line = OPENS[3] + 1;
     assert_eq!(
         refused(&replaced(line, restart)),
-        (line, Problem::BeforeCommand)
+        (line, Problem::EarlyIntent)
     );
-    let refill = r#"[12700039,12700100,12700900,"fill",0,1048576,"acked"]"#;
+    let later = r#"[9599999,10600004,10600284,"get",0,1048576,"hit"]"#;
+    let mut moved = lines();
+    moved[OPENS[3] - 1] =
+        r#"{"phase":"restart","begin_us":9200000,"command_us":9600000}"#.to_owned();
+    moved[OPENS[3] + 4] = later.to_owned();
+    assert_eq!(
+        refused(&joined(&moved)),
+        (OPENS[3] + 5, Problem::EarlyIntent)
+    );
+    let refill = r#"[12700039,12700039,12700900,"fill",0,1048576,"acked"]"#;
     let line = OPENS[4] + 1;
     assert_eq!(
         refused(&replaced(line, refill)),
-        (line, Problem::BeforeCommand)
+        (line, Problem::EarlyIntent)
     );
-    let at_command = r#"[12700040,12700100,12700900,"fill",0,1048576,"acked"]"#;
+    let at_command = r#"[12700040,12700040,12700900,"fill",0,1048576,"acked"]"#;
     let samples = Samples::read(replaced(line, at_command).as_bytes())
         .expect("a row intended at its command reads");
     assert_eq!(samples.phases()[4].rows()[0].intended_us(), 12_700_040);
+    let steady_get = r#"[5999999,6000104,6000384,"get",5,1048576,"hit"]"#;
+    let line = OPENS[1] + 1;
+    assert_eq!(
+        refused(&replaced(line, steady_get)),
+        (line, Problem::EarlyIntent)
+    );
+    let steady_fill = r#"[5999999,6667060,6667950,"fill",8,1048576,"acked"]"#;
+    assert_eq!(
+        refused(&replaced(OPENS[1] + 4, steady_fill)),
+        (OPENS[1] + 4, Problem::EarlyIntent)
+    );
+    let load = r#"[4999999,4999999,5001200,"fill",1,1048576,"acked"]"#;
+    assert_eq!(
+        refused(&replaced(OPENS[0] + 2, load)),
+        (OPENS[0] + 2, Problem::EarlyIntent)
+    );
+    let saturation = r#"[8099999,8099999,8100300,"get",1,1048576,"hit"]"#;
+    assert_eq!(
+        refused(&replaced(OPENS[2] + 1, saturation)),
+        (OPENS[2] + 1, Problem::EarlyIntent)
+    );
+}
+
+#[test]
+fn a_closed_loop_row_that_starts_after_its_intent_is_refused_with_its_number() {
+    let rows = [
+        (
+            OPENS[0] + 2,
+            r#"[5000310,5000311,5001200,"fill",1,1048576,"acked"]"#,
+        ),
+        (
+            OPENS[2] + 1,
+            r#"[8100010,8100011,8100300,"get",1,1048576,"hit"]"#,
+        ),
+        (
+            OPENS[4] + 1,
+            r#"[12700100,12700101,12700900,"fill",0,1048576,"acked"]"#,
+        ),
+    ];
+    for (line, row) in rows {
+        assert_eq!(
+            refused(&replaced(line, row)),
+            (line, Problem::LateStart),
+            "{row}"
+        );
+    }
+    let whole = Samples::read(GOLDEN.as_bytes()).expect("the golden file reads");
+    let steady = whole.phases()[1].rows()[0];
+    assert!(steady.intended_us() < steady.start_us());
+}
+
+#[test]
+fn an_open_loop_fill_with_no_earlier_miss_of_its_key_and_intent_is_refused_at_its_line() {
+    let steady = r#"[6666767,6667060,6667950,"fill",8,1048576,"acked"]"#;
+    let line = OPENS[1] + 4;
+    assert_eq!(
+        refused(&replaced(line, steady)),
+        (line, Problem::UnansweredFill)
+    );
+    let restart = r#"[10266667,10266960,10267850,"fill",8,1048576,"acked"]"#;
+    let line = OPENS[3] + 4;
+    assert_eq!(
+        refused(&replaced(line, restart)),
+        (line, Problem::UnansweredFill)
+    );
+    let other_key = r#"[6666766,6667060,6667950,"fill",9,1048576,"refused"]"#;
+    let line = OPENS[1] + 4;
+    assert_eq!(
+        refused(&replaced(line, other_key)),
+        (line, Problem::UnansweredFill)
+    );
+    let before_the_miss_ends = r#"[6666766,6667049,6667950,"fill",8,1048576,"acked"]"#;
+    assert_eq!(
+        refused(&replaced(line, before_the_miss_ends)),
+        (line, Problem::UnansweredFill)
+    );
+    let at_the_miss_end = r#"[6666766,6667050,6667950,"fill",8,1048576,"acked"]"#;
+    let samples = Samples::read(replaced(line, at_the_miss_end).as_bytes())
+        .expect("a fill may start when its miss ends");
+    assert_eq!(samples.phases()[1].rows()[3].start_us(), 6_667_050);
+    let mut first = lines();
+    let fill = first.remove(line - 1);
+    first.insert(line - 2, fill);
+    let samples = Samples::read(joined(&first).as_bytes())
+        .expect("a fill may stand before its miss in the file");
+    assert_eq!(samples.phases()[1].rows()[2].op(), Op::Fill);
+    let retried = inserted(
+        line + 1,
+        r#"[6666766,6668000,6668100,"fill",8,1048576,"acked"]"#,
+    );
+    let samples = Samples::read(retried.as_bytes()).expect("a retried fill reads");
+    assert_eq!(samples.phases()[1].rows().len(), 8);
+    let mut both = lines();
+    both[line - 1] = steady.to_owned();
+    both[CLOSES[1] - 1] = r#"{"phase":"steady","end_us":7667049}"#.to_owned();
+    assert_eq!(refused(&joined(&both)), (CLOSES[1] - 1, Problem::PastEnd));
+}
+
+#[test]
+fn each_pair_of_competing_refusals_reports_the_one_checked_first() {
+    let restart = [9_200_000, 9_200_050, 9_199_999];
+    let refill = [12_700_000, 12_700_040, 12_710_000];
+    assert_eq!(
+        refused(&commanded(restart, refill)),
+        (CLOSES[2] + 2, Problem::CloseBeforeBegin)
+    );
+    let mut rows = lines();
+    rows[OPENS[3]] = r#"[9100500,9100500,9100600,"get",5,1048576,"error"]"#.to_owned();
+    assert_eq!(
+        refused(&joined(&rows)),
+        (OPENS[3] + 1, Problem::BeforeBegin)
+    );
+    let load = r#"[5000310,5000311,5001200,"fill",1,1048576,"acked"]"#;
+    let mut rows = lines();
+    rows[OPENS[0] + 1] = load.to_owned();
+    rows[OPENS[0] + 3] = r#"[5000910,5000910,5001800,"put",3,1048576,"acked"]"#.to_owned();
+    assert_eq!(refused(&joined(&rows)), (OPENS[0] + 2, Problem::LateStart));
 }
 
 fn commanded(restart: [u64; 3], refill: [u64; 3]) -> String {
@@ -602,7 +784,8 @@ fn wide_instants_keys_and_sizes_read_back_through_each_accessor() {
             r#"{"phase":"load","end_us":4294967100}"#,
             r#"{"phase":"steady","begin_us":4294967200}"#,
             r#"[4294967290,4294967295,4294967296,"get",4294967301,4096,"hit"]"#,
-            r#"[4294967280,4294967310,4294967400,"fill",8589934592,1048576,"acked"]"#,
+            r#"[4294967300,4294967301,4294967305,"get",8589934592,8589934593,"miss"]"#,
+            r#"[4294967300,4294967310,4294967400,"fill",8589934592,8589934593,"acked"]"#,
             r#"{"phase":"steady","end_us":8589934593}"#,
             r#"{"phase":"saturation","begin_us":8589934600}"#,
             r#"{"phase":"saturation","end_us":8589934600}"#,
@@ -646,12 +829,21 @@ fn wide_instants_keys_and_sizes_read_back_through_each_accessor() {
                 Outcome::Hit
             ),
             (
-                4_294_967_280,
+                4_294_967_300,
+                4_294_967_301,
+                4_294_967_305,
+                Op::Get,
+                8_589_934_592,
+                8_589_934_593,
+                Outcome::Miss
+            ),
+            (
+                4_294_967_300,
                 4_294_967_310,
                 4_294_967_400,
                 Op::Fill,
                 8_589_934_592,
-                1_048_576,
+                8_589_934_593,
                 Outcome::Acked
             ),
         ]

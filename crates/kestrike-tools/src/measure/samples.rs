@@ -11,12 +11,15 @@
 //!
 //! All timestamps use the same monotonic clock. Each phase present in an accepted file appears
 //! once and closes with `previous.end_us <= begin_us <= end_us`. A commanded phase satisfies
-//! `previous.end_us <= command_us <= end_us`. Its `command_us` may precede, equal, or follow
-//! `begin_us`. Each row in a phase satisfies `intended_us <= start_us <= end_us` and
-//! `begin_us <= end_us <= phase.end_us`. A row's `intended_us` and `start_us` may precede
-//! `begin_us`, since a fill carries its missed request's `intended_us`. A valid file may end after
-//! any phase closes, and a header alone is a valid file.
+//! `previous.end_us <= command_us <= end_us`. Each row in a phase satisfies
+//! `origin <= intended_us <= start_us <= end_us` and
+//! `begin_us <= end_us <= phase.end_us`, where `origin` is `command_us` in a commanded phase and
+//! `begin_us` in the others. A row of `load`, `saturation` or `refill` has
+//! `intended_us == start_us`. Each fill of `steady` or `restart` follows a get miss of its key and
+//! `intended_us` that ended by the fill's `start_us`. A valid file may end after any phase closes,
+//! and a header alone is a valid file.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use super::reader::{self, Fault, Value};
@@ -57,6 +60,13 @@ impl PhaseName {
     fn commanded(self) -> bool {
         matches!(self, PhaseName::Restart | PhaseName::Refill)
     }
+
+    fn closed_loop(self) -> bool {
+        matches!(
+            self,
+            PhaseName::Load | PhaseName::Saturation | PhaseName::Refill
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,10 +100,13 @@ pub enum Problem {
     TimeOrder,
     PastEnd,
     BeforeBegin,
-    BeforeCommand,
-    EndBeforeBegin,
+    EarlyIntent,
+    LateStart,
+    CloseBeforeBegin,
+    UnansweredFill,
     BeforePrevious,
     CommandAfterEnd,
+    CommandBeforeBegin,
     NoLineFeed,
     Space,
 }
@@ -134,8 +147,20 @@ impl fmt::Display for Refusal {
             Problem::TimeOrder => write!(f, "has intended_us > start_us or start_us > end_us"),
             Problem::PastEnd => write!(f, "ends after its phase's end_us"),
             Problem::BeforeBegin => write!(f, "ends before its phase's begin_us"),
-            Problem::BeforeCommand => write!(f, "is intended before its phase's command_us"),
-            Problem::EndBeforeBegin => write!(f, "closes its phase before its begin_us"),
+            Problem::EarlyIntent => {
+                write!(
+                    f,
+                    "is intended before its phase's command_us, or begin_us without one"
+                )
+            }
+            Problem::LateStart => write!(f, "starts a closed-loop request after its intended_us"),
+            Problem::CloseBeforeBegin => write!(f, "closes its phase before its begin_us"),
+            Problem::UnansweredFill => {
+                write!(
+                    f,
+                    "is a fill with no earlier miss of its key and intended_us"
+                )
+            }
             Problem::BeforePrevious => {
                 write!(
                     f,
@@ -143,6 +168,7 @@ impl fmt::Display for Refusal {
                 )
             }
             Problem::CommandAfterEnd => write!(f, "holds a command_us after its phase's end_us"),
+            Problem::CommandBeforeBegin => write!(f, "holds a command_us before its begin_us"),
             Problem::NoLineFeed => write!(f, "ends with no line feed"),
             Problem::Space => write!(f, "holds white space around its value"),
         }
@@ -245,12 +271,12 @@ impl Samples {
                     if row.end_us < current.phase.begin_us {
                         return Err(refuse(Problem::BeforeBegin));
                     }
-                    if current
-                        .phase
-                        .command_us
-                        .is_some_and(|command| row.intended_us < command)
-                    {
-                        return Err(refuse(Problem::BeforeCommand));
+                    let phase = &current.phase;
+                    if row.intended_us < phase.command_us.unwrap_or(phase.begin_us) {
+                        return Err(refuse(Problem::EarlyIntent));
+                    }
+                    if phase.name.closed_loop() && row.intended_us != row.start_us {
+                        return Err(refuse(Problem::LateStart));
                     }
                     current.phase.rows.push(row);
                 }
@@ -264,9 +290,11 @@ impl Samples {
                             if PHASES.get(phases.len()) != Some(&name) {
                                 return Err(refuse(Problem::PhaseOrder));
                             }
-                            let earliest = begin_us.min(command_us.unwrap_or(begin_us));
-                            if phases.last().is_some_and(|last| earliest < last.end_us) {
+                            if phases.last().is_some_and(|last| begin_us < last.end_us) {
                                 return Err(refuse(Problem::BeforePrevious));
+                            }
+                            if command_us.is_some_and(|command| command < begin_us) {
+                                return Err(refuse(Problem::CommandBeforeBegin));
                             }
                             let phase = Phase {
                                 name,
@@ -291,7 +319,7 @@ impl Samples {
                                 return Err(Problem::PastEnd.at(current.line + 1 + at));
                             }
                             if end_us < current.phase.begin_us {
-                                return Err(refuse(Problem::EndBeforeBegin));
+                                return Err(refuse(Problem::CloseBeforeBegin));
                             }
                             if current
                                 .phase
@@ -299,6 +327,9 @@ impl Samples {
                                 .is_some_and(|command| command > end_us)
                             {
                                 return Err(Problem::CommandAfterEnd.at(current.line));
+                            }
+                            if let Some(at) = unanswered_fill(&current.phase) {
+                                return Err(Problem::UnansweredFill.at(current.line + 1 + at));
                             }
                             current.phase.end_us = end_us;
                             phases.push(current.phase);
@@ -318,6 +349,28 @@ impl Samples {
 enum PhaseLine {
     Begin(PhaseName, u64, Option<u64>),
     End(PhaseName, u64),
+}
+
+/// An open-loop fill requires a get miss with matching `key` and `intended_us` and
+/// `end_us <= fill.start_us`. `unanswered_fill` returns the row index of the first violation.
+fn unanswered_fill(phase: &Phase) -> Option<usize> {
+    if phase.name.closed_loop() {
+        return None;
+    }
+    let mut misses: HashMap<(u64, u64), u64> = HashMap::new();
+    let answered = |row: &&Row| row.op == Op::Get && row.outcome == Outcome::Miss;
+    for row in phase.rows.iter().filter(answered) {
+        let ended = misses
+            .entry((row.key, row.intended_us))
+            .or_insert(row.end_us);
+        *ended = (*ended).min(row.end_us);
+    }
+    phase.rows.iter().position(|row| {
+        row.op == Op::Fill
+            && misses
+                .get(&(row.key, row.intended_us))
+                .is_none_or(|&ended| ended > row.start_us)
+    })
 }
 
 fn value(line: &[u8], number: usize) -> Result<Value, Refusal> {
