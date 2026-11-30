@@ -197,8 +197,8 @@ impl Outcome {
         }
     }
 
-    /// The roots' refusal of case `case`, whose command names other roots than the first case of its
-    /// lane call's evidence directory: no verdict and no executions.
+    /// The roots' refusal of case `case`, whose roots the caller's predicate refused: no verdict, no
+    /// executions and the reason that the case ran under other roots than the cases before it.
     fn moved(case: &str) -> Self {
         Self::none(format!(
             "the lane's build or command is not the declared one: {case} ran under another evidence \
@@ -249,10 +249,11 @@ fn checked_command(
 ///
 /// `admit` decides whether the case is judged under the [`Roots`] its command check returned. One call
 /// of this function asks it once, directly behind a passed command check and ahead of every read of the
-/// case's judgment, and leaves it unasked where the command check gave no roots. A caller that judges
-/// one case twice, as for an entry that names the case twice, is asked once for each occurrence. A case
-/// whose roots `admit` refuses gets the roots' refusal: no verdict, no executions and the reason that
-/// the case ran under another evidence directory or checkout than the cases before it.
+/// case's judgment, and leaves it unasked where the command check gave no roots. Where a caller judges
+/// one case twice, as for an entry that names the case twice, `admit` is asked once for each occurrence
+/// whose command check passes. A case whose roots `admit` refuses gets the roots' refusal: no verdict,
+/// no executions and the reason that the case ran under another evidence directory or checkout than the
+/// cases before it.
 ///
 /// # Errors
 ///
@@ -261,14 +262,15 @@ fn checked_command(
 /// every other error:
 ///
 /// - [`Error::Os`] for a failed lookup of a lane file or the identity record ahead of the command
-///   check, and behind admitted roots for a failed open or read of the check log, the case's output or
-///   the intrinsics file;
-/// - [`Error::Runtime`] for nesting past [`crate::json::MAX_DEPTH`] in the identity record, for a path
-///   of the command check whose lookup meets a link loop or links nested past [`crate::paths::DEPTH`],
-///   and for the declaration file a kill attempt reads nested past that depth;
-/// - [`Error::Type`] for a member of the declaration or the identity record of another JSON type than
-///   the command check or an attempt reads, and for a case declaration that is no object where the
-///   entry's failure and kernel call for a kill attempt;
+///   check, and behind admitted roots for a failed lookup, open, type check of the opened file or read
+///   of the intrinsics file and, in a planted run, of the check log, and for a failed open or read of
+///   the case's output;
+/// - [`Error::Runtime`] for nesting past [`crate::json::MAX_DEPTH`] in the identity record or in the
+///   declaration file a kill attempt reads, and for a path of the command check whose lookup meets a
+///   link loop or links nested past [`crate::paths::DEPTH`];
+/// - [`Error::Type`] for a member of the declaration of another JSON type than the command check or an
+///   attempt reads, and for a case declaration that is no object where the entry's failure and kernel
+///   call for a kill attempt;
 /// - [`Error::Key`], behind admitted roots, for a declaration without `cases`, without the case or
 ///   without a member an attempt reads;
 /// - [`Error::Value`], behind admitted roots, for intrinsics that are no UTF-8, for a count or a line

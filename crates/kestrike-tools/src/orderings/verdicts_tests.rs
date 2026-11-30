@@ -956,16 +956,16 @@ fn a_case_whose_command_check_passed_carries_its_roots_whatever_its_outcome() {
             "{row}: {}",
             outcome.reason()
         );
-        let wanted: Vec<_> = carries
-            .then(|| {
-                checked_command(&root(), declared, CASE, &scratch.0)
-                    .expect("the command check passes")
-            })
-            .into_iter()
-            .collect();
-        assert_eq!(asked, wanted, "{row}: the predicate's calls");
+        let wanted = carries.then(|| {
+            checked_command(&root(), declared, CASE, &scratch.0).expect("the command check passes")
+        });
+        assert_eq!(asked, wanted.as_slice(), "{row}: the predicate's calls");
         let (refused, asked) = judge(false);
-        assert_eq!(asked, wanted, "{row}: the refusing predicate's calls");
+        assert_eq!(
+            asked,
+            wanted.as_slice(),
+            "{row}: the refusing predicate's calls"
+        );
         if carries {
             assert_eq!(
                 (refused.verdict(), refused.reason(), refused.executions()),

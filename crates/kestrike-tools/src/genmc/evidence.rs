@@ -17,8 +17,8 @@ use crate::python::{equal, repr, str_of};
 
 const OPTION: &str = "--dump-error-graph=";
 
-/// The directory a case's command dumped its graph into and the checkout its manifest lies in, as the
-/// command wrote them. `graph` is the parent of the graph option's path, and `checkout` the parts of the
+/// The graph directory and the checkout that a case's recorded command names, as the command wrote
+/// them. `graph` is the parent of the graph option's path, and `checkout` the parts of the
 /// manifest argument with as many last parts removed as the declared manifest has under the checkout
 /// root; an absolute path's root, `/` or `//`, is its first part. `checkout` is empty where the checkout
 /// root is the manifest itself, and where the argument has no more parts than are removed.

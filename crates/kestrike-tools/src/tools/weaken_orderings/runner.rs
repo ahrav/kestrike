@@ -837,8 +837,9 @@ impl Runner<'_> {
     /// Of the cases of one lane call's evidence directory, the first whose command check passed gives
     /// that directory's [`Roots`], and the runner holds them to the end of the run. A later case of the
     /// same directory whose roots differ gets no verdict and no executions, in this call and in each
-    /// later call that names it, and a case with the first roots keeps its verdict. A case is compared
-    /// with the roots of its own lane call's directory alone.
+    /// later call that names it, and a case with the first roots is judged on its evidence. Each
+    /// judgment reads the case's recorded command as it stands then. A case is compared with the roots
+    /// of its own lane call's directory alone.
     ///
     /// Each of `cases` is one plain file-name component, as [`is_case_name`] holds it, before the lane
     /// starts and before any path is built from it: the lane names a directory of the kernel package and
