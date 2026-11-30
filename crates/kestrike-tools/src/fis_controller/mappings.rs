@@ -5,7 +5,7 @@
 use std::ffi::OsStr;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use super::error::Rejected;
@@ -31,10 +31,12 @@ const VOLUME_ID_BINDINGS: [(&str, &str); 2] = [("ebs", "1d0f:8061"), ("hdd", "1d
 /// The file opens with `O_NONBLOCK`, so a FIFO opens at once and the regular-file check refuses it.
 /// The read takes the open descriptor to its end or to one byte past [`MAPPINGS_BYTES`], and the
 /// extra byte lets `mapped_volume` detect overflow.
+/// `mapped_volume` rejects a mixed-version record if an in-place rewrite changes the descriptor's
+/// size, mtime, or ctime across the read.
 ///
 /// # Errors
 ///
-/// `mapped_volume` first rejects a missing or empty path, then reports open, metadata, file-type, or read failures.
+/// `mapped_volume` rejects a missing or empty path. For other paths, it reports open, metadata, file-type, or read errors, including `EBUSY` if size, mtime, or ctime differs across the read.
 /// `mapped_volume` rejects a read that returns more than [`MAPPINGS_BYTES`] bytes. Otherwise, it rejects the input if the returned bytes contain no line keyed by `nvme.volume`.
 /// For a read that holds `nvme.volume`, it reports `the mappings record kind <kinds> on <pairs>,
 /// which is no EBS volume` if either of `nvme.kind` and `nvme.pci` occurs other than once or the two
@@ -126,27 +128,49 @@ fn read_closing(
     read
 }
 
-/// `contents` checks the open descriptor's file type, so that [`fill`] reads a regular file alone.
+/// `contents` uses matching size, mtime, and ctime across the read as a consistency check.
+/// A same-size in-place rewrite passes the check if timestamp granularity masks changes to both
+/// mtime and ctime.
 fn contents(
     file: &mut File,
     path: &Path,
     mut metadata: impl FnMut(&File) -> io::Result<Metadata>,
 ) -> Result<Vec<u8>, SystemError> {
-    let regular = loop {
+    let mut stat = |file: &File| loop {
         match metadata(file) {
-            Ok(metadata) => break metadata.is_file(),
+            Ok(metadata) => break Ok(metadata),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(SystemError::of(&error, &[])),
+            Err(error) => break Err(SystemError::of(&error, &[])),
         }
     };
-    if !regular {
+    let before = stat(file)?;
+    if !before.is_file() {
         return Err(SystemError::worded(
             Some(libc::EINVAL),
             "not a regular file",
             &[path],
         ));
     }
-    fill(file).map_err(|error| SystemError::of(&error, &[]))
+    let data = fill(file).map_err(|error| SystemError::of(&error, &[]))?;
+    let after = stat(file)?;
+    if version(&before) != version(&after) {
+        return Err(SystemError::worded(
+            Some(libc::EBUSY),
+            "changed while it was read",
+            &[path],
+        ));
+    }
+    Ok(data)
+}
+
+fn version(metadata: &Metadata) -> (u64, i64, i64, i64, i64) {
+    (
+        metadata.len(),
+        metadata.mtime(),
+        metadata.mtime_nsec(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    )
 }
 
 /// `fill` accumulates short reads, so that `record` sees every line of a file within [`MAPPINGS_BYTES`].

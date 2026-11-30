@@ -33,7 +33,10 @@ fn an_interrupted_metadata_read_of_the_mappings_file_is_tried_again() {
         let got = read_closing(&path, twice, close).map_err(|error| error.to_string());
         if read {
             assert_eq!(got, Ok(line.to_vec()));
-            assert_eq!(asked, 3, "the third metadata read is the answer");
+            assert_eq!(
+                asked, 4,
+                "the third metadata read answers ahead of the read and the fourth behind it"
+            );
         } else {
             assert_eq!(got, Err("[Errno 5] Input/output error".to_owned()));
             assert_eq!(asked, 1, "another error ends the read");
@@ -49,7 +52,86 @@ fn an_interrupted_metadata_read_of_the_mappings_file_is_tried_again() {
     };
     let refused = read_closing(&path, once, failing).expect_err("the close fails");
     assert_eq!(refused.to_string(), "[Errno 5] Input/output error");
+    assert_eq!(
+        asked, 3,
+        "one retry ahead of the read and one read behind it"
+    );
+    for (errno, read) in [(libc::EINTR, true), (libc::EIO, false)] {
+        let mut asked = 0;
+        let late = |file: &fs::File| {
+            asked += 1;
+            if asked == 2 {
+                return Err(io::Error::from_raw_os_error(errno));
+            }
+            file.metadata()
+        };
+        let got = read_closing(&path, late, close).map_err(|error| error.to_string());
+        if read {
+            assert_eq!(got, Ok(line.to_vec()));
+            assert_eq!(asked, 3, "the metadata read behind the read is tried again");
+        } else {
+            assert_eq!(got, Err("[Errno 5] Input/output error".to_owned()));
+            assert_eq!(asked, 2, "another error behind the read ends it");
+        }
+    }
+    fs::remove_dir_all(&scratch).expect("the scratch directory goes");
+}
+
+/// `read_closing` checks the open descriptor's metadata before and after reading the bytes.
+/// `read_closing` returns `EBUSY` if the file size or modification time differs between the two
+/// checks.
+#[test]
+fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
+    let scratch = scratch();
+    let path = scratch.join("mappings");
+    let local = [EBS, b"nvme.kind=nvme\n"].concat();
+    let changed = Err(format!(
+        "[Errno 16] changed while it was read: {}",
+        crate::text::Text::from_os(path.as_os_str()).repr()
+    ));
+    fs::write(&path, EBS).expect("the mappings file is written");
+    let mut asked = 0;
+    let ahead = |file: &fs::File| {
+        asked += 1;
+        let read = file.metadata();
+        if asked == 1 {
+            fs::write(&path, &local).expect("the mappings file is rewritten in place");
+        }
+        read
+    };
+    let got = read_closing(&path, ahead, close).map_err(|error| error.to_string());
+    assert_eq!(got, changed, "a longer version ahead of the bytes' read");
     assert_eq!(asked, 2);
+    fs::write(&path, EBS).expect("the mappings file is written");
+    let mut asked = 0;
+    let behind = |file: &fs::File| {
+        asked += 1;
+        if asked == 2 {
+            fs::write(&path, &EBS[1..]).expect("the mappings file is rewritten in place");
+        }
+        file.metadata()
+    };
+    let got = read_closing(&path, behind, close).map_err(|error| error.to_string());
+    assert_eq!(got, changed, "a shorter version behind the bytes' read");
+    assert_eq!(asked, 2);
+    fs::write(&path, EBS).expect("the mappings file is written");
+    let mut asked = 0;
+    let touched = |file: &fs::File| {
+        asked += 1;
+        if asked == 2 {
+            let earlier = file.metadata()?.modified()? - std::time::Duration::from_secs(60);
+            let writer = fs::OpenOptions::new().write(true).open(&path)?;
+            writer.set_modified(earlier)?;
+        }
+        file.metadata()
+    };
+    let got = read_closing(&path, touched, close).map_err(|error| error.to_string());
+    assert_eq!(
+        got, changed,
+        "the same size under another modification time"
+    );
+    let read = read_closing(&path, fs::File::metadata, close).expect("an unchanged file reads");
+    assert_eq!(read, EBS);
     fs::remove_dir_all(&scratch).expect("the scratch directory goes");
 }
 
