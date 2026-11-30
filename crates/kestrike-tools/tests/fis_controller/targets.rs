@@ -312,7 +312,7 @@ fn the_kind_and_pair_the_mappings_record_decide_whether_the_volume_is_a_target()
         );
         assert!(lines.is_empty(), "row {at}: nothing was described");
     }
-    assert_eq!(eligible, 13, "row count of eligible records");
+    assert_eq!(eligible, 15, "row count of eligible records");
     assert_eq!(held.len() - eligible, 25, "row count of refused records");
     let scratch = Scratch::new("record");
     for (at, row) in rows("validate", "record") {

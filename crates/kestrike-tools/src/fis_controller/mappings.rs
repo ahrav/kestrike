@@ -86,14 +86,22 @@ fn record(data: &[u8]) -> Result<Text, Rejected> {
         }
     }
     let mut volume = None;
-    for line in Text::from(decoded.into_owned()).splitlines() {
-        let line = line
-            .to_str()
-            .expect("a line of bytes decoded with replacement holds no surrogate");
-        let (key, value) = line.split_once('=').unwrap_or((line, ""));
-        if key == "nvme.volume" {
-            volume = Some(Text::from(value));
+    'lines: for line in decoded.lines() {
+        if line == "nvme.volume" {
+            volume = Some(Text::new());
             break;
+        }
+        if !line.contains("nvme.volume=") {
+            continue;
+        }
+        for part in Text::from(line).splitlines() {
+            let part = part
+                .to_str()
+                .expect("a line of bytes decoded with replacement holds no surrogate");
+            if let Some(("nvme.volume", value)) = part.split_once('=') {
+                volume = Some(Text::from(value));
+                break 'lines;
+            }
         }
     }
     let Some(volume) = volume else {
