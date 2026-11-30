@@ -294,6 +294,11 @@ fn a_strength_constant_takes_its_op_from_the_pin_it_is_given() {
     assert_eq!(ops(CREDIT, &[]), ["unread"]);
     assert_eq!(ops(FILL, &[(FILL, "RELOAD", Op::Store)]), ["store"]);
     assert_eq!(ops(FILL, &[(FILL, "OTHER", Op::Store)]), ["unread"]);
+    let accented =
+        "impl Strength for Sequential {\n    const CAF\u{c9}: Ordering = Ordering::SeqCst;\n}\n";
+    let pinned = read(FILL, accented, &[(FILL, "CAF\u{c9}", Op::Store)]);
+    let pinned: Vec<&str> = pinned.sites().iter().map(Site::op_name).collect();
+    assert_eq!(pinned, ["store"]);
 }
 
 #[test]
