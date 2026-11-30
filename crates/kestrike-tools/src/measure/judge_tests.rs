@@ -720,10 +720,12 @@ fn a_saturation_fill_that_answers_a_miss_reads_and_leaves_hit_throughput_to_the_
         header: made.header.clone(),
         phases: made.phases.clone(),
     };
-    answered
-        .rows(2)
-        .push(started(5_000_000, 5_000_200, 5_000_300, "fill", 0, 1000, "acked"));
-    let after = answered.verdict().expect("a fill that answers a miss reads");
+    answered.rows(2).push(started(
+        5_000_000, 5_000_200, 5_000_300, "fill", 0, 1000, "acked",
+    ));
+    let after = answered
+        .verdict()
+        .expect("a fill that answers a miss reads");
     assert_eq!(
         line_of(&after, "hit-throughput"),
         line_of(&before, "hit-throughput")
