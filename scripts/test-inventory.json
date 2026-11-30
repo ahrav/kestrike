@@ -562,6 +562,7 @@
       },
       "targets": [
         "bind_cli",
+        "bind_kind",
         "doc:kestrike",
         "kestrike",
         "kestrike_bind",
