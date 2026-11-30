@@ -1,8 +1,9 @@
 //! The signal record: the first of SIGINT, SIGTERM and SIGHUP delivered and not yet raised, and the
 //! arming and the hold that decide when a read of the record raises that signal.
 //!
-//! The handlers that [`install`] registers keep the first pending signal in a [`Delivered`]. A
-//! [`Record`] over that value raises the stored signal at [`Record::read`], in one of three states:
+//! The handlers that [`install`] and [`install_each`] register keep the first pending signal in a
+//! [`Delivered`]. A [`Record`] over that value raises the stored signal at [`Record::read`], in one
+//! of three states:
 //!
 //! - unarmed: the signal waits;
 //! - armed and not held: the read takes the signal, disarms the record and returns [`Interrupted`];
@@ -67,7 +68,8 @@ impl Signal {
 #[derive(Debug, Default)]
 pub struct Delivered(AtomicI32);
 
-/// Pass `DELIVERED` to [`install`] to have the registered handlers store signals in `DELIVERED`.
+/// Pass `DELIVERED` to [`install`] or [`install_each`] to have the registered handlers store signals
+/// in `DELIVERED`.
 pub static DELIVERED: Delivered = Delivered::new();
 
 impl Delivered {
@@ -219,6 +221,13 @@ pub fn install(delivered: &'static Delivered) -> io::Result<()> {
     Ok(())
 }
 
+/// Registers a handler that stores its signal into `delivered` for each of `signals`. `register`
+/// installs the handler over an ignored disposition too, where [`install`] keeps an ignored signal
+/// ignored. A signal outside `signals` keeps its disposition.
+///
+/// # Errors
+///
+/// `install_each` returns the first error from `register`.
 pub fn install_each(delivered: &'static Delivered, signals: &[Signal]) -> io::Result<()> {
     for signal in signals {
         register(*signal, delivered)?;
