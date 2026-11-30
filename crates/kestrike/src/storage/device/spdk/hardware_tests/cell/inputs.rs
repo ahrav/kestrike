@@ -70,12 +70,28 @@ pub(crate) struct Base {
 }
 
 impl Reader<'_> {
+    pub(crate) fn base(&self) -> Result<Base, String> {
+        Ok(Base {
+            run: self.run()?,
+            cycle: self.number("CYCLE")?,
+            device: self.device()?,
+            bytes: self.bytes()?,
+            state: self.path("STATE")?,
+            limit_s: self.limit_s()?,
+            wc_manifest: self.path("WC_MANIFEST")?,
+        })
+    }
+
     pub(crate) fn name(short: &str) -> String {
         format!("KESTRIKE_CELL_{short}")
     }
 
+    pub(crate) fn set(&self, short: &str) -> Option<String> {
+        (self.0)(&Self::name(short))
+    }
+
     pub(crate) fn text(&self, short: &str) -> Result<String, String> {
-        (self.0)(&Self::name(short)).ok_or_else(|| Self::name(short))
+        self.set(short).ok_or_else(|| Self::name(short))
     }
 
     pub(crate) fn number(&self, short: &str) -> Result<u64, String> {

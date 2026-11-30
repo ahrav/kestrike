@@ -2,7 +2,11 @@
 
 mod cap;
 mod cap_tests;
+mod channel;
+mod channel_tests;
 mod device;
+mod exercise;
+mod exercise_tests;
 mod inputs;
 mod ledger;
 mod measure;

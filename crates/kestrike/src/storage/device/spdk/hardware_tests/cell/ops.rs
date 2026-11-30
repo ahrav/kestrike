@@ -107,6 +107,13 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     reads: Vec<Reading>,
     settling: Vec<u64>,
     events: Vec<ReadEvent<'a>>,
+    pub(crate) verified: Option<Verified>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Verified {
+    pub(crate) version: u64,
+    pub(crate) bytes: Vec<u8>,
 }
 
 impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
@@ -130,6 +137,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             reads: Vec::new(),
             settling: Vec::new(),
             events: Vec::with_capacity(16),
+            verified: None,
         })
     }
 
@@ -314,7 +322,17 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     };
                     let reading = self.reads.swap_remove(at);
                     let info = info.or(reading.info);
-                    ended.push((reading.id, self.judge(&reading, info, status)));
+                    let outcome = self.judge(&reading, info, status);
+                    self.verified = info
+                        .filter(|info| {
+                            status == ReadStatus::Complete
+                                && info.identity().key == key_bytes(reading.key)
+                        })
+                        .map(|info| Verified {
+                            version: info.identity().version,
+                            bytes: reading.bytes,
+                        });
+                    ended.push((reading.id, outcome));
                 }
             }
         }

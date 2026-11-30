@@ -20,7 +20,8 @@ pub(crate) struct Sim<'a> {
     arena: &'a BufferArena<TestPlatform>,
     control: Option<SimControl>,
     pub(crate) bytes: u64,
-    attempts: u32,
+    pub(crate) attempts: u32,
+    pub(crate) generation: u64,
     pub(crate) serial: String,
     pub(crate) store_refuses: bool,
 }
@@ -33,6 +34,7 @@ impl<'a> Sim<'a> {
             control: None,
             bytes,
             attempts: 1,
+            generation: 3,
             serial: SERIAL.to_owned(),
             store_refuses: false,
         }
@@ -97,7 +99,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
         }
         self.attempts += 1;
         Ok(ServingAuthority::fixture_under(session_at(
-            3,
+            self.generation,
             self.attempts,
         )))
     }
