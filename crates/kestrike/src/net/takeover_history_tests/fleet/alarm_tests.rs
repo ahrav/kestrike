@@ -426,9 +426,12 @@ fn a_scheduled_member_counts_only_with_the_credit_its_scenario_states() {
     }
 }
 
-/// The standby-target witness counts a tick by s5's own exception row. On the seeded standby-target fleet, whose one
-/// cell seeded with no standby is cell 5, a status part whose one `Past` row is another shard's, with a zone-wide
-/// `Past` count of 1, leaves `ReconLog::past_target` at zero, and the same part with s5's row counts one tick.
+/// The standby-target witness counts a tick by s5's own exception row past the target. On the seeded standby-target
+/// fleet, whose one cell seeded with no standby is cell 5, three status parts read in turn. The part whose one row is
+/// another shard's `Past` row, with a zone-wide `Past` count of 1, leaves `ReconLog::past_target` at zero. So does
+/// that part with s5's row added while the row reads `Silent` with its standby `Within` the target, a row
+/// [`ExceptionRow::admits`] gives every shard outside the served class. The part counts one tick once that row's
+/// standby reads `Past`.
 #[test]
 fn the_standby_target_witness_reads_the_exception_row_of_s5() {
     use crate::failover::report::status::{Class, ExceptionRow, Standby, ZonePart};
@@ -441,20 +444,26 @@ fn the_standby_target_witness_reads_the_exception_row_of_s5() {
     assert_eq!(bare, [5]);
     let (s5, other) = (fleet.cells[5].placement, fleet.cells[2].placement);
     assert_eq!(s5.zone, other.zone);
-    let row = |shard| ExceptionRow {
+    let row = |shard, class, standby| ExceptionRow {
         shard,
-        class: Class::Served,
-        standby: Standby::Past,
+        class,
+        standby,
         age_us: 0,
     };
     let mut part = ZonePart::blank(s5.zone);
     part.standby[Standby::Past as usize] = 1;
-    part.rows.push(row(other.shard));
+    part.rows
+        .push(row(other.shard, Class::Served, Standby::Past));
     fleet.count_past_target(&part);
-    assert_eq!(fleet.recon.past_target, 0);
-    part.rows.push(row(s5.shard));
+    assert_eq!(fleet.recon.past_target, 0, "another shard's Past row");
+    assert!(ExceptionRow::admits(Class::Silent, Standby::Within));
+    part.rows
+        .push(row(s5.shard, Class::Silent, Standby::Within));
     fleet.count_past_target(&part);
-    assert_eq!(fleet.recon.past_target, 1);
+    assert_eq!(fleet.recon.past_target, 0, "s5's Within row");
+    part.rows[1].standby = Standby::Past;
+    fleet.count_past_target(&part);
+    assert_eq!(fleet.recon.past_target, 1, "s5's Past row");
 }
 
 /// Every scenario of the fleet on root 1, each run once: a scenario that states its set fires exactly it, holds its

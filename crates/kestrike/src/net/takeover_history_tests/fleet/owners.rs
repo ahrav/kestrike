@@ -532,6 +532,13 @@ impl Fleet<'_> {
     /// bring-up rising. A takeover's [`Fleet::fence_committed`] already emitted the tenure's `Fenced` step, and `rise`
     /// asserts that the started tenure is that one; on every other path `rise` emits the step itself. Returns the
     /// tenure, or `None` when the bring-up ended before the owner's first poll, which is the cell's blocker.
+    ///
+    /// # Panics
+    ///
+    /// On a thread whose inline-recovery flag is unset, before the bring-up starts: the store lane it starts on such
+    /// a thread runs its jobs on a thread of its own, as the recovery pool of the incarnation before it did. Every
+    /// caller that brings an owner up ends here, `Fleet::recover`'s restart, `Fleet::restart_by`, a fresh activation
+    /// and a host's takeover, so a test that boots or restarts an owner outside `play_within` binds `Inline` first.
     pub(super) fn rise<'w>(
         &mut self,
         live: &mut Live<'w>,
@@ -543,6 +550,10 @@ impl Fleet<'_> {
             Rc<Slot<u64>>,
         ),
     ) -> Option<Tenure> {
+        assert!(
+            crate::storage::INLINE_RECOVERY.with(std::cell::Cell::get),
+            "a fleet's owner rises under inline recovery"
+        );
         let gate = HostGate::qualified();
         let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
         let attachment = host::Attachment {

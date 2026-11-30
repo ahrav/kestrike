@@ -796,6 +796,7 @@ fn retired_park_run(root: u64, knob: fn(&mut Fleet<'_>)) -> Report {
     let mut fleet = seeded.expect("a recorded topology");
     knob(&mut fleet);
     fleet.alarms.scripted = true;
+    let _inline = Inline::set();
     fleet.play_script(draws).expect("a run inside the limits")
 }
 

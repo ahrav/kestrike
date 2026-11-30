@@ -3722,11 +3722,21 @@ impl<'c> Fleet<'c> {
 
     /// [`Fleet::play_script`] with `run` in place of the host loop: `run` takes the booted fleet, its live tenures
     /// and its tenure slots once the hosts started, and the report follows what it left.
+    ///
+    /// # Panics
+    ///
+    /// On a thread whose inline-recovery flag is unset, before a draw: the recovery pools and store lanes such a
+    /// thread starts run their jobs on threads of their own. `play_within` binds [`Inline`] for the runs it plays,
+    /// and a caller that plays a seeded fleet binds it first.
     fn play_script_with(
         self,
         mut draws: Draws,
         run: impl for<'w> FnOnce(&mut Self, &mut Live<'w>, &mut Slots<'w>) -> Result<(), Stopped>,
     ) -> Result<Report, Stopped> {
+        assert!(
+            crate::storage::INLINE_RECOVERY.with(std::cell::Cell::get),
+            "a fleet's script plays under inline recovery"
+        );
         let mut fleet = self;
         let boot = fleet.order(&mut draws, false)?;
         let mut members: Vec<usize> = (fleet.cells.iter())

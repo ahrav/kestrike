@@ -5452,6 +5452,7 @@ fn a_held_process_whose_rerun_finds_no_slot_keeps_its_hold_until_an_incarnation_
         used: vec![false],
     };
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let _inline = Inline::set();
     let restarted = fleet.restart_by(&mut live, &mut slots, (at, true, false), member);
     let restarted = restarted.expect("a restart that stops on no wait");
     assert!(matches!(restarted, super::volumes::Restarted::Held));
