@@ -453,6 +453,25 @@ impl Walk<'_> {
 }
 
 pub fn parent_gates(sources: &mut Sources, target: &Path) -> Result<bool, Refusal> {
+    std::thread::scope(|scope| {
+        let walker = std::thread::Builder::new()
+            .stack_size(WALK_STACK)
+            .spawn_scoped(scope, || walked(sources, target))
+            .map_err(|error| {
+                Refusal::fault(text!(
+                    "the walk's thread does not start: ",
+                    error.to_string()
+                ))
+            })?;
+        walker
+            .join()
+            .map_err(|panic| std::panic::resume_unwind(panic))?
+    })
+}
+
+const WALK_STACK: usize = 16 << 20;
+
+fn walked(sources: &mut Sources, target: &Path) -> Result<bool, Refusal> {
     let listed = tracked(sources)?;
     let root = Place::new(sources.root().as_os_str().as_bytes());
     let mut walk = Walk {
