@@ -1,16 +1,15 @@
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::python::hexdigest;
 
-use crate::fis_support::process::{Fixture, Ran, Run, volume};
+use crate::fis_support::process::{Fixture, LIMIT, Ran, Run, spawn, volume};
 use crate::fis_support::role_aws::{get, object, string};
 use crate::fis_support::{member, member_mut, tree, value};
 
-use super::signalled::observe;
+use super::signalled::{observe, observe_with, script, verdict, word};
 
 const PYTHON: &str = "/usr/bin/python3";
 
@@ -43,22 +42,30 @@ fn judged(label: &str) -> Fixture {
     }
     let mut fixture = Fixture::new(label);
     fixture.stand_in_python = false;
+    let host = fixture.at("host-bin");
+    fs::create_dir(&host).expect("the host programs' directory is made");
+    let log = word(&fixture.at("host-python3.log"));
+    let logged = format!("#!/bin/sh\necho host >> {log}\nexec {PYTHON} \"$@\"\n");
+    script(&host.join("python3"), &logged);
     fixture
 }
 
-fn on_host_path() -> Run<'static> {
-    Run {
-        environ: vec![("PATH", Some(OsString::from(HOST_PATH)))],
-        ..Run::default()
-    }
-}
-
 fn run_judged(fixture: &mut Fixture) -> Ran {
-    let ran = fixture.run_episode(on_host_path());
+    let asked = || fixture.logged("host-python3.log").len();
+    let before = asked();
+    let entries = [fixture.at("host-bin"), PathBuf::from(HOST_PATH)];
+    let path = std::env::join_paths(entries).expect("the entries join");
+    let ran = fixture.run_episode(Run {
+        environ: vec![("PATH", Some(path))],
+        ..Run::default()
+    });
     assert_eq!(
-        fixture.logged("python3.log"),
-        Vec::<String>::new(),
-        "the host's python3 answered the judge"
+        (
+            fixture.logged("host-python3.log").len(),
+            fixture.logged("python3.log")
+        ),
+        (before + 1, Vec::new()),
+        "the controller started the host's python3 once and no stand-in"
     );
     ran
 }
@@ -69,7 +76,8 @@ fn receipt_path(fixture: &Fixture) -> PathBuf {
 
 fn grade(fixture: &Fixture, pinned: &Path) -> (String, String) {
     let scripts = tree().join("scripts");
-    let graded = Command::new(PYTHON)
+    let mut command = Command::new(PYTHON);
+    command
         .args(["-c", GRADE])
         .arg(scripts.join("readiness.py"))
         .arg(scripts.join("hardware-lane.py"))
@@ -78,13 +86,10 @@ fn grade(fixture: &Fixture, pinned: &Path) -> (String, String) {
         .arg(fixture.at("fis-profiles.json"))
         .arg(pinned)
         .env_clear()
-        .env("PATH", HOST_PATH)
-        .stdin(Stdio::null())
-        .output()
-        .expect("the readiness judge starts");
-    let shown = String::from_utf8_lossy(&graded.stderr).into_owned();
-    assert!(graded.status.success(), "{:?}: {shown}", graded.status);
-    match value(&String::from_utf8_lossy(&graded.stdout)) {
+        .env("PATH", HOST_PATH);
+    let (status, stdout, stderr) = spawn(command).wait(LIMIT);
+    assert!(status.success(), "{status:?}: {stderr}");
+    match value(&stdout) {
         Value::Array(pair) => match pair.as_slice() {
             [Value::String(grade), Value::String(reason)] => {
                 (grade.to_string(), reason.to_string())
@@ -107,14 +112,6 @@ fn rewritten(fixture: &Fixture, changes: Vec<(&str, Value)>) {
     fs::write(&path, json::line(&receipt)).expect("the receipt is rewritten");
 }
 
-fn verdict(ran: &Ran) -> (Option<i32>, String) {
-    let verdict = match ran.get("verdict") {
-        Some(Value::String(text)) => text.to_string(),
-        other => format!("{other:?}"),
-    };
-    (ran.code, verdict)
-}
-
 const BINDINGS: [&str; 4] = [
     "hardware_manifest",
     "lane_receipt_sha256",
@@ -123,13 +120,7 @@ const BINDINGS: [&str; 4] = [
 ];
 
 fn lane_plan(changes: Vec<(&str, Value)>) -> Value {
-    let mut lane = observe(&["timeout", "restored"]);
-    if let Value::Object(members) = &mut lane {
-        for (key, changed) in changes {
-            members.insert(key, changed);
-        }
-    }
-    lane
+    observe_with(&["timeout", "restored"], changes)
 }
 
 fn unjudged(fixture: &mut Fixture, name: &str, parts: &[&str]) {
@@ -144,7 +135,11 @@ fn unjudged(fixture: &mut Fixture, name: &str, parts: &[&str]) {
     for part in parts {
         assert!(failure.contains(part), "{name}: {part}: {failure}");
     }
-    assert!(!ran.flag("release_proof"), "{name}: no release proof");
+    assert_eq!(
+        ran.get("release_proof"),
+        Some(&Value::Bool(false)),
+        "{name}: no release proof"
+    );
     let named: Vec<&str> = BINDINGS
         .into_iter()
         .filter(|key| ran.get(key).is_some())
@@ -281,14 +276,11 @@ fn an_episode_with_its_timeout_restoration_and_credited_case_holds() {
     let lane_receipt = PathBuf::from(shown("lane_receipt"));
     let lane_bytes = fs::read(&lane_receipt).expect("the lane receipt reads");
     let lane = value(&String::from_utf8_lossy(&lane_bytes));
-    let head = Command::new(GIT)
-        .arg("-C")
-        .arg(tree())
-        .args(["rev-parse", "HEAD"])
-        .stdin(Stdio::null())
-        .output()
-        .expect("git starts");
-    let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+    let mut command = Command::new(GIT);
+    command.arg("-C").arg(tree()).args(["rev-parse", "HEAD"]);
+    let (status, stdout, stderr) = spawn(command).wait(LIMIT);
+    assert!(status.success(), "git rev-parse: {status:?}: {stderr}");
+    let head = stdout.trim().to_owned();
     assert_eq!(member(&lane, &["hardware", "revision"]), &string(&head));
     let profile = member(&fixture.loaded, &["profiles", "fis-read-latency"]);
     assert_eq!(
@@ -412,13 +404,13 @@ fn an_inconclusive_episode_rewritten_to_held_earns_no_readiness_credit() {
                 ran.code,
                 ran.text("status"),
                 ran.text("verdict"),
-                ran.flag("release_proof")
+                ran.get("release_proof").cloned()
             ),
             (
                 Some(1),
                 "COMPLETED".to_owned(),
                 "INCONCLUSIVE".to_owned(),
-                false
+                Some(Value::Bool(false))
             ),
             "{name}: {}",
             ran.out()
