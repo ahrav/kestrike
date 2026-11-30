@@ -3512,6 +3512,112 @@ fn an_entry_renamed_away_after_its_open_is_judged_by_the_status_of_the_entry_the
     assert_eq!(walk(&|| ()), Ok(kept));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
+    use std::process::Command;
+
+    const CASE: &str = "tools::pre_push_checks::worktree::tests::a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id";
+    const PARENT_NS: &str = "KESTRIKE_TEST_HELD_MOUNT_PARENT_NS";
+    let here = std::fs::read_link("/proc/self/ns/mnt").expect("the mount namespace has a link");
+    if let Some(parent) = std::env::var_os(PARENT_NS) {
+        assert_ne!(
+            here.as_os_str(),
+            parent,
+            "the case runs in a private mount namespace"
+        );
+    } else {
+        let probe = Command::new("timeout")
+            .args(["15s", "unshare", "-Urm", "--", "true"])
+            .output()
+            .expect("the namespace probe starts");
+        if !probe.status.success() {
+            assert_ne!(
+                probe.status.code(),
+                Some(124),
+                "the namespace probe timed out"
+            );
+            eprintln!(
+                "skipped: a private mount namespace is unavailable: {}",
+                String::from_utf8_lossy(&probe.stderr).trim()
+            );
+            return;
+        }
+        let run = Command::new("timeout")
+            .args(["15s", "unshare", "-Urm", "--"])
+            .arg(std::env::current_exe().expect("the test executable has a path"))
+            .args(["--exact", CASE, "--nocapture"])
+            .env(PARENT_NS, &here)
+            .output()
+            .expect("the isolated case starts");
+        let output = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success() && output.contains("1 passed"),
+            "{output}\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        eprint!("{}", String::from_utf8_lossy(&run.stderr));
+        return;
+    }
+
+    let scratch = crate::paths::tests::Scratch::new("held-overmount");
+    let parent = scratch.0.join("parent");
+    std::fs::create_dir(&parent).expect("the mount point is made");
+    let Some(original_mount) = mount_of(&parent) else {
+        eprintln!("skipped: the kernel does not report mount ids");
+        return;
+    };
+    let original = reached(&parent);
+    let ordinary = listing(&scratch.0);
+    let me = crate::ownership::real_uid();
+    let mounted = std::cell::Cell::new(false);
+    let entries = Swapped {
+        name: "parent",
+        done: std::cell::Cell::new(false),
+        swap: &|| {
+            let run = Command::new("mount")
+                .args(["-t", "tmpfs", "-o", "mode=0700", "tmpfs"])
+                .arg(&parent)
+                .output()
+                .expect("mount starts");
+            if !run.status.success() {
+                eprintln!(
+                    "skipped: the private namespace cannot mount tmpfs: {}",
+                    String::from_utf8_lossy(&run.stderr).trim()
+                );
+            }
+            mounted.set(run.status.success());
+        },
+    };
+    let walk = walked(
+        Some(&scratch.0),
+        &parent,
+        me,
+        Mapping::Whole,
+        &entries,
+        || Some(ordinary.clone().into_bytes()),
+    );
+    if !mounted.get() {
+        return;
+    }
+    let replaced = mount_of(&parent);
+    let control = foreign_entry(
+        Some(&scratch.0),
+        &parent,
+        me,
+        Mapping::Whole,
+        Some(ordinary.as_bytes()),
+    );
+    let unmount = Command::new("umount")
+        .arg(&parent)
+        .status()
+        .expect("umount starts");
+    assert!(unmount.success());
+    assert_ne!(replaced, Some(original_mount));
+    assert_eq!(walk, Ok(original));
+    assert_eq!(control, Ok(Walk::Foreign(parent, Exposure::Unlisted)));
+}
+
 /// At the read of the listing the walk holds each entry it opened, and it opens none after the
 /// read. After the walk returns it holds none.
 #[test]
