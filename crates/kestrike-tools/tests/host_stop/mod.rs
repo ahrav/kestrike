@@ -338,7 +338,7 @@ fn window() -> Option<(String, PathBuf)> {
     Some((window, place))
 }
 
-const PARENTS: [(&str, usize); 11] = [
+const PARENTS: [(&str, usize); 12] = [
     (
         "host_stop::evidence::a_second_holder_is_refused_and_the_lock_frees_on_drop",
         1,
@@ -353,6 +353,10 @@ const PARENTS: [(&str, usize); 11] = [
     ),
     (
         "host_stop::launch::a_sigchld_action_with_sa_nocldwait_refuses_a_call_and_a_command_before_either_starts",
+        2,
+    ),
+    (
+        "host_stop::launch::a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end",
         2,
     ),
     (

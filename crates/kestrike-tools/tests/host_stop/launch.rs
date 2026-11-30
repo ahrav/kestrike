@@ -968,3 +968,108 @@ fn a_sigchld_action_with_sa_nocldwait_refuses_a_call_and_a_command_before_either
         passed(window, &output);
     }
 }
+
+const READERS_CASE: &str = "host_stop::launch::a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end";
+
+const HOLDER: &str = r#"/bin/sh -c 'trap "" PIPE
+read -r stat < /proc/$$/stat
+printf "%s\n" "$stat" > "$1.tmp" && /bin/mv "$1.tmp" "$1" || exit 9
+i=0
+while [ ! -e "$1.go" ] && [ $i -lt 1200 ]; do /bin/sleep 0.05; i=$((i + 1)); done
+[ -e "$1.go" ] || exit 9
+if echo x; then : > "$1.wrote"; else : > "$1.met"; fi' sh "$1" &
+exit 0
+"#;
+
+fn entries(directory: &str) -> usize {
+    fs::read_dir(directory)
+        .unwrap_or_else(|error| panic!("{directory}: {error}"))
+        .count()
+}
+
+#[test]
+fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end()
+{
+    use crate::pre_push_checks::push::waited;
+    use crate::process_support::{Pinned, records};
+    let Some((role, place)) = window() else {
+        for window in ["cut", "raised"] {
+            let scratch = Scratch::new("launch-readers");
+            let output = start_window(READERS_CASE, window, &scratch.0, "")
+                .output()
+                .expect("the window starts");
+            passed(window, &output);
+        }
+        return;
+    };
+    let raised = role == "raised";
+    let marker = place.join("holder");
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", HOLDER, "sh"])
+        .arg(&marker)
+        .env("HOST_STOP_CASE", &marker)
+        .stdin(Stdio::null());
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    record.arm();
+    let cut = Duration::from_secs(if raised { 60 } else { 1 });
+    let before = (entries("/proc/self/task"), entries("/proc/self/fd"));
+    let (ended, during, holder) = thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            assert!(
+                waited(|| marker.exists()),
+                "the holder publishes its record"
+            );
+            let named = records(&marker).expect("the holder's record reads");
+            let [stat] = named.as_slice() else {
+                panic!("one record: {named:?}");
+            };
+            let holder = Pinned::carrying(stat.pid, "HOST_STOP_CASE", marker.as_os_str())
+                .expect("the holder is pinned");
+            let during = (entries("/proc/self/task"), entries("/proc/self/fd"));
+            if raised {
+                store.deliver(Signal::Terminate);
+            }
+            (during, holder)
+        });
+        let ended = output(&mut record, command, &["holder"], cut);
+        let (during, holder) = watcher.join().expect("the watcher ends");
+        (ended, during, holder)
+    });
+    let descriptors = entries("/proc/self/fd");
+    if raised {
+        assert_eq!(
+            ended,
+            Err(Ended::Interrupted(Interrupted(Signal::Terminate)))
+        );
+    } else {
+        assert_eq!(failed(ended), "holder gave no answer: timed out after 1s");
+    }
+    assert!(
+        during.0 >= before.0 + 3 && during.1 >= before.1 + 3,
+        "{role}: while the call waits the counts hold the watcher, two readers, two pipe ends and the \
+         holder's pidfd: {before:?} before, {during:?} during"
+    );
+    assert!(
+        !holder.ended(),
+        "{role}: the holder runs on with the streams"
+    );
+    assert_eq!(
+        descriptors,
+        before.1 + 1,
+        "{role}: at the return the holder's pidfd is the one descriptor more than before the call"
+    );
+    assert!(
+        waited(|| entries("/proc/self/task") == before.0),
+        "{role}: {} threads where {} stood before the call",
+        entries("/proc/self/task"),
+        before.0
+    );
+    fs::write(place.join("holder.go"), "").expect("the holder is released");
+    assert!(waited(|| holder.ended()), "{role}: the holder ends");
+    assert!(
+        place.join("holder.met").exists() && !place.join("holder.wrote").exists(),
+        "{role}: the holder's first write behind the return fails on a pipe with no reader"
+    );
+}

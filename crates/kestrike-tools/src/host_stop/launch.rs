@@ -4,13 +4,13 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, PipeReader, PipeWriter, Read};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -166,14 +166,20 @@ fn run(
 /// `cut` bounds the wait for the child's exit and both streams, counted from the spawn's return.
 /// At the cut or a raised signal, `output` sends the child SIGKILL and waits for its exit with no bound,
 /// so `output` can return after the cut.
-/// A reader thread that `output` abandons at the cut, on a pipe a descendant of the child holds open,
-/// ends when that pipe closes or carries bytes.
+///
+/// Invariant: `output` returns with no reader thread of its own alive and no pipe end of the child open
+/// in this process. Each reader polls its stream beside the read end of the call's [`Cancel`] pipe and
+/// leaves once that pipe's write end is closed, whatever its stream does. The cut, a raised signal and
+/// a failed wait close it, and `output` then joins both readers, so the join ends though a descendant
+/// of the child holds a stream open. That descendant gets no signal and runs on; its next write to the
+/// stream fails on a pipe with no reader.
 ///
 /// # Errors
 ///
 /// [`Ended::Interrupted`] for a signal the record raised in the wait; [`Ended::Failed`] for a SIGCHLD
-/// that is ignored or carries `SA_NOCLDWAIT`, a start, a reader thread, a wait or a read that fails,
-/// output other than UTF-8, the cut, or an exit other than 0.
+/// that is ignored or carries `SA_NOCLDWAIT`, a cancel pipe that cannot be made, which starts no child,
+/// a start, a reader thread, a wait or a read that fails, output other than UTF-8, the cut, or an exit
+/// other than 0.
 pub fn output(
     record: &mut Record<'_>,
     mut command: Command,
@@ -182,50 +188,61 @@ pub fn output(
 ) -> Result<String, Ended> {
     let no_answer = |reason: &dyn fmt::Display| Ended::Failed(CallFailed::no_answer(argv, reason));
     readable_exit(argv)?;
+    let (mut cancel, cancelled) = Cancel::pipe().map_err(|error| no_answer(&error))?;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|error| no_answer(&error))?;
     let started = Instant::now();
     // `command` owns the parent's copy of a pipe end given as the child's standard input. Dropping it
     // releases that copy. Once all read ends close, the next write signals a broken pipe.
     drop(command);
-    let abandoned = Arc::new(AtomicBool::new(false));
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-        let stopped = stop(&mut child, &abandoned);
+        let stopped = stop(&mut child, &mut cancel);
         return Err(no_answer(&unstopped(
             "a pipe of the child is missing",
             stopped,
         )));
     };
     let finished = Arc::new(Finished::default());
-    let readers = read_all(stdout, Arc::clone(&abandoned), Arc::clone(&finished)).and_then(|out| {
-        let err = read_all(stderr, Arc::clone(&abandoned), Arc::clone(&finished))?;
-        Ok((out, err))
-    });
-    let (out, err) = match readers {
-        Ok(readers) => readers,
+    let out = match read_all(stdout, Arc::clone(&cancelled), Arc::clone(&finished)) {
+        Ok(out) => out,
         Err(error) => {
-            let stopped = stop(&mut child, &abandoned);
+            let stopped = stop(&mut child, &mut cancel);
             return Err(no_answer(&unstopped(error, stopped)));
         }
     };
-    let status = wait(
+    let err = match read_all(stderr, cancelled, Arc::clone(&finished)) {
+        Ok(err) => err,
+        Err(error) => {
+            let stopped = stop(&mut child, &mut cancel);
+            let _ = out.join();
+            return Err(no_answer(&unstopped(error, stopped)));
+        }
+    };
+    let waited = wait(
         record,
         &mut child,
-        &abandoned,
+        &mut cancel,
         &finished,
         started,
         cut,
         Instant::now,
-    )
-    .map_err(|end| match end {
-        Waited::Raised(raised) => Ended::Interrupted(raised),
-        Waited::Cut(stopped) => {
-            no_answer(&unstopped(format_args!("timed out after {cut:?}"), stopped))
+    );
+    let status = match waited {
+        Ok(status) => status,
+        Err(end) => {
+            let _ = (out.join(), err.join());
+            return Err(match end {
+                Waited::Raised(raised) => Ended::Interrupted(raised),
+                Waited::Cut(stopped) => {
+                    no_answer(&unstopped(format_args!("timed out after {cut:?}"), stopped))
+                }
+                Waited::Failed(error) => no_answer(&error),
+            });
         }
-        Waited::Failed(error) => no_answer(&error),
-    })?;
-    let stdout = joined(out).map_err(|error| no_answer(&error))?;
-    let stderr = joined(err).map_err(|error| no_answer(&error))?;
+    };
+    let (stdout, stderr) = (joined(out), joined(err));
+    let stdout = stdout.map_err(|error| no_answer(&error))?;
+    let stderr = stderr.map_err(|error| no_answer(&error))?;
     let code = returncode(status);
     if code != 0 {
         return Err(Ended::Failed(CallFailed::exited(argv, code, &stderr)));
@@ -358,7 +375,7 @@ impl Drop for Notice {
 fn wait(
     record: &mut Record<'_>,
     child: &mut Child,
-    abandoned: &AtomicBool,
+    cancel: &mut Cancel,
     finished: &Finished,
     started: Instant,
     cut: Duration,
@@ -370,17 +387,17 @@ fn wait(
         let status = match child.try_wait() {
             Ok(status) => status,
             Err(error) => {
-                abandoned.store(true, Ordering::SeqCst);
+                cancel.close();
                 return Err(Waited::Failed(error));
             }
         };
         if let Err(raised) = record.read() {
-            let _ = stop(child, abandoned);
+            let _ = stop(child, cancel);
             return Err(Waited::Raised(raised));
         }
         let left = left_at(end, now());
         if left.is_zero() {
-            return Err(Waited::Cut(stop(child, abandoned)));
+            return Err(Waited::Cut(stop(child, cancel)));
         }
         if let Some(status) = status
             && seen == READERS
@@ -403,38 +420,87 @@ fn block(finished: usize, left: Duration) -> Duration {
     left.min(pause)
 }
 
-/// `stop` attempts to send SIGKILL to an unreaped child. Readers discard output once they observe
-/// `abandoned`. `child.wait()` can block indefinitely.
-fn stop(child: &mut Child, abandoned: &AtomicBool) -> io::Result<()> {
+/// `stop` attempts to send SIGKILL to an unreaped child, closes `cancel`, which ends both readers, and
+/// waits for the child. `child.wait()` can block indefinitely.
+fn stop(child: &mut Child, cancel: &mut Cancel) -> io::Result<()> {
     let killed = child.kill();
-    abandoned.store(true, Ordering::SeqCst);
+    cancel.close();
     let reaped = child.wait();
     killed.and(reaped.map(drop))
 }
 
-/// A thread that reads `stream` to its end; once `abandoned` holds, the thread returns at its next
-/// read and drops the bytes. The thread counts itself in `finished` when it ends.
+/// The write end of the pipe whose read end each reader of one call polls beside its stream. Closing it
+/// is the call's notice to both readers to leave. The pipe carries no byte, and both ends close on
+/// `exec`, so this process alone holds them.
+struct Cancel(Option<PipeWriter>);
+
+impl Cancel {
+    /// `pipe` makes the pipe and returns its write end with the read end the readers share.
+    fn pipe() -> io::Result<(Self, Arc<PipeReader>)> {
+        let (cancelled, cancel) = io::pipe()?;
+        Ok((Self(Some(cancel)), Arc::new(cancelled)))
+    }
+
+    fn close(&mut self) {
+        self.0 = None;
+    }
+}
+
+/// A thread that reads `stream` to its end. Before each read it blocks until the stream has bytes or
+/// its end to give or the write end of `cancelled` is closed; once that end is closed the thread
+/// returns no bytes and drops the stream, which closes it. The thread counts itself in `finished`
+/// when it ends.
 fn read_all(
-    mut stream: impl Read + Send + 'static,
-    abandoned: Arc<AtomicBool>,
+    mut stream: impl Read + AsFd + Send + 'static,
+    cancelled: Arc<PipeReader>,
     finished: Arc<Finished>,
 ) -> io::Result<Reader> {
     thread::Builder::new().spawn(move || {
         let _notice = Notice(finished);
         let mut bytes = Vec::new();
         let mut buffer = [0; 8192];
-        loop {
+        while readable(stream.as_fd(), cancelled.as_fd())? {
             match stream.read(&mut buffer) {
                 Ok(0) => return Ok(bytes),
-                Ok(read) if !abandoned.load(Ordering::SeqCst) => {
-                    bytes.extend_from_slice(&buffer[..read]);
-                }
-                Ok(_) => return Ok(Vec::new()),
+                Ok(read) => bytes.extend_from_slice(&buffer[..read]),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error),
             }
         }
+        Ok(Vec::new())
     })
+}
+
+/// `readable` blocks until a read of `stream` would return or the write end of `cancelled` is closed,
+/// and returns false where that end is closed, also when the stream is ready beside it.
+///
+/// # Errors
+///
+/// The poll fails other than by an interruption, after which it runs again.
+fn readable(stream: BorrowedFd<'_>, cancelled: BorrowedFd<'_>) -> io::Result<bool> {
+    let mut polled = [
+        libc::pollfd {
+            fd: cancelled.as_raw_fd(),
+            events: 0,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: stream.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    loop {
+        // SAFETY: `polled` holds two initialized `pollfd` values that outlive the call, and the count
+        // is 2. Each names a descriptor its borrow keeps open.
+        if unsafe { libc::poll(polled.as_mut_ptr(), 2, -1) } >= 0 {
+            return Ok(polled[0].revents == 0);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
 }
 
 fn joined(reader: Reader) -> io::Result<String> {
