@@ -69,7 +69,8 @@ pub(super) fn scripted_with(config: &Config, script: Vec<Episode>, rerun_first: 
     played(config, script, rerun_first).expect("a run inside the limits")
 }
 
-/// The run of `config`'s fleet under `script`, or the limit that stopped it.
+/// The run of `config`'s fleet under `script`, held under the guards a fleet run holds (`super::guards`), or the
+/// limit that stopped it.
 fn played(config: &Config, script: Vec<Episode>, rerun_first: bool) -> Result<Report, Stopped> {
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
@@ -77,8 +78,7 @@ fn played(config: &Config, script: Vec<Episode>, rerun_first: bool) -> Result<Re
     fleet.faults = Faults::new(script, fleet.topology.members.len());
     fleet.alarms.scripted = true;
     fleet.rerun_first = rerun_first;
-    let _agent = super::AgentPlant::set(config);
-    let _inline = Inline::set();
+    let _guards = super::guards(config);
     fleet.play_script(draws)
 }
 
@@ -257,8 +257,7 @@ fn a_takeover_from_a_checkpoint_the_duties_published_is_judged_against_that_capt
                 cell.world.restore_from = Some(super::super::CUT);
             }
         }
-        let _agent = super::AgentPlant::set(&config);
-        let _inline = Inline::set();
+        let _guards = super::guards(&config);
         fleet.play_script(draws).expect("a run inside the limits")
     };
     let report = play(false);
@@ -3072,8 +3071,7 @@ fn each_store_result_outcome_fails_by_its_rule_and_a_missing_witness_reads_unrun
     let mut fleet = seeded.expect("a recorded topology");
     fleet.kept_owner = true;
     fleet.alarms.scripted = true;
-    let _agent = super::AgentPlant::set(&config);
-    let _inline = Inline::set();
+    let _guards = super::guards(&config);
     let kept = fleet.play_script(draws).expect("a run that ends");
     assert_eq!(
         hosts::expected(&kept).rule(),
@@ -3289,8 +3287,7 @@ fn a_witness_consumed_after_it_lapsed_starts_no_takeover_and_a_send_time_clock_f
         let mut fleet = seeded.expect("a recorded topology");
         fleet.witness_hold = Some((rounds, sent));
         fleet.alarms.scripted = true;
-        let _agent = super::AgentPlant::set(&config);
-        let _inline = Inline::set();
+        let _guards = super::guards(&config);
         fleet.play_script(draws).expect("a run that ends")
     };
     // The round each committed takeover's period ended in, in the order the periods ran.
@@ -3501,8 +3498,7 @@ fn a_lost_host_that_returns_as_owner_after_an_uncommitted_takeover_restarts_on_a
     let mut fleet = seeded.expect("a recorded topology");
     fleet.faults = Faults::new(script, fleet.topology.members.len());
     fleet.alarms.scripted = true;
-    let _agent = super::AgentPlant::set(&config);
-    let _inline = Inline::set();
+    let _guards = super::guards(&config);
     let report = fleet.play_script(draws).expect("a run that ends");
     let attempts: Vec<_> = (report.hosts.takeovers.iter())
         .map(|attempt| (attempt.shard, attempt.host, attempt.refused.as_deref()))
@@ -4723,8 +4719,7 @@ fn emit_once_played(root: u64, planted: bool) -> (Result<Report, Stopped>, bool)
         false => Config::host_loss(root),
     };
     let (fleet, draws) = emit_once_fleet(&config);
-    let _agent = super::AgentPlant::set(&config);
-    let _inline = Inline::set();
+    let _guards = super::guards(&config);
     let ended = fleet.play_script(draws);
     (ended, super::AgentPlant::fired(&config))
 }
@@ -4844,6 +4839,37 @@ fn a_hand_built_run_refuses_a_thread_that_arms_a_control_a_fleet_run_refuses() {
     let ignored = refused();
     crate::storage::IGNORE_SHARE.with(|ignore| ignore.set(false));
     assert_eq!(ignored, named("the recovery share's IGNORE"));
+}
+
+/// A hand-built run holds the guards a fleet run holds (`super::guards`), so it takes its turns under each plant
+/// its configuration arms for the whole run. Each scenario's own script, played by hand under its plant, reads what
+/// the fleet run under that plant reads: under `LostProbersCounted` the quorum loss fires no `quorum-unreachable`
+/// row, under `AckOnUnknown` the page write that timed out and committed fails the acknowledgement rule, and under
+/// `IgnoredShare` H3's two takeover loads of the limited shape meet no share window whose limiter refused a charge.
+#[test]
+fn a_hand_built_run_arms_each_whole_run_plant_its_configuration_names() {
+    use super::hosts::{DutyWrite, Unknown};
+    let played = |config: Config| scripted(&config, config.scenario.episodes(false));
+    let lost = played(Config::quorum_loss(1).hostile(Plant::LostProbersCounted, 0));
+    let shipped = crate::failover::report::alarm_tests::catalog();
+    let expected = super::alarms::expected(&Config::quorum_loss(1));
+    let judged = super::alarms::judged(&lost.alarm_log, &shipped, expected, true);
+    let missing = "missing [\"quorum-unreachable\"] extra []".to_owned();
+    assert_eq!(judged, Verdict::Fail(super::alarms::ALARM_SET, missing));
+    let committed = Unknown {
+        write: DutyWrite::Page,
+        commit: true,
+    };
+    let acked = played(Config::store_unknown(1, committed).hostile(Plant::AckOnUnknown, 0));
+    assert_eq!(
+        hosts::expected(&acked).rule(),
+        Some(hosts::ACK_BEFORE_COMMIT),
+        "{}",
+        acked.summary()
+    );
+    let bypassed = played(Config::limited(1).hostile(Plant::IgnoredShare, 3));
+    let refused = h3_takeovers(&bypassed).map(|load| load.saturated);
+    assert_eq!(refused, [0, 0], "{}", bypassed.summary());
 }
 
 /// The resend rule's reading of the witnesses the agents addressed: it names a cell whose standby has waited, with
@@ -5580,7 +5606,8 @@ fn s3_published_held_by_h0(fleet: &Fleet<'_>) -> bool {
 /// DEVICE-FAILURE-HOLD with no refusal on a takeover: H3 crashes, and s3's volume keeps one command of the fencer of
 /// H0's takeover, so the takeover's sequence succeeds and `host::stand_by` ends `Exit::Held` with no refusal. The
 /// fleet keeps it as a hold of kind takeover: H0 publishes s3 in phase `Held`, and once it has, the held process's
-/// rerun restarts s3 on H0 at a later tenure.
+/// rerun restarts s3 on H0 at a later tenure: s3 recovers twice, at H3's boot and at that restart, which bumps the
+/// record the takeover committed once and serves at the bumped record's tenure.
 #[test]
 fn a_takeover_that_succeeds_with_a_kept_command_holds_and_its_rerun_serves_the_shard() {
     let mut script = Scenario::HostLoss.episodes(false);
@@ -5617,8 +5644,28 @@ fn a_takeover_that_succeeds_with_a_kept_command_holds_and_its_rerun_serves_the_s
         "H0's held entry carries the takeover's running attempt and its report the recovery slot"
     );
     let s3 = &report.shards[3];
-    let last = s3.recoveries.last().expect("a recovery of s3");
+    assert_eq!(
+        s3.recoveries.len(),
+        2,
+        "H3's boot and the rerun's restart: {:?}",
+        s3.recoveries
+    );
+    let last = s3.recoveries[1];
     assert_eq!((last.host.get(), last.after_crash), (H0, true));
+    let (_, records) = &report.evidence.histories[3];
+    let taken = (records.iter()).find(|record| record.owner.get() == H0);
+    let taken = taken.expect("H0's committed takeover of s3");
+    let bumped = records.last().expect("a record of s3");
+    assert_eq!(
+        (bumped.owner.get(), bumped.attempts),
+        (H0, taken.attempts + 1),
+        "the rerun's restart bumps the record the takeover committed, once"
+    );
+    assert_eq!(
+        (last.tenure.g, last.tenure.a),
+        (bumped.generation.get(), u64::from(bumped.attempts) * 2),
+        "the rerun serves s3 at the record its restart bumped"
+    );
     assert_eq!(report.verdicts.one_owner, Verdict::Pass);
 }
 
@@ -5761,8 +5808,7 @@ fn unrefused_hold_observed(
     let mut fleet = seeded.expect("a recorded topology");
     fleet.faults = Faults::new(h3_unrefused_hold(), fleet.topology.members.len());
     fleet.alarms.scripted = true;
-    let _agent = super::AgentPlant::set(config);
-    let _inline = Inline::set();
+    let _guards = super::guards(config);
     fleet.play_script_with(draws, |fleet, live, slots| {
         fleet.horizon = UNREFUSED_HORIZON;
         let ran = fleet.run_hosts(live, slots);
@@ -5930,7 +5976,9 @@ fn a_view_period_whose_reads_pass_under_queued_arms_publishes_the_target_it_read
 /// The waiting standby's status comes from the production wait: once a view period of the waits ran, s0's standby
 /// turns over the status `host::stand_by` published to its period's status cell, phase `Standby` at the record's
 /// target with the report entry `host::recover::standing` built, role `Standby` and named, since its enrolled pair
-/// stands on the active volume. Before any period the process publishes only the target with no entry.
+/// stands on the active volume. Before any period the process publishes only the target with no entry. A new
+/// incarnation's role read at the same target, and an ended wait, each forget the status this host's earlier wait
+/// published (`Fleet::forget_published`) and keep every other host's.
 #[test]
 fn a_waiting_standby_turns_over_the_status_and_entry_the_production_wait_published() {
     use crate::failover::report::{Phase as OwnerPhase, RecordedRole};
@@ -5948,7 +5996,10 @@ fn a_waiting_standby_turns_over_the_status_and_entry_the_production_wait_publish
     let early = fleet.statuses(&live, standby, now);
     let early = (early.iter()).find(|status| status.shard == shard);
     let early = early.expect("the incarnation's Standby status");
-    assert_eq!((early.phase, early.entry), (OwnerPhase::Standby, None));
+    assert_eq!(
+        (early.phase, early.target, early.entry),
+        (OwnerPhase::Standby, Some(target), None)
+    );
     fleet.standby_waits();
     let published = fleet.cells[at].published.borrow().clone();
     let [(of, published)] = published[..] else {
@@ -5999,6 +6050,28 @@ fn a_waiting_standby_turns_over_the_status_and_entry_the_production_wait_publish
             "{writer:?} at {at_target:?}"
         );
     }
+    // A new incarnation's role read at the waiting target forgets the status this host's earlier wait published
+    // there and keeps the other host's: the process is an entryless `Standby` again until its own first period.
+    let both = vec![(other, published), (host, published)];
+    let publishers = |fleet: &Fleet<'_>| -> Vec<Host> {
+        let published = fleet.cells[at].published.borrow();
+        published.iter().map(|(of, _)| *of).collect()
+    };
+    fleet.cells[at].published.replace(both.clone());
+    fleet.publish_wait(at, standby, target);
+    let statuses = fleet.statuses(&live, standby, now);
+    let again = (statuses.iter()).find(|status| status.shard == shard);
+    let again = again.expect("the new incarnation's status");
+    assert_eq!(
+        (again.phase, again.target, again.entry),
+        (OwnerPhase::Standby, Some(target), None)
+    );
+    assert_eq!(publishers(&fleet), [other]);
+    // An ended wait forgets it too and clears the cell's waiting process.
+    fleet.cells[at].published.replace(both);
+    fleet.end_wait(at, standby);
+    assert_eq!(fleet.cells[at].waiting, None);
+    assert_eq!(publishers(&fleet), [other]);
 }
 
 /// A role read whose returned shard reply does not decode as s0's record reads no role: `Fleet::publish_read` leaves

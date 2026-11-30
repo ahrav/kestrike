@@ -2328,13 +2328,37 @@ fn play_within(
         };
         return Err(Stopped::Inadmissible(refused));
     }
-    // The agent guard refuses the armed controls, so it is set ahead of the guards that arm this run's own plants.
-    let _agent = AgentPlant::set(config);
-    let _inline = Inline::set();
-    let _share = IgnoredShare::set(config.planted(Plant::IgnoredShare));
-    let _ack = AckOnUnknown::set(config.planted(Plant::AckOnUnknown));
-    let _probers = LostProbersCounted::set(config.planted(Plant::LostProbersCounted));
+    let _guards = guards(config);
     Fleet::play(config, draws(), wait)
+}
+
+/// The guards a run of `config`'s fleet holds while it takes its turns, each released when the value drops: the
+/// host agent mutant `config` plants, inline recovery, and the three plants a control arms for the whole run,
+/// [`Plant::IgnoredShare`], [`Plant::AckOnUnknown`] and [`Plant::LostProbersCounted`]. `Fleet::report` reads those
+/// three plants from the configuration, the duty writes' unknown replies and the thread's bypass record, so a test
+/// that plays a caller's configuration by hand (`Fleet::play_script`) holds these guards as `play_within` does.
+///
+/// # Panics
+///
+/// As [`AgentPlant::set`] states.
+fn guards(
+    config: &Config,
+) -> (
+    AgentPlant,
+    Inline,
+    IgnoredShare,
+    AckOnUnknown,
+    LostProbersCounted,
+) {
+    // The agent guard refuses the armed controls, so it is set ahead of the guards that arm this run's own plants.
+    let agent = AgentPlant::set(config);
+    (
+        agent,
+        Inline::set(),
+        IgnoredShare::set(config.planted(Plant::IgnoredShare)),
+        AckOnUnknown::set(config.planted(Plant::AckOnUnknown)),
+        LostProbersCounted::set(config.planted(Plant::LostProbersCounted)),
+    )
 }
 
 /// Arms the host agent mutant a run's plant names (`Plant::EmitOnce`, `Plant::UnhealthyOnAnyHold`) on the calling
