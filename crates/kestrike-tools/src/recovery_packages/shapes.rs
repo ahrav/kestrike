@@ -1,4 +1,4 @@
-//! A package's injection fixes its class, and a repeat prints its injection on a line named by that class.
+//! A package's injection fixes its class, and the class names the line that `measure` reads the injection from.
 //! Each printed line's detail has one shape, compiled once and anchored at both ends of the detail.
 
 use std::sync::LazyLock;
@@ -25,6 +25,7 @@ impl Injection {
             .find(|injection| *text == injection.name())
     }
 
+    /// The manifest name, the text [`Injection::named`] takes; [`Injection::label`] names the line.
     pub fn name(self) -> &'static str {
         match self {
             Self::ControllerDisable => "controller-disable",

@@ -3,8 +3,10 @@ use std::sync::LazyLock;
 
 use sha1::Sha1;
 
-use super::{Checkpoint, Line, Lines, checkpoint_fields, hexadecimal, measure, verdicts, whole};
-use crate::hit_gate::statistics::tests::member;
+use super::{
+    Checkpoint, Line, Lines, checkpoint_fields, hexadecimal, measure, object, verdicts, whole,
+};
+use crate::hit_gate::run_support::at as member;
 use crate::json::{self, Object, Value};
 use crate::recovery_packages::test_support::{self, captured, example, lines_file};
 use crate::recovery_packages::{Injection, Kind, Refusal};
@@ -54,6 +56,13 @@ fn items(value: &Value) -> &[Value] {
     }
 }
 
+fn count(value: &Value) -> u64 {
+    match value {
+        Value::Integer(integer) => integer.to_string().parse().expect("a count of 64 bits"),
+        other => panic!("a count, not {other:?}"),
+    }
+}
+
 fn rows(function: &str) -> impl Iterator<Item = &'static Value> {
     let function = Text::from(function);
     items(member(&RECORDED, "rows"))
@@ -97,13 +106,16 @@ fn lines(row: &Value) -> Lines {
         assert!(details[at].contains(text(from)), "{:?}", name(row));
         details[at] = details[at].replace(text(from), text(to));
     }
-    let mut details = details.into_iter();
-    let mut line = |name: &str| Line {
-        detail: details.next().expect("four details"),
-        position: match member(member(row, "positions"), name) {
-            Value::Integer(position) => position.to_string().parse().expect("a position"),
-            other => panic!("a position, not {other:?}"),
-        },
+    let line = |name: &str| {
+        let at = NAMES
+            .iter()
+            .position(|named| *named == name)
+            .expect("one of the four lines");
+        Line {
+            detail: details[at].clone(),
+            position: usize::try_from(count(member(member(row, "positions"), name)))
+                .expect("a position"),
+        }
     };
     Lines {
         retained: line("retained"),
@@ -220,7 +232,7 @@ fn new_the_recorded_file_names_the_lines_file_it_was_recorded_over() {
     assert_eq!(
         *text(member(recorded, "lines_blob")),
         blob_id::<Sha1>(&lines_file()).as_str(),
-        "{} changed: record the rows again",
+        "{} changed: record the rows again with the recorder in the body of pull request 738",
         test_support::LINES
     );
     assert_eq!(text(member(recorded, "commit")).len(), 40);
@@ -251,7 +263,29 @@ fn new_each_row_of_measure_gives_the_recorded_measurements_or_sentence() {
         }
         agrees(row, given.map(|measurements| measurements.value()));
     }
-    assert_eq!((taken, refused), (41, 96));
+    assert_eq!((taken, refused), (47, 119));
+}
+
+/// `changed` returns what remains of `refused` and of `taken` once their common prefix and then their
+/// common suffix are removed.
+fn changed(refused: &str, taken: &str) -> (String, String) {
+    let refused: Vec<char> = refused.chars().collect();
+    let taken: Vec<char> = taken.chars().collect();
+    let start = refused
+        .iter()
+        .zip(&taken)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let end = refused[start..]
+        .iter()
+        .rev()
+        .zip(taken[start..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    (
+        refused[start..refused.len() - end].iter().collect(),
+        taken[start..taken.len() - end].iter().collect(),
+    )
 }
 
 #[test]
@@ -261,9 +295,7 @@ fn new_each_refused_row_of_measure_differs_from_a_taken_row_in_one_detail() {
         let Some(control) = control(row) else {
             let alone = name(row).to_str().expect("a row's name is UTF-8");
             assert!(
-                expected(row).is_ok()
-                    || alone.starts_with("two faults: ")
-                    || alone.starts_with("repr: "),
+                expected(row).is_ok() || alone.starts_with("two faults: "),
                 "{alone} is refused beside no taken row"
             );
             continue;
@@ -278,11 +310,26 @@ fn new_each_refused_row_of_measure_differs_from_a_taken_row_in_one_detail() {
             (&refused.persisted, &taken.persisted),
             (&refused.injection, &taken.injection),
         ];
-        let differing = pairs
+        let differing: Vec<_> = pairs
             .iter()
             .filter(|(refused, taken)| refused.detail != taken.detail)
-            .count();
-        assert_eq!(differing, 1, "{:?}", name(row));
+            .collect();
+        let [(refused_line, taken_line)] = differing[..] else {
+            panic!("{:?} differs from its control in one line", name(row));
+        };
+        let sentence = expected(row).expect_err("a refused row");
+        if !sentence
+            .to_str()
+            .is_some_and(|s| s.ends_with(" is off its shape"))
+        {
+            let detail = |line: &Line| line.detail.to_str().expect("UTF-8").to_owned();
+            let (refused, taken) = changed(&detail(refused_line), &detail(taken_line));
+            assert!(
+                !refused.contains(' ') && !taken.contains(' '),
+                "{:?} differs from its control in one text: {refused:?} for {taken:?}",
+                name(row)
+            );
+        }
         assert!(
             pairs
                 .iter()
@@ -290,7 +337,7 @@ fn new_each_refused_row_of_measure_differs_from_a_taken_row_in_one_detail() {
         );
         paired += 1;
     }
-    assert_eq!(paired, 61);
+    assert_eq!(paired, 73);
 }
 
 #[test]
@@ -336,7 +383,7 @@ fn new_each_row_of_verdicts_gives_the_recorded_verdicts() {
         agrees(row, Ok(Value::Object(given)));
         count += 1;
     }
-    assert_eq!(count, 53);
+    assert_eq!(count, 77);
 }
 
 #[test]
@@ -419,44 +466,64 @@ fn new_the_measurements_give_the_three_words_of_the_retained_line() {
     assert_eq!(*measurements.coverage(), "fenced");
 }
 
+/// `beside` asserts, for a row that names a control, that the row is refused, the control is taken, and
+/// their inputs other than `text` are equal.
+fn beside(row: &'static Value) {
+    let Some(control) = control(row) else {
+        return;
+    };
+    assert!(expected(row).is_err(), "{:?} is refused", name(row));
+    assert!(expected(control).is_ok(), "{:?} is taken", name(control));
+    let (Value::Object(row_), Value::Object(control_)) = (row, control) else {
+        panic!("a row is an object");
+    };
+    let inputs = |object: &'static Object| {
+        object
+            .iter()
+            .filter(|(key, _)| {
+                !["name", "control", "expected", "text"]
+                    .iter()
+                    .any(|k| *key == *k)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(inputs(row_), inputs(control_), "{:?}", name(row));
+    assert_ne!(member(row, "text"), member(control, "text"));
+}
+
 #[test]
 fn new_a_hexadecimal_text_above_its_bound_or_with_a_leading_zero_is_refused() {
-    let mut count = 0;
+    let mut count_ = 0;
     for row in rows("hexadecimal") {
-        let high = match member(row, "high") {
-            Value::Integer(high) => high.to_string().parse().expect("a bound of 64 bits"),
-            other => panic!("a bound, not {other:?}"),
-        };
+        let high = count(member(row, "high"));
         let (digits, what) = (text(member(row, "text")), text(member(row, "what")));
         let (digits, what) = (
             digits.to_str().expect("UTF-8"),
             what.to_str().expect("UTF-8"),
         );
         agrees(row, hexadecimal(digits, high, what).map(whole));
-        count += 1;
+        beside(row);
+        count_ += 1;
     }
-    assert_eq!(count, 5);
+    assert_eq!(count_, 5);
 }
 
 #[test]
 fn new_a_checkpoint_off_its_shape_or_outside_its_types_is_refused() {
     let fields = |checkpoint: Checkpoint| {
-        let mut object = Object::new();
-        for (key, value) in [
-            ("slot", checkpoint.slot),
-            ("session", checkpoint.session),
-            ("capture", checkpoint.capture),
-            ("units", checkpoint.units),
-            ("entries", checkpoint.entries),
-        ] {
-            object.insert(key, whole(value));
-        }
-        Value::Object(object)
+        Value::Object(object([
+            ("slot", whole(checkpoint.slot)),
+            ("session", whole(checkpoint.session)),
+            ("capture", whole(checkpoint.capture)),
+            ("units", whole(checkpoint.units)),
+            ("entries", whole(checkpoint.entries)),
+        ]))
     };
     let mut count = 0;
     for row in rows("checkpoint_fields") {
         let checkpoint = text(member(row, "text")).to_str().expect("UTF-8");
         agrees(row, checkpoint_fields(checkpoint).map(fields));
+        beside(row);
         count += 1;
     }
     assert_eq!(count, 5);
