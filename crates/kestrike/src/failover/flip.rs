@@ -8,7 +8,8 @@
 //! `(g, n)` (`NoEpochReuse` over store-derived sessions).
 //!
 //! [`bumped`] and [`taken_over`] keep `g` and raise `E` by one, the bump keeping the owner and the standby and the
-//! takeover naming the standby owner and clearing the standby; [`designated`] names a standby and keeps every other
+//! takeover naming the standby owner and clearing the standby; [`bound`] is a single-reach bump that also records
+//! the binding; [`designated`] names a standby and keeps every other
 //! field. So every tenure writer either keeps `(g, E)` and changes only the standby, or raises `(g, E)` in
 //! lexicographic order, and one write never returns a shard record's `(g, owner, E)` to an earlier value: the step
 //! of `NoEpochReuse`. Each function refuses before the store client makes any request.
@@ -20,7 +21,9 @@
 //! volume record's retired state after the flip commits, so a volume record showing active while the shard record
 //! names another volume refuses (`RetiredVolumeNeverReturns`, the flip half).
 
-use super::records::{ATTEMPTS_MAX, Ancestry, Host, ShardRecord, VolumeRecord, VolumeState};
+use super::records::{
+    ATTEMPTS_MAX, Ancestry, Host, ShardRecord, TenureBinding, VolumeRecord, VolumeState,
+};
 use super::retire::Target;
 use crate::net::ownership::{Shard, ShardGeneration};
 
@@ -81,6 +84,18 @@ pub enum TenureRefusal {
 /// [`TenureRefusal::AttemptsExhausted`] when `read`'s `E` is at [`ATTEMPTS_MAX`] or above.
 pub fn bumped(read: &ShardRecord) -> Result<ShardRecord, TenureRefusal> {
     consumed(read, read.owner, read.standby)
+}
+
+/// A single-reach bump records the tenure's instance and execution incarnation in the same write that increments `E`.
+///
+/// # Errors
+///
+/// [`TenureRefusal::AttemptsExhausted`] when `read`'s `E` is at [`ATTEMPTS_MAX`] or above.
+pub fn bound(read: &ShardRecord, binding: TenureBinding) -> Result<ShardRecord, TenureRefusal> {
+    Ok(ShardRecord {
+        binding: Some(binding),
+        ..bumped(read)?
+    })
 }
 
 /// The record the takeover by `successor` of `read` at `target` writes: `successor` as owner, `E` raised by one and
@@ -366,6 +381,68 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn a_bound_bump_commits_the_binding_on_its_read_version_alone() {
+        use crate::failover::attachments::InstanceId;
+        use crate::failover::records::{Execution, Reach};
+        let binding = TenureBinding {
+            instance: InstanceId::new("i-0123456789abcdef0").unwrap(),
+            execution: Execution::new(*b"incarnat"),
+        };
+        let shared = seeded();
+        let mut writer = client(&shared);
+        let read = writer
+            .read::<ShardRecord>(Key::Shard(record().shard))
+            .unwrap();
+        let commits = shared.0.borrow().commit_count(&Key::Shard(record().shard));
+        assert!(matches!(
+            writer.bump_bound(&read, binding),
+            Err(StoreError::Codec(_))
+        ));
+        assert_eq!(
+            shared.0.borrow().commit_count(&Key::Shard(record().shard)),
+            commits,
+            "a Shared record refuses before any request"
+        );
+        let single = ShardRecord {
+            reach: Reach::Instance,
+            spare: None,
+            attempts: 2,
+            ..record()
+        };
+        let store = crate::storage::store::sim::Shared::new();
+        client(&store).create_shard(single).unwrap();
+        let mut writer = client(&store);
+        let read = writer
+            .read::<ShardRecord>(Key::Shard(single.shard))
+            .unwrap();
+        let mut other = client(&store);
+        let stale = other.read::<ShardRecord>(Key::Shard(single.shard)).unwrap();
+        let bumped = writer.bump_bound(&read, binding).unwrap();
+        assert_eq!(bumped.attempt(), 2);
+        assert_eq!(
+            *bumped.committed().value(),
+            ShardRecord {
+                attempts: 3,
+                binding: Some(binding),
+                ..single
+            }
+        );
+        assert_eq!(
+            other.bump_bound(&stale, binding).map(drop),
+            Err(StoreError::Refused(Refusal::Condition)),
+            "a bound bump on another read version commits nothing"
+        );
+        let exhausted = ShardRecord {
+            attempts: ATTEMPTS_MAX,
+            ..single
+        };
+        assert_eq!(
+            bound(&exhausted, binding),
+            Err(TenureRefusal::AttemptsExhausted)
+        );
     }
 
     /// Every distinct ordering of `events` in which each reconciler's first event, its read, precedes its second.

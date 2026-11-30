@@ -2,6 +2,7 @@ use super::admission::{self, AdmissionError};
 use super::assignment::AuthenticatedAssignment;
 use super::assignment_tests::{other_record, record, sample, verified};
 use super::record::{Binding, LocalRecord, RecordError};
+use super::records::Reach;
 
 fn binding() -> Binding {
     record().binding().clone()
@@ -69,7 +70,7 @@ fn refuses_in_order(
 #[test]
 fn admission_refuses_in_instance_volume_deletion_az_order() {
     refuses_in_order(|assignment, instance, az: Observe<'_>, volume| {
-        admission::admit(assignment, instance, az, volume)
+        admission::admit(assignment, instance, az, (volume, Reach::Shared))
     });
 }
 
@@ -81,7 +82,7 @@ fn admission_refuses_in_instance_volume_deletion_az_order() {
 fn negative_control_an_admission_that_observes_the_az_first_fails_the_order() {
     refuses_in_order(|assignment, instance, az: Observe<'_>, volume| {
         let observed = az();
-        admission::admit(assignment, instance, || observed, volume)
+        admission::admit(assignment, instance, || observed, (volume, Reach::Shared))
     });
 }
 
@@ -93,10 +94,49 @@ fn deletion_requires_an_explicit_false_observation() {
         a.delete_on_termination = deletion;
         let valid = verified(&a);
         assert_eq!(
-            admission::admit(&valid, &a.instance, || panic!("AZ observed"), &a.volume),
+            admission::admit(
+                &valid,
+                &a.instance,
+                || panic!("AZ observed"),
+                (&a.volume, Reach::Shared)
+            ),
             Err(AdmissionError::DeleteOnTermination),
             "{deletion:?}"
         );
+    }
+}
+
+#[test]
+fn the_assignment_check_admits_an_instance_device_under_every_stored_deletion_observation() {
+    use crate::bind::DeviceKind;
+    use crate::storage::device::reach_of;
+    let reaches = [
+        (
+            reach_of(DeviceKind::Nvme, (0x1d0f, 0xcd01)),
+            Reach::Instance,
+        ),
+        (reach_of(DeviceKind::Hdd, (0x1d0f, 0xcd02)), Reach::Instance),
+        (reach_of(DeviceKind::Hdd, (0x1d0f, 0x8061)), Reach::Attached),
+        (reach_of(DeviceKind::Ebs, (0x1d0f, 0x8061)), Reach::Shared),
+    ];
+    for (mapped, expected) in reaches {
+        assert_eq!(mapped, expected);
+        for deletion in [None, Some(true), Some(false)] {
+            let mut a = sample();
+            a.delete_on_termination = deletion;
+            let valid = verified(&a);
+            let admitted = admission::admit(
+                &valid,
+                &a.instance,
+                || Ok(a.az.clone()),
+                (&a.volume, mapped),
+            );
+            let expected = match (mapped, deletion) {
+                (Reach::Instance, _) | (_, Some(false)) => Ok(binding()),
+                _ => Err(AdmissionError::DeleteOnTermination),
+            };
+            assert_eq!(admitted, expected, "{mapped:?} {deletion:?}");
+        }
     }
 }
 

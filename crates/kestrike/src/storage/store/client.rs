@@ -1,8 +1,9 @@
 //! The store client: exact-version writes on read values, adoption only from acknowledged commits, and the durable
 //! watermark every result is checked against.
 //!
-//! - EXACT-VERSION: [`Client::replace`], [`Client::flip`], [`Client::bump`], [`Client::take_over`],
-//!   [`Client::transfer`], [`Client::designate`] and [`Client::retire`] submit [`Write::Exact`] expecting the version
+//! - EXACT-VERSION: [`Client::replace`], [`Client::flip`], [`Client::bump`], [`Client::bump_bound`],
+//!   [`Client::take_over`], [`Client::transfer`], [`Client::designate`] and [`Client::retire`] submit
+//!   [`Write::Exact`] expecting the version
 //!   their [`Read`] holds, with the whole next value; the flip, the bump, the takeover, the transfer, the designation
 //!   and the retirement compute it from the read value. A successor that breaks [`Record::succeeds`] returns [`StoreError::Successor`] before the client
 //!   issues a request.
@@ -32,12 +33,13 @@ use std::panic::{self, AssertUnwindSafe};
 use super::watermark::{Regression, Watermark, WatermarkLog};
 use super::{Item, Key, Outcome, Refusal, Store, Version, Write};
 use crate::failover::flip::{
-    FlipRefusal, TenureRefusal, bumped, designated, flipped, taken_over, transferred,
+    FlipRefusal, TenureRefusal, bound, bumped, designated, flipped, taken_over, transferred,
 };
 use crate::failover::loss::Receipt;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
-    CodecError, CoveragePage, Host, Namespace, Record, ShardRecord, SuccessorRule, VolumeRecord,
+    CodecError, CoveragePage, Host, Namespace, Record, ShardRecord, SuccessorRule, TenureBinding,
+    VolumeRecord,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
@@ -850,6 +852,25 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub fn bump(&mut self, read: &Read<ShardRecord>) -> Result<Bumped, StoreError> {
         self.admit()?;
         let next = bumped(&read.value)?;
+        self.consume(read, &next)
+    }
+
+    /// A single-reach bump increments `E` by one and records `binding` in one exact-version compare-and-swap on
+    /// `read`'s version ([`bound`]). Only the acknowledged write returns [`Bumped`].
+    ///
+    /// # Errors
+    ///
+    /// Before sending a request, `bump_bound` returns [`StoreError::AttemptsExhausted`] when `read` holds `E` at
+    /// [`ATTEMPTS_MAX`](crate::failover::records::ATTEMPTS_MAX), and [`StoreError::Codec`] for a `read` of
+    /// [`Reach::Shared`](crate::failover::records::Reach::Shared), because only single-reach records encode a
+    /// binding. After the request it returns the errors of [`Client::bump`].
+    pub fn bump_bound(
+        &mut self,
+        read: &Read<ShardRecord>,
+        binding: TenureBinding,
+    ) -> Result<Bumped, StoreError> {
+        self.admit()?;
+        let next = bound(&read.value, binding)?;
         self.consume(read, &next)
     }
 

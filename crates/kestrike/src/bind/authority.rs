@@ -310,7 +310,7 @@ impl OwnerLock {
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| AdmissionError::Binding)?;
-        let volume = &mappings.nvme.as_ref().ok_or(AdmissionError::Volume)?.volume;
+        let nvme = mappings.nvme.as_ref().ok_or(AdmissionError::Volume)?;
         let az = || {
             let az = metadata
                 .get("placement/availability-zone")
@@ -321,7 +321,8 @@ impl OwnerLock {
             }
             Ok(az.to_owned())
         };
-        admission::admit(assignment, &instance, az, volume)
+        let reach = crate::storage::device::reach_of(nvme.kind, nvme.pci);
+        admission::admit(assignment, &instance, az, (&nvme.volume, reach))
     }
     /// `owner` comes from this preparation's directory check, which found the
     /// directory owned by `owner` with mode 0700 and every ancestor of its path

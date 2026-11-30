@@ -30,7 +30,9 @@
 
 use std::marker::PhantomData;
 
+use crate::bind::DeviceKind;
 use crate::failover::evidence::Pair;
+use crate::failover::records::Reach;
 
 /// The driver's claim, at call time, that exactly one host reaches its device.
 #[derive(Debug)]
@@ -57,5 +59,15 @@ impl SingleReach<'_> {
     #[cfg(test)]
     pub fn assumed(own: Pair) -> Self {
         Self::stated(own)
+    }
+}
+
+/// Instance storage at `1d0f:cd01` and `1d0f:cd02` ends with its instance, an `hdd` volume on the EBS controller
+/// `1d0f:8061` attaches to one host and outlives it, and an `ebs` volume is shared.
+pub(crate) fn reach_of(kind: DeviceKind, pci: (u16, u16)) -> Reach {
+    match (kind, pci) {
+        (DeviceKind::Nvme | DeviceKind::Hdd, (0x1d0f, 0xcd01 | 0xcd02)) => Reach::Instance,
+        (DeviceKind::Hdd, (0x1d0f, 0x8061)) => Reach::Attached,
+        _ => Reach::Shared,
     }
 }
