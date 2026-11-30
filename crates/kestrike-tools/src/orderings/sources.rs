@@ -967,6 +967,26 @@ pub fn module_file(
                 .iter()
                 .map(|name| format!("{name}::"))
                 .collect::<String>();
+            let spellings = declared
+                .loads
+                .written
+                .get(&key)
+                .map_or(&[][..], Vec::as_slice);
+            let inline = declared.inline.get(&key).copied();
+            if pathed && !spellings.is_empty() {
+                for (recorded, place) in spellings {
+                    if let Err(outside) = place
+                        && recorded.starts_with('/')
+                    {
+                        return Err(Unread::Outside(outside.clone()));
+                    }
+                }
+                return Ok(None);
+            }
+            let mut places = BTreeSet::new();
+            for (_, place) in spellings {
+                places.insert(place.clone().map_err(Unread::Outside)?);
+            }
             let spelled_otherwise = declared
                 .names
                 .iter()
@@ -980,26 +1000,6 @@ pub fn module_file(
                 });
             if spelled_otherwise {
                 return Ok(None);
-            }
-            let spellings = declared
-                .loads
-                .written
-                .get(&key)
-                .map_or(&[][..], Vec::as_slice);
-            let inline = declared.inline.get(&key).copied();
-            if pathed && inline.is_none() && !spellings.is_empty() {
-                for (recorded, place) in spellings {
-                    if let Err(outside) = place
-                        && recorded.starts_with('/')
-                    {
-                        return Err(Unread::Outside(outside.clone()));
-                    }
-                }
-                return Ok(None);
-            }
-            let mut places = BTreeSet::new();
-            for (_, place) in spellings {
-                places.insert(place.clone().map_err(Unread::Outside)?);
             }
             if declared.undecided.contains(&key) {
                 return Ok(None);
@@ -1042,7 +1042,7 @@ pub fn module_file(
                 }
             }
             let chosen = chosen.unwrap_or_else(|| files[0].clone());
-            let next = if spellings.is_empty() && chosen == files[0] {
+            let next = if spellings.is_empty() {
                 under(&base, first)
             } else {
                 directory(&chosen)
