@@ -2472,8 +2472,8 @@ class SelectTests(unittest.TestCase):
         def unnamed(scenario, root):
             return [f"skipped members ['{scenario} root {root}']", f"unexpected members ['{scenario}']"]
 
-        def strays(stray):
-            return f"79 hostile runs, {stray} among those repeated or outside roots 1 to 16, where the row's hostile scenarios need 80"
+        def strays(stray, runs=79):
+            return f"{runs} hostile runs, {stray} among those repeated or outside roots 1 to 16, where the row's hostile scenarios need 80"
 
         def sums(counted, reached):
             return f"the situations line counts {total + counted}, the lines reached {total + reached}"
@@ -2500,6 +2500,16 @@ class SelectTests(unittest.TestCase):
             ("a hostile root run twice in another's place", edited(" page-regressed root 5 ", "root 5", "root 6"),
              ["skipped members ['page-regressed root 5']", "repeated members ['page-regressed root 6']",
               strays([("page-regressed", 6)])]),
+            # Each of the two edits below renames one hostile run and leaves 80 distinct runs, the table's scenarios
+            # times the roots: the judge lists the run for its root or for its scenario, where the count refuses neither.
+            ("a hostile root past the count line's range in another's place", edited(" page-regressed root 5 ", "root 5", "root 17"),
+             ["skipped members ['page-regressed root 5']", "unexpected members ['page-regressed root 17']",
+              strays([("page-regressed", 17)], 80)]),
+            ("a hostile run of a scenario outside the row's table in another's place",
+             edited(" page-regressed root 5 ", "page-regressed", "page-renamed"),
+             ["skipped members ['page-regressed root 5']", "unexpected members ['page-renamed']",
+              f"page-renamed root 5 ends in {unrun} under hostile:store-kill, not its required outcome",
+              strays([("page-renamed", 5)], 80)]),
             ("a hostile run that passed", edited(" record-regressed root 2 ", unrun, "credit pass"),
              unnamed("record-regressed", 2)
              + ["record-regressed root 2 ends in credit pass under hostile:store-kill, not its required outcome"]),
@@ -2557,6 +2567,9 @@ class SelectTests(unittest.TestCase):
         listed = "covered 2 gap 0 undecided 8 not-required 30; gaps []"
         for name, lines, reasons in (
             ("a skipped root", cycles[1:], ["skipped members ['root 1']", counted(8, 1, 7, 1)]),
+            # The eight passing lines stand as they were, so the line the judge cannot read is the row's one reason.
+            ("a second line for a root under another credit", [*cycles, cycles[2].replace("credit pass", "credit FAIL [a rule] at 1")],
+             ["1 cycles lines are outside the form of a passing legal run"]),
             ("a run count that disagrees with its lines", edited("fleet: cycles: 8 runs", "fleet: cycles: 7 runs"),
              [totals, counted(7, 1, 8, 1), "the composed kinds count 128 rounds, 7 runs of 16 rounds",
               "the composed kinds ['zone-loss'] count more rounds than the 7 runs draw at most"]),
@@ -2583,6 +2596,9 @@ class SelectTests(unittest.TestCase):
             ("a census that lists a gap beside a name at no required site",
              edited(listed, f'covered 1 gap 1 undecided 8 not-required 30; gaps ["{persistence}", "{unrequired}"]'),
              [census, placed(1, 1, [persistence, unrequired])]),
+            ("a census that counts two gaps and lists one beside a name at no required site",
+             edited(listed, f'covered 0 gap 2 undecided 8 not-required 30; gaps ["{persistence}", "{unrequired}"]'),
+             [census, placed(0, 2, [persistence, unrequired])]),
             ("a census whose gap list nests deeper than the decoder recurses",
              edited(listed, "covered 2 gap 0 undecided 8 not-required 30; gaps " + "[" * 100000 + "]" * 100000),
              [census, placed(2, 0, None)]),
@@ -2596,10 +2612,16 @@ class SelectTests(unittest.TestCase):
 
     def test_the_fleet_scenarios_table_refuses_each_malformed_entry(self):
         """The row's table of judged verdicts and hostile outcomes is refused when a scenario stands in two groups or
-        in both tables, a group's verdicts, scenarios or situations are malformed, or a hostile outcome names the
-        legal profile or no credit."""
+        in both tables, a group is no table or its verdicts, scenarios or situations are malformed, a table is empty
+        beside members that name the other table's scenarios alone, or a hostile outcome is no table, names the legal
+        profile or no credit, or holds a profile or a credit that is no string."""
         self.assertIsNone(select_tests.check_inventory(COMMITTED))
         refusal = "row fleet-scenarios needs a judged table of unique scenarios and the hostile outcomes"
+
+        def members(row, hostile):
+            """The members of `row` that name a scenario of its hostile table, or with `hostile` false of its judged one."""
+            return [member for member in row["members"] if (member.rsplit(" root ", 1)[0] in row["hostile"]) == hostile]
+
         edits = {
             "a scenario in two groups": lambda row: row["judged"][1]["scenarios"].append(row["judged"][0]["scenarios"][0]),
             "a scenario judged and hostile": lambda row: row["judged"][0]["scenarios"].append("foreign"),
@@ -2607,10 +2629,15 @@ class SelectTests(unittest.TestCase):
             "a group without scenarios": lambda row: row["judged"][0].pop("scenarios"),
             "a group with a negative situation count": lambda row: row["judged"][0].update(situations=-1),
             "a group with a situation count that is no number": lambda row: row["judged"][0].update(situations="3"),
-            "an empty judged table": lambda row: row.update(judged=[]),
-            "an empty hostile table": lambda row: row.update(hostile={}),
+            "a judged group that is no table": lambda row: row["judged"].append("stall"),
+            # The members beside an empty table name the other table's scenarios alone, so the two tables hold exactly
+            # the scenarios the members name and the empty table is all the row breaks.
+            "an empty judged table": lambda row: row.update(members=members(row, True), judged=[]),
+            "an empty hostile table": lambda row: row.update(members=members(row, False), hostile={}),
             "a hostile outcome under the legal profile": lambda row: row["hostile"]["foreign"].update(profile="legal"),
             "a hostile outcome with no credit": lambda row: row["hostile"]["foreign"].update(credit=""),
+            "a hostile outcome whose profile is no string": lambda row: row["hostile"]["foreign"].update(profile=1),
+            "a hostile outcome whose credit is no string": lambda row: row["hostile"]["foreign"].update(credit=1),
             "a hostile outcome that is no table": lambda row: row["hostile"].update(foreign="FAIL"),
             "a hostile outcome with a negative situation count": lambda row: row["hostile"]["foreign"].update(situations=-1),
             "a hostile outcome with no situation count": lambda row: row["hostile"]["foreign"].pop("situations"),
