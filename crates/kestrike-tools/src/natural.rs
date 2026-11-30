@@ -1,4 +1,4 @@
-//! [`Natural`], an unsigned integer of any size held as 64-bit limbs, least significant first.
+//! `Natural`, an unsigned integer of any size held as 64-bit limbs, least significant first.
 
 use std::cmp::Ordering;
 
@@ -9,23 +9,25 @@ const RESERVATION: &str = "the integer's limbs exceed the memory the allocator g
 
 /// Zero is the empty limb vector and every other value ends in a nonzero limb, so each number has one
 /// representation and the derived equality compares numbers.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Natural {
     limbs: Vec<u64>,
 }
 
-fn refused() -> Refusal {
+fn reservation_fault() -> Refusal {
     Refusal::fault(Text::from(RESERVATION))
 }
 
 fn reserved(count: usize) -> Result<Vec<u64>, Refusal> {
     let mut limbs = Vec::new();
-    limbs.try_reserve_exact(count).map_err(|_| refused())?;
+    limbs
+        .try_reserve_exact(count)
+        .map_err(|_| reservation_fault())?;
     Ok(limbs)
 }
 
 fn grown(count: usize, more: usize) -> Result<usize, Refusal> {
-    count.checked_add(more).ok_or_else(refused)
+    count.checked_add(more).ok_or_else(reservation_fault)
 }
 
 fn normal(mut limbs: Vec<u64>) -> Natural {
@@ -119,7 +121,7 @@ impl Natural {
         if self.limbs.is_empty() {
             return Ok(Self::zero());
         }
-        let whole = usize::try_from(bits / 64).map_err(|_| refused())?;
+        let whole = usize::try_from(bits / 64).map_err(|_| reservation_fault())?;
         let part = (bits % 64) as u32;
         let mut limbs = reserved(grown(grown(whole, self.limbs.len())?, 1)?)?;
         limbs.resize(whole, 0);
@@ -150,6 +152,6 @@ impl PartialOrd for Natural {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 #[path = "natural_tests.rs"]
 mod tests;

@@ -98,10 +98,6 @@ fn refusal(sentence: &str) -> Refusal {
     Refusal::fault(Text::from(sentence))
 }
 
-fn total(items: impl Iterator<Item = f64>) -> f64 {
-    items.fold(0.0, |sum, item| sum + item)
-}
-
 pub fn block_contrast(
     block: &Value,
     member: &Text,
@@ -115,7 +111,7 @@ pub fn block_contrast(
     }) else {
         return Err(refusal("the block holds no list of positions"));
     };
-    let (mut a, mut b, mut values, mut censored) = (Vec::new(), Vec::new(), Vec::new(), false);
+    let (mut a, mut b, mut values, mut censored) = ((0.0, 0.0), (0.0, 0.0), Vec::new(), false);
     for position in positions {
         let Value::Object(position) = position else {
             return Err(refusal("a position of the block is no object"));
@@ -140,19 +136,20 @@ pub fn block_contrast(
             Some(Value::String(arm)) if *arm == "B" => false,
             _ => return Err(refusal("a position of the block names no arm A or B")),
         };
-        if arm_a { &mut a } else { &mut b }.push(interval);
+        let sums: &mut (f64, f64) = if arm_a { &mut a } else { &mut b };
+        *sums = (sums.0 + interval.0, sums.1 + interval.1);
         censored = censored || cut;
         if arm_a && !cut {
             values.push(x);
         }
     }
-    let low = (total(b.iter().map(|side: &(f64, f64)| side.0))
-        - total(a.iter().map(|side| side.1)))
-        / 2.0;
-    let high = (total(b.iter().map(|side| side.1)) - total(a.iter().map(|side| side.0))) / 2.0;
+    let low = (b.0 - a.1) / 2.0;
+    let high = (b.1 - a.0) / 2.0;
     Ok(Some(((low, high), values, censored)))
 }
 
+/// For row `n` and its rank `k`, `total` is the sum of `C(n, j)` over `0 <= j < k`, `at` is `C(n, k)`
+/// and `below` is `C(n, k - 1)`, or 0 where `k` is 0.
 #[derive(Debug)]
 struct Carried {
     /// The tail as `mantissa * 2^exponent`, or `None` for a tail at or below 0.
@@ -226,6 +223,9 @@ impl Carried {
         })
     }
 
+    /// `total` and `at` move to row `n + 1` through `below` of row `n`, so `below` changes after them. Each
+    /// quotient is exact: `C(n, k - 1) (k - 1) / (n - k + 2)` is `C(n, k - 2)`, and
+    /// `C(n, k) (n - k) / (k + 1)` is `C(n, k + 1)`.
     fn step(&mut self) -> Result<(u64, u64), Refusal> {
         let (n, k) = (self.n + 1, self.k);
         let prior = if k >= 2 {

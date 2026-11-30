@@ -199,17 +199,25 @@ fn operands() -> Vec<Natural> {
 #[test]
 fn each_operation_on_many_limbs_is_the_exact_decimal_operation() {
     let values = operands();
+    let exact: Vec<Decimal> = values.iter().map(decimal).collect();
     let two = Decimal::from_integer(&Integer::from(2u64));
-    for a in &values {
-        for b in &values {
-            let (x, y) = (decimal(a), decimal(b));
-            assert_eq!(decimal(&a.sum(b).unwrap()), &x + &y);
-            assert_eq!(a.cmp(b), x.cmp(&y));
+    let powers: Vec<(u64, Decimal)> = [63, 64, 65, 4095, 4096, 4097]
+        .into_iter()
+        .map(|bits| {
+            let power = (0..bits).fold(Decimal::from_integer(&Integer::from(1u64)), |value, _| {
+                value.product(&two)
+            });
+            (bits, power)
+        })
+        .collect();
+    for (a, x) in values.iter().zip(&exact) {
+        for (b, y) in values.iter().zip(&exact) {
+            assert_eq!(decimal(&a.sum(b).unwrap()), x + y);
+            assert_eq!(a.cmp(b), x.cmp(y));
             if a >= b {
-                assert_eq!(decimal(&a.difference(b).unwrap()), &x - &y);
+                assert_eq!(decimal(&a.difference(b).unwrap()), x - y);
             }
         }
-        let x = decimal(a);
         for factor in [u64::MAX, 0x8000_0000_0000_0001, 3] {
             let expected = x.product(&Decimal::from_integer(&Integer::from(factor)));
             assert_eq!(decimal(&a.product(factor).unwrap()), expected);
@@ -219,9 +227,12 @@ fn each_operation_on_many_limbs_is_the_exact_decimal_operation() {
                 x.floor_quotient(&divisor)
             );
         }
-        for bits in [63, 64, 65, 4095, 4096, 4097] {
-            let expected = (0..bits).fold(x.clone(), |value, _| value.product(&two));
-            assert_eq!(decimal(&a.shifted(bits).unwrap()), expected, "{bits}");
+        for (bits, power) in &powers {
+            assert_eq!(
+                decimal(&a.shifted(*bits).unwrap()),
+                x.product(power),
+                "{bits}"
+            );
         }
     }
 }
