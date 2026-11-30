@@ -36,6 +36,7 @@ pub(crate) struct Ran {
 struct Span {
     until_us: Option<u64>,
     cap_us: Option<u64>,
+    filling: bool,
 }
 
 struct Runner<'r, 'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> {
@@ -124,6 +125,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             until_us: span.until_us,
             cut_us,
             cut,
+            filling: span.filling,
         };
         let ran = run(
             &mut ops,
@@ -165,7 +167,10 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         }
         let steady = (plan.rate * plan.steady_s) as usize;
         let closed = Mode::Closed { cycle: false };
-        let fill = Span::default();
+        let fill = Span {
+            filling: true,
+            ..Span::default()
+        };
         self.now()?;
         zero(self.rig, self.dir, &plan.shape)?;
         self.now()?;

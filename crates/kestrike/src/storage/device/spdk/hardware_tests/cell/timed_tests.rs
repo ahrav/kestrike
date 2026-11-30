@@ -105,6 +105,7 @@ fn bounds(concurrency: usize, until_us: Option<u64>) -> Bounds {
         until_us,
         cut_us: 1_000_000,
         cut: "limit",
+        filling: false,
     }
 }
 
@@ -326,6 +327,26 @@ fn a_cycle_whose_starts_all_end_at_once_refused_is_cut_after_a_bounded_streak() 
         "{ended:?}"
     );
     assert!(samples.len() > 2 * 64);
+}
+
+#[test]
+fn a_filling_loop_is_cut_at_the_first_fill_that_is_not_acked() {
+    let filling = Bounds {
+        filling: true,
+        ..bounds(2, None)
+    };
+    let closed = Mode::Closed { cycle: false };
+    let (ended, samples, log) = inline_ended(&[0, 7, 0, 0], closed, filling);
+    assert_eq!(ended, Err("fill refused".to_owned()));
+    let read: Vec<_> = (samples.iter())
+        .map(|sample| (sample.key, sample.outcome))
+        .collect();
+    assert_eq!(read, [(7, Outcome::Refused)]);
+    assert_eq!(log, ["start", "start"]);
+
+    let (ended, samples, _) = inline_ended(&[0, 7, 0, 0], closed, bounds(2, None));
+    assert!(ended.is_ok());
+    assert_eq!(samples.len(), 4);
 }
 
 #[test]

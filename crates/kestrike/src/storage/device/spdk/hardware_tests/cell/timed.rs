@@ -19,12 +19,13 @@ pub(crate) enum Mode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// The loop keeps at most `concurrency` operations in flight. When `until_us` is set, operations start only before that deadline. When the clock reaches `cut_us`, the loop returns `Err` with `cut`.
+/// The loop keeps at most `concurrency` operations in flight. When `until_us` is set, operations start only before that deadline. When the clock reaches `cut_us`, the loop returns `Err` with `cut`. When `filling` is true, the first fill with an outcome other than `Acked` ends the loop with `Err`.
 pub(crate) struct Bounds {
     pub(crate) concurrency: usize,
     pub(crate) until_us: Option<u64>,
     pub(crate) cut_us: u64,
     pub(crate) cut: &'static str,
+    pub(crate) filling: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +86,9 @@ pub(crate) fn run(
             bytes: body(&flight.request),
             outcome,
         })?;
+        if bounds.filling && op == Op::Fill && outcome != Outcome::Acked {
+            return Err(Cut::new(format!("fill {}", outcome.word())));
+        }
         if (op, outcome) == (Op::Get, Outcome::Miss) {
             let fill = Request {
                 op: Op::Fill,

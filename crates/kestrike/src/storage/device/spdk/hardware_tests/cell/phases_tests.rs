@@ -88,7 +88,6 @@ struct Watched<'a, 'c> {
     starts: u32,
     stops: u32,
     refused_stop: Option<u32>,
-    prepared_at: Vec<u64>,
     attached_at: Vec<u64>,
 }
 
@@ -132,7 +131,6 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
         self.now.set(self.now.get() + PREPARE_US);
-        self.prepared_at.push(self.now.get());
         self.sim.authority()
     }
 
@@ -171,7 +169,6 @@ struct Watch {
     ran: Ran,
     starts: u32,
     stops: u32,
-    prepared_at: Vec<u64>,
     attached_at: Vec<u64>,
     log: Vec<u64>,
 }
@@ -191,7 +188,6 @@ fn watched(
         starts: 0,
         stops: 0,
         refused_stop,
-        prepared_at: Vec::new(),
         attached_at: Vec::new(),
     };
     let mut log = Vec::new();
@@ -207,7 +203,6 @@ fn watched(
         ran,
         starts: rig.starts,
         stops: rig.stops,
-        prepared_at: rig.prepared_at,
         attached_at: rig.attached_at,
         log,
     }
@@ -659,6 +654,27 @@ fn a_failed_clock_or_refused_store_between_phases_cuts_with_every_begun_phase_cl
 
 fn names(phases: &[Phase]) -> Vec<&str> {
     phases.iter().map(|phase| phase.name.as_str()).collect()
+}
+
+#[test]
+fn a_fill_of_load_that_is_not_acked_cuts_the_run_in_its_phase() {
+    let scratch = Scratch::new();
+    let mut plan = plan();
+    plan.shape.keys = 3;
+    let watch = watched(&plan, TAPE, &scratch, (None, None));
+    assert_eq!(watch.ran.cut.as_deref(), Some("fill refused"));
+    let text = watch.ran.samples.text();
+    let (_, _, phases) = form(text);
+    assert_eq!(names(&phases), ["load"]);
+    let load = &phases[0];
+    assert!(load.end_us.is_none() && !watch.ran.samples.whole());
+    assert_eq!(load.of("fill", "refused").len(), 1, "{text}");
+    assert_eq!(
+        load.rows.last().map(|row| row.outcome.as_str()),
+        Some("refused")
+    );
+    assert!(load.rows.len() < 8, "{text}");
+    assert_eq!((watch.ran.opens.len(), watch.starts), (1, watch.stops));
 }
 
 #[test]
