@@ -162,9 +162,12 @@ def read_file(path, what, dir_fd=None, *, sync=False):
     without blocking; a file of another type, or one whose size passes FILE_LIMIT, is refused before its bytes are
     read, and one that grows past it while read is refused before any sync. With `sync` the file is synced once read
     and read again past the page cache, and the bytes are returned only when `stored` returns the same bytes. Every
-    refusal names `what`. The descriptor is closed once, on every path: the handle that reads it leaves it open, so an
-    exception raised while that handle is made or dropped reaches the caller as itself. A close that fails changes no
-    outcome, since the descriptor was only read."""
+    refusal names `what`. The descriptor is closed once, on return, on every refusal behind the open and on every
+    exception raised inside the `try` that follows the open: the handle that reads it leaves it open, so an exception
+    raised while that handle is made or dropped reaches the caller as itself. An exception that a signal handler
+    raises in this frame outside that `try` leaves the descriptor open: after `os.open` returns and before the `try`
+    is entered, and in the `finally` before `os.close` is called. A close that fails changes no outcome, since the
+    descriptor was only read."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
     except OSError as error:
