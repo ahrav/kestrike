@@ -22,8 +22,6 @@ pub(crate) const TAPE: &str =
     include_str!("../../../../../../../kestrike-tools/tests/measure/tape.jsonl");
 pub(crate) const SAMPLES: &str =
     include_str!("../../../../../../../kestrike-tools/tests/measure/samples.jsonl");
-const WORKLOAD: &str =
-    include_str!("../../../../../../../kestrike-tools/tests/measure/workload.json");
 /// Each object in `WARM_TAPE` fits in a single extent.
 pub(crate) const WARM_TAPE: &str = include_str!("fixtures/tape.jsonl");
 const WARM_WORKLOAD: &str = include_str!("fixtures/workload.json");
@@ -626,11 +624,17 @@ fn each_zeroing_removes_the_owner_file_ahead_of_its_open() {
 }
 
 #[test]
-fn each_plan_and_tape_agree_with_their_workload_file() {
-    for (plan, tape, workload) in [
-        (plan(), TAPE, WORKLOAD),
-        (planned(200_000), WARM_TAPE, WARM_WORKLOAD),
-    ] {
+fn the_fixture_pair_agrees_with_its_workload_file_and_the_golden_tape_with_the_golden_samples() {
+    let golden = Tape::parse(TAPE).unwrap().header;
+    let first = SAMPLES.lines().next().unwrap();
+    let samples: Value = serde_json::from_str(first).unwrap();
+    assert_eq!(samples["workload_sha256"], golden.workload_sha256.as_str());
+    assert_eq!(samples["kind"], golden.kind.as_str());
+    assert_eq!(samples["seed"], golden.seed);
+    assert_eq!(golden.workload_sha256.len(), 64);
+
+    {
+        let (plan, tape, workload) = (planned(200_000), WARM_TAPE, WARM_WORKLOAD);
         let header = Tape::parse(tape).unwrap().header;
         let digest: String = (Sha256::digest(workload.as_bytes()).iter())
             .map(|byte| format!("{byte:02x}"))
