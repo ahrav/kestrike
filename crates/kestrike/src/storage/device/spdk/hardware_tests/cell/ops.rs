@@ -32,6 +32,28 @@ pub(crate) enum Outcome {
     Error,
 }
 
+impl Op {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Get => "get",
+            Self::Fill => "fill",
+            Self::Invalidate => "invalidate",
+        }
+    }
+}
+
+impl Outcome {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Hit => "hit",
+            Self::Miss => "miss",
+            Self::Acked => "acked",
+            Self::Refused => "refused",
+            Self::Error => "error",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Class {
     pub(crate) metadata: usize,

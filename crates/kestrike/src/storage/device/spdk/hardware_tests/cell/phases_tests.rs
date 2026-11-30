@@ -926,7 +926,7 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
         (10, Op::Fill, Outcome::Acked),
         (99_999, Op::Fill, Outcome::Refused),
         (100_000, Op::Get, Outcome::Error),
-        (u64::MAX, Op::Invalidate, Outcome::Refused),
+        (u64::MAX, Op::Fill, Outcome::Refused),
     ] {
         let mut samples = Samples::bounded(u64::MAX);
         samples.header(&header, "r").unwrap();
@@ -964,6 +964,23 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
     );
     samples.rows();
     assert_eq!(samples.text().lines().count(), 2);
+
+    for (op, outcome) in [
+        (Op::Invalidate, Outcome::Acked),
+        (Op::Get, Outcome::Acked),
+        (Op::Fill, Outcome::Hit),
+        (Op::Fill, Outcome::Miss),
+    ] {
+        let mut samples = Samples::bounded(u64::MAX);
+        samples.header(&header, "r").unwrap();
+        samples.begin("load", 1, None).unwrap();
+        let before = samples.text().len();
+        let refused = samples.take(sample(7, op, outcome)).unwrap_err();
+        let pair = format!("samples: a row of {} {}", op.word(), outcome.word());
+        assert_eq!(refused.what, pair);
+        samples.rows();
+        assert_eq!(samples.text().len(), before);
+    }
 }
 
 fn reading_of(watch: &Watch, at_us: u64) -> u64 {
