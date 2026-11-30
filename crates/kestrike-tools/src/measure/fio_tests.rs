@@ -1,4 +1,4 @@
-use super::{Refusal, byte_rate, job_file, jobs, judge, rounded, split};
+use super::{Refusal, byte_rate, fit, job_file, jobs, judge, rounded, split};
 use crate::measure::workload::Workload;
 
 const WORKLOAD: &str = include_str!("../../tests/measure/workload.json");
@@ -155,10 +155,33 @@ fn the_jobs_derive_their_rates_depths_and_times_from_the_workload() {
 
 #[test]
 fn the_job_file_writes_each_job_as_a_section_of_its_options() {
-    let text = job_file(&made());
+    let text = job_file(&made()).expect("the made workload fits");
     assert!(text.starts_with("[prefill]\nstonewall=1\ndirect=1\n"));
     assert!(text.ends_with("runtime=1\ntime_based=1\n"));
     assert_eq!(text.matches("\n\n[").count(), 5);
+}
+
+fn unfit(workload: &Workload) -> String {
+    let refusal = fit(workload).expect_err("the workload is refused");
+    assert_eq!(job_file(workload).expect_err("no job file"), refusal);
+    assert_eq!(
+        judge(workload, OUTPUT.as_bytes()).expect_err("no verdict"),
+        refusal
+    );
+    refusal.to_string()
+}
+
+#[test]
+fn a_workload_whose_jobs_cannot_run_as_stated_is_refused_by_both_words() {
+    assert!(unfit(&weights("4096, 1048576", "1000, 1")).contains("class 1 of weight 1"));
+    let large = unfit(&weights("4096, 2147483648", "1, 1"));
+    assert!(large.contains("a block of 2147483648 bytes"), "{large}");
+    let unaligned = unfit(&weights("8192, 12288", "0, 1"));
+    assert!(unaligned.contains("writes of 12288 bytes"), "{unaligned}");
+    assert_eq!(fit(&weights("8192, 12288", "1, 0")), Ok(()));
+    assert_eq!(fit(&weights("8192, 12288", "1, 1")), Ok(()));
+    assert_eq!(fit(&weights("4096, 1048576", "0, 1")), Ok(()));
+    assert_eq!(fit(&made()), Ok(()));
 }
 
 #[test]

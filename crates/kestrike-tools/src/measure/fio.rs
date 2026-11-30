@@ -29,6 +29,16 @@ fn rounded(bytes: u64) -> u128 {
 }
 
 fn split(workload: &Workload) -> Vec<(u128, u128)> {
+    let sizes = workload.object_bytes();
+    percents(workload)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, percent)| *percent > 0)
+        .map(|(class, percent)| (rounded(sizes[class]), percent))
+        .collect()
+}
+
+fn percents(workload: &Workload) -> Vec<u128> {
     let weights = workload.weights();
     let total: u128 = weights.iter().map(|&weight| u128::from(weight)).sum();
     let mut shares: Vec<(usize, u128, u128)> = weights
@@ -45,12 +55,38 @@ fn split(workload: &Workload) -> Vec<(u128, u128)> {
     for &class in order.iter().take((PERCENT - given) as usize) {
         shares[class].1 += 1;
     }
-    shares.retain(|share| share.1 > 0);
-    let sizes = workload.object_bytes();
-    shares
-        .into_iter()
-        .map(|(class, percent, _)| (rounded(sizes[class]), percent))
-        .collect()
+    shares.into_iter().map(|share| share.1).collect()
+}
+
+/// `fit` returns `Refusal::Unfit` where a class of positive weight takes 0 percent, a rounded
+/// block exceeds the span, or dividing the span by the write split's sole size leaves a
+/// remainder.
+pub fn fit(workload: &Workload) -> Result<(), Refusal> {
+    let span = u128::from(workload.volume_gib()) << 30;
+    let classes = workload.weights().iter().zip(percents(workload));
+    if let Some((class, (weight, _))) = classes
+        .enumerate()
+        .find(|(_, (weight, percent))| **weight > 0 && *percent == 0)
+    {
+        return Err(Refusal::Unfit(format!(
+            "sizes: class {class} of weight {weight} takes no whole percent of the split"
+        )));
+    }
+    let kept = split(workload);
+    let large = rounded(workload.large_object_bytes());
+    let sizes = kept.iter().map(|share| share.0).chain([large]);
+    if let Some(size) = sizes.into_iter().find(|&size| size > span) {
+        return Err(Refusal::Unfit(format!(
+            "sizes: a block of {size} bytes is larger than the span of {span} bytes"
+        )));
+    }
+    let first = kept[0].0;
+    if kept.iter().all(|share| share.0 == first) && span % first != 0 {
+        return Err(Refusal::Unfit(format!(
+            "sizes: writes of {first} bytes leave a remainder of the span of {span} bytes"
+        )));
+    }
+    Ok(())
 }
 
 fn at_least_one(numerator: u128, denominator: u128) -> u128 {
@@ -146,7 +182,8 @@ pub fn jobs(workload: &Workload) -> Vec<Job> {
     ]
 }
 
-pub fn job_file(workload: &Workload) -> String {
+pub fn job_file(workload: &Workload) -> Result<String, Refusal> {
+    fit(workload)?;
     let sections: Vec<String> = jobs(workload)
         .iter()
         .map(|job| {
@@ -158,12 +195,13 @@ pub fn job_file(workload: &Workload) -> String {
             format!("[{}]\n{options}", job.name)
         })
         .collect();
-    sections.join("\n")
+    Ok(sections.join("\n"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     Unreadable(Fault),
+    Unfit(String),
     Shape(String),
     Global(String),
     Device,
@@ -181,6 +219,7 @@ impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Refusal::Unreadable(fault) => write!(f, "{fault}"),
+            Refusal::Unfit(reason) => write!(f, "{reason}"),
             Refusal::Shape(path) => write!(f, "{path}: is missing or of another type"),
             Refusal::Global(key) => write!(f, "global options: {key:?} is no option of the run"),
             Refusal::Device => write!(f, "global options: filename names no one device"),
@@ -269,6 +308,7 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         return Err(Refusal::Shape("output.jobs".to_owned()));
     };
     let expected = jobs(workload);
+    fit(workload)?;
     if reported.len() != expected.len() {
         return Err(Refusal::Jobs(reported.len()));
     }

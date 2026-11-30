@@ -59,11 +59,16 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             }),
             None => Err(TapeError::Seed),
         },
-        Word::FioJob => out.and_then(|out| {
-            let mut out = File::from(out);
-            out.write_all(fio::job_file(&workload).as_bytes())
-                .map_err(TapeError::from)
-        }),
+        Word::FioJob => match fio::job_file(&workload) {
+            Ok(text) => out.and_then(|out| {
+                let mut out = File::from(out);
+                out.write_all(text.as_bytes()).map_err(TapeError::from)
+            }),
+            Err(refusal) => {
+                let _ = writeln!(err, "{NAME}: {path:?}: {refusal}");
+                return 1;
+            }
+        },
     };
     match written {
         Ok(()) => 0,
