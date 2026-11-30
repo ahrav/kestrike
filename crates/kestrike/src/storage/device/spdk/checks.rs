@@ -1,23 +1,131 @@
 //! The SPDK driver's decisions over native results, kept apart from the
 //! native calls so each rule is checked on its own.
 
+use super::super::acceptance::AcceptedIdentity;
 use super::super::disk::{QuiesceStatus, RefusalReason};
 use super::super::identify::identify_text;
-use crate::bind::ControllerIdentity;
+use crate::bind::{IDENTITIES, NvmeBinding, SerialRule, format_pci, is_serial, serial_of};
 
-/// Whether the live controller is the recorded EBS volume: its serial, model
-/// and PCI identity, with the serial and model read by the same rule that
-/// decodes them into [`IdentifyFacts`](super::super::IdentifyFacts).
+/// Attach checks the live controller against the identity recorded for its address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdentityPart {
+    /// The mappings file records no NVMe device.
+    Record,
+    /// The identity table has no row for the recorded kind and PCI pair.
+    Row,
+    /// The recorded serial breaks the row's [`SerialRule`]: on a volume-ID row it differs from the volume's `vol`
+    /// form, and on a stated row [`is_serial`] refuses it.
+    SerialRule,
+    /// SPDK returned no controller Identify data.
+    Controller,
+    /// The controller holds no namespace of the recorded ID.
+    Namespace,
+    /// `read: Some` holds a serial that differs from the recorded serial; `read: None` means the serial failed to
+    /// decode as text.
+    Serial { read: Option<String> },
+    /// `read: Some` holds a model that differs from the table row's model; `read: None` means the model failed to
+    /// decode as text.
+    Model { read: Option<String> },
+    /// `read: Some` holds a PCI pair that differs from the recorded pair; `read: None` means SPDK reported no pair.
+    Pci { read: Option<(u16, u16)> },
+}
+
+impl std::fmt::Display for IdentityPart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = |f: &mut std::fmt::Formatter<'_>, part, read: &Option<String>| match read {
+            Some(read) => write!(f, "part={part} read={read:?}"),
+            None => write!(f, "part={part} read=unreadable"),
+        };
+        match self {
+            Self::Record => f.write_str("part=record"),
+            Self::Row => f.write_str("part=row"),
+            Self::SerialRule => f.write_str("part=serial-rule"),
+            Self::Controller => f.write_str("part=controller"),
+            Self::Namespace => f.write_str("part=namespace"),
+            Self::Serial { read } => text(f, "serial", read),
+            Self::Model { read } => text(f, "model", read),
+            Self::Pci { read: Some(pci) } => write!(f, "part=pci read={}", format_pci(*pci)),
+            Self::Pci { read: None } => f.write_str("part=pci read=unreadable"),
+        }
+    }
+}
+
+/// Validates `binding` against [`IDENTITIES`] and takes the model from the
+/// matching row.
+///
+/// # Errors
+///
+/// `Row` when the table has no row for the recorded kind and PCI pair;
+/// `SerialRule` when the row uses [`SerialRule::VolumeId`] and
+/// `serial_of(&binding.volume)` returns `None` or a serial other than
+/// `binding.serial`.
+pub(crate) fn recorded_identity(binding: &NvmeBinding) -> Result<AcceptedIdentity, IdentityPart> {
+    let row = IDENTITIES
+        .iter()
+        .find(|row| row.kind == binding.kind && row.identity.pci == binding.pci)
+        .ok_or(IdentityPart::Row)?;
+    let broken = match row.serial {
+        SerialRule::VolumeId => {
+            serial_of(&binding.volume).as_deref() != Some(binding.serial.as_str())
+        }
+        SerialRule::Stated => !is_serial(&binding.serial),
+    };
+    if broken {
+        return Err(IdentityPart::SerialRule);
+    }
+    Ok(AcceptedIdentity {
+        address: binding.bdf.clone(),
+        serial: binding.serial.clone(),
+        model: row.identity.model.to_owned(),
+        pci: row.identity.pci,
+        nsid: binding.nsid,
+        sector_size: binding.sector_size,
+        capacity: binding.capacity,
+    })
+}
+
+/// Holds the live controller's serial, model and PCI pair to `expected`, in
+/// that order, decoding both text fields with [`identify_text`].
+///
+/// # Errors
+///
+/// The first part that differs, with the value read: `None` for a text
+/// field that fails to decode, and the caller's `pci` value for a PCI
+/// mismatch.
 pub(crate) fn identity_matches(
     serial: &[i8],
     model: &[i8],
     pci: Option<(u16, u16)>,
-    expected_serial: &str,
-) -> bool {
-    let text = |field: &[i8]| identify_text(&field.iter().map(|&b| b as u8).collect::<Vec<_>>());
-    text(serial).is_ok_and(|serial| serial == expected_serial)
-        && text(model).is_ok_and(|model| model == ControllerIdentity::EBS.model)
-        && pci == Some(ControllerIdentity::EBS.pci)
+    expected: &AcceptedIdentity,
+) -> Result<(), IdentityPart> {
+    let text =
+        |field: &[i8]| identify_text(&field.iter().map(|&b| b as u8).collect::<Vec<_>>()).ok();
+    let serial = text(serial);
+    if serial.as_deref() != Some(expected.serial.as_str()) {
+        return Err(IdentityPart::Serial { read: serial });
+    }
+    let model = text(model);
+    if model.as_deref() != Some(expected.model.as_str()) {
+        return Err(IdentityPart::Model { read: model });
+    }
+    if pci != Some(expected.pci) {
+        return Err(IdentityPart::Pci { read: pci });
+    }
+    Ok(())
+}
+
+/// SPDK enumerates active namespace IDs in ascending order, ending at `0`. A
+/// step that fails to ascend ends the walk as unlisted, which bounds it.
+pub(crate) fn namespace_listed(nsid: u32, first: u32, mut next: impl FnMut(u32) -> u32) -> bool {
+    let mut id = first;
+    while id != 0 && id < nsid {
+        let following = next(id);
+        if following <= id {
+            return false;
+        }
+        id = following;
+    }
+    nsid != 0 && id == nsid
 }
 
 /// The refusal for a nonzero `spdk_nvme_ns_cmd_*` result, and whether it

@@ -99,6 +99,35 @@ fn episode(address: &str, read_commands: u32, reserving: bool) -> Seen {
         disk.set_reservation_limits(bounds());
     }
     disk.set_facts(facts_for(1 << 30, 128 << 10));
+    let facts = disk.attach_facts().cloned().unwrap();
+    let identity = disk.acceptance().identity();
+    assert_ne!(
+        facts.identity.serial, "vol0",
+        "the facts replace the seeded serial"
+    );
+    assert_eq!(
+        (
+            identity.serial.as_str(),
+            identity.nsid,
+            identity.sector_size,
+            identity.capacity,
+            identity.address.as_str(),
+        ),
+        (
+            facts.identity.serial.as_str(),
+            facts.identity.nsid,
+            facts.identity.sector_size,
+            facts.identity.capacity,
+            address,
+        )
+    );
+    assert!(
+        matches!(
+            disk.acceptance().durable().reading(),
+            crate::storage::Observation::Read(_)
+        ),
+        "the record reads the replaced pages"
+    );
     let report_share = disk.reservation_limits().map(ReservationLimits::commands);
     let metadata_share = storage.metadata_commands;
     let free = || arena.report(PoolKind::Reservation).free;

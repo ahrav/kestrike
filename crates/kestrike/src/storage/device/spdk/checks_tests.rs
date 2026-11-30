@@ -1,8 +1,11 @@
 //! The driver's rules over native results.
 
+use super::super::acceptance::AcceptedIdentity;
 use super::super::disk::{QuiesceStatus, RefusalReason};
 use super::certify::disable_proven;
-use super::checks::{disconnect_outcome, identity_matches, refusal_for};
+use super::checks::{
+    IdentityPart, disconnect_outcome, identity_matches, namespace_listed, refusal_for,
+};
 use super::disk::SpdkConfig;
 
 fn field<const N: usize>(text: &str, pad: u8) -> [i8; N] {
@@ -15,41 +18,148 @@ fn field<const N: usize>(text: &str, pad: u8) -> [i8; N] {
 
 const PCI: Option<(u16, u16)> = Some((0x1d0f, 0x8061));
 
+fn recorded(serial: &str) -> AcceptedIdentity {
+    AcceptedIdentity {
+        address: "0000:00:1f.0".to_owned(),
+        serial: serial.to_owned(),
+        model: "Amazon Elastic Block Store".to_owned(),
+        pci: (0x1d0f, 0x8061),
+        nsid: 1,
+        sector_size: 512,
+        capacity: 1 << 30,
+    }
+}
+
 #[test]
 fn identity_needs_the_serial_model_and_pci_identity_of_the_recorded_volume() {
+    let expected = recorded("vol0abc");
     let model = field::<40>("Amazon Elastic Block Store", b' ');
+    let other_model = field::<40>("Amazon EC2 NVMe Instance Storage", b' ');
     for serial in [field::<20>("vol0abc", b' '), field::<20>("vol0abc", 0)] {
-        assert!(
-            identity_matches(&serial, &model, PCI, "vol0abc"),
+        assert_eq!(
+            identity_matches(&serial, &model, PCI, &expected),
+            Ok(()),
             "space or NUL padding"
         );
     }
     let serial = field::<20>("vol0abc", b' ');
+    let mut undecodable = field::<20>("vol0abc", b' ');
+    undecodable[3] = 0x7f;
+    let serial_read = |read: &str| {
+        Err(IdentityPart::Serial {
+            read: Some(read.to_owned()),
+        })
+    };
+    let cases = [
+        (
+            "a reused BDF with another volume",
+            identity_matches(&field::<20>("vol0abd", b' '), &model, PCI, &expected),
+            serial_read("vol0abd"),
+        ),
+        (
+            "another model",
+            identity_matches(&serial, &other_model, PCI, &expected),
+            Err(IdentityPart::Model {
+                read: Some("Amazon EC2 NVMe Instance Storage".to_owned()),
+            }),
+        ),
+        (
+            "another PCI pair",
+            identity_matches(&serial, &model, Some((0x1d0f, 0xcd00)), &expected),
+            Err(IdentityPart::Pci {
+                read: Some((0x1d0f, 0xcd00)),
+            }),
+        ),
+        (
+            "another PCI vendor with the recorded device ID",
+            identity_matches(&serial, &model, Some((0x144d, 0x8061)), &expected),
+            Err(IdentityPart::Pci {
+                read: Some((0x144d, 0x8061)),
+            }),
+        ),
+        (
+            "an unreadable PCI pair",
+            identity_matches(&serial, &model, None, &expected),
+            Err(IdentityPart::Pci { read: None }),
+        ),
+        (
+            "a leading space is part of the reported serial",
+            identity_matches(&field::<20>(" vol0abc", b' '), &model, PCI, &expected),
+            serial_read(" vol0abc"),
+        ),
+        (
+            "a byte after an interior NUL is part of the reported serial",
+            identity_matches(&field::<20>("vol0abc\0x", 0), &model, PCI, &expected),
+            Err(IdentityPart::Serial { read: None }),
+        ),
+        (
+            "a serial outside printable ASCII reads as unreadable",
+            identity_matches(&undecodable, &model, PCI, &expected),
+            Err(IdentityPart::Serial { read: None }),
+        ),
+        (
+            "a model outside printable ASCII reads as unreadable",
+            identity_matches(&serial, &field::<40>("Amazon\u{7f}", b' '), PCI, &expected),
+            Err(IdentityPart::Model { read: None }),
+        ),
+        (
+            "the serial is checked before the model and the PCI pair",
+            identity_matches(
+                &field::<20>("vol0abd", b' '),
+                &other_model,
+                Some((0x1d0f, 0xcd00)),
+                &expected,
+            ),
+            serial_read("vol0abd"),
+        ),
+        (
+            "the model is checked before the PCI pair",
+            identity_matches(&serial, &other_model, None, &expected),
+            Err(IdentityPart::Model {
+                read: Some("Amazon EC2 NVMe Instance Storage".to_owned()),
+            }),
+        ),
+    ];
+    for (name, outcome, want) in cases {
+        assert_eq!(outcome, want, "{name}");
+    }
+}
+
+#[test]
+fn only_an_id_of_the_active_namespace_list_is_listed() {
+    let list = |ids: &'static [u32]| {
+        move |id: u32| {
+            let at = ids.iter().position(|&listed| listed == id).unwrap();
+            ids.get(at + 1).copied().unwrap_or(0)
+        }
+    };
+    let active: &'static [u32] = &[1, 3, 4];
+    let cases = [
+        ("the first active ID", 1, true),
+        ("an active ID after the first", 3, true),
+        ("the last active ID", 4, true),
+        ("an inactive ID between active ones", 2, false),
+        ("an ID past the last active one", 5, false),
+        ("ID 0", 0, false),
+    ];
+    for (name, nsid, want) in cases {
+        assert_eq!(
+            namespace_listed(nsid, active[0], list(active)),
+            want,
+            "{name}"
+        );
+    }
+    assert!(!namespace_listed(1, 0, list(active)), "an empty list");
     assert!(
-        !identity_matches(&field::<20>("vol0abd", b' '), &model, PCI, "vol0abc"),
-        "a reused BDF with another volume"
+        !namespace_listed(0, 0, list(active)),
+        "ID 0 over an empty list"
     );
-    assert!(!identity_matches(
-        &serial,
-        &field::<40>("Amazon EC2 NVMe Instance Storage", b' '),
-        PCI,
-        "vol0abc"
-    ));
-    assert!(!identity_matches(
-        &serial,
-        &model,
-        Some((0x1d0f, 0xcd00)),
-        "vol0abc"
-    ));
-    assert!(!identity_matches(&serial, &model, None, "vol0abc"));
-    assert!(
-        !identity_matches(&field::<20>(" vol0abc", b' '), &model, PCI, "vol0abc"),
-        "a leading space is part of the reported serial"
-    );
-    assert!(
-        !identity_matches(&field::<20>("vol0abc\0x", 0), &model, PCI, "vol0abc"),
-        "a byte after an interior NUL is part of the reported serial"
-    );
+    let mut steps = 0;
+    let stuck = namespace_listed(9, 2, |id| {
+        steps += 1;
+        id
+    });
+    assert_eq!((stuck, steps), (false, 1), "a step that fails to ascend");
 }
 
 #[test]

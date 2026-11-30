@@ -6,7 +6,9 @@
 //!   size, capacity), copies the controller and namespace Identify data
 //!   into the driver's [`AttachFacts`](super::AttachFacts) before any later
 //!   native call, refuses a namespace with metadata or protection
-//!   information or a sector size that does not divide 4 KiB, and allocates
+//!   information or a sector size that does not divide 4 KiB, forms the
+//!   [`DeviceAcceptance`](super::DeviceAcceptance) record from that copy,
+//!   and allocates
 //!   one I/O qpair sized so every accepted command, split at the namespace's
 //!   boundary, fits SPDK's trackers and request pool.
 //! - A submit is refused before SPDK sees it at the admission depth, for a
@@ -79,6 +81,8 @@ mod native;
 #[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
+mod reach_tests;
+#[cfg(test)]
 mod record_tests;
 #[cfg(test)]
 mod report_share_tests;
@@ -98,11 +102,18 @@ mod stop_register_tests;
 mod stop_tests;
 
 #[cfg(test)]
+pub(crate) use attach_tests::{Live, recorded_attach};
+pub use checks::IdentityPart;
+#[cfg(test)]
 pub use disk::CanaryError;
 #[cfg(test)]
 pub(super) use disk::DriverWitness;
 pub use disk::{HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
+#[cfg(test)]
+pub(crate) use disk_tests::{Call, Scripted, calls};
 pub use limits::LimitsError;
+#[cfg(test)]
+pub(super) use limits::MAX_COMMAND;
 pub(crate) use native::{Native, Spdk};
 #[cfg(test)]
 pub(crate) use outstanding_tests::{

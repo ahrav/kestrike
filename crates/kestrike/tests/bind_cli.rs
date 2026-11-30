@@ -200,6 +200,141 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_exits_with_usage() {
+    let dir = scratch("kind-serial");
+    let state = dir.join("state");
+    let manifest = dir.join("manifest.json");
+    let bind_volume = |extra: &[&str]| -> Vec<OsString> {
+        let mut args: Vec<OsString> = ["--state-dir".into(), state.clone().into_os_string()].into();
+        args.extend(["--wc-manifest".into(), manifest.clone().into_os_string()]);
+        args.extend(["--volume", "vol-0123456789abcdef0"].map(OsString::from));
+        args.extend(extra.iter().map(OsString::from));
+        args
+    };
+    let long = "A".repeat(21);
+    let mut cases: Vec<Vec<OsString>> = [
+        &["--kind", "ssd"][..],
+        &["--kind", "EBS"],
+        &["--kind", ""],
+        &["--kind"],
+        &["--kind", "ebs", "--kind", "ebs"],
+        &["--kind", "nvme", "--kind", "hdd"],
+        &["--serial", ""],
+        &["--serial", "AWS 1"],
+        &["--serial", "AWS=1"],
+        &["--serial", long.as_str()],
+        &["--serial"],
+        &["--serial", "AWS1", "--serial", "AWS1"],
+    ]
+    .iter()
+    .map(|extra| bind_volume(extra))
+    .collect();
+    cases.push(
+        bind_volume(&["--serial"])
+            .into_iter()
+            .chain([OsString::from_vec(b"\xff".to_vec())])
+            .collect(),
+    );
+    cases.push(
+        bind_volume(&["--kind"])
+            .into_iter()
+            .chain([OsString::from_vec(b"\xff".to_vec())])
+            .collect(),
+    );
+    let state_arg = || ["--state-dir".into(), state.clone().into_os_string()];
+    for extra in [
+        &["--release", "--kind", "ebs"][..],
+        &["--release", "--serial", "AWS1"],
+        &[
+            "--wc-manifest",
+            "m",
+            "--kind",
+            "nvme",
+            "--eni",
+            "eni-0123456789abcdef0",
+            "--peer",
+            "10.0.0.2",
+        ],
+        &[
+            "--wc-manifest",
+            "m",
+            "--serial",
+            "AWS1",
+            "--eni",
+            "eni-0123456789abcdef0",
+            "--peer",
+            "10.0.0.2",
+        ],
+        &[
+            "--release",
+            "--volume",
+            "vol-0123456789abcdef0",
+            "--kind",
+            "ebs",
+        ],
+        &[
+            "--wc-manifest",
+            "m",
+            "--serial",
+            "AWS1",
+            "--volume",
+            "vol-0123456789ABCDEF0",
+        ],
+        &[
+            "--wc-manifest",
+            "m",
+            "--volume",
+            "vol-0123456789abcdef01",
+            "--kind",
+            "nvme",
+            "--serial",
+            "AWS1",
+        ],
+    ] {
+        cases.push(
+            state_arg()
+                .into_iter()
+                .chain(extra.iter().map(OsString::from))
+                .collect(),
+        );
+    }
+    for case in cases {
+        let args: Vec<&OsStr> = case.iter().map(OsString::as_os_str).collect();
+        let output = bind(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{case:?}: {stderr}");
+        assert!(
+            stderr.contains("; give --wc-manifest")
+                && stderr.contains("[--kind <ebs|nvme|hdd>] [--serial <text>]"),
+            "{case:?}: {stderr}"
+        );
+        assert!(!state.exists(), "{case:?} created the state directory");
+        if case.iter().any(|arg| arg == "--eni") {
+            assert!(
+                stderr.contains("--kind and --serial need --volume"),
+                "{case:?}: {stderr}"
+            );
+        }
+        if case.len() >= 2
+            && case[case.len() - 2] == "--kind"
+            && case[case.len() - 1].to_str().is_none()
+        {
+            assert!(stderr.contains("--kind needs UTF-8"), "{case:?}: {stderr}");
+        }
+        if case
+            .iter()
+            .any(|arg| arg == "vol-0123456789ABCDEF0" || arg == "vol-0123456789abcdef01")
+        {
+            assert!(
+                stderr.contains("--volume with --serial needs"),
+                "{case:?}: {stderr}"
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A non-UTF-8 path value passes argument validation as a path: a release
 /// whose state directory names bytes that are not UTF-8, and a bind whose
 /// manifest and state directory do, each stop at a later check with status
@@ -220,6 +355,18 @@ fn non_utf8_paths_and_valid_requests_pass_argument_validation() {
             manifest.as_os_str(),
             "--volume".as_ref(),
             "vol-0123456789abcdef0".as_ref(),
+            "--state-dir".as_ref(),
+            state.as_os_str(),
+        ],
+        vec![
+            "--wc-manifest".as_ref(),
+            manifest.as_os_str(),
+            "--volume".as_ref(),
+            "vol-0123456789abcdef0".as_ref(),
+            "--kind".as_ref(),
+            "nvme".as_ref(),
+            "--serial".as_ref(),
+            "AWS1F2E3D4C5B6A7980".as_ref(),
             "--state-dir".as_ref(),
             state.as_os_str(),
         ],

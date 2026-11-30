@@ -41,6 +41,9 @@
 //! - An [`IdentifySnapshot`] owns the Identify bytes a driver captured at attach and decodes them only through [`IdentifyFacts::decode`]; [`completion_is_durable`] admits the `completion-without-volatile-cache` profile only for whole, decodable evidence that matches the attached device and reports no volatile write cache, and [`PersistenceProfile::derive`] builds that profile from the [`AttachFacts`] the driver returned.
 //! - [`SpdkDisk`] is the production [`Disk`]: the SPDK NVMe poll-mode driver with one I/O qpair on the EBS controller bound to `vfio-pci`; its `spdk` module states the driver's invariants.
 
+mod acceptance;
+#[cfg(test)]
+mod acceptance_tests;
 mod area;
 #[cfg(kani)]
 mod area_kani;
@@ -71,6 +74,8 @@ mod identify;
 #[cfg(test)]
 mod identify_bytes_tests;
 #[cfg(test)]
+mod identify_capture_tests;
+#[cfg(test)]
 mod identify_decode_tests;
 #[cfg(test)]
 pub(crate) mod identify_fixture;
@@ -99,6 +104,7 @@ mod pool_tests;
 mod profile;
 #[cfg(test)]
 mod profile_tests;
+mod reach;
 #[cfg(test)]
 mod refused_report_bytes_tests;
 #[cfg(test)]
@@ -138,6 +144,13 @@ mod table_tests;
 mod table_unaligned_tests;
 mod torn_write;
 
+#[cfg(test)]
+pub(crate) use acceptance::assume_supplies;
+pub use acceptance::{
+    AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
+    Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal, SupplySlot,
+    SupplyVerdict,
+};
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };
@@ -169,6 +182,7 @@ pub use profile::{
     AtomicsRefusal, Boundary, DeriveRefusal, PersistenceProfile, ProfileKind, ProfileRefusal,
     UnitSource, completion_is_durable,
 };
+pub use reach::SingleReach;
 pub(crate) use reservation::KEY_DATA_BYTES;
 #[cfg(test)]
 pub(crate) use reservation::check_report_identity;
@@ -183,16 +197,16 @@ pub use reservation::{
 #[cfg(test)]
 pub use spdk::CanaryError;
 pub use spdk::connect;
+#[cfg(test)]
+pub(crate) use spdk::{
+    Call, Live, Scripted, calls, recorded_attach, scripted_attached, scripted_device_commanded,
+    scripted_reserving, scripted_silent, scripted_silent_at, scripted_table, withdraw_with,
+};
 pub use spdk::{
-    EbsStatistics, HostIdFailure, LatencyBin, LatencyHistogram, LimitsError, Reading,
+    EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram, LimitsError, Reading,
     SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
 };
 pub(crate) use spdk::{Native, Spdk};
-#[cfg(test)]
-pub(crate) use spdk::{
-    scripted_attached, scripted_device_commanded, scripted_reserving, scripted_silent,
-    scripted_silent_at, scripted_table, withdraw_with,
-};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{
     Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,

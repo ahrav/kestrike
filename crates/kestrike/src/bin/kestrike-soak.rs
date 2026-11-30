@@ -22,6 +22,10 @@
 //! record in the state directory's `soak-store`, so it consumes one attempt
 //! even when it fails later. That store stays with the bound volume for the
 //! volume's whole life; a store refusal exits 2 before any device access.
+//!
+//! ```text
+//! KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS=<state dir>/mappings [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak
+//! ```
 
 use std::env::VarError;
 use std::ffi::OsStr;
@@ -29,7 +33,12 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use kestrike::soak::{BoundConfig, SMOKE, SMOKE_BOUND, SoakConfig, open_receipt, soak_bound};
+use kestrike::soak::{
+    BoundConfig, Judged, SMOKE, SMOKE_BOUND, SoakConfig, device_acceptance, open_receipt,
+    soak_bound,
+};
+
+const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
 
 fn number(name: &str, default: u64) -> Option<u64> {
     match std::env::var(name) {
@@ -39,7 +48,39 @@ fn number(name: &str, default: u64) -> Option<u64> {
     }
 }
 
+fn allow_no_iommu() -> bool {
+    std::env::var("KESTRIKE_ALLOW_NO_IOMMU").is_ok_and(|value| value == "1")
+}
+
+fn acceptance() -> ExitCode {
+    let Some(mappings) = std::env::var_os("KESTRIKE_MAPPINGS")
+        .filter(|mappings| Path::new(mappings).file_name() == Some(OsStr::new("mappings")))
+    else {
+        eprintln!("{ACCEPTANCE_USAGE}");
+        return ExitCode::from(2);
+    };
+    match device_acceptance(mappings.as_ref(), allow_no_iommu()) {
+        Ok(Judged::Accepted) => ExitCode::SUCCESS,
+        Ok(Judged::Refused) => ExitCode::from(1),
+        Err(error) => {
+            eprintln!("kestrike-soak: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    match std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE") {
+        None => soak(),
+        Some(value) if value == "1" => acceptance(),
+        Some(_) => {
+            eprintln!("{ACCEPTANCE_USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn soak() -> ExitCode {
     let (Some(mappings), Some(receipt_path), Some(seconds), Some(seed)) = (
         std::env::var_os("KESTRIKE_MAPPINGS"),
         std::env::var_os("KESTRIKE_SOAK_RECEIPT"),
@@ -57,7 +98,7 @@ fn main() -> ExitCode {
     }
     let bound = BoundConfig {
         run: Duration::from_secs(seconds),
-        allow_no_iommu: std::env::var("KESTRIKE_ALLOW_NO_IOMMU").is_ok_and(|value| value == "1"),
+        allow_no_iommu: allow_no_iommu(),
         ..SMOKE_BOUND
     };
     let file = |state: &Path| open_receipt(Path::new(&receipt_path), state);
