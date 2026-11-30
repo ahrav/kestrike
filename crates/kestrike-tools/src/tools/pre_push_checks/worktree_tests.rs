@@ -4323,28 +4323,131 @@ fn the_mount_id_request_requires_its_mask_bit_and_probes_syscall_availability() 
 #[test]
 fn the_entry_open_uses_the_probe_only_after_enotdir() {
     use super::Open::{Directory, Probe};
-    for errno in [
-        None,
-        Some(libc::ENOTDIR),
-        Some(libc::EACCES),
-        Some(libc::ENOENT),
+    let scratch = crate::paths::tests::Scratch::new("entry-open");
+    let (directory, file) = (scratch.0.join("directory"), scratch.0.join("file"));
+    std::fs::create_dir(&directory).expect("the directory is made");
+    std::fs::write(&file, "").expect("the file is written");
+    for (errno, probed) in [
+        (None, &file),
+        (Some(libc::ENOTDIR), &file),
+        (Some(libc::ENOTDIR), &directory),
+        (Some(libc::EACCES), &file),
+        (Some(libc::ENOENT), &file),
     ] {
         let mut calls = Vec::new();
         let answer = super::directory_or_entry(|kind| {
             calls.push(kind);
             match (kind, errno) {
                 (Directory, Some(errno)) => Err(std::io::Error::from_raw_os_error(errno)),
-                (kind, _) => Ok(kind),
+                (Directory, None) => held(&directory),
+                (_, _) => held(probed),
             }
         });
-        let (expected, actions) = match errno {
-            None => (Ok(Directory), vec![Directory]),
-            Some(libc::ENOTDIR) => (Ok(Probe), vec![Directory, Probe]),
-            Some(errno) => (Err(Some(errno)), vec![Directory]),
+        let (expected, actions) = match (errno, probed == &directory) {
+            (None, _) => (Ok(status_of(&directory)), vec![Directory]),
+            (Some(libc::ENOTDIR), false) => (Ok(status_of(&file)), vec![Directory, Probe]),
+            (Some(libc::ENOTDIR), true) => (Err(None), vec![Directory, Probe]),
+            (Some(errno), _) => (Err(Some(errno)), vec![Directory]),
         };
-        assert_eq!(answer.map_err(|error| error.raw_os_error()), expected);
-        assert_eq!(calls, actions);
+        let found = answer
+            .map(|entry| Kernel.status(&entry).expect("the status reads"))
+            .map_err(|error| error.raw_os_error());
+        assert_eq!((found, calls), (expected, actions));
     }
+}
+
+/// `Untriggered` reads through [`Kernel`]. Its open of the name in the field answers the attempt
+/// that asks for a directory with `ENOTDIR`, as a lookup does at an automount point whose mount
+/// request ended with that error, and takes the kernel's answer for the fallback.
+#[cfg(target_os = "linux")]
+struct Untriggered<'a>(&'a str);
+
+#[cfg(target_os = "linux")]
+impl Entries for Untriggered<'_> {
+    type Held = Held;
+
+    fn open(&self, above: Option<&Held>, name: &std::ffi::OsStr) -> std::io::Result<Held> {
+        use std::os::fd::AsFd;
+        use std::os::unix::ffi::OsStrExt;
+        let text = std::ffi::CString::new(name.as_bytes())?;
+        let above = above.map(Held::as_fd);
+        super::directory_or_entry(|kind| match kind {
+            super::Open::Directory if name == self.0 => {
+                Err(std::io::Error::from_raw_os_error(libc::ENOTDIR))
+            }
+            kind => super::opened(above, &text, kind).map(Held::from),
+        })
+    }
+
+    fn status(&self, held: &Held) -> std::io::Result<Status> {
+        Kernel.status(held)
+    }
+
+    fn mount(&self, held: &Held) -> std::io::Result<Option<u64>> {
+        Kernel.mount(held)
+    }
+
+    fn procfs(&self, entry: &Held) -> std::io::Result<bool> {
+        Kernel.procfs(entry)
+    }
+
+    fn target(&self, link: &Held) -> std::io::Result<std::path::PathBuf> {
+        Kernel.target(link)
+    }
+}
+
+/// Both arms answer the directory attempt on the path's last name with `ENOTDIR`. In the first
+/// the fallback returns the directory `leaf`, whose device, inode and mount the final
+/// resolution of the path reports too, and the open is a fault. In the control the fallback
+/// returns a link, and the walk follows it to `leaf`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_directory_from_the_fallback_open_is_a_fault_and_a_link_from_it_is_followed() {
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+
+    let scratch = crate::paths::tests::Scratch::new("fallback-kind");
+    let (leaf, link) = (scratch.0.join("leaf"), scratch.0.join("link"));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&leaf)
+        .expect("the directory is made");
+    symlink("leaf", &link).expect("the link is made");
+    let me = crate::ownership::real_uid();
+    let mounts = listing(&scratch.0);
+    let judged = |path: &std::path::Path, name: &str| {
+        let confirm = |walk, mount| {
+            super::judgment(
+                path.to_path_buf(),
+                me,
+                Mapping::Whole,
+                walk,
+                mount,
+                super::resolved,
+            )
+        };
+        super::finish_walk(
+            Some(&scratch.0),
+            path,
+            me,
+            Mapping::Whole,
+            &Untriggered(name),
+            (None, || Some(mounts.clone().into_bytes()), confirm),
+        )
+    };
+    assert_eq!(judged(&link, "link"), Ok(link.clone()));
+    assert_eq!(judged(&leaf, "absent"), Ok(leaf.clone()));
+    let (last, mount) = super::resolved(&leaf)
+        .expect("the final open succeeds")
+        .expect("the directory stands");
+    assert_eq!((last, mount), (status_of(&leaf), mount_of(&leaf)));
+    assert_eq!(
+        judged(&leaf, "leaf"),
+        Err(Unusable::Fault(format!(
+            "{}: the open that asks for a directory answered ENOTDIR for a directory, as a \
+             failed automount does",
+            leaf.display()
+        )))
+    );
 }
 
 #[test]

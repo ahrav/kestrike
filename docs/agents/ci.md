@@ -1622,7 +1622,13 @@ filesystem and a link's text through that one descriptor: all of them
 belong to one object, whatever stands at the entry's name a moment later. The
 open asks for a directory first, with `O_DIRECTORY`, which mounts an
 automount point as a lookup of a name below it would; where the kernel
-answers `ENOTDIR`, a second open takes the link or the file as itself. A
+answers `ENOTDIR`, a second open takes the link or the file as itself. So
+the walk asks for a directory at each automount point, which triggers the
+mount, and judges the mounted root. Where the second open returns a
+directory, as behind a mount request that the automount daemon ended with
+`ENOTDIR`, the push ends with exit 1 and
+`pre-push-checks: ENTRY: the open that asks for a directory answered ENOTDIR for a directory, as a failed automount does`.
+The later `mkdir` resolves the pathname anew. A
 name that the walk looks up a second time in one directory resolves to the
 entry it holds for that name. For a `..` the walk opens `..` in the
 directory it stands in and steps to the directory it holds above where the

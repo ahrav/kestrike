@@ -1439,11 +1439,12 @@ impl Entries for Kernel {
     type Held = File;
 
     /// The first open asks for a directory, which mounts an automount point at `name` and
-    /// returns the mounted root. On `ENOTDIR` the second open returns the link or the file.
+    /// returns the mounted root. On `ENOTDIR` the second open returns the link or the file, and
+    /// a directory from it is an error.
     fn open(&self, above: Option<&File>, name: &OsStr) -> io::Result<File> {
         let name = CString::new(name.as_bytes())?;
         let above = above.map(File::as_fd);
-        directory_or_entry(|kind| opened(above, &name, kind)).map(File::from)
+        directory_or_entry(|kind| opened(above, &name, kind).map(File::from))
     }
 
     fn status(&self, held: &File) -> io::Result<Status> {
@@ -1464,10 +1465,20 @@ impl Entries for Kernel {
     }
 }
 
+/// The second open's descriptor gives the entry's kind through its status.
 #[cfg(target_os = "linux")]
-fn directory_or_entry<T>(mut open: impl FnMut(Open) -> io::Result<T>) -> io::Result<T> {
+fn directory_or_entry(mut open: impl FnMut(Open) -> io::Result<File>) -> io::Result<File> {
     match open(Open::Directory) {
-        Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => open(Open::Probe),
+        Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
+            let entry = open(Open::Probe)?;
+            if entry.metadata()?.is_dir() {
+                return Err(io::Error::other(
+                    "the open that asks for a directory answered ENOTDIR for a directory, as a \
+                     failed automount does",
+                ));
+            }
+            Ok(entry)
+        }
         opened => opened,
     }
 }
