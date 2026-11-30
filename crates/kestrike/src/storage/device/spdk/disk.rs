@@ -35,7 +35,7 @@ use super::super::reservation::{ReservationCommand, ReservationLimits, check_rep
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::admin::AdminRequest;
 use super::certify::{self, disable_proven};
-use super::checks::{disconnect_outcome, identity_matches, refusal_for};
+use super::checks::{attaches_kind, disconnect_outcome, identity_matches, refusal_for};
 use super::limits::{Limits, LimitsError};
 use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
@@ -120,7 +120,7 @@ pub enum SpdkAttachError {
     DeviceLock(std::io::ErrorKind),
     /// SPDK could not parse the recorded address or connect to it.
     Connect,
-    /// The file records no volume, or the live controller is not the recorded EBS volume: serial, model, PCI identity or namespace differ.
+    /// Attachment requires a recorded `ebs` volume and a live controller whose serial, model, PCI identity and namespace match the record.
     Identity,
     Limits(LimitsError),
     /// The live geometry differs from the recorded geometry.
@@ -463,6 +463,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             .check_current(&instance, &boot)
             .map_err(|_| SpdkAttachError::Stale)?;
         let binding = mappings.nvme.as_ref().ok_or(SpdkAttachError::Identity)?;
+        if !attaches_kind(binding.kind) {
+            return Err(SpdkAttachError::Identity);
+        }
         if admitted.is_some_and(|volume| volume != binding.volume) {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }

@@ -97,6 +97,7 @@ mod stop_register_tests;
 #[cfg(test)]
 mod stop_tests;
 
+pub(crate) use checks::attaches_kind;
 #[cfg(test)]
 pub use disk::CanaryError;
 #[cfg(test)]

@@ -20,6 +20,7 @@ use super::fixture::{
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
 use super::identity::{ControllerIdentity, IdentityError};
+use super::kind::{DeviceKind, DeviceRequest};
 use super::lock::{DeviceLock, OwnerLock};
 use super::mappings::{MAPPINGS_BYTES, Mappings, MappingsError};
 use super::record_step::{RecordStep, SCRIPT, Script};
@@ -45,7 +46,7 @@ fn bind_volume(
 ) -> Result<Mappings, BindError> {
     let manifest = Fixture::manifest_of(&binder.host);
     let request = BindRequest {
-        volume: Some(volume),
+        device: Some(DeviceRequest::ebs(volume)),
         eni: None,
         posture,
         wc: &manifest,
@@ -602,7 +603,7 @@ pub(super) fn bind_eni(
 ) -> Result<Mappings, BindError> {
     let manifest = Fixture::manifest_of(&binder.host);
     let request = BindRequest {
-        volume,
+        device: volume.map(DeviceRequest::ebs),
         eni: Some(EniRequest {
             id: ENI,
             peers: &PEERS,
@@ -725,8 +726,8 @@ fn refusals_before_the_record_touch_nothing() {
         peers,
         metadata: &metadata,
     };
-    let request = |volume, eni| BindRequest {
-        volume,
+    let request = |volume: Option<&'static str>, eni| BindRequest {
+        device: volume.map(DeviceRequest::ebs),
         eni,
         posture: ALLOWLISTED,
         wc: &manifest,
@@ -739,7 +740,7 @@ fn refusals_before_the_record_touch_nothing() {
         .map(|at| Ipv4Addr::from(0x0a00_0000 + at))
         .collect();
     let refused = BindRequest {
-        volume: None,
+        device: None,
         eni: Some(EniRequest {
             id: ENI,
             peers: &crowded,
@@ -839,7 +840,7 @@ fn every_failed_eni_step_restores_the_moved_devices() {
     }
     let shifting = Shifting(&metadata, std::sync::atomic::AtomicU32::new(0));
     let request = BindRequest {
-        volume: Some(VOLUME),
+        device: Some(DeviceRequest::ebs(VOLUME)),
         eni: Some(EniRequest {
             id: ENI,
             peers: &PEERS,
@@ -877,7 +878,7 @@ fn every_failed_eni_step_restores_the_moved_devices() {
     let reload = Reload(&reloading, root);
     let manifest = Fixture::manifest_of(&fixture.host);
     let request = BindRequest {
-        volume: None,
+        device: None,
         eni: Some(EniRequest {
             id: ENI,
             peers: &PEERS,
@@ -1021,7 +1022,7 @@ fn the_write_combining_check_gates_the_bind() {
     unapproved.modules[0].sha256 = "00".repeat(32);
     assert!(matches!(
         binder.bind(&BindRequest {
-            volume: Some(VOLUME),
+            device: Some(DeviceRequest::ebs(VOLUME)),
             eni: None,
             posture: ALLOWLISTED,
             wc: &unapproved,
@@ -1205,7 +1206,7 @@ fn two_owner_directories_bind_and_release_independently() {
     let manifest = Fixture::manifest_of(&fixture.host);
     let peers = [PEERS[0]];
     let request = |volume| BindRequest {
-        volume: Some(volume),
+        device: Some(DeviceRequest::ebs(volume)),
         eni: Some(EniRequest {
             id: "eni-0bbbbbbbbbbbbbbbb",
             peers: &peers,
@@ -1297,7 +1298,7 @@ fn a_device_another_owner_records_refuses() {
     {
         use std::io::Write;
         let mut file = fs::File::create(mappings_path(&oversized)).unwrap();
-        file.write_all(b"format=3\n").unwrap();
+        file.write_all(b"format=4\n").unwrap();
         let line = format!("nvme.bdf={BDF}\n");
         let lines = usize::try_from(MAPPINGS_BYTES).unwrap() / line.len() + 1;
         for _ in 0..lines {
@@ -1324,7 +1325,7 @@ fn a_device_another_owner_records_refuses() {
     ];
     for (volume, eni, others, recorded) in cases {
         let refused = binder.bind(&BindRequest {
-            volume,
+            device: volume.map(DeviceRequest::ebs),
             eni,
             posture: ALLOWLISTED,
             wc: &manifest,
@@ -1340,7 +1341,7 @@ fn a_device_another_owner_records_refuses() {
         assert!(!mappings_path(&fixture.state_dir()).exists());
     }
     let refused = binder.bind(&BindRequest {
-        volume: Some(VOLUME),
+        device: Some(DeviceRequest::ebs(VOLUME)),
         eni: None,
         posture: ALLOWLISTED,
         wc: &manifest,
@@ -1451,7 +1452,7 @@ fn request<'r>(
     others: &'r [std::path::PathBuf],
 ) -> BindRequest<'r> {
     BindRequest {
-        volume: volume.then_some(VOLUME),
+        device: volume.then_some(DeviceRequest::ebs(VOLUME)),
         eni: eni.then_some(EniRequest {
             id: ENI,
             peers: &PEERS,
@@ -2460,7 +2461,7 @@ fn bind_eni_through(
 ) -> Result<Mappings, BindError> {
     let manifest = Fixture::manifest_of(&binder.host);
     binder.bind(&BindRequest {
-        volume: None,
+        device: None,
         eni: Some(EniRequest {
             id: ENI,
             peers: &PEERS,
@@ -2681,7 +2682,7 @@ fn the_eni_s_sole_metadata_address_must_be_on_its_device_and_subnet() {
         let manifest = Fixture::manifest_of(&binder.host);
         let refused = binder
             .bind(&BindRequest {
-                volume,
+                device: volume.map(DeviceRequest::ebs),
                 eni: Some(EniRequest {
                     id: ENI,
                     peers: &PEERS,
@@ -2742,7 +2743,7 @@ fn a_combined_bind_refused_by_the_eni_restores_the_controller() {
         }
         let manifest = Fixture::manifest_of(&binder.host);
         let refused = binder.bind(&BindRequest {
-            volume: Some(VOLUME),
+            device: Some(DeviceRequest::ebs(VOLUME)),
             eni: Some(EniRequest {
                 id: ENI,
                 peers: &PEERS,
@@ -2819,11 +2820,20 @@ pub(super) fn guest_binder(
 #[test]
 fn a_test_identity_binds_and_releases_the_controller_the_default_identity_refuses() {
     let fixture = guest_fixture();
-    assert_eq!(fixture.host.resolve(VOLUME), Err(IdentityError::NotEbs));
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::KindModel {
+            kind: DeviceKind::Ebs,
+            read: Some(GUEST.model.to_owned())
+        })
+    );
     let default = new_binder(&fixture);
     assert!(matches!(
         bind_volume(&default, VOLUME, ALLOWLISTED),
-        Err(BindError::Identity(IdentityError::NotEbs))
+        Err(BindError::Identity(IdentityError::KindModel {
+            kind: DeviceKind::Ebs,
+            ..
+        }))
     ));
     assert!(untouched(&default));
 
@@ -2872,20 +2882,35 @@ fn the_test_identity_refuses_a_wrong_model_pci_identity_or_serial() {
     let host = |fixture: &Fixture| fixture.host.clone().expecting(GUEST);
     let model = guest_fixture();
     model.file("sys/class/nvme/nvme1/model", "QEMU NVMe Ctrl 2\n");
-    assert_eq!(host(&model).resolve(VOLUME), Err(IdentityError::NotEbs));
+    assert_eq!(
+        host(&model).resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::KindModel {
+            kind: DeviceKind::Ebs,
+            read: Some("QEMU NVMe Ctrl 2".to_owned())
+        })
+    );
     let vendor = guest_fixture();
     vendor.file(&format!("sys/bus/pci/devices/{BDF}/vendor"), "0x1d0f\n");
-    assert_eq!(host(&vendor).resolve(VOLUME), Err(IdentityError::NotEbs));
+    assert_eq!(
+        host(&vendor).resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::KindPci {
+            kind: DeviceKind::Ebs,
+            read: Some((0x1d0f, GUEST.pci.1))
+        })
+    );
     let serial = guest_fixture();
     assert_eq!(
-        host(&serial).resolve("vol-0123456789abcdef1"),
+        host(&serial).resolve(&DeviceRequest::ebs("vol-0123456789abcdef1")),
         Err(IdentityError::NotFound)
     );
-    assert!(host(&serial).resolve(VOLUME).is_ok());
+    assert!(host(&serial).resolve(&DeviceRequest::ebs(VOLUME)).is_ok());
     let ebs = Fixture::new(4096);
     assert_eq!(
-        host(&ebs).resolve(VOLUME),
-        Err(IdentityError::NotEbs),
+        host(&ebs).resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::KindModel {
+            kind: DeviceKind::Ebs,
+            read: Some(ControllerIdentity::EBS.model.to_owned())
+        }),
         "the test identity replaces the EBS identity"
     );
 }

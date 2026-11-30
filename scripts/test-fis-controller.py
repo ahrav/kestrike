@@ -536,7 +536,7 @@ class Controller(unittest.TestCase):
         for name, text in (("aws", AWS), ("lane", LANE)):
             (self.state / name).write_text(text)
             (self.state / name).chmod(0o755)
-        (self.state / "mappings").write_text(f"format=3\nnvme.volume={VOLUME}\nnvme.bdf={BDF}\n")
+        (self.state / "mappings").write_text(f"format=4\nnvme.volume={VOLUME}\nnvme.bdf={BDF}\n")
         # The cases run under the hardware manifest with each platform row supported under a complete envelope. The
         # fake lane records a host inside that envelope, so a judge-valid receipt credits here.
         lane = lane_module()
@@ -658,7 +658,7 @@ class Controller(unittest.TestCase):
                 self.assertFalse((self.state / "lane-ran").exists(), "the case never started")
 
     def test_a_credited_lane_receipt_holds_only_when_the_judge_validates_it_under_the_launched_identity(self):
-        mappings = {"path": str(self.state / "mappings"), "sha256": "0" * 64, "format": "3"}
+        mappings = {"path": str(self.state / "mappings"), "sha256": "0" * 64, "format": "4"}
         cases = {
             "a credited flag beside a lacking witness": ({"case": {"witness_counts": {}}}, "lacks witnesses"),
             "a credited flag beside a failed exit": ({"case": {"exit": 101}}, "exited 101"),
@@ -729,7 +729,7 @@ class Controller(unittest.TestCase):
         mappings = self.state / "mappings"
         facts = lane_module().mappings_facts({"KESTRIKE_MAPPINGS": str(mappings)})
         self.assertEqual((facts["path"], facts["sha256"], facts["format"]),
-                         (str(mappings), hashlib.sha256(mappings.read_bytes()).hexdigest(), "3"))
+                         (str(mappings), hashlib.sha256(mappings.read_bytes()).hexdigest(), "4"))
         self.assertEqual(json.loads(Path(section["lane_receipt"]).read_text())["hardware"]["cases"][0]["mappings"], facts)
         self.assertEqual(section["first_timeout"]["name"], "timeout")
         self.assertGreater(section["first_timeout"]["ordinal"], section["effect_window"]["start_ordinal"])
@@ -3980,7 +3980,7 @@ class Controller(unittest.TestCase):
         bases = {"single": ("fis-read-latency", volume(), "single-attachment"),
                  "multi-attach-one": ("fis-read-latency-multi-attach", self.multi_attach(), "Multi-Attach")}
         elsewhere = self.state / "mappings-elsewhere"
-        elsewhere.write_text("format=3\nnvme.volume=vol-other\n")
+        elsewhere.write_text("format=4\nnvme.volume=vol-other\n")
         # The check runs at every poll of a readiness wait, so each call closes the mappings file it opened.
         descriptors = len(os.listdir("/proc/self/fd"))
         for mode, (profile, base, kind) in bases.items():
@@ -4209,7 +4209,7 @@ class Controller(unittest.TestCase):
                 self.assertIn(reason, section["first_failure"])
                 self.assertIn("case_exit", section, "cleanup ended the case and recorded it")
                 self.assertNotIn("fis create-experiment-template", self.calls(), "nothing was injected")
-                (self.state / "mappings").write_text(f"format=3\nnvme.volume={VOLUME}\n")
+                (self.state / "mappings").write_text(f"format=4\nnvme.volume={VOLUME}\n")
 
     def test_a_failed_or_partial_fault_still_confirms_the_volume_s_restoration(self):
         """An experiment that ends failed, or whose action failed, may still be lifting a partial fault; the
