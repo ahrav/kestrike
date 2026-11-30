@@ -366,9 +366,10 @@ The tool `fis-controller` and its cases start Python in these places, each for o
 - The judge child: `judge` in `crates/kestrike-tools/src/fis_controller/judge.rs` starts one `python3`,
   found on `PATH`, that asks `scripts/hardware-lane.py` whether a lane receipt holds.
 - The process cases' readiness lines: the three cases of
-  `crates/kestrike-tools/tests/fis_controller/judged.rs` start the host's `python3` for the judge child and
-  run the readiness judge's lines with `python3 -I -c` over `scripts/readiness.py` and
-  `scripts/hardware-lane.py`.
+  `crates/kestrike-tools/tests/fis_controller/judged.rs` start the host's `python3` for the judge child, and
+  two of them, `an_episode_with_its_timeout_restoration_and_credited_case_holds` and
+  `an_inconclusive_episode_rewritten_to_held_earns_no_readiness_credit`, also run the readiness judge's
+  lines with `python3 -I -c` over `scripts/readiness.py` and `scripts/hardware-lane.py`.
 - The supervisor's vectors for the lane: `argv` in `crates/campaign-supervisor/src/hardware/controller.rs`
   starts `python3` with the lane for a sweep and a fleet, and the episode's `--lane` word is
   `python3 '<lane>'`, which `quoted_lane` in `crates/campaign-supervisor/src/hardware/target.rs` writes.
