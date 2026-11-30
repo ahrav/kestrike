@@ -65,6 +65,13 @@ impl PhaseName {
         matches!(self, PhaseName::Restart | PhaseName::Refill)
     }
 
+    fn answers_misses(self) -> bool {
+        matches!(
+            self,
+            PhaseName::Steady | PhaseName::Saturation | PhaseName::Restart
+        )
+    }
+
     fn closed_loop(self) -> bool {
         matches!(
             self,
@@ -114,6 +121,7 @@ pub enum Problem {
     NoLineFeed,
     Space,
     LongLine,
+    FillPhaseGet,
 }
 
 impl Problem {
@@ -163,7 +171,7 @@ impl fmt::Display for Refusal {
             Problem::UnansweredFill => {
                 write!(
                     f,
-                    "is a fill with no earlier miss of its key and intended_us"
+                    "is a fill with no miss of its key and intended_us in its phase that ended by its start_us"
                 )
             }
             Problem::BeforePrevious => {
@@ -174,6 +182,7 @@ impl fmt::Display for Refusal {
             Problem::NoLineFeed => write!(f, "ends with no line feed"),
             Problem::Space => write!(f, "holds white space around its value"),
             Problem::LongLine => write!(f, "is longer than {LINE_MAX_BYTES} bytes"),
+            Problem::FillPhaseGet => write!(f, "holds a get in load or refill, which hold fills"),
         }
     }
 }
@@ -278,9 +287,12 @@ impl Samples {
                     if row.intended_us < phase.command_us.unwrap_or(phase.begin_us) {
                         return Err(refuse(Problem::EarlyIntent));
                     }
-                    let answers = row.op == Op::Fill && phase.name == PhaseName::Saturation;
+                    let answers = row.op == Op::Fill && phase.name.answers_misses();
                     if phase.name.closed_loop() && !answers && row.intended_us != row.start_us {
                         return Err(refuse(Problem::LateStart));
+                    }
+                    if row.op == Op::Get && !phase.name.answers_misses() {
+                        return Err(refuse(Problem::FillPhaseGet));
                     }
                     current.phase.rows.push(row);
                 }
@@ -359,11 +371,12 @@ enum PhaseLine {
 /// `intended_us` and `end_us <= fill.start_us`. `unanswered_fill` returns the row index of the
 /// first violation.
 fn unanswered_fill(phase: &Phase) -> Option<usize> {
-    if matches!(phase.name, PhaseName::Load | PhaseName::Refill) {
+    if !phase.name.answers_misses() || phase.rows.iter().all(|row| row.op != Op::Fill) {
         return None;
     }
-    let mut misses: HashMap<(u64, u64), u64> = HashMap::new();
     let answered = |row: &&Row| row.op == Op::Get && row.outcome == Outcome::Miss;
+    let mut misses: HashMap<(u64, u64), u64> =
+        HashMap::with_capacity(phase.rows.iter().filter(answered).count());
     for row in phase.rows.iter().filter(answered) {
         let ended = misses
             .entry((row.key, row.intended_us))
@@ -380,12 +393,11 @@ fn unanswered_fill(phase: &Phase) -> Option<usize> {
 
 fn value(line: &[u8], number: usize) -> Result<Value, Refusal> {
     let refuse = |problem: Problem| problem.at(number);
-    if line.strip_suffix(b"\n").unwrap_or(line).len() > LINE_MAX_BYTES {
+    let ended = line.strip_suffix(b"\n");
+    if ended.unwrap_or(line).len() > LINE_MAX_BYTES {
         return Err(refuse(Problem::LongLine));
     }
-    let body = line
-        .strip_suffix(b"\n")
-        .ok_or(refuse(Problem::NoLineFeed))?;
+    let body = ended.ok_or(refuse(Problem::NoLineFeed))?;
     if body.trim_ascii() != body {
         return Err(refuse(Problem::Space));
     }
@@ -472,7 +484,7 @@ fn row(items: &[Value]) -> Option<Row> {
         end_us: integer(end)?,
         op,
         key: integer(key)?,
-        bytes: integer(bytes)?,
+        bytes: integer(bytes).filter(|&bytes| bytes > 0)?,
         outcome,
     })
 }

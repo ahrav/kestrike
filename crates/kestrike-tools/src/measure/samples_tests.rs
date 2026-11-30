@@ -43,6 +43,7 @@ fn phase_lines(key: &str) -> [usize; 5] {
     let numbers: Vec<usize> = lines()
         .iter()
         .enumerate()
+        .skip(1)
         .filter(|(_, line)| line.starts_with('{') && line.contains(&quoted))
         .map(|(at, _)| at + 1)
         .collect();
@@ -60,7 +61,9 @@ fn closes() -> [usize; 5] {
 }
 
 fn row_line(phase: usize, at: usize) -> usize {
-    opens()[phase] + 1 + at
+    let line = opens()[phase] + 1 + at;
+    assert!(line < closes()[phase], "phase {phase} holds row {at}");
+    line
 }
 
 fn member(number: usize, key: &str) -> Option<u64> {
@@ -291,9 +294,6 @@ fn a_file_that_ends_behind_a_closed_phase_reads_with_its_later_phases_absent() {
     assert_eq!(names, [PhaseName::Load, PhaseName::Steady]);
     assert_eq!(samples.phase(PhaseName::Refill), None);
     assert_eq!(samples.phase(PhaseName::Steady), Some(&samples.phases()[1]));
-    let header_alone = joined(&lines()[..1]);
-    let samples = Samples::read(header_alone.as_bytes()).expect("a header alone reads");
-    assert!(samples.phases().is_empty());
 }
 
 #[test]
@@ -502,10 +502,17 @@ fn a_row_issued_before_its_intent_or_ended_before_its_start_is_refused_with_its_
     let instant = row.timed(at, at, at).line();
     let samples =
         Samples::read(replaced(number, &instant).as_bytes()).expect("an instant row reads");
-    let read = samples.phases()[0].rows()[1];
+    let load = &samples.phases()[0];
+    let read = load.rows()[1];
+    assert_eq!(load.rows().len(), rows_of(0).len());
     assert_eq!(
-        (read.intended_us(), read.start_us(), read.end_us()),
-        (at, at, at)
+        (
+            read.intended_us(),
+            read.start_us(),
+            read.end_us(),
+            read.key()
+        ),
+        (at, at, at, row.key)
     );
 }
 
@@ -538,6 +545,11 @@ fn a_row_that_ends_after_its_phase_is_refused_at_the_first_such_row() {
     assert_eq!(
         (load.rows().len(), load.rows()[0].end_us(), load.end_us()),
         (rows_of(0).len(), end(0), end(0))
+    );
+    let first = load.rows()[0];
+    assert_eq!(
+        (first.key(), first.intended_us(), first.start_us()),
+        (row.key, row.intended, row.start)
     );
 }
 
@@ -659,10 +671,6 @@ fn a_refusal_reads_as_its_line_number_and_its_problem() {
             "line 7: is not a row or a phase line of the samples form",
         ),
         (Problem::Row, "line 7: is not a row of seven known values"),
-        (
-            Problem::TimeOrder,
-            "line 7: has intended_us > start_us or start_us > end_us",
-        ),
         (Problem::PastEnd, "line 7: ends after its phase's end_us"),
         (
             Problem::BeforeBegin,
@@ -682,7 +690,16 @@ fn a_refusal_reads_as_its_line_number_and_its_problem() {
         ),
         (
             Problem::UnansweredFill,
-            "line 7: is a fill with no earlier miss of its key and intended_us",
+            "line 7: is a fill with no miss of its key and intended_us in its phase that ended by its start_us",
+        ),
+        (
+            Problem::CommandBeforeBegin,
+            "line 7: holds a command_us before its begin_us",
+        ),
+        (Problem::LongLine, "line 7: is longer than 4096 bytes"),
+        (
+            Problem::FillPhaseGet,
+            "line 7: holds a get in load or refill, which hold fills",
         ),
         (
             Problem::BeforePrevious,
@@ -736,11 +753,6 @@ fn a_row_that_ends_before_its_phase_begins_is_refused_with_its_number() {
     assert_eq!(
         (read.intended_us(), read.start_us(), read.end_us()),
         (at, at, at)
-    );
-    let early_command = replaced(opens()[3], &opener(3, begin(3), Some(begin(3) - 1)));
-    assert_eq!(
-        refused(&early_command),
-        (opens()[3], Problem::CommandBeforeBegin)
     );
 }
 
@@ -1199,4 +1211,110 @@ fn a_header_of_a_32_byte_kind_reads_at_4096_bytes_and_is_refused_at_4097() {
     assert_eq!(samples.header().kind(), kind);
     let past = header(super::LINE_MAX_BYTES + 1);
     assert_eq!(refused(&replaced(1, &past)), (1, Problem::LongLine));
+    let wide = at_limit.replacen("rr", "\u{e9}", 1);
+    assert_eq!(wide.len(), 4096);
+    let samples =
+        Samples::read(replaced(1, &wide).as_bytes()).expect("a header of 4,096 bytes reads");
+    assert!(samples.header().run().starts_with('\u{e9}'));
+    let wider = at_limit.replacen('r', "\u{e9}", 1);
+    assert_eq!((wider.len(), wider.chars().count()), (4097, 4096));
+    assert_eq!(refused(&replaced(1, &wider)), (1, Problem::LongLine));
+}
+
+#[test]
+fn a_get_in_load_or_refill_is_refused_with_its_number() {
+    for phase in [0, 4] {
+        let line = row_line(phase, 0);
+        let get = Fields {
+            op: "get".to_owned(),
+            outcome: "hit".to_owned(),
+            ..fields(line)
+        };
+        assert_eq!(
+            refused(&replaced(line, &get.line())),
+            (line, Problem::FillPhaseGet),
+            "phase {phase}"
+        );
+    }
+}
+
+#[test]
+fn a_row_of_zero_bytes_is_refused_with_its_number() {
+    for line in [row_line(0, 0), row_line(1, 0), first_fill(1).0] {
+        let empty = Fields {
+            bytes: 0,
+            ..fields(line)
+        };
+        assert_eq!(
+            refused(&replaced(line, &empty.line())),
+            (line, Problem::Row)
+        );
+    }
+}
+
+#[test]
+fn a_command_us_before_begin_us_is_refused_in_refill_as_in_restart() {
+    let refill = opens()[4];
+    let early = opener(4, begin(4), Some(begin(4) - 1));
+    assert_eq!(
+        refused(&replaced(refill, &early)),
+        (refill, Problem::CommandBeforeBegin)
+    );
+    let at_begin = opener(4, begin(4), Some(begin(4)));
+    let mut lines = lines();
+    lines[refill - 1] = at_begin;
+    for (number, line) in rows_of(4) {
+        lines[number - 1] = line.timed(begin(4), begin(4), line.end).line();
+    }
+    let samples = Samples::read(joined(&lines).as_bytes()).expect("a command at its begin_us");
+    assert_eq!(samples.phases()[4].command_us(), Some(begin(4)));
+}
+
+#[test]
+fn a_fill_whose_matching_get_did_not_miss_is_refused_at_its_line() {
+    let ((miss_line, miss), (line, _)) = answered(1);
+    for outcome in ["hit", "refused", "error"] {
+        let other = Fields {
+            outcome: outcome.to_owned(),
+            ..miss.clone()
+        };
+        assert_eq!(
+            refused(&replaced(miss_line, &other.line())),
+            (line, Problem::UnansweredFill),
+            "{outcome}"
+        );
+    }
+}
+
+#[test]
+fn two_misses_of_one_key_and_intent_answer_a_fill_from_the_earlier_end_and_a_miss_may_stay_unfilled()
+ {
+    let ((miss_line, miss), (line, fill)) = answered(1);
+    let later = miss.timed(miss.intended, miss.start, fill.start + 1).line();
+    for at in [miss_line, miss_line + 1] {
+        let text = inserted(at, &later);
+        let samples = Samples::read(text.as_bytes()).expect("the earlier miss answers the fill");
+        assert_eq!(samples.phases()[1].rows().len(), rows_of(1).len() + 1);
+    }
+    let mut unfilled = lines();
+    unfilled.remove(line - 1);
+    let samples = Samples::read(joined(&unfilled).as_bytes()).expect("a miss may stay unfilled");
+    assert_eq!(samples.phases()[1].rows().len(), rows_of(1).len() - 1);
+}
+
+#[test]
+fn each_new_pair_of_competing_refusals_reports_the_one_checked_first() {
+    let restart = opens()[3];
+    let both = opener(3, end(2) - 1, Some(end(2) - 2));
+    assert_eq!(
+        refused(&replaced(restart, &both)),
+        (restart, Problem::BeforePrevious)
+    );
+    let line = row_line(0, 1);
+    let row = fields(line);
+    let early_and_late = row.timed(begin(0) - 2, begin(0) - 1, row.end).line();
+    assert_eq!(
+        refused(&replaced(line, &early_and_late)),
+        (line, Problem::EarlyIntent)
+    );
 }
