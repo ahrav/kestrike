@@ -957,7 +957,7 @@ fn committed_traces_replay() {
 #[test]
 #[ignore = "generated binder traces; the quint lane runs it with Quint on PATH"]
 fn generated_traces_replay() {
-    let out = crate::scratch::own_dir(&std::env::temp_dir(), "binder-replay", 0o777);
+    let out = crate::scratch::own_dir(&std::env::temp_dir(), "binder-replay", 0o700);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let status = std::process::Command::new("python3")
         .arg(root.join("quint/binder_check.py"))

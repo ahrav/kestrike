@@ -830,7 +830,7 @@ fn the_guest_campaign_requires_each_namespace_tool() {
     }
     use std::os::unix::fs::PermissionsExt;
     let tools = ["ip", "unshare", "mount", "umount"];
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "guest-tools", 0o777);
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "guest-tools", 0o700);
     for missing in tools {
         for tool in tools {
             let path = dir.join(tool);
@@ -896,7 +896,7 @@ struct Namespace {
 
 impl Namespace {
     fn enter() -> Self {
-        let sys = crate::scratch::own_dir(&std::env::temp_dir(), "bind-namespace-sys", 0o777);
+        let sys = crate::scratch::own_dir(&std::env::temp_dir(), "bind-namespace-sys", 0o700);
         run("mount", &["-t", "sysfs", "sysfs", sys.to_str().unwrap()]);
         assert!(
             sys.join("class/net/lo").exists(),
