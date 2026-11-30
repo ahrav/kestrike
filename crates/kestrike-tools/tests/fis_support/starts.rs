@@ -104,6 +104,10 @@ impl Starts {
                 .iter()
                 .any(|(later, _)| later == name)
         };
+        let given = |at: usize, name: &OsString| {
+            launch.base[..at].iter().any(|(earlier, _)| earlier == name)
+                || launch.environment.iter().any(|(added, _)| added == name)
+        };
         if launch.words.is_empty()
             || launch.words.iter().any(nul)
             || launch
@@ -111,9 +115,15 @@ impl Starts {
                 .iter()
                 .enumerate()
                 .any(|(at, (name, value))| !replaced(at, name) && (nul(name) || nul(value)))
+            || launch
+                .base
+                .iter()
+                .enumerate()
+                .any(|(at, (name, value))| !given(at, name) && (nul(name) || nul(value)))
         {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
         }
+        kestrike_tools::environ::check(launch.base)?;
         kestrike_tools::environ::check(launch.environment)?;
         if launch.words[0].is_empty() {
             return Err(io::Error::from_raw_os_error(libc::ENOENT));

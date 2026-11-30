@@ -510,6 +510,24 @@ fn a_symlink_planted_under_the_receipt_s_name_is_refused_rather_than_followed() 
 
 #[ignore = "a process case of the FIS controller; run it with --ignored"]
 #[test]
+fn a_symlink_planted_under_the_observer_log_s_name_is_refused_before_the_spawn() {
+    let mut fixture = Fixture::new("observer-link");
+    let target = fixture.at("elsewhere-log");
+    fs::write(&target, "kept\n").expect("the target is written");
+    fs::create_dir(fixture.at("observer")).expect("the observer directory is made");
+    std::os::unix::fs::symlink(&target, fixture.at("observer/e1.jsonl"))
+        .expect("the link is planted");
+    let ran = fixture.run_episode(Run {
+        keep_observer: true,
+        ..Run::default()
+    });
+    rejected(&fixture, &ran, "observer log");
+    assert!(ran.out().contains("is a symlink"), "{}", ran.out());
+    assert_eq!(fs::read_to_string(&target).expect("reads"), "kept\n");
+}
+
+#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[test]
 fn a_campaign_naming_no_profile_under_a_contract_is_rejected_rather_than_green() {
     let mut fixture = Fixture::new("campaign-none");
     let ran = fixture.run_episode(Run {
@@ -873,7 +891,7 @@ fn the_campaign_budget_counts_every_bounded_phase() {
     let (custody, operator, aws) = (
         fixture.at("custody"),
         fixture.at("operator.json"),
-        fixture.aws.clone(),
+        fixture.aws_word(),
     );
     let ran = fixture.run_own(&[
         "campaign",
@@ -886,7 +904,7 @@ fn the_campaign_budget_counts_every_bounded_phase() {
         "--budget-seconds",
         "6000",
         "--aws",
-        aws.to_str().expect("UTF-8"),
+        &aws,
     ]);
     assert_eq!(ran.code, Some(2), "{}", ran.out());
     let profiles = crate::fis_support::profiles();
@@ -982,7 +1000,7 @@ fn an_operator_document_that_is_not_an_object_is_rejected_before_any_call() {
         let (custody, operator, aws) = (
             fixture.at("custody"),
             fixture.at("operator.json"),
-            fixture.aws.clone(),
+            fixture.aws_word(),
         );
         let ran = fixture.run_own(&[
             "episode",
@@ -993,7 +1011,7 @@ fn an_operator_document_that_is_not_an_object_is_rejected_before_any_call() {
             "--operator",
             operator.to_str().expect("UTF-8"),
             "--aws",
-            aws.to_str().expect("UTF-8"),
+            &aws,
         ]);
         assert_eq!(ran.code, Some(2), "{text}: {}", ran.out());
         assert!(
@@ -1026,10 +1044,7 @@ fn a_campaign_past_its_budget_or_naming_an_undeclared_profile_is_rejected() {
             .iter()
             .map(|name| fixture.at(name).to_str().expect("UTF-8").to_owned())
             .collect();
-        let (lane, aws) = (
-            fixture.lane.to_str().expect("UTF-8").to_owned(),
-            fixture.aws.to_str().expect("UTF-8").to_owned(),
-        );
+        let (lane, aws) = (fixture.lane_word(), fixture.aws_word());
         let ran = fixture.run_own(&[
             "campaign",
             "--custody",
@@ -1067,7 +1082,9 @@ fn without_aws(fixture: &mut Fixture, path: &std::path::Path) -> Ran {
         .position(|word| word == "--aws")
         .expect("the words name --aws");
     argv.drain(at..at + 2);
-    let environ = fixture.environ(&[("PATH", Some(path.as_os_str().to_owned()))]);
+    let entry = std::env::join_paths([path])
+        .unwrap_or_else(|error| panic!("{} is no PATH entry: {error}", path.display()));
+    let environ = fixture.environ(&[("PATH", Some(entry))]);
     fixture.finish(
         fixture
             .start(&argv, &environ)
@@ -1131,7 +1148,13 @@ fn signalled_at_the_describe(
     fixture.write_operator();
     let argv = fixture.argv(&Run::default(), &manifest);
     let environ = fixture.environ(&[]);
+    fixture.program = Some(vec![
+        OsString::from("/usr/bin/env"),
+        OsString::from("--default-signal=HUP"),
+        fixture.controller.clone().into_os_string(),
+    ]);
     let running = fixture.start(&argv, &environ);
+    fixture.program = None;
     let begun = std::time::Instant::now();
     while !fixture
         .calls()

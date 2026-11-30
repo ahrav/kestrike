@@ -145,25 +145,48 @@ impl Running {
 
     pub(crate) fn wait(mut self, limit: Duration) -> (ExitStatus, String, String) {
         let begun = Instant::now();
-        let status = loop {
-            if self.stdout.is_finished()
-                && self.stderr.is_finished()
-                && let Some(status) = self.child.try_wait().expect("the child is waited for")
-            {
-                break status;
-            }
-            if begun.elapsed() > limit {
-                let group = -libc::pid_t::try_from(self.child.id()).expect("a process id fits");
-                // SAFETY: The caller must ensure the child leads its own process group.
-                let killed = unsafe { libc::kill(group, libc::SIGKILL) };
-                let reaped = self.child.wait();
-                panic!(
-                    "{} ran past {limit:?}; kill {killed}, wait {reaped:?}",
-                    self.shown
+        let group = -libc::pid_t::try_from(self.child.id()).expect("a process id fits");
+        let mut stopped = false;
+        let ended = |id: u32| {
+            // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone; with
+            // `WNOHANG` it leaves the process id 0 there while the child runs, and `WNOWAIT` leaves
+            // the child waitable for `Child::wait`.
+            unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                let found = libc::waitid(
+                    libc::P_PID,
+                    id,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
                 );
+                assert_eq!(found, 0, "{}", std::io::Error::last_os_error());
+                info.si_pid() != 0
+            }
+        };
+        loop {
+            let over = begun.elapsed() > limit;
+            if !stopped && (over || ended(self.child.id())) {
+                // SAFETY: `kill` takes both integer arguments by value.
+                let killed = unsafe { libc::kill(group, libc::SIGKILL) };
+                stopped = true;
+                if over {
+                    let reaped = self.child.wait();
+                    panic!(
+                        "{} ran past {limit:?}; kill {killed}, wait {reaped:?}",
+                        self.shown
+                    );
+                }
+            }
+            if stopped && self.stdout.is_finished() && self.stderr.is_finished() {
+                break;
+            }
+            if over {
+                let reaped = self.child.wait();
+                panic!("{} ran past {limit:?}; wait {reaped:?}", self.shown);
             }
             thread::sleep(Duration::from_millis(10));
-        };
+        }
+        let status = self.child.wait().expect("the child is reaped");
         let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
         (
             status,
@@ -183,6 +206,7 @@ impl Running {
 
 pub(crate) fn spawn(mut command: Command) -> Running {
     let shown = format!("{:?}", command.get_program());
+    crate::restart::waitable().unwrap_or_else(|reason| panic!("{shown} is not started: {reason}"));
     let mut child = command
         .process_group(0)
         .stdin(Stdio::null())
@@ -221,6 +245,11 @@ pub(crate) struct Fixture {
     pub(crate) stand_in_python: bool,
     pub(crate) program: Option<Vec<OsString>>,
     host_custody_existed: bool,
+}
+
+fn shell_word(path: &Path) -> String {
+    let word = Text::from_os(path.as_os_str());
+    kestrike_tools::shell::join([&word]).to_string()
 }
 
 fn made(path: &Path) {
@@ -288,6 +317,14 @@ impl Fixture {
         fixture
     }
 
+    pub(crate) fn aws_word(&self) -> String {
+        shell_word(&self.aws)
+    }
+
+    pub(crate) fn lane_word(&self) -> String {
+        shell_word(&self.lane)
+    }
+
     pub(crate) fn at(&self, name: &str) -> PathBuf {
         self.state.join(name)
     }
@@ -330,12 +367,10 @@ impl Fixture {
         if !self.stand_in_python {
             return host;
         }
-        let mut path = self.bin.clone().into_os_string();
-        if !host.is_empty() {
-            path.push(":");
-            path.push(host);
-        }
-        path
+        let mut entries = vec![self.bin.clone()];
+        entries.extend(std::env::split_paths(&host).filter(|_| !host.is_empty()));
+        std::env::join_paths(entries)
+            .unwrap_or_else(|error| panic!("{} is no PATH entry: {error}", self.bin.display()))
     }
 
     pub(crate) fn environ(
@@ -402,9 +437,9 @@ impl Fixture {
             "--episode".into(),
             OsString::from(run.episode.clone().unwrap_or_else(|| "e1".to_owned())),
             "--aws".into(),
-            self.aws.clone().into_os_string(),
+            self.aws_word().into(),
             "--lane".into(),
-            self.lane.clone().into_os_string(),
+            self.lane_word().into(),
             "--poll".into(),
             "0.05".into(),
             "--manifest".into(),
@@ -495,18 +530,24 @@ impl Fixture {
         }
     }
 
-    pub(crate) fn logged(&self, name: &str) -> Vec<String> {
-        match fs::read_to_string(self.at(name)) {
-            Ok(text) => text.split_whitespace().map(str::to_owned).collect(),
-            Err(_) => Vec::new(),
+    fn log(&self, name: &str) -> String {
+        let path = self.at(name);
+        match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => panic!("{}: {error}", path.display()),
         }
     }
 
+    pub(crate) fn logged(&self, name: &str) -> Vec<String> {
+        self.log(name)
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect()
+    }
+
     pub(crate) fn calls(&self) -> Vec<String> {
-        match fs::read_to_string(self.at("calls.log")) {
-            Ok(text) => text.lines().map(str::to_owned).collect(),
-            Err(_) => Vec::new(),
-        }
+        self.log("calls.log").lines().map(str::to_owned).collect()
     }
 
     pub(crate) fn clear_calls(&self) {
@@ -522,10 +563,8 @@ impl Fixture {
     }
 
     pub(crate) fn undocumented(&self) -> Vec<String> {
-        let Ok(text) = fs::read_to_string(self.at("requests.log")) else {
-            return Vec::new();
-        };
-        text.lines()
+        self.log("requests.log")
+            .lines()
             .filter(|request| !documented(request))
             .map(str::to_owned)
             .collect()

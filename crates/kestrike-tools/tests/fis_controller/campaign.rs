@@ -113,7 +113,21 @@ fn a_campaign_with_no_signal_between_its_episodes_runs_the_next_profile() {
         "{out}{}",
         ran.err
     );
-    assert!(out.contains("\nfis-pause: "), "the next profile ran: {out}");
+    assert!(
+        out.contains("\nfis-pause: INCONCLUSIVE: the controller failed: FileNotFoundError: "),
+        "the next profile ran to its case's start, which the one queued case cannot serve: {out}"
+    );
+    assert!(out.ends_with("; 5 unrun\n"), "{out}");
+    assert_eq!(ran.code, 1, "{out}{}", ran.err);
+    assert_eq!(
+        ran.calls
+            .iter()
+            .filter(|call| *call == "ec2 describe-volumes")
+            .count(),
+        4,
+        "the next profile described its targets: {:?}",
+        ran.calls
+    );
     assert!(!out.contains("the campaign was interrupted"), "{out}");
     assert_eq!(delivered.stored(), None);
 }

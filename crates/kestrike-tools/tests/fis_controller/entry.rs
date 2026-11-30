@@ -40,6 +40,7 @@ fn each_row_of_the_rejection_table_is_rejected_input_from_the_entry() {
     let fixture = Fixture::new("entry-table");
     let environ = fixture.environ(&[]);
     for row in REJECTIONS {
+        let _ = fs::remove_dir_all(fixture.at("custody"));
         let inputs = Inputs::changed(row.changes);
         let args = table_args(&fixture, &inputs);
         let entered = enter(&args, &environ);
@@ -73,11 +74,14 @@ fn each_row_of_the_rejection_table_gives_the_script_s_streams_and_code() {
     let environ = fixture.environ(&[]);
     let mut differences = Vec::new();
     for row in REJECTIONS {
+        let _ = fs::remove_dir_all(fixture.at("custody"));
         let inputs = Inputs::changed(row.changes);
         let args = table_args(&fixture, &inputs);
         let entered = enter(&args, &environ);
+        let _ = fs::remove_dir_all(fixture.at("custody"));
         let scripted = script(&mut fixture, &args, &environ);
         let same = entered.code == scripted.code
+            && entered.err.is_empty() == scripted.err.is_empty()
             && entered.out == scripted.out
             && entered.error_line() == scripted.error_line();
         if !same {
@@ -578,7 +582,10 @@ fn an_aws_command_that_does_not_split_fails_the_controller_at_its_first_call() {
         &kestrike_tools::json::Value::String(Text::from("CONTROLLER_LOST"))
     );
     assert_eq!(fixture.calls(), Vec::<String>::new());
-    assert!(!fixture.at("artifacts/fis-e1.case.log").exists(), "no case started");
+    assert!(
+        !fixture.at("artifacts/fis-e1.case.log").exists(),
+        "no case started"
+    );
     let mut inputs = Inputs::base();
     if let kestrike_tools::json::Value::Object(operator) = &mut inputs.operator {
         operator.insert("volumes", kestrike_tools::json::Value::Array(Vec::new()));
@@ -588,4 +595,23 @@ fn an_aws_command_that_does_not_split_fails_the_controller_at_its_first_call() {
     let entered = enter(&args, &environ);
     assert!(!entered.out.contains("No closing quotation"), "{entered:?}");
     assert!(entered.out.contains("empty target list"), "{entered:?}");
+}
+
+#[test]
+fn the_stand_ins_named_to_aws_and_lane_split_back_to_their_whole_paths() {
+    let fixture = Fixture::new("o'b space");
+    for (word, path) in [
+        (fixture.aws_word(), &fixture.aws),
+        (fixture.lane_word(), &fixture.lane),
+    ] {
+        let split = kestrike_tools::shell::split(&Text::from(word.as_str())).expect("it splits");
+        assert_eq!(split, [Text::from_os(path.as_os_str())], "{word}");
+    }
+    let args = table_args(&fixture, &Inputs::base());
+    let named = |option: &str| {
+        let at = args.iter().position(|arg| arg == option).expect("named");
+        args[at + 1].clone()
+    };
+    assert_eq!(named("--aws"), OsString::from(fixture.aws_word()));
+    assert_eq!(named("--lane"), OsString::from(fixture.lane_word()));
 }

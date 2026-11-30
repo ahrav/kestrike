@@ -1,8 +1,6 @@
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-
-use kestrike_tools::json;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 use super::Inputs;
 use super::entered::table_args;
@@ -129,7 +127,7 @@ fn receipt_link(fixture: &Fixture) -> Arranged {
     (base(fixture), fixture.environ(&[]))
 }
 
-pub(crate) const ENTRY_REJECTIONS: [EntryRow; 11] = [
+pub(crate) const ENTRY_REJECTIONS: [EntryRow; 12] = [
     EntryRow {
         case: "a torn hardware manifest",
         line: 1839,
@@ -209,20 +207,20 @@ pub(crate) const ENTRY_REJECTIONS: [EntryRow; 11] = [
         out: "rejected input: Rejected: the observer log <d>/observer/e1.jsonl is a symlink\n",
         entry: None,
     },
+    EntryRow {
+        case: "a link at the receipt's name",
+        line: 384,
+        arrange: receipt_link,
+        out: "rejected input: Rejected: the receipt path <d>/artifacts/fis-fis-read-latency-e1.json is a symlink\n",
+        entry: None,
+    },
 ];
 
-pub(crate) const RECEIPT_LINK: EntryRow = EntryRow {
-    case: "a link at the receipt's name",
-    line: 384,
-    arrange: receipt_link,
-    out: "rejected input: Rejected: the receipt path <d>/artifacts/fis-fis-read-latency-e1.json is a symlink\n",
-    entry: None,
-};
-
 pub(crate) fn rows() -> Vec<&'static EntryRow> {
+    let root = fs::metadata("/proc/self").is_ok_and(|status| status.uid() == 0);
     ENTRY_REJECTIONS
         .iter()
-        .chain(std::iter::once(&RECEIPT_LINK))
+        .filter(|row| !(root && row.case == "a custody directory of mode 0500"))
         .collect()
 }
 
@@ -231,5 +229,4 @@ pub(crate) fn unlocked(fixture: &Fixture) {
     if custody.exists() {
         fs::set_permissions(&custody, fs::Permissions::from_mode(0o700)).expect("the mode is set");
     }
-    let _ = json::line;
 }
