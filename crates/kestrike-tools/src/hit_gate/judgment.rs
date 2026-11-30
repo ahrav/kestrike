@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::admission::Admitted;
+use super::binding::{got, object};
 use super::cell::{member, section};
 use super::statistics::{fault, gathered, grow, room, shown};
 use super::{
@@ -13,8 +14,6 @@ use super::{
 use crate::json::{self, Integer, Object, Value};
 use crate::python;
 use crate::text::{Text, text};
-
-static NULL: Value = Value::Null;
 
 type Cell = (Text, Text, u64);
 
@@ -131,7 +130,11 @@ fn unformatted(field: &Text) -> &'static str {
     let ends = |code: &u32| matches!(char::from_u32(*code), Some('!' | ':' | '.' | '['));
     let name = Text::from_code_points(field.code_points().take_while(|code| !ends(code)))
         .expect("the code points of a text");
-    if name.code_points().all(|code| (0x30..=0x39).contains(&code)) {
+    let decimal = |code: u32| {
+        char::from_u32(code).and_then(python::digit_value).is_some()
+            && !python::is_later_digit(code)
+    };
+    if name.code_points().all(decimal) {
         return "a positional field";
     }
     if !RUN_FIELDS.iter().any(|known| name == *known) {
@@ -157,31 +160,26 @@ fn closed_field(codes: &mut impl Iterator<Item = (usize, u32)>) -> Option<Text> 
 }
 
 fn run_identity(template: &Text, campaign: &Text, at: &Coordinates<'_>) -> Result<Text, Refusal> {
-    let value = |field: &Text| -> Option<Text> {
-        let number = |value: u64| Some(Text::from(value.to_string()));
-        match field.to_str()? {
-            "campaign" => Some(campaign.clone()),
-            "workload" => Some(at.workload.clone()),
-            "phase" => Some(at.phase.clone()),
-            "permille" => number(at.permille),
-            "block" => number(at.block),
-            "slot" => number(at.slot),
-            "repeat" => number(at.repeat),
-            _ => None,
-        }
-    };
     let mut id = Text::new();
     let mut codes = template.code_points().enumerate().peekable();
-    while let Some((at, code)) = codes.next() {
+    while let Some((index, code)) = codes.next() {
         let doubled =
             matches!(code, OPEN | CLOSE) && codes.next_if(|&(_, next)| next == code).is_some();
         match code {
             OPEN | CLOSE if doubled => id.push_code_point(code).expect("a brace is a code point"),
-            CLOSE => return Err(form("a lone brace", at)),
+            CLOSE => return Err(form("a lone brace", index)),
             OPEN => {
-                let field = closed_field(&mut codes).ok_or_else(|| form("a lone brace", at))?;
-                let found = value(&field).ok_or_else(|| form(unformatted(&field), at))?;
-                id.push_text(&found);
+                let field = closed_field(&mut codes).ok_or_else(|| form("a lone brace", index))?;
+                match field.to_str() {
+                    Some("campaign") => id.push_text(campaign),
+                    Some("workload") => id.push_text(at.workload),
+                    Some("phase") => id.push_text(at.phase),
+                    Some("permille") => id.push_str(&at.permille.to_string()),
+                    Some("block") => id.push_str(&at.block.to_string()),
+                    Some("slot") => id.push_str(&at.slot.to_string()),
+                    Some("repeat") => id.push_str(&at.repeat.to_string()),
+                    _ => return Err(form(unformatted(&field), index)),
+                }
             }
             _ => id.push_code_point(code).expect("a code point of a text"),
         }
@@ -190,17 +188,16 @@ fn run_identity(template: &Text, campaign: &Text, at: &Coordinates<'_>) -> Resul
 }
 
 fn manifest_qualification(document: &Value) -> Result<&Value, Refusal> {
-    match document {
-        Value::Object(document) => member(document, "qualification", "manifest"),
-        other => Err(found("the manifest is no object", other)),
-    }
+    member(
+        object(document, "the manifest")?,
+        "qualification",
+        "manifest",
+    )
 }
 
 fn qualification(document: &Value) -> Result<(&Value, &Object), Refusal> {
-    match manifest_qualification(document)? {
-        value @ Value::Object(q) => Ok((value, q)),
-        other => Err(found("manifest.qualification is no object", other)),
-    }
+    let value = manifest_qualification(document)?;
+    Ok((value, object(value, "manifest.qualification")?))
 }
 
 fn template(q: &Object) -> Result<&Text, Refusal> {
@@ -214,15 +211,12 @@ fn template(q: &Object) -> Result<&Text, Refusal> {
     }
 }
 
-fn judged_object(value: &Value) -> Result<&Object, Refusal> {
-    match value {
-        Value::Object(result) => Ok(result),
-        other => Err(found("a cell's judgment is no object", other)),
-    }
-}
-
 fn verdict_of(value: &Value) -> Result<&Value, Refusal> {
-    member(judged_object(value)?, "verdict", "a cell's judgment")
+    member(
+        object(value, "a cell's judgment")?,
+        "verdict",
+        "a cell's judgment",
+    )
 }
 
 fn unjudged(reasons: Vec<Value>) -> Object {
@@ -277,7 +271,7 @@ pub fn judge(
 ) -> Result<Value, Refusal> {
     let campaign = shaped(campaign)?;
     manifest_qualification(document)?;
-    let open = check(document, ids)?;
+    let open_items = check(document, ids)?;
     let cells = |cell: &Cell, runs: &[Placed<'_>], pair: &Revisions<'_>| {
         judge_runs(lane, document, digest, cell, runs, pair)
     };
@@ -285,7 +279,7 @@ pub fn judge(
         document,
         digest,
         &campaign,
-        open,
+        open_items,
         &cells,
         campaign_sha256,
         judge_sha256,
@@ -333,6 +327,8 @@ fn gated<'c>(
         seed,
     }))
 }
+
+const AFTER_CELLS: usize = 5;
 
 #[derive(Default)]
 struct Tally {
@@ -444,7 +440,7 @@ fn cell_result(
 fn identities_reason(cells: &Object) -> Result<Option<Value>, Refusal> {
     let mut identities = Vec::new();
     for (name, result) in cells.iter() {
-        if let Some(identity) = judged_object(result)?.get("identity") {
+        if let Some(identity) = object(result, "a cell's judgment")?.get("identity") {
             identities.push((name, json::line_sorted(identity)));
         }
     }
@@ -477,8 +473,8 @@ fn judged(
     judge_sha256: &Text,
 ) -> Result<Value, Refusal> {
     let (q_value, q) = qualification(document)?;
-    let main = campaign.object.get("main").unwrap_or(&NULL);
-    let candidate = campaign.object.get("candidate").unwrap_or(&NULL);
+    let main = got(campaign.object, "main");
+    let candidate = got(campaign.object, "candidate");
     let seed = match (main, candidate) {
         (Value::String(m), Value::String(c)) if revisions(main, candidate) => {
             Some(campaign_seed(digest, m, c).ok_or_else(|| {
@@ -514,7 +510,6 @@ fn judged(
         "open",
         Value::Array(open.into_iter().map(Value::String).collect()),
     );
-    receipt.insert("cells", Value::Object(Object::new()));
     let gate = gated(q_value, campaign, main, candidate, seed)?;
     if let Gate::Blocked(blocker) = &gate {
         tally.inconclusive(vec![Value::String(blocker.clone())])?;
@@ -530,17 +525,16 @@ fn judged(
         .cells
         .iter()
         .map(|(cell, _)| cell)
-        .filter(|cell| !declared.contains(cell));
-    let judged_cells = declared.len() + groups.cells.len();
+        .filter(|cell| !declared.contains(cell))
+        .map(|cell| (cell, false));
     grow(
         &mut tally.verdicts,
-        judged_cells + 5,
+        declared.len() + groups.cells.len() + AFTER_CELLS,
         "the campaign's verdicts",
     )?;
     grow(&mut tally.reasons, 1, "the campaign's reasons")?;
     let mut cells = Object::new();
-    for cell in declared.iter().chain(outside) {
-        let in_manifest = declared.contains(cell);
+    for (cell, in_manifest) in declared.iter().map(|cell| (cell, true)).chain(outside) {
         let result = if in_manifest {
             cell_result(q, cell, groups.runs(cell), &gate, cell_judge)?
         } else {
@@ -562,7 +556,7 @@ fn judged(
     }
     let bound = bound_of(&cells)?;
     let gaps = safety_gaps(
-        campaign.object.get("safety").unwrap_or(&NULL),
+        got(campaign.object, "safety"),
         &Value::String(campaign.id.clone()),
         &bound,
     );
@@ -600,7 +594,7 @@ fn judged(
 fn bound_of(cells: &Object) -> Result<BTreeSet<Text>, Refusal> {
     let mut bound = BTreeSet::new();
     for (_, result) in cells.iter() {
-        let Some(ids) = judged_object(result)?.get("bound") else {
+        let Some(ids) = object(result, "a cell's judgment")?.get("bound") else {
             continue;
         };
         let Some(ids) = python::iterated(ids) else {
@@ -650,15 +644,15 @@ fn paced(q: &Object, publish: &Value, cells: &Object) -> Result<Value, Refusal> 
                 shown(share)
             )));
         };
-        let mut found = Vec::new();
+        let mut at_share = Vec::new();
         for (workload, _) in workloads.iter() {
             let key = cell_key(&(workload.clone(), publish.clone(), share));
             let result = cells.get_text(&key).ok_or_else(|| {
                 fault("the receipt holds no cell of a workload at a share of the ladder".to_owned())
             })?;
-            found.push(verdict_of(result)?.clone());
+            at_share.push(verdict_of(result)?.clone());
         }
-        verdicts.insert(share, worst(&found));
+        verdicts.insert(share, worst(&at_share));
         shares.push(share);
     }
     pacing(&shares, &verdicts).ok_or_else(|| {
@@ -724,18 +718,14 @@ fn judge_runs(
         repeats: count(protocol, "repeats")?,
     };
     let expected = schedule(&seed, [&cell.0, &cell.1, &share], counts).ok_or_else(surrogate)?;
+    if runs.len() != expected.len() {
+        return Ok(unscheduled());
+    }
     let mut spots: Vec<(Spot, usize)> = Vec::new();
     room(&mut spots, runs.len(), "the runs of a cell")?;
     spots.extend(runs.iter().enumerate().map(|(at, run)| (run.spot, at)));
     spots.sort_unstable();
-    spots.dedup_by(|later, kept| {
-        let same = later.0 == kept.0;
-        if same {
-            kept.1 = later.1;
-        }
-        same
-    });
-    if spots.len() != expected.len() || runs.len() != expected.len() {
+    if spots.windows(2).any(|pair| pair[0].0 == pair[1].0) {
         return Ok(unscheduled());
     }
     let mut order: Vec<(&Position, &Placed<'_>)> = Vec::new();
@@ -758,9 +748,7 @@ fn judge_runs(
     let outcome = admitted(&judging, cell, &order, &mut bound);
     let mut result = match outcome {
         Ok(judged) => {
-            let Value::Object(mut result) = judged.result else {
-                return Err(found("a cell's judgment is no object", &judged.result));
-            };
+            let mut result = judged.result;
             result.insert("runs", judged.evidence);
             result.insert("identity", judged.identity);
             result
@@ -845,7 +833,7 @@ struct Taken<'a> {
 }
 
 struct Judged {
-    result: Value,
+    result: Object,
     evidence: Value,
     identity: Value,
 }
@@ -938,8 +926,12 @@ fn admitted(
             source,
         });
     }
+    let result = judge_cell(judging.q_value, &cell.0, &runs)?;
+    let Value::Object(result) = result else {
+        return Err(found("a cell's judgment is no object", &result));
+    };
     Ok(Judged {
-        result: judge_cell(judging.q_value, &cell.0, &runs)?,
+        result,
         evidence: Value::Array(evidence),
         identity: Value::Object(identity),
     })
@@ -955,35 +947,33 @@ fn held_alike(taken: &[Taken<'_>], pair: &Revisions<'_>) -> Result<Object, Refus
             "two runs hold the same sample lines",
         )));
     }
-    let mut identities = Vec::new();
-    room(&mut identities, taken.len(), "the identities of a cell")?;
     let mut first = None;
+    let mut alike = !taken.is_empty();
     for run in taken {
-        let identity = identity_object(&run.entry)?;
-        identities.push(json::line_sorted(&Value::Object(identity.clone())));
-        first.get_or_insert(identity);
+        let identity = Value::Object(identity_object(&run.entry)?);
+        let written = json::line_sorted(&identity);
+        match &first {
+            Some((_, seen)) => alike &= *seen == written,
+            None => first = Some((identity, written)),
+        }
     }
-    if distinct(identities) != 1 {
+    if !alike {
         return Err(Refusal::refused(Text::from(
             "the runs differ in host, volume, PCI functions, ENI address or toolchain",
         )));
     }
     let mut built = Object::new();
     for (name, revision) in [("main", pair.main), ("candidate", pair.candidate)] {
-        let of = |run: &&Taken<'_>| run.revision == revision;
-        let sets = gathered(
-            || {
-                taken
-                    .iter()
-                    .filter(of)
-                    .map(|run| json::line(run.entry.dependencies()))
-            },
-            "the dependency sets of a cell",
-        )?;
-        let mut sets = sets;
-        sets.sort_unstable();
-        sets.dedup();
-        let [set] = &sets[..] else {
+        let mut set = None;
+        let mut alike = true;
+        for run in taken.iter().filter(|run| run.revision == revision) {
+            let written = json::line(run.entry.dependencies());
+            match &set {
+                Some(seen) => alike &= *seen == written,
+                None => set = Some(written),
+            }
+        }
+        let (true, Some(set)) = (alike, set) else {
             return Err(Refusal::refused(text!(
                 "the runs of revision ",
                 revision,
@@ -995,16 +985,17 @@ fn held_alike(taken: &[Taken<'_>], pair: &Revisions<'_>) -> Result<Object, Refus
             Value::String(Text::from(python::hexdigest(set.as_bytes()))),
         );
     }
-    let plans = gathered(
-        || taken.iter().map(|run| run.entry.plan()),
-        "the plans of a cell",
-    )?;
-    if distinct(plans) != 1 {
+    let mut plans = taken.iter().map(|run| run.entry.plan());
+    let first_plan = plans.next();
+    if first_plan.is_none() || plans.any(|plan| Some(plan) != first_plan) {
         return Err(Refusal::refused(Text::from(
             "the runs differ in client slots or source",
         )));
     }
-    let mut identity = first.unwrap_or_default();
+    let mut identity = match first {
+        Some((Value::Object(identity), _)) => identity,
+        _ => Object::new(),
+    };
     identity.insert("dependencies", Value::Object(built));
     Ok(identity)
 }
