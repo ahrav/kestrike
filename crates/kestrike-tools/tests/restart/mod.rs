@@ -17,7 +17,7 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 pub(crate) use run::{
     Start, bounded, own_proc, role_needs_its_token, shell_token, shell_word, started_by_shell,
-    without_token, without_token_with, wrapper_starts_its_role,
+    waitable, without_token, without_token_with, wrapper_starts_its_role,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use token::{TOKEN, claimed};

@@ -307,7 +307,7 @@ pub(crate) fn bounded(mut command: Command, limit: Duration) -> Output {
 
 /// `waitable` rejects a `SIGCHLD` action with handler `SIG_IGN` or flag `SA_NOCLDWAIT` because the
 /// kernel reaps children on exit in either case.
-fn waitable() -> Result<(), String> {
+pub(crate) fn waitable() -> Result<(), String> {
     // SAFETY: all-zero bytes are a valid `sigaction`. With a null new action, `sigaction` preserves
     // the installed action and copies it into `current`, a local owned by the block.
     let current = unsafe {

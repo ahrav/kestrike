@@ -447,6 +447,51 @@ fn the_plan_is_identical_under_any_host_order() {
     assert_eq!(plan_with(&forward, &bounds), plan_with(&reversed, &bounds));
 }
 
+/// The standby credit of HEADROOM reads a shard's record under any order of the view's shards. Host 12 holds the
+/// census entry of shard 2, which its report lists in the standby role on shard 2's active volume, and has one
+/// attachment slot free. The credit leaves that slot to shard 1: to its reservation, and to the attach of its created
+/// replacement volume when host 12 owns the shard. Each plan is the same with the view's shards reversed.
+#[test]
+fn a_standby_credit_is_identical_under_any_shard_order() {
+    let credited = |owner: u64| {
+        let mut scene = Scene::new(vec![
+            records(1, owner, None, volume_record()),
+            records(2, OWNER, Some(12), volume_record()),
+        ]);
+        scene
+            .listing
+            .hosts
+            .retain(|entry| [OWNER, 12].contains(&entry.host.get()));
+        scene.census = census_of(&[(scene.shards[1].record, 12)]);
+        let mut report = report_of(host(12), Gauge::known(1, 2), Gauge::known(0, 2));
+        let mut standby =
+            super::observe::entry(volume(2).as_str(), 2, record().generation.get(), 1);
+        standby.role = Some(crate::failover::report::RecordedRole::Standby);
+        report.entries.push(standby);
+        scene.reports.insert(12, report);
+        scene
+    };
+    let bounds = bounds_with(|config| config.enroll_inflight_max = 64);
+    let both = |scene: &Scene| {
+        let forward = scene.observation();
+        let mut reversed = forward.clone();
+        reversed.zone.as_mut().unwrap().shards.reverse();
+        (plan_with(&forward, &bounds), plan_with(&reversed, &bounds))
+    };
+    let (forward, reversed) = both(&credited(OWNER));
+    assert_eq!(reserves(&forward), [(1, 12)], "the reservation's slot");
+    assert_eq!(forward, reversed, "the reservation");
+    let mut replaced = credited(12);
+    created_receipt(&mut replaced.shards[0]);
+    let (forward, reversed) = both(&replaced);
+    assert_eq!(
+        replace_host(&forward, 1),
+        Some(Some(host(12))),
+        "the replacement's slot"
+    );
+    assert_eq!(forward, reversed, "the replacement");
+}
+
 #[test]
 fn each_candidate_filter_excludes_its_host_and_names_its_blocker() {
     let blocker = |scene: &Scene| state_of(&scene.plan(), 1);

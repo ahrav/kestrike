@@ -1143,7 +1143,7 @@ fn the_check_s_reader_keeps_a_refusal_of_a_path_outside_the_checkout() {
             });
             let named = found.map(|found| found.map(|(name, _)| name));
             let wanted = if refuses {
-                Err(refusal.clone())
+                Err(crate::orderings::sources::Unread::Outside(refusal.clone()))
             } else {
                 Ok(Some(MODEL.to_owned()))
             };
