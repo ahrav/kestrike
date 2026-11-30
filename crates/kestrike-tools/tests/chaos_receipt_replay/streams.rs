@@ -4,7 +4,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
-use super::{COPY, Run, Tree, defaulted, finished, recorded, started, waited};
+use super::{COPY, Run, Tree, defaulted, finished, started, waited};
 
 fn refused_runs(tree: &Tree, count: usize) {
     named_runs(tree, count, 3);
@@ -107,25 +107,63 @@ fn reopened(pid: u32, stream: u32) -> bool {
     })
 }
 
-fn runs(pid: u32) -> bool {
-    fs::read(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|stat| recorded(&stat))
-        .is_some_and(|(_, state, _)| state != b'Z' && state != b'X')
+/// `sleeps_and_wakes` samples the tool's state and its count of voluntary context switches twice,
+/// 40 ms apart, and holds where both samples read the state `S` and the count grew between them. A
+/// tool in its 20 ms poll loop can produce that pattern, which `/proc/{pid}/stat` and
+/// `/proc/{pid}/status` expose even when ptrace access is restricted.
+fn sleeps_and_wakes(pid: u32) -> bool {
+    let sample = || {
+        let id = libc::pid_t::try_from(pid).ok()?;
+        let state = crate::process_support::Stat::read(id).ok()??.state;
+        let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        let switches = status
+            .lines()
+            .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))?;
+        Some((state, switches.trim().parse::<u64>().ok()?))
+    };
+    let first = sample();
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    matches!(
+        (first, sample()),
+        (Some((b'S', before)), Some((b'S', after))) if after > before
+    )
 }
 
+/// `POLLS` identifies the system calls libc can use while blocked in `poll`.
 #[cfg(target_arch = "x86_64")]
-const POLLS: &[libc::c_long] = &[libc::SYS_poll, libc::SYS_ppoll];
-#[cfg(not(target_arch = "x86_64"))]
-const POLLS: &[libc::c_long] = &[libc::SYS_ppoll];
+const POLLS: Option<&[libc::c_long]> = Some(&[libc::SYS_poll, libc::SYS_ppoll]);
+#[cfg(target_arch = "aarch64")]
+const POLLS: Option<&[libc::c_long]> = Some(&[libc::SYS_ppoll]);
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+const POLLS: Option<&[libc::c_long]> = None;
 
-fn polling(pid: u32) -> bool {
-    fs::read_to_string(format!("/proc/{pid}/syscall")).is_ok_and(|call| {
-        let mut words = call.split_whitespace();
-        let number = words.next().and_then(|number| number.parse().ok());
-        number.is_some_and(|number: libc::c_long| POLLS.contains(&number))
-            && words.nth(1) == Some("0x1")
-    })
+/// `polling` reads `/proc/<pid>/syscall` and returns whether the process is in one of `polls` with a
+/// count of one descriptor.
+///
+/// # Errors
+///
+/// `polling` returns the read's error: `PermissionDenied` where the host's ptrace setting refuses it.
+fn polling(pid: u32, polls: &[libc::c_long]) -> std::io::Result<bool> {
+    let call = fs::read_to_string(format!("/proc/{pid}/syscall"))?;
+    let mut words = call.split_whitespace();
+    let number = words.next().and_then(|number| number.parse().ok());
+    Ok(
+        number.is_some_and(|number: libc::c_long| polls.contains(&number))
+            && words.nth(1) == Some("0x1"),
+    )
+}
+
+/// `watchable` returns an error reason when `POLLS` is `None` or `polling` returns `PermissionDenied`.
+/// For every other `polling` result, including other read errors, `watchable` returns the target's
+/// poll calls.
+fn watchable(pid: u32) -> Result<&'static [libc::c_long], String> {
+    let polls = POLLS.ok_or("this target has no list of poll calls")?;
+    match polling(pid, polls) {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Err(format!(
+            "the host refuses the read of /proc/{pid}/syscall: {error}"
+        )),
+        _ => Ok(polls),
+    }
 }
 
 fn status_flags(end: &OwnedFd) -> libc::c_int {
@@ -167,14 +205,21 @@ fn a_sigterm_while_an_output_stream_is_full_exits_143() {
             waited(|| reopened(child.id(), if stream == "stdout" { 1 } else { 2 })),
             "{stream}: the tool opens its full pipe again, as it does for the write of its text"
         );
-        assert!(
-            waited(|| polling(child.id())),
-            "{stream}: the tool polls one descriptor, as its wait for room in the pipe does"
-        );
-        assert!(
-            runs(child.id()),
-            "{stream}: the tool waits on its full pipe"
-        );
+        let probe = child.pinned();
+        match watchable(child.id()) {
+            Ok(polls) => assert!(
+                waited(|| polling(child.id(), polls).expect("the tool's system call reads")),
+                "{stream}: the tool polls one descriptor, as its wait for room in the pipe does"
+            ),
+            Err(reason) => {
+                eprintln!("{stream}: the look at the tool's system call is passed over: {reason}");
+                assert!(
+                    waited(|| sleeps_and_wakes(child.id())),
+                    "{stream}: the tool sleeps and wakes, as its wait for room in the pipe does"
+                );
+            }
+        }
+        assert!(!probe.ended(), "{stream}: the tool waits on its full pipe");
         assert_eq!(
             status_flags(&kept),
             flags,

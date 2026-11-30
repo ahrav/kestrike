@@ -2034,14 +2034,20 @@ require:
   bit, since such a user can rename the parent's entries. It checks the
   scratch parent itself and no directory above it. Another user can replace
   the parent where that user owns a directory above it, where a directory
-  above it gives that user write access without the sticky bit, or where that
-  user owns a link on the parent's path, so name a scratch parent whose path
-  only the starter and root can replace. It holds the scratch
+  above it gives that user write access without the sticky bit, or where a
+  link on the parent's path stands in a directory that user can write and,
+  if that directory is sticky, that user owns the link or the directory. A
+  link is replaced through the directory that holds it, so name a scratch
+  parent whose path only the starter and root can replace. It holds the scratch
   tree it made open and requires a directory of the effective user with no
-  group or other bit there, so the scratch parent must create directories that
-  report that user and the mode 0700 the replay asks for: an NFS export that
-  squashes root, a FAT or CIFS mount with a fixed owner and a mount with a
-  fixed mode are refused. Where the fresh tree cannot be opened, the replay
+  group or other bit there. It asks for mode 0700, and that check passes a
+  mode the starter's umask narrows. The copy into the tree then needs the
+  owner's write and search bits, which 0300 keeps and 0500 lacks. The scratch
+  parent must therefore create directories that report the effective user as
+  their owner and no group or other bit. A mount is refused by what it
+  reports, whatever its type: one that reports another owner, as an NFS
+  export that squashes root can, or a mode with a group or other bit. Where
+  the fresh tree cannot be opened, the replay
   tries to remove it by its name with `rmdir`, which takes an empty directory
   alone, and only where the name holds a directory of the effective user with
   group and other bits clear; it has no open directory to compare that name

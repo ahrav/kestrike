@@ -52,7 +52,7 @@ fn successive_soak_runs_take_increasing_sessions() {
     let state = state("runs");
     let mut lock = lock(&state);
     let sessions: Vec<Session> = (0..3)
-        .map(|_| session(&mut lock, "vol-0a").unwrap())
+        .map(|_| volume_session(&mut lock, "vol-0a").unwrap())
         .collect();
     assert!(sessions.iter().all(|s| s.generation().get() == 1));
     assert_eq!(
@@ -62,13 +62,13 @@ fn successive_soak_runs_take_increasing_sessions() {
     let dir = fs::symlink_metadata(state.join("soak-store")).unwrap();
     assert!(dir.is_dir() && dir.mode() & 0o777 == 0o700);
     assert!(
-        session(&mut lock, "vol-0b")
+        volume_session(&mut lock, "vol-0b")
             .unwrap_err()
             .contains("not vol-0b")
     );
     fs::remove_file(state.join("soak-store/watermark")).unwrap();
     assert!(
-        session(&mut lock, "vol-0a")
+        volume_session(&mut lock, "vol-0a")
             .unwrap_err()
             .contains("soak watermark")
     );
@@ -82,12 +82,12 @@ fn successive_soak_runs_take_increasing_sessions() {
 fn an_absent_shard_beside_a_watermark_refuses_with_no_write() {
     let state = state("absent");
     let mut lock = lock(&state);
-    session(&mut lock, "vol-0a").unwrap();
+    volume_session(&mut lock, "vol-0a").unwrap();
     let shard = state.join("soak-store/shard-1");
     let watermark = state.join("soak-store/watermark");
     fs::remove_file(&shard).unwrap();
     let held = fs::read(&watermark).unwrap();
-    let error = session(&mut lock, "vol-0a").unwrap_err();
+    let error = volume_session(&mut lock, "vol-0a").unwrap_err();
     assert!(error.contains("holds its mark"), "{error}");
     assert_eq!(fs::read(&watermark).unwrap(), held);
     assert!(!shard.exists());
@@ -95,7 +95,7 @@ fn an_absent_shard_beside_a_watermark_refuses_with_no_write() {
     let mut corrupt = held.clone();
     *corrupt.last_mut().unwrap() ^= 1;
     fs::write(&watermark, &corrupt).unwrap();
-    let error = session(&mut lock, "vol-0a").unwrap_err();
+    let error = volume_session(&mut lock, "vol-0a").unwrap_err();
     assert!(error.contains("soak watermark"), "{error}");
     assert_eq!(fs::read(&watermark).unwrap(), corrupt);
     assert!(!shard.exists());
@@ -108,7 +108,7 @@ fn an_absent_shard_beside_a_watermark_refuses_with_no_write() {
 fn refusal_after_rewrite(name: &str, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) -> String {
     let state = state(name);
     let mut lock = lock(&state);
-    session(&mut lock, "vol-0a").unwrap();
+    volume_session(&mut lock, "vol-0a").unwrap();
     let (dir, owner) = store_dir(&lock).unwrap();
     let mut store = LocalStore { dir, owner };
     let key = Key::Shard(Shard::new(SHARD).unwrap());
@@ -125,7 +125,7 @@ fn refusal_after_rewrite(name: &str, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) -> 
     );
     let shard = state.join("soak-store/shard-1");
     let held = fs::read(&shard).unwrap();
-    let error = session(&mut lock, "vol-0a").unwrap_err();
+    let error = volume_session(&mut lock, "vol-0a").unwrap_err();
     assert_eq!(fs::read(&shard).unwrap(), held);
     drop(lock);
     remove(&state);
@@ -196,12 +196,12 @@ fn a_damaged_current_format_shard_record_refuses_with_its_codec_error() {
 fn a_rolled_back_shard_record_refuses() {
     let state = state("rolled");
     let mut lock = lock(&state);
-    session(&mut lock, "vol-0a").unwrap();
+    volume_session(&mut lock, "vol-0a").unwrap();
     let shard = state.join("soak-store/shard-1");
     let earlier = fs::read(&shard).unwrap();
-    session(&mut lock, "vol-0a").unwrap();
+    volume_session(&mut lock, "vol-0a").unwrap();
     fs::write(&shard, &earlier).unwrap();
-    let error = session(&mut lock, "vol-0a").unwrap_err();
+    let error = volume_session(&mut lock, "vol-0a").unwrap_err();
     assert!(error.contains("Regression"), "{error}");
     assert_eq!(fs::read(&shard).unwrap(), earlier);
     drop(lock);
@@ -214,41 +214,50 @@ fn a_rolled_back_shard_record_refuses() {
 fn records_and_directories_other_than_private_files_refuse() {
     let state = state("entries");
     let mut lock = lock(&state);
-    session(&mut lock, "vol-0a").unwrap();
+    volume_session(&mut lock, "vol-0a").unwrap();
     let shard = state.join("soak-store/shard-1");
     let held = fs::read(&shard).unwrap();
     fs::remove_file(&shard).unwrap();
     let fifo = std::ffi::CString::new(shard.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-    assert!(session(&mut lock, "vol-0a").is_err(), "a FIFO record");
+    assert!(
+        volume_session(&mut lock, "vol-0a").is_err(),
+        "a FIFO record"
+    );
     fs::remove_file(&shard).unwrap();
     let elsewhere = state.join("elsewhere");
     fs::write(&elsewhere, &held).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &shard).unwrap();
-    assert!(session(&mut lock, "vol-0a").is_err(), "a linked record");
+    assert!(
+        volume_session(&mut lock, "vol-0a").is_err(),
+        "a linked record"
+    );
     fs::remove_file(&shard).unwrap();
     let past = SECOND as usize + SLOT_HEAD + ITEM_LIMIT + 1;
     Mappings::write_bytes(&shard, &vec![0; past]).unwrap();
-    assert!(session(&mut lock, "vol-0a").is_err(), "an oversized record");
+    assert!(
+        volume_session(&mut lock, "vol-0a").is_err(),
+        "an oversized record"
+    );
     Mappings::write_bytes(&shard, &held).unwrap();
     fs::set_permissions(&shard, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(
-        session(&mut lock, "vol-0a").is_err(),
+        volume_session(&mut lock, "vol-0a").is_err(),
         "a record of another mode"
     );
     fs::set_permissions(&shard, fs::Permissions::from_mode(0o600)).unwrap();
-    session(&mut lock, "vol-0a").unwrap();
+    volume_session(&mut lock, "vol-0a").unwrap();
 
     let store = state.join("soak-store");
     fs::set_permissions(&store, fs::Permissions::from_mode(0o750)).unwrap();
-    let error = session(&mut lock, "vol-0a").unwrap_err();
+    let error = volume_session(&mut lock, "vol-0a").unwrap_err();
     assert!(error.contains("private directory"), "{error}");
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
     let moved = state.join("moved");
     fs::rename(&store, &moved).unwrap();
     std::os::unix::fs::symlink(&moved, &store).unwrap();
-    let error = session(&mut lock, "vol-0a").unwrap_err();
+    let error = volume_session(&mut lock, "vol-0a").unwrap_err();
     assert!(error.contains("private directory"), "{error}");
     fs::remove_file(&store).unwrap();
     fs::rename(&moved, &store).unwrap();
@@ -336,7 +345,7 @@ fn a_state_directory_under_a_shared_parent_refuses_before_the_store() {
     DirBuilder::new().mode(0o700).create(&state).unwrap();
     let mut lock = lock(&state);
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o770)).unwrap();
-    let error = session(&mut lock, "vol-0a").unwrap_err();
+    let error = volume_session(&mut lock, "vol-0a").unwrap_err();
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(error.contains("state directory"), "{error}");
     assert!(!state.join(STORE_DIR).exists());
@@ -351,7 +360,7 @@ fn a_state_directory_under_a_shared_parent_refuses_before_the_store() {
 fn a_fifo_link_or_oversized_watermark_refuses() {
     let state = state("watermark");
     let mut lock = lock(&state);
-    session(&mut lock, "vol-0a").unwrap();
+    volume_session(&mut lock, "vol-0a").unwrap();
     let watermark = state.join("soak-store/watermark");
     let shard = state.join("soak-store/shard-1");
     let held = (fs::read(&watermark).unwrap(), fs::read(&shard).unwrap());
@@ -359,12 +368,18 @@ fn a_fifo_link_or_oversized_watermark_refuses() {
     let fifo = std::ffi::CString::new(watermark.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-    assert!(session(&mut lock, "vol-0a").is_err(), "a FIFO watermark");
+    assert!(
+        volume_session(&mut lock, "vol-0a").is_err(),
+        "a FIFO watermark"
+    );
     fs::remove_file(&watermark).unwrap();
     let elsewhere = state.join("elsewhere");
     fs::write(&elsewhere, &held.0).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &watermark).unwrap();
-    assert!(session(&mut lock, "vol-0a").is_err(), "a linked watermark");
+    assert!(
+        volume_session(&mut lock, "vol-0a").is_err(),
+        "a linked watermark"
+    );
     fs::remove_file(&watermark).unwrap();
     let oversized = fs::File::create(&watermark).unwrap();
     oversized
@@ -375,12 +390,15 @@ fn a_fifo_link_or_oversized_watermark_refuses() {
         .unwrap();
     drop(oversized);
     assert!(
-        session(&mut lock, "vol-0a").is_err(),
+        volume_session(&mut lock, "vol-0a").is_err(),
         "an oversized watermark"
     );
     assert_eq!(fs::read(&shard).unwrap(), held.1);
     Mappings::write_bytes(&watermark, &held.0).unwrap();
-    assert_eq!(session(&mut lock, "vol-0a").unwrap().epoch().get(), 4);
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").unwrap().epoch().get(),
+        4
+    );
     drop(lock);
     remove(&state);
 }
@@ -534,7 +552,7 @@ fn a_seeded_watermark_without_a_shard_record_resumes_the_first_run() {
         .unwrap()
         .record(&Watermark::default())
         .unwrap();
-    let first = session(&mut lock, "vol-0a").unwrap();
+    let first = volume_session(&mut lock, "vol-0a").unwrap();
     assert_eq!((first.generation().get(), first.epoch().get()), (1, 2));
     assert!(dir.join("shard-1").exists());
     drop(lock);
@@ -548,11 +566,11 @@ fn a_shard_record_ahead_of_its_watermark_keeps_sessions_rising() {
     let state = state("ahead");
     let mut lock = lock(&state);
     let watermark = state.join("soak-store/watermark");
-    let first = session(&mut lock, "vol-0a").unwrap().get();
+    let first = volume_session(&mut lock, "vol-0a").unwrap().get();
     let earlier = fs::read(&watermark).unwrap();
-    let second = session(&mut lock, "vol-0a").unwrap().get();
+    let second = volume_session(&mut lock, "vol-0a").unwrap().get();
     fs::write(&watermark, &earlier).unwrap();
-    let third = session(&mut lock, "vol-0a").unwrap().get();
+    let third = volume_session(&mut lock, "vol-0a").unwrap().get();
     assert!(first < second && second < third, "{first} {second} {third}");
     drop(lock);
     remove(&state);

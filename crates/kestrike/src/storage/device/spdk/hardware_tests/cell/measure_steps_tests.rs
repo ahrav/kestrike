@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use super::inputs::Inputs;
 use super::measure::{
     Device, Stopped, admit, awaited, checked, claimed, concluded, node_serial, outside_run,
-    persisted, pinned, published, read_label, sealed_by, staged,
+    persisted, pinned, placed, published, read_label, sealed, sealed_by, staged, stale_step,
+    unchanged,
 };
 use super::measure_tests::{clock, inputs, provenance, released, stand_in, whole};
 use super::owner_tests::Scratch;
@@ -66,6 +67,20 @@ fn a_state_directory_off_its_rule_is_refused_ahead_of_the_lock_and_the_device() 
     assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
     assert!(!outside_run(Path::new("/run/kestrike")) && !outside_run(Path::new("/var/run/cell")));
     assert!(outside_run(Path::new("/var/lib/kestrike")) && outside_run(Path::new("/runner")));
+    assert!(placed(&scratch.path().join("absent/state")));
+    assert!(!placed(Path::new("/run/kestrike-cell-absent/state")));
+    let link = scratch.path().join("link");
+    symlink("/run", &link).unwrap();
+    assert!(!placed(&link.join("kestrike-cell-absent/state")));
+    std::fs::remove_file(&link).unwrap();
+}
+
+#[test]
+fn a_stale_mappings_file_is_removed_only_with_both_controllers_on_the_kernel_driver() {
+    assert_eq!(stale_step(true, true), Binding::RemoveThenBind);
+    assert_eq!(stale_step(true, false), Binding::Refuse);
+    assert_eq!(stale_step(false, true), Binding::Refuse);
+    assert_eq!(stale_step(false, false), Binding::Refuse);
 }
 
 #[test]
@@ -79,12 +94,16 @@ fn a_reused_binding_needs_its_identity_record_and_a_fresh_bind_writes_one() {
     assert!(reused.err().unwrap().contains("no identity record"));
     assert_eq!(held(), None);
 
-    std::fs::write(dir.join("cell-record"), "an earlier run's record\n").unwrap();
+    for stale in ["cell-record", "cell-samples", "cell-measures", "cell-tape"] {
+        std::fs::write(dir.join(stale), "an earlier run's file\n").unwrap();
+    }
     let fresh = freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Bind))));
     let (admitted, lock) = fresh.unwrap();
     assert_eq!(admitted, device(&inputs, Binding::Bind));
     assert_eq!(held().as_deref(), Some(line.as_str()));
-    assert!(!dir.join("cell-record").exists());
+    for stale in ["cell-record", "cell-samples", "cell-measures", "cell-tape"] {
+        assert!(!dir.join(stale).exists(), "{stale}");
+    }
     let locked = admit(&inputs, user, unprobed).err().unwrap();
     assert!(locked.contains("the owner lock"), "{locked}");
     drop(lock);
@@ -165,6 +184,13 @@ fn a_tool_seen_complete_at_the_limit_reads_unfinished() {
     let ended = tool(&inputs, &[], STAGED, (&mut clock, 20)).unwrap_err();
     assert!(ended.contains("at or past the limit"), "{ended}");
     assert!(!scratch.path().join(STAGED).exists());
+    std::fs::remove_file(scratch.path().join("words")).unwrap();
+    let late = tool(&inputs, &[], STAGED, (&mut || Some(20), 20)).unwrap_err();
+    assert!(
+        late.contains("the limit passed ahead of its start"),
+        "{late}"
+    );
+    assert!(!scratch.path().join("words").exists());
 }
 
 #[test]
@@ -255,6 +281,13 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
         || panic!("a synced record was retired"),
     );
     assert_eq!(kept, end);
+
+    let entry = scratch.path().join("cell-record");
+    symlink("/nonexistent/record", &entry).unwrap();
+    assert_eq!(sealed(&inputs, end.clone(), false).exit, 1);
+    assert!(entry.symlink_metadata().is_ok());
+    assert_eq!(sealed(&inputs, end, true).exit, 1);
+    assert!(entry.symlink_metadata().is_err());
 }
 
 #[test]
@@ -290,6 +323,8 @@ fn the_kernel_read_waits_for_the_volume_and_names_its_one_result() {
         || panic!("a pause with no clock"),
     );
     assert_eq!(unread, None);
+    let late = || -> Option<u8> { panic!("a probe at the limit") };
+    assert_eq!(awaited(late, &mut || Some(20), 20, || {}), None);
 }
 
 #[test]
@@ -316,6 +351,20 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
         pinned(&mut inputs).err().as_deref(),
         Some("KESTRIKE_CELL_TOOLS")
     );
+    let script = scratch.path().join("script");
+    std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
+    inputs.tools = script;
+    assert_eq!(
+        pinned(&mut inputs).err().as_deref(),
+        Some("KESTRIKE_CELL_TOOLS")
+    );
+    let grown = scratch.path().join("grown");
+    std::fs::write(&grown, "one").unwrap();
+    let read = File::open(&grown).unwrap();
+    let digest = sha256_through(&read).unwrap();
+    assert_eq!(unchanged(&read, &digest), Ok(()));
+    std::fs::write(&grown, "two").unwrap();
+    assert!(unchanged(&read, &digest).is_err());
     inputs.tools = scratch.path().to_owned();
     assert_eq!(
         pinned(&mut inputs).err().as_deref(),
