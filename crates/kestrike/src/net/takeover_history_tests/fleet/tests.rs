@@ -4181,15 +4181,84 @@ fn control_another_hosts_in_place_end_under_h1s_end_log_fails_the_attach_closed_
     assert_eq!(hosts::expected(&detoured), unrun);
 }
 
+/// The attach-closed witness reads `Unrun` when `oracles::attach_ended` alone reads false for the third attach's
+/// host, H1: in s2's whole history H1's entry reads `Detach` in the one version that ended its attach, and every
+/// other version stands as the run committed it. That history drops H1's pair, marks H1's entry `Gone` and ends the
+/// owner's and the standby's attaches in place, and the loop's log holds its `End`, `Detach` and `ReleaseAttach` of
+/// H1.
+///
+/// No store write commits the altered history, so the control judges the witness on altered evidence and on no
+/// run's history. `VolumeRecord::succeeds` lets a retained entry keep its kind, move from `Attach` to `Ended` or
+/// move from an unpinned `Ended` to `Gone`: it refuses the altered version behind its prior and the next version
+/// behind the altered one. Over versions that each succeed their prior, H1's seeded entry, a live attach in the
+/// first version, reads `Ended` only behind a version in which it reads `Attach`, so a history that drops that
+/// entry's pair ends it in place, and no committed history isolates `oracles::attach_ended`.
+#[test]
+fn control_the_whole_history_without_h1s_in_place_end_fails_the_attach_closed_witness() {
+    use super::reconcile::Reclaim;
+    use crate::failover::records::{EventKind, Host, Record, SuccessorRule, VolumeRecord};
+    let closed = passing(&Config::attach_closed(1));
+    assert_eq!(hosts::expected(&closed), Verdict::Pass);
+    let volume = closed.shards[hosts::ATTACH_CELL].placement.volume;
+    let at = (closed.evidence.volume_histories.iter()).position(|(of, _)| *of == volume);
+    let at = at.expect("s2's volume history");
+    let (_, records) = &closed.evidence.histories[hosts::ATTACH_CELL];
+    let h1 = Host::new(1002).unwrap();
+    let mut unended = closed.clone();
+    let versions = &mut unended.evidence.volume_histories[at].1;
+    assert_eq!(oracles::third_attach(versions, &records[0]), Some(h1));
+    // The store's successor rule over a history: each version's verdict behind its prior.
+    let follows = |versions: &[(u64, VolumeRecord)]| -> Vec<Result<(), SuccessorRule>> {
+        let pairs = versions.windows(2);
+        pairs.map(|pair| pair[1].1.succeeds(&pair[0].1)).collect()
+    };
+    let committed = follows(versions);
+    assert!(committed.iter().all(Result::is_ok), "{committed:?}");
+    let ending = (1..=versions.len()).find(|&len| oracles::attach_ended(&versions[..len], h1));
+    let ending = ending.expect("the version that ends H1's attach") - 1;
+    let entry = (versions[ending].1.events.iter_mut()).find(|event| event.host == h1);
+    let entry = entry.expect("H1's entry in the version that ends its attach");
+    assert_eq!(entry.kind, EventKind::Ended);
+    entry.kind = EventKind::Detach;
+    // The rule refuses the altered version behind its prior and the next version behind the altered one.
+    let mut refused = committed;
+    refused[ending - 1] = Err(SuccessorRule::Events);
+    refused[ending] = Err(SuccessorRule::Events);
+    assert_eq!(follows(versions), refused);
+    assert!(!oracles::attach_ended(versions, h1));
+    assert!(oracles::ended_pair_dropped(versions, h1));
+    assert!(oracles::ended_entry_gone(versions, h1));
+    let others: Vec<Host> = (versions[0].1.live_hosts())
+        .filter(|&host| host != h1)
+        .collect();
+    assert_eq!(others.len(), 2, "the owner's and the standby's attaches");
+    for host in others {
+        assert!(oracles::attach_ended(versions, host), "{host:?}");
+    }
+    let shard = hosts::ATTACH_CELL as u32 + 1;
+    let own: Vec<Reclaim> = (unended.recon.reclaims.iter())
+        .filter(|&&(of, _, by)| (of, by) == (shard, h1.get()))
+        .map(|&(_, phase, _)| phase)
+        .collect();
+    assert_eq!(own, [Reclaim::End, Reclaim::Detach, Reclaim::Release]);
+    // The reads of the version the edit changed would fail their binding first; the edit judges the witness alone.
+    unended.evidence.pair_reads.clear();
+    assert_eq!(
+        hosts::expected(&unended),
+        Verdict::Unrun("witness attach-reclaimed missing")
+    );
+}
+
 /// The attach-closed witness reads the committed history of s2's volume and the loop's log, both bound to the host
 /// of the third attach, H1: the run's history ends H1's live attach in place and the loop logs its `End` of H1. The
 /// same versions with that entry detached, force-detached or gone instead, with it removed, or with H1's ended entry
 /// at another sequence number end none; an owner or standby attach the loss ends later is no third attach; the
 /// report altered to that history up to the version before the one that ends it reads the witness `Unrun`, though
-/// the loop's log still holds its `End` step; and the report whose loop logs the `End` under another host reads it
-/// `Unrun` too.
+/// the loop's log still holds its `End` step; and the report whose loop logs s2's `End` steps under the owner H0,
+/// whose own reclaim the history and the log hold whole, reads it `Unrun` too.
 #[test]
 fn the_attach_closed_witness_needs_a_committed_version_that_ends_the_third_attach() {
+    use super::reconcile::Reclaim;
     use crate::failover::records::{EventKind, Host, VolumeRecord};
     let closed = passing(&Config::attach_closed(1));
     assert_eq!(hosts::expected(&closed), Verdict::Pass);
@@ -4252,13 +4321,29 @@ fn the_attach_closed_witness_needs_a_committed_version_that_ends_the_third_attac
     unended.evidence.pair_reads.clear();
     let unrun = Verdict::Unrun("witness attach-reclaimed missing");
     assert_eq!(hosts::expected(&unended), unrun);
-    // The loop's `End` of s2 logged under another host binds no step to H1.
+    // With every `End` step of s2 logged under the owner H0, the steps under H1 are its `Detach` and its
+    // `ReleaseAttach` alone. The history and the log hold H0's whole reclaim: its attach ended in place, its pair
+    // dropped, its entry `Gone`, and its `Detach` and `ReleaseAttach` after the `End` steps. The third attach's host
+    // stays H1, so the witness reads `Unrun`.
+    let h0 = records[0].owner;
+    assert!(oracles::attach_ended(history, h0));
+    assert!(oracles::ended_pair_dropped(history, h0));
+    assert!(oracles::ended_entry_gone(history, h0));
     let mut misnamed = closed.clone();
     for entry in &mut misnamed.recon.reclaims {
-        if (entry.0, entry.1) == (3, super::reconcile::Reclaim::End) {
-            entry.2 = 1001;
+        if (entry.0, entry.1) == (3, Reclaim::End) {
+            entry.2 = h0.get();
         }
     }
+    let steps = |host: Host| -> Vec<Reclaim> {
+        (misnamed.recon.reclaims.iter())
+            .filter(|&&(shard, _, by)| (shard, by) == (3, host.get()))
+            .map(|&(_, phase, _)| phase)
+            .collect()
+    };
+    let (end, detach, release) = (Reclaim::End, Reclaim::Detach, Reclaim::Release);
+    assert_eq!(steps(h0), [end, end, end, detach, release]);
+    assert_eq!(steps(h1), [detach, release]);
     assert_eq!(hosts::expected(&misnamed), unrun);
 }
 
