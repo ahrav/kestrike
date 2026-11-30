@@ -250,6 +250,11 @@ pub(crate) trait CellRig<'a>: Rig<'a> {
 
     /// If stopping `disk` fails, `Cut::what` identifies the failed step.
     fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut>;
+
+    /// When shutdown is uncertain, `contain` retains `held` for the process lifetime.
+    fn contain<T>(&mut self, held: T) {
+        std::mem::forget(held);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -415,11 +420,15 @@ pub(super) fn shut<'a, R: CellRig<'a>>(
         }
     });
     if quiesced.is_none() {
+        rig.contain(volume);
         return Err(Cut::unproven("close"));
     }
     match volume.release_driver() {
         Ok((_, disk)) => rig.stop_driver(disk),
-        Err(_) => Err(Cut::unproven("release-driver")),
+        Err(held) => {
+            rig.contain(held);
+            Err(Cut::unproven("release-driver"))
+        }
     }
 }
 
@@ -775,9 +784,16 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &Path, shape: &Shape) -
                 matches!(table.quiesce(&mut out), QuiesceProgress::Quiesced(_)).then_some(())
             });
             out.clear();
-            match quiet.and_then(|()| table.release_idle().ok()) {
-                Some(disk) => rig.stop_driver(disk),
-                None => Err(Cut::unproven("zero table")),
+            let released = match quiet {
+                Some(()) => table.release_idle(),
+                None => Err(table),
+            };
+            match released {
+                Ok(disk) => rig.stop_driver(disk),
+                Err(table) => {
+                    rig.contain(table);
+                    Err(Cut::unproven("zero table"))
+                }
             }
         }
     };

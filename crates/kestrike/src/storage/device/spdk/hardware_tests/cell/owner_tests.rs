@@ -1305,12 +1305,14 @@ fn a_zeroing_write_that_never_completes_ends_in_a_stopped_driver_or_an_unproven_
     let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
     assert_eq!((cut.what.as_str(), cut.unproven), ("zero 0 false", false));
     assert!(rig.control().is_none(), "the driver is stopped");
+    assert_eq!(rig.contained, 0);
     rig.quiesce = Some(QuiesceMode::Unproven);
     let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
     assert_eq!(
         (cut.what.as_str(), cut.unproven),
         ("zero 0 false; stop zero table", true)
     );
+    assert_eq!(rig.contained, 1);
 }
 
 #[test]
@@ -1334,6 +1336,7 @@ fn a_close_that_does_not_quiesce_reports_the_stop_unproven() {
         let cut = clean_stop(&mut rig, scratch.path(), &shape(), tenure).unwrap_err();
         assert_eq!((cut.what.as_str(), cut.unproven), (stop, unproven));
         assert_eq!(rig.control().is_none(), !unproven);
+        assert_eq!(rig.contained, u32::from(unproven));
     }
 }
 
@@ -1368,6 +1371,7 @@ fn a_refused_bootstrap_whose_close_does_not_quiesce_reads_unproven() {
             (Opened::Refused, reason, unproven)
         );
         assert_eq!(rig.control().is_none(), !unproven);
+        assert_eq!(rig.contained, u32::from(unproven));
     }
 }
 
@@ -1721,6 +1725,7 @@ fn a_stop_whose_close_does_not_quiesce_reads_unproven() {
     drop(ops);
     let cut = stop(&mut rig, tenure).unwrap_err();
     assert_eq!((cut.what.as_str(), cut.unproven), ("close", true));
+    assert_eq!(rig.contained, 1);
 }
 
 #[test]

@@ -27,6 +27,7 @@ pub(crate) struct Sim<'a> {
     pub(crate) store_refuses: bool,
     pub(crate) halted: bool,
     pub(crate) quiesce: Option<QuiesceMode>,
+    pub(crate) contained: u32,
     /// `stop_driver` and `close` each add one.
     pub(crate) stops: u32,
     /// While set, `stop_driver` drops its driver, clears `control` and returns the cut `stop-driver`.
@@ -45,6 +46,7 @@ impl<'a> Sim<'a> {
             store_refuses: false,
             halted: false,
             quiesce: None,
+            contained: 0,
             stops: 0,
             stop_refuses: false,
         }
@@ -161,6 +163,11 @@ impl<'a> CellRig<'a> for Sim<'a> {
         if let Some(control) = &self.control {
             control.tick(64);
         }
+    }
+
+    fn contain<T>(&mut self, held: T) {
+        self.contained += 1;
+        std::mem::forget(held);
     }
 
     fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
