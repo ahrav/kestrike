@@ -438,7 +438,7 @@ class JudgeTlc(unittest.TestCase):
         `replay-without-watermark`, `replay-without-epoch` and `result-after-replacement`."""
         bounds = receipt["bounds"]["cases"]
         kills = [name for name, case in CASES.items() if CHECK.killing(case)]
-        self.assertEqual(len(kills), 51)
+        self.assertEqual(len(kills), 55)
         for name in kills:
             self.assertTrue(bounds[name].get("baseline") and bounds[name].get("mutated"), name)
         self.assertEqual(bounds["publish-missing-range"]["baseline"], "put")
@@ -1076,12 +1076,15 @@ class StaticContract(unittest.TestCase):
         self.assertIn(text, str(caught.exception))
 
     def test_the_committed_tree_meets_the_contract_with_every_kill_case(self):
-        """The committed registry, cases and models pass, and the kill rules cover all 51 kill cases, the identity
+        """The committed registry, cases and models pass, and the kill rules cover all 55 kill cases, the identity
         cases `admit-over-put-cap` and `admit-over-peer-put-cap`, which kill `PutCaps`, and
         `replay-without-watermark`, `replay-without-epoch` and `result-after-replacement`, which kill
         `ResultHasAdmission`, among them."""
         basis = judge_tlc.static_contract(CHECK, EXPECTED, list(CHECK.cases()), ROOT / "tla")
-        self.assertEqual(len(basis), 51)
+        self.assertEqual(len(basis), 55)
+        self.assertEqual(basis["open-skips-label-compare"], {"baseline": "device", "mutated": ["Admit"]})
+        for name in ("successor-keeps-label", "kept-label-serves-old-state", "successor-without-version"):
+            self.assertEqual(basis[name], {"baseline": "device", "mutated": ["Succeed"]})
         self.assertEqual(basis["admit-over-share"], {"baseline": "identity-share-of-one", "mutated": ["Admit", "Refuse"]})
         self.assertEqual(basis["admit-over-put-cap"], {"baseline": "identity-put-caps", "mutated": ["Admit", "Refuse"]})
         self.assertEqual(basis["admit-over-peer-put-cap"], {"baseline": "identity-peer-put-cap", "mutated": ["Admit", "Refuse"]})
@@ -1132,7 +1135,7 @@ class StaticContract(unittest.TestCase):
             ("a stale entry on an empty uncontrolled list", lambda d: d["uncontrolled"]["Identity.tla"].append("PutCaps"),
              "the registry's uncontrolled list for Identity.tla is ['PutCaps']; no mutation case kills []"),
             ("an uncontrolled list of a model without Safety", lambda d: d["uncontrolled"].update({"LifecycleMC.tla": []}),
-             "the registry's uncontrolled lists name ['Identity.tla', 'Lifecycle.tla', 'LifecycleMC.tla', 'Recovery.tla']"),
+             "the registry's uncontrolled lists name ['Device.tla', 'Identity.tla', 'Lifecycle.tla', 'LifecycleMC.tla', 'Recovery.tla']"),
             ("an uncontrolled list in another order", lambda d: d["uncontrolled"]["Lifecycle.tla"].reverse(),
              "the registry's uncontrolled list for Lifecycle.tla is ['HeaderLast', 'SupplyAfterReady']"),
             ("Safety conjuncts in another order", lambda d: d["models"]["Recovery.tla"].reverse(),
@@ -1147,7 +1150,7 @@ class StaticContract(unittest.TestCase):
             ("an entry as a list", lambda d: d["cases"].update({CHECK_FIRST: []}), f"{CHECK_FIRST}: the registry's entry [] is no JSON object"),
             ("a models value as null", lambda d: d["models"].update({"Recovery.tla": None}), "hold a value that is no JSON list"),
             ("a models list of a model without Safety", lambda d: d["models"].update({"LifecycleMC.tla": []}),
-             "the registry's models name ['Identity.tla', 'Lifecycle.tla', 'LifecycleMC.tla', 'Recovery.tla']"),
+             "the registry's models name ['Device.tla', 'Identity.tla', 'Lifecycle.tla', 'LifecycleMC.tla', 'Recovery.tla']"),
             *((f"{section} {how}", lambda d, section=section, value=value: d.update({section: value}) if value != "absent" else d.pop(section),
                f"the registry's {section} is")
               for section, other in (("models", []), ("uncontrolled", []), ("type_kills", {}))

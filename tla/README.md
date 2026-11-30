@@ -1,12 +1,14 @@
 # TLA+ models
 
-Three models check Kestrike's protocols at finite bounds.
+Four models check Kestrike's protocols at finite bounds.
 [Lifecycle.tla](Lifecycle.tla) composes one remote PUT with one GET of the
 published record. [Identity.tla](Identity.tla) models the identities of the
 owner's request namespace and the client's board.
 [Recovery.tla](Recovery.tla) models one key's records across a process death
-and its recovery. Each model's section below states its invariants, bounds and
-cases.
+and its recovery. [Device.tla](Device.tla) models the identity of the device
+behind one single-reach shard across enrollments, substitutions and
+generation changes. Each model's section below states its invariants, bounds
+and cases.
 
 ## Finite verification suite
 
@@ -696,3 +698,88 @@ mutation of the invariant it serves:
 Every case runs in the `pr` tier: the 42 cases take about a minute together
 with eight workers, the positive cases about 6 to 10 seconds each, far inside
 the lane's 105 minutes.
+
+## Device identity and generations
+
+[Device.tla](Device.tla) models the device behind one single-reach shard,
+which one host reaches: the `nvme` and `hdd` kinds. On `ebs` the identity is
+the volume id at bind and attach, outside the model. The shard record holds
+the generation, the label (none, pending or committed, with its format ID) and
+a version that every record write raises. Two devices can stand under the one
+device name; each holds two root slots, blank or carrying a format ID, and
+the saved state written to it, tagged with the device and the generation of
+the tenure that wrote it. `served` holds every state a tenure served, with
+the device, the tenure's generation and the IDs the device's roots carried.
+
+The owner is one process. `Attach` takes the device under the name, and the
+open then decides on the label and the roots. Under no label or a pending
+one, two invalid roots lead to `Draw`, which records a freshly drawn ID
+pending; `Format` writes that ID to the two root slots one at a time, and
+`Commit` commits the label, after which the tenure serves. `Resume` takes up
+a pending label whose ID every valid root carries and resets over the roots.
+`Admit` serves under a committed label that every valid root carries.
+`RefuseOther` ends the open held with `OtherDevice` for a valid root under no
+label or a valid root of another ID, and `RefuseBlank` ends it held with
+`BlankDevice` for two invalid roots under a committed label. `Stop` ends the
+process at any step, so every cut of the enrollment is a state the next open
+decides from. `Substitute` puts the other device, enrolled or blank, under
+the name, and `Return` puts the first one back.
+
+`Decide` is a decider's read of the record, and `Succeed` is the successor
+write: the generation after the one read, with the label cleared, at the
+exact version of that read. `Lose` is a second decider that finds another
+version and retains. The record's checkpoint and saved-state names, which
+the successor write clears with the label, have no state of their own: the
+model holds saved state on the devices alone. A tenure that is enrolling or
+serving when the successor write commits runs on as an old tenure, and
+`OldStep` is its step behind that write: its next root, a save, or a serve
+of its own device under its own generation. The attach of a device ends the
+old tenures on it, which is the controller reset of the connect. `Done` is
+the terminal stutter: an open held at the last generation.
+
+| Invariant | Guarantee |
+|---|---|
+| `ServedWhereWritten` | Every served state was written on the device that serves it and in the generation of the tenure that serves it. |
+| `ReplacementIsNewGeneration` | A generation serves only the device it enrolled, so another device is served only under another generation, which the successor write makes a higher one. |
+| `SupersededNeverServed` | No blank device is served, and no device is served while a root of it carries an ID drawn in a lower generation. |
+
+`Device.cfg` checks `TypeOK` and then `Safety`, which conjoins the three, over
+two devices, generations 0 to 2, three format IDs and two deciders, with
+deadlock checking on and no constraint. `born` and `home` are ghost maps: the
+generation each ID was drawn in and the device each generation enrolled.
+
+The model abstracts four things. A decider reads at any time, so it covers
+the evidence the generation rule accepts, the open outcome under a committed
+label and the provider's statement whether true or false, and every other
+moment as well; the rule's closed evidence is the generation change's own
+check. A label write is one step with the read it rests on, and a superseded
+enrollment cannot commit because it has become an old tenure. Sessions are
+outside the model, so `Resume` has no `StaleSession` refusal. A process that
+resumes with no open is left out: every tenure starts at `Attach`. The model
+is not enrolled in [the model links registry](../verification/models/links.json);
+the generation change enrolls it with the code its actions pair with.
+
+`device` is the positive case and covers every action. The witnesses in
+[DeviceMC.tla](DeviceMC.tla) reach an `OtherDevice` and a `BlankDevice`
+refusal, two devices that each served, a refused device that holds saved
+state of a lower generation, a label redrawn within one generation and the
+last generation. Each mutation removes one rule from its action and must
+violate its invariant; a mutation case checks `TypeOK` and its named
+invariant alone:
+
+| Case | Rule removed | Violates |
+|---|---|---|
+| `open-skips-label-compare` | `Admit` serves under a committed label without comparing the roots' ID | `SupersededNeverServed` |
+| `successor-keeps-label` | `Succeed` keeps the label and its ID | `ReplacementIsNewGeneration` |
+| `kept-label-serves-old-state` | the same mutation of `Succeed` | `ServedWhereWritten` |
+| `successor-without-version` | `Succeed` drops the version condition | `ReplacementIsNewGeneration` |
+
+A successor write without its version condition lets a second decider clear
+the label of a generation that already enrolled a device, so a second device
+enrolls under the same generation; it breaks `ReplacementIsNewGeneration`
+alone, and the kept label breaks all three invariants. The kept label
+therefore runs twice, so that every conjunct has a case that names it.
+
+The eleven cases run in the `pr` tier. With eight workers on a 32-vCPU
+aarch64 host `device` takes about 6 to 7 seconds for 685,088 distinct states,
+and each other case under 4 seconds.

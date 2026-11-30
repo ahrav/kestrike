@@ -547,6 +547,7 @@ def cases():
     yield from lifecycle_cases()
     yield from identity_cases()
     yield from recovery_cases()
+    yield from device_cases()
 
 
 PUT_ACTIONS = ("CBegin", "CAuthority", "CPrepare", "CReady", "CSupply", "CSend", "CNicReturn",
@@ -843,6 +844,36 @@ def recovery_cases():
     ):
         yield recovery(name, settings, coverage=(), invariant=invariant, mutation=(old, new),
                        expected=violation(invariant))
+
+
+DEVICE_ACTIONS = ("Attach", "Draw", "Resume", "Format", "Commit", "Admit", "RefuseOther", "RefuseBlank",
+                  "Save", "Serve", "Stop", "OldStep", "Substitute", "Return", "Decide", "Succeed", "Lose", "Done")
+
+
+def device(name, coverage=(), **fields):
+    """A case of the device identity model."""
+    return Case(name, base="Device.cfg", module="DeviceMC", target="Device.tla", coverage=coverage, **fields)
+
+
+def device_cases():
+    """The positive case, witnesses of the refusals and of the states the invariants constrain, and the mutations
+    of R11's three rules: the label compare, the cleared label and the successor write's version condition. The
+    kept label runs against two invariants, so each conjunct of `Safety` has a mutation that names it."""
+    yield device("device", coverage=DEVICE_ACTIONS)
+    for case in ("DevNoOtherDevice", "DevNoBlankDevice", "DevNoReplacementServed", "DevNoSupersededRefusal",
+                 "DevNoRedrawnLabel", "DevNoLastGeneration"):
+        yield device(case, extra=f"INVARIANT {case}\n", expected=violation(case))
+    for name, invariant, old, new in (
+        ("open-skips-label-compare", "SupersededNeverServed",
+         '    /\\ rec.label = "committed" /\\ Valid(own.dev) = {rec.id}\n', '    /\\ rec.label = "committed"\n'),
+        ("successor-keeps-label", "ReplacementIsNewGeneration",
+         'label |-> "none", id |-> 0, ver |-> rec.ver + 1]', "label |-> rec.label, id |-> rec.id, ver |-> rec.ver + 1]"),
+        ("kept-label-serves-old-state", "ServedWhereWritten",
+         'label |-> "none", id |-> 0, ver |-> rec.ver + 1]', "label |-> rec.label, id |-> rec.id, ver |-> rec.ver + 1]"),
+        ("successor-without-version", "ReplacementIsNewGeneration",
+         "    /\\ dec[k].on\n    /\\ dec[k].ver = rec.ver\n", "    /\\ dec[k].on\n"),
+    ):
+        yield device(name, invariant=invariant, mutation=(old, new), expected=violation(invariant))
 
 
 # Statements that prune or merge the explored states, or override the deadlock check.
