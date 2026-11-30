@@ -247,6 +247,7 @@ impl<C: Case> Episode<'_, C> {
         let log = self.open_case_log(files)?;
         let launch = Launch {
             words: &argv,
+            base: invocation.environ,
             environment: &environment,
             log: &log,
             reservation: invocation.reservation,
