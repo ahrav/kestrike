@@ -1887,10 +1887,17 @@ require:
   lowercase hexadecimal digits, and a `chaos/project.yaml` with no
   `out_of_scope` item, one line on standard output for each refusal. The judges
   run in a scratch copy of `chaos/` without its receipts under `TMPDIR`, or
-  `/tmp` where it is unset or empty. The tool trusts the working directory and
-  the scratch parent its starter names: it reads under the root as given and
-  acts in both directories with the starter's authority, checking the owner of
-  neither. It refuses a scratch parent that does not resolve or that resolves
+  `/tmp` where it is unset or empty. The tool trusts the working directory
+  its starter names: it reads under the root as given, with the starter's
+  authority, and as the root it checks that directory's owner nowhere. Of the
+  scratch parent it checks the owner and the mode, as the refusals below
+  state: once, before it makes the scratch tree, on the directory that the
+  parent's name resolves to, which is the working directory where `TMPDIR`
+  resolves to it. It makes the tree by the parent's name as given, so it
+  trusts the directories and the links on that name's path, and the
+  directories above the resolved one, to stay as they are through the run.
+  It refuses a scratch parent that does not resolve
+  or that resolves
   to the tree's `chaos/` or below it, with one line on standard error and exit
   1, and makes a scratch tree a judge removed again only by an exclusive
   `mkdir` of mode 0700, stopping where the name holds another entry. It
