@@ -3613,8 +3613,13 @@ class Controller(unittest.TestCase):
             path.write_text(eligible + "nvme.kind=nvme\n")
             with self.assertRaises(module.Rejected) as raised:
                 module.mapped_volume()
-        self.assertEqual(str(raised.exception),
-                         "the mappings record kind ['ebs', 'nvme'] on ['1d0f:8061'], which is no EBS volume")
+            self.assertEqual(str(raised.exception),
+                             "the mappings record kind ['ebs', 'nvme'] on ['1d0f:8061'], which is no EBS volume")
+            path.write_text(eligible + "nvme.pci=1d0f:8061\n")
+            with self.assertRaises(module.Rejected) as raised:
+                module.mapped_volume()
+            self.assertEqual(str(raised.exception),
+                             "the mappings record kind ['ebs'] on ['1d0f:8061', '1d0f:8061'], which is no EBS volume")
 
     def test_a_recorded_local_device_ends_the_episode_invalid_with_nothing_described_or_launched(self):
         """A complete record of `nvme` on `1d0f:cd01` or of `hdd` on `1d0f:cd02`, each naming the contract's volume,

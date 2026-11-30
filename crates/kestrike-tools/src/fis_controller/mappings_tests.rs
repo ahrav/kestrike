@@ -126,6 +126,15 @@ fn a_record_split_across_short_reads_is_judged_whole() {
                 .to_owned()
         )
     );
+    let mut reader = Chunks(vec![EBS.to_vec(), b"nvme.pci=1d0f:8061\n".to_vec()]);
+    let data = fill(&mut reader).expect("the chunks read");
+    assert_eq!(
+        record(&data).map_err(|refused| refused.to_string()),
+        Err(
+            "the mappings record kind ['ebs'] on ['1d0f:8061', '1d0f:8061'], which is no EBS volume"
+                .to_owned()
+        )
+    );
 }
 
 #[test]
