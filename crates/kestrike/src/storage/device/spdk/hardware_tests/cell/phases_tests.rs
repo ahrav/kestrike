@@ -736,7 +736,24 @@ fn a_tape_short_of_the_plan_is_refused_ahead_of_the_first_zero() {
         population: 9,
         ..plan()
     };
-    let taped = [short, bare, classed, long, rated, loaded, cycled];
+    let mut reclassed = Tape::parse(TAPE).unwrap();
+    assert!(reclassed.open[0].request.key < 8);
+    reclassed.open[0].request.class = 0;
+    let mut spun = Tape::parse(TAPE).unwrap();
+    spun.saturation[0].request.class = 0;
+    let mut missed = Tape::parse(TAPE).unwrap();
+    assert_eq!(
+        (missed.open[1].request.key, missed.open[5].request.key),
+        (8, 9)
+    );
+    missed.open[5].request.key = 8;
+    let mut far = Tape::parse(TAPE).unwrap();
+    far.open[1].request.key = 9;
+    let mut unordered = Tape::parse(TAPE).unwrap();
+    unordered.load.swap(2, 5);
+    let taped = [
+        short, bare, classed, long, rated, loaded, cycled, reclassed, spun, missed, far, unordered,
+    ];
     let planned = taped.into_iter().map(|tape| (plan(), tape));
     for (plan, tape) in planned.chain([(populated, whole)]) {
         let scratch = Scratch::new();

@@ -163,12 +163,31 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let sized = |rows: &[Row]| rows.len() as u64 == plan.population;
         let classed = (tape.load.iter().chain(&tape.open).chain(&tape.saturation))
             .all(|row| row.request.class < plan.shape.classes.len());
+        let ordered = (tape.load.iter().enumerate()).all(|(at, row)| row.request.key == at as u64);
+        let loaded = |row: &Row| {
+            let load = usize::try_from(row.request.key)
+                .ok()
+                .and_then(|key| tape.load.get(key));
+            load.is_some_and(|load| load.request.class == row.request.class)
+        };
+        let mut misses = 0u64;
+        let keyed = tape.open.iter().all(|row| {
+            if row.request.key < plan.population {
+                return loaded(row);
+            }
+            let next = plan.population.checked_add(misses) == Some(row.request.key);
+            misses += 1;
+            next
+        });
         plan.population > 0
             && tape.rate == plan.rate
             && plan.rate.checked_mul(spans) == Some(tape.open.len() as u64)
             && sized(&tape.load)
             && sized(&tape.saturation)
             && classed
+            && ordered
+            && keyed
+            && tape.saturation.iter().all(loaded)
     }
 
     fn all(&mut self, samples: &mut Samples, opens: &mut Vec<OpenRecord>) -> Result<(), Cut> {
