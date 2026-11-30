@@ -11,7 +11,8 @@
 //! WHOLE-OR-ABSENT: [`open`] admits a block only when its magic, version, recorded layout, crc, role, format ID, generation and self-index all match, checked in that order; a version other than [`VERSION`] reads `Foreign` when the block's role byte names the caller's role and its crc checks over the whole block, and `Unsupported` otherwise, whatever follows the version.
 //! The version and layout fields are read before the crc, so a block whose version bytes 8..10 or layout bytes 12..24 were damaged reads as unsupported or foreign, which refuses a cold attach, where damage elsewhere reads as invalid. A damaged version field leaves the crc unmatched, so such a block reads `Unsupported` and never `Foreign`.
 
-use super::super::record::Crc32c;
+use super::super::record::{Crc32c, RunningCrc};
+use crate::failover::records::MAX_ROOT_UNIT;
 
 pub(crate) const MAGIC: [u8; 8] = *b"IMGCMETA";
 /// The encoding version. A set high bit marks a provisional encoding, which only builds of the same version read; every version keeps the issuance prefix's offsets and the crc field. Both bootstraps probe the two root slots and decode it: a cold one before it decides the RESET, a warm one before its first slot read.
@@ -159,6 +160,56 @@ pub(crate) fn open(
         generation,
         u64::from_le_bytes(field(block, SEQUENCE_AT)),
     ))
+}
+
+/// `Fold` processes a root wider than the reader's `layout.unit` in `layout.unit`-byte pieces and compares the whole-root crc32c with the stored crc.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Fold {
+    running: RunningCrc,
+    stored: u32,
+    pieces: u32,
+    whole: Undecodable,
+}
+
+impl Fold {
+    pub(crate) fn begin(crc: Crc32c, layout: Layout, first: &[u8], role: Role) -> Option<Self> {
+        if first.len() != layout.unit as usize || first[..VERSION_AT] != MAGIC {
+            return None;
+        }
+        let unit = u32::from_le_bytes(field(first, UNIT_AT));
+        let admitted = unit > layout.unit
+            && unit.is_power_of_two()
+            && u64::from(unit) <= MAX_ROOT_UNIT
+            && unit.is_multiple_of(layout.unit);
+        if !admitted {
+            return None;
+        }
+        let version = u16::from_le_bytes(field(first, VERSION_AT));
+        let whole = match (version == VERSION, first[ROLE_AT] == role as u8) {
+            (true, _) => Undecodable::ForeignLayout,
+            (false, true) => Undecodable::Foreign { version },
+            (false, false) => Undecodable::Unsupported { version },
+        };
+        let mut running = crc.start();
+        running.update(&first[..CRC_AT]);
+        running.update(&[0; 4]);
+        running.update(&first[CRC_AT + 4..]);
+        Some(Self {
+            running,
+            stored: u32::from_le_bytes(field(first, CRC_AT)),
+            pieces: unit / layout.unit - 1,
+            whole,
+        })
+    }
+
+    pub(crate) fn piece(&mut self, bytes: &[u8]) -> Option<Undecodable> {
+        self.running.update(bytes);
+        self.pieces -= 1;
+        (self.pieces == 0).then(|| match self.running.finish() == self.stored {
+            true => self.whole,
+            false => Undecodable::Invalid,
+        })
+    }
 }
 
 /// A planted defect of a metadata block's reader or of the area, for the negative controls of the torn-landing tests.

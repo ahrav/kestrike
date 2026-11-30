@@ -2,7 +2,7 @@
 
 use super::super::checkpoint::{Checkpoint, PossiblyNamed, StagedCheckpoint};
 use super::super::device::sim::{Fault, Media, SimControl, media};
-use super::super::device::{BlockWrite, CommandToken, PersistenceProfile};
+use super::super::device::{BlockWrite, CommandToken, DeviceStatus, Operation, PersistenceProfile};
 use super::super::owner_fixture::{CHUNK_LEN, FIXTURE, PREFIX_UNITS, arena, storage_prefixed_as};
 use super::super::publication_tests::publish;
 use super::super::publish_tests::key;
@@ -16,13 +16,13 @@ use super::super::recovery::{
 use super::super::store_tests::shard;
 use super::super::volume_fixture::{
     BUFFER, MEDIA, OneBlock, arena_with, attach_under, bootstrap, decoded_roots, facts,
-    root_generations,
+    fixture_format, root_generations,
 };
 use super::super::{IO_UNIT, ServingAuthority};
 use super::AttachError;
 use super::bootstrap_tests::{
     FORMAT, LAYOUT, arena as root_arena, arena_maintaining, attach, generations, hold_new, over,
-    place, run, tick,
+    place, read_starts, run, submitted, tick,
 };
 use super::metadata::{JOURNAL, Target};
 use super::suffix_rewrite_tests::{LSN, delta_writes, session, tenure};
@@ -372,15 +372,55 @@ fn another_version(block: &mut [u8]) {
 }
 
 fn another_layout(block: &mut [u8]) {
-    block[12..16].copy_from_slice(&8192u32.to_le_bytes());
+    block[16..24].copy_from_slice(&8u64.to_le_bytes());
 }
 
 fn cold(store: &Media) -> (MetadataOutcome, usize) {
+    let (outcome, writes, _) = cold_faulting(store, None);
+    (outcome, writes)
+}
+
+fn cold_faulting(
+    store: &Media,
+    fault: Option<(usize, Fault)>,
+) -> (MetadataOutcome, usize, Vec<u64>) {
     let (arena, storage) = (root_arena(), plain(2));
     let (disk, control) = over(store);
     let mut volume = attach(&storage, &arena, disk);
-    let outcome = run(&mut volume, &control);
-    (outcome, super::bootstrap_tests::writes(&control).len())
+    let mut faulted = false;
+    for _ in 0..64 {
+        if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
+            break;
+        }
+        let reads = submitted(&control, Operation::Read);
+        if let Some((nth, fault)) = fault
+            && !faulted
+            && let Some(&(token, _)) = reads.get(nth)
+        {
+            control.fault(token, fault);
+            faulted = true;
+        }
+        tick(&mut volume, &control);
+    }
+    let outcome = volume.metadata_outcome();
+    if !matches!(
+        outcome,
+        MetadataOutcome::Open | MetadataOutcome::Unformatted
+    ) {
+        assert_eq!(
+            volume.format_from(fixture_format),
+            Err(outcome),
+            "a refused bootstrap refuses a format"
+        );
+        for _ in 0..8 {
+            tick(&mut volume, &control);
+        }
+    }
+    (
+        outcome,
+        super::bootstrap_tests::writes(&control).len(),
+        read_starts(&control),
+    )
 }
 
 #[test]
@@ -452,5 +492,104 @@ fn a_torn_sealed_root_of_another_version_or_layout_recovers_and_a_whole_one_refu
             (atomic, 0),
             "an atomic area keeps its refusal"
         );
+    }
+}
+
+fn wide_root(unit: u32, other_version: bool) -> Vec<u8> {
+    let wide = Layout { unit, ..LAYOUT };
+    let mut block = vec![0; unit as usize];
+    super::super::recovery::encode(
+        Crc32c::detect(),
+        wide,
+        FORMAT,
+        &Root::reset(
+            3,
+            crate::storage::TEST_CLOCK.encode(),
+            crate::storage::TEST_FEED.encode(),
+        ),
+        Slot::A,
+        &mut block,
+    );
+    if other_version {
+        another_version(&mut block);
+        super::super::recovery::sealed_tests::reseal(&mut block);
+    }
+    block
+}
+
+fn planted(at: usize, block: &[u8]) -> Media {
+    let store = media(MEDIA);
+    store.borrow_mut()[at..at + block.len()].copy_from_slice(block);
+    store
+}
+
+#[test]
+fn a_root_of_a_larger_unit_on_a_sealed_area_is_read_at_its_recorded_size_and_judged_by_its_whole_checksum()
+ {
+    let valid = |store: &Media| constructed(store, Slot::A, |_| {}, false);
+    for unit in [8192u32, 16_384] {
+        let pieces = u64::from(unit / 4096);
+        for other_version in [false, true] {
+            let block = wide_root(unit, other_version);
+            let case = format!("unit {unit}, another version {other_version}");
+            let (alone, beside) = match other_version {
+                false => (
+                    MetadataOutcome::FormatMismatch,
+                    MetadataOutcome::FormatMismatch,
+                ),
+                true => (
+                    MetadataOutcome::ForeignFormat {
+                        slot: Slot::A,
+                        version: 0x8003,
+                    },
+                    MetadataOutcome::Unsupported {
+                        slot: Slot::B,
+                        version: 0x8003,
+                    },
+                ),
+            };
+            let mut torn = block.clone();
+            torn[5000] ^= 1;
+            {
+                let _facts = OneBlock::hold(BlockWrite::Sealed);
+                let slot_a: Vec<u64> = (0..pieces).map(|piece| piece * 4096).collect();
+                let (outcome, writes, reads) = cold_faulting(&planted(0, &block), None);
+                assert_eq!((outcome, writes), (alone, 0), "{case}: whole in slot A");
+                assert_eq!(reads, [&slot_a[..], &[4096]].concat(), "{case}");
+
+                let store = planted(4096, &block);
+                valid(&store);
+                let (outcome, writes, reads) = cold_faulting(&store, None);
+                assert_eq!((outcome, writes), (beside, 0), "{case}: whole in slot B");
+                let slot_b: Vec<u64> = (1..=pieces).map(|piece| piece * 4096).collect();
+                assert_eq!(reads, [&[0][..], &slot_b[..]].concat(), "{case}");
+
+                let store = planted(4096, &torn);
+                valid(&store);
+                assert_eq!(
+                    cold(&store),
+                    (MetadataOutcome::Open, 2),
+                    "{case}: torn beside a valid peer"
+                );
+                assert_eq!(
+                    cold(&planted(0, &torn)),
+                    (MetadataOutcome::Unformatted, 0),
+                    "{case}: torn with no root in the peer"
+                );
+                for fault in [
+                    Fault::Status(DeviceStatus::Kernel(-5)),
+                    Fault::Short { units: 0 },
+                ] {
+                    let (outcome, writes, _) = cold_faulting(&planted(0, &block), Some((1, fault)));
+                    assert_eq!(
+                        (outcome, writes),
+                        (MetadataOutcome::SlotUnreadable { slot: Slot::A }, 0),
+                        "{case}: {fault:?} on the wider read"
+                    );
+                }
+            }
+            let (_, writes, reads) = cold_faulting(&planted(0, &block), None);
+            assert_eq!((writes, reads), (0, vec![0, 4096]), "{case}: atomic area");
+        }
     }
 }

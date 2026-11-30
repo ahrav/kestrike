@@ -473,7 +473,11 @@ The code tells a volume of another format from a damaged one by the root pair:
   reads as an invalid root, the slot holds no root, and the cold attach decides over the other slot, so the entry
   reads neither `unsupported` nor the mismatch of another recorded layout for it. Two slots that both read so wait
   unformatted. A whole root of another version or of another recorded layout, whose crc checks, refuses as the two
-  items above and `MetadataOutcome::FormatMismatch` state, with no write. On `ebs` and on every area admitted as
+  items above and `MetadataOutcome::FormatMismatch` state, with no write. A slot whose root records a unit of 8192
+  or 16384 bytes, which an earlier format under a larger unit leaves, is read at that length by a cold attach, one
+  4096-byte read at a time, and judged by the crc over the whole recorded block (the maintainer's ruling Q019, by
+  a panel): a root that verifies keeps its refusal with no write, one that fails is torn, and a read of that length
+  that fails or comes short ends `MetadataOutcome::SlotUnreadable { slot }` with no write. On `ebs` and on every area admitted as
   atomic the two items above hold as written.
 - A whole root of another version beside a slot whose probe read failed is undecided: the unread slot may hold a
   valid root of this version. The attach, cold or warm, ends `MetadataOutcome::SlotUnreadable { slot }` at the

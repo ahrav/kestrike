@@ -24,7 +24,7 @@
 //! | `root-unformatted` | Root pair: decision | Both slots decode invalid. The bootstrap ends `Unformatted` and writes nothing before a format. | `root-unformatted` | refuse | `volume::bootstrap_tests::corrupting_one_slot_after_a_reset_still_admits_a_higher_session_and_corrupting_both_writes_nothing` |
 //! | `root-unsupported` | Root block: block open | The magic matches and the version differs, and the role byte or the crc fails (`Undecodable::Unsupported`), or a whole root of another version lies beside a valid root. On an area of the `Sealed` verdict a failed crc reads as row `root-invalid` states, so this row holds there a block of another version whose crc checks and whose role byte differs, and the whole root beside a valid one. A cold bootstrap ends `Unsupported` with the slot and the version, and writes nothing; a warm bootstrap goes on to its load. | `root-unsupported` | refuse | `volume::bootstrap_tests::format_refuses_and_writes_nothing_unless_both_slots_decode_invalid` |
 //! | `root-foreign` | Root pair: validation | A slot holds a root whose magic and role match, whose version differs and whose crc checks (`Undecodable::Foreign`), and neither slot holds a valid root of this version. The bootstrap, cold or warm, ends `ForeignFormat` with the slot and the version after its two root probes, and writes nothing. Where the other slot's read failed the pair is undecided, and the bootstrap, cold or warm, ends `SlotUnreadable` at that slot. | `root-foreign` | refuse | `volume::bootstrap_tests::a_root_pair_of_another_format_refuses_foreign_format_and_a_damaged_version_refuses_unsupported`, `volume::warm::read_tests::a_warm_attach_holds_at_an_unreadable_root_beside_a_whole_root_of_another_version` |
-//! | `root-format` | Root block and root pair | A slot records the layout of another prefix or block length (`Undecodable::ForeignLayout`), or the slots hold roots of two format IDs. On an area of the `Sealed` verdict the recorded layout counts only in a block whose crc checks; a failed crc reads as row `root-invalid` states. The bootstrap ends `FormatMismatch` and writes nothing. | `root-format` | refuse | `volume::bootstrap_tests::format_refuses_and_writes_nothing_unless_both_slots_decode_invalid`, `volume::bootstrap_tests::foreign_format_ids_tied_roots_and_a_root_above_the_session_refuse_with_no_write` |
+//! | `root-format` | Root block and root pair | A slot records the layout of another prefix or block length (`Undecodable::ForeignLayout`), or the slots hold roots of two format IDs. On an area of the `Sealed` verdict the recorded layout counts only in a block whose crc checks; a failed crc reads as row `root-invalid` states. A slot there whose block records a unit of 8192 or 16384 bytes is read at that length by a cold bootstrap, one 4096-byte read at a time, and its crc is checked over the whole recorded block (WIDER-ROOT-READ in `root`); a read of that length that fails or comes short is row `root-slot-unreadable`. The bootstrap ends `FormatMismatch` and writes nothing. | `root-format` | refuse | `volume::bootstrap_tests::format_refuses_and_writes_nothing_unless_both_slots_decode_invalid`, `volume::bootstrap_tests::foreign_format_ids_tied_roots_and_a_root_above_the_session_refuse_with_no_write` |
 //! | `root-tied` | Root pair: validation | Both slots hold roots of equal generation and root sequence whose other fields differ. The bootstrap ends `TiedRoots` and writes nothing. | `root-tied` | refuse | `volume::bootstrap_tests::foreign_format_ids_tied_roots_and_a_root_above_the_session_refuse_with_no_write` |
 //! | `root-stale-session` | Root pair: decision | A valid root holds a generation at or above the tenure's session. The bootstrap ends `StaleSession` and writes no root. | `root-stale-session` | refuse | `volume::bootstrap_tests::foreign_format_ids_tied_roots_and_a_root_above_the_session_refuse_with_no_write` |
 //! | `root-slot-unreadable` | Root block: probe read | The read of a root slot fails. The bootstrap ends `SlotUnreadable` with that slot and writes nothing. | `root-slot-unreadable` | refuse | `volume::bootstrap_tests::format_refuses_and_writes_nothing_unless_both_slots_decode_invalid`, `volume::bootstrap_tests::a_failed_read_at_each_probe_position_refuses_slot_unreadable_with_no_write` |
@@ -136,6 +136,7 @@ pub(crate) mod suffix_tests;
 #[cfg(test)]
 pub(crate) use session_tests::{next_session, restart_sessions, session_at, upcoming_session};
 
+pub(crate) use block::Fold;
 pub use block::FormatId;
 pub(crate) use block::VERSION as BLOCK_VERSION;
 #[cfg(test)]
@@ -153,7 +154,7 @@ pub use persisted::AreaRefusal;
 pub(crate) use persisted::{Area, Persisted, Recorded};
 #[cfg(test)]
 pub(crate) use root::decode;
-pub(crate) use root::{Decision, Probed, Root, decide, encode, probe, warm_gate};
+pub(crate) use root::{Decision, Probed, Root, decide, encode, probe, warm_gate, wider};
 pub use session::{Session, SessionRefusal};
 
 /// What the volume's metadata did: its attach bootstrap's progress or refusal, and whether a metadata write failed for good.

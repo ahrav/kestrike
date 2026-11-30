@@ -416,7 +416,7 @@ fn constructed_first_sectors_are_torn_on_a_sealed_area_and_whole_foreign_roots_k
     let mut version = new.clone();
     version[8..10].copy_from_slice(&0x8003u16.to_le_bytes());
     let mut layout = new.clone();
-    layout[12..16].copy_from_slice(&8192u32.to_le_bytes());
+    layout[16..24].copy_from_slice(&8u64.to_le_bytes());
     for (torn, baseline) in [
         (&version, Undecodable::Unsupported { version: 0x8003 }),
         (&layout, Undecodable::ForeignLayout),

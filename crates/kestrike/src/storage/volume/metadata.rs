@@ -18,8 +18,8 @@ use super::super::device::{Buffer, CommandToken, DeviceRange, Disk, PoolKind, Re
 use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
 use super::super::recovery::{
-    Area, Decision, FormatId, IoClass, MetadataOutcome, Persisted, Probed, Recorded, Root, Slot,
-    decide, encode, probe, warm_gate,
+    Area, Decision, Fold, FormatId, IoClass, MetadataOutcome, Persisted, Probed, Recorded, Root,
+    Slot, decide, encode, probe, warm_gate, wider,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateRefusal, GateStep};
@@ -48,6 +48,8 @@ pub(super) struct Metadata<'a> {
     /// adjust it, and `metadata_ready` reads from it whether a command waits; a debug build checks it against the cells.
     pub(super) staged: u32,
     pub(super) phase: Phase,
+    /// When a cold root probe meets a longer recorded unit, `wider` holds the `Fold` and the index of the next area block to read; `phase` identifies the slot.
+    pub(super) wider: Option<(Fold, u64)>,
     pub(super) outcome: MetadataOutcome,
     /// The warm source the attach carried, which the first metadata step after the gate begins reading.
     pub(super) warm_source: Option<Box<(super::warm::WarmSource, super::warm::Planned)>>,
@@ -204,6 +206,7 @@ impl<'a> Metadata<'a> {
                 step: GateStep::Register,
                 pending: None,
             },
+            wider: None,
             outcome: MetadataOutcome::Bootstrapping,
             warm_source: None,
             reading: None,
@@ -560,7 +563,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Target::Probe(slot)
         };
         let generation = written.map_or(0, |(_, session)| session);
-        let command = Command::staged(&metadata.area, target, (slot.block(), generation), buffer);
+        let block = match (&metadata.wider, target) {
+            (Some((_, piece)), Target::Probe(_)) => *piece,
+            _ => slot.block(),
+        };
+        let command = Command::staged(&metadata.area, target, (block, generation), buffer);
         metadata.stage(ROOT, command);
     }
 
@@ -571,6 +578,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         } else {
             self.report.metadata_failed += 1;
         }
+        let warm = self.warm_rooting();
         let metadata = &mut self.metadata;
         let cell = cell as usize;
         let Some(command) = metadata.commands[cell].as_mut() else {
@@ -604,9 +612,27 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             (Terminal::Read { done, .. }, Target::Probe(slot)) => {
                 let block = &done.bytes()[..metadata.area.layout().unit as usize];
-                let probed = Some(probe(self.crc, &metadata.area, block, slot));
+                let (crc, area) = (self.crc, &metadata.area);
+                let probed = match metadata.wider.take() {
+                    Some((mut fold, at)) => match fold.piece(block) {
+                        Some(verdict) => Some(Err(verdict)),
+                        None => {
+                            metadata.wider = Some((fold, at + 1));
+                            None
+                        }
+                    },
+                    None => match wider(crc, area, block).filter(|_| !warm) {
+                        Some(fold) => {
+                            metadata.wider = Some((fold, slot.block() + 1));
+                            None
+                        }
+                        None => Some(probe(crc, area, block, slot)),
+                    },
+                };
                 metadata.commands[cell] = None;
-                self.probed(slot, probed);
+                if let Some(probed) = probed {
+                    self.probed(slot, Some(probed));
+                }
             }
             (Terminal::Read { done, .. }, Target::Slot) => {
                 metadata.commands[cell] = None;

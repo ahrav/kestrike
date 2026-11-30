@@ -168,6 +168,14 @@ pub(crate) fn probe(
     }
 }
 
+/// WIDER-ROOT-READ: On a sealed area, `wider` returns a [`block::Fold`] when the slot's first block has the root magic and records a unit larger than `layout.unit` that fits the root area. This applies to every root version. The cold bootstrap checks the crc32c over the recorded length, one area block at a time. It preserves [`decode`]'s layout or version refusal on a match and classifies the slot as `Invalid` on a mismatch.
+pub(crate) fn wider(crc: Crc32c, area: &Area, block: &[u8]) -> Option<block::Fold> {
+    match area.block_write() {
+        BlockWrite::Sealed => block::Fold::begin(crc, area.layout(), block, Role::Root),
+        BlockWrite::Atomic => None,
+    }
+}
+
 /// What a read of one root slot showed: `None` for a read whose terminal reported a failure or a stop, which shows nothing about the slot's contents, else the slot's decode.
 pub(crate) type Probed = Option<Result<(FormatId, Root), Undecodable>>;
 
