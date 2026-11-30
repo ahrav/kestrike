@@ -171,6 +171,29 @@ fn holds_reservation() -> bool {
         .any(|target| target.to_string_lossy().ends_with("custody/fis.lock"))
 }
 
+fn lock_targets() -> Vec<String> {
+    fs::read_dir("/proc/self/fd")
+        .expect("the descriptors list")
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let target = fs::read_link(entry.path()).ok()?;
+            let target = target.to_string_lossy().into_owned();
+            if !target.ends_with("fis.lock") {
+                return None;
+            }
+            let info = Path::new("/proc/self/fdinfo").join(entry.file_name());
+            let info = fs::read_to_string(&info).unwrap_or_default();
+            let exclusive = info.lines().any(|line| {
+                line.starts_with("lock:") && line.contains(" FLOCK ") && line.contains(" WRITE ")
+            });
+            Some(format!(
+                "{target}\t{}",
+                if exclusive { "exclusive" } else { "unlocked" }
+            ))
+        })
+        .collect()
+}
+
 pub(crate) fn lane(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let state = PathBuf::from(std::env::var_os("FAKE_STATE").expect("the case names FAKE_STATE"));
     let plan = json::parse(&read(&state.join("lane.json"))).expect("the plan is JSON");
@@ -185,6 +208,7 @@ pub(crate) fn lane(args: &[String], out: &mut dyn Write, err: &mut dyn Write) ->
     }
     let held = if holds_reservation() { "True" } else { "False" };
     write(&state.join("lane-holds-reservation"), held);
+    write(&state.join("lane-locks.log"), &lock_targets().join("\n"));
     let delivered: &'static Delivered = Box::leak(Box::new(Delivered::new()));
     let mut lane = Lane {
         state,

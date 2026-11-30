@@ -1420,7 +1420,10 @@ impl Fleet<'_> {
         read.record
     }
 
-    /// Cell `at`'s volume record and its store version as the store holds them now, read without a store request.
+    /// Cell `at`'s volume record and its store version as the store holds them now, read without a store request and
+    /// outside the fleet's log of volume-record reads: `hosts::expected` binds the read to no committed version and
+    /// the `UncommittedPairs` plant does not alter it. [`Fleet::volume_now`] is the reader that logs. This one serves
+    /// `volume_now` and the oracle tests that build a `PairRead` by hand.
     pub(super) fn volume_read(&self, at: usize) -> (u64, VolumeRecord) {
         let store = self.store.0.borrow();
         let item = store.current(&Key::Volume(self.cells[at].placement.volume));

@@ -105,7 +105,12 @@ fn an_empty_or_missing_section_of_the_recorded_document_is_refused() {
     let document = object(&document);
     assert_eq!(section(document, "finite").len(), 1);
     for name in ["ranks", "order_bound", "tolerance_of"] {
-        assert!(panics(|| drop(section(document, name))), "{name}");
+        assert!(
+            panics(|| {
+                let _ = section(document, name);
+            }),
+            "{name}"
+        );
     }
 }
 
@@ -557,7 +562,12 @@ fn fewest_takes_a_positive_finite_tail_alone() {
     assert_eq!((fewest(1.0), fewest(0.5), fewest(0.25)), (1, 1, 2));
     assert_eq!(fewest(f64::from_bits(1)), 1074);
     for tail in [0.0, -0.0, -1.0, f64::INFINITY, f64::NAN] {
-        assert!(panics(|| drop(fewest(tail))), "{tail}");
+        assert!(
+            panics(|| {
+                let _ = fewest(tail);
+            }),
+            "{tail}"
+        );
     }
 }
 
@@ -736,7 +746,12 @@ fn a_recording_with_an_empty_field_is_refused() {
         r#"{"machine": "aarch64", "libc": ["", "2.34"]}"#,
         r#"{"machine": "aarch64", "libc": ["glibc", ""]}"#,
     ] {
-        assert!(panics(|| drop(comparison(&value(first)))), "{first}");
+        assert!(
+            panics(|| {
+                let _ = comparison(&value(first));
+            }),
+            "{first}"
+        );
     }
     let taken = value(r#"{"machine": "riscv128", "libc": ["glibc", "2.34"]}"#);
     assert_eq!(comparison(&taken), Comparison::OneUnit);
