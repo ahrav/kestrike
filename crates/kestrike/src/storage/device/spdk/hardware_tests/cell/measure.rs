@@ -21,6 +21,7 @@ use crate::bind::{
 use crate::storage::owner_fixture::TestPlatform;
 
 const KERNEL_DRIVER: &str = "nvme";
+const MAPPINGS: &str = "mappings";
 const BLOCK: usize = 4096;
 const NODE_POLL: Duration = Duration::from_millis(50);
 const OPENS: usize = 3;
@@ -103,7 +104,12 @@ fn device(inputs: &Inputs, host: &Host) -> Result<Device, String> {
     })
 }
 
-fn bind(inputs: &Inputs, device: &Device, binder: &Binder<SysfsKernel>) -> Result<(), String> {
+fn bind(
+    inputs: &Inputs,
+    device: &Device,
+    manifest: &WcManifest,
+    binder: &Binder<SysfsKernel>,
+) -> Result<(), String> {
     match device.step {
         Binding::Reuse => return Ok(()),
         Binding::Refuse => {
@@ -113,13 +119,10 @@ fn bind(inputs: &Inputs, device: &Device, binder: &Binder<SysfsKernel>) -> Resul
             );
         }
         Binding::RemoveThenBind => {
-            state::remove(&inputs.state, "mappings")
-                .map_err(|error| format!("mappings: {error}"))?;
+            state::remove(&inputs.state, MAPPINGS).map_err(|error| format!("mappings: {error}"))?;
         }
         Binding::Bind => {}
     }
-    let manifest = WcManifest::read(&inputs.wc_manifest)
-        .map_err(|error| format!("the write-combining manifest: {error:?}"))?;
     let digits = (serial_of(&device.serial).as_deref())
         .and_then(|serial| serial.strip_prefix("vol").map(str::to_owned))
         .ok_or("the volume's ID")?;
@@ -130,7 +133,7 @@ fn bind(inputs: &Inputs, device: &Device, binder: &Binder<SysfsKernel>) -> Resul
         posture: VfioPosture {
             allow_no_iommu: no_iommu_allowed(),
         },
-        wc: &manifest,
+        wc: manifest,
         others: &[],
     };
     binder
@@ -139,7 +142,12 @@ fn bind(inputs: &Inputs, device: &Device, binder: &Binder<SysfsKernel>) -> Resul
         .map_err(|error| format!("bind: {error}"))
 }
 
-fn tenures(inputs: &Inputs, serial: &str, plan: &Plan, tape: &Tape) -> Result<Ran, String> {
+fn tenures(
+    inputs: &Inputs,
+    serial: &str,
+    plan: &Plan,
+    tape: &Tape,
+) -> Result<(Ran, Option<String>), String> {
     let (mut lock, env) = bound(&inputs.state).map_err(|refused| refused.code)?;
     let authorities = authorities(&mut lock, 2 * OPENS);
     let arena = plan.shape.arena(TestPlatform::linux());
@@ -152,22 +160,21 @@ fn tenures(inputs: &Inputs, serial: &str, plan: &Plan, tape: &Tape) -> Result<Ra
         authorities,
         serial: serial.to_owned(),
         bytes: plan.shape.bytes,
+        unstopped: false,
     };
     let ran = five_phases(&mut rig, &inputs.state, plan, tape, clock_us);
-    let idle = rig.registration.is_none();
+    let idle = rig.registration.is_none() && !rig.unstopped;
     drop(rig);
     drop(guard);
     if !idle {
         std::mem::forget((env, arena));
-        return Err(format!("a driver stayed attached; cut {:?}", ran.cut));
+        return Ok((ran, Some("a driver stayed attached".to_owned())));
     }
-    match finish(env, arena) {
-        Ok(()) => Ok(ran),
-        Err(error) => Err(format!("{error}; cut {:?}", ran.cut)),
-    }
+    let teardown = finish(env, arena).err();
+    Ok((ran, teardown))
 }
 
-fn kernel_read(device: &Path, limit_us: u64) -> Result<String, String> {
+fn kernel_read(device: &Path, serial: &str, limit_us: u64) -> Result<String, String> {
     let file = loop {
         let opened = OpenOptions::new()
             .read(true)
@@ -185,22 +192,33 @@ fn kernel_read(device: &Path, limit_us: u64) -> Result<String, String> {
             _ => return Err("the block node did not open inside the limit".to_owned()),
         }
     };
+    let node = device.file_name().and_then(|name| name.to_str());
+    let held = node.and_then(|node| {
+        let sysfs = Path::new("/sys/block").join(node).join("device/serial");
+        fs::read_to_string(sysfs).ok()
+    });
+    if held.as_deref().map(str::trim) != Some(serial) {
+        return Ok("SerialMismatch".to_owned());
+    }
     let mut buffer = vec![0u8; 2 * BLOCK];
     let at = buffer.as_ptr().align_offset(BLOCK);
-    Ok(match file.read_exact_at(&mut buffer[at..at + BLOCK], 0) {
+    let Some(block) = buffer.get_mut(at..at.saturating_add(BLOCK)) else {
+        return Ok("Unaligned".to_owned());
+    };
+    Ok(match file.read_exact_at(block, 0) {
         Ok(()) => "ok".to_owned(),
         Err(error) => format!("{:?}", error.kind()),
     })
 }
 
-fn release(inputs: &Inputs, binder: &Binder<SysfsKernel>, limit_us: u64) -> Released {
+fn release(inputs: &Inputs, serial: &str, binder: &Binder<SysfsKernel>, limit_us: u64) -> Released {
     if let Err(error) = binder.release(&[]) {
         return Released {
             release: Err(format!("release: {error}")),
             kernel_read: None,
         };
     }
-    match kernel_read(&inputs.device, limit_us) {
+    match kernel_read(&inputs.device, serial, limit_us) {
         Ok(read) => Released {
             release: Ok(()),
             kernel_read: Some(read),
@@ -212,28 +230,30 @@ fn release(inputs: &Inputs, binder: &Binder<SysfsKernel>, limit_us: u64) -> Rele
     }
 }
 
-pub(crate) fn finished(inputs: &Inputs, ended: &Ended) -> i32 {
-    let line = ended.record.to_string();
-    let synced = state::publish(
-        &inputs.state,
-        super::record::RECORD,
-        format!("{line}\n").as_bytes(),
-    );
+/// Publishes the record in the state directory. A failed publish turns the end into exit 1 with no `MEASURE` line, and the record then holds `exit` 1 and the failure's kind under `unsynced`.
+pub(crate) fn sealed(inputs: &Inputs, mut ended: Ended) -> Ended {
+    let line = format!("{}\n", ended.record);
+    if let Err(error) = state::publish(&inputs.state, super::record::RECORD, line.as_bytes()) {
+        ended.exit = 1;
+        ended.measures.clear();
+        ended.record["exit"] = 1.into();
+        ended.record["measures"] = 0.into();
+        ended.record["unsynced"] = format!("{:?}", error.kind()).into();
+    }
+    ended
+}
+
+fn finished(inputs: &Inputs, ended: Ended) -> i32 {
+    let ended = sealed(inputs, ended);
     for measure in &ended.measures {
         let (tag, text) = measure.split_once(' ').unwrap_or((measure, ""));
         tagged(tag, text);
     }
-    tagged("RECORD", &line);
-    match synced {
-        Ok(()) => ended.exit,
-        Err(error) => {
-            eprintln!("measure: the record was not synced: {error}");
-            1
-        }
-    }
+    tagged("RECORD", &ended.record.to_string());
+    ended.exit
 }
 
-fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
+pub(crate) fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     let inputs = match Inputs::read(var) {
         Ok(inputs) => inputs,
         Err(name) => return usage(&name),
@@ -294,6 +314,22 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         Err(error) => return usage(&format!("KESTRIKE_CELL_STATE: {error}")),
     }
 
+    let manifest = match WcManifest::read(&inputs.wc_manifest) {
+        Ok(manifest) => manifest,
+        Err(error) => return usage(&format!("KESTRIKE_CELL_WC_MANIFEST: {error:?}")),
+    };
+    let regular = |path: &Path| fs::metadata(path).is_ok_and(|meta| meta.is_file());
+    if !regular(&inputs.tools) {
+        return usage("KESTRIKE_CELL_TOOLS");
+    }
+    if inputs
+        .targets
+        .as_deref()
+        .is_some_and(|targets| !regular(targets))
+    {
+        return usage("KESTRIKE_CELL_TARGETS");
+    }
+
     let workload_sha256 = sha256_of(&bytes);
     let mut provenance = Provenance {
         executable_sha256: std::env::current_exe()
@@ -305,6 +341,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         load_start: load(),
         load_end: None,
         limit_reached: false,
+        teardown: None,
     };
     let binder = Binder {
         host,
@@ -312,14 +349,14 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         state_dir: inputs.state.clone(),
     };
     let mut now = clock_us;
-    let ran = bind(&inputs, &device, &binder).map(|()| {
+    let ran = bind(&inputs, &device, &manifest, &binder).map(|()| {
         let tape = taped(
             &inputs,
             (&workload.kind, &workload_sha256),
             (&mut now, limit_us),
         );
         let ran = tape.and_then(|tape| tenures(&inputs, &device.serial, &plan, &tape));
-        (ran, release(&inputs, &binder, limit_us))
+        (ran, release(&inputs, &device.serial, &binder, limit_us))
     });
     let (ran, released) = match ran {
         Ok((ran, released)) => (ran, released),
@@ -332,6 +369,10 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         ),
     };
     let samples = inputs.state.join(super::record::SAMPLES);
+    let ran = ran.map(|(ran, teardown)| {
+        provenance.teardown = teardown;
+        ran
+    });
     if let Ok(ran) = &ran {
         let text = ran.samples.text();
         if state::publish(&inputs.state, super::record::SAMPLES, text.as_bytes()).is_ok() {
@@ -341,9 +382,15 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     provenance.load_end = load();
     provenance.limit_reached = clock_us().is_none_or(|now| now >= limit_us);
     let published = provenance.samples_sha256.is_some();
-    let judge = |_: &str| match published {
-        true => judged(&inputs, &samples, (&mut now, limit_us)),
-        false => Err("the samples file was not published".to_owned()),
+    let judge = || {
+        if !published {
+            return Err("the samples file was not published".to_owned());
+        }
+        let lines = judged(&inputs, &samples, (&mut now, limit_us))?;
+        match clock_us() {
+            Some(now) if now < limit_us => Ok(lines),
+            _ => Err("the judge ended past the limit".to_owned()),
+        }
     };
     let ended = ended(
         (&inputs, &workload.kind),
@@ -352,7 +399,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         judge,
         provenance,
     );
-    finished(&inputs, &ended)
+    finished(&inputs, ended)
 }
 
 /// The measured run on a bound EBS volume; it ends the process with the command's status, since libtest's own failure status is 101.

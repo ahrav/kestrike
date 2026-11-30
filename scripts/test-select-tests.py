@@ -1241,7 +1241,7 @@ class SelectTests(unittest.TestCase):
             [f"{name} is diagnostic-replay; an ignored PUT or upload test is flaky-quarantine so the nightly job repeats it"],
         )
 
-    def test_the_cell_commands_take_the_class_the_hardware_lane_passes_over(self):
+    def test_the_cell_commands_rows_take_the_class_cell_privileged(self):
         cell = [row for row in REGISTRY["rows"] if "::hardware_tests::cell::" in row["id"]]
         self.assertEqual(sorted((row["cfg"], row["id"].rsplit("::", 1)[-1]) for row in cell), [("miri", "measure"), ("ordinary", "measure")])
         self.assertEqual({row["class"] for row in cell}, {"cell-privileged"})

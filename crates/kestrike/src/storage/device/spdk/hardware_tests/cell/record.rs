@@ -52,6 +52,7 @@ pub(crate) struct Provenance {
     pub(crate) load_start: Option<String>,
     pub(crate) load_end: Option<String>,
     pub(crate) limit_reached: bool,
+    pub(crate) teardown: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,7 +73,7 @@ pub(crate) fn ended(
     (inputs, kind): (&Inputs, &str),
     ran: Result<&Ran, String>,
     released: Released,
-    judge: impl FnOnce(&str) -> Result<Vec<String>, String>,
+    judge: impl FnOnce() -> Result<Vec<String>, String>,
     provenance: Provenance,
 ) -> Ended {
     let cut = match &ran {
@@ -82,7 +83,9 @@ pub(crate) fn ended(
     let ran = ran.ok();
     let whole = ran.filter(|ran| ran.cut.is_none() && ran.samples.whole());
     let verdict = match (whole, &released.release) {
-        (Some(ran), Ok(())) if !provenance.limit_reached => Some(judge(ran.samples.text())),
+        (Some(_), Ok(())) if !provenance.limit_reached && provenance.teardown.is_none() => {
+            Some(judge())
+        }
         _ => None,
     };
     let measures = match &verdict {
@@ -111,6 +114,7 @@ pub(crate) fn ended(
         "samples_sha256": provenance.samples_sha256,
         "opens": opens,
         "cut": cut,
+        "teardown": provenance.teardown,
         "release": released.release.err(),
         "kernel_read": released.kernel_read,
         "judge": verdict.and_then(Result::err),

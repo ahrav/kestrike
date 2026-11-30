@@ -36,6 +36,7 @@ or the judge exited otherwise; no MEASURE line. Exit 2: this text, with no effec
 
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
+const MAX_RECORD: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Inputs {
@@ -190,6 +191,13 @@ impl Workload {
             (
                 "sizes.object_bytes",
                 sizes.object_bytes.iter().all(|&bytes| bytes > 0),
+            ),
+            (
+                "sizes.metadata_bytes",
+                (sizes.object_bytes.iter().zip(&sizes.metadata_bytes)).all(|(&body, &metadata)| {
+                    body.checked_add(metadata)
+                        .is_some_and(|record| record <= MAX_RECORD)
+                }),
             ),
             ("sizes.volume_gib", (1..1 << 20).contains(&sizes.volume_gib)),
             (

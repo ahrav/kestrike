@@ -1,10 +1,10 @@
 //! `measure`'s steps that need no device: its variables, the workload's plan, the two tool steps and the run's end.
 
 use std::collections::HashMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::inputs::{Inputs, Workload};
+use super::measure::{command, sealed};
 use super::owner_tests::Scratch;
 use super::phases::Ran;
 use super::phases_tests::{SAMPLES, TAPE, plan, ran};
@@ -29,8 +29,8 @@ fn variables(state: &Path) -> HashMap<String, String> {
             "COMMIT",
             "0123456789abcdef0123456789abcdef01234567".to_owned(),
         ),
-        ("TOOLS", format!("{state}/tools")),
-        ("TOP", state.to_owned()),
+        ("TOOLS", "/bin/sh".to_owned()),
+        ("TOP", format!("{state}/script")),
         ("CLASS", "baseline".to_owned()),
     ];
     (pairs.into_iter())
@@ -52,8 +52,7 @@ fn stand_in(inputs: &Inputs, body: &str) {
         "#!/bin/sh\necho \"$@\" >> {}/words\n{body}\n",
         inputs.state.display()
     );
-    std::fs::write(&inputs.tools, script).unwrap();
-    std::fs::set_permissions(&inputs.tools, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(&inputs.top, script).unwrap();
 }
 
 fn clock() -> impl FnMut() -> Option<u64> {
@@ -133,6 +132,14 @@ fn a_workload_file_gives_its_plan_and_a_malformed_one_is_refused() {
         ("\"steady_s\":2", "\"steady_s\":86401"),
         ("\"weights\":[0,1]", "\"weights\":[1]"),
         ("\"volume_gib\":1", "\"volume_gib\":-1"),
+        (
+            "\"metadata_bytes\":[64,256]",
+            "\"metadata_bytes\":[64,18446744073709551615]",
+        ),
+        (
+            "\"object_bytes\":[4096,1048576]",
+            "\"object_bytes\":[4096,1073741825]",
+        ),
     ] {
         let changed = WORKLOAD.replace(from, to);
         assert_ne!(changed, WORKLOAD);
@@ -152,8 +159,7 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     assert_eq!(tape, Tape::parse(TAPE).unwrap());
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
     let expected = format!(
-        "{} measure-tape tape --workload {} --seed 6\n",
-        inputs.top.display(),
+        "measure-tape tape --workload {} --seed 6\n",
         inputs.workload.display()
     );
     assert_eq!(words, expected);
@@ -197,6 +203,7 @@ fn provenance() -> Provenance {
         load_start: Some("0.10 0.20 0.30".to_owned()),
         load_end: Some("0.40 0.50 0.60".to_owned()),
         limit_reached: false,
+        teardown: None,
     }
 }
 
@@ -222,7 +229,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         "MEASURE {\"target\": \"made.fill-throughput\", \"value\": 1, \"low\": 1, \"high\": 1}";
     stand_in(&inputs, &format!("echo '{line}'"));
     let samples = scratch.path().join("samples");
-    let judge = |_: &str| judged(&inputs, &samples, (&mut clock(), u64::MAX));
+    let judge = || judged(&inputs, &samples, (&mut clock(), u64::MAX));
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     assert_eq!(
         (end.exit, end.measures.as_slice()),
@@ -260,7 +267,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     candidate.class = "candidate".to_owned();
     candidate.targets = Some(scratch.path().join("targets.json"));
     stand_in(&candidate, "exit 0");
-    let judge = |_: &str| judged(&candidate, &samples, (&mut clock(), u64::MAX));
+    let judge = || judged(&candidate, &samples, (&mut clock(), u64::MAX));
     let end = ended(
         (&candidate, "made"),
         Ok(&ran),
@@ -285,7 +292,7 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
         ..plan()
     };
     let cut = ran(&capped, &scratch).0;
-    let unstarted = |_: &str| -> Result<Vec<String>, String> { panic!("the judge started") };
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
     let end = ended(
         (&inputs, "made"),
         Ok(&cut),
@@ -313,6 +320,27 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
         limit.clone(),
     );
     assert_eq!((end.exit, end.measures.len()), (1, 0));
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&ran),
+        refused.clone(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    let unstopped = Provenance {
+        teardown: Some("a driver stayed attached".to_owned()),
+        ..provenance()
+    };
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&ran),
+        released(),
+        unstarted,
+        unstopped,
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(end.record["teardown"], "a driver stayed attached");
     let end = ended((&inputs, "made"), Ok(&ran), refused, unstarted, limit);
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     assert_eq!(end.record["release"], "release: VfioInUse");
@@ -333,7 +361,7 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
     let samples = scratch.path().join("samples");
     for body in ["echo 'MEASURE {}'; exit 1", "echo 'MEASURE {}'; echo other"] {
         stand_in(&inputs, body);
-        let judge = |_: &str| judged(&inputs, &samples, (&mut clock(), u64::MAX));
+        let judge = || judged(&inputs, &samples, (&mut clock(), u64::MAX));
         let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
         assert_eq!((end.exit, end.measures.len()), (1, 0), "{body}");
         assert!(end.record["judge"].is_string());
@@ -367,4 +395,62 @@ fn the_mappings_file_and_the_identity_record_decide_the_bind() {
     assert_ne!(identity(&other, "vol0abc", "nvme1n1"), line);
     assert_ne!(identity(&inputs, "vol0abd", "nvme1n1"), line);
     assert_ne!(identity(&inputs, "vol0abc", "nvme2n1"), line);
+}
+
+/// A missing variable, another class, a seed outside the workload's seeds, a byte count that differs from `sizes.volume_gib * 2^30`, an unreadable workload file and a malformed one each end the command with status 2 and leave the state directory absent.
+#[test]
+fn a_refused_input_exits_2_and_leaves_the_state_directory_absent() {
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    let mut whole = variables(&state);
+    let workload = scratch.path().join("workload.json");
+    std::fs::write(&workload, WORKLOAD).unwrap();
+    whole.insert(
+        "KESTRIKE_CELL_WORKLOAD".to_owned(),
+        workload.to_str().unwrap().to_owned(),
+    );
+    let exit = |change: &dyn Fn(&mut HashMap<String, String>)| {
+        let mut changed = whole.clone();
+        change(&mut changed);
+        command(&|name| changed.get(name).cloned())
+    };
+    let set = |name: &'static str, value: &'static str| {
+        move |map: &mut HashMap<String, String>| {
+            map.insert(format!("KESTRIKE_CELL_{name}"), value.to_owned());
+        }
+    };
+    assert_eq!(exit(&|map| drop(map.remove("KESTRIKE_CELL_RUN"))), 2);
+    assert_eq!(exit(&set("CLASS", "pilot")), 2);
+    assert_eq!(exit(&set("SEED", "9")), 2);
+    assert_eq!(exit(&set("BYTES", "2147483648")), 2);
+    assert_eq!(exit(&set("WORKLOAD", "/nonexistent/workload.json")), 2);
+    std::fs::write(&workload, "{").unwrap();
+    assert_eq!(exit(&|_| ()), 2);
+    assert!(!state.exists());
+}
+
+/// A record that syncs is the state directory's `cell-record` line and leaves the end as it was; a record that fails to sync ends with exit 1, no `MEASURE` line and a record that says so.
+#[test]
+fn an_unsynced_record_ends_with_exit_1_and_no_line() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let line = "MEASURE {}".to_owned();
+    let judge = || Ok(vec![line.clone()]);
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    assert_eq!((end.exit, end.measures.len()), (0, 1));
+    let kept = sealed(&inputs, end.clone());
+    assert_eq!(kept, end);
+    let synced = state::read(scratch.path(), "cell-record").unwrap().unwrap();
+    assert_eq!(synced, format!("{}\n", end.record));
+
+    state::remove(scratch.path(), "cell-record").unwrap();
+    std::fs::create_dir(scratch.path().join("cell-record")).unwrap();
+    let unsynced = sealed(&inputs, end);
+    assert_eq!((unsynced.exit, unsynced.measures.len()), (1, 0));
+    assert_eq!(
+        (&unsynced.record["exit"], &unsynced.record["measures"]),
+        (&1.into(), &0.into())
+    );
+    assert!(unsynced.record["unsynced"].is_string());
 }

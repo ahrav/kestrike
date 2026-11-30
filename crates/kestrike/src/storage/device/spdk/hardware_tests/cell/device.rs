@@ -81,10 +81,17 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) authorities: VecDeque<Result<ServingAuthority, Refused>>,
     pub(crate) serial: String,
     pub(crate) bytes: u64,
+    pub(crate) unstopped: bool,
 }
 
 impl<'a, 'l> Spdk<'a, 'l> {
-    fn halt(&mut self, mut disk: SpdkDisk<'l>) -> Result<(), Cut> {
+    fn halt(&mut self, disk: SpdkDisk<'l>) -> Result<(), Cut> {
+        let halted = self.halted(disk);
+        self.unstopped |= halted.is_err();
+        halted
+    }
+
+    fn halted(&mut self, mut disk: SpdkDisk<'l>) -> Result<(), Cut> {
         let start = Instant::now();
         while disk.quiesce() != QuiesceStatus::Stopped {
             if start.elapsed() >= PATIENCE {
