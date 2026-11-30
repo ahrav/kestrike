@@ -118,6 +118,34 @@ fn a_zone_plant_on_a_host_run_plants_nothing() {
     }
 }
 
+/// `Plant::LostProbersCounted` arms a control that the zone loop's plan alone reads, so it counts as planted for the
+/// whole run of a fleet that runs a reconciler and plants nothing on a fleet that runs none: the quorum loss under
+/// the plant reads planted, the host loss under it, which runs no reconciler, reads unplanted, and the quorum loss
+/// under no plant reads unplanted.
+#[test]
+fn the_lost_probers_plant_counts_as_planted_only_where_a_reconciler_runs() {
+    let under = |config: Config| config.hostile(Plant::LostProbersCounted, 0);
+    let planted = |config: &Config| {
+        let report = run_shared(config).expect("a run inside the limits");
+        (report.recon.calls > 0, report.planted)
+    };
+    assert_eq!(
+        planted(&under(Config::quorum_loss(1))),
+        (true, true),
+        "a reconciler run under the plant"
+    );
+    assert_eq!(
+        planted(&under(Config::host_loss(1))),
+        (false, false),
+        "a host run under the plant"
+    );
+    assert_eq!(
+        planted(&Config::quorum_loss(1)),
+        (true, false),
+        "a reconciler run under no plant"
+    );
+}
+
 /// Before any tenure serves, each host's headroom counts the volumes attached to its instance unbound and the
 /// shards whose record names it owner or standby as its roles of the role budget, holds no recovery slot and reads
 /// the procfs and device gauges unavailable. H3 of the host-loss layout holds three attaches in three roles; H1 of
@@ -7875,6 +7903,77 @@ fn a_hold_that_is_no_device_hold_ends_the_members_earlier_device_hold() {
     fleet.cells[at].device = Device::Stalled;
     fleet.held(at, member, Held::of_restart(Some(bump)));
     assert_eq!(device_holds(&fleet), none, "a fleet with no reconciler");
+}
+
+/// A hold with no refusal is a device hold on any device state: its sequence succeeded while its fencer kept a
+/// command, and the zone loop reads its `Held` entry, which names no check, as a device hold. On a fleet whose
+/// reconcilers run, H3's restart of s3 over an up device that keeps one command of its fencer ends `Exit::Held`
+/// with no refusal, so H3 holds s3 and its device, and H3's next incarnation ends both as it starts. A hold with no
+/// refusal of each recovery kind joins the cell's device holds over the up device and over the stalled one, and a
+/// later hold that carries a refusal, with the device up, ends it. On a fleet with no reconciler a hold with no
+/// refusal joins no set.
+#[test]
+fn a_hold_with_no_refusal_is_a_device_hold_on_any_device_state() {
+    use super::volumes::{Device, Held, Restarted};
+    use crate::failover::restart::Check;
+    use crate::storage::store::StoreError;
+    let config = Config::stall(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let at = hosts::FAULTED;
+    let member = fleet.cells[at].holder;
+    let holds = |fleet: &Fleet<'_>| {
+        let cell = &fleet.cells[at];
+        let held = cell.held.iter().any(|(of, _)| *of == member);
+        (held, cell.device_holds.contains(&member))
+    };
+    fleet.hosts[member].up = hosts::Up::Running;
+    on_one_slot(&mut fleet, member, |fleet, live, slots| {
+        assert_eq!(fleet.cells[at].device, Device::Up);
+        fleet.cells[at].keeps.set(true);
+        let _inline = Inline::set();
+        let restarted = fleet.restart_by(live, slots, (at, true, false), member);
+        assert!(matches!(restarted, Ok(Restarted::Held)));
+        let (_, kept) = *fleet.cells[at].held.last().expect("the restart's hold");
+        assert_eq!(kept.refusal, None, "the kept command refuses nothing");
+        assert_eq!(
+            holds(fleet),
+            (true, true),
+            "a kept command over an up device"
+        );
+        let restarted = fleet.restart_by(live, slots, (at, true, false), member);
+        assert!(matches!(restarted, Ok(Restarted::Rising)));
+        assert_eq!(holds(fleet), (false, false), "the next incarnation");
+    });
+
+    let (mut fleet, _draws) = hosted(&config);
+    let bump = restart_refusal(&fleet, at, Check::Bump(StoreError::Unknown));
+    let kinds: [fn(Option<crate::failover::report::RecoveryRefusal>) -> Held; 3] =
+        [Held::of_restart, Held::of_fresh, Held::of_takeover];
+    for unrefused in kinds {
+        for device in [Device::Up, Device::Stalled] {
+            fleet.cells[at].device = Device::Up;
+            fleet.held(at, member, Held::of_restart(Some(bump)));
+            assert_eq!(holds(&fleet), (true, false), "a refused hold, device up");
+            fleet.cells[at].device = device;
+            fleet.held(at, member, unrefused(None));
+            assert_eq!(holds(&fleet), (true, true), "{device:?}");
+        }
+    }
+    fleet.cells[at].device = Device::Up;
+    fleet.held(at, member, Held::of_restart(Some(bump)));
+    assert_eq!(holds(&fleet), (true, false), "the next hold is refused");
+
+    let config = Config::host_loss(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let member = fleet.cells[at].holder;
+    fleet.held(at, member, Held::of_restart(None));
+    let cell = &fleet.cells[at];
+    let held = cell.held.iter().any(|(of, _)| *of == member);
+    assert_eq!(
+        (held, cell.device_holds.contains(&member)),
+        (true, false),
+        "a fleet with no reconciler"
+    );
 }
 
 /// Runs `then` on `fleet` with no live tenure and one free tenure slot of `member`, over `member`'s host share.

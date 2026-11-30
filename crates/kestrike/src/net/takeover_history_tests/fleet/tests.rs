@@ -4770,3 +4770,47 @@ fn a_tenure_s_plane_lists_the_published_attachments_and_fails_inside_its_holder_
     ];
     assert_eq!(calls, counted);
 }
+
+/// The members a fleet publishes out are those of its topology, so a tenure's plane fails wherever its duties' store
+/// requests fail ([`HostOut`]), on a fleet whose hosts have not started as on one whose hosts run. On the host-loss
+/// fleet before its hosts start, every member's plane lists s0's volume. Inside an outage window of s0's holder that
+/// member's plane reads `Unlisted` and every other member's lists; inside a window of every actor each member's plane
+/// reads `Unlisted`. In each state a member's plane fails exactly when its duties' store is out.
+#[test]
+fn a_fleet_whose_hosts_have_not_started_publishes_the_members_inside_an_outage_window() {
+    use crate::failover::attachments::{ControlPlane, Unlisted};
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    assert!(fleet.hosts.is_empty(), "no host has started");
+    let members = fleet.topology.members.len() as u32;
+    let (holder, volume) = (
+        fleet.cells[0].holder as u32,
+        fleet.cells[0].placement.volume,
+    );
+    assert!(holder < members && members > 1);
+    // Each member's plane and its duties' store, read at the listings the fleet publishes now: the members whose
+    // plane fails, after the assertion that the two agree for every member.
+    let unlisted = || -> Vec<u32> {
+        fleet.publish_listings();
+        let failed = |member: &u32| {
+            let mut plane = fleet.listings.plane(Some(*member));
+            let listed = plane.attachments(&volume);
+            let store = HostOut {
+                holder: Some(*member),
+                faults: fleet.faults.store.clone(),
+                inner: (),
+            };
+            assert_eq!(listed.is_err(), store.out(), "member {member}");
+            listed == Err(Unlisted)
+        };
+        (0..members).filter(failed).collect()
+    };
+    let none: [u32; 0] = [];
+    assert_eq!(unlisted(), none, "no window in force");
+    (fleet.faults.store.borrow_mut()).outage(Some(holder), 0, 1);
+    assert_eq!(unlisted(), [holder], "a window of s0's holder");
+    fleet.faults.store.borrow_mut().outage(None, 0, 1);
+    let every: Vec<u32> = (0..members).collect();
+    assert_eq!(unlisted(), every, "a window of every actor");
+}
