@@ -4521,22 +4521,6 @@ fn a_row_on_a_raw_ordering_replaces_its_whole_path() {
 /// A site as a case expects it: its line, its text and its op.
 type Read<'r> = (usize, &'r str, &'r str);
 
-/// In `return ::std::sync::atomic::fence(..);` the fence site starts at `::`. A row whose replace
-/// deletes the `return` is refused as no fence step, with exit 1 and no credit; the row whose replace
-/// keeps `return ` is accepted. `gen` is such a keyword; `crate`, the weak keyword `union` and the raw
-/// identifier `r#return` stay path segments. With no space or only a line break before the `::`, the
-/// callee is one the matcher cannot delimit. A `<` of a comparison or a shift, read up to the `>` of a
-/// later `=>`, is cut as a keyword is: the row that deletes the rooted call of the match arm alone is
-/// accepted. A label or a word that holds a combining mark before the rooted path, `'a\u{338}b`, gives
-/// a callee the matcher cannot delimit; the same label with no mark gives the site at `::`. A match
-/// guard's `<` before the arm's `=>` is cut the same way, as is a `<` behind an operand up to a later
-/// `>` that a rooted path follows: the row that deletes the call alone is accepted and the one that
-/// deletes from the `<` is refused as no fence step. A leading group behind no operand is cut where it
-/// ends in `=>` or holds `;` or a brace at its own depth. A qualified path's group that holds `;` or
-/// braces inside brackets or a nested group, `<[u8; 1] as Gate>::fence()`, stays in the site, which
-/// spans the whole call. U+200E between the keyword and the rooted path, or directly behind the
-/// leading `::`, is a gap. A `$` before the keyword, 200 spaces away, gives a callee the matcher
-/// cannot delimit, as one a single space away does.
 #[test]
 fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
     let planted = |call: &str, replace: &str| {
@@ -4739,10 +4723,6 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
     );
 }
 
-/// In `std::sync::atomic::r#fence(..);` the fence site is the whole call. A row whose replace keeps
-/// `std::sync::atomic::r#` is refused as no fence step, with exit 1 and no credit; the row whose replace
-/// deletes the call is accepted. White space may stand between the `::` and the `r#`, and a bare
-/// `r#fence(..)` call is a site that starts at `fence`.
 #[test]
 fn a_fence_row_that_keeps_a_raw_path_prefix_is_refused() {
     let planted = |call: &str, replace: &str| {

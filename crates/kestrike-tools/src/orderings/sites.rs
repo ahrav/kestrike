@@ -3,16 +3,22 @@
 //!
 //! A site is one `Ordering` stronger than `Relaxed`, or one fence call, among the tokens of the
 //! production text that [`analyzed`] gives. A fence name is an identifier, its `r#` dropped, that holds
-//! `fence`. Before a parenthesis group it is a call, whose path runs back over `::`, names, a turbofish,
-//! a `$` directly before the fence name, a leading `::` and a leading qualified group. When a plain
-//! keyword of [`KEYWORDS`] or `_` precedes a rooted `::`, the path starts at that `::`. The site spans
+//! `fence`; behind `fn` it names a definition and as `$name` before `:` a macro fragment, and neither is
+//! a site. Before a parenthesis group it is a call, whose path runs back over `::`, names, a turbofish,
+//! generic arguments behind a name, a `$` directly before the fence name, a leading `::` and a leading
+//! qualified group. When a plain keyword of [`KEYWORDS`] or `_` precedes a rooted `::`, the path starts
+//! at that `::`. A `.` before the path makes the call a method, and a `$` or a name that is no such
+//! keyword directly before the path's first token makes its callee one the matcher cannot delimit; each
+//! is a defect. The site spans
 //! from the path's first token to the call's closing bracket and a `;` whose token starts at that
 //! bracket's end. The site reader skips `S::NAME` references to a hook in [`HOOKS`] when the file
 //! defines at least one body for the hook and every body contains only doc comments. An ordering
 //! directly in a fence call's group belongs to the fence; an ordering nested deeper in the fence's
 //! arguments is a site of its own.
 //!
-//! [`read`] counts the sites in the part of a test-only element after its first brace block.
+//! [`read`] counts the sites in the part of a test-only element after its first brace block. It refuses
+//! a file whose token table and [`lexemes`] disagree on a string, a char or a comment, at the line of
+//! the earliest disagreement.
 //!
 //! The op of an ordering comes from the atomic method, called as `receiver.method(...)`, whose argument it
 //! is. The one ordering of a `load`, `store`, `swap` or `fetch_*` call other than `fetch_update` is its
@@ -233,8 +239,6 @@ pub(super) static MACRO: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// The scanned text of a file, the source whose code points measure its windows, and the production
-/// text, which keeps each literal outside a test-only element. The three share byte offsets.
 #[derive(Clone, Copy)]
 struct View<'t> {
     source: &'t str,
@@ -365,6 +369,14 @@ struct Walk {
 struct Statements {
     ends: BTreeSet<usize>,
     undecided: Vec<Range<usize>>,
+}
+
+/// How [`Members::statement`] ends the statement at `at`: `Block` holds the position of the brace group
+/// that ends it, and `Runs` the position `next` behind its `;`, or the group's length; `undecided` marks
+/// a flow statement whose entries up to `next` hold a brace group.
+enum Statement {
+    Block(usize),
+    Runs { next: usize, undecided: bool },
 }
 
 /// How [`Members::angle`] reads one `<`. A `List` closes at the position `close`; `binder` marks the
@@ -707,7 +719,19 @@ impl<'t> Members<'t> {
             };
             let mut at = 0;
             while at < self.len() {
-                at = self.statement(at, &mut statements).max(at + 1);
+                let next = match self.statement(at) {
+                    Statement::Block(end) => {
+                        statements.ends.insert(end);
+                        end + 1
+                    }
+                    Statement::Runs { next, undecided } => {
+                        if undecided {
+                            statements.undecided.push(at..next);
+                        }
+                        next
+                    }
+                };
+                at = next.max(at + 1);
             }
             statements
         })
@@ -722,7 +746,12 @@ impl<'t> Members<'t> {
                 .any(|statement| statement.contains(&at))
     }
 
-    fn statement(&self, mut at: usize, statements: &mut Statements) -> usize {
+    /// The statement at position `at`, past its attributes, doc comments, label and the words `pub`,
+    /// `unsafe`, `async`, `extern`, `const` and `move`. A leading brace group, a `loop` body, a flow
+    /// statement's last body, an item's body and a braced macro's group end it. An item whose header
+    /// ends in `;` runs through that `;`; every remaining statement runs through its first `;` or to the
+    /// end of the group.
+    fn statement(&self, mut at: usize) -> Statement {
         let first = at;
         loop {
             let inner = usize::from(self.sign(at + 1) == Some("!"));
@@ -774,23 +803,28 @@ impl<'t> Members<'t> {
             || (self.text(at) == Some("union") && self.name(at + 1))
         {
             match self.item_body(at + 1) {
-                Some(place) if self.sign(place) == Some(";") => return place + 1,
+                Some(place) if self.sign(place) == Some(";") => {
+                    return Statement::Runs {
+                        next: place + 1,
+                        undecided: false,
+                    };
+                }
                 found => found,
             }
         } else {
             self.braced_macro(at)
         };
         if let Some(end) = end {
-            statements.ends.insert(end);
-            return end + 1;
+            return Statement::Block(end);
         }
         let next = (at..self.len())
             .find(|&place| self.sign(place) == Some(";"))
             .map_or(self.len(), |semicolon| semicolon + 1);
-        if flow && (first..next).any(|place| self.bracket(place) == Some(Bracket::Brace)) {
-            statements.undecided.push(first..next);
+        Statement::Runs {
+            next,
+            undecided: flow
+                && (first..next).any(|place| self.bracket(place) == Some(Bracket::Brace)),
         }
-        next
     }
 
     /// A flow statement's body is the first brace group behind an entry that ends an operand, outside a
@@ -1299,6 +1333,9 @@ fn empty_hooks(table: Table<'_>) -> Vec<&'static str> {
         .collect()
 }
 
+/// A `macro_rules!` definition or an invocation: `group` is the token index of its group and `holder`
+/// that of the group holding it, or `None` at the file's top; `place` is the position of its first
+/// entry among the holder's read entries and `next` the position behind it and an invocation's `;`.
 struct Macro<'t> {
     name: &'t str,
     group: usize,
@@ -1621,6 +1658,8 @@ pub(super) fn lexed_alike(source: &str, tokens: &Tokens) -> Result<(), usize> {
     }
 }
 
+/// `Err(1)` where `source` opens with a `#!` line that `tokens` drops and the production text blanks a
+/// byte of it, a span of [`lexemes`] crosses its end, or an offset of `cut` lies in it.
 fn dropped_line(
     source: &str,
     tokens: &Tokens,
