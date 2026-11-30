@@ -152,7 +152,7 @@ fn a_bind_refused_before_the_resolution_changes_no_neighbor_entry() {
     let manifest = Fixture::manifest_of(&fixture.host);
     let metadata = FakeMetadata::new();
     let without_peers = binder.bind(&BindRequest {
-        volume: None,
+        device: None,
         eni: Some(EniRequest {
             id: ENI,
             peers: &[],

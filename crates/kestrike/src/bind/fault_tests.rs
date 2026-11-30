@@ -478,7 +478,7 @@ fn negative_control_an_in_place_record_write_shows_a_reader_a_truncated_record()
 /// A staging file a failed attempt left is replaced by the next write.
 fn publication_stale_temporary() {
     let publication = Publication::new(true);
-    fs::write(staging(&publication.path), b"format=3\ninstance=stale").unwrap();
+    fs::write(staging(&publication.path), b"format=4\ninstance=stale").unwrap();
     let (result, _) = publication.publish(&[]);
     result.unwrap();
 }
@@ -492,7 +492,7 @@ fn publication_temporary_unlink() {
         let (result, _) = publication.publish(&[errno(RecordStep::TemporaryUnlink, code)]);
         result.unwrap();
         let publication = Publication::new(true);
-        let stale = b"format=3\ninstance=stale".to_vec();
+        let stale = b"format=4\ninstance=stale".to_vec();
         fs::write(staging(&publication.path), &stale).unwrap();
         let (result, _) = publication.publish(&[errno(RecordStep::TemporaryUnlink, code)]);
         publication.failed(result, libc::EEXIST, Some(&stale));
@@ -1421,11 +1421,13 @@ fn negative_control_a_required_case_no_declared_case_witnesses_is_missing_eviden
     witness_all(&CASES[1..], &REQUIRED);
 }
 
-/// The cases' base is `/dev/shm` only where it is a writable tmpfs directory: an absent path, a directory on
-/// another filesystem and a file on the tmpfs are refused, so a machine without that mount runs the cases under
-/// `TMPDIR`.
+/// The cases' base is `/dev/shm` only where it is a tmpfs directory this process may write to and search: an absent
+/// path, a directory on another filesystem, a file on the tmpfs and, for a real user other than root, a directory
+/// on the tmpfs without its owner's write bit or search bit are refused, so a machine without that mount runs the
+/// cases under `TMPDIR`.
 #[test]
 fn the_cases_take_dev_shm_only_where_it_is_a_writable_tmpfs_directory() {
+    use std::os::unix::fs::PermissionsExt;
     assert!(!on_writable_tmpfs(Path::new(
         "/dev/shm/bind-faults-absent/none"
     )));
@@ -1439,6 +1441,30 @@ fn the_cases_take_dev_shm_only_where_it_is_a_writable_tmpfs_directory() {
         let taken = on_writable_tmpfs(&file);
         fs::remove_dir_all(&dir).unwrap();
         assert!(!taken, "a file on the tmpfs is no base");
+        // The mode cases run for a real user other than root: `access` judges by the real user ID, and root's
+        // capabilities can grant both bits whatever the mode.
+        // SAFETY: reads the real user ID.
+        if unsafe { libc::getuid() } != 0 {
+            let dir = crate::scratch::own_dir(shm, "bind-faults-mode", 0o700);
+            let taken = [0o700, 0o500, 0o600].map(|mode| {
+                fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+                on_writable_tmpfs(&dir)
+            });
+            fs::remove_dir(&dir).unwrap();
+            // The directory taken at `0o700` shows that each refusal below is its mode's.
+            assert!(
+                taken[0],
+                "a directory this process may write and search is a base"
+            );
+            assert!(
+                !taken[1],
+                "a directory this process cannot write is no base"
+            );
+            assert!(
+                !taken[2],
+                "a directory this process cannot search is no base"
+            );
+        }
     } else {
         assert_eq!(tmpfs_or_temp_dir(), std::env::temp_dir());
     }

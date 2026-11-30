@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 9 |
+| Revision | 10 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or step 1's comparison fails and the procedure ends there, with the current artifact in place and no command sent; or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -125,9 +125,12 @@ generations only rise across it.
   `Refused` with `busy`: an unreleased action is not a restart of this release. It is a
   restart of another release or a handoff, which belongs to no release; release it on its
   evidence or by an approved `Abandon` ([RB-wave](RB-wave.md) step 7: IRREVERSIBLE, TWO-PERSON-REQUIRED), then send
-  the rollback again; for a live host whose action will not verify,
-  the target proof of that abandon reads `TBD - BLOCKS EXECUTION`. `Refused` with `authorization`, `rebuilding`,
-  `store` or `order`: the gate and any latched halt are unchanged; correct the named input and send again.
+  the rollback again. The abandon's target proof is that step's. For a live host it holds a proof for a resumed
+  action under a `moved` hold, for an unreleased canary whose shard record moved and for a retry that halted the
+  gate `resumed-twice`; for a live host that none of its proofs covers, the target proof reads
+  `TBD - BLOCKS EXECUTION`: do not abandon, and escalate to `{escalation_owner}`. `Refused` with `authorization`,
+  `rebuilding`, `store` or `order`: the gate and any latched halt are unchanged; correct the named input and send
+  again.
   `authorization` also reads for a release id bound to another target or descriptor (the target proof), where the
   authorization itself can be in order: send the changed release under a new release id, for the first color of
   its color order, since the new id carries no evidence of the old one (the target proof). `order` reads where a
