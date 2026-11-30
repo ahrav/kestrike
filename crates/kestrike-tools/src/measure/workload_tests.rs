@@ -1,4 +1,6 @@
-use super::{CLASSES_MAX, DURATION_MAX_S, POPULATION_MAX, Problem, SEED_LIMIT, Workload};
+use super::{
+    CLASSES_MAX, DURATION_MAX_S, POPULATION_MAX, Problem, SEED_LIMIT, WEIGHT_SUM_MAX, Workload,
+};
 use crate::measure::sha256;
 
 const ZEROS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -88,10 +90,24 @@ fn sixty_four_classes_read_and_a_digest_of_lowercase_letters_reads() {
 }
 
 #[test]
-fn weights_whose_sum_passes_2_to_the_64_read() {
+fn weights_read_up_to_a_sum_of_2_to_the_32_and_are_refused_above_it() {
+    assert_eq!(WEIGHT_SUM_MAX, 4_294_967_296);
+    let text = changed("\"weights\":[3,1]", "\"weights\":[4294967295,1]");
+    let workload = Workload::read(text.as_bytes()).expect("a sum of 2^32 reads");
+    assert_eq!(workload.weights(), [4_294_967_295, 1]);
+    let refusal = ("sizes.weights".to_owned(), Problem::WeightSum);
+    let text = changed("\"weights\":[3,1]", "\"weights\":[4294967296,1]");
+    assert_eq!(refused(&text), refusal);
+    let quarter = 1u64 << 62;
+    let text = changed(
+        "\"object_bytes\":[4096,65536],\"metadata_bytes\":[64,128],\"weights\":[3,1]",
+        &format!(
+            "\"object_bytes\":[4096,8192,65536],\"metadata_bytes\":[64,64,128],\"weights\":[{quarter},{quarter},{quarter}]"
+        ),
+    );
+    assert_eq!(refused(&text), refusal);
     let text = changed("\"weights\":[3,1]", "\"weights\":[18446744073709551615,1]");
-    let workload = Workload::read(text.as_bytes()).expect("the sum is positive");
-    assert_eq!(workload.weights(), [u64::MAX, 1]);
+    assert_eq!(refused(&text), refusal);
 }
 
 #[test]
@@ -239,7 +255,7 @@ const REFUSALS: &str = r#"
 "object_bytes":[4096, | "object_bytes":[0, | sizes.object_bytes[0]: is not an integer from 1 to 18446744073709551615
 "metadata_bytes":[64,128] | "metadata_bytes":[64] | sizes.metadata_bytes: differs in length from sizes.object_bytes
 "weights":[3,1] | "weights":[3,1,1] | sizes.weights: differs in length from sizes.object_bytes
-"weights":[3,1] | "weights":[0,0] | sizes.weights: do not sum to a positive value
+"weights":[3,1] | "weights":[0,0] | sizes.weights: do not sum to a value from 1 to 4294967296
 "weights":[3,1] | "weights":[3,-1] | sizes.weights[1]: is not an integer from 0 to 18446744073709551615
 "weights":[3,1] | "weights":3 | sizes.weights: is not an array
 "large_object_bytes":65536 | "large_object_bytes":8192 | sizes.large_object_bytes: is none of sizes.object_bytes

@@ -273,19 +273,17 @@ fn the_second_listed_seed_draws_its_rows_from_its_own_streams_with_a_share_of_te
 }
 
 #[test]
-fn weights_whose_sum_reaches_2_to_the_64_take_the_draw_itself_as_the_point() {
-    let half = 1u64 << 63;
-    for weights in [format!("{half},{half}"), format!("{half},{half},5")] {
-        let made = workload(64, &weights, 1, "0", "3");
-        let class_of = classes(made.weights());
-        let mut seen = BTreeSet::new();
-        for key in 0..64 {
-            let class = class_of(3, key);
-            assert_eq!(class as u64, draw(3, 4, key) >> 63, "{weights}: key {key}");
-            seen.insert(class);
-        }
-        assert_eq!(seen, BTreeSet::from([0, 1]), "{weights}");
+fn weights_at_the_largest_sum_split_the_low_32_bits_of_the_draw() {
+    let half = 1u64 << 31;
+    let made = workload(64, &format!("{half},{half}"), 1, "0", "3");
+    let class_of = classes(made.weights());
+    let mut seen = BTreeSet::new();
+    for key in 0..64 {
+        let class = class_of(3, key);
+        assert_eq!(class as u64, (draw(3, 4, key) >> 31) & 1, "key {key}");
+        seen.insert(class);
     }
+    assert_eq!(seen, BTreeSet::from([0, 1]));
 }
 
 #[test]
