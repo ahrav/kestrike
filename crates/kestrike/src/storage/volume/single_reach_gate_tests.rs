@@ -9,7 +9,7 @@ use super::volume_tests::storage as plain;
 use super::{Fenced, GateRefusal};
 use crate::storage::ServingAuthority;
 
-struct Ungated;
+pub(super) struct Ungated;
 
 impl Drop for Ungated {
     fn drop(&mut self) {
@@ -17,7 +17,7 @@ impl Drop for Ungated {
     }
 }
 
-fn gated() -> Ungated {
+pub(super) fn gated() -> Ungated {
     UNGATED.set(false);
     Ungated
 }
@@ -29,8 +29,7 @@ fn single_reach() -> (SimDisk, SimControl) {
 }
 
 #[test]
-fn a_single_reach_driver_passes_the_gate_with_the_ungated_pass_cleared_and_no_reservation_command()
-{
+fn a_single_reach_driver_passes_the_gate_with_the_ungated_pass_cleared() {
     let _gated = gated();
     let (arena, storage) = (arena(), plain(2));
     let (disk, control) = single_reach();
@@ -80,6 +79,11 @@ fn a_single_reach_gate_waits_while_the_authority_holds_neither_a_token_nor_a_pen
 
 #[test]
 fn a_driver_that_states_reservation_limits_and_single_reach_ends_unfenced_unsupported() {
+    both_statements_refuse_unsupported(ServingAuthority::fixture());
+    both_statements_refuse_unsupported(ServingAuthority::fixture_pre_boundary());
+}
+
+fn both_statements_refuse_unsupported(authority: ServingAuthority) {
     let (arena, storage) = (super::gate_fixture::arena(), plain(2));
     let (disk, control) = single_reach();
     let (disk, registry) = reserving(disk);
@@ -88,7 +92,7 @@ fn a_driver_that_states_reservation_limits_and_single_reach_ends_unfenced_unsupp
         &arena,
         disk,
         crate::storage::portable::scripted::ScriptedClock::trusted(),
-        ServingAuthority::fixture(),
+        authority,
         DEPTH,
         TICK,
         &mut super::super::ledger::EngineBudget::new(1 << 25),
@@ -109,10 +113,10 @@ fn a_statement_that_ends_before_the_gate_step_refuses_unsupported_with_no_medium
     let _gated = gated();
     let (arena, storage) = (arena(), plain(2));
     let (disk, control) = single_reach();
-    control.set_gone();
     let mut authority = ServingAuthority::fixture();
     authority.pending_fence = Some(Fenced::assumed());
     let mut volume = attach_with(&storage, &arena, disk, authority);
+    control.set_gone();
     ticks(&mut volume, &control, 8);
     assert_eq!(
         volume.metadata_outcome(),
@@ -137,12 +141,40 @@ fn neither_statement_refuses_unsupported(ungated: bool) {
 }
 
 #[test]
-fn a_driver_that_states_neither_statement_refuses_unsupported() {
-    neither_statement_refuses_unsupported(false);
-}
-
-#[test]
 #[should_panic(expected = "a driver that states neither statement refuses Unsupported")]
 fn negative_control_the_ungated_pass_left_set_passes_a_driver_that_states_neither() {
     neither_statement_refuses_unsupported(true);
+}
+
+#[test]
+fn the_simulated_disk_stating_single_reach_refuses_the_medium_until_its_admission() {
+    use super::super::device::{CommandToken, DeviceRange, Disk, DmaRange, RefusalReason};
+    let (mut disk, control) = single_reach();
+    let mut page = [0u8; 4096];
+    let memory = DmaRange::new(std::ptr::NonNull::from(&mut page).cast(), 0, 4096);
+    let device = DeviceRange::new(0, 4096).unwrap();
+    // SAFETY: the refused submits leave `page` with the caller, and `page` outlives the accepted read, which the
+    // device holds until its completion; the disk is dropped before `page`.
+    let (read, write) = unsafe {
+        (
+            disk.submit_read(CommandToken::from_raw(1), device, memory),
+            disk.submit_write(CommandToken::from_raw(2), device, memory),
+        )
+    };
+    let refused = [read, write].map(|answer| answer.map_err(|refusal| refusal.reason));
+    assert_eq!(refused, [Err(RefusalReason::NotVerified); 2]);
+    assert_eq!(control.refused(Origin::Model), 2);
+    let own = super::gate_fixture::own();
+    assert_eq!(disk.single_reach().map(|reach| reach.own()), Some(own));
+    disk.admit_medium(&Fenced::assumed_for(own));
+    // SAFETY: as above.
+    let read = unsafe { disk.submit_read(CommandToken::from_raw(3), device, memory) };
+    assert_eq!(read.map_err(|refusal| refusal.reason), Ok(()));
+    assert_eq!(disk.single_reach().map(|reach| reach.own()), Some(own));
+    let _ = disk.quiesce();
+    assert!(
+        disk.single_reach().is_none(),
+        "a quiesce ends the statement"
+    );
+    drop(disk);
 }

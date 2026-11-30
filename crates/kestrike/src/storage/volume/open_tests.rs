@@ -1,3 +1,4 @@
+use super::super::super::device::RefusalReason;
 use super::super::super::device::sim::media;
 use super::super::super::device::{
     AtomicsRefusal, DeriveRefusal, PoolKind, PoolSpec, ProfileRefusal, SupplyRefusal,
@@ -6,7 +7,7 @@ use super::super::super::recovery::{FormatId, LoadRefusal, MetadataOutcome, Root
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{BUFFER, DEPTH, MEDIA, TICK, device_with};
 use super::super::bootstrap_tests::{FORMAT, LAYOUT, arena, attach, over, place, run, writes};
-use super::super::gate_fixture::{attach_reserving, ticks};
+use super::super::gate_fixture::{attach_reserving, medium, ticks};
 use super::super::volume_tests::storage as plain;
 use super::super::{AttachError, GateRefusal, GateStep, ServingAuthority, Volume};
 use super::OpenReason;
@@ -45,7 +46,7 @@ fn attach_error_torn_down() {
     let refused = attach_refusal(&storage, &arena());
     assert_eq!(refused, Some(AttachError::TornDown));
     assert_eq!(
-        OpenReason::from(refused.unwrap()).to_string(),
+        OpenReason::Attach(refused.unwrap()).to_string(),
         "AttachError::TornDown"
     );
 }
@@ -83,20 +84,23 @@ fn attach_error_missing_kind() {
         Some(AttachError::MissingKind(PoolKind::ReceiveWrite))
     );
     assert_eq!(
-        OpenReason::from(refused.unwrap()).to_string(),
+        OpenReason::Attach(refused.unwrap()).to_string(),
         "AttachError::MissingKind kind=ReceiveWrite"
     );
 }
 
 #[test]
 fn gate_refusal_command_failed() {
-    let bounds = super::super::gate_fixture::bounds_of(super::super::gate_fixture::limits());
-    let own = super::super::gate_fixture::own();
-    let judged = super::super::fence::judge(false, &Err(None), own, &bounds);
-    let refusal = GateRefusal::CommandFailed(GateStep::Report);
-    assert_eq!(judged.err(), Some(refusal));
-    let ended = OpenReason::from(MetadataOutcome::Unfenced(refusal));
-    assert_eq!(ended.to_string(), "GateRefusal::CommandFailed step=Report");
+    let (arena, storage) = (super::super::gate_fixture::arena(), plain(2));
+    let (mut volume, control, registry) =
+        attach_reserving(&storage, &arena, ServingAuthority::fixture());
+    registry.borrow_mut().refuse = Some(RefusalReason::InvalidRange);
+    ticks(&mut volume, &control, 8);
+    let refused = MetadataOutcome::Unfenced(GateRefusal::CommandFailed(GateStep::Register));
+    assert_eq!(volume.metadata_outcome(), refused);
+    assert_eq!(medium(&control), 0);
+    let printed = OpenReason::Metadata(refused).to_string();
+    assert_eq!(printed, "GateRefusal::CommandFailed step=Register");
 }
 
 #[test]
@@ -109,19 +113,26 @@ fn gate_refusal_authority_lost() {
     ticks(&mut volume, &control, 8);
     let refused = MetadataOutcome::Unfenced(GateRefusal::AuthorityLost);
     assert_eq!(volume.metadata_outcome(), refused);
-    assert_eq!(
-        OpenReason::from(refused).to_string(),
-        "GateRefusal::AuthorityLost"
-    );
+    let printed = OpenReason::Metadata(refused).to_string();
+    assert_eq!(printed, "GateRefusal::AuthorityLost");
 }
 
 #[test]
 fn gate_refusal_not_holder() {
-    let refusal = GateRefusal::from(NotSole::NotHolder);
-    assert_eq!(refusal, GateRefusal::NotHolder);
+    let _gated = super::super::single_reach_gate_tests::gated();
+    let (arena, storage) = (arena(), plain(2));
+    let (disk, control) = device_with(7, BUFFER);
+    control.state_single_reach(super::super::gate_fixture::foreign());
+    let mut volume = attach(&storage, &arena, disk);
+    ticks(&mut volume, &control, 8);
+    let refused = MetadataOutcome::Unfenced(GateRefusal::NotHolder);
+    assert_eq!(volume.metadata_outcome(), refused);
+    assert_eq!(medium(&control), 0);
+    let printed = OpenReason::Metadata(refused).to_string();
+    assert_eq!(printed, "GateRefusal::NotHolder");
     assert_eq!(
-        OpenReason::from(refusal).to_string(),
-        "GateRefusal::NotHolder"
+        GateRefusal::from(NotSole::NotHolder),
+        GateRefusal::NotHolder
     );
 }
 
@@ -143,7 +154,7 @@ fn metadata_outcome_format_mismatch() {
     let mut volume = attach(&storage, &arena, disk);
     assert_eq!(run(&mut volume, &control), MetadataOutcome::FormatMismatch);
     assert!(writes(&control).is_empty());
-    let printed = OpenReason::from(MetadataOutcome::FormatMismatch).to_string();
+    let printed = OpenReason::Metadata(MetadataOutcome::FormatMismatch).to_string();
     assert_eq!(printed, "MetadataOutcome::FormatMismatch");
 }
 
@@ -157,17 +168,17 @@ fn metadata_outcome_entropy_unavailable() {
     let refused = volume.format_from(|_| Ok(())).err();
     assert_eq!(refused, Some(MetadataOutcome::EntropyUnavailable));
     assert!(writes(&control).is_empty());
-    let printed = OpenReason::from(refused.unwrap()).to_string();
+    let printed = OpenReason::Metadata(refused.unwrap()).to_string();
     assert_eq!(printed, "MetadataOutcome::EntropyUnavailable");
 }
 
 #[test]
 fn metadata_outcome_unloadable() {
-    let ended = OpenReason::from(MetadataOutcome::Unloadable(LoadRefusal::StaleWrite));
+    let ended = OpenReason::Metadata(MetadataOutcome::Unloadable(LoadRefusal::StaleWrite));
     assert_eq!(ended.to_string(), "LoadRefusal::StaleWrite");
     assert_eq!(
         ended.to_string(),
-        OpenReason::from(LoadRefusal::StaleWrite).to_string()
+        OpenReason::Load(LoadRefusal::StaleWrite).to_string()
     );
 }
 
@@ -192,27 +203,27 @@ fn each_wrapper_variant_prints_the_code_of_the_listed_enum_it_wraps() {
     let atomics = DeriveRefusal::Atomics(AtomicsRefusal::NoQualifyingRange);
     let cases = [
         (
-            OpenReason::from(AttachError::Profile(ineligible)),
+            OpenReason::Attach(AttachError::Profile(ineligible)),
             "ProfileRefusal::VolatileWriteCache",
         ),
         (
-            OpenReason::from(ineligible),
+            OpenReason::Derive(ineligible),
             "ProfileRefusal::VolatileWriteCache",
         ),
         (
-            OpenReason::from(atomics),
+            OpenReason::Derive(atomics),
             "AtomicsRefusal::NoQualifyingRange",
         ),
         (
-            OpenReason::from(SupplyRefusal::Derive(atomics)),
+            OpenReason::Supply(SupplyRefusal::Derive(atomics)),
             "AtomicsRefusal::NoQualifyingRange",
         ),
         (
-            OpenReason::from(MetadataOutcome::Unfenced(GateRefusal::Unsupported)),
+            OpenReason::Metadata(MetadataOutcome::Unfenced(GateRefusal::Unsupported)),
             "GateRefusal::Unsupported",
         ),
         (
-            OpenReason::from(MetadataOutcome::Unloadable(LoadRefusal::Memory)),
+            OpenReason::Metadata(MetadataOutcome::Unloadable(LoadRefusal::Memory)),
             "LoadRefusal::Memory",
         ),
     ];
@@ -328,46 +339,104 @@ const ROWS: &[(&str, &str)] = &[
     ("opened fresh", "open_reason_opened_fresh"),
 ];
 
-const WRAPPERS: [&str; 6] = [
-    "AttachError::Profile",
-    "DeriveRefusal::Ineligible",
-    "DeriveRefusal::Atomics",
-    "SupplyRefusal::Derive",
-    "MetadataOutcome::Unfenced",
-    "MetadataOutcome::Unloadable",
-];
-
-fn listed<E: super::Coded + super::Listed>() -> impl Iterator<Item = String> {
+fn listed<E: super::Coded + super::Listed>() -> Vec<String> {
     E::VARIANTS
         .iter()
         .map(|variant| format!("{}::{variant}", E::ENUM))
+        .collect()
+}
+
+fn wraps<E: super::Coded + super::Listed>() -> Vec<String> {
+    E::WRAPS
+        .iter()
+        .map(|variant| format!("{}::{variant}", E::ENUM))
+        .collect()
+}
+
+/// The codes of `reason`'s variant; the exhaustive match fails the build on a variant of `OpenReason` it lacks.
+fn domain(reason: &OpenReason) -> Vec<String> {
+    match reason {
+        OpenReason::Identity(_) => listed::<crate::bind::IdentityError>(),
+        OpenReason::Driver(_) => listed::<crate::storage::SpdkAttachError>(),
+        OpenReason::Attach(_) => listed::<AttachError>(),
+        OpenReason::Profile(_) => listed::<ProfileRefusal>(),
+        OpenReason::Atomics(_) => listed::<AtomicsRefusal>(),
+        OpenReason::Derive(_) => listed::<DeriveRefusal>(),
+        OpenReason::Supply(_) => listed::<SupplyRefusal>(),
+        OpenReason::Gate(_) => listed::<GateRefusal>(),
+        OpenReason::Metadata(_) => listed::<MetadataOutcome>(),
+        OpenReason::Load(_) => listed::<LoadRefusal>(),
+        OpenReason::OwnerLock(_) => vec!["OpenReason::OwnerLock".to_owned()],
+        OpenReason::OpenedWarm => vec!["opened warm".to_owned()],
+        OpenReason::OpenedCold => vec!["opened cold".to_owned()],
+        OpenReason::OpenedFresh => vec!["opened fresh".to_owned()],
+    }
+}
+
+fn samples() -> [OpenReason; 14] {
+    [
+        OpenReason::Identity(crate::bind::IdentityError::VolumeId),
+        OpenReason::Driver(crate::storage::SpdkAttachError::Config),
+        OpenReason::Attach(AttachError::TornDown),
+        OpenReason::Profile(ProfileRefusal::Mismatch),
+        OpenReason::Atomics(AtomicsRefusal::NoQualifyingRange),
+        OpenReason::Derive(DeriveRefusal::Ineligible(ProfileRefusal::Mismatch)),
+        OpenReason::Supply(SupplyRefusal::NoMechanism),
+        OpenReason::Gate(GateRefusal::Unsupported),
+        OpenReason::Metadata(MetadataOutcome::Open),
+        OpenReason::Load(LoadRefusal::Memory),
+        OpenReason::OwnerLock(std::io::ErrorKind::WouldBlock),
+        OpenReason::OpenedWarm,
+        OpenReason::OpenedCold,
+        OpenReason::OpenedFresh,
+    ]
 }
 
 fn codes() -> Vec<String> {
-    let listed = [
-        listed::<crate::bind::IdentityError>().collect::<Vec<_>>(),
-        listed::<crate::storage::SpdkAttachError>().collect(),
-        listed::<AttachError>().collect(),
-        listed::<ProfileRefusal>().collect(),
-        listed::<AtomicsRefusal>().collect(),
-        listed::<DeriveRefusal>().collect(),
-        listed::<SupplyRefusal>().collect(),
-        listed::<GateRefusal>().collect(),
-        listed::<MetadataOutcome>().collect(),
-        listed::<LoadRefusal>().collect(),
-    ];
-    let own = [
-        "OpenReason::OwnerLock",
-        "opened warm",
-        "opened cold",
-        "opened fresh",
-    ];
-    listed
-        .into_iter()
-        .flatten()
-        .filter(|code| !WRAPPERS.contains(&code.as_str()))
-        .chain(own.map(str::to_owned))
-        .collect()
+    samples().iter().flat_map(domain).collect()
+}
+
+#[test]
+fn every_variant_of_open_reason_has_one_sample_and_each_sample_prints_a_listed_code() {
+    let samples = samples();
+    let variants = samples
+        .iter()
+        .map(std::mem::discriminant)
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(variants.len(), samples.len());
+    let codes = codes();
+    for sample in &samples {
+        let printed = sample.to_string();
+        let code = printed.split(' ').next().unwrap_or_default();
+        assert!(
+            codes.iter().any(|name| printed == *name || name == code),
+            "{printed} names no code"
+        );
+    }
+}
+
+#[test]
+fn each_wrapper_is_absent_from_the_codes_and_prints_the_code_of_its_inner_value() {
+    let wrappers = [
+        wraps::<AttachError>(),
+        wraps::<DeriveRefusal>(),
+        wraps::<SupplyRefusal>(),
+        wraps::<MetadataOutcome>(),
+    ]
+    .concat();
+    assert_eq!(
+        wrappers,
+        [
+            "AttachError::Profile",
+            "DeriveRefusal::Ineligible",
+            "DeriveRefusal::Atomics",
+            "SupplyRefusal::Derive",
+            "MetadataOutcome::Unfenced",
+            "MetadataOutcome::Unloadable",
+        ]
+    );
+    let codes = codes();
+    assert!(wrappers.iter().all(|wrapper| !codes.contains(wrapper)));
 }
 
 fn duplicates(names: &[String]) -> Vec<String> {
@@ -397,7 +466,7 @@ fn row_faults(codes: &[String], rows: &[(&str, &str)], text: &str) -> Vec<String
         .map(|code| format!("{code} has no row"));
     let untested = rows
         .iter()
-        .filter(|(_, test)| !text.contains(&format!("fn {test}(")))
+        .filter(|(_, test)| !text.contains(&format!("#[test]\nfn {test}(")))
         .map(|(code, test)| format!("{code} names {test}, which no source defines"));
     let stray = rows
         .iter()
@@ -454,10 +523,24 @@ fn no_two_codes_print_one_name() {
     assert_eq!(codes.len(), ROWS.len());
 }
 
+mod planted {
+    use super::super::{Coded, Listed};
+    use std::fmt;
+
+    #[derive(Debug)]
+    pub(super) enum GateRefusal {
+        Unsupported,
+    }
+
+    coded!(GateRefusal: Unsupported);
+}
+
 #[test]
 #[should_panic(expected = "no two codes print one name")]
 fn negative_control_a_planted_second_code_of_one_name_fails_the_uniqueness_test() {
     let mut planted = codes();
-    planted.push("GateRefusal::Unsupported".to_owned());
+    let planted_variant = planted::GateRefusal::Unsupported;
+    planted.extend(listed::<planted::GateRefusal>());
+    assert!(matches!(planted_variant, planted::GateRefusal::Unsupported));
     assert_unique(&planted);
 }

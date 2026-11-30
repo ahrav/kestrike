@@ -1,7 +1,8 @@
 //! [`OpenReason`]: one code for each end of an open, accepted or refused.
 //!
-//! `coded!` writes `Enum::Variant` followed by ` field=value` for each field named in the invocation, with values
-//! in `Debug` form.
+//! `coded!` writes `Enum::Variant`, then formats named fields as ` field=value` using `Debug`. For a tuple field
+//! marked `: fields`, it writes a space followed by the field's `Display` output. A variant listed after `wraps`
+//! writes its inner value's code.
 
 use std::fmt;
 
@@ -36,23 +37,37 @@ pub(crate) trait Coded {
     fn write_code(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result;
 }
 
-/// Each variant is `V` for a unit variant, `V(field)` for a one-value tuple variant, or `V { a, b }` for a struct
-/// variant. `V {}` prints only `Enum::Variant`. The match is exhaustive, so a variant added to the enum fails the
-/// build until its line is added here.
+macro_rules! field {
+    ($f:ident, $name:ident) => {
+        write!($f, concat!(" ", stringify!($name), "={:?}"), $name)
+    };
+    ($f:ident, $name:ident, fields) => {
+        write!($f, " {}", $name)
+    };
+}
+
+/// Each variant is `V` for a unit variant, `V(field)` for a one-value tuple variant, `V { a, b }` for a struct
+/// variant, or `V [..]`. An explicit `V { a, b }` pattern must name every struct field, and adding a variant makes
+/// the match non-exhaustive.
 macro_rules! coded {
-    ($enum:ident: $($variant:ident $(($tuple:ident))? $({ $($field:ident),* })?),* $(,)?) => {
+    (
+        $enum:ident:
+        $($variant:ident $(($tuple:ident $(: $how:ident)?))? $({ $($field:ident),* })? $([$skip:tt])?),*
+        $(; wraps $($wrap:ident),*)? $(,)?
+    ) => {
         impl Coded for $enum {
             const ENUM: &'static str = stringify!($enum);
             fn write_code(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 match self {
                     $(
-                        Self::$variant $(($tuple))? $({ $($field,)* .. })? => {
+                        Self::$variant $(($tuple))? $({ $($field),* })? $({ $skip })? => {
                             write!(f, "{}::{}", Self::ENUM, stringify!($variant))?;
-                            $(write!(f, concat!(" ", stringify!($tuple), "={:?}"), $tuple)?;)?
-                            $($(write!(f, concat!(" ", stringify!($field), "={:?}"), $field)?;)*)?
+                            $(field!(f, $tuple $(, $how)?)?;)?
+                            $($(field!(f, $field)?;)*)?
                             Ok(())
                         }
                     )*
+                    $($(Self::$wrap(inner) => inner.write_code(f),)*)?
                 }
             }
         }
@@ -60,6 +75,7 @@ macro_rules! coded {
         #[cfg(test)]
         impl Listed for $enum {
             const VARIANTS: &'static [&'static str] = &[$(stringify!($variant)),*];
+            const WRAPS: &'static [&'static str] = &[$($(stringify!($wrap)),*)?];
         }
     };
 }
@@ -67,79 +83,65 @@ macro_rules! coded {
 #[cfg(test)]
 pub(crate) trait Listed {
     const VARIANTS: &'static [&'static str];
+    const WRAPS: &'static [&'static str];
 }
 
 coded!(IdentityError:
     VolumeId, SerialGrammar, NotFound, Duplicate, KindModel { kind, read }, KindPci { kind, read },
     SerialStated { kind }, SerialMissing { kind }, Namespaces(count), Attribute(attribute), InUse(holder),
-    Unverifiable(source), Substituted(namespace),
+    Unverifiable(source), Substituted(namespace)
 );
 coded!(SpdkAttachError:
     Config, Authority(error), ExtendedReportUnsupported, ReservationLimits, Mappings, Stale, AlreadyAttached,
-    DeviceLock(error), Connect, Identity(part), Limits(error), Geometry, Capture, Qpair, HostIdMismatch,
-    HostIdUnconfirmed(failure), KernelBinding, Unsupplied {},
+    DeviceLock(error), Connect, Identity(part: fields), Limits(error), Geometry, Capture, Qpair, HostIdMismatch,
+    HostIdUnconfirmed(failure), KernelBinding, Unsupplied [..]
 );
 coded!(AttachError:
     AuthorityBounds, AuthoritySession, TornDown, Closed, MissingKind(kind), ZeroTickField,
     BurstAboveDepth { burst, depth }, ReadCommandsOutOfRange { read_commands, depth },
-    ReadAheadOutOfRange { read_ahead }, NoAttachFacts, Profile(refusal), Metadata(refusal), ZeroMetadataField,
+    ReadAheadOutOfRange { read_ahead }, NoAttachFacts, Metadata(refusal), ZeroMetadataField,
     MaintenanceShort { buffers, buffer_len },
     MetadataCommandsOutOfRange { read_commands, metadata_commands, reservation_commands, depth },
     ClockScale { provider, contract }, ChunkLenNotDividingBuffer { chunk_len, buffer_len },
     ReadCommandFit { needed, limit }, ReceiveBuffersBelowFills { buffers, needed }, Table(error),
     VolumeExceedsDevice { raw_bytes, capacity }, Envelope(error), AlreadyAttached, RecoveryLimits { unit },
-    NamedSlot { units, metadata_units },
+    NamedSlot { units, metadata_units };
+    wraps Profile
 );
 coded!(ProfileRefusal: Incomplete, Malformed(malformed), Mismatch, VolatileWriteCache);
 coded!(AtomicsRefusal:
     UnitsDisagree { standard, vendor }, BoundaryOffset { offset, period }, SectorSize { sector_size },
     UnitExceedsCommand { unit_bytes, command }, UnitNotGranularityPower { unit, granularity },
-    StripeNotPowerOfTwo { stripe }, NoQualifyingRange,
+    StripeNotPowerOfTwo { stripe }, NoQualifyingRange
 );
-coded!(DeriveRefusal: Ineligible(refusal), Atomics(refusal));
-coded!(SupplyRefusal: NoMechanism, Derive(refusal));
+coded!(DeriveRefusal: ; wraps Ineligible, Atomics);
+coded!(SupplyRefusal: NoMechanism; wraps Derive);
 coded!(GateRefusal:
     Unsupported, CommandFailed(step), AuthorityLost, ReportUnreadable, ReservationType, ForeignHolder,
-    ForeignRegistrant, DuplicateOwnRecord, NotHolder,
+    ForeignRegistrant, DuplicateOwnRecord, NotHolder
 );
 coded!(MetadataOutcome:
     Bootstrapping, Unformatted, Open, SlotUnreadable { slot }, Unsupported { slot, version }, FormatMismatch,
-    TiedRoots, StaleSession, Unfenced(refusal), EntropyUnavailable, MetadataFailed, Collided,
-    ForeignFormat { slot, version }, Unloadable(refusal),
+    TiedRoots, StaleSession, EntropyUnavailable, MetadataFailed, Collided, ForeignFormat { slot, version };
+    wraps Unfenced, Unloadable
 );
 coded!(LoadRefusal:
-    Limits, Memory, Bounds, Key, Slot, Overlap, Units, Entries, StaleWrite, Unreadable, Unrestorable,
+    Limits, Memory, Bounds, Key, Slot, Overlap, Units, Entries, StaleWrite, Unreadable, Unrestorable
 );
-
-fn derive_code(refusal: &DeriveRefusal, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    match refusal {
-        DeriveRefusal::Ineligible(refusal) => refusal.write_code(f),
-        DeriveRefusal::Atomics(refusal) => refusal.write_code(f),
-    }
-}
 
 impl fmt::Display for OpenReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Identity(error) => error.write_code(f),
-            Self::Driver(SpdkAttachError::Identity(part)) => {
-                write!(f, "SpdkAttachError::Identity {part}")
-            }
             Self::Driver(error) => error.write_code(f),
-            Self::Attach(AttachError::Profile(refusal))
-            | Self::Supply(SupplyRefusal::Derive(refusal))
-            | Self::Derive(refusal) => derive_code(refusal, f),
             Self::Attach(error) => error.write_code(f),
             Self::Profile(refusal) => refusal.write_code(f),
             Self::Atomics(refusal) => refusal.write_code(f),
+            Self::Derive(refusal) => refusal.write_code(f),
             Self::Supply(refusal) => refusal.write_code(f),
-            Self::Gate(refusal) | Self::Metadata(MetadataOutcome::Unfenced(refusal)) => {
-                refusal.write_code(f)
-            }
-            Self::Load(refusal) | Self::Metadata(MetadataOutcome::Unloadable(refusal)) => {
-                refusal.write_code(f)
-            }
+            Self::Gate(refusal) => refusal.write_code(f),
             Self::Metadata(outcome) => outcome.write_code(f),
+            Self::Load(refusal) => refusal.write_code(f),
             Self::OwnerLock(kind) => write!(f, "OpenReason::OwnerLock error={kind:?}"),
             Self::OpenedWarm => f.write_str("opened warm"),
             Self::OpenedCold => f.write_str("opened cold"),
@@ -147,29 +149,6 @@ impl fmt::Display for OpenReason {
         }
     }
 }
-
-macro_rules! wraps {
-    ($($variant:ident($inner:ty)),* $(,)?) => {
-        $(impl From<$inner> for OpenReason {
-            fn from(inner: $inner) -> Self {
-                Self::$variant(inner)
-            }
-        })*
-    };
-}
-
-wraps!(
-    Identity(IdentityError),
-    Driver(SpdkAttachError),
-    Attach(AttachError),
-    Profile(ProfileRefusal),
-    Atomics(AtomicsRefusal),
-    Derive(DeriveRefusal),
-    Supply(SupplyRefusal),
-    Gate(GateRefusal),
-    Metadata(MetadataOutcome),
-    Load(LoadRefusal),
-);
 
 #[cfg(test)]
 #[path = "open_tests.rs"]

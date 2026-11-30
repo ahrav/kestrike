@@ -635,7 +635,7 @@ fn a_refused_ebs_record_writes_each_derive_refusal_and_each_undecodable_reading(
 }
 
 #[test]
-fn every_derive_refusal_writes_one_code_and_its_values_as_field_value_pairs() {
+fn every_derive_refusal_writes_the_code_of_its_inner_refusal_with_its_fields() {
     let cases = [
         (
             DeriveRefusal::Ineligible(ProfileRefusal::Incomplete),

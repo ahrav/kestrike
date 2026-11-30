@@ -675,9 +675,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     ///
     /// # Safety
     ///
-    /// `ctrlr` was connected with options that carry the extended host ID
-    /// `exhid`, with no qpair allocated and no callback registered, and is
-    /// polled only on this thread. `request` meets the contract of
+    /// When `kind`'s S3 mechanism is `NvmeReservations`, the caller connects `ctrlr` with options carrying
+    /// `exhid`. The caller invokes this function before allocating a qpair or registering a callback.
+    /// Only this thread polls `ctrlr`. `request` meets the contract of
     /// [`confirm_host_id`], whose success alone shows the controller holds
     /// `exhid`.
     unsafe fn configure(

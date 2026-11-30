@@ -401,10 +401,14 @@ fn second_open(bdf: &str, planted: bool) {
     )
     .err();
     attached().insert(bdf.to_owned());
+    let reached_connect = calls()[before.len()..].contains(&Call::Connect);
+    assert!(
+        !reached_connect,
+        "the second open passed the device lock: {refused:?}"
+    );
     assert_eq!(
         refused,
-        Some(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)),
-        "the second open ends at the device lock"
+        Some(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock))
     );
     assert_eq!(calls(), before, "neither second open reaches a native call");
     finish(disk, registration);
@@ -418,7 +422,7 @@ fn a_second_open_ends_at_the_owner_lock_or_the_device_lock_with_no_device_comman
 }
 
 #[test]
-#[should_panic(expected = "the second open ends at the device lock")]
+#[should_panic(expected = "the second open passed the device lock")]
 fn negative_control_a_device_lock_under_another_host_root_lets_the_second_open_through() {
     second_open("0000:5d:1e.1", true);
 }
