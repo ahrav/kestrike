@@ -2353,6 +2353,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         now
     }
 
+    pub(crate) fn record_window_open(&self) -> bool {
+        self.volume.record_window_open()
+    }
+
     #[cfg(test)]
     pub(crate) fn serving_window(&self) -> (Option<u64>, Option<u64>, Option<u64>) {
         self.volume.serving_window()

@@ -372,6 +372,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         self.authority.now
     }
 
+    pub(crate) fn record_window_open(&self) -> bool {
+        self.metadata_authorized(crate::failover::serving::MetadataKind::CheckpointRoot)
+    }
+
     #[cfg(test)]
     pub(crate) fn serving_window(&self) -> (Option<u64>, Option<u64>, Option<u64>) {
         let machine = &self.authority.machine;

@@ -893,3 +893,84 @@ fn a_read_on_a_report_basis_volume_sends_nothing_and_keeps_its_window() {
     assert_eq!(store.0.borrow().requests(&key()), 0, "no store request");
     assert_eq!(renewal.sent_at(), None);
 }
+
+/// Holding the second RESET lets the serving window expire before the load completes.
+fn held_final_reset(degrade: impl Fn(&World), heal: impl Fn(&World)) {
+    use crate::storage::Operation;
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client, volume());
+    started!(world, owner, control, gate);
+    inline(|| {
+        let mut writes = Vec::new();
+        for _ in 0..4_000 {
+            let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
+            assert_eq!(rising, Rising::Initializing, "premise: the format runs");
+            for command in control.held() {
+                if command.operation == Operation::Write && !writes.contains(&command.token) {
+                    writes.push(command.token);
+                }
+            }
+            if writes.len() == 2 {
+                break;
+            }
+        }
+        let last = *writes
+            .get(1)
+            .expect("premise: the second RESET was submitted");
+        control.hold(last);
+        degrade(&world);
+        let closed_by = world.serving() + 2 * DELTA;
+        while world.serving() < closed_by {
+            let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
+            assert_eq!(
+                rising,
+                Rising::Initializing,
+                "the held RESET keeps the load open"
+            );
+        }
+        let (_, end, _) = owner.serving_window();
+        assert!(
+            end.is_none_or(|end| end <= world.serving()),
+            "premise: the window is closed, {end:?}"
+        );
+        control.release(last);
+        for _ in 0..8 {
+            let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
+            assert_eq!(
+                rising,
+                Rising::Initializing,
+                "a load that completes with the window closed stays short of Live"
+            );
+        }
+        assert_eq!(
+            owner.readiness(),
+            Readiness::Loaded,
+            "premise: the load completed"
+        );
+        heal(&world);
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        let sent_at = renewal.sent_at().expect("the naming read");
+        assert_eq!(
+            window_start(&owner, &world),
+            Some(sent_at),
+            "Live follows a naming read that opened the window at its own sent_at"
+        );
+    });
+}
+
+#[test]
+fn a_load_that_completes_after_an_unavailable_read_stays_short_of_live_until_a_naming_read() {
+    held_final_reset(
+        |world| world.timed.outage.set((world.now(), u64::MAX)),
+        |world| world.timed.outage.set((0, 0)),
+    );
+}
+
+#[test]
+fn a_load_that_completes_after_its_last_naming_read_aged_past_the_window_stays_short_of_live() {
+    held_final_reset(
+        |world| world.timed.latency.set(DELTA + 1),
+        |world| world.timed.latency.set(0),
+    );
+}

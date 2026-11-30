@@ -193,7 +193,9 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     records: Option<&mut Renewal<'_>>,
     now_us: impl FnOnce() -> u64,
 ) -> Rising {
-    if owner.readiness().initializing() {
+    let waits =
+        owner.window_basis() == Some(Basis::Record) && owner.readiness() == Readiness::Loaded;
+    if owner.readiness().initializing() || waits {
         // `Volume::format` accepts only the `Unformatted` phase, so a refused format ends the bootstrap short of
         // `Live` and an accepted one formats once.
         let refused = owner.volume_metadata_outcome() == MetadataOutcome::Unformatted
@@ -224,6 +226,10 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         }
     }
     if owner.readiness() == Readiness::Loaded {
+        // A loaded record-basis owner can reach `Live` only while its record window is open.
+        if owner.window_basis() == Some(Basis::Record) && !owner.record_window_open() {
+            return Rising::Initializing;
+        }
         // A load that restored no binding reaches `Live` here; one that restored bindings reaches `Replaying`.
         let replay = owner.begin_replay(owner.storage().feed_contract(), 0);
         if replay == Ok(Readiness::Replaying) {
