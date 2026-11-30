@@ -634,3 +634,32 @@ fn the_relative_bound_grows_with_the_rows_exponent_magnitude() {
     );
     assert!(!within(value, modelled, bound, Comparison::Bits));
 }
+
+/// A difference equal to the rounded product `scale * PER_SCALE * expected` fails the scaled bound and
+/// the next double toward `expected` meets it. At 0.5 + 2⁻⁵³ and a scale of 4096 − 2⁻⁴⁰ the exact
+/// tolerance is 2⁻⁴⁰ − 2⁻¹⁴⁴ and rounds to 2⁻⁴⁰; at 0.5 and a scale of 4096 it is 2⁻⁴⁰ itself.
+#[test]
+fn the_scaled_bound_refuses_a_difference_equal_to_its_rounded_tolerance_and_meets_the_next_double()
+{
+    for (expected, row_scale) in [(0.5 + ABSOLUTE, 4096.0 - RELATIVE), (0.5, 4096.0)] {
+        assert!(row_scale * PER_SCALE > RELATIVE, "{row_scale}");
+        assert_eq!(
+            hex(row_scale * PER_SCALE * expected),
+            hex(RELATIVE),
+            "{expected} {row_scale}"
+        );
+        let bound = Bound::Relative(row_scale);
+        let at = expected - RELATIVE;
+        assert_eq!(hex(expected - at), hex(RELATIVE), "{expected}");
+        assert!(
+            !within(expected, at, bound, Comparison::OneUnit),
+            "{expected} {row_scale}"
+        );
+        let closer = f64::from_bits(at.to_bits() + 1);
+        assert!(at < closer && closer < expected, "{expected}");
+        assert!(
+            within(expected, closer, bound, Comparison::OneUnit),
+            "{expected} {row_scale}"
+        );
+    }
+}

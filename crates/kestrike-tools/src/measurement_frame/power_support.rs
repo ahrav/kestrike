@@ -80,7 +80,9 @@ pub(crate) enum Bound {
     Absolute,
     /// The payload holds [`scale`], an upper bound on each term's exponent magnitude. The tolerance equals
     /// `f64::MIN_POSITIVE` when `expected.abs() < f64::MIN_POSITIVE`; otherwise it equals the larger of
-    /// `RELATIVE` and `scale * PER_SCALE`, times `expected.abs()`.
+    /// `RELATIVE` and `scale * PER_SCALE`, times `expected.abs()`. Where `scale * PER_SCALE` is the larger, a
+    /// difference meets the bound strictly below the rounded product `scale * PER_SCALE * expected.abs()`,
+    /// so a difference above the exact tolerance fails, and so does one equal to the rounded product.
     Relative(f64),
 }
 
@@ -130,8 +132,10 @@ pub(crate) fn within(expected: f64, got: f64, bound: Bound, arm: Comparison) -> 
         Bound::Relative(_) if expected.abs() < f64::MIN_POSITIVE => {
             (expected - got).abs() <= f64::MIN_POSITIVE
         }
+        // The rounded product is the double nearest the exact tolerance, so a difference strictly below it
+        // is at most the exact tolerance.
         Bound::Relative(scale) if scale * PER_SCALE > RELATIVE => {
-            (expected - got).abs() <= scale * PER_SCALE * expected.abs()
+            (expected - got).abs() < scale * PER_SCALE * expected.abs()
         }
         // Division by `RELATIVE` is exact when the quotient is finite; overflow fails the comparison. The
         // subtraction `expected - got` is exact wherever `got` is within a factor of 2 of `expected`.
