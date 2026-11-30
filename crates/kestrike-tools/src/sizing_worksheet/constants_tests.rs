@@ -23,11 +23,9 @@ fn checked(document: Value) -> Result<Object, String> {
     let Value::Object(document) = document else {
         return Err("the recorded document is no object".to_owned());
     };
-    let named = |key: &str, test: &dyn Fn(&Value) -> bool| match document.iter().next() {
-        Some((first, Value::Object(recorded))) if *first == "recorded" => {
-            recorded.get(key).is_some_and(test)
-        }
-        _ => false,
+    let recorded = match document.iter().next() {
+        Some((first, Value::Object(recorded))) if *first == "recorded" => recorded.clone(),
+        _ => Object::new(),
     };
     let commit = |value: &Value| {
         matches!(value, Value::String(commit) if commit.len() == 40
@@ -35,12 +33,12 @@ fn checked(document: Value) -> Result<Object, String> {
     };
     let filled = |value: &Value| matches!(value, Value::String(text) if !text.is_empty());
     let commands = |value: &Value| matches!(value, Value::Array(commands) if !commands.is_empty() && commands.iter().all(filled));
-    for (key, test) in [
-        ("commit", &commit as &dyn Fn(&Value) -> bool),
-        ("python", &filled),
-        ("commands", &commands),
+    for (key, held) in [
+        ("commit", recorded.get("commit").is_some_and(commit)),
+        ("python", recorded.get("python").is_some_and(filled)),
+        ("commands", recorded.get("commands").is_some_and(commands)),
     ] {
-        if !named(key, test) {
+        if !held {
             return Err(format!(
                 "the recorded document's first member names no {key}"
             ));
@@ -63,7 +61,8 @@ fn word(value: &Value) -> &str {
 }
 
 fn pairs<'v>(tree: &'v Object, key: &str) -> Vec<(&'v str, &'v str)> {
-    items(tree.get(key).expect("a tree holds each of its keys"))
+    tree.get(key)
+        .map_or(&[][..], items)
         .iter()
         .map(|pair| match items(pair) {
             [first, second] => (word(first), word(second)),
@@ -73,7 +72,8 @@ fn pairs<'v>(tree: &'v Object, key: &str) -> Vec<(&'v str, &'v str)> {
 }
 
 fn names<'v>(tree: &'v Object, key: &str) -> Vec<&'v str> {
-    items(tree.get(key).expect("a tree holds each of its keys"))
+    tree.get(key)
+        .map_or(&[][..], items)
         .iter()
         .map(word)
         .collect()
@@ -116,6 +116,16 @@ fn written(path: &Path, bytes: &[u8]) {
     file.write_all(bytes).expect("the file is written");
 }
 
+fn oversized(path: &Path) {
+    written(path, b"");
+    let file = OpenOptions::new()
+        .write(true)
+        .open(path)
+        .expect("the file opens");
+    file.set_len(READ_LIMIT + 1)
+        .expect("the file takes its length");
+}
+
 fn planted(tree: &Object) -> Planted {
     let files: Vec<(&str, &[u8])> = pairs(tree, "files")
         .into_iter()
@@ -146,14 +156,7 @@ fn planted(tree: &Object) -> Planted {
         );
     }
     for path in names(tree, "oversized") {
-        let path = root.join(path);
-        written(&path, b"");
-        let file = OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .expect("the file opens");
-        file.set_len(READ_LIMIT + 1)
-            .expect("the file takes its length");
+        oversized(&root.join(path));
     }
     let stand_ins = Scratch::new("constants-lister");
     let cargo = replay(&stand_ins.0);
@@ -211,7 +214,7 @@ impl Planted {
         let mut answer = Object::new();
         match refusal.kind() {
             Kind::Refused => answer.insert("refused", self.shown(refusal.sentence())),
-            Kind::Fault => answer.insert("fault", Value::Bool(true)),
+            Kind::Fault => answer.insert("fault", self.shown(refusal.sentence())),
         }
         Value::Object(answer)
     }
@@ -264,7 +267,8 @@ fn cut(answer: &Value, upto: Option<&str>) -> String {
     let sentence = word(
         refused
             .get("refused")
-            .expect("an ask cut through upto is refused"),
+            .or_else(|| refused.get("fault"))
+            .expect("an ask cut through upto is refused or faults"),
     );
     let end = sentence
         .find(upto)
@@ -322,7 +326,15 @@ fn answers(name: &str) -> usize {
     if let Some(Value::Integer(rows)) = case.get("rows") {
         assert_eq!(rows.to_string(), count.to_string(), "{name} holds its rows");
     }
+    assert!(count > 0, "{name} holds an ask");
     count
+}
+
+fn file(tree: &'static Object, path: &str) -> &'static str {
+    pairs(tree, "files")
+        .into_iter()
+        .find_map(|(held, text)| (held == path).then_some(text))
+        .unwrap_or_else(|| panic!("the tree holds {path}"))
 }
 
 fn ask(tree: &'static Object, at: usize) -> &'static Object {
@@ -467,6 +479,50 @@ fn each_way_to_none_reads_none_beside_a_control_row_that_gives_a_value() {
 }
 
 #[test]
+fn each_operand_is_evaluated_where_another_reads_none_and_a_raw_identifier_evaluates_none() {
+    answers(
+        "each_operand_is_evaluated_where_another_reads_none_and_a_raw_identifier_evaluates_none",
+    );
+}
+
+#[test]
+fn the_crate_table_finds_a_name_at_word_boundaries_behind_any_white_space() {
+    answers("the_crate_table_finds_a_name_at_word_boundaries_behind_any_white_space");
+}
+
+#[test]
+fn a_hidden_directory_and_a_linked_file_count_in_the_crate_table_beside_the_tree_without_them() {
+    answers(
+        "a_hidden_directory_and_a_linked_file_count_in_the_crate_table_beside_the_tree_without_them",
+    );
+}
+
+#[test]
+fn the_crate_is_the_nearest_directory_below_the_root_whose_manifest_is_a_regular_file() {
+    answers("the_crate_is_the_nearest_directory_below_the_root_whose_manifest_is_a_regular_file");
+}
+
+#[test]
+fn a_crate_table_keeps_its_first_answer_beside_a_fresh_value_that_reads_the_crate_again() {
+    let case = case("a_crate_file_the_reader_refuses_is_refused_beside_the_crate_without_it");
+    let (refused, read) = (tree(case, "refused"), tree(case, "read"));
+    let planted = planted(read);
+    let mut sources = planted.sources();
+    let mut kept = Constants::new();
+    check(&planted, &mut sources, &mut kept, ask(read, 0));
+    for path in names(refused, "oversized") {
+        oversized(&planted.root.join(path));
+    }
+    check(&planted, &mut sources, &mut kept, ask(read, 0));
+    check(
+        &planted,
+        &mut sources,
+        &mut Constants::new(),
+        ask(refused, 0),
+    );
+}
+
+#[test]
 fn a_second_call_starts_no_lister_and_a_changed_file_keeps_its_first_answer() {
     let case = case("a_second_call_starts_no_lister_and_a_changed_file_keeps_its_first_answer");
     let (first, changed) = (tree(case, "first"), tree(case, "changed"));
@@ -476,8 +532,8 @@ fn a_second_call_starts_no_lister_and_a_changed_file_keeps_its_first_answer() {
     check(&planted, &mut sources, &mut kept, ask(first, 0));
     let started = planted.starts();
     assert!(started > 0, "the first call starts the lister");
-    let (path, text) = pairs(changed, "files")[1];
-    fs::write(planted.root.join(path), text).expect("the file changes");
+    let text = file(changed, "crate/src/lib.rs");
+    fs::write(planted.root.join("crate/src/lib.rs"), text).expect("the file changes");
     check(&planted, &mut sources, &mut kept, ask(first, 0));
     assert_eq!(planted.starts(), started, "the kept table starts no lister");
     let mut fresh = Constants::new();
@@ -497,8 +553,8 @@ fn a_refusal_is_not_kept_and_the_file_read_after_it_gives_its_value() {
     let mut sources = planted.sources();
     let mut constants = Constants::new();
     check(&planted, &mut sources, &mut constants, ask(absent, 0));
-    let (path, text) = pairs(present, "files")[2];
-    written(&planted.root.join(path), text.as_bytes());
+    let text = file(present, "crate/src/later.rs");
+    written(&planted.root.join("crate/src/later.rs"), text.as_bytes());
     check(&planted, &mut sources, &mut constants, ask(present, 0));
 }
 
@@ -509,7 +565,7 @@ fn a_second_root_is_a_fault_beside_a_second_sources_over_the_same_root() {
     let (first, second) = (planted(one), planted(two));
     let mut constants = Constants::new();
     check(&first, &mut first.sources(), &mut constants, ask(one, 0));
-    let path = first.path("crate/src/lib.rs");
+    let path = second.path("crate/src/lib.rs");
     let fault = constant(
         &mut second.sources(),
         &mut constants,
@@ -518,6 +574,11 @@ fn a_second_root_is_a_fault_beside_a_second_sources_over_the_same_root() {
     )
     .expect_err("a second root is refused");
     assert_eq!(fault.kind(), Kind::Fault, "{fault:?}");
+    let sentence = fault.sentence().to_string();
+    assert!(
+        sentence.starts_with("the constants of the root "),
+        "{sentence}"
+    );
     check(&first, &mut first.sources(), &mut constants, ask(one, 0));
     check(
         &second,

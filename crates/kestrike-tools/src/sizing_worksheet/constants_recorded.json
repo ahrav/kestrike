@@ -1,11 +1,11 @@
 {
  "recorded": {
-  "commit": "e0c4ee386f3981e06b01fea73a221554f2c5ed53",
+  "commit": "54b4438a2ca8ff41515c20a02f2a3490e682ad02",
   "python": "3.9.25",
   "unicode": "13.0.0",
   "machine": "aarch64",
   "libc": "glibc 2.34",
-  "recorder_sha256": "159cf19738fa561a9134cdc47da82e054ea77e34b15ca0343ae887e43df69091",
+  "recorder_sha256": "013444feb2b055d375e512d8ed2575790026538c6eda9562cf02132ab670c5d5",
   "commands": [
    "python3 -I build.py cases.json",
    "python3 -I record.py <checkout> cases.json constants_recorded.json"
@@ -28,12 +28,6 @@
        "pub const A: usize = 4_096;\nconst B: u64 = (A as u64 + 2) * 3;\npub const C: usize = (1 << 10) >> 2;\nconst D: usize = crate::x::A / 41usize;\nconst E: usize = 1 - 2;\nconst F: usize = 1;\nconst F: usize = 2;\nconst G: &str = \"x\";\nconst H: usize = F;\nconst I: usize = 0x10 + A as usize * 2;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -125,12 +119,6 @@
        "pub const J: u8 = 300usize as u8;\npub const K: i64 = 0xC200_0000_0000_0000_u64 as i64;\npub const M: u32 = (1u64 << 40) as u32;\npub const L: u64 = (4096usize / 96) as u64;\npub const TOP: u8 = 255usize as u8;\npub const OVER: u8 = 256usize as u8;\npub const SIGNED: i8 = 127u8 as i8;\npub const WRAPPED: i8 = 128u8 as i8;\npub const WIDE: i64 = 9_223_372_036_854_775_807u64 as i64;\npub const POINTER: usize = 18_446_744_073_709_551_615u128 as usize;\npub const PAST: usize = 18_446_744_073_709_551_616u128 as usize;\npub const A: usize = 4096;\npub const NESTED: u64 = A as u8 as u64;\npub const FLOAT: f64 = 7 as f64;\ntype Word = u32;\npub const ALIAS: Word = 5 as Word;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -278,12 +266,6 @@
        "const IO_UNIT: usize = 1;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -387,12 +369,6 @@
        "pub const ADD: usize = 7 + 5;\npub const SUBTRACT: usize = 7 - 5;\npub const MULTIPLY: usize = 7 * 5;\npub const DIVIDE: usize = 7 / 5;\npub const LEFT: usize = 7 << 5;\npub const RIGHT: usize = 224 >> 5;\npub const REMAINDER: usize = 7 % 5;\npub const GROUPED: usize = (1 + 2) * 3;\npub const PLAIN: usize = 1 + 2 * 3;\npub const OUT: usize = 1 >> 200;\npub const NOTHING: usize = 0 << 200;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -491,12 +467,6 @@
        "pub const ZERO: usize = 0;\npub const THREE: usize = 3;\npub const BY_ZERO: usize = 6 / 0;\npub const BY_THREE: usize = 6 / 3;\npub const BY_NAMED_ZERO: usize = 6 / ZERO;\npub const BY_NAMED_THREE: usize = 6 / THREE;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -546,12 +516,6 @@
        "pub const BELOW: usize = 1 - 2;\npub const AT_ZERO: usize = 2 - 2;\npub const SUM_BELOW: usize = (1 - 2) + 5;\npub const SUM_AT_ZERO: usize = (2 - 2) + 5;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -601,12 +565,6 @@
        "pub const U8_TOP: u8 = 255 as u8;\npub const U8_OVER: u8 = 256 as u8;\npub const U16_TOP: u16 = 65535 as u16;\npub const U16_OVER: u16 = 65536 as u16;\npub const U32_TOP: u32 = 4294967295 as u32;\npub const U32_OVER: u32 = 4294967296 as u32;\npub const U64_TOP: u64 = 18446744073709551615 as u64;\npub const U64_OVER: u64 = 18446744073709551616 as u64;\npub const U128_TOP: u128 = 340282366920938463463374607431768211455 as u128;\npub const U128_OVER: u128 = 340282366920938463463374607431768211456 as u128;\npub const I8_TOP: i8 = 127 as i8;\npub const I8_OVER: i8 = 128 as i8;\npub const I16_TOP: i16 = 32767 as i16;\npub const I16_OVER: i16 = 32768 as i16;\npub const I32_TOP: i32 = 2147483647 as i32;\npub const I32_OVER: i32 = 2147483648 as i32;\npub const I64_TOP: i64 = 9223372036854775807 as i64;\npub const I64_OVER: i64 = 9223372036854775808 as i64;\npub const I128_TOP: i128 = 170141183460469231731687303715884105727 as i128;\npub const I128_OVER: i128 = 170141183460469231731687303715884105728 as i128;\npub const USIZE_TOP: usize = 18446744073709551615 as usize;\npub const USIZE_OVER: usize = 18446744073709551616 as usize;\npub const ISIZE_TOP: isize = 9223372036854775807 as isize;\npub const ISIZE_OVER: isize = 9223372036854775808 as isize;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -796,12 +754,6 @@
        "pub const INSIDE: u64 = 7 as u64;\npub const FLOAT: f32 = 7 as f32;\npub const CHAR: char = 7 as char;\npub const OTHER: Word = 7 as Word;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -863,12 +815,6 @@
        "pub const B: usize = 9;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -925,12 +871,6 @@
        "pub const A1: usize = A2;\npub const A2: usize = A3;\npub const A3: usize = A4;\npub const A4: usize = A5;\npub const A5: usize = A6;\npub const A6: usize = A7;\npub const A7: usize = A8;\npub const A8: usize = 1;\npub const B1: usize = B2;\npub const B2: usize = B3;\npub const B3: usize = B4;\npub const B4: usize = B5;\npub const B5: usize = B6;\npub const B6: usize = B7;\npub const B7: usize = B8;\npub const B8: usize = B9;\npub const B9: usize = 1;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -973,12 +913,6 @@
        "pub const NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN: usize = 1;\npub const NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN: usize = 1;\npub const FITS: usize = 1 + NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN;\npub const OVER: usize = 1 + NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -1014,12 +948,6 @@
        "pub const ONE_TEXT_200: usize = 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1;\npub const ONE_TEXT_201: usize = 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1;\npub const INNER_100: usize = 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1;\npub const INNER_101: usize = 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1;\npub const PATH_200: usize = INNER_100 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1;\npub const PATH_201: usize = INNER_101 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -1079,12 +1007,6 @@
        "pub const BOUND: usize = 5;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -1138,15 +1060,9 @@
       ],
       [
        "crate/src/lib.rs",
-       "pub const PRODUCT: u128 = (1 << 100) * (1 << 100);\npub const PRODUCT_FITS: u128 = (1 << 60) * (1 << 60);\npub const SHIFTED: u64 = (((1 << 100) * (1 << 100)) >> 150) as u64;\npub const SHIFTED_FITS: u64 = (((1 << 60) * (1 << 60)) >> 70) as u64;\npub const LEFT_128: u128 = 1 << 128;\npub const LEFT_127: u128 = 1 << 127;\npub const DIGITS_OVER: u128 = 340282366920938463463374607431768211456;\npub const DIGITS_TOP: u128 = 340282366920938463463374607431768211455;\npub const HUGE_SHIFT: u128 = 1 << 1267650600228229401496703205376;\npub const HUGE_SHIFT_OF_ZERO: u128 = 0 << 1267650600228229401496703205376;\n"
+       "pub const PRODUCT: u128 = (1 << 100) * (1 << 100);\npub const PRODUCT_FITS: u128 = (1 << 60) * (1 << 60);\npub const SHIFTED: u64 = (((1 << 100) * (1 << 100)) >> 150) as u64;\npub const SHIFTED_FITS: u64 = (((1 << 60) * (1 << 60)) >> 70) as u64;\npub const LEFT_128: u128 = 1 << 128;\npub const LEFT_127: u128 = 1 << 127;\npub const DIGITS_OVER: u128 = 340282366920938463463374607431768211456;\npub const DIGITS_TOP: u128 = 340282366920938463463374607431768211455;\npub const HUGE_SHIFT: u128 = 1 << 1267650600228229401496703205376;\npub const HUGE_SHIFT_OF_ZERO: u128 = 0 << 1267650600228229401496703205376;\npub const SUM_OVER: u128 = 340282366920938463463374607431768211455 + 1;\npub const SUM_TOP: u128 = 340282366920938463463374607431768211454 + 1;\npub const LOST_BIT: u128 = 3 << 127;\npub const KEPT_BITS: u128 = 3 << 126;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -1229,6 +1145,38 @@
         "HUGE_SHIFT_OF_ZERO"
        ],
        "script": 0
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "SUM_OVER"
+       ],
+       "library": null,
+       "differs": "the 128 bits (302 to 326)",
+       "script": 340282366920938463463374607431768211456
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "SUM_TOP"
+       ],
+       "script": 340282366920938463463374607431768211455
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "LOST_BIT"
+       ],
+       "library": null,
+       "differs": "the 128 bits (302 to 326)",
+       "script": 510423550381407695195061911147652317184
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "KEPT_BITS"
+       ],
+       "script": 255211775190703847597530955573826158592
       }
      ]
     }
@@ -1250,12 +1198,6 @@
        "pub const É: usize = 3;\npub const E: usize = 3;\npub const NAMES_É: usize = É + 1;\npub const NAMES_E: usize = E + 1;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -1297,15 +1239,13 @@
       ],
       [
        "crate/src/lib.rs",
-       "pub const r: usize = 5;\npub const B: usize = 7;\npub const RAW: usize = r#B;\npub const PLAIN: usize = B;\n"
+       "mod x;\npub const r: usize = 5;\npub const B: usize = 7;\npub const RAW: usize = r#B;\npub const PLAIN: usize = B;\npub const ROOTED_RAW: usize = crate::x::r#Q;\npub const ROOTED_PLAIN: usize = crate::x::Q;\n"
+      ],
+      [
+       "crate/src/x.rs",
+       "pub const Q: usize = 9;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -1329,6 +1269,20 @@
         "PLAIN"
        ],
        "script": 7
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "ROOTED_RAW"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "ROOTED_PLAIN"
+       ],
+       "script": 9
       }
      ]
     }
@@ -1350,11 +1304,6 @@
        "pub const HEX: usize = 255;\npub const SPACED: usize = 3;\npub const TIGHT: usize = 3;\npub const PLAIN: usize = 255;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
      "replies": [
       [
        "crate/src/lib.rs",
@@ -1416,11 +1365,6 @@
        "pub const A: usize = 1;\npub const B: usize = 2;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
      "replies": [
       [
        "crate/src/lib.rs",
@@ -1434,7 +1378,7 @@
         "B"
        ],
        "library": {
-        "fault": true
+        "fault": "the lister wrote the value row 'pub const A' with no ` = `"
        },
        "differs": "a value row without ` = ` (253): the script raises ValueError",
        "script": {
@@ -1455,11 +1399,6 @@
        "pub const A: usize = 1;\npub const B: usize = 2;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
      "replies": [
       [
        "crate/src/lib.rs",
@@ -1494,12 +1433,6 @@
        "pub const A: usize = ;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -1524,12 +1457,6 @@
        "pub const A: usize = 1;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -1562,16 +1489,12 @@
        "pub const B: usize = 2;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
      "fifos": [
       "crate/src/pipe.rs"
      ],
      "oversized": [
       "crate/src/huge/big.rs"
      ],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -1648,11 +1571,6 @@
        "pub const B: usize = 7;\n"
       ]
      ],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -1686,12 +1604,6 @@
        "pub const D: usize = 4;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -1731,19 +1643,15 @@
        "pub const B: usize = 2;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
      "links": [
       [
        "crate/src/linked",
        "<root>/elsewhere"
       ]
      ],
-     "fifos": [],
      "oversized": [
       "elsewhere/big.rs"
      ],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -1770,14 +1678,9 @@
        "pub const B: usize = 2;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
      "oversized": [
       "crate/src/linked/big.rs"
      ],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -1812,14 +1715,9 @@
        "pub const D: usize = 4;\n"
       ]
      ],
-     "untracked": [],
      "directories": [
       "crate/src/x.rs"
      ],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -1857,12 +1755,6 @@
        "pub const B: usize = 7;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -1902,14 +1794,9 @@
        "pub const B: usize = 2;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
      "oversized": [
       "crate/src/huge/big.rs"
      ],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -1945,12 +1832,6 @@
        "pub const B: usize = 2;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -1986,12 +1867,6 @@
        "pub const PRESENT: usize = 1;\npub const TWICE: usize = 1;\npub const TWICE: usize = 1;\npub const ONCE: usize = 1;\npub const BLOCK: usize = { 1 };\npub const BARE: usize = 1;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -2055,12 +1930,6 @@
        "pub const A: usize = 5;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -2083,12 +1952,6 @@
        "pub const A: usize = 6;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -2117,12 +1980,6 @@
        "mod later;\npub const A: usize = 5;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -2152,12 +2009,6 @@
        "pub const L: usize = 9;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -2186,12 +2037,6 @@
        "pub const A: usize = 5;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -2214,12 +2059,6 @@
        "pub const A: usize = 8;\n"
       ]
      ],
-     "untracked": [],
-     "directories": [],
-     "links": [],
-     "fifos": [],
-     "oversized": [],
-     "replies": [],
      "asks": [
       {
        "constant": [
@@ -2227,6 +2066,526 @@
         "A"
        ],
        "script": 8
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "each_operand_is_evaluated_where_another_reads_none_and_a_raw_identifier_evaluates_none",
+   "rows": null,
+   "trees": [
+    {
+     "label": "refused",
+     "files": [
+      [
+       "crate/Cargo.toml",
+       ""
+      ],
+      [
+       "crate/src/lib.rs",
+       "mod layout;\npub const BEHIND_NONE: usize = (1 - 2) + crate::layout::B;\npub const AHEAD_OF_NONE: usize = crate::layout::B + (1 - 2);\npub const UNDER_A_FLOAT: f64 = crate::layout::B as f64;\npub const BESIDE_NONE_WORD: usize = None + crate::layout::B;\npub const UNDER_TRUE: usize = crate::layout::B as True;\npub const BESIDE_RAW: usize = crate::layout::B + r#B;\n"
+      ],
+      [
+       "crate/src/layout.rs",
+       "pub const B: usize = 2;\n"
+      ]
+     ],
+     "oversized": [
+      "crate/src/huge/big.rs"
+     ],
+     "asks": [
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BEHIND_NONE"
+       ],
+       "script": {
+        "refused": "Rust source PosixPath('<root>/crate/src/huge/big.rs') exceeds 1073741824 bytes"
+       }
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "AHEAD_OF_NONE"
+       ],
+       "script": {
+        "refused": "Rust source PosixPath('<root>/crate/src/huge/big.rs') exceeds 1073741824 bytes"
+       }
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "UNDER_A_FLOAT"
+       ],
+       "script": {
+        "refused": "Rust source PosixPath('<root>/crate/src/huge/big.rs') exceeds 1073741824 bytes"
+       }
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_NONE_WORD"
+       ],
+       "script": {
+        "refused": "Rust source PosixPath('<root>/crate/src/huge/big.rs') exceeds 1073741824 bytes"
+       }
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "UNDER_TRUE"
+       ],
+       "script": {
+        "refused": "Rust source PosixPath('<root>/crate/src/huge/big.rs') exceeds 1073741824 bytes"
+       }
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_RAW"
+       ],
+       "script": null
+      }
+     ]
+    },
+    {
+     "label": "read",
+     "files": [
+      [
+       "crate/Cargo.toml",
+       ""
+      ],
+      [
+       "crate/src/lib.rs",
+       "mod layout;\npub const BEHIND_NONE: usize = (1 - 2) + crate::layout::B;\npub const AHEAD_OF_NONE: usize = crate::layout::B + (1 - 2);\npub const UNDER_A_FLOAT: f64 = crate::layout::B as f64;\npub const BESIDE_NONE_WORD: usize = None + crate::layout::B;\npub const UNDER_TRUE: usize = crate::layout::B as True;\npub const BESIDE_RAW: usize = crate::layout::B + r#B;\n"
+      ],
+      [
+       "crate/src/layout.rs",
+       "pub const B: usize = 2;\n"
+      ]
+     ],
+     "asks": [
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BEHIND_NONE"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "AHEAD_OF_NONE"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "UNDER_A_FLOAT"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_NONE_WORD"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "UNDER_TRUE"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_RAW"
+       ],
+       "script": null
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "the_crate_table_finds_a_name_at_word_boundaries_behind_any_white_space",
+   "rows": null,
+   "trees": [
+    {
+     "label": "scanned",
+     "files": [
+      [
+       "crate/Cargo.toml",
+       ""
+      ],
+      [
+       "crate/src/lib.rs",
+       "mod layout;\npub const A: usize = crate::layout::NAME;\npub const C: usize = crate::layout::LOWER;\npub const D: usize = crate::layout::OTHER;\npub const E: usize = crate::layout::SPLIT;\n"
+      ],
+      [
+       "crate/src/layout.rs",
+       "pub const NAME: usize = 1;\npub const LOWER: usize = 2;\npub const OTHER: usize = 3;\npub const\n    SPLIT: usize = 4;\n"
+      ]
+     ],
+     "untracked": [
+      [
+       "crate/src/broken.rs",
+       "éconst NAME\nconst LOWERx\nconst \tOTHER = ;\n"
+      ]
+     ],
+     "asks": [
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "A"
+       ],
+       "script": 1
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "C"
+       ],
+       "script": 2
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "D"
+       ],
+       "script": {
+        "refused": "Rust source <root>/crate/src/broken.rs: source-anchors: the source does not parse as Rust: expected `!`"
+       }
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "E"
+       ],
+       "script": 4
+      }
+     ]
+    },
+    {
+     "label": "without",
+     "files": [
+      [
+       "crate/Cargo.toml",
+       ""
+      ],
+      [
+       "crate/src/lib.rs",
+       "mod layout;\npub const A: usize = crate::layout::NAME;\npub const C: usize = crate::layout::LOWER;\npub const D: usize = crate::layout::OTHER;\npub const E: usize = crate::layout::SPLIT;\n"
+      ],
+      [
+       "crate/src/layout.rs",
+       "pub const NAME: usize = 1;\npub const LOWER: usize = 2;\npub const OTHER: usize = 3;\npub const\n    SPLIT: usize = 4;\n"
+      ]
+     ],
+     "asks": [
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "A"
+       ],
+       "script": 1
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "C"
+       ],
+       "script": 2
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "D"
+       ],
+       "script": 3
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "E"
+       ],
+       "script": 4
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_hidden_directory_and_a_linked_file_count_in_the_crate_table_beside_the_tree_without_them",
+   "rows": null,
+   "trees": [
+    {
+     "label": "hidden",
+     "files": [
+      [
+       "crate/Cargo.toml",
+       ""
+      ],
+      [
+       "crate/src/lib.rs",
+       "mod layout;\npub const A: usize = crate::layout::B;\npub const C: usize = 3;\n"
+      ],
+      [
+       "crate/src/layout.rs",
+       "pub const B: usize = 2;\n"
+      ]
+     ],
+     "oversized": [
+      "crate/src/.hidden/big.rs"
+     ],
+     "asks": [
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "A"
+       ],
+       "script": {
+        "refused": "Rust source PosixPath('<root>/crate/src/.hidden/big.rs') exceeds 1073741824 bytes"
+       }
+      }
+     ]
+    },
+    {
+     "label": "linked",
+     "files": [
+      [
+       "crate/Cargo.toml",
+       ""
+      ],
+      [
+       "crate/src/lib.rs",
+       "mod layout;\npub const A: usize = crate::layout::B;\npub const C: usize = 3;\n"
+      ],
+      [
+       "crate/src/layout.rs",
+       "pub const B: usize = 2;\n"
+      ]
+     ],
+     "oversized": [
+      "elsewhere/big.rs"
+     ],
+     "links": [
+      [
+       "crate/src/linked.rs",
+       "<root>/elsewhere/big.rs"
+      ]
+     ],
+     "asks": [
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "A"
+       ],
+       "script": {
+        "refused": "Rust source PosixPath('<root>/crate/src/linked.rs') exceeds 1073741824 bytes"
+       }
+      }
+     ]
+    },
+    {
+     "label": "plain",
+     "files": [
+      [
+       "crate/Cargo.toml",
+       ""
+      ],
+      [
+       "crate/src/lib.rs",
+       "mod layout;\npub const A: usize = crate::layout::B;\npub const C: usize = 3;\n"
+      ],
+      [
+       "crate/src/layout.rs",
+       "pub const B: usize = 2;\n"
+      ]
+     ],
+     "asks": [
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "A"
+       ],
+       "script": 2
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "the_crate_is_the_nearest_directory_below_the_root_whose_manifest_is_a_regular_file",
+   "rows": null,
+   "trees": [
+    {
+     "label": "nearest",
+     "files": [
+      [
+       "crate/Cargo.toml",
+       ""
+      ],
+      [
+       "crate/src/lib.rs",
+       "mod layout;\n"
+      ],
+      [
+       "crate/src/layout.rs",
+       "pub const B: usize = 1;\n"
+      ],
+      [
+       "crate/inner/src/lib.rs",
+       "mod layout;\npub const A: usize = crate::layout::B;\n"
+      ],
+      [
+       "crate/inner/src/layout.rs",
+       "pub const B: usize = 2;\n"
+      ],
+      [
+       "crate/inner/Cargo.toml",
+       ""
+      ]
+     ],
+     "asks": [
+      {
+       "constant": [
+        "crate/inner/src/lib.rs",
+        "A"
+       ],
+       "script": 2
+      }
+     ]
+    },
+    {
+     "label": "outer",
+     "files": [
+      [
+       "crate/Cargo.toml",
+       ""
+      ],
+      [
+       "crate/src/lib.rs",
+       "mod layout;\n"
+      ],
+      [
+       "crate/src/layout.rs",
+       "pub const B: usize = 1;\n"
+      ],
+      [
+       "crate/inner/src/lib.rs",
+       "mod layout;\npub const A: usize = crate::layout::B;\n"
+      ],
+      [
+       "crate/inner/src/layout.rs",
+       "pub const B: usize = 2;\n"
+      ]
+     ],
+     "asks": [
+      {
+       "constant": [
+        "crate/inner/src/lib.rs",
+        "A"
+       ],
+       "script": null
+      }
+     ]
+    },
+    {
+     "label": "at_the_root",
+     "files": [
+      [
+       "src/lib.rs",
+       "mod layout;\npub const A: usize = crate::layout::B;\n"
+      ],
+      [
+       "src/layout.rs",
+       "pub const B: usize = 2;\n"
+      ],
+      [
+       "Cargo.toml",
+       ""
+      ]
+     ],
+     "asks": [
+      {
+       "constant": [
+        "src/lib.rs",
+        "A"
+       ],
+       "script": null
+      }
+     ]
+    },
+    {
+     "label": "manifest_directory",
+     "files": [
+      [
+       "crate/Cargo.toml",
+       ""
+      ],
+      [
+       "crate/src/lib.rs",
+       "mod layout;\npub const A: usize = crate::layout::B;\npub const C: usize = 3;\n"
+      ],
+      [
+       "crate/src/layout.rs",
+       "pub const B: usize = 2;\n"
+      ]
+     ],
+     "directories": [
+      "crate/src/Cargo.toml"
+     ],
+     "oversized": [
+      "crate/big.rs"
+     ],
+     "asks": [
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "A"
+       ],
+       "script": {
+        "refused": "Rust source PosixPath('<root>/crate/big.rs') exceeds 1073741824 bytes"
+       }
+      }
+     ]
+    },
+    {
+     "label": "manifest_file",
+     "files": [
+      [
+       "crate/Cargo.toml",
+       ""
+      ],
+      [
+       "crate/src/lib.rs",
+       "mod layout;\npub const A: usize = crate::layout::B;\npub const C: usize = 3;\n"
+      ],
+      [
+       "crate/src/layout.rs",
+       "pub const B: usize = 2;\n"
+      ],
+      [
+       "crate/src/Cargo.toml",
+       ""
+      ]
+     ],
+     "oversized": [
+      "crate/big.rs"
+     ],
+     "asks": [
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "A"
+       ],
+       "script": 2
       }
      ]
     }
@@ -2239,6 +2598,7 @@
   "063f4126a8d2a1c84404912c3b5d5e614b4d252d23df8bd0d9f9052bc3356249": "production\titem\tpub const IO_UNIT\nproduction\tvalue\tpub const IO_UNIT = 4096\nproduction\titem\tpub const SLOTS\nproduction\tvalue\tpub const SLOTS = 8\nproduction\titem\tpub const MAX\nproduction\tvalue\tpub const MAX = 10\n",
   "0ea494f094f9295895af1a60ca6c4d075003fc9aa440955d0768699e3b21ea77": "production\titem\tpub const A\nproduction\tvalue\tpub const A = 4\n",
   "1d595968f6f79c84fbfcaf9cc2b3e0aca450d2fffd640d0afc290fe88b2b74a7": "production\titem\tpub const A\nproduction\tvalue\tpub const A = 1\n",
+  "2061a88cc03cca1da9890507d9420f35c6bb6f65c67e36fa9c7f0a4d8aaf54fa": "production\titem\tpub const NAME\nproduction\tvalue\tpub const NAME = 1\nproduction\titem\tpub const LOWER\nproduction\tvalue\tpub const LOWER = 2\nproduction\titem\tpub const OTHER\nproduction\tvalue\tpub const OTHER = 3\nproduction\titem\tpub const SPLIT\nproduction\tvalue\tpub const SPLIT = 4\n",
   "22fccdfa8e7422a1e5863aca81aec8d8f5b77c4f3f5794db324498f8781f3776": "production\tmodule\tmod layout\nproduction\titem\tpub const A\nproduction\tvalue\tpub const A = 1\n",
   "264738afeee0fba652ff672254670d34ae393f3b2bc7801774d3ec3b4cc57aa8": "production\titem\tpub const IO_UNIT\nproduction\tvalue\tpub const IO_UNIT = 2\n",
   "2e95356882e72ececd5747b0d2158c70975edd8ad5980710f184c3dc630f4bf3": "production\titem\tpub const D\nproduction\tvalue\tpub const D = 4\n",
@@ -2248,20 +2608,22 @@
   "49cd5b5ea77991f77fbdaf9ebcbb8c3cdd191e22ef11e7b1b7e0540173a35df0": "production\tmodule\tmod layout\nproduction\titem\tpub const A\nproduction\tvalue\tpub const A = crate::layout::B\nproduction\titem\tpub const C\nproduction\tvalue\tpub const C = 3\n",
   "4b5e752c5268493b3ce811792396fab6737f06d7f8b042554d8b5defac22333d": "production\tmodule\tmod layout\nproduction\titem\tpub const A\nproduction\tvalue\tpub const A = crate::layout::B\n",
   "53b20f8919744b8451f240e523a024f8b8459aed8ae696f65139c67c86499169": "production\titem\tpub const INSIDE\nproduction\tvalue\tpub const INSIDE = u64(7)\nproduction\titem\tpub const FLOAT\nproduction\tvalue\tpub const FLOAT = f32(7)\nproduction\titem\tpub const CHAR\nproduction\tvalue\tpub const CHAR = char(7)\nproduction\titem\tpub const OTHER\nproduction\tvalue\tpub const OTHER = Word(7)\n",
+  "548e293f8b4ed6a867490fa339fffdac75c95c9fb98a487bd86f1cd53615d42d": "production\titem\tpub const Q\nproduction\tvalue\tpub const Q = 9\n",
   "5836b5400856c10a0611a5b5c0e4569c290e8a0fad24cb0e774377b18b39155a": "production\titem\tpub const J\nproduction\tvalue\tpub const J = u8(300)\nproduction\titem\tpub const K\nproduction\tvalue\tpub const K = i64(13979173243358019584)\nproduction\titem\tpub const M\nproduction\tvalue\tpub const M = u32((1 << 40))\nproduction\titem\tpub const L\nproduction\tvalue\tpub const L = u64((4096 / 96))\nproduction\titem\tpub const TOP\nproduction\tvalue\tpub const TOP = u8(255)\nproduction\titem\tpub const OVER\nproduction\tvalue\tpub const OVER = u8(256)\nproduction\titem\tpub const SIGNED\nproduction\tvalue\tpub const SIGNED = i8(127)\nproduction\titem\tpub const WRAPPED\nproduction\tvalue\tpub const WRAPPED = i8(128)\nproduction\titem\tpub const WIDE\nproduction\tvalue\tpub const WIDE = i64(9223372036854775807)\nproduction\titem\tpub const POINTER\nproduction\tvalue\tpub const POINTER = usize(18446744073709551615)\nproduction\titem\tpub const PAST\nproduction\tvalue\tpub const PAST = usize(18446744073709551616)\nproduction\titem\tpub const A\nproduction\tvalue\tpub const A = 4096\nproduction\titem\tpub const NESTED\nproduction\tvalue\tpub const NESTED = u64(u8(A))\nproduction\titem\tpub const FLOAT\nproduction\tvalue\tpub const FLOAT = f64(7)\nproduction\titem\ttype Word\nproduction\titem\tpub const ALIAS\nproduction\tvalue\tpub const ALIAS = Word(5)\n",
   "5e0c0b8a8ea5b66fcd4550fa920cab09fc4dfc56b0754a1ced24d84a10b9aebd": "production\titem\tpub const B\nproduction\tvalue\tpub const B = 9\n",
+  "64e4a5222c4161f5adecfa18cd82018770d0749380b8a97c7959de7dcaf58c43": "production\tmodule\tmod layout\nproduction\titem\tpub const A\nproduction\tvalue\tpub const A = crate::layout::NAME\nproduction\titem\tpub const C\nproduction\tvalue\tpub const C = crate::layout::LOWER\nproduction\titem\tpub const D\nproduction\tvalue\tpub const D = crate::layout::OTHER\nproduction\titem\tpub const E\nproduction\tvalue\tpub const E = crate::layout::SPLIT\n",
   "6f24bea1e7947eb0a1c65e6b00d219211b98bcfcb8ba282852f7e916be82d072": "production\titem\tconst IO_UNIT\nproduction\tvalue\tconst IO_UNIT = 1\n",
   "71b665938062dd66f11c308a8d1484f6de5d115609d4efddf2949906591dd2f0": "production\titem\tpub const ADD\nproduction\tvalue\tpub const ADD = (7 + 5)\nproduction\titem\tpub const SUBTRACT\nproduction\tvalue\tpub const SUBTRACT = (7 - 5)\nproduction\titem\tpub const MULTIPLY\nproduction\tvalue\tpub const MULTIPLY = (7 * 5)\nproduction\titem\tpub const DIVIDE\nproduction\tvalue\tpub const DIVIDE = (7 / 5)\nproduction\titem\tpub const LEFT\nproduction\tvalue\tpub const LEFT = (7 << 5)\nproduction\titem\tpub const RIGHT\nproduction\tvalue\tpub const RIGHT = (224 >> 5)\nproduction\titem\tpub const REMAINDER\nproduction\titem\tpub const GROUPED\nproduction\tvalue\tpub const GROUPED = ((1 + 2) * 3)\nproduction\titem\tpub const PLAIN\nproduction\tvalue\tpub const PLAIN = (1 + (2 * 3))\nproduction\titem\tpub const OUT\nproduction\tvalue\tpub const OUT = (1 >> 200)\nproduction\titem\tpub const NOTHING\nproduction\tvalue\tpub const NOTHING = (0 << 200)\n",
   "72f8b07d1ef357740307845ff4d45dd04c9056fe7ba3d022f67fd1254ef37827": "production\tmodule\tpub mod inner\n",
+  "7d3a32c8cb54db6f968c793d162dba628ace09655990e39c7c44c0d4d3005cf0": "production\tmodule\tmod x\nproduction\titem\tpub const r\nproduction\tvalue\tpub const r = 5\nproduction\titem\tpub const B\nproduction\tvalue\tpub const B = 7\nproduction\titem\tpub const RAW\nproduction\tvalue\tpub const RAW = r#B\nproduction\titem\tpub const PLAIN\nproduction\tvalue\tpub const PLAIN = B\nproduction\titem\tpub const ROOTED_RAW\nproduction\tvalue\tpub const ROOTED_RAW = crate::x::r#Q\nproduction\titem\tpub const ROOTED_PLAIN\nproduction\tvalue\tpub const ROOTED_PLAIN = crate::x::Q\n",
   "7f895e63b6b487c5e35e5f40f8ea12971d0302b1b1d087ea003ad7c94022cc56": "production\tmodule\tmod class\nproduction\tmodule\tmod klass\nproduction\titem\tpub const class\nproduction\tvalue\tpub const class = 3\nproduction\titem\tpub const klass\nproduction\tvalue\tpub const klass = 3\nproduction\titem\tpub const KEYWORD\nproduction\tvalue\tpub const KEYWORD = (class + 1)\nproduction\titem\tpub const WORD\nproduction\tvalue\tpub const WORD = (klass + 1)\nproduction\titem\tpub const ROOTED_KEYWORD\nproduction\tvalue\tpub const ROOTED_KEYWORD = crate::class::LIMIT\nproduction\titem\tpub const ROOTED_WORD\nproduction\tvalue\tpub const ROOTED_WORD = crate::klass::BOUND\n",
+  "8248f1fb534c3eb7db5e2a2baa86aa15064dd498ba15a2a9f66050573fe611bb": "production\titem\tpub const PRODUCT\nproduction\tvalue\tpub const PRODUCT = ((1 << 100) * (1 << 100))\nproduction\titem\tpub const PRODUCT_FITS\nproduction\tvalue\tpub const PRODUCT_FITS = ((1 << 60) * (1 << 60))\nproduction\titem\tpub const SHIFTED\nproduction\tvalue\tpub const SHIFTED = u64((((1 << 100) * (1 << 100)) >> 150))\nproduction\titem\tpub const SHIFTED_FITS\nproduction\tvalue\tpub const SHIFTED_FITS = u64((((1 << 60) * (1 << 60)) >> 70))\nproduction\titem\tpub const LEFT_128\nproduction\tvalue\tpub const LEFT_128 = (1 << 128)\nproduction\titem\tpub const LEFT_127\nproduction\tvalue\tpub const LEFT_127 = (1 << 127)\nproduction\titem\tpub const DIGITS_OVER\nproduction\tvalue\tpub const DIGITS_OVER = 340282366920938463463374607431768211456\nproduction\titem\tpub const DIGITS_TOP\nproduction\tvalue\tpub const DIGITS_TOP = 340282366920938463463374607431768211455\nproduction\titem\tpub const HUGE_SHIFT\nproduction\tvalue\tpub const HUGE_SHIFT = (1 << 1267650600228229401496703205376)\nproduction\titem\tpub const HUGE_SHIFT_OF_ZERO\nproduction\tvalue\tpub const HUGE_SHIFT_OF_ZERO = (0 << 1267650600228229401496703205376)\nproduction\titem\tpub const SUM_OVER\nproduction\tvalue\tpub const SUM_OVER = (340282366920938463463374607431768211455 + 1)\nproduction\titem\tpub const SUM_TOP\nproduction\tvalue\tpub const SUM_TOP = (340282366920938463463374607431768211454 + 1)\nproduction\titem\tpub const LOST_BIT\nproduction\tvalue\tpub const LOST_BIT = (3 << 127)\nproduction\titem\tpub const KEPT_BITS\nproduction\tvalue\tpub const KEPT_BITS = (3 << 126)\n",
   "83932fa572e3d92721f7485d19d0293c8d32a09a3e6ab199370da3b9ddaa2945": "production\tmodule\tmod later\nproduction\titem\tpub const A\nproduction\tvalue\tpub const A = 5\n",
   "847afbf5ed14d9742529282b8785a0c525f698cc3a233f7a3a642bfe82fd6b87": "production\tmodule\tmod layout\nproduction\tmodule\tmod outer\nproduction\titem\tpub const ROOTED\nproduction\tvalue\tpub const ROOTED = crate::layout::A\nproduction\titem\tpub const SELF\nproduction\tvalue\tpub const SELF = self::layout::A\nproduction\titem\tpub const SUPER\nproduction\tvalue\tpub const SUPER = super::layout::A\nproduction\titem\tpub const RELATIVE\nproduction\tvalue\tpub const RELATIVE = layout::A\nproduction\titem\tpub const MIDDLE\nproduction\tvalue\tpub const MIDDLE = crate::outer::inner::B\n",
   "8b47d1545f148964f1d9707d2c3c7f8671da38878892e23eaf3b25fe38301e40": "production\titem\tpub const DOUBLE\nproduction\tvalue\tpub const DOUBLE = (LIMIT * 2)\n",
-  "8c670701b59ddb9735afe812dddcd61f123e98fc65ce67a57619fe36e7a3f208": "production\titem\tpub const r\nproduction\tvalue\tpub const r = 5\nproduction\titem\tpub const B\nproduction\tvalue\tpub const B = 7\nproduction\titem\tpub const RAW\nproduction\tvalue\tpub const RAW = r#B\nproduction\titem\tpub const PLAIN\nproduction\tvalue\tpub const PLAIN = B\n",
   "8d87cf0277adcb5be4bedca0c6f5153123a7c97a1132fe3620b4668904ea5c60": "production\titem\tpub const B\nproduction\tvalue\tpub const B = 7\n",
   "8f2c5b5175004c57e4d1349f0cd20655422e90ff307a13641ff1338a76af932e": "production\titem\tpub const A\nproduction\tvalue\tpub const A = 8\n",
   "967d2e6416fa61e9f875b4d8a8b68162ce23dbc6274b24758759ba0a77c9e1e4": "production\titem\tpub const MAX_ATTACHED\nproduction\tvalue\tpub const MAX_ATTACHED = 3\nproduction\titem\tpub const NOTE\nproduction\titem\tpub const UNIT_ENTRIES\nproduction\tvalue\tpub const UNIT_ENTRIES = u64(((crate::layout::IO_UNIT - 160) / 96))\nproduction\titem\tpub const IMPORTED\nproduction\tvalue\tpub const IMPORTED = (IO_UNIT / 2)\nproduction\titem\tpub const FOREIGN\nproduction\tvalue\tpub const FOREIGN = (usize::MAX / 2)\ngated\titem\tmod probe\ngated\titem\tconst IO_UNIT\ngated\tvalue\tconst IO_UNIT = 512\ngated\titem\tconst MAX_ATTACHED\ngated\tvalue\tconst MAX_ATTACHED = 5\n",
-  "a017134c22bab00d5db88920d6273de2d2dead58a40bcc7b94204abad8ecd301": "production\titem\tpub const PRODUCT\nproduction\tvalue\tpub const PRODUCT = ((1 << 100) * (1 << 100))\nproduction\titem\tpub const PRODUCT_FITS\nproduction\tvalue\tpub const PRODUCT_FITS = ((1 << 60) * (1 << 60))\nproduction\titem\tpub const SHIFTED\nproduction\tvalue\tpub const SHIFTED = u64((((1 << 100) * (1 << 100)) >> 150))\nproduction\titem\tpub const SHIFTED_FITS\nproduction\tvalue\tpub const SHIFTED_FITS = u64((((1 << 60) * (1 << 60)) >> 70))\nproduction\titem\tpub const LEFT_128\nproduction\tvalue\tpub const LEFT_128 = (1 << 128)\nproduction\titem\tpub const LEFT_127\nproduction\tvalue\tpub const LEFT_127 = (1 << 127)\nproduction\titem\tpub const DIGITS_OVER\nproduction\tvalue\tpub const DIGITS_OVER = 340282366920938463463374607431768211456\nproduction\titem\tpub const DIGITS_TOP\nproduction\tvalue\tpub const DIGITS_TOP = 340282366920938463463374607431768211455\nproduction\titem\tpub const HUGE_SHIFT\nproduction\tvalue\tpub const HUGE_SHIFT = (1 << 1267650600228229401496703205376)\nproduction\titem\tpub const HUGE_SHIFT_OF_ZERO\nproduction\tvalue\tpub const HUGE_SHIFT_OF_ZERO = (0 << 1267650600228229401496703205376)\n",
   "a223fec71836bc431a353d97ecd66e064c36cfb4bb5922b56c49303fd2f54be3": "production\titem\tpub const NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN\nproduction\tvalue\tpub const NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN = 1\nproduction\titem\tpub const NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN\nproduction\tvalue\tpub const NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN = 1\nproduction\titem\tpub const FITS\nproduction\tvalue\tpub const FITS = (1 + NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN)\nproduction\titem\tpub const OVER\nproduction\tvalue\tpub const OVER = (1 + NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN)\n",
   "a59449516cdb302e3475f2acb1d81dad151380a54b7fb9c1e6dffaba782be244": "production\titem\tpub const É\nproduction\tvalue\tpub const É = 3\nproduction\titem\tpub const E\nproduction\tvalue\tpub const E = 3\nproduction\titem\tpub const NAMES_É\nproduction\tvalue\tpub const NAMES_É = (É + 1)\nproduction\titem\tpub const NAMES_E\nproduction\tvalue\tpub const NAMES_E = (E + 1)\n",
   "a69d0d8385e9c4350d194efd46cfb808acfef5e894574859f180aa927edbfe9c": "production\titem\tpub const A\nproduction\tvalue\tpub const A = 4096\nproduction\titem\tconst B\nproduction\tvalue\tconst B = ((u64(A) + 2) * 3)\nproduction\titem\tpub const C\nproduction\tvalue\tpub const C = ((1 << 10) >> 2)\nproduction\titem\tconst D\nproduction\tvalue\tconst D = (crate::x::A / 41)\nproduction\titem\tconst E\nproduction\tvalue\tconst E = (1 - 2)\nproduction\titem\tconst F\nproduction\tvalue\tconst F = 1\nproduction\titem\tconst F\nproduction\tvalue\tconst F = 2\nproduction\titem\tconst G\nproduction\titem\tconst H\nproduction\tvalue\tconst H = F\nproduction\titem\tconst I\nproduction\tvalue\tconst I = (16 + (usize(A) * 2))\n",
@@ -2269,6 +2631,7 @@
   "bc37eab05896f683ef13001ff7f7232b735284657f0a7f397a4834c058341106": "production\tmodule\tmod x\nproduction\tmodule\tmod layout\nproduction\titem\tpub const A\nproduction\tvalue\tpub const A = crate::x::B\nproduction\titem\tpub const C\nproduction\tvalue\tpub const C = crate::layout::D\n",
   "c30d208ecec4e7d17d3d12ab41044a3cab96edca619a6d85b7d4fd99fe2e1613": "production\titem\tpub const BOUND\nproduction\tvalue\tpub const BOUND = 5\n",
   "c43c7f7867b23a836021dbf207e75fb635700b997a06178489242bc77c304487": "production\titem\tpub const B\nproduction\tvalue\tpub const B = 2\n",
+  "ce47596827cf0bccde0965f0f07717c5d9b1914bfc30056e968546f8aded19d6": "production\tmodule\tmod layout\nproduction\titem\tpub const BEHIND_NONE\nproduction\tvalue\tpub const BEHIND_NONE = ((1 - 2) + crate::layout::B)\nproduction\titem\tpub const AHEAD_OF_NONE\nproduction\tvalue\tpub const AHEAD_OF_NONE = (crate::layout::B + (1 - 2))\nproduction\titem\tpub const UNDER_A_FLOAT\nproduction\tvalue\tpub const UNDER_A_FLOAT = f64(crate::layout::B)\nproduction\titem\tpub const BESIDE_NONE_WORD\nproduction\tvalue\tpub const BESIDE_NONE_WORD = (None + crate::layout::B)\nproduction\titem\tpub const UNDER_TRUE\nproduction\tvalue\tpub const UNDER_TRUE = True(crate::layout::B)\nproduction\titem\tpub const BESIDE_RAW\nproduction\tvalue\tpub const BESIDE_RAW = (crate::layout::B + r#B)\n",
   "d0add80235ef3123983e63b4e2f82b2876042bbae2ac9059e05b458662994367": "production\titem\tpub const L\nproduction\tvalue\tpub const L = 9\n",
   "da66711ff46c77de9db7664569dec0a00e6f26939675792116429544f51c4b02": "production\titem\tpub const BELOW\nproduction\tvalue\tpub const BELOW = (1 - 2)\nproduction\titem\tpub const AT_ZERO\nproduction\tvalue\tpub const AT_ZERO = (2 - 2)\nproduction\titem\tpub const SUM_BELOW\nproduction\tvalue\tpub const SUM_BELOW = ((1 - 2) + 5)\nproduction\titem\tpub const SUM_AT_ZERO\nproduction\tvalue\tpub const SUM_AT_ZERO = ((2 - 2) + 5)\n",
   "e925a8eb79d36e1ef7cd1018ac1f4ed4c90c4574b94e50412739d1d9d96ec65b": "production\tmodule\tmod extra\nproduction\tmodule\tmod layout\nproduction\titem\tpub const A\nproduction\tvalue\tpub const A = crate::extra::B\nproduction\titem\tpub const C\nproduction\tvalue\tpub const C = crate::layout::D\n",
@@ -2278,6 +2641,7 @@
   "f9e1ddf592ec8a684e0e5930b251bfe6e50a589c2129aa7b99c02baa356a15ad": "production\tmodule\tmod layout\nproduction\tmodule\tmod records\nproduction\tmodule\tmod shadowed\nproduction\tmodule\tmod dependent\nproduction\tmodule\tmod limits\ngated\tmodule\tmod probes\n"
  },
  "refused": {
-  "58ad3788e5645d352786e7084763be5f5055aeb1fe45895442bd41e5b0d6eef7": "source-anchors: the source does not parse as Rust: expected an expression\n"
+  "58ad3788e5645d352786e7084763be5f5055aeb1fe45895442bd41e5b0d6eef7": "source-anchors: the source does not parse as Rust: expected an expression\n",
+  "b9737938f97d691ec782e15f07b6f2733fc2efd9da278180cbba1e6a9816b9ab": "source-anchors: the source does not parse as Rust: expected `!`\n"
  }
 }

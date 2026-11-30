@@ -119,7 +119,8 @@ type Holders = HashMap<Text, Vec<Text>>;
 /// crate's directory. Each cached answer stays fixed for the value's lifetime, so a file that
 /// changes after its first reading keeps its first answer. Each lookup returns any refusal or fault
 /// and caches only successful answers. The first call binds the root of its `Sources`, and a call
-/// under another root returns a fault.
+/// under another root returns a fault. Every `Sources` over the bound root shares the cached
+/// answers, and each crate-wide lookup finds the crate's directory again before it reads the table.
 #[derive(Debug, Default)]
 pub struct Constants {
     root: Option<PathBuf>,
@@ -158,7 +159,6 @@ fn anchored(
     path: &Text,
     symbol: &Text,
 ) -> Result<Option<Text>, Refusal> {
-    constants.bound(sources)?;
     let key = (path.clone(), symbol.clone());
     if let Some(problem) = constants.anchors.get(&key) {
         return Ok(problem.clone());
@@ -181,7 +181,6 @@ fn rust_constants(
     constants: &mut Constants,
     path: &Text,
 ) -> Result<Arc<Items>, Refusal> {
-    constants.bound(sources)?;
     if let Some(items) = constants.files.get(path) {
         return Ok(Arc::clone(items));
     }
@@ -221,11 +220,14 @@ fn rust_constants(
     }
     let mut items = Items::new();
     for row in production("item") {
-        let named = row
+        if !row
             .text()
             .to_str()
-            .is_some_and(|line| CONSTANT_ITEM.is_match(line));
-        let Some(name) = row.text().split().pop().filter(|_| named) else {
+            .is_some_and(|line| CONSTANT_ITEM.is_match(line))
+        {
+            continue;
+        }
+        let Some(name) = row.text().split().pop() else {
             continue;
         };
         items.entry(name).or_default().push(Item {
@@ -254,6 +256,7 @@ pub fn declared(
     path: &Text,
     name: &Text,
 ) -> Result<Vec<(Text, Option<Text>)>, Refusal> {
+    constants.bound(sources)?;
     let items = rust_constants(sources, constants, path)?;
     let mut found = Vec::new();
     for item in items.get(name).into_iter().flatten() {
@@ -277,7 +280,6 @@ fn crate_constants(
     constants: &mut Constants,
     path: &Text,
 ) -> Result<Arc<Holders>, Refusal> {
-    constants.bound(sources)?;
     let Some((directory, shown)) = crate_directory(sources.root(), path)? else {
         return Ok(Arc::default());
     };
@@ -347,10 +349,6 @@ fn crate_directory(root: &Path, path: &Text) -> Result<Option<(PathBuf, Text)>, 
     Ok(None)
 }
 
-fn denied(error: &io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(libc::EACCES | libc::EPERM))
-}
-
 /// # Errors
 ///
 /// `rust_files` returns a fault for directory-listing errors other than `EACCES` and `EPERM`,
@@ -370,7 +368,7 @@ fn rust_files(directory: &Path) -> Result<Vec<(Vec<Text>, PathBuf)>, Refusal> {
         let entries = match fs::read_dir(&folder).and_then(Iterator::collect::<io::Result<Vec<_>>>)
         {
             Ok(entries) => entries,
-            Err(error) if denied(&error) => continue,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => continue,
             Err(error) => return Err(fault(error, &folder)),
         };
         for entry in entries {
@@ -474,13 +472,15 @@ impl Operator {
 enum Node {
     /// Decimal digits, `None` past `u128::MAX`.
     Number(Option<u128>),
-    /// A bare name, `None` for a name outside ASCII or a raw identifier.
-    Name { name: Option<Text>, open: usize },
-    /// The last name of a path whose first name is `crate`, `None` where a name of the path is
-    /// outside ASCII or a raw identifier.
-    Rooted { name: Option<Text>, open: usize },
-    /// A path whose first name is other than `crate`.
-    Elsewhere,
+    /// A bare name, or the last name of a path whose first name is `crate`.
+    Constant {
+        name: Text,
+        scope: Scope,
+        open: usize,
+    },
+    /// A name outside ASCII, `True`, `False` or `None` as a first name, or a path whose first name
+    /// is other than `crate`: a leaf without a value.
+    Unread,
     /// A cast, with the largest value of its target in [`CASTS`] or `None` for another target.
     Cast {
         held: Option<u128>,
@@ -496,7 +496,7 @@ enum Node {
 enum Token {
     Digits(String),
     Name(Text),
-    /// A raw identifier or a name outside ASCII.
+    /// A name outside ASCII, or `True`, `False` or `None` as a first name.
     Unread,
 }
 
@@ -515,9 +515,6 @@ struct Reader {
     at: usize,
 }
 
-/// `read` returns the tree of `text` in the lister's syntax, or `None` for a text outside it, for a
-/// name among [`KEYWORDS`], and where `open` and the parentheses of `text` pass [`MAX_OPEN`] at once.
-/// Reading recurses once for each parenthesis.
 fn read(text: &str, open: usize) -> Option<Node> {
     let mut reader = Reader {
         chars: text.chars().collect(),
@@ -537,30 +534,27 @@ impl Reader {
         found
     }
 
-    fn token(&mut self) -> Option<Token> {
+    /// `token` reads digits or one name. `first` holds for a name that no `::` precedes.
+    fn token(&mut self, first: bool) -> Option<Token> {
         let start = self.at;
         while self
             .chars
             .get(self.at)
-            .is_some_and(|&c| c.is_ascii_alphanumeric() || c == '_' || c == '#' || !c.is_ascii())
+            .is_some_and(|&c| c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii())
         {
             self.at += 1;
         }
         let token: String = self.chars[start..self.at].iter().collect();
-        let first = token.chars().next()?;
         if token.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Some(Token::Digits(token));
+            return (!token.is_empty()).then_some(Token::Digits(token));
         }
-        if first.is_ascii_digit() {
+        if token.starts_with(|c: char| c.is_ascii_digit()) {
             return None;
         }
-        if token.is_ascii() && !token.contains('#') {
-            return (!KEYWORDS.contains(&token.as_str())).then(|| Token::Name(Text::from(token)));
+        if !token.is_ascii() || (first && ["True", "False", "None"].contains(&token.as_str())) {
+            return Some(Token::Unread);
         }
-        let raw = token
-            .strip_prefix("r#")
-            .is_some_and(|rest| !rest.is_empty() && !rest.contains('#'));
-        (raw || !token.contains('#')).then_some(Token::Unread)
+        (!KEYWORDS.contains(&token.as_str())).then(|| Token::Name(Text::from(token)))
     }
 
     fn operator(&mut self) -> Option<Operator> {
@@ -577,12 +571,14 @@ impl Reader {
             .find_map(|(spelled, operator)| self.eat(spelled).then_some(operator))
     }
 
+    fn opened(&mut self, open: usize) -> Option<Option<usize>> {
+        self.eat("(")
+            .then(|| Some(open + 1).filter(|open| *open <= MAX_OPEN))
+    }
+
     fn expression(&mut self, open: usize) -> Option<Node> {
-        if self.eat("(") {
-            let open = open + 1;
-            if open > MAX_OPEN {
-                return None;
-            }
+        if let Some(open) = self.opened(open) {
+            let open = open?;
             let left = self.expression(open)?;
             let operator = self.operator()?;
             let right = self.expression(open)?;
@@ -592,20 +588,16 @@ impl Reader {
                 right: Box::new(right),
             });
         }
-        let first = self.token()?;
-        if self.eat("(") {
+        let first = self.token(true)?;
+        if let Some(open) = self.opened(open) {
             let target = first.name()?;
-            let open = open + 1;
-            if open > MAX_OPEN {
-                return None;
-            }
             let held = target.and_then(|target| {
                 CASTS
                     .iter()
                     .find(|(name, _)| target == *name)
                     .map(|&(_, held)| held)
             });
-            let operand = self.expression(open)?;
+            let operand = self.expression(open?)?;
             return self.eat(")").then(|| Node::Cast {
                 held,
                 operand: Box::new(operand),
@@ -616,28 +608,22 @@ impl Reader {
         }
         let mut names = vec![first.name()?];
         while self.eat("::") {
-            names.push(self.token()?.name()?);
+            names.push(self.token(false)?.name()?);
         }
-        let rooted = matches!(names.first(), Some(Some(first)) if *first == "crate");
-        Some(match names.len() {
-            1 => Node::Name {
-                name: names.pop().flatten(),
-                open,
-            },
-            _ if rooted => Node::Rooted {
-                name: names
-                    .iter()
-                    .all(Option::is_some)
-                    .then(|| names.pop().flatten())
-                    .flatten(),
-                open,
-            },
-            _ => Node::Elsewhere,
+        let scope = match names.as_slice() {
+            [_] => Scope::File,
+            [Some(first), ..] if *first == "crate" => Scope::Crate,
+            _ => return Some(Node::Unread),
+        };
+        let read: Option<Vec<Text>> = names.into_iter().collect();
+        Some(match read.and_then(|mut names| names.pop()) {
+            Some(name) => Node::Constant { name, scope, open },
+            None => Node::Unread,
         })
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
     File,
     Crate,
@@ -689,31 +675,10 @@ fn value(
 ) -> Result<Option<u128>, Refusal> {
     Ok(match node {
         Node::Number(number) => *number,
-        Node::Name {
-            name: Some(name),
-            open,
-        } => evaluated(
-            sources,
-            constants,
-            source,
-            name,
-            depth - 1,
-            Scope::File,
-            *open,
-        )?,
-        Node::Rooted {
-            name: Some(name),
-            open,
-        } => evaluated(
-            sources,
-            constants,
-            source,
-            name,
-            depth - 1,
-            Scope::Crate,
-            *open,
-        )?,
-        Node::Name { name: None, .. } | Node::Rooted { name: None, .. } | Node::Elsewhere => None,
+        Node::Constant { name, scope, open } => {
+            evaluated(sources, constants, source, name, depth - 1, *scope, *open)?
+        }
+        Node::Unread => None,
         Node::Cast { held, operand } => value(sources, constants, source, operand, depth)?
             .filter(|operand| held.is_some_and(|held| *operand <= held)),
         Node::Binary {
@@ -755,6 +720,7 @@ pub fn constant(
     path: &Text,
     name: &Text,
 ) -> Result<Option<u128>, Refusal> {
+    constants.bound(sources)?;
     evaluated(sources, constants, path, name, DEPTH, Scope::File, 0)
 }
 
