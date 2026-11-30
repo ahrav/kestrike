@@ -49,12 +49,14 @@ coverage of a passing case and the final state counts, which must equal the
 result's. A result without the digests, a missing or substituted log, a
 missing or substituted retained model or configuration and a
 log that disagrees with its result are refused by name. The distinct-state
-count of a completing case's log must equal the registry's pin, and a kill
+count of a completing case's log must equal the registry's pin, a kill
 case's counterexample must take a step of an action that reaches its
-mutation; either difference is an outcome mismatch. The receipt records each
+mutation, and the counterexample of a case that names its last step's
+actions must end with a step of one of them; each difference is an outcome
+mismatch. The receipt records each
 kill case's passing baseline and that action set. A runner exit of 124, 130 or 143 is incomplete and
 any other nonzero exit is a refused case (its outcome, coverage, parse,
-mutation anchor or mutated step), judged an outcome mismatch. It
+mutation anchor, mutated step or last step), judged an outcome mismatch. It
 writes `report.json` and `receipt.json` in the form `verify-receipts.py
 credit --receipt` imports, with the profile as the module. Exit 0 credits,
 1 is an outcome mismatch, 2 is a tool failure or drift, 3 is incomplete. A
@@ -434,7 +436,7 @@ def judge(evidence, expected, record, profile, *, pinned=True, check=None, host=
     if exit_code in INTERRUPTED:
         raise Refusal(INCOMPLETE, f"the run was interrupted (exit {exit_code})", "timeout")
     if exit_code != 0:
-        raise Refusal(MISMATCH, f"the runner exited {exit_code}: it refused a case, by its outcome, coverage, parse, mutation anchor or mutated step")
+        raise Refusal(MISMATCH, f"the runner exited {exit_code}: it refused a case, by its outcome, coverage, parse, mutation anchor, mutated step or last step")
     results = read_json(evidence / "results.json")
     if f'"{expected["java"]["version"]}"' not in results.get("runtime", ""):
         raise Refusal(TOOL_FAILURE, f"the runner ran under {results.get('runtime')!r}, declared java {expected['java']['version']}")
@@ -490,6 +492,8 @@ def judge(evidence, expected, record, profile, *, pinned=True, check=None, host=
             raise Refusal(MISMATCH, f"{name}'s tlc.log records {distinct} distinct states, the registry pins {expected['cases'][name]['distinct']}")
         if name in basis and not check.takes_step(tlc, basis[name]["mutated"]):
             raise Refusal(MISMATCH, f"{name}'s tlc.log records a counterexample that takes no step of {basis[name]['mutated']}")
+        if case.ends and not check.ends_with(tlc, case.ends):
+            raise Refusal(MISMATCH, f"{name}'s tlc.log records a counterexample that does not end with a step of {list(case.ends)}")
         bounds[name] = {"distinct": distinct, "seconds": seconds(name, result), "liveness": case.liveness,
                         **basis.get(name, {})}
     return bounds

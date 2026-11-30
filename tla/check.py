@@ -50,7 +50,9 @@ class Case:
     `base` is the configuration file the case's configuration is generated
     from, and `module` is the root module TLC checks. `coverage` names the
     actions a passing positive run must execute. `target` is the module a
-    `mutation` edits in the case's copy. `liveness` checks the
+    `mutation` edits in the case's copy. `ends` names the actions one of
+    which takes the last step of a violation case's counterexample.
+    `liveness` checks the
     configuration's temporal properties once, on the complete state graph
     (`-lncheck final`), and needs a configuration without symmetry. `tier`
     places the case by its measured cost: `PROFILES` runs a `pr` case in both
@@ -69,6 +71,7 @@ class Case:
     symmetry: bool = False
     expected: str = "Model checking completed. No error has been found."
     mutation: tuple[str, str] | None = None
+    ends: tuple[str, ...] = ()
     liveness: bool = False
     tier: str = "pr"
 
@@ -235,6 +238,12 @@ def steps(tlc_log):
 def takes_step(tlc_log, actions):
     """Whether the counterexample of `tlc_log` takes a step of one of `actions`; an empty `actions` never holds."""
     return bool(set(steps(tlc_log)) & set(actions))
+
+
+def ends_with(tlc_log, actions):
+    """Whether the last step of the counterexample of `tlc_log` is a step of one of `actions`; a log without a
+    step never holds."""
+    return bool(set(steps(tlc_log)[-1:]) & set(actions))
 
 
 # Each keyword starts a configuration statement and ends the preceding one.
@@ -849,45 +858,56 @@ def recovery_cases():
 DEVICE_ACTIONS = ("Attach", "Draw", "Resume", "Format", "Commit", "Admit", "RefuseOther", "RefuseBlank",
                   "Save", "Serve", "Stop", "OldFormat", "OldSave", "Substitute", "Return",
                   "Decide", "Succeed", "Lose", "Done")
+DEVICE_PARTS = ("INVARIANTS EnrollsOneDevice RecordNotBelowEnrolled BlankNeverServed LowerRootsNeverServed\n"
+                "PROPERTY CommitAfterBothRoots\n")
 
 
 def device(name, settings=None, coverage=DEVICE_ACTIONS, **fields):
-    """A case of the device identity model. The coverage of its positive case leaves out `OldServe`, which the
-    provider's statement disables in the checked model."""
+    """A case of the device identity model. `DEVICE_ACTIONS` leaves out `OldServe`, which the provider's statement
+    disables."""
     return Case(name, base="Device.cfg", settings=settings or {}, module="DeviceMC", target="Device.tla",
                 coverage=coverage, **fields)
 
 
 def device_cases():
-    """The positive case, witnesses of the refusals, of the states the invariants constrain and of the loser of two
-    deciders on one read version, the mutations of the model's three rules (the label compare, the cleared label and
-    the successor write's version condition), one of the blank-device refusal, one of the attach that ends the old
-    tenures on its device and one of the provider's statement, under which an old tenure serves nothing. The kept
-    label runs against two invariants: its second run violates `ServedWhereWritten` through the owner's serve with
-    the provider's statement true."""
-    yield device("device")
-    for case in ("DevNoOtherDevice", "DevNoOtherUnderPending", "DevNoOtherUnderCommitted", "DevNoBlankDevice",
-                 "DevNoReplacementServed", "DevNoSupersededRefusal", "DevNoRedrawnLabel", "DevNoLastGeneration"):
-        yield device(case, coverage=(), extra=f"INVARIANT {case}\n", expected=violation(case))
-    yield device("DevNoRaceLoss", coverage=(), extra="PROPERTY DevNoRaceLoss\n",
-                 expected="Error: Action property DevNoRaceLoss is violated.")
+    """The positive case, which checks by name each property of `DEVICE_PARTS` that a mutation case names; a
+    completing case with the provider's statement false, which checks `TypeOK` alone and covers `OldServe`;
+    witnesses of the refusals, of the states the invariants constrain and of the loser of two deciders on one read
+    version; and the mutations. Each violation case names the action that takes its counterexample's last step. The
+    kept label and the dropped version condition each run twice, against the two invariants their mutant violates
+    by different traces."""
+    yield device("device", extra=DEVICE_PARTS)
+    yield device("device-old-serve", {"PredecessorEnded": "FALSE"}, coverage=DEVICE_ACTIONS + ("OldServe",),
+                 invariant="TypeOK")
+    for case, last in (("DevNoOtherUnderPending", "RefuseOther"), ("DevNoOtherUnderCommitted", "RefuseOther"),
+                       ("DevNoBlankDevice", "RefuseBlank"), ("DevNoReplacementServed", "Serve"),
+                       ("DevNoSupersededRefusal", "RefuseOther"), ("DevNoRedrawnLabel", "Draw"),
+                       ("DevNoLastGeneration", "Succeed")):
+        yield device(case, coverage=(), extra=f"INVARIANT {case}\n", expected=violation(case), ends=(last,))
+    for case, last in (("DevNoOtherUnderNoLabel", "RefuseOther"), ("DevNoRaceLoss", "Lose")):
+        yield device(case, coverage=(), extra=f"PROPERTY {case}\n",
+                     expected=f"Error: Action property {case} is violated.", ends=(last,))
     compare = '    /\\ rec.label = "committed" /\\ Valid(own.dev) = {rec.id}\n'
     kept_label = ('label |-> "none", id |-> 0, ver |-> rec.ver + 1]', "label |-> rec.label, id |-> rec.id, ver |-> rec.ver + 1]")
-    for name, invariant, mutation in (
-        ("open-skips-label-compare", "SupersededNeverServed",
+    no_version = ("    /\\ dec[k].on\n    /\\ dec[k].ver = rec.ver\n", "    /\\ dec[k].on\n")
+    for name, invariant, last, mutation in (
+        ("open-skips-label-compare", "SupersededNeverServed", "Serve",
          (compare, '    /\\ rec.label = "committed" /\\ Valid(own.dev) # {}\n')),
-        ("open-admits-blank-device", "SupersededNeverServed",
+        ("open-admits-blank-device", "BlankNeverServed", "Serve",
          (compare, '    /\\ rec.label = "committed" /\\ Valid(own.dev) \\subseteq {rec.id}\n')),
-        ("successor-keeps-label", "ReplacementIsNewGeneration", kept_label),
-        ("kept-label-serves-old-state", "ServedWhereWritten", kept_label),
-        ("successor-without-version", "ReplacementIsNewGeneration",
-         ("    /\\ dec[k].on\n    /\\ dec[k].ver = rec.ver\n", "    /\\ dec[k].on\n")),
-        ("attach-keeps-old-tenure", "SupersededNeverServed",
+        ("successor-keeps-label", "ReplacementIsNewGeneration", "Serve", kept_label),
+        ("kept-label-serves-old-state", "ServedWhereWritten", "Serve", kept_label),
+        ("successor-without-version", "RecordNotBelowEnrolled", "Succeed", no_version),
+        ("stale-successor-enrolls-twice", "EnrollsOneDevice", "Commit", no_version),
+        ("attach-keeps-old-tenure", "LowerRootsNeverServed", "Serve",
          ("    /\\ old' = {t \\in old : t.dev # mount}\n", "    /\\ old' = old\n")),
-        ("provider-statement-false", "ServedWhereWritten",
-         ("PredecessorEnded == TRUE\n", "PredecessorEnded == FALSE\n")),
+        ("provider-statement-false", "ServedWhereWritten", "OldServe", ("    /\\ ~PredecessorEnded\n", "")),
     ):
-        yield device(name, coverage=(), invariant=invariant, mutation=mutation, expected=violation(invariant))
+        yield device(name, coverage=(), invariant=invariant, mutation=mutation, expected=violation(invariant),
+                     ends=(last,))
+    yield device("commit-after-one-root", coverage=(), invariant="TypeOK", extra="PROPERTY CommitAfterBothRoots\n",
+                 mutation=("    /\\ own.stage = \"drawn\" /\\ own.wrote = 2\n", "    /\\ own.stage = \"drawn\" /\\ own.wrote >= 1\n"),
+                 expected="Error: Action property CommitAfterBothRoots is violated.", ends=("Commit",))
 
 
 # Statements that prune or merge the explored states, or override the deadlock check.
@@ -963,6 +983,8 @@ def run_case(case, source, output, jar, workers):
         raise RuntimeError(f"{case.name}: no coverage for {missing[0]}")
     if actions is not None and not takes_step(log, actions):
         raise RuntimeError(f"{case.name}: the counterexample takes no step of {actions}; see {directory / 'tlc.log'}")
+    if case.ends and not ends_with(log, case.ends):
+        raise RuntimeError(f"{case.name}: the counterexample does not end with a step of {list(case.ends)}; see {directory / 'tlc.log'}")
     elapsed = round(time.monotonic() - started, 2)
     print(f"PASS {case.name} ({elapsed}s)", flush=True)
     return {"case": case.name, "tier": case.tier, "expected": case.expected,

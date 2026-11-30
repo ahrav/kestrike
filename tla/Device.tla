@@ -22,48 +22,51 @@
 (* second decider on that version loses. The successor write clears the    *)
 (* record's checkpoint and saved-state names with the label; the model     *)
 (* holds saved state on the devices alone, so the cleared label stands for *)
-(* all three. A tenure that is enrolling or serving when the successor     *)
-(* write commits runs on as an old tenure: it writes to its device and it  *)
-(* writes no record. The                                                   *)
-(* attach of a device ends every old tenure on that device, which is the   *)
-(* controller reset of the connect. The invariants are checked under the   *)
-(* provider's statement, PredecessorEnded: the predecessor's processes     *)
-(* have ended by the successor write, so an old tenure serves nothing and  *)
-(* every serve is the owner's under the record's generation. Where the     *)
-(* statement is false the old owner serves until its next record read,     *)
-(* and that serve breaks ServedWhereWritten.                               *)
+(* all three. A tenure that is serving, or enrolling with a RESET root     *)
+(* still to write, when the successor write commits runs on as an old      *)
+(* tenure: it writes to its device and it writes no record. Those writes   *)
+(* stand for commands the old tenure issued that land late. The attach of  *)
+(* a device ends every old tenure on that device, which is the controller  *)
+(* reset of the connect, and a superseded enrollment ends with its second  *)
+(* RESET root. The invariants are checked under the provider's statement,  *)
+(* PredecessorEnded, which the model reads as a premise on serving: an old *)
+(* tenure serves nothing, so every serve is the owner's under the record's *)
+(* generation. Where the statement is false the old owner serves until its *)
+(* next record read; the model has no step for that read, so an old tenure *)
+(* serves until its device is attached again, and that serve breaks        *)
+(* ServedWhereWritten.                                                     *)
 (*                                                                         *)
 (* Five abstractions bound what the model claims. A decider may read at    *)
 (* any time, so a successor write can follow any moment, one where the old *)
-(* tenure still runs and writes included. The invariants are claimed with  *)
-(* PredecessorEnded true, and the case that sets it false expects a        *)
-(* violation; which evidence permits a successor                           *)
-(* is outside what the model checks. A label write is one step with the    *)
-(* read it rests on,                                                       *)
-(* which the exact-version write gives it, and a superseded enrollment     *)
-(* cannot commit because it has become an old tenure. Sessions are outside *)
-(* the model, so a pending label's own root resets over without the        *)
-(* StaleSession refusal, and the attach writes no record: the returning    *)
-(* owner's bump, which races a decider on one read version, has no step,   *)
-(* and a decider whose read precedes an attach may still commit. A root    *)
-(* slot changes only by an enrollment's RESET root: a slot that turns      *)
-(* invalid or unreadable beside a valid one, and an operator who clears    *)
-(* the root slots, have no step, so a device enrolls at most once. A       *)
-(* process that resumes with no open is left out: every tenure here starts *)
-(* at an attach.                                                           *)
+(* tenure still writes included. The invariants are claimed with           *)
+(* PredecessorEnded true; which evidence permits a successor is outside    *)
+(* what the model checks. A label write is one step with the read it rests *)
+(* on, which the exact-version write gives it, and a superseded enrollment *)
+(* cannot commit because the successor write ends it as the owner.         *)
+(* Sessions are outside the model, so a pending label's own root resets    *)
+(* over without the StaleSession refusal, and the attach writes no record: *)
+(* the returning owner's bump, which races a decider on one read version,  *)
+(* has no step, and a decider whose read precedes an attach may still      *)
+(* commit. A root slot changes only by an enrollment's RESET root: a slot  *)
+(* that turns invalid or unreadable beside a valid one, and an operator    *)
+(* who clears the root slots, have no step, so a device enrolls at most    *)
+(* once. A process that resumes with no open is left out: every tenure     *)
+(* here starts at an attach.                                               *)
 EXTENDS Naturals, Sequences
 
 CONSTANTS
     Devices,   \* the devices that can stand under the name, positive numbers
     Gens,      \* the record's generations, from 0
     Ids,       \* format IDs, drawn in order from 1
-    Deciders   \* the readers that may write a successor
+    Deciders,  \* the readers that may write a successor
+    PredecessorEnded \* the provider's statement behind a successor write
 
 \* 0 stands for the absent device and the blank slot, an ID is its place in
 \* the order of the draws, and the generations run from 0 without a gap.
 ASSUME /\ 0 \notin Devices
        /\ \A i \in Ids : i > 0 /\ (i > 1 => i - 1 \in Ids)
        /\ 0 \in Gens /\ \A g \in Gens : g > 0 => g - 1 \in Gens
+       /\ PredecessorEnded \in BOOLEAN
 
 First == CHOOSE d \in Devices : \A e \in Devices : d <= e
 Last == CHOOSE g \in Gens : \A h \in Gens : h <= g
@@ -79,10 +82,10 @@ NoRead == [on |-> FALSE, ver |-> 0, gen |-> 0]
 
 \* rec: the shard record; disk: each device's root slots and saved state;
 \* mount: the device under the name; own: the owner process; old: the old
-\* tenures still running; dec: each decider's read; born: the generation
-\* each drawn ID was drawn in; home: the devices each generation enrolled;
-\* served: every state served. The length of born numbers the next ID; its
-\* entries and home are read by the invariants alone.
+\* tenures whose writes can still land; dec: each decider's read; born: the
+\* generation each drawn ID was drawn in; home: the devices each generation
+\* enrolled; served: every state served. The length of born numbers the next
+\* ID; its entries and home are read by the invariants alone.
 VARIABLES rec, disk, mount, own, old, dec, born, home, served
 vars == <<rec, disk, mount, own, old, dec, born, home, served>>
 
@@ -93,8 +96,9 @@ Valid(d) == {disk[d].roots[1], disk[d].roots[2]} \ {0}
 Reset(d, n, i) == [disk EXCEPT ![d] = [roots |-> [@.roots EXCEPT ![n] = i], saved |-> {}]]
 \* Device `d` after a tenure of generation `g` saved state on it.
 Saved(d, g) == [disk EXCEPT ![d].saved = @ \cup {[dev |-> d, gen |-> g]}]
-\* State `x` served from device `d` with the record at generation `g`.
-Entry(d, x, g) == [dev |-> d, tag |-> x, gen |-> g, ids |-> Valid(d)]
+\* State `x` served from device `d`, stamped with the record's generation at
+\* the serve.
+Entry(d, x) == [dev |-> d, tag |-> x, gen |-> rec.gen, ids |-> Valid(d)]
 
 TypeOK ==
     /\ rec \in [gen : Gens, label : {"none", "pending", "committed"}, id : Slot, ver : Nat]
@@ -202,7 +206,7 @@ Save ==
 Serve(x) ==
     /\ own.stage = "live"
     /\ x \in disk[own.dev].saved
-    /\ served' = served \cup {Entry(own.dev, x, rec.gen)}
+    /\ served' = served \cup {Entry(own.dev, x)}
     /\ UNCHANGED <<rec, disk, mount, own, old, dec, born, home>>
 
 \* The owner process ends at any step: a crash, a withdrawal or a release.
@@ -212,8 +216,9 @@ Stop ==
     /\ UNCHANGED <<rec, disk, mount, old, dec, born, home, served>>
 
 \* The steps of an old tenure behind the successor write, each under the
-\* generation it held. A superseded enrollment writes its next RESET root,
-\* and ends with its second.
+\* generation it held. Each stands for a command the old tenure issued that
+\* lands late, until the attach of its device resets the controller. A
+\* superseded enrollment writes its next RESET root, and ends with its second.
 OldFormat ==
     /\ \E t \in old :
           /\ t.stage = "drawn"
@@ -226,16 +231,15 @@ OldSave ==
     /\ \E t \in old : t.stage = "live" /\ disk' = Saved(t.dev, t.gen)
     /\ UNCHANGED <<rec, mount, own, old, dec, born, home, served>>
 
-\* The provider's statement behind a successor write: the predecessor's
-\* processes have ended. The model takes it as true.
-PredecessorEnded == TRUE
-
-\* Where the provider's statement is false, an old tenure that was serving
-\* serves saved state of its device with the record at a later generation.
+\* The provider's statement says the predecessor's processes have ended. The
+\* model reads it as a premise on serving: where it holds, an old tenure
+\* serves nothing, and its late writes still land through OldFormat and
+\* OldSave. Where it is false, an old tenure that was serving serves saved
+\* state of its device with the record at a later generation.
 OldServe ==
     /\ ~PredecessorEnded
     /\ \E t \in old : /\ t.stage = "live"
-                      /\ \E x \in disk[t.dev].saved : served' = served \cup {Entry(t.dev, x, rec.gen)}
+                      /\ \E x \in disk[t.dev].saved : served' = served \cup {Entry(t.dev, x)}
     /\ UNCHANGED <<rec, disk, mount, own, old, dec, born, home>>
 
 \* Another device, the other enrolled one or a blank one, takes the name.
@@ -267,7 +271,7 @@ Succeed(k) ==
     /\ rec' = [gen |-> dec[k].gen + 1, label |-> "none", id |-> 0, ver |-> rec.ver + 1]
     /\ dec' = [dec EXCEPT ![k] = NoRead]
     /\ IF own.stage \in {"drawn", "live"}
-       THEN /\ old' = IF own.wrote = 2 THEN old
+       THEN /\ old' = IF own.stage = "drawn" /\ own.wrote = 2 THEN old
                       ELSE old \cup {[gen |-> rec.gen, dev |-> own.dev, stage |-> own.stage,
                                       id |-> rec.id, wrote |-> own.wrote]}
             /\ own' = Down
@@ -307,18 +311,33 @@ Spec == Init /\ [][Next]_vars
 \* written to, so the generation is what a step can break.
 ServedWhereWritten == \A s \in served : s.tag = [dev |-> s.dev, gen |-> s.gen]
 
-\* A generation serves only the one device it enrolled, and the record
-\* never stands below a generation that enrolled a device. So a device other
+\* A generation enrolls at most one device.
+EnrollsOneDevice == \A g \in Gens : \A d, e \in home[g] : d = e
+
+\* The record never stands below a generation that enrolled a device.
+RecordNotBelowEnrolled == \A g \in Gens : home[g] # {} => g <= rec.gen
+
+\* A generation serves only the one device it enrolled. So a device other
 \* than the enrolled one is served only under another generation, and that
 \* generation is a higher one.
 ReplacementIsNewGeneration ==
-    /\ \A s \in served : home[s.gen] = {s.dev}
-    /\ \A g \in Gens : home[g] # {} => g <= rec.gen
+    /\ \A s \in served : s.dev \in home[s.gen]
+    /\ EnrollsOneDevice
+    /\ RecordNotBelowEnrolled
 
-\* No blank device is served, under a committed label or any other, and no
-\* device is served while a root of it carries an ID drawn in another
+\* No blank device is served, under a committed label or any other.
+BlankNeverServed == \A s \in served : s.ids # {}
+
+\* No device is served while a root of it carries an ID drawn in another
 \* generation than the record's at the serve, which is a lower one.
-SupersededNeverServed == \A s \in served : s.ids # {} /\ \A i \in s.ids : born[i] = s.gen
+LowerRootsNeverServed == \A s \in served : \A i \in s.ids : born[i] = s.gen
+
+SupersededNeverServed == BlankNeverServed /\ LowerRootsNeverServed
 
 Safety == ServedWhereWritten /\ ReplacementIsNewGeneration /\ SupersededNeverServed
+
+\* The label commits only in a step that starts with both roots of the
+\* owner's device carrying the pending ID.
+CommitAfterBothRoots ==
+    [][rec.label # "committed" /\ rec'.label = "committed" => disk[own.dev].roots = <<rec.id, rec.id>>]_vars
 =============================================================================
