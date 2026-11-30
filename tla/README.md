@@ -1,12 +1,14 @@
 # TLA+ models
 
-Three models check Kestrike's protocols at finite bounds.
+Four models check Kestrike's protocols at finite bounds.
 [Lifecycle.tla](Lifecycle.tla) composes one remote PUT with one GET of the
 published record. [Identity.tla](Identity.tla) models the identities of the
 owner's request namespace and the client's board.
 [Recovery.tla](Recovery.tla) models one key's records across a process death
-and its recovery. Each model's section below states its invariants, bounds and
-cases.
+and its recovery. [Device.tla](Device.tla) models the identity of the device
+behind one single-reach shard across enrollments, substitutions and
+generation changes. Each model's section below states its invariants, bounds
+and cases.
 
 ## Finite verification suite
 
@@ -14,7 +16,8 @@ cases.
 and fault injections. Positive checks have no state or action constraints and
 keep deadlock checking enabled.
 
-Reachability cases expect a **named invariant violation**: the invariant denies
+Reachability cases expect a **named invariant violation**, or for a
+transition a named action-property violation: the property denies
 an intended scenario. Mutations run in temporary copies; the runner never
 modifies the committed specification.
 
@@ -43,7 +46,9 @@ action its `coverage` names. A kill case, a mutation case whose outcome is an
 invariant or action-property violation, also needs one counterexample step of
 an action that reaches its mutated definition; the runner refuses before TLC
 starts a kill case the definition reader cannot read or that no action
-reaches (see [the kill rules](#registry-counts-and-kill-rules)). Re-run the
+reaches (see [the kill rules](#registry-counts-and-kill-rules)). A violation
+case that names the actions of its counterexample's last step (`ends`) needs
+the trace to end with a step of one of them. Re-run the
 entire suite when the checker changes.
 
 TLC prints each coverage line of an action as `distinct:generated`: the
@@ -696,3 +701,166 @@ mutation of the invariant it serves:
 Every case runs in the `pr` tier: the 42 cases take about a minute together
 with eight workers, the positive cases about 6 to 10 seconds each, far inside
 the lane's 105 minutes.
+
+## Device identity and generations
+
+[Device.tla](Device.tla) models the device behind one single-reach shard,
+which one host reaches: the `nvme` and `hdd` kinds. On `ebs` the identity is
+the volume id at bind and attach, outside the model. The shard record holds
+the generation, the label (none, pending or committed, with its format ID) and
+a version that every record write raises. Two devices can stand under the one
+device name; each holds two root slots, blank or carrying a format ID, and
+the saved state written to it, tagged with the device and the generation of
+the tenure that wrote it. `served` holds every state served, with
+the device, the record's generation at the serve and the IDs the device's roots carried.
+
+The owner is one process. `Attach` takes the device under the name, and the
+open then decides on the label and the roots. Under no label or a pending
+one, two invalid roots lead to `Draw`, which records a freshly drawn ID
+pending. Every generation of a run draws from the one pool of three IDs;
+once the last is drawn, an open that needs a fresh ID has no `Draw` step and
+ends by `Stop`, which is the model's bound and stands for no refusal of a
+device. `Format` writes the pending ID to the two root slots one at a time, and
+`Commit` commits the label, after which the tenure serves: `Save` writes state
+tagged with its device and the record's generation, and `Serve` serves a
+saved state of that device. `Resume` takes up
+a pending label on a device with at least one valid root, every valid root
+carrying the label's ID, and resets over the roots.
+`Admit` serves under a committed label on a device with at least one valid
+root, every valid root carrying the label's ID.
+`RefuseOther` ends the open held with `OtherDevice` for a valid root under no
+label or a valid root of another ID, and `RefuseBlank` ends it held with
+`BlankDevice` for two invalid roots under a committed label. `Stop` ends the
+process at any step, so every cut of the enrollment is a state the next open
+decides from. `Substitute` puts the other device, enrolled or blank, under
+the name, and `Return` puts the first one back.
+
+`Decide` is a decider's read of the record, and `Succeed` is the successor
+write: the generation after the one read, with the label cleared, at the
+exact version of that read. `Lose` is a decider that finds the record at
+another version than its read and retains. The record's checkpoint and saved-state names, which
+the successor write clears with the label, have no state of their own: the
+model holds saved state on the devices alone. A tenure that is serving, or
+enrolling with a root still to write, when the successor write commits runs
+on as an old tenure, and its
+steps behind that write are `OldFormat`, its next root, and `OldSave`, a
+save on its own device under its own generation. Both stand for commands
+the old tenure issued that land late, and they end at the attach of its
+device, which is the controller reset of the connect, or with a superseded
+enrollment's second root. `PredecessorEnded` is the
+provider's statement behind a successor write, that the predecessor's
+processes have ended. The model reads it as a premise on serving, a constant
+that `Device.cfg` sets true: an old tenure serves nothing, which disables `OldServe`,
+an old tenure's serve of its device's saved state with the record at a later
+generation. `Done` is
+the terminal stutter, an open held at the last generation; `Stop` and
+`Attach` leave every state a successor, so deadlock checking passes with or
+without it.
+
+| Invariant | Guarantee |
+|---|---|
+| `ServedWhereWritten` | Every served state was written on the device that serves it and in the record's generation at the serve. Saved state stays on the device it was written to, so the generation is the half a step can break. |
+| `ReplacementIsNewGeneration` | A generation serves only a device it enrolled, it enrolls at most one (`EnrollsOneDevice`), and the record never stands below a generation that enrolled a device (`RecordNotBelowEnrolled`). So another device is served only under another generation, and that generation is a higher one. |
+| `SupersededNeverServed` | No blank device is served (`BlankNeverServed`), and no device is served while a root of it carries an ID drawn in a lower generation than the record's at the serve (`LowerRootsNeverServed`). |
+
+The three invariants are checked under the provider's statement: every serve in the checked
+model is the owner's, under the record's generation at that serve. Where the
+statement is false, the old owner serves until its next record read. The
+model has no step for that read: an attach of the old tenure's own device
+ends the tenure, and the model requires no such attach, so under the false
+statement its stale serving has no bound in the model. The
+case `provider-statement-false` shows one thing: with `OldServe`'s guard on
+the statement removed, the old tenure's first serve violates
+`ServedWhereWritten`. The case `device-old-serve` shows one thing: with the
+statement false, `OldServe` is reachable and `TypeOK` holds.
+
+`Device.cfg` checks `TypeOK` and then `Safety`, which conjoins the three, over
+two devices, generations 0 to 2, three format IDs and two deciders, with
+deadlock checking on and no constraint. `born` and `home` are ghost maps, the
+generation each ID was drawn in and the devices each generation enrolled; the
+length of `born` also numbers the next ID, and the invariants alone read its
+entries and `home`. `home[g]` is the set of every device generation `g`
+enrolled, so a second enrollment in one generation violates
+`EnrollsOneDevice` at its `Commit`. `CommitAfterBothRoots` is an action
+property outside `Safety`: the label commits only in a step that starts with
+both roots of the owner's device carrying the pending ID. The positive case
+checks it and, by name, the four named parts of the invariants.
+
+The model abstracts five things. A decider reads at any time, so a
+successor write can follow any moment, one where the old tenure still
+writes through `OldFormat` and `OldSave` included. The invariants are
+claimed with `PredecessorEnded` true; which evidence permits a successor is outside what the model
+checks. A label write is one step with the read it rests on, and a superseded
+enrollment cannot commit because the successor write ends it as the owner. Sessions are
+outside the model, so `Resume` has no `StaleSession` refusal, and `Attach`
+writes no record: the returning owner's bump, which races a decider on one
+read version, has no step, and a decider whose read precedes an attach may
+still commit. A root slot changes only by an enrollment's RESET root: a slot
+that turns invalid or unreadable beside a valid one and an operator who clears
+the root slots have no step, so a device enrolls at most once. A process that
+resumes with no open is left out: every tenure starts at `Attach`.
+
+The invariants are over served state, apart from `EnrollsOneDevice` and
+`RecordNotBelowEnrolled`, which read the record and `home` and can fail
+before any serve; this bounds what they require. A
+RESET root removes the saved state its device held, so an enrollment over a
+device with valid roots would serve nothing of a lower generation: with
+`Draw`'s blank-device guard removed `Safety` still holds. The
+`OtherDevice` refusal rests on the definition of `RefuseOther`; three
+witnesses reach it, one under no label, one under a pending label and one
+under a committed label, and a witness shows that a refusal is reachable,
+not that every such open refuses. The model
+is not enrolled in [the model links registry](../verification/models/links.json),
+so its pairing with code is unchecked. The
+[unreached span report](#unreached-spans) reads three models and leaves this
+one out.
+
+`device` is the positive case and covers every action but `OldServe`, which
+the provider's statement disables; `device-old-serve` completes with the
+statement false, checks `TypeOK` alone and covers every action, `OldServe`
+included. The witnesses in
+[DeviceMC.tla](DeviceMC.tla) reach an `OtherDevice` refusal under a
+pending label and one under a committed label, a `BlankDevice`
+refusal, two devices that each served, a refused device that holds saved
+state of a lower generation, a label redrawn within one generation, the
+last generation and, as violated action properties, an `OtherDevice` refusal
+step that starts under no label and a decider that loses
+with the record one generation and one version past its read, which is the
+loser of two deciders on one read version. Each mutation removes one rule from its action and must
+violate its invariant or action property; a mutation case checks `TypeOK` and its named
+property alone. Each violation case, witness or mutation, names the action
+of its counterexample's last step:
+
+| Case | Rule removed | Violates |
+|---|---|---|
+| `open-skips-label-compare` | `Admit` serves under a committed label a device with a valid root, without comparing the roots' ID | `SupersededNeverServed` |
+| `open-admits-blank-device` | `Admit` serves under a committed label a device with no valid root | `BlankNeverServed` |
+| `successor-keeps-label` | `Succeed` keeps the label and its ID | `ReplacementIsNewGeneration` |
+| `kept-label-serves-old-state` | the same mutation of `Succeed` | `ServedWhereWritten` |
+| `successor-without-version` | `Succeed` drops the version condition | `RecordNotBelowEnrolled` |
+| `stale-successor-enrolls-twice` | the same mutation of `Succeed` | `EnrollsOneDevice` |
+| `attach-keeps-old-tenure` | `Attach` leaves the old tenures on its device running | `LowerRootsNeverServed` |
+| `provider-statement-false` | `OldServe` loses its guard on the provider's statement, so an old tenure serves behind the successor write | `ServedWhereWritten` |
+| `commit-after-one-root` | `Commit` follows the first RESET root | `CommitAfterBothRoots` |
+
+The label compare, the cleared label and the version condition are the
+model's three rules. The skipped compare cannot violate `BlankNeverServed`
+and the admitted blank device cannot violate `LowerRootsNeverServed`, so
+each of the two `Admit` mutations ends with a violation the other cannot reach.
+A successor write without its version condition lets a decider with an old
+read lower the record below a generation that enrolled a device, which is
+the shorter trace, or clear the label of a generation that already enrolled
+one, so that a second device enrolls under it; the two cases name the two
+parts. The kept label breaks `ReplacementIsNewGeneration` through its first
+clause alone, a served device its generation never enrolled. The kept label
+runs twice: `kept-label-serves-old-state` is the case that violates
+`ServedWhereWritten` through the owner's `Admit` and `Serve` with the
+provider's statement true, and `provider-statement-false` reaches that
+invariant through `OldServe` alone. With
+the old tenures of an attached device left running, a superseded enrollment
+writes its root beside the next generation's, and the device is served with
+roots of two generations.
+
+The twenty cases run in the `pr` tier. With eight workers on a 32-vCPU
+aarch64 host `device` takes about 4 seconds, `device-old-serve` about 5,
+and each other case under 3 seconds.
