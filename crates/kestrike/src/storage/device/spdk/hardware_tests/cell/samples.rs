@@ -1,46 +1,127 @@
-//! The writer of the samples form: one header line, then each phase's opening line, rows and closing line.
+//! The writer emits one header line, then an opening line, rows, and a closing line for each phase. The file limit counts line feeds; [`LINE_LIMIT`] applies to the bytes before each line feed.
 
 use std::fmt::Write as _;
 
 use serde_json::Value;
 
 use super::ops::{Op, Outcome};
+use super::owner::Cut;
 use super::tape::Header;
 use super::timed::Sample;
 
 const SAMPLES_FORM: u64 = 1;
 
+/// `FILE_LIMIT` counts all bytes in a samples file, including line feeds.
+pub(crate) const FILE_LIMIT: u64 = 8 << 30;
+
+/// `LINE_LIMIT` bounds the bytes of a line before its line feed.
+pub(crate) const LINE_LIMIT: usize = 4096;
+
+/// `ROW_MAX` allows 20 digits for each timestamp, key, and byte count, the longest `Op` and `Outcome` words, and 13 bytes for punctuation and the line feed.
+const ROW_MAX: usize = 5 * 20 + "invalidate".len() + "refused".len() + 13;
+const _: () = assert!(ROW_MAX <= LINE_LIMIT);
+
 pub(crate) const PHASES: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
 
+/// `Samples` bounds the output to `limit` bytes, including line feeds.
 pub(crate) struct Samples {
     text: String,
     open: Option<&'static str>,
+    staged: Vec<Sample>,
+    bytes: u64,
+    limit: u64,
+}
+
+fn digits(value: u64) -> u64 {
+    u64::from(value.checked_ilog10().unwrap_or(0)) + 1
+}
+
+/// `row_bytes` includes the terminating line feed.
+pub(crate) fn row_bytes(sample: &Sample) -> u64 {
+    let numbers = [
+        sample.intended_us,
+        sample.start_us,
+        sample.end_us,
+        sample.key,
+        sample.bytes,
+    ];
+    let words = sample.op.word().len() + sample.outcome.word().len();
+    numbers.into_iter().map(digits).sum::<u64>() + words as u64 + 13
 }
 
 impl Samples {
-    pub(crate) fn new(header: &Header, run: &str) -> Self {
-        let text = format!(
-            "{{\"form\":{SAMPLES_FORM},\"kind\":{},\"seed\":{},\"workload_sha256\":{},\"run\":{}}}\n",
+    pub(crate) fn bounded(limit: u64) -> Self {
+        Self {
+            text: String::new(),
+            open: None,
+            staged: Vec::new(),
+            bytes: 0,
+            limit,
+        }
+    }
+
+    fn admit(&mut self, bytes: u64) -> Result<(), Cut> {
+        match self.bytes.checked_add(bytes) {
+            Some(total) if total <= self.limit => {
+                self.bytes = total;
+                Ok(())
+            }
+            _ => Err(Cut::new(format!(
+                "samples: the file would pass {} bytes",
+                self.limit
+            ))),
+        }
+    }
+
+    fn line(&mut self, line: &str) -> Result<(), Cut> {
+        if line.len() > LINE_LIMIT {
+            return Err(Cut::new(format!(
+                "samples: a line above {LINE_LIMIT} bytes"
+            )));
+        }
+        self.admit(line.len() as u64 + 1)?;
+        self.text.push_str(line);
+        self.text.push('\n');
+        Ok(())
+    }
+
+    /// `header` writes line 1 and leaves the text empty on `Err`.
+    pub(crate) fn header(&mut self, header: &Header, run: &str) -> Result<(), Cut> {
+        debug_assert!(self.text.is_empty());
+        self.line(&format!(
+            "{{\"form\":{SAMPLES_FORM},\"kind\":{},\"seed\":{},\"workload_sha256\":{},\"run\":{}}}",
             Value::from(header.kind.as_str()),
             header.seed,
             Value::from(header.workload_sha256.as_str()),
             Value::from(run)
-        );
-        Self { text, open: None }
+        ))
     }
 
-    pub(crate) fn begin(&mut self, phase: &'static str, begin_us: u64, command_us: Option<u64>) {
+    pub(crate) fn begin(
+        &mut self,
+        phase: &'static str,
+        begin_us: u64,
+        command_us: Option<u64>,
+    ) -> Result<(), Cut> {
         debug_assert!(self.open.is_none());
-        self.open = Some(phase);
-        let _ = write!(self.text, "{{\"phase\":\"{phase}\",\"begin_us\":{begin_us}");
+        let mut line = format!("{{\"phase\":\"{phase}\",\"begin_us\":{begin_us}");
         if let Some(command_us) = command_us {
-            let _ = write!(self.text, ",\"command_us\":{command_us}");
+            let _ = write!(line, ",\"command_us\":{command_us}");
         }
-        self.text.push_str("}\n");
+        line.push('}');
+        self.line(&line)?;
+        self.open = Some(phase);
+        Ok(())
     }
 
-    pub(crate) fn rows(&mut self, samples: &[Sample]) {
-        for sample in samples {
+    pub(crate) fn take(&mut self, sample: Sample) -> Result<(), Cut> {
+        self.admit(row_bytes(&sample))?;
+        self.staged.push(sample);
+        Ok(())
+    }
+
+    pub(crate) fn rows(&mut self) {
+        for sample in self.staged.drain(..) {
             let _ = writeln!(
                 self.text,
                 "[{},{},{},\"{}\",{},{},\"{}\"]",
@@ -53,12 +134,16 @@ impl Samples {
                 sample.outcome.word()
             );
         }
+        debug_assert_eq!(self.text.len() as u64, self.bytes);
     }
 
-    pub(crate) fn end(&mut self, end_us: u64) {
-        if let Some(phase) = self.open.take() {
-            let _ = writeln!(self.text, "{{\"phase\":\"{phase}\",\"end_us\":{end_us}}}");
+    pub(crate) fn end(&mut self, end_us: u64) -> Result<(), Cut> {
+        self.rows();
+        if let Some(phase) = self.open {
+            self.line(&format!("{{\"phase\":\"{phase}\",\"end_us\":{end_us}}}"))?;
+            self.open = None;
         }
+        Ok(())
     }
 
     pub(crate) fn whole(&self) -> bool {

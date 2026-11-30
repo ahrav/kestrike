@@ -82,3 +82,36 @@ fn a_header_reads_in_the_generator_spelling_of_control_characters() {
     assert_eq!(tape.header.kind, "a\t\n\u{1}\r\u{8}\u{c}\"\\n");
     assert_eq!(refusal(&header("a\\t")), "line 1: the tape's header");
 }
+
+#[test]
+fn a_load_key_out_of_sequence_or_a_saturation_section_off_the_population_is_refused() {
+    let saturation = "{\"section\":\"saturation\",\"rows\":8}";
+    let last = "[null,\"get\",1,1,1]\n";
+    assert!(TAPE.ends_with(last) && TAPE.contains(saturation));
+    let short = TAPE.strip_suffix(last).unwrap();
+    for (changed, refused) in [
+        (
+            TAPE.replacen("[null,\"fill\",3,1,1]", "[null,\"fill\",4,1,1]", 1),
+            "line 6: a row".to_owned(),
+        ),
+        (
+            TAPE.replacen("[null,\"fill\",0,1,1]", "[null,\"fill\",1,1,1]", 1),
+            "line 3: a row".to_owned(),
+        ),
+        (
+            TAPE.replacen("[null,\"get\",7,1,1]", "[null,\"get\",8,1,1]", 1),
+            "line 22: a row".to_owned(),
+        ),
+        (
+            short.replacen(saturation, &saturation.replace('8', "7"), 1),
+            "line 21: the opening of section saturation".to_owned(),
+        ),
+        (
+            format!("{TAPE}{last}").replacen(saturation, &saturation.replace('8', "9"), 1),
+            "line 21: the opening of section saturation".to_owned(),
+        ),
+    ] {
+        assert_ne!(changed, TAPE);
+        assert_eq!(refusal(&changed), refused, "{changed}");
+    }
+}

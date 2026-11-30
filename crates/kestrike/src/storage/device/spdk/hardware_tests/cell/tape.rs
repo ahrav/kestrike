@@ -131,7 +131,11 @@ impl Tape {
                 Some(rate) => format!("{{\"section\":\"{name}\",\"rows\":{rows},\"rate\":{rate}}}"),
                 None => format!("{{\"section\":\"{name}\",\"rows\":{rows}}}"),
             };
-            if written != line || (name == "open") != rate.is_some_and(|rate| rate > 0) {
+            let population = tape.load.len() as u64;
+            if written != line
+                || (name == "open") != rate.is_some_and(|rate| rate > 0)
+                || (name == "saturation" && rows != population)
+            {
                 return Err(refused());
             }
             let mut section = Vec::new();
@@ -143,9 +147,15 @@ impl Tape {
                     let due = u128::from(index) * 1_000_000 / u128::from(rate);
                     u64::try_from(due).ok()
                 });
+                let keyed = |key: u64| match name {
+                    "load" => key == index,
+                    "saturation" => key < population,
+                    _ => true,
+                };
                 let read = (due_us.is_none_or(|due| due.is_some()))
                     .then(|| row(line, name, due_us.flatten()))
                     .flatten()
+                    .filter(|row| keyed(row.request.key))
                     .ok_or_else(|| format!("line {at}: a row"))?;
                 section.push(read);
             }
