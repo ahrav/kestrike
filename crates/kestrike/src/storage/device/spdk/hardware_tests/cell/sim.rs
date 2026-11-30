@@ -32,6 +32,7 @@ pub(crate) struct Sim<'a> {
     pub(crate) stops: u32,
     /// While set, `stop_driver` drops its driver, clears `control` and returns the cut `stop-driver`.
     pub(crate) stop_refuses: bool,
+    pub(crate) stop_refused_at: Option<u32>,
 }
 
 impl<'a> Sim<'a> {
@@ -49,6 +50,7 @@ impl<'a> Sim<'a> {
             contained: 0,
             stops: 0,
             stop_refuses: false,
+            stop_refused_at: None,
         }
     }
 
@@ -174,7 +176,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
         drop(disk);
         self.control = None;
         self.stops += 1;
-        if self.stop_refuses {
+        if self.stop_refuses || self.stop_refused_at == Some(self.stops) {
             return Err(Cut::new("stop-driver"));
         }
         Ok(())
