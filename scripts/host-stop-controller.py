@@ -168,8 +168,8 @@ the mark. It writes `collected.json` {time, files}: `time` the wall clock read a
 window's end, and `files` the SHA-256 of `coverage.json`, of each collected file and of each mark that stands in
 `injection/`, the bytes as it read them; it prints the mark's own SHA-256, also (exit 1) for a mark it linked whose
 sync then failed, which stands or may stand again after a crash. The judge refuses a file whose bytes differ from that
-digest, a named file that is missing and a mark the seal does not name (a restoration that ends no observation
-excepted, one dated at or after the run window's end plus `clock_error_seconds`), so a row removed from a collection
+digest, a named file that is missing and a mark the seal does not name (a restoration dated at or after the run
+window's end plus `clock_error_seconds` excepted), so a row removed from a collection
 after the seal, with its count lowered to match, and an abort or restoration mark removed or, with that exception,
 added after it are refused. A collection short before the seal stays the collector's declaration, and a seal removed
 and written again reads as the first, so the operator keeps the printed digest, which the judge's record carries.

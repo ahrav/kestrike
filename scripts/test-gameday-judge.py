@@ -982,16 +982,24 @@ class Refusals(Judging):
                             after=lambda ev: ev.files.__setitem__("injection/restoration.json", {
                                 "instance": "i-h1", "state": "running", "time": time, "reviewed_sha256": None}))
 
-        # An unsealed restoration at or after the run window's end, less the clock error, ends no observation.
+        # An unsealed restoration at or after the run window's end plus the clock error ends no observation.
         for time in (400, 429, 430):
             with self.subTest(unsealed=time):
                 self.assert_pair(restored_after_the_seal(time), "COMPLETED", "HELD")
         self.assert_refused(restored_after_the_seal(399), "injection/restoration.json stands unsealed and dates 399, "
-                            "less than the clock error after the run window's end 400, so it may end observation")
+                            "less than the clock error after the run window's end 400, so the seal must name it")
+
+        def unstopped(ev):
+            for rel in ("injection/stop.json", "injection/stopped.json"):
+                del ev[rel]
+
+        # One before the run window's start ends no observation either and is refused as well. With no stop standing
+        # no other mark dates it, so the seal's rule alone refuses it.
+        self.assert_refused(restored_after_the_seal(90, unstopped), "injection/restoration.json stands unsealed and "
+                            "dates 90, less than the clock error after the run window's end 400, so the seal must "
+                            "name it")
         # With a clock error of 2, a restoration at 401 may precede rows other writers stamped before 400.
-        erred = planted(clock_error(2), restored(401))
-        self.assertEqual(self.record(erred)[1]["run_status"], "COMPLETED")
-        self.assertNotEqual(self.record(erred)[1]["verdict"], "HELD")
+        self.assert_pair(planted(clock_error(2), restored(401)), "COMPLETED", "INCONCLUSIVE")
         self.assert_pair(planted(clock_error(2), restored(402)), "COMPLETED", "HELD")
         for time, refused in ((401, True), (402, False)):
             with self.subTest(erred=time):
@@ -1000,6 +1008,27 @@ class Refusals(Judging):
                     self.assert_refused(ev, "injection/restoration.json stands unsealed and dates 401")
                 else:
                     self.assert_pair(ev, "COMPLETED", "HELD")
+
+        def a_tenth_later(ev):
+            ev.package["baseline"]["end"] = ev.package["run"]["start"] = 100.1
+            ev.package["run"]["end"] = 400.1
+            for span in ev["coverage.json"].values():
+                span["to"] = 400.1
+
+        # Both rules compare decimal values. With each window a tenth of a second later and a clock error of 0.1, a
+        # restoration at 400.2 lies at the run window's end plus the clock error, since 400.2 - 0.1 equals 400.1 in
+        # decimal arithmetic: sealed it ends no observation, and it may stand unsealed. The difference of the two
+        # doubles lies below the double 400.1.
+        self.assertLess(400.2 - 0.1, 400.1)
+        self.assert_pair(planted(a_tenth_later, clock_error(0.1), restored(400.2)), "COMPLETED", "HELD")
+        self.assert_pair(restored_after_the_seal(400.2, a_tenth_later, clock_error(0.1)), "COMPLETED", "HELD")
+        # With the windows as held, a clock error one unit in its seventeenth digit past 0.1 leaves a restoration at
+        # 400.1 short of the run window's end plus the clock error, where the doubles' difference is 400.0: sealed it
+        # ends observation, and unsealed it is refused.
+        self.assertEqual(400.1 - 0.10000000000000002, 400.0)
+        self.assert_pair(planted(clock_error(0.10000000000000002), restored(400.1)), "COMPLETED", "INCONCLUSIVE")
+        self.assert_refused(restored_after_the_seal(400.1, clock_error(0.10000000000000002)),
+                            "injection/restoration.json stands unsealed and dates 400.1")
 
     def test_lists_past_the_fleets_declared_bounds_are_refused_before_any_set_is_built(self):
         # The test reads MAX_HOSTS and MAX_SLOTS from their Rust declarations so its boundary cases track the fleet
@@ -1059,6 +1088,28 @@ class Refusals(Judging):
             # A signal during fstat ends the read with the descriptor closed.
             with mock.patch.object(gj.os, "fstat", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
                 gj.read_file(path, "big")
+            self.assertEqual(len(os.listdir("/proc/self/fd")), opened)
+            # An interrupt that ends `os.fdopen` once its handle is made, as a signal's does when it arrives before the
+            # handle is returned, closes that handle with it. The handle's close leaves the descriptor open, which
+            # fstat shows, so the one close that follows succeeds and the interrupt reaches the caller.
+            fdopen, close = os.fdopen, os.close
+
+            def dropped(fd, *args, **kwargs):
+                fdopen(fd, *args, **kwargs).close()
+                os.fstat(fd)
+                raise KeyboardInterrupt
+
+            with mock.patch.object(gj.os, "fdopen", side_effect=dropped), self.assertRaises(KeyboardInterrupt):
+                gj.read_file(path, "big")
+            self.assertEqual(len(os.listdir("/proc/self/fd")), opened)
+
+            # A close that fails once the bytes are read changes no outcome.
+            def failed(fd):
+                close(fd)
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+            with mock.patch.object(gj.os, "close", side_effect=failed):
+                self.assertEqual(gj.read_file(path, "big"), b"12345")
             self.assertEqual(len(os.listdir("/proc/self/fd")), opened)
             self.assertEqual(gj.read_file(path, "big", sync=True), b"12345")
             with self.assertRaises(TypeError):

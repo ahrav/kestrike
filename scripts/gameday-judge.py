@@ -162,38 +162,45 @@ def read_file(path, what, dir_fd=None, *, sync=False):
     without blocking; a file of another type, or one whose size passes FILE_LIMIT, is refused before its bytes are
     read, and one that grows past it while read is refused before any sync. With `sync` the file is synced once read
     and read again past the page cache, and the bytes are returned only when `stored` returns the same bytes. Every
-    refusal names `what`, and the descriptor is closed on every path."""
+    refusal names `what`. The descriptor is closed once, on every path: the handle that reads it leaves it open, so an
+    exception raised while that handle is made or dropped reaches the caller as itself. A close that fails changes no
+    outcome, since the descriptor was only read."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
     except OSError as error:
         raise Refusal(f"{what} cannot be read: {error.strerror}") from error
     try:
-        info = os.fstat(fd)
-        need(stat.S_ISREG(info.st_mode), f"{what} is no regular file")
-        need(info.st_size <= FILE_LIMIT, f"{what} holds more than {FILE_LIMIT} bytes")
-        handle = os.fdopen(fd, "rb")
-    except BaseException as error:
-        os.close(fd)
-        if isinstance(error, OSError):
-            raise Refusal(f"{what} cannot be read: {error.strerror}") from error
-        raise
-    with handle:
         try:
-            # One byte past the size read by fstat tells a file that grew while it was read.
-            data = handle.read(info.st_size + 1)
-            need(len(data) <= info.st_size and len(data) <= FILE_LIMIT, f"{what} grew while it was read")
-            if sync:
-                os.fsync(handle.fileno())
-                need(stored(handle.fileno(), data), f"{what} reads back other bytes after its sync, so storage may "
-                     "not hold the bytes written: write it again from its source before another seal")
+            info = os.fstat(fd)
+            need(stat.S_ISREG(info.st_mode), f"{what} is no regular file")
+            need(info.st_size <= FILE_LIMIT, f"{what} holds more than {FILE_LIMIT} bytes")
+            handle = os.fdopen(fd, "rb", closefd=False)
         except OSError as error:
-            if not sync:
-                raise Refusal(f"{what} cannot be read: {error.strerror}") from error
-            # A regular file's sync and reads report EINVAL for the direct read alone: the flag or its alignment.
-            remedy = ("its file system serves no read past the page cache (O_DIRECT), so seal the evidence on one "
-                      "that does" if error.errno == errno.EINVAL else
-                      "storage may not hold its bytes, so write it again from its source before another seal")
-            raise Refusal(f"{what} cannot be read and synced: {error.strerror}; {remedy}") from error
+            raise Refusal(f"{what} cannot be read: {error.strerror}") from error
+        with handle:
+            try:
+                # One byte past the size read by fstat tells a file that grew while it was read.
+                data = handle.read(info.st_size + 1)
+                need(len(data) <= info.st_size and len(data) <= FILE_LIMIT, f"{what} grew while it was read")
+                if sync:
+                    os.fsync(handle.fileno())
+                    need(stored(handle.fileno(), data), f"{what} reads back other bytes after its sync, so storage "
+                         "may not hold the bytes written: write it again from its source before another seal")
+            except OSError as error:
+                if not sync:
+                    raise Refusal(f"{what} cannot be read: {error.strerror}") from error
+                # A regular file's sync and reads report EINVAL for the direct read alone: the flag or its alignment.
+                remedy = ("its file system serves no read past the page cache (O_DIRECT), so seal the evidence on "
+                          "one that does" if error.errno == errno.EINVAL else
+                          "storage may not hold its bytes, so write it again from its source before another seal")
+                raise Refusal(f"{what} cannot be read and synced: {error.strerror}; {remedy}") from error
+    finally:
+        # The close is called with no other call before it: one that failed, at the recursion limit or for memory,
+        # would leave the descriptor open.
+        try:
+            os.close(fd)
+        except OSError:
+            pass
     return data
 
 
@@ -506,9 +513,11 @@ def load_evidence(files):
 
 def check_seal(ev, files, names):
     """Refuse a seal that leaves out a collected file, `coverage.json` or a mark that stands, names a file that stands
-    not, or names a digest other than its file's bytes. A restoration that ends no observation (`ends_observation`)
-    may stand unsealed, since `restore` may run after the seal."""
-    seal = ev["injection/collected.json"]
+    not, or names a digest other than its file's bytes. A restoration dated at or after the run window's end plus the
+    clock error may stand unsealed: `restore` may run after the seal, and such a restoration ends no observation. An
+    unsealed one dated earlier is refused, one before the run window's start as well, though it ends no observation
+    either."""
+    seal, p = ev["injection/collected.json"], ev["package"]
     bound = set(seal["files"])
     for rel in sorted(names["observed"] | {"coverage.json"}):
         need(rel in bound, f"injection/collected.json seals no {rel}")
@@ -518,9 +527,9 @@ def check_seal(ev, files, names):
         if rel in files and rel not in bound:
             need(rel == "injection/restoration.json", f"{rel} stands unsealed, and only a restoration may: the seal "
                  "names each mark that stands when it is written")
-            need(not ends_observation(ev["package"], ev[rel]), f"{rel} stands unsealed and dates {ev[rel]['time']}, "
-                 f"less than the clock error after the run window's end {ev['package']['run']['end']}, so it may end "
-                 "observation")
+            need(exact(ev[rel]["time"]) - exact(p["clock_error_seconds"]) >= exact(p["run"]["end"]),
+                 f"{rel} stands unsealed and dates {ev[rel]['time']}, less than the clock error after the run "
+                 f"window's end {p['run']['end']}, so the seal must name it")
     # A row file is compared before the marks and coverage.json, so a shortened file is named itself.
     for rel in [*sorted(names["observed"]), *(rel for rel in MARKS if rel in bound), "coverage.json"]:
         held, digest = hashlib.sha256(files[rel]).hexdigest(), seal["files"][rel]
