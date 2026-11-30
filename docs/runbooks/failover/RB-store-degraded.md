@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 6 |
+| Revision | 7 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -29,9 +29,11 @@
   host-local partition. The owner's entry reads `entries.withheld` true while it withholds.
 - INVALIDATEs stay held until their coverage page write is acknowledged. At `INVALIDATIONS` (64) held pairs a new
   INVALIDATE is refused (`net/owner.rs`); `mutation-backlog-full` reads that gauge.
-- Ownership writes wait: a restart bump that fails holds (`hold-store` or `unknown-recovery-write`), a record read
-  that fails ends the process `Rerun::Records`, and the next incarnation runs once the supervisor reruns it
-  (`host/exit.rs`).
+- Ownership writes wait: a restart bump that fails holds, a record read that fails ends the process
+  `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). A bump whose
+  reply is unknown pages `unknown-recovery-write`; a bump the store refused pages `hold-store` only where its
+  entry reaches a report: a hold that ended `Exit::Held` leaves the host's reports none
+  ([the store hold](RB-blocker.md#a-restart-held-on-a-store-error)).
 - The reconciler's survey reads only. A tick that reads a shard's records in part leaves that shard `Unobserved`
   with source `Store` and clears `complete.store`; reads never tally `Unknown`, so
   `store-unknown-rate-reconciler` watches a loop that writes, which the service does not run.
@@ -132,8 +134,11 @@
 - **Deviation:** a restart still holds with `entries.recovery.store` `unknown` after the store answers: open
   [RB-unknown-write](RB-unknown-write.md), which reads the shard record before any other act, since the write
   may have committed. A restart still holds on any other store class: open
-  [RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error), whose section excludes `unknown`. A gauge that
-  stays at its limit while the store answers: escalate to `{escalation_store}`. An owner's
+  [RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error), whose section excludes `unknown`. A restart that
+  holds again on such a class and ended `Exit::Held` leaves the host's reports no entry, so neither that field
+  nor this step's counters show it: its signals are `producer-missing` and `shard-silent` for its volume, or a
+  denied write of its restart, as [the store hold](RB-blocker.md#a-restart-held-on-a-store-error) says. A gauge
+  that stays at its limit while the store answers: escalate to `{escalation_store}`. An owner's
   `entries.store.unavailable` still rises past the timeout: that owner's reads still fail, and the outage is not
   over for it; escalate to `{escalation_store}` with the host and return to step 2. An owner's
   `entries.store.refused` still rises past the timeout: a denial is still in force, or a writer's condition

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 6 |
+| Revision | 7 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) is retired to the spare through [RB-retirement](RB-retirement.md) exit B, and every other refusal is escalated, with the volume retained and unchanged. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -240,11 +240,44 @@ came before the bump, and from the next `E` after a bump the store committed: an
 refused `log` or `regression`, which the client returns only after the commit (`bump_target` in
 `failover/restart.rs`; NoEpochReuse).
 
+A hold of this section whose incarnation ended `Exit::Held` leaves the host agent no entry of the shard to seal:
+the host code builds a held incarnation's final status only for a restart held after a bump whose reply is
+unknown (`held_status` in `host/recover.rs`; [RB-unknown-write](RB-unknown-write.md)), and the process that held
+has ended. So `hold-store` fires on such a hold only where the owner binary, which does not ship on this tree
+([RB-activation](RB-activation.md)), publishes the refused attempt in a status of its own. Until it does, the
+host's reports hold no entry of the shard, as for an owner process that stopped publishing: the host part's
+`producer.missing` counts the volume (`producer-missing`) and the shard's row reads class `silent`
+(`shard-silent`), both on the telemetry route.
+
+An entry of the shard that the agent took before the hold leaves the reports first. The agent keeps the last
+status it took of a volume, whichever incarnation published it, and seals that status's entry until a later
+status of the volume replaces it (`receive` in `host/agent.rs`) or until the status is `STALE_US`, three status
+periods, past its arrival (`fresh_at`). An incarnation's `Starting` status, which its starter publishes before the
+recovery runs (`recover` in `host/recover.rs`), holds no entry for the agent to seal (`Status::idle`;
+`own_entry`): the held incarnation's replaces an earlier incarnation's status, and the rerun's replaces a status
+the held incarnation published behind its own. While the agent seals the entry, `producer.missing` leaves the
+volume uncounted unless the entry's phase is `Standby` (`seal`), and the shard's row reads the class of the
+owner's entry at the record's tenure (`class` in `failover/report/status/build.rs`), so both rows show the hold
+only once that entry has left.
+
+Step S1's precondition then has no entry to read, and no report names the hold's class. One cause has a source
+outside the report, the read of the writer principal's denied calls, which is `TBD - BLOCKS EXECUTION`. It shows a
+write of the restart that the store denied, for a bump a denied write under the shard record's key `shard#<shard>`
+(`text` in `storage/store/dynamo.rs`), and that write's class is `refused` (`Refusal::Denied`; `classify`): step
+S1 admits the hold by that call. A denied read shows in the same read and is no evidence of a refused write: the
+client reads every failed read `unavailable`, denied or not (`read`). A hold with no denied write of its restart
+has no source for its class. The store route's rows do not show it: its report rows read an entry of the shard,
+and its status rows read the reconciler's own store reads (`store-unread`). For such a hold the two telemetry rows
+are the only signal: follow [RB-route-telemetry](RB-route-telemetry.md) from them, and take no class on a guess.
+
 ### Step S1: Check the store
 
 - **Effect:** READ-ONLY
-- **Precondition:** `entries.recovery.store` names a class other than `unknown`.
-- **Target proof:** the class and the shard.
+- **Precondition:** `entries.recovery.store` names a class other than `unknown`. A hold with no entry meets it
+  by a denied write of its restart in the read of the writer principal's denied calls, which is
+  `TBD - BLOCKS EXECUTION`: the class is then `refused`.
+- **Target proof:** the class and the shard; for a hold with no entry, the denied call's key, which names the
+  shard.
 - **Action:** read the class (`StoreError` in `storage/store/client.rs`):
   - `unavailable` (a read returned no value): follow [RB-store-degraded](RB-store-degraded.md) from its step 1.
   - `refused` (a write did not commit): the label covers a condition that did not hold, a rejected request and a
@@ -253,8 +286,8 @@ refused `log` or `regression`, which the client returns only after the commit (`
     that recurs with `refused` on the rerun, while the shard record's `ver` stands still between two reads
     ([reading a store record](README.md#reading-a-store-record)), is a rejected or denied write: check the table
     as [RB-store-degraded](RB-store-degraded.md) step 1 does, and the writer principal's permission; the read of
-    that principal's denied calls is `TBD - BLOCKS EXECUTION`. Escalate to `{escalation_store}` with the record
-    and the class.
+    that principal's denied calls is `TBD - BLOCKS EXECUTION`. Escalate to `{escalation_store}` with the record,
+    the class and, for a hold with no entry, the denied call.
   - `regression`, `namespace`, `log` and `withdrawn`: the host's store client withdrew; read the host's
     `entries.watermark` and the store route's rows (`store-regression`, `store-instance-change`). Where
     `entries.watermark` names `log`, follow
@@ -274,7 +307,8 @@ refused `log` or `regression`, which the client returns only after the commit (`
   coverage refusal has no rerun and ends at the escalation of
   [a coverage fencing refusal](#a-coverage-fencing-refusal).
 - **Rollback or roll-forward:** none.
-- **Evidence:** the store class, the store route's rows.
+- **Evidence:** the store class and its source, the entry or, for a hold with no entry, the denied call with its
+  key and time; the store route's rows.
 
 ## A suffix-only record
 
@@ -329,7 +363,8 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   step of the arm fails; that pages `hold-recorded-holder` when the
   Register, the preempt or Report #2 failed ([RB-hold-device](RB-hold-device.md#the-lineage-arm-refused)), and
   shows as this blocker when the arm was superseded or an observed Report #2 refused; a failed reread of the
-  arm pages `hold-store`. Each refusal of the arm consumed
+  arm pages `hold-store` only where its entry reaches a report: a hold that ended `Exit::Held` leaves the host's
+  reports none ([the store hold](#a-restart-held-on-a-store-error)). Each refusal of the arm consumed
   one `E`, and the rerun takes the arm again at the next `E`.
 - A recorded holder of this host's own earlier attach seen at Report #1 does not take the arm. The hold recurs
   while that holder holds, and ends by the fresh-host attach or by a designated standby's takeover, whose Report
@@ -837,7 +872,8 @@ replacement volume reads unchanged; the shard stays unavailable until an operato
 `Fencing(PageCap)` or a newer fence of a session not activated, and ends `Deposed` on a newer fence of an activated
 session (`host/recover.rs`). Rewriting a page: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with
 the entry and the page. A coverage refusal that
-carries a store error pages `hold-store`: see [the store hold](#a-restart-held-on-a-store-error).
+carries a store error pages `hold-store` only where its entry reaches a report: a hold that ended `Exit::Held`
+leaves the host's reports none ([the store hold](#a-restart-held-on-a-store-error)).
 
 ## A recovery attempt that runs too long
 

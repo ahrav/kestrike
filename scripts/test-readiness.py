@@ -5082,6 +5082,256 @@ class Runbooks(unittest.TestCase):
             self.assertIn("and the host part of every host those records name standby reads "
                           "`detector.self_suspect_us` 0", reach)
 
+    def test_a_committed_store_hold_says_which_held_restart_reaches_a_report(self):
+        # A restart held on a store error other than `unknown` that ended `Exit::Held` hands over no final status:
+        # `held_status` builds one for the unknown bump alone, and the process has ended. The agent then seals no
+        # entry of the shard, so `hold-store`, which reads the entry's recovery part, has nothing to fire on, the
+        # producer-missing gauge counts the volume and the shard reads silent. The section says so before step S1,
+        # whose precondition reads that entry, and step S1 keeps the read of denied calls GD-6's deny phase rests on.
+        text = (ROOT / rd.RUNBOOKS / "RB-blocker.md").read_text(encoding="utf-8")
+        found = re.search(r"^## A restart held on a store error\n.*?(?=^### Step S1: )", text, re.M | re.S)
+        assert found is not None
+        section = " ".join(found.group().split())
+        for mark in ("A hold of this section whose incarnation ended `Exit::Held` leaves the host agent no entry of "
+                     "the shard to seal",
+                     "the host code builds a held incarnation's final status only for a restart held after a bump "
+                     "whose reply is unknown (`held_status` in `host/recover.rs`; "
+                     "[RB-unknown-write](RB-unknown-write.md))",
+                     "and the process that held has ended",
+                     "So `hold-store` fires on such a hold only where the owner binary, which does not ship on this "
+                     "tree ([RB-activation](RB-activation.md)), publishes the refused attempt in a status of its own",
+                     "Until it does, the host's reports hold no entry of the shard, as for an owner process that "
+                     "stopped publishing",
+                     "the host part's `producer.missing` counts the volume (`producer-missing`)",
+                     "the shard's row reads class `silent` (`shard-silent`), both on the telemetry route",
+                     "Step S1's precondition then has no entry to read",
+                     "One cause has a source outside the report, the read of the writer principal's denied calls, "
+                     "which is `TBD - BLOCKS EXECUTION`"):
+            with self.subTest("the section", mark=mark):
+                self.assertIn(mark, section)
+        check = self.step("RB-blocker.md", "S1")
+        for mark in ("**Precondition:** `entries.recovery.store` names a class other than `unknown`.",
+                     "the read of that principal's denied calls is `TBD - BLOCKS EXECUTION`"):
+            with self.subTest("step S1", mark=mark):
+                self.assertIn(mark, check)
+        host = ROOT / "crates/kestrike/src"
+        for path, code in (("host/recover.rs", "entry.held_restart().then(|| Status {"),
+                           ("failover/report.rs", "Some(RecoveryNext::Hold),\n                Some(StoreClass::"
+                            "Unknown),\n            )\n    }"),
+                           ("host/exit.rs", "Self::Stopped | Self::Rerun(_) | Self::Held { .. } | Self::Deposed | "
+                            "Self::Fault(_) => {\n                false"),
+                           ("host/agent.rs", "fn own_entry(status: &Status) -> Option<VolumeEntry> {\n        let "
+                            "entry = status.entry?;"),
+                           ("host/agent.rs", "producer_missing(owned.iter().map(|&(shard, volume)| {\n"
+                            "                (entries.iter()).any(|entry| {"),
+                           ("failover/report/status/build.rs", "entry.map_or(Class::Silent, |(_, entry)| "
+                            "entry_class(entry))")):
+            with self.subTest("the code the section is written from", path=path, code=code):
+                self.assertIn(code, (host / path).read_text(encoding="utf-8"))
+        rows = {row["id"]: row for row in json.loads((ROOT / ALARMS).read_text(encoding="utf-8"))["rows"]}
+        page = rows["hold-store"]
+        with self.subTest("the page reads the entry's recovery part"):
+            self.assertEqual((page["source"], page["signal"], page["where"]),
+                             ("report", "entries.recovery.store", [{"field": "entries.recovery.next", "in": ["hold"]}]))
+            self.assertTrue({"refused", "unavailable"} <= set(page["condition"]["values"]))
+            self.assertNotIn("unknown", page["condition"]["values"])
+        for name, signal in (("producer-missing", "producer.missing"), ("shard-silent", "zones.classes.silent")):
+            with self.subTest("the rows that show the hold", row=name):
+                self.assertEqual((rows[name]["signal"], rows[name]["route"]), (signal, "telemetry"))
+
+    def test_a_committed_store_hold_says_when_an_entry_the_agent_took_before_the_hold_leaves_the_reports(self):
+        # The agent keeps one status a volume, whichever incarnation published it, and seals an entry for each fresh
+        # kept status that carries one. So an entry the agent took before a hold that ended `Exit::Held` stays in the
+        # reports until a later status of the volume replaces the kept one, or until the kept status is `STALE_US`
+        # past its arrival. An incarnation's `Starting` status holds no entry: the held incarnation's replaces an
+        # earlier incarnation's status, and the rerun's replaces one the held incarnation published behind its own.
+        # While the entry seals, the producer-missing gauge leaves the volume uncounted and the shard's row reads
+        # the owner's entry. The section says so before step S1, so an operator does not read the two telemetry
+        # rows' delay as a deviation.
+        text = (ROOT / rd.RUNBOOKS / "RB-blocker.md").read_text(encoding="utf-8")
+        found = re.search(r"^## A restart held on a store error\n.*?(?=^### Step S1: )", text, re.M | re.S)
+        assert found is not None
+        section = " ".join(found.group().split())
+        for mark in ("An entry of the shard that the agent took before the hold leaves the reports first",
+                     "The agent keeps the last status it took of a volume, whichever incarnation published it, and "
+                     "seals that status's entry until a later status of the volume replaces it (`receive` in "
+                     "`host/agent.rs`) or until the status is `STALE_US`, three status periods, past its arrival "
+                     "(`fresh_at`)",
+                     "An incarnation's `Starting` status, which its starter publishes before the recovery runs "
+                     "(`recover` in `host/recover.rs`), holds no entry for the agent to seal (`Status::idle`; "
+                     "`own_entry`)",
+                     "the held incarnation's replaces an earlier incarnation's status, and the rerun's replaces a "
+                     "status the held incarnation published behind its own",
+                     "While the agent seals the entry, `producer.missing` leaves the volume uncounted unless the "
+                     "entry's phase is `Standby` (`seal`)",
+                     "the shard's row reads the class of the owner's entry at the record's tenure (`class` in "
+                     "`failover/report/status/build.rs`)",
+                     "so both rows show the hold only once that entry has left"):
+            with self.subTest("the section", mark=mark):
+                self.assertIn(mark, section)
+        with self.subTest("the section narrows the entry to no one incarnation"):
+            self.assertNotIn("An entry of the shard that an earlier incarnation published", section)
+        with self.subTest("the entry's leaving stands between the two rows and step S1's read"):
+            marks = [section.find(mark) for mark in ("both on the telemetry route", "leaves the reports first",
+                                                     "Step S1's precondition then has no entry to read")]
+            self.assertEqual(marks, sorted(marks))
+            self.assertNotIn(-1, marks)
+        host = ROOT / "crates/kestrike/src"
+        for path, code in (("host/agent.rs", "Some(kept) => *kept = received,"),
+                           ("host/agent.rs", "let older = newest.is_some_and(|at| status.incarnation < "
+                            "self.newest[at].1);"),
+                           ("host/agent.rs", "pub const STALE_US: u64 = 3 * STATUS_US;"),
+                           ("host/agent.rs", "fn fresh_at(&self, now: u64) -> bool {\n        "
+                            "now.saturating_sub(self.at) <= STALE_US"),
+                           ("host/agent.rs", "(self.fresh(now).filter(|status| !Self::final_held(status)))"),
+                           ("host/agent.rs", "fn own_entry(status: &Status) -> Option<VolumeEntry> {\n        let "
+                            "entry = status.entry?;"),
+                           ("host/agent.rs", "&& entry.phase != Some(Phase::Standby)\n                        "
+                            "&& !entry.held_restart()"),
+                           ("host/recover.rs", "/// The caller publishes the incarnation's `Starting` status before "
+                            "this call (STARTING-ORDER in [`super`])."),
+                           ("host/link.rs", "pub fn idle(shard: Shard, volume: VolumeId, (pid, incarnation): Run, "
+                            "phase: Phase) -> Self {"),
+                           ("host/link.rs", "            pending: 0,\n            entry: None,\n            ended: "
+                            "None,\n        }\n    }\n\n    /// `parked` preserves"),
+                           ("failover/report/status/build.rs", "let entry = records.entries.iter().find(|(host, _)| "
+                            "*host == owner);")):
+            with self.subTest("the code the sentences are written from", path=path, code=code):
+                self.assertIn(code, (host / path).read_text(encoding="utf-8"))
+
+    def test_a_committed_store_hold_names_a_source_outside_the_report_for_a_denied_write_alone(self):
+        # A hold of the section that ended `Exit::Held` has no entry, so no report names its class. The read of the
+        # writer principal's denied calls shows a write of the restart that the store denied, which is class
+        # `refused`, and step S1 admits the hold by that call. A denied read shows there too and is no evidence of
+        # a refused write: the client reads every failed read `unavailable`. The store route's rows do not show the
+        # restart's attempt either: its report rows read an entry of the shard, and its status rows read the
+        # reconciler's own client and survey. So the section gives the denied write its source and sends every
+        # other entryless hold to the telemetry guide.
+        text = (ROOT / rd.RUNBOOKS / "RB-blocker.md").read_text(encoding="utf-8")
+        found = re.search(r"^## A restart held on a store error\n.*?(?=^### Step S1: )", text, re.M | re.S)
+        assert found is not None
+        section = " ".join(found.group().split())
+        for mark in ("Step S1's precondition then has no entry to read, and no report names the hold's class",
+                     "One cause has a source outside the report, the read of the writer principal's denied calls, "
+                     "which is `TBD - BLOCKS EXECUTION`",
+                     "It shows a write of the restart that the store denied, for a bump a denied write under the "
+                     "shard record's key `shard#<shard>` (`text` in `storage/store/dynamo.rs`), and that write's "
+                     "class is `refused` (`Refusal::Denied`; `classify`)",
+                     "step S1 admits the hold by that call",
+                     "A denied read shows in the same read and is no evidence of a refused write: the client reads "
+                     "every failed read `unavailable`, denied or not (`read`)",
+                     "A hold with no denied write of its restart has no source for its class",
+                     "The store route's rows do not show it: its report rows read an entry of the shard, and its "
+                     "status rows read the reconciler's own store reads (`store-unread`)",
+                     "For such a hold the two telemetry rows are the only signal: follow "
+                     "[RB-route-telemetry](RB-route-telemetry.md) from them, and take no class on a guess"):
+            with self.subTest("the section", mark=mark):
+                self.assertIn(mark, section)
+        for gone in ("the operator takes the class from outside the report",
+                     "step S1 then goes on at `refused`",
+                     "as a read that returned no value, leaves no denied call"):
+            with self.subTest("the section holds no sentence the code does not bear", gone=gone):
+                self.assertNotIn(gone, section)
+        check = self.step("RB-blocker.md", "S1")
+        for mark in ("**Precondition:** `entries.recovery.store` names a class other than `unknown`. A hold with no "
+                     "entry meets it by a denied write of its restart in the read of the writer principal's denied "
+                     "calls, which is `TBD - BLOCKS EXECUTION`: the class is then `refused`.",
+                     "**Target proof:** the class and the shard; for a hold with no entry, the denied call's key, "
+                     "which names the shard.",
+                     "Escalate to `{escalation_store}` with the record, the class and, for a hold with no entry, "
+                     "the denied call.",
+                     "**Evidence:** the store class and its source, the entry or, for a hold with no entry, the "
+                     "denied call with its key and time; the store route's rows.",
+                     "`unavailable` (a read returned no value)",
+                     "`refused` (a write did not commit): the label covers a condition that did not hold, a rejected "
+                     "request and a denied principal"):
+            with self.subTest("step S1 admits the denied write and keeps its classes", mark=mark):
+                self.assertIn(mark, check)
+        rows = json.loads((ROOT / ALARMS).read_text(encoding="utf-8"))["rows"]
+        store = {row["id"]: (row["source"], row["signal"]) for row in rows if row["route"] == "store"}
+        with self.subTest("the store route's report rows read an entry and its status rows the reconciler"):
+            self.assertEqual(sorted(name for name, (source, _) in store.items() if source == "report"),
+                             ["coverage-saturated", "hold-store", "mutation-backlog-full", "store-instance-change",
+                              "store-regression", "store-unknown-rate"])
+            self.assertEqual({source for source, _ in store.values()}, {"report", "status"})
+            for name, (source, signal) in store.items():
+                if source == "report":
+                    self.assertTrue(signal.startswith("entries."), (name, signal))
+            # Every status row of the catalog reads `zones.`, the rows the loop builds from host entries among them
+            # (`shard-silent`, `shard-blocked`), so the four signals are compared whole: the blocker the survey
+            # raises on its own failed read, and the reconciler's own client's alarm and outcomes.
+            self.assertEqual({name: signal for name, (source, signal) in store.items() if source == "status"},
+                             {"store-unread": "zones.blockers.store-unavailable",
+                              "store-regression-reconciler": "zones.store.alarm",
+                              "store-instance-change-reconciler": "zones.store.alarm",
+                              "store-unknown-rate-reconciler": "zones.store.outcomes.unknown"})
+        with self.subTest("the two telemetry rows name the telemetry guide"):
+            self.assertEqual({row["runbook"] for row in rows if row["id"] in ("producer-missing", "shard-silent")},
+                             {"RB-route-telemetry"})
+        host = ROOT / "crates/kestrike/src"
+        for path, code in (("storage/store/dynamo.rs", '"AccessDeniedException" => Outcome::NotCommitted('
+                            "Refusal::Denied),"),
+                           ("storage/store/dynamo.rs", "_ => Outcome::Unknown,"),
+                           ("storage/store/dynamo.rs", "self.0.get(&text(key)).map_err(|_| Unavailable)"),
+                           ("storage/store/dynamo.rs", "Err(Fault::Error(code)) => classify(&code),"),
+                           ("storage/store/dynamo.rs", 'Key::Shard(shard) => format!("shard#{}", shard.get()),')):
+            with self.subTest("the code the sentence is written from", path=path, code=code):
+                self.assertIn(code, (host / path).read_text(encoding="utf-8"))
+
+    def test_a_committed_hold_store_page_carries_the_store_holds_limit_wherever_a_held_exit_reaches_it(self):
+        # `hold-store` reads a report entry's recovery part. A refused restart whose split ends `Exit::Held` ends the
+        # process, and the host code hands over a final status for the unknown bump alone, so the page fires on such
+        # a hold only as the store hold's section says. Three more sentences name the page for a hold that can end
+        # `Exit::Held`: a failed restart bump (RB-store-degraded), a failed reread of the lineage arm and a coverage
+        # refusal with a store error (RB-blocker). Each carries the limit and links the section, and none states
+        # the page without it.
+        def flat(name):
+            return " ".join((ROOT / rd.RUNBOOKS / name).read_text(encoding="utf-8").split())
+        limit = ("pages `hold-store` only where its entry reaches a report: a hold that ended `Exit::Held` leaves the "
+                 "host's reports none")
+        link = "([the store hold](%s#a-restart-held-on-a-store-error))"
+        for name, mark in (("RB-store-degraded.md", "A bump whose reply is unknown pages `unknown-recovery-write`; "
+                            "a bump the store refused " + limit + " " + link % "RB-blocker.md" + "."),
+                           ("RB-blocker.md", "a failed reread of the arm " + limit + " " + link % "" + ". Each "
+                            "refusal of the arm consumed one `E`"),
+                           ("RB-blocker.md", "A coverage refusal that carries a store error " + limit + " " +
+                            link % "" + ".")):
+            with self.subTest("the sentence carries the limit", name=name, mark=mark[:48]):
+                self.assertIn(mark, flat(name))
+        for name, bare in (("RB-store-degraded.md", "holds (`hold-store` or `unknown-recovery-write`)"),
+                           ("RB-blocker.md", "a failed reread of the arm pages `hold-store`. "),
+                           ("RB-blocker.md", "carries a store error pages `hold-store`: ")):
+            with self.subTest("no sentence states the page without the limit", name=name, bare=bare):
+                self.assertNotIn(bare, flat(name))
+        # Step 3 of RB-store-degraded reads a restart that holds again from its entry and from the owners' counters.
+        # One that ended `Exit::Held` on a class other than `unknown` has neither, so the step's Deviation says
+        # where it shows.
+        again = self.step("RB-store-degraded.md", 3).partition("- **Deviation:**")[2].partition("- **Retry")[0]
+        with self.subTest("step 3 of RB-store-degraded names a restart that holds again with no entry"):
+            self.assertIn("A restart still holds on any other store class: open [RB-blocker]"
+                          "(RB-blocker.md#a-restart-held-on-a-store-error), whose section excludes `unknown`. A "
+                          "restart that holds again on such a class and ended `Exit::Held` leaves the host's "
+                          "reports no entry, so neither that field nor this step's counters show it: its signals "
+                          "are `producer-missing` and `shard-silent` for its volume, or a denied write of its "
+                          "restart, as [the store hold](RB-blocker.md#a-restart-held-on-a-store-error) says.",
+                          again)
+        with self.subTest("the section the three link"):
+            self.assertIn("\n## A restart held on a store error\n",
+                          (ROOT / rd.RUNBOOKS / "RB-blocker.md").read_text(encoding="utf-8"))
+            self.assertIn("RB-store-degraded", package(LIVE["gamedays"], "GD-6")["runbooks"])
+        host = ROOT / "crates/kestrike/src"
+        for path, code in (("host/recover.rs", "(None, Some(recovery)) => Exit::Held { recovery },"),
+                           ("host/recover.rs", "Coverage::Sequence => split(refused),\n        },\n        _ => "
+                            "split(refused),"),
+                           ("host/recover.rs", "FenceRefused::Fence(Withdraw::Store(_) | Withdraw::NoPage { .. } | "
+                            "Withdraw::Unpaired)"),
+                           ("failover/restart.rs", ".map_err(|error| Check::Lineage(Lineage::Reread(error)))?"),
+                           ("host/exit.rs", "Self::Stopped | Self::Rerun(_) | Self::Held { .. } | Self::Deposed | "
+                            "Self::Fault(_) => {\n                false"),
+                           ("host/recover.rs", "entry.held_restart().then(|| Status {")):
+            with self.subTest("the code the limit is written from", path=path, code=code):
+                self.assertIn(code, (host / path).read_text(encoding="utf-8"))
+
     def test_a_committed_outcome_covers_every_end_its_steps_allow(self):
         def rows(name):
             text = (ROOT / rd.RUNBOOKS / name).read_text(encoding="utf-8")
@@ -6918,6 +7168,87 @@ class Gamedays(unittest.TestCase):
         rollback = package(CTX["gamedays"], "GD-13")["oracle"]["reach"]
         self.assertTrue(rollback.startswith("before each submission the drill reads"), rollback[:60])
         self.assertIn("the incompatible wave before the compatible one", rollback)
+
+    def test_the_committed_store_outage_drill_reads_a_refused_bump_outside_the_report_and_names_a_held_restarts_ends(
+            self):
+        """A restart whose attempt bump the store refuses ends `Exit::Held` and hands over no final status: the host
+        code builds one for a bump whose reply is unknown alone. So GD-6's reach asks the report for the drop phase's
+        hold and the store principal's denied calls for the deny phase's, and the package claims no entry and no page
+        for the refused hold. A held restart ends in its rerun's bump or in the takeover of the standby its shard
+        record names, and the hypothesis and the expected outcome name both ends."""
+        drill = package(CTX["gamedays"], "GD-6")
+        reach, expected = drill["oracle"]["reach"], drill["oracle"]["expected"]
+        for mark in ("in the deny phase the read of the store principal's denied calls shows the attempt bump of "
+                     "that restart refused",
+                     "in the drop phase the owner's report shows the restart refused at `bump` with `next` `hold` "
+                     "and store class `unknown`"):
+            with self.subTest("the reach", mark=mark):
+                self.assertIn(mark, reach)
+        with self.subTest("the reach asks no report for the refused hold"):
+            self.assertNotIn("store class `refused`", reach)
+        with self.subTest("what the package does not claim"):
+            self.assertIn("a host report entry for the deny phase's refused hold, or a `hold-store` page on it: the "
+                          "host code builds a held restart's final status for a bump whose reply is unknown alone "
+                          "(`held_status` in `host/recover.rs`)", drill["not_claimed"])
+        for mark in ("the restart the drill drove, held in each phase, ends in its rerun's bump at the version that "
+                     "rerun reads or, where its shard record names a standby on another host, in that standby's "
+                     "takeover",
+                     "which commits one attempt above the record it read by its own exact-version write",
+                     "and leaves the former owner no restart of the shard",
+                     "a write that committed with its reply lost is adopted only through a reread after the outage "
+                     "ends, ends in a same-host restart or is left behind by that takeover, never by acknowledgment "
+                     "during it"):
+            with self.subTest("the expected outcome", mark=mark):
+                self.assertIn(mark, expected)
+        with self.subTest("the hypothesis"):
+            self.assertIn("; a held restart ends in its rerun's bump at the version that rerun reads or, where the "
+                          "shard record names a standby on another host, in that standby's takeover by its own "
+                          "exact-version write", drill["hypothesis"][3]["clause"])
+        # The deny phase's read is a prerequisite the package lists, and step S1 of the runbook it names uses it.
+        denied = [p for p in drill["prerequisites"] if p.startswith("the read of a principal's denied calls")]
+        with self.subTest("the read the deny phase rests on"):
+            self.assertEqual(denied, ["the read of a principal's denied calls, which RB-blocker step S1 uses for a "
+                                      "refused write: " + rd.TBD])
+            self.assertEqual(len(drill["prerequisites"]), rd.GAMEDAY_PREREQUISITES["GD-6"])
+            self.assertIn("RB-hold-store", package(LIVE["gamedays"], "GD-6")["runbooks"])
+        host = ROOT / "crates/kestrike/src"
+        for path, code in (("host/recover.rs", "entry.held_restart().then(|| Status {"),
+                           ("failover/report.rs", "activated && self.recovery.unknown_bump_hold() && *self == "
+                            "diagnostic"),
+                           ("failover/report.rs", "Some(RecoveryNext::Hold),\n                Some(StoreClass::"
+                            "Unknown),\n            )\n    }"),
+                           ("failover/flip.rs", "consumed(read, successor, None)"),
+                           ("host/recover.rs", "if shard.owner == holder.host {\n        return if shard.attempts > "
+                            "0 {\n            Role::Restart")):
+            with self.subTest("the code the package is written from", path=path, code=code):
+                self.assertIn(code, (host / path).read_text(encoding="utf-8"))
+
+    def test_the_committed_unknown_write_tabletop_disclaims_no_fleet_run_the_fleet_judges(self):
+        """The simulated fleet delivers the repeated nomination after a takeover write that did not commit and judges
+        the retake: the rule names the witness the standby's agent addressed, and its live control drops the
+        nomination and fails at the missing takeover. So the tabletop's `not_claimed` holds no entry that says the
+        fleet does not deliver it, while its expected outcome keeps the choice the nomination starts."""
+        tabletop = package(CTX["gamedays"], "GD-11")
+        with self.subTest("what the tabletop does not claim"):
+            self.assertEqual(tabletop["not_claimed"], ["a live unknown write, which staging cannot produce on purpose",
+                                                       "how the system behaves, which the fleet world judges"])
+        for stale in ("does not deliver the repeated nomination", "a fleet run of the writer's return"):
+            with self.subTest("no package disclaims the fleet's run", stale=stale):
+                self.assertEqual([e["id"] for e in CTX["gamedays"]["entries"]
+                                  if any(stale in claim for claim in e["not_claimed"])], [])
+        with self.subTest("the choice the nomination starts"):
+            self.assertIn("the writer's return to its standby wait, where a repeated nomination starts the takeover "
+                          "again, when it still names the predecessor owner and the writer standby",
+                          tabletop["oracle"]["expected"])
+        fleet = ROOT / "crates/kestrike/src/net/takeover_history_tests/fleet"
+        for name, code in (("oracles.rs", "pub(crate) const TAKEOVER_RETAKEN: &str = "),
+                           ("oracles.rs", "that host's agent addressed it no nomination witness for the shard that "
+                            "names the target of the record that takeover read"),
+                           ("oracles.rs", "if let Some(failed) = retake_verdict(report, &of_shard) {"),
+                           ("restarting_tests.rs", "let report = planted(lost, Plant::DroppedNomination, 0);"),
+                           ("restarting_tests.rs", 'assert_eq!(at, "no takeover after the standby wait");')):
+            with self.subTest("the fleet's judgment of the repeated nomination", name=name, code=code):
+                self.assertIn(code, (fleet / name).read_text(encoding="utf-8"))
 
     def test_a_committed_package_whose_runbooks_use_a_blocked_read_names_the_read_tools(self):
         readme = (ROOT / rd.RUNBOOKS / "README.md").read_text(encoding="utf-8")
