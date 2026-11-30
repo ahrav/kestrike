@@ -286,6 +286,10 @@ const fn atomic_floor(kind: DeviceKind) -> Option<u64> {
     }
 }
 
+pub(crate) fn attaches_kind(kind: DeviceKind) -> bool {
+    mechanisms(kind).iter().all(Option::is_some)
+}
+
 fn observe<T>(
     decoded: Result<&IdentifyFacts, IdentifyMalformed>,
     read: impl FnOnce(&IdentifyFacts) -> T,
