@@ -872,11 +872,13 @@ fn the_safety_manifest_is_asked_about_runs_admitted_before_their_cell_is_refused
     assert_eq!(texts(at(&receipt, "reasons")), [NEITHER]);
     assert_eq!(texts(at(idle, "bound")), ["i-client", "i-owner", "vol-1"]);
     agreed(name, "no standing", &receipt, Some(arranged.dir()));
-    edit_receipts(&campaign, 5, &|role, section| {
-        if role == "owner" {
-            of(first_case(section), "mappings").insert("volume", text("vol-other"));
-        }
-    });
+    for (index, volume) in [(5, "vol-other"), (6, "vol-later")] {
+        edit_receipts(&campaign, index, &|role, section| {
+            if role == "owner" {
+                of(first_case(section), "mappings").insert("volume", text(volume));
+            }
+        });
+    }
     let receipt = receipt_of(&arranged, &campaign);
     let reasons = texts(at(cell(&receipt, IDLE), "reasons"));
     assert!(
@@ -1039,6 +1041,11 @@ fn malformed_campaigns_and_run_coordinates_are_refused() {
         ("a boolean block", "block", "false"),
         ("a negative slot", "slot", "-1"),
         ("a receipts string", "receipts", r#""r.json""#),
+        ("a workload that is no text", "workload", "1"),
+        ("a phase that is null", "phase", "null"),
+        ("a receipt path that is no text", "receipts", "[1]"),
+        ("a null samples path", "samples", "null"),
+        ("a share of 2^64", "permille", "18446744073709551616"),
     ] {
         let mut campaign = campaign(&arranged);
         run_at(&mut campaign, 0).insert(key, parsed(value));
@@ -1052,6 +1059,15 @@ fn malformed_campaigns_and_run_coordinates_are_refused() {
         );
         refused_as(name, row, &refusal);
     }
+    let mut campaign = campaign(&arranged);
+    run_at(&mut campaign, 0).insert("permille", parsed("18446744073709551615"));
+    let receipt = receipt_of(&arranged, &campaign);
+    let outside = cell(&receipt, "request-weighted/idle/18446744073709551615");
+    assert_eq!(
+        texts(at(outside, "reasons")),
+        ["the cell is outside the manifest"]
+    );
+    agreed(name, "a share of 2^64 - 1", &receipt, Some(arranged.dir()));
 }
 
 #[test]
@@ -1410,10 +1426,17 @@ fn each_form_of_the_run_identity_but_a_named_field_and_a_doubled_brace_is_a_faul
             at_code
         );
         assert_eq!(refusal.sentence().to_string(), sentence, "{row}");
+        let formats = [
+            "a conversion",
+            "a format specification",
+            "an empty format specification",
+        ];
+        let formatted = formats.contains(&row) || ["an attribute", "an index"].contains(&row);
         let outcome = as_object(recorded(name, row));
+        let key = if formatted { "sha256" } else { "raises" };
         assert!(
-            outcome.get("raises").is_some() || outcome.get("sha256").is_some(),
-            "{row}"
+            outcome.get(key).is_some(),
+            "{row}: the gate's outcome is {outcome:?}"
         );
     }
     let (arranged, _) = templated("{0}");
@@ -1555,12 +1578,20 @@ fn a_blocked_phase_or_workload_is_the_cells_one_reason() {
     let workload = as_object_mut(at_mut(at_mut(arranged.q_mut(), "workloads"), CELL.0));
     workload.insert("blocked", text("held for the case"));
     let runs = vec![bare_run(CELL.0, CELL.1, CELL.2, [0, 0, 0])];
-    let receipt = receipt_of(&arranged, &plain(runs, &[]));
+    let receipt = receipt_of(&arranged, &plain(runs.clone(), &[]));
     assert_eq!(
         texts(at(cell(&receipt, IDLE), "reasons")),
         ["held for the case"]
     );
     agreed(name, "a blocked workload", &receipt, None);
+    let workload = as_object_mut(at_mut(at_mut(arranged.q_mut(), "workloads"), CELL.0));
+    workload.insert("blocked", text(""));
+    let receipt = receipt_of(&arranged, &plain(runs, &[]));
+    assert_eq!(
+        texts(at(cell(&receipt, IDLE), "reasons")),
+        ["the runs are not exactly the cell's schedule"]
+    );
+    agreed(name, "a falsy blocker", &receipt, None);
 }
 
 #[test]
@@ -1611,12 +1642,16 @@ fn a_rejected_reservation_in_the_cells_judgment_is_the_cells_one_fault() {
         (receipt, usize::MAX - left)
     });
     assert_eq!(verdict_at(&control, IDLE), "pass");
+    assert!(as_object(cell(&control, IDLE)).get("identity").is_some());
     let receipt = granting(granted - 1, || receipt_of(&arranged, &campaign));
     let idle = cell(&receipt, IDLE);
     assert_eq!(as_text(at(idle, "verdict")), "inconclusive", "{idle:?}");
     let reasons = texts(at(idle, "reasons"));
     assert_eq!(reasons.len(), 1, "{reasons:?}");
-    assert!(reasons[0].ends_with(" do not fit in memory"), "{reasons:?}");
+    assert_eq!(
+        reasons,
+        ["a block position's hit latencies do not fit in memory"]
+    );
     assert_eq!(texts(at(idle, "bound")), ["i-client", "i-owner", "vol-1"]);
     assert!(as_object(idle).get("identity").is_none(), "{idle:?}");
 }
@@ -1846,5 +1881,86 @@ fn roles_that_hold_no_cell_case_are_the_cells_one_fault() {
     assert!(
         outcome.get("raises").is_some(),
         "the gate raises where no role holds the cell"
+    );
+}
+
+#[test]
+fn the_campaigns_shape_then_the_qualification_then_the_check_refuse_first() {
+    let name = "the_campaigns_shape_then_the_qualification_then_the_check_refuse_first";
+    let mut arranged = Arranged::new();
+    let mut bare = arranged.document.clone();
+    as_object_mut(&mut bare).remove("qualification");
+    let judged_under = |document: &Value, campaign: &Value| {
+        judge(
+            document,
+            &Text::from(DIGEST),
+            &IDS,
+            campaign,
+            &stand_in,
+            None,
+            &Text::from(JUDGE),
+        )
+    };
+    let shape = judged_under(&bare, &parsed("[]")).expect_err("a list");
+    refused_as(name, "a list beside no qualification", &shape);
+    let missing = judged_under(&bare, &plain(Vec::new(), &[])).expect_err("no qualification");
+    refused_as(name, "no qualification", &missing);
+    assert_eq!(
+        missing.sentence().to_string(),
+        "manifest.qualification is missing"
+    );
+    let pacing = as_object_mut(at_mut(arranged.q_mut(), "pacing"));
+    pacing.insert("ladder_permille", parsed("[50, 100]"));
+    let checked = judged_under(&arranged.document, &plain(Vec::new(), &[])).expect_err("a ladder");
+    refused_as(name, "a ladder the check refuses", &checked);
+}
+
+#[test]
+fn a_receipt_escapes_what_python_escapes() {
+    let arranged = Arranged::new();
+    let workload = Text::from_code_points(
+        "w\u{e9}\t\"\\\u{2028}\u{1F600}"
+            .chars()
+            .map(u32::from)
+            .chain([0xd800]),
+    )
+    .expect("a lone surrogate is a code point of a text");
+    let mut run = bare_run(CELL.0, CELL.1, CELL.2, [0, 0, 0]);
+    as_object_mut(&mut run).insert("workload", Value::String(workload));
+    let receipt = receipt_of(&arranged, &plain(vec![run], &[]));
+    let line = r#"  "w\u00e9\t\"\\\u2028\ud83d\ude00\ud800/idle/0": {"#;
+    assert!(
+        render(&receipt).lines().any(|found| found == line),
+        "{}",
+        render(&receipt)
+    );
+    agreed(
+        "a_receipt_escapes_what_python_escapes",
+        "receipt",
+        &receipt,
+        None,
+    );
+}
+
+#[test]
+fn the_campaigns_digest_stands_in_the_receipt() {
+    let arranged = Arranged::new();
+    let digest = Text::from("f".repeat(64));
+    let receipt = judge(
+        &arranged.document,
+        &Text::from(DIGEST),
+        &IDS,
+        &plain(Vec::new(), &[]),
+        &stand_in,
+        Some(&digest),
+        &Text::from(JUDGE),
+    )
+    .unwrap_or_else(|refusal| panic!("the judgment refused: {refusal}"));
+    assert_eq!(*at(&receipt, "campaign_sha256"), Value::String(digest));
+    agreed(
+        "the_campaigns_digest_stands_in_the_receipt",
+        "receipt",
+        &receipt,
+        None,
     );
 }
