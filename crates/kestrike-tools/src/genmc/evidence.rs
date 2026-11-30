@@ -17,13 +17,18 @@ use crate::python::{equal, repr, str_of};
 
 const OPTION: &str = "--dump-error-graph=";
 
-/// The directory a case's command dumped its graph into and the checkout its manifest lies in, as the
-/// command wrote them. `graph` is the parent of the graph option's path, and `checkout` the parts of the
+/// The graph directory and the checkout that a case's recorded command names, as the command wrote
+/// them. `graph` is the parent of the graph option's path, and `checkout` the parts of the
 /// manifest argument with as many last parts removed as the declared manifest has under the checkout
-/// root, and an empty list where the checkout root is the manifest itself; an absolute path's root, `/`
-/// or `//`, is its first part. Both are read from the text alone as pure POSIX paths, so a link, a `..`
-/// step, a `//` root or a relative spelling gives other roots than the plain path, while redundant
-/// slashes, `.` steps and a trailing slash give the same.
+/// root; an absolute path's root, `/` or `//`, is its first part. `checkout` is empty where the checkout
+/// root is the manifest itself, and where the argument has no more parts than are removed.
+///
+/// Both are read from the text alone as pure POSIX paths, and two commands have equal roots where both
+/// texts are equal. Redundant slashes, `.` steps and a trailing slash change neither text. A link, a
+/// `..` step, a `//` root or a relative spelling gives other roots where it stands in the text the type
+/// holds: the graph's directory, or the parts the manifest argument keeps. Two spellings that differ in
+/// the graph's last part alone, or in the manifest's removed parts alone, give equal roots: two links
+/// to the manifest in one directory give one `checkout`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Roots {
     graph: String,

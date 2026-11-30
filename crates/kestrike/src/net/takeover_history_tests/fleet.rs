@@ -329,7 +329,8 @@ pub(crate) enum Plant {
     /// log then names a deposed host that acquired a tenure, which DEPOSED_SERVED fails.
     ForeignPreRead,
     /// The restart of the shard at the index whose incarnation ended with a parking exit issues one extended Report
-    /// through its host's device double before it parks, and its park issues one more in its first view period.
+    /// through its host's device double before it parks, and each park of that shard, a retired serving tenure's
+    /// included, issues one in its first view period. Each Report marks the run planted.
     ParkedCommand,
     /// The parked process of the shard at the index publishes a `Withdrawn` status with no volume entry while it
     /// parks, at each turn of its host's agent, one a round.
@@ -493,10 +494,15 @@ pub(crate) enum Plant {
     /// does not carry, on each turn until its report writer has refused one due report over it
     /// (`SealError::Field`). The host's next turn seals the report.
     SampleOverLimit,
+    /// Once the shard at the index carries `VolumeImpaired` or `CorrelatedHold`, `Fleet::plant_kept_blocker` writes
+    /// that blocker and its state over the shard's row of each later survey that names another or none and removes
+    /// the shard's steps from that survey's plan: a loop that never clears a volume-side blocker and repairs
+    /// nothing under it.
+    BlockerKept,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 86] = [
+    pub(crate) const ALL: [Self; 87] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -583,6 +589,7 @@ impl Plant {
         Self::UnreadBump,
         Self::DamagedRoot,
         Self::SampleOverLimit,
+        Self::BlockerKept,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -674,6 +681,7 @@ impl Plant {
             Self::UnreadBump => 88,
             Self::DamagedRoot => 89,
             Self::SampleOverLimit => 106,
+            Self::BlockerKept => 90,
         }
     }
 }
@@ -1325,7 +1333,12 @@ impl Config {
     /// for the run's fixed behavior: the fixtures, the schedule of one boot and one crash per shard, each host
     /// scenario's script, the reconciler actor's steps, the `DOWN_ROUNDS`, `REPAIR_SLOTS`, `reconcile::RESTART_ROUNDS`,
     /// `reconcile::REPAIR_SETTLE_ROUNDS` and share constants, the draw sites and the report's lines. A change to
-    /// any of them takes a new tag.
+    /// any of them takes a new tag. The report's lines the tag stands for are those a record holds and those of a run
+    /// with no plant armed: a pinned digest, a cataloged scenario digest, a scheduled line, and every line of a report
+    /// under `Profile::Legal` or `Profile::Arm`. The report of a run under a plant (`Profile::Hostile`) that no such
+    /// record holds says by its `planted` field whether the plant changed the run, and a change that moves lines of
+    /// those reports alone keeps the tag: a recording of such a run replays under the same identity to the moved
+    /// report.
     pub(crate) fn identity(&self) -> String {
         self.identity_tagged(IDENTITY_TAG)
     }
@@ -1429,7 +1442,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v72-activation-cuts";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v75-captured-fill-sweep";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1525,6 +1538,22 @@ pub(crate) struct Verdicts {
 }
 
 impl Verdicts {
+    /// The verdicts of a report no judgment has read, each `Unrun`: `Fleet::report` holds them while it builds the
+    /// report, which [`Report::judged`] then judges whole.
+    fn unjudged() -> Self {
+        let unrun = || Verdict::Unrun("the report was not judged");
+        Self {
+            one_owner: unrun(),
+            keeps_volume: unrun(),
+            retained: unrun(),
+            settles: unrun(),
+            within_share: unrun(),
+            untouched: unrun(),
+            census: None,
+            fenced: None,
+        }
+    }
+
     pub(crate) fn named(&self) -> Vec<(&'static str, &Verdict)> {
         let mut named = vec![
             ("one owner per tenure", &self.one_owner),
@@ -1557,7 +1586,10 @@ pub(crate) struct Report {
     pub(crate) crashes: u32,
     pub(crate) rounds: u64,
     pub(crate) reconciled: Reconciled,
-    /// Whether the profile's plant changed the run.
+    /// Whether the profile's plant changed the run. A plant armed inside the deploy gate counts from the first verdict
+    /// of a gate rule that its branch changed. A plant under which the wave's sink withholds requests
+    /// (`RequestDropped`, and `UnrestartedHealthy` beside its gate branch) counts from the first request the sink
+    /// withheld.
     pub(crate) planted: bool,
     pub(crate) decisions: u64,
     /// The decisions of `decisions` that record a host scenario's runnable actors, one a round from the hosts' start
@@ -1653,7 +1685,10 @@ pub(crate) struct Evidence {
     pub(crate) volume_histories: oracles::VolumeHistories,
     /// Each distinct read of a cell's volume record through `Fleet::volume_now`, taken by a step of the driver or by
     /// the report, with the store version it returned and the record its caller received; `hosts::expected` binds each
-    /// to `volume_histories`. Reads through a store client, a role read or the stranded scan are not logged.
+    /// to `volume_histories`. The driver's reads are the unenrolled hosts' waits (`Fleet::unnamed_waits`), the settle
+    /// checks of the settle phase and of a zone's return (`Fleet::served_with_standby`), the reconciler turn's log,
+    /// the wave and successive-recovery logs and a fault script's trigger. Reads through a store client, a role read,
+    /// the stranded scan, `Fleet::volume_record` or `Fleet::volume_read` are not logged.
     pub(crate) pair_reads: Vec<oracles::PairRead>,
     pub(crate) activations: Vec<(crate::net::ownership::Shard, Tenure, Host)>,
     pub(crate) volumes: Volumes,
@@ -1703,9 +1738,20 @@ pub(crate) struct Evidence {
 }
 
 impl Report {
-    /// The verdicts of this report's evidence, judged again as the run judged them ([`judge`]).
+    /// The verdicts of this report's evidence and logs ([`judge`]). `Fleet::report` judges the report it built
+    /// here, and a control judges its altered copy here again. `recon.incarnations` selects the rules, not the
+    /// configuration's scenario: a copy whose `recon.incarnations` is emptied is judged as a run with no
+    /// reconciler, its settle verdict by the withdrawn rule or the restart bound, with no census verdict.
     pub(crate) fn judged(&self) -> Verdicts {
-        judge(&self.config, self.crashes, &self.evidence, &self.recon)
+        let (config, evidence) = (&self.config, &self.evidence);
+        let faults = (&self.volumes, &self.end_faults());
+        judge(config, self.crashes, evidence, &self.recon, faults)
+    }
+
+    /// The volume-side faults in force when the run ended, as the script of the report's configuration, the firing
+    /// rounds its logs and triggers bear out and the shards' receipts give them (`oracles::EndFaults::of`).
+    pub(crate) fn end_faults(&self) -> oracles::EndFaults {
+        oracles::EndFaults::of(self)
     }
 
     /// The alarm oracle's verdict over the run's sealed reports and statuses (`alarms::verdict`), evaluated at the
@@ -2109,12 +2155,21 @@ impl From<Refusal> for Stopped {
     }
 }
 
-/// The run's verdicts over its evidence, its reconcilers' log, its configuration and its crash count, as
-/// `Fleet::report` judges them: the settle verdict by F5 when reconcilers ran, by the withdrawn rule alone in a host
-/// scenario with none, and by the restart bound otherwise, the census verdict when reconcilers ran, and the fence
-/// verdict on a zoned layout. A control that alters a report's evidence judges the copy again here
-/// ([`Report::judged`]).
-fn judge(config: &Config, crashes: u32, evidence: &Evidence, recon: &ReconLog) -> Verdicts {
+/// The run's verdicts over its evidence, its reconcilers' log, its volume faults, its configuration and its crash
+/// count, as [`Report::judged`] judges them: the settle verdict by F5 when reconcilers ran, which reads `faults`,
+/// the volume log beside the faults the script and the receipts hold in force at the run's end
+/// ([`Report::end_faults`]), by the withdrawn rule alone in a host scenario with none, and by the restart bound
+/// otherwise, the census verdict when reconcilers ran, and the fence verdict on a zoned layout. Reconcilers ran
+/// when `recon.incarnations` holds an entry: `Fleet::report` writes one for each reconciler actor, and
+/// `Fleet::start_hosts` builds `shape.reconcilers` of them a zone in a scenario that repairs
+/// (`Scenario::repairs`) and none in any other.
+fn judge(
+    config: &Config,
+    crashes: u32,
+    evidence: &Evidence,
+    recon: &ReconLog,
+    faults: (&volumes::VolumeLog, &oracles::EndFaults),
+) -> Verdicts {
     let repairs = !recon.incarnations.is_empty();
     let cap = usize::from(config.shape.cap);
     Verdicts {
@@ -2127,7 +2182,7 @@ fn judge(config: &Config, crashes: u32, evidence: &Evidence, recon: &ReconLog) -
         ),
         retained: oracles::retained(&evidence.retention),
         settles: match (config.scenario.hosted(), repairs) {
-            (_, true) => oracles::settled(&evidence.settled, recon),
+            (_, true) => oracles::settled(&evidence.settled, recon, faults),
             (true, false) => oracles::unsettled(&evidence.settle),
             (false, false) => oracles::settles(&evidence.settle, SETTLE_ROUNDS, crashes),
         },
@@ -2201,7 +2256,23 @@ pub(crate) fn replay(config: &Config, recording: &Recording) -> Result<Report, S
         let recorded = recording.identity.clone();
         return Err(Stopped::Identity { recorded, replayed });
     }
+    #[cfg(test)]
+    REPLAYS.with(|count| count.set(count.get() + 1));
     play(config, || Draws::replay(recording.tape.clone()))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The calls of [`replay`] on this thread that ran a configuration from its recording's tape; a call refused
+    /// for the recording's identity counts none.
+    static REPLAYS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The calling thread's count of [`replay`] calls that ran a tape. A test reads it before and after a check that
+/// states a replay, so the check fails when it replays nothing.
+#[cfg(test)]
+pub(crate) fn replays() -> u64 {
+    REPLAYS.with(std::cell::Cell::get)
 }
 
 fn play(config: &Config, draws: impl FnOnce() -> Draws) -> Result<Report, Stopped> {
@@ -2274,13 +2345,37 @@ fn play_within(
         };
         return Err(Stopped::Inadmissible(refused));
     }
-    // The agent guard refuses the armed controls, so it is set ahead of the guards that arm this run's own plants.
-    let _agent = AgentPlant::set(config);
-    let _inline = Inline::set();
-    let _share = IgnoredShare::set(config.planted(Plant::IgnoredShare));
-    let _ack = AckOnUnknown::set(config.planted(Plant::AckOnUnknown));
-    let _probers = LostProbersCounted::set(config.planted(Plant::LostProbersCounted));
+    let _guards = guards(config);
     Fleet::play(config, draws(), wait)
+}
+
+/// The guards a run of `config`'s fleet holds while it takes its turns, each released when the value drops: the
+/// host agent mutant `config` plants, inline recovery, and the three plants a control arms for the whole run,
+/// [`Plant::IgnoredShare`], [`Plant::AckOnUnknown`] and [`Plant::LostProbersCounted`]. `Fleet::report` reads those
+/// three plants from the configuration, the duty writes' unknown replies and the thread's bypass record, so a test
+/// that plays a caller's configuration by hand (`Fleet::play_script`) holds these guards as `play_within` does.
+///
+/// # Panics
+///
+/// As [`AgentPlant::set`] states.
+fn guards(
+    config: &Config,
+) -> (
+    AgentPlant,
+    Inline,
+    IgnoredShare,
+    AckOnUnknown,
+    LostProbersCounted,
+) {
+    // The agent guard refuses the armed controls, so it is set ahead of the guards that arm this run's own plants.
+    let agent = AgentPlant::set(config);
+    (
+        agent,
+        Inline::set(),
+        IgnoredShare::set(config.planted(Plant::IgnoredShare)),
+        AckOnUnknown::set(config.planted(Plant::AckOnUnknown)),
+        LostProbersCounted::set(config.planted(Plant::LostProbersCounted)),
+    )
 }
 
 /// Arms the host agent mutant a run's plant names (`Plant::EmitOnce`, `Plant::UnhealthyOnAnyHold`) on the calling
@@ -3047,6 +3142,23 @@ impl Cell {
             .collect()
     }
 
+    /// Whether the cut `tenure`'s activation names captured object `n`: the World holds a `Captured` row of `n` under
+    /// that cut. An activation from no cut captured nothing.
+    fn activated_capture(&self, tenure: Tenure, n: u8) -> bool {
+        use super::Event;
+        let events = &self.world.events;
+        let activated = events.iter().rev().find_map(|event| match event {
+            Event::Activate { tenure: of, cut } if *of == tenure => Some(*cut),
+            _ => None,
+        });
+        let Some(cut) = activated.flatten() else {
+            return false;
+        };
+        events.iter().any(|event| {
+            matches!(event, Event::Captured { n: of, cut: under, .. } if (*of, *under) == (n, cut))
+        })
+    }
+
     /// The history oracle's judgment of the shard. A passing history must also account, for each swept recovery,
     /// one activation at that tenure whose members are the objects its sweep counted eligible, every one served
     /// and none excused.
@@ -3668,11 +3780,21 @@ impl<'c> Fleet<'c> {
 
     /// [`Fleet::play_script`] with `run` in place of the host loop: `run` takes the booted fleet, its live tenures
     /// and its tenure slots once the hosts started, and the report follows what it left.
+    ///
+    /// # Panics
+    ///
+    /// On a thread whose inline-recovery flag is unset, before a draw: the recovery pools and store lanes such a
+    /// thread starts run their jobs on threads of their own. `play_within` binds [`Inline`] for the runs it plays,
+    /// and a caller that plays a seeded fleet binds it first.
     fn play_script_with(
         self,
         mut draws: Draws,
         run: impl for<'w> FnOnce(&mut Self, &mut Live<'w>, &mut Slots<'w>) -> Result<(), Stopped>,
     ) -> Result<Report, Stopped> {
+        assert!(
+            crate::storage::INLINE_RECOVERY.with(std::cell::Cell::get),
+            "a fleet's script plays under inline recovery"
+        );
         let mut fleet = self;
         let boot = fleet.order(&mut draws, false)?;
         let mut members: Vec<usize> = (fleet.cells.iter())
@@ -3801,7 +3923,10 @@ impl<'c> Fleet<'c> {
     }
 
     /// Cell `at`'s serving tenure opens its suffix, publishes a FILL of object `fill` and acknowledges an INVALIDATE
-    /// of object `invalidate`. Returns whether it acknowledged both.
+    /// of object `invalidate`. Returns whether it acknowledged both. Before it returns, the cell's World observes a
+    /// checkpoint the tenure's duties published ([`note_capture`]): the open, the FILL and a faulted tenure's ended
+    /// duties turn the duties with no observation of their own, and a hold that removes no entry runs no
+    /// acknowledgement turn.
     fn acknowledge(
         &mut self,
         live: &mut Live<'_>,
@@ -3851,6 +3976,7 @@ impl<'c> Fleet<'c> {
             let page = self.cells[at].page_key(invalidate);
             self.cells[at].unsettled.push((invalidate, page, tenure));
         }
+        note_capture(&mut self.cells[at].world, serving);
         filled && acknowledged
     }
 
@@ -5321,11 +5447,11 @@ impl<'c> Fleet<'c> {
                 .collect();
             recon
         };
-        let verdicts = judge(self.config, self.crashes, &evidence, &recon);
-        Report {
+        // F5 reads the firings the whole report bears out, so the report is built first and judged once whole.
+        let mut report = Report {
             identity: self.config.identity(),
             config: *self.config,
-            verdicts,
+            verdicts: Verdicts::unjudged(),
             takeovers: (evidence.histories.iter())
                 .map(|(_, history)| owner_changes(history))
                 .sum(),
@@ -5430,7 +5556,9 @@ impl<'c> Fleet<'c> {
             cycles: self.cycles.clone(),
             waves: self.waves.log(),
             alarm_log: self.alarms.clone(),
-        }
+        };
+        report.verdicts = report.judged();
+        report
     }
 
     fn requests(&self) -> Vec<(crate::net::ownership::Shard, Vec<(String, usize)>)> {
@@ -5506,8 +5634,7 @@ impl<'c> Fleet<'c> {
             Key::Volume(volume) => Some(*volume),
             _ => None,
         });
-        let volumes: Vec<_> = volumes.collect();
-        (volumes.into_iter())
+        volumes
             .map(|volume| {
                 let versions = store.versions(&Key::Volume(volume)).iter();
                 let versions = versions.map(|item| {
@@ -5684,8 +5811,11 @@ fn withdrawn(
 }
 
 /// Records in `world` a checkpoint `serving`'s serving duties published ([`World::note_capture`]), for duties under a
-/// capture policy; every other tenure publishes none. Each call site that turns a tenure's duties in the host loop
-/// calls it after the turn.
+/// capture policy; every other tenure publishes none. `Fleet::turn` and [`duties_acknowledged`] call it after each
+/// duty turn they take, a turn that names an exit included, and `Fleet::acknowledge` once before it returns, for the
+/// turns of its open, of its FILL and of a faulted tenure's ended duties. A Publish that a planted miss's open
+/// ([`drop_from_ram`]) or the stale-view cell's answered Report commits is recorded by the tenure's next observed
+/// turn.
 fn note_capture(world: &mut World, serving: &Serving<'_>) {
     let capturing =
         (serving.duties.as_ref()).is_some_and(|duties| duties.captures().refused.is_some());
@@ -5741,7 +5871,8 @@ fn duties_ended(serving: &mut Serving<'_>) {
 /// held INVALIDATE of object `n`: its coverage write's acknowledged commit, which the duties adopted (ACK-ON-COMMIT).
 /// Records the INVALIDATE event in `world` and returns true then. A tenure whose duties named an exit acknowledges
 /// nothing. `turn` runs each round: `actors::duties`, or `actors::duties_between_reports` for turns at the owner's
-/// last round's time.
+/// last round's time. The World's capture observation ([`note_capture`]) follows each round, the round that ends at
+/// an exit included, so a Publish the tenure committed is recorded before the call returns.
 fn duties_acknowledged(
     world: &mut World,
     serving: &mut Serving<'_>,
@@ -5750,10 +5881,11 @@ fn duties_acknowledged(
 ) -> bool {
     let key = crate::storage::warm_sim::object_key(n);
     for _ in 0..OPEN_ROUNDS {
-        if serving.duty_exit.is_some() || turn(serving).is_some() {
+        let exited = serving.duty_exit.is_some() || turn(serving).is_some();
+        note_capture(world, serving);
+        if exited {
             return false;
         }
-        note_capture(world, serving);
         let Some(duties) = serving.duties.as_ref() else {
             return false;
         };
@@ -6153,7 +6285,7 @@ pub(crate) const REPLAYED: [Pinned; 11] = [
     ),
 ];
 
-/// What a run of a configuration returns: [`run`] itself, or [`run_shared`], which returns a copy of the test
+/// A function that runs a configuration: [`run`] itself, or [`run_shared`], which returns a copy of the test
 /// process's one run of it.
 pub(crate) type Runner = fn(&Config) -> Result<Report, Stopped>;
 
