@@ -4,13 +4,13 @@ use kestrike_tools::fis_controller::{Failure, Stopped};
 use kestrike_tools::host_stop::Signal;
 use kestrike_tools::json::Value;
 
-use crate::fis_support::VOLUME;
 use crate::fis_support::close_out::{Act, Closed, Served, Tap, When, Writes};
 use crate::fis_support::delivered as store;
 use crate::fis_support::ending::Closing;
 use crate::fis_support::episode::{Scene, volume};
 use crate::fis_support::fis::{LanePlan, Plan};
 use crate::fis_support::service::{Aws, Page, Run};
+use crate::fis_support::{VOLUME, value};
 
 const LATENCY: &str = "fis-read-latency";
 const DESCRIBE: &str = "describe-volumes";
@@ -2293,16 +2293,25 @@ fn a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_t
         passed("shut", &window(&name, "shut", &[], &[]));
         return;
     }
-    for stays in [false, true] {
+    let rows = [
+        (false, false, true),
+        (true, false, true),
+        (true, true, true),
+        (true, true, false),
+    ];
+    for (ignores, stays, seeded) in rows {
+        let row = format!("ignores {ignores}, stays {stays}, seeded {seeded}");
         let mut scene = Scene::new("close-shut-log", LATENCY);
         scene.plane.starts.shuts = true;
-        let marker = scene.marker();
-        fs::create_dir_all(marker.parent().expect("the marker has a directory"))
-            .expect("the custody directory is made");
-        fs::write(&marker, "{}").expect("a marker stands before the episode");
+        if seeded {
+            let marker = scene.marker();
+            fs::create_dir_all(marker.parent().expect("the marker has a directory"))
+                .expect("the custody directory is made");
+            fs::write(&marker, "{}").expect("a marker stands before the episode");
+        }
         let lane = LanePlan::default();
         let closing = Closing {
-            ignore_abandon: stays,
+            ignore_abandon: ignores,
             stays,
             ..Closing::of(&lane)
         };
@@ -2312,43 +2321,140 @@ fn a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_t
             ..Run::default()
         });
         let handle = scene.handle.clone().expect("the scene held the case");
-        assert_eq!(closed.written_text("first_failure"), FAILED, "{closed:?}");
-        assert_eq!(closed.written_text("verdict"), "INCONCLUSIVE");
-        assert_eq!(closed.written_text("status"), "CONTROLLER_LOST");
+        assert_eq!(closed.written_text("first_failure"), FAILED, "{row}");
+        assert_eq!(closed.written_text("verdict"), "INCONCLUSIVE", "{row}");
+        assert_eq!(closed.written_text("status"), "CONTROLLER_LOST", "{row}");
         assert_eq!(
             closed.out,
-            format!("fis-read-latency: INCONCLUSIVE: {FAILED}\n")
+            format!("fis-read-latency: INCONCLUSIVE: {FAILED}\n"),
+            "{row}"
         );
-        assert_eq!(closed.calls, ["ec2 describe-volumes"], "{:?}", closed.calls);
+        assert_eq!(closed.calls, ["ec2 describe-volumes"], "{row}");
         assert_eq!(
             handle.output(b"").map_err(|error| error.raw_os_error()),
             Err(Some(libc::EBADF)),
-            "the case has ended"
+            "{row}: the case has ended"
         );
-        let exit = closed
-            .written()
-            .get("case_exit")
-            .map(kestrike_tools::json::line);
+        let written = closed.written();
+        let exit = written.get("case_exit");
         if stays {
-            assert_eq!(handle.signals(), ["SIGTERM", "SIGKILL"]);
-            assert_eq!(exit.as_deref(), Some("-9"));
+            assert_eq!(handle.signals(), ["SIGTERM", "SIGKILL"], "{row}");
+            assert_eq!(exit, Some(&value("-9")), "{row}");
             assert_eq!(
                 closed.written_text("custody_unknown"),
-                "the lane was killed; its case may still hold the devices"
+                "the lane was killed; its case may still hold the devices",
+                "{row}"
             );
-            assert!(closed.marker_text().contains("after the episode"));
+            assert_eq!(closed.marker_text(), KILLED, "{row}");
+            let Value::Object(record) = closed.marker_record() else {
+                panic!("{row}: the marker is an object");
+            };
+            assert!(
+                record.get("durable").is_none(),
+                "{row}: a case in doubt alone: {record:?}"
+            );
             assert_eq!(
                 closed.written_text("quarantine"),
-                closed.marker_path.display().to_string()
+                closed.marker_path.display().to_string(),
+                "{row}"
             );
-            assert_eq!(closed.code(), 4, "{closed:?}");
-        } else {
-            assert!(handle.signals().is_empty(), "{:?}", handle.signals());
-            assert_eq!(exit.as_deref(), Some("1"));
-            assert!(closed.get("custody_unknown").is_none(), "{closed:?}");
-            assert!(closed.marker.is_none(), "the marker that stood is lifted");
-            assert!(closed.get("quarantine").is_none(), "{closed:?}");
-            assert_eq!(closed.code(), 1, "{closed:?}");
+            assert_eq!(closed.code(), 4, "{row}");
+            continue;
         }
+        assert!(written.get("custody_unknown").is_none(), "{row}");
+        assert!(
+            closed.marker.is_none(),
+            "{row}: the marker that stood is lifted"
+        );
+        assert!(written.get("quarantine").is_none(), "{row}");
+        if ignores {
+            assert_eq!(handle.signals(), ["SIGTERM"], "{row}");
+            assert_eq!(exit, Some(&value("4")), "{row}");
+            assert_eq!(closed.code(), 4, "{row}");
+        } else {
+            assert!(handle.signals().is_empty(), "{row}");
+            assert_eq!(exit, Some(&value("1")), "{row}");
+            assert_eq!(closed.code(), 1, "{row}");
+        }
+    }
+}
+
+#[test]
+fn a_case_that_died_by_a_signal_or_left_custody_held_behind_a_failed_cleanup_holds_the_host() {
+    use std::rc::Rc;
+
+    let rows = [
+        (
+            -9,
+            Some(
+                "cleanup failed and the lane's supervisor died by signal 9; its case group may still hold the devices",
+            ),
+        ),
+        (4, Some("cleanup failed and the case left custody held")),
+        (1, None),
+    ];
+    for (code, reason) in rows {
+        let mut scene = Scene::new("close-ended-unrecorded", LATENCY);
+        let marker = scene.marker();
+        fs::create_dir_all(marker.parent().expect("the marker has a directory"))
+            .expect("the custody directory is made");
+        fs::write(&marker, "{}").expect("a marker stands before the episode");
+        let handle = scene.close(Closing::of(&LanePlan::default()));
+        let writes = Writes {
+            refused_paths: vec![scene.mark("abandoned")],
+            ..scene.writes(None)
+        };
+        let refusals = Rc::clone(&writes.refusals);
+        handle.beside(move |case, _| {
+            if refusals.get() > 0 {
+                case.end(code);
+            }
+            None
+        });
+        let closed = scene.closed_unheld(
+            Run {
+                aws: later_refused(),
+                ..Run::default()
+            },
+            Vec::new(),
+            &writes,
+        );
+        assert_eq!(
+            writes.refusals.get(),
+            1,
+            "{code}: one abandon mark is refused"
+        );
+        assert_eq!(
+            closed.written_text("cleanup_failure"),
+            "OSError: [Errno 28] No space left on device",
+            "{code}"
+        );
+        assert_eq!(
+            handle.waits(),
+            [],
+            "{code}: cleanup failed ahead of every wait"
+        );
+        assert!(handle.signals().is_empty(), "{code}");
+        let written = closed.written();
+        assert!(written.get("case_exit").is_none(), "{code}: {written:?}");
+        let Some(reason) = reason else {
+            assert!(written.get("custody_unknown").is_none(), "{code}");
+            assert!(closed.marker.is_none(), "{code}: the marker is lifted");
+            assert!(written.get("quarantine").is_none(), "{code}");
+            assert_eq!(closed.code(), 2, "{code}: {closed:?}");
+            continue;
+        };
+        assert_eq!(closed.written_text("custody_unknown"), reason, "{code}");
+        assert_eq!(
+            closed.marker_text(),
+            format!("the case's custody is unknown (after the episode): {reason}"),
+            "{code}"
+        );
+        assert_eq!(
+            closed.written_text("quarantine"),
+            closed.marker_path.display().to_string(),
+            "{code}"
+        );
+        assert_eq!(closed.code(), 4, "{code}: {closed:?}");
     }
 }

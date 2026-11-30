@@ -3,51 +3,65 @@ use std::io;
 
 use super::{behind_close, remove_mark};
 use crate::fis_controller::{Failure, SystemError};
-use crate::text::Text;
 
 fn ordered(
+    before: Option<&'static str>,
     started: Result<&'static str, Failure>,
     closed: io::Result<()>,
 ) -> (Result<(), Failure>, Option<&'static str>) {
-    let mut held = None;
+    let mut held = before;
     let returned = behind_close(&mut held, started, closed);
     (returned, held)
 }
 
+fn system(errno: i32) -> Failure {
+    Failure::System(SystemError::of(&io::Error::from_raw_os_error(errno), &[]))
+}
+
 /// A close of the case's log that fails returns its error with the started case stored, or in
 /// place of a failed start's error; a close that succeeds stores the case or returns that error.
+/// A failed start leaves the stored case as it was.
 #[test]
 fn a_failed_close_of_the_case_log_returns_its_error_with_the_started_case_stored() {
     let eio = || Err(io::Error::from_raw_os_error(libc::EIO));
-    let failed = Failure::System(SystemError::of(
-        &io::Error::from_raw_os_error(libc::EIO),
-        &[],
-    ));
-    let refused = || Failure::Refused(Text::from("the start failed"));
+    let unstarted = || Err(system(libc::ENOENT));
     assert_eq!(
-        ordered(Ok("the case"), eio()),
-        (Err(failed.clone()), Some("the case"))
+        ordered(None, Ok("the case"), eio()),
+        (Err(system(libc::EIO)), Some("the case"))
     );
-    assert_eq!(ordered(Err(refused()), eio()), (Err(failed), None));
-    assert_eq!(ordered(Ok("the case"), Ok(())), (Ok(()), Some("the case")));
-    assert_eq!(ordered(Err(refused()), Ok(())), (Err(refused()), None));
+    assert_eq!(
+        ordered(None, Ok("the case"), Ok(())),
+        (Ok(()), Some("the case"))
+    );
+    for before in [None, Some("an earlier case")] {
+        assert_eq!(
+            ordered(before, unstarted(), eio()),
+            (Err(system(libc::EIO)), before)
+        );
+        assert_eq!(
+            ordered(before, unstarted(), Ok(())),
+            (Err(system(libc::ENOENT)), before)
+        );
+    }
 }
 
 /// A start a signal interrupted stays the interruption behind a close of the case's log that fails,
-/// as behind one that succeeds, and stores no case; the caller records the interruption.
+/// as behind one that succeeds, and leaves the stored case as it was; the caller records the interruption.
 #[test]
 fn an_interrupted_start_stays_the_interruption_behind_a_failed_close() {
     use crate::host_stop::{Interrupted, Signal};
-    let eio = Err(io::Error::from_raw_os_error(libc::EIO));
-    let interrupted = Failure::Interrupted(Interrupted(Signal::Terminate));
-    assert_eq!(
-        ordered(Err(interrupted.clone()), eio),
-        (Err(interrupted.clone()), None)
-    );
-    assert_eq!(
-        ordered(Err(interrupted.clone()), Ok(())),
-        (Err(interrupted), None)
-    );
+    let eio = || Err(io::Error::from_raw_os_error(libc::EIO));
+    let interrupted = || Failure::Interrupted(Interrupted(Signal::Terminate));
+    for before in [None, Some("an earlier case")] {
+        assert_eq!(
+            ordered(before, Err(interrupted()), eio()),
+            (Err(interrupted()), before)
+        );
+        assert_eq!(
+            ordered(before, Err(interrupted()), Ok(())),
+            (Err(interrupted()), before)
+        );
+    }
 }
 
 /// A mark that stands as a file is removed and one that stands nowhere passes; a directory at the
