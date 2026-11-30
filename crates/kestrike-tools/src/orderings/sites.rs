@@ -469,9 +469,7 @@ impl<'t> Members<'t> {
             Some(Token::Group {
                 bracket: Bracket::Brace,
                 ..
-            }) => {
-                self.statement_list && self.statements().ends.contains(&before)
-            }
+            }) => self.statement_list && self.statements().ends.contains(&before),
             _ => false,
         }
     }
@@ -835,9 +833,9 @@ impl<'t> Members<'t> {
                 Some(">") => depth = depth.saturating_sub(1),
                 _ => {}
             }
-            let input = place.checked_sub(2).is_some_and(|name| {
-                self.sign(name + 1) == Some("!") && self.ident(name).is_some()
-            });
+            let input = place
+                .checked_sub(2)
+                .is_some_and(|name| self.sign(name + 1) == Some("!") && self.ident(name).is_some());
             depth == 0
                 && (self.sign(place) == Some(";")
                     || (self.bracket(place) == Some(Bracket::Brace) && !input))
@@ -1256,9 +1254,7 @@ fn forwarded<'t>(
     }
     let holder = table.entry(members.index(at)?)?.group()?;
     let outer = table.entry(holder)?.group();
-    let around = around
-        .entry(outer)
-        .or_insert_with(|| table.members(outer));
+    let around = around.entry(outer).or_insert_with(|| table.members(outer));
     let place = around.position(holder)?;
     let invoked = around.bracket(place) == Some(Bracket::Parenthesis)
         && around.sign(place.checked_sub(1)?) == Some("!")
@@ -1295,7 +1291,11 @@ fn empty_hooks(table: Table<'_>) -> Vec<&'static str> {
     }
     HOOKS
         .into_iter()
-        .filter(|hook| bodies.get(hook).is_some_and(|all| all.iter().all(|&empty| empty)))
+        .filter(|hook| {
+            bodies
+                .get(hook)
+                .is_some_and(|all| all.iter().all(|&empty| empty))
+        })
         .collect()
 }
 
@@ -1322,8 +1322,12 @@ fn macros(table: Table<'_>) -> Macros<'_> {
         invocations: Vec::new(),
         groups: BTreeSet::new(),
     };
-    let groups = (0..table.len())
-        .filter(|&index| matches!(table.entry(index).map(Entry::kind), Some(Token::Group { .. })));
+    let groups = (0..table.len()).filter(|&index| {
+        matches!(
+            table.entry(index).map(Entry::kind),
+            Some(Token::Group { .. })
+        )
+    });
     for holder in std::iter::once(None).chain(groups.map(Some)) {
         let members = table.members(holder);
         for place in 0..members.len() {
@@ -1617,7 +1621,12 @@ pub(super) fn lexed_alike(source: &str, tokens: &Tokens) -> Result<(), usize> {
     }
 }
 
-fn dropped_line(source: &str, tokens: &Tokens, production: &str, cut: &[usize]) -> Result<(), usize> {
+fn dropped_line(
+    source: &str,
+    tokens: &Tokens,
+    production: &str,
+    cut: &[usize],
+) -> Result<(), usize> {
     let bom = if source.starts_with('\u{feff}') {
         '\u{feff}'.len_utf8()
     } else {
