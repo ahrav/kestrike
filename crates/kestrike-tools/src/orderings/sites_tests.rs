@@ -206,6 +206,16 @@ fn a_scoped_file_the_two_readings_lex_apart_is_refused_whole() {
             1,
         ),
         (format!("#!/usr/bin/env \"arg\"\n{live}"), Some(1), 0),
+        (
+            format!("fn stray() {{\n    let _ = stringify!(\"a\"r#r#\"x\"y\"#);\n}}\n{live}"),
+            Some(2),
+            0,
+        ),
+        (
+            format!("fn stray() {{\n    let _ = stringify!(\"a\"r# r#\"x\"y\"#);\n}}\n{live}"),
+            None,
+            1,
+        ),
         (format!("\u{feff}#! #[cfg(test)]\n{live}"), Some(1), 0),
         (format!("\u{feff}#!/usr/bin/env run\n{live}"), None, 1),
         (
