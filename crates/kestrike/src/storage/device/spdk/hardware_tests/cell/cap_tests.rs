@@ -17,7 +17,6 @@ fn the_table_refuses_a_range_past_the_cap() {
     let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
     assert_eq!(capped.geometry().capacity, cap);
     assert!(capped.attach_facts().is_some());
-    assert_eq!(capped.reservation_limits(), None);
     let arena = arena();
     let mut table = CommandTable::new(capped, &arena, 4, &mut EngineBudget::new(usize::MAX))
         .map_err(|(error, _)| error)

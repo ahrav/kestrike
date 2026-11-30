@@ -49,7 +49,7 @@ fn row(offset_us: Option<u64>, op: Op, key: u64) -> Row {
     let request = Request {
         op,
         key,
-        version: 1,
+        version: if op == Op::Get { 2 } else { 1 },
         class: 0,
     };
     Row { offset_us, request }

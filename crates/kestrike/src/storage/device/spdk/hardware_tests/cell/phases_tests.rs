@@ -16,13 +16,13 @@ pub(crate) const TAPE: &str =
     include_str!("../../../../../../../kestrike-tools/tests/measure/tape.jsonl");
 pub(crate) const SAMPLES: &str =
     include_str!("../../../../../../../kestrike-tools/tests/measure/samples.jsonl");
-const WARM_TAPE: &str = include_str!("fixtures/tape.jsonl");
+pub(crate) const WARM_TAPE: &str = include_str!("fixtures/tape.jsonl");
 
 const MARKER: u8 = 0xA5;
 const FIRST_US: u64 = 5_000_000;
 const SECOND_US: u64 = 1_000_000;
 
-fn planned(large: usize) -> Plan {
+pub(crate) fn planned(large: usize) -> Plan {
     Plan {
         shape: Shape {
             bytes: 64 * 1024 * 1024,
@@ -138,12 +138,7 @@ fn form(text: &str) -> (String, Vec<String>, Vec<Phase>) {
                     assert_eq!((&open.name, open.end_us), (&name, None), "{line}");
                     let end = phase["end_us"].as_u64().unwrap();
                     assert!(open.rows.iter().all(|row| row.end_us <= end), "{line}");
-                    let first = open.command_us.unwrap_or(open.begin_us);
-                    assert!(open.begin_us <= first && first <= end, "{line}");
-                    assert!(
-                        open.rows.iter().all(|row| first <= row.intended_us),
-                        "{line}"
-                    );
+                    assert!(open.command_us.unwrap_or(open.begin_us) <= end, "{line}");
                     open.end_us = Some(end);
                 }
             }
@@ -176,6 +171,16 @@ fn form(text: &str) -> (String, Vec<String>, Vec<Phase>) {
             }
             _ => panic!("{line}"),
         }
+    }
+    for phase in &phases {
+        let first = phase.command_us.unwrap_or(phase.begin_us);
+        assert!(phase.begin_us <= first, "{}", phase.name);
+        let rows = &phase.rows;
+        assert!(
+            rows.iter().all(|row| first <= row.intended_us),
+            "{}",
+            phase.name
+        );
     }
     (first, templates, phases)
 }
