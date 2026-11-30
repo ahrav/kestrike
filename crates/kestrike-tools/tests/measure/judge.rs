@@ -137,8 +137,12 @@ fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
     assert_eq!(run.stdout, read(&golden("job-flush.fio")));
     let plain = String::from_utf8(read(&golden("job.fio"))).expect("UTF-8");
     let with = String::from_utf8(run.stdout).expect("UTF-8");
-    assert_eq!(with.replace("fsync=1\n", ""), plain);
-    assert_eq!(with.matches("fsync=1\n").count(), 2);
+    assert_eq!(with.matches("fsync=1\nend_fsync=1\n").count(), 2);
+    assert_eq!(with.matches("iodepth=1\n").count(), 2);
+    let unflushed =
+        with.replace("fsync=1\nend_fsync=1\n", "")
+            .replacen("iodepth=1\n", "iodepth=2\n", 2);
+    assert_eq!(unflushed, plain);
 }
 
 #[cfg(target_os = "linux")]

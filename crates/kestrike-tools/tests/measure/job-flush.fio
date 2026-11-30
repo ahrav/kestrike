@@ -51,10 +51,11 @@ bwavgtime=200
 rw=write
 bssplit=1048576/100
 rate=1048576
-iodepth=2
+iodepth=1
 runtime=2
 time_based=1
 fsync=1
+end_fsync=1
 
 [read-rate]
 stonewall=1
@@ -81,7 +82,8 @@ percentile_list=50:90:99
 bwavgtime=100
 rw=write
 bssplit=1048576/100
-iodepth=2
+iodepth=1
 runtime=1
 time_based=1
 fsync=1
+end_fsync=1

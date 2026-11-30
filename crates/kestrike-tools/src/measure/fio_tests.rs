@@ -145,8 +145,12 @@ fn the_jobs_derive_their_rates_depths_and_times_from_the_workload() {
     )]));
     for name in ["write", "write-rate"] {
         assert_eq!(find(&flushed, name, "fsync").as_deref(), Some("1"));
+        assert_eq!(find(&flushed, name, "end_fsync").as_deref(), Some("1"));
+        assert_eq!(find(&flushed, name, "iodepth").as_deref(), Some("1"));
+        assert_eq!(find(&none, name, "iodepth").as_deref(), Some("2"));
     }
     assert_eq!(find(&flushed, "read", "fsync"), None);
+    assert_eq!(find(&flushed, "read", "iodepth").as_deref(), Some("2"));
 }
 
 #[test]

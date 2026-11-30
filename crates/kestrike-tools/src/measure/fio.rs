@@ -107,7 +107,13 @@ pub fn jobs(workload: &Workload) -> Vec<Job> {
             options.push(("time_based", "1".to_owned()));
         }
         if flush && workload.raw_flush() {
+            for (key, value) in options.iter_mut() {
+                if *key == "iodepth" {
+                    *value = "1".to_owned();
+                }
+            }
             options.push(("fsync", "1".to_owned()));
+            options.push(("end_fsync", "1".to_owned()));
         }
         Job { name, options }
     };
