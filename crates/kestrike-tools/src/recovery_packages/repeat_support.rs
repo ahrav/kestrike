@@ -310,10 +310,7 @@ pub(crate) fn write_run(directory: &Path, campaign: &str, repeat: u64, run: &Run
     let stem = artifact_name(&Text::from(case_id.as_str()));
     let stem = stem.to_str().expect("a case ID of the manifest is UTF-8");
     assert!(
-        matches!(
-            Path::new(stem).components().collect::<Vec<_>>()[..],
-            [std::path::Component::Normal(_)]
-        ),
+        !stem.contains('/') && !["", ".", ".."].contains(&stem),
         "the artifact name {stem:?} is one name inside the scratch directory"
     );
     let written = Written {

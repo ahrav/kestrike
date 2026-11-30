@@ -1118,7 +1118,12 @@ fn each_row_of_parse_gives_the_scripts_value_or_refusal() {
             None if DEEPER_THAN_PYTHON.contains(&name) => {
                 assert!(member(recorded, "refused").is_some(), "{name}");
                 let value = found.expect(name);
-                assert_eq!(json::line(&value).len(), 2 * json::MAX_DEPTH, "{name}");
+                let nested = format!(
+                    "{}{}",
+                    "[".repeat(json::MAX_DEPTH),
+                    "]".repeat(json::MAX_DEPTH)
+                );
+                assert_eq!(json::line(&value), nested, "{name}");
             }
             None => outcome_of(
                 name,
