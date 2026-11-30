@@ -5,9 +5,11 @@
 //! The test plays the successor's driver. It runs each recovery step through one store client of the successor's
 //! process and keeps one `RecoveryStatus` for the volume across the process's attempts. Each served tenure observes
 //! its shard view from the store and yields its entry through `Owner::report_entry`, with the driver's part built
-//! from that client's alarm and tally and the recovery status; the entry is read once the tenure opens its client
-//! session and once after it has read every object. An attempt that refuses before any tenure publishes one entry
-//! of the driver's own: the volume, the shard, the role the record names and the refused attempt's recovery part.
+//! from that client's alarm, the client's tally gain over the baseline the driver takes at the tenure's start, and
+//! the recovery status. The driver holds nothing else, so the rest of the driver's part reads unavailable. The
+//! entry is read once the tenure opens its client session and once after it has read every object. An attempt that
+//! refuses before any tenure publishes one entry of the driver's own: the volume, the shard, the role the record
+//! names and the refused attempt's recovery part.
 //! It shares the volume, the shard and the recovery part's source with the entry the fleet harness publishes for a
 //! held process (`fleet::hosts`), and reads phase `Recovering` with no ended mark, since the attempt reruns. The world runs no
 //! control-plane listing, so every entry's enumeration reads unavailable. Each record is sealed by the host's report
@@ -25,15 +27,19 @@ use crate::failover::report::{
     Captures, Gauge, Observed, Phase, RecordedRole, RecoveryKind, RecoveryOutcome, RecoveryRefusal,
     RecoveryStatus, VolumeEntry,
 };
-use crate::failover::takeover::Next;
-use crate::storage::store::Key;
+use crate::failover::restart::Failed;
+use crate::failover::takeover::{Check, Next};
 use crate::storage::store::sim::Arm;
+use crate::storage::store::{Key, StoreError, Tallied, Tally};
 
 use super::fleet::alarms;
 
-/// The successor's process: its store client, its volume's recovery status and the records it published.
+/// The successor's process: its store client, the client's tally at the start of its served tenure, its volume's
+/// recovery status and the records it published.
 struct Driver {
     client: StoreClient<Shared, crate::storage::store::sim::MemLog>,
+    /// `None` before the process serves a tenure: no tenure's calls exist to count.
+    baseline: Option<Tally>,
     recovery: RecoveryStatus,
     sealed: Vec<Sealing>,
 }
@@ -42,25 +48,21 @@ impl Driver {
     fn new(world: &World) -> Self {
         Self {
             client: store_client(&world.records),
+            baseline: None,
             recovery: RecoveryStatus::NO_ATTEMPT,
             sealed: Vec::new(),
         }
     }
 
-    /// The driver's part of an entry: the client's alarm and tally and the volume's recovery status.
+    /// The driver's part of an entry: the client's alarm, the client's tally gain over the tenure's baseline and
+    /// the volume's recovery status. The driver holds no capture count, possibly-named set, suffix signal or roll
+    /// flag, so those parts read unavailable.
     fn observed(&self) -> Observed {
+        let tally = self.client.outcomes();
         Observed {
             alarm: Some(self.client.alarm()),
-            store: Some(self.client.outcomes()),
+            store: self.baseline.map(|baseline| tally.since(&baseline)),
             recovery: Some(self.recovery),
-            captures: Captures {
-                refused: Some(0),
-                abandoned: Some(0),
-            },
-            quarantine: Gauge::known(0, 3),
-            suffix_due: Some(crate::storage::checkpoint::SuffixDue::default()),
-            roll_due: Some(false),
-            roll_active: Some(false),
             ..Observed::UNAVAILABLE
         }
     }
@@ -108,10 +110,11 @@ impl Driver {
         self.publish(host, entry);
     }
 
-    /// Completes the driver's running attempt, serves `taken` warm and publishes the tenure's entry once its client
-    /// session is active and once after it read every object.
+    /// Completes the driver's running attempt, takes the client's tally as the tenure's baseline, serves `taken`
+    /// warm and publishes the tenure's entry once its client session is active and once after it read every object.
     fn serve(&mut self, world: &mut World, host: Host, taken: Restarted) {
         self.recovery.complete();
+        self.baseline = Some(self.client.outcomes());
         serve(world, taken, Source::Named, |world, serving, outcome| {
             assert_eq!(outcome, MetadataOutcome::Open, "a warm load");
             self.served(world, host, serving);
@@ -195,6 +198,7 @@ fn history(name: &str) -> (Vec<&'static str>, bool, Driver) {
             let mut driver = Driver::new(&world);
             let (refused, path) = take_over(&world, &mut driver, host, (Some(3), &[]));
             let refused = refused.expect_err("the takeover stops at its first Report");
+            assert_eq!(refused.check, Check::FirstReport(Failed(None)));
             let record = restart_tests::shard_now(&world.records);
             assert_eq!(record.owner, host, "the compare-and-swap committed");
             driver.refused(&world, host, RecoveryRefusal::from(&refused));
@@ -209,13 +213,12 @@ fn history(name: &str) -> (Vec<&'static str>, bool, Driver) {
             let arms = [Arm::Pass, Arm::Pass, Arm::Timeout { commit: true }];
             let (refused, path) = take_over(&world, &mut driver, host, (None, &arms));
             let refused = refused.expect_err("an unknown reply refuses the takeover");
-            let unknown = crate::storage::store::StoreError::Unknown;
-            assert_eq!(
-                refused.check,
-                crate::failover::takeover::Check::TakeOver(unknown)
-            );
+            assert_eq!(refused.check, Check::TakeOver(StoreError::Unknown));
+            let tallied = driver.client.outcomes().total(Tallied::Unknown);
+            assert_eq!(tallied, 1, "the client tallied the reply before any tenure");
             driver.refused(&world, host, RecoveryRefusal::from(&refused));
             let restarted = rerun(&world, &mut driver, host, &path, &refused);
+            assert!(restarted.lineage(), "the rerun takes the lineage arm");
             driver.serve(&mut world, host, restarted);
             (vec!["unknown-recovery-write"], true, driver)
         }
@@ -265,7 +268,10 @@ fn listed(fired: &[Fired]) -> Vec<String> {
 /// compare-and-swap reply fires `unknown-recovery-write` on the refused attempt's record, a damaged row unit
 /// `retention-damage` once for the tenure across its two entries, and a suffix chain at its cap `chain-at-cap`. A
 /// rerun history seals the refused attempt's entry, with no tenure, and then two completed entries of one served
-/// tenure, and every other history those two.
+/// tenure, and every other history those two. Each served entry carries the driver's part as the driver holds it:
+/// the unknown replies of the tenure's own store calls, so the unknown compare-and-swap reply, which the client
+/// tallied before the tenure, reads in neither served entry, and unavailable capture counts, quarantine gauge,
+/// publication signal and roll flags.
 #[test]
 fn each_single_shard_history_fires_exactly_its_expected_alarm_rows() {
     let shipped = catalog();
@@ -273,13 +279,14 @@ fn each_single_shard_history_fires_exactly_its_expected_alarm_rows() {
         let (expected, rerun, driver) = history(name);
         let fired = listed(&driver.fired(&shipped));
         // Each record holds one entry: a refused attempt's with no tenure, then two completed ones of one tenure.
-        let published: Vec<_> = (driver.sealed.iter())
+        let entries: Vec<&VolumeEntry> = (driver.sealed.iter())
             .map(|record| match record {
-                Sealing::Report { entries, .. } if entries.len() == 1 => {
-                    (entries[0].recovery.outcome, entries[0].tenure)
-                }
+                Sealing::Report { entries, .. } if entries.len() == 1 => &entries[0],
                 other => panic!("{name}: a record other than a one-entry report: {other:?}"),
             })
+            .collect();
+        let published: Vec<_> = (entries.iter())
+            .map(|entry| (entry.recovery.outcome, entry.tenure))
             .collect();
         let (attempt, served) = published.split_at(usize::from(rerun));
         assert_eq!(
@@ -294,6 +301,18 @@ fn each_single_shard_history_fires_exactly_its_expected_alarm_rows() {
             [(Some(RecoveryOutcome::Completed), tenure); 2],
             "{name}"
         );
+        for entry in &entries[usize::from(rerun)..] {
+            // The tenure makes no call through the driver's client, so its tally gains nothing.
+            assert_eq!(entry.store.unknown, Some(0), "{name}: the tenure's calls");
+            let captures = Captures {
+                refused: None,
+                abandoned: None,
+            };
+            assert_eq!(entry.captures, captures, "{name}");
+            assert_eq!(entry.pressure.quarantine, Gauge::Unavailable, "{name}");
+            let roll = (entry.publication_due, entry.roll_due, entry.roll_active);
+            assert_eq!(roll, (None, None, None), "{name}: the signal and the flags");
+        }
         assert_eq!(fired, expected, "{name}: the fired rows");
         if rerun && !expected.is_empty() {
             let (inputs, _) = sealed(&driver.sealed[..1]);
