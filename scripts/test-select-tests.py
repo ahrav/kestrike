@@ -2336,75 +2336,113 @@ class SelectTests(unittest.TestCase):
 
     def test_each_drawn_cycle_set_row_credits_its_lines_and_refuses_each_edit_by_its_own_reason(self):
         """Each set row of the drawn cycles credits its passing lines, and each edit of a root's counts or of the
-        closing line's totals blocks that row alone with the judge's reason: a root that does not hold its drawn
-        faults or draws more faults than a run has rounds while the closing totals agree with it, totals or a run count
-        that disagree with valid root lines, a second closing line, totals that hold no drawn fault, and a line
-        outside the form, the root line's or the closing line's, or one that drops the space or colon after the
-        prefix; a line of a longer prefix is no line of the set."""
+        closing line's totals blocks that row alone with exactly the reasons listed, in the judge's order: a root that
+        does not hold its drawn faults or draws more faults than a run has rounds, before the closing line's mismatch
+        where the edit moved a sum that line totals, and totals or a run count that disagree with valid root lines,
+        beside the member or the witness the edited line matches no longer. The row is also blocked, the judge's
+        reason among its reasons, by a missing or second closing line, totals that hold no drawn fault, and a line
+        outside the form, the root line's or the closing line's, the bare prefix, or a closing line with no space
+        after its colon; a line of a longer prefix is no line of the set."""
         rows = INVENTORY["qualified"]["long-run"]["rows"]
         sets = ("fleet-cycles-delay", "fleet-cycles-errors", "fleet-cycles-reconcilers")
         everything = [line for row in rows for line in ROW_LINES[row["id"]]]
         code, report, blocked = self.blocked("long-run", lines=everything)
         self.assertEqual((code, blocked), (0, {}), report)
+
+        def unheld(root):
+            return f"roots ['{root}'] do not hold their drawn faults"
+
+        def closed(runs, totals, lines, sums):
+            return f"the closing line names {runs} runs and totals {totals}, the root lines {lines} and {sums}"
+
+        def unwitnessed(name):
+            (witness,) = next(row["witnesses"] for row in rows if row["id"] == name)
+            return f"missing witness {witness!r}"
+
         edits = {
             "fleet-cycles-delay": (
                 ("root 1: credit pass; link delays 1; delayed rounds 40", "root 1: credit pass; link delays 1; delayed rounds 39",
-                 "roots ['1'] do not hold their drawn faults"),
+                 [unheld(1), closed(4, [4, 160, 480], 4, [4, 159, 480])]),
                 ("root 1: credit pass; link delays 1; delayed rounds 40 messages 120", "root 1: credit pass; link delays 1; delayed rounds 40 messages 0",
-                 "roots ['1'] do not hold their drawn faults"),
-                ("root 2: credit pass; link delays 1; delayed rounds 40 messages 120", "root 2: credit pass; link delays 0; delayed rounds 0 messages 0",
-                 "the closing line names 4 runs and totals [4, 160, 480], the root lines 4 and [3, 120, 360]"),
-                ("root 3: credit pass; link delays 1; delayed rounds 40 messages 120", "root 3: credit pass; link delays 0; delayed rounds 0 messages 5",
-                 "roots ['3'] do not hold their drawn faults"),
+                 [unheld(1), closed(4, [4, 160, 480], 4, [4, 160, 360])]),
+                # A root that drew no delay keeps the rule with no delayed round, no message and an empty list, so the
+                # sums it moved are the row's one reason; each of the three edits after it breaks one of the three.
+                ("root 2: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
+                 "root 2: credit pass; link delays 0; delayed rounds 0 messages 0; rounds by delay []",
+                 [closed(4, [4, 160, 480], 4, [3, 120, 360])]),
+                ("root 3: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
+                 "root 3: credit pass; link delays 0; delayed rounds 0 messages 5; rounds by delay []",
+                 [unheld(3), closed(4, [4, 160, 480], 4, [3, 120, 365])]),
+                ("root 3: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
+                 "root 3: credit pass; link delays 0; delayed rounds 1 messages 0; rounds by delay []",
+                 [unheld(3), closed(4, [4, 160, 480], 4, [3, 121, 360])]),
+                ("root 3: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
+                 "root 3: credit pass; link delays 0; delayed rounds 0 messages 0; rounds by delay [40]",
+                 [unheld(3), closed(4, [4, 160, 480], 4, [3, 120, 360])]),
                 ("root 4: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
                  "root 4: credit pass; link delays 2; delayed rounds 40 messages 120; rounds by delay [40, 0]",
-                 "roots ['4'] do not hold their drawn faults"),
+                 [unheld(4), closed(4, [4, 160, 480], 4, [5, 160, 480])]),
                 ("root 4: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
                  "root 4: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [39]",
-                 "roots ['4'] do not hold their drawn faults"),
+                 [unheld(4)]),
                 ("root 4: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
                  "root 4: credit pass; link delays 17; delayed rounds 680 messages 120; rounds by delay "
                  f"[{', '.join(['40'] * 17)}]",
-                 "roots ['4'] do not hold their drawn faults"),
+                 [unheld(4), closed(4, [4, 160, 480], 4, [20, 800, 480])]),
+                # Each list below holds another number of delays than the root draws; the one held delay of the first
+                # keeps every other member of the rule, and the second lists none.
+                ("root 4: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
+                 "root 4: credit pass; link delays 2; delayed rounds 80 messages 120; rounds by delay [80]",
+                 [unheld(4), closed(4, [4, 160, 480], 4, [5, 200, 480])]),
+                ("root 4: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
+                 "root 4: credit pass; link delays 1; delayed rounds 0 messages 120; rounds by delay []",
+                 [unheld(4), closed(4, [4, 160, 480], 4, [4, 120, 480])]),
                 ("delayed rounds 160; messages sent under a delay 480", "delayed rounds 161; messages sent under a delay 480",
-                 "the closing line names 4 runs and totals [4, 161, 480], the root lines 4 and [4, 160, 480]"),
+                 [closed(4, [4, 161, 480], 4, [4, 160, 480])]),
                 ("cycles-delay: 4 runs", "cycles-delay: 5 runs",
-                 "the closing line names 5 runs and totals [4, 160, 480], the root lines 4 and [4, 160, 480]"),
+                 [unwitnessed("fleet-cycles-delay"), closed(5, [4, 160, 480], 4, [4, 160, 480])]),
             ),
             "fleet-cycles-errors": (
                 ("root 1: credit pass; error windows 1; failed commands 1", "root 1: credit pass; error windows 1; failed commands 0",
-                 "roots ['1'] do not hold their drawn faults"),
+                 [unheld(1), closed(4, [4, 4], 4, [4, 3])]),
                 ("root 4: credit pass; error windows 1; failed commands 1", "root 4: credit pass; error windows 0; failed commands 1",
-                 "roots ['4'] do not hold their drawn faults"),
+                 [unheld(4), closed(4, [4, 4], 4, [3, 4])]),
                 ("root 4: credit pass; error windows 1; failed commands 1", "root 4: credit pass; error windows 17; failed commands 1",
-                 "roots ['4'] do not hold their drawn faults"),
+                 [unheld(4), closed(4, [4, 4], 4, [20, 4])]),
+                # The root keeps its rule with three failed commands in its one window, so the sum of the failed
+                # commands alone moves, and the sum of the windows stays at 4.
+                ("root 1: credit pass; error windows 1; failed commands 1", "root 1: credit pass; error windows 1; failed commands 3",
+                 [closed(4, [4, 4], 4, [4, 6])]),
                 ("error windows 4; failed commands 4", "error windows 4; failed commands 5",
-                 "the closing line names 4 runs and totals [4, 5], the root lines 4 and [4, 4]"),
+                 [closed(4, [4, 5], 4, [4, 4])]),
+                ("error windows 4; failed commands 4", "error windows 5; failed commands 4",
+                 [closed(4, [5, 4], 4, [4, 4])]),
+                ("cycles-errors: 4 runs", "cycles-errors: 5 runs",
+                 [unwitnessed("fleet-cycles-errors"), closed(5, [4, 4], 4, [4, 4])]),
             ),
             "fleet-cycles-reconcilers": (
+                # The row's member pattern names four ticked reconcilers, so the edited line is no member of the row.
                 ("root 1: credit pass; reconcilers ticked 4", "root 1: credit pass; reconcilers ticked 3",
-                 "roots ['1'] do not hold their drawn faults"),
+                 ["skipped members ['root 1']", unheld(1)]),
                 ("root 2: credit pass; reconcilers ticked 4; reconciler faults 1 reached 1", "root 2: credit pass; reconcilers ticked 4; reconciler faults 1 reached 0",
-                 "roots ['2'] do not hold their drawn faults"),
+                 [unheld(2)]),
                 ("root 2: credit pass; reconcilers ticked 4; reconciler faults 1 reached 1", "root 2: credit pass; reconcilers ticked 4; reconciler faults 17 reached 17",
-                 "roots ['2'] do not hold their drawn faults"),
+                 [unheld(2), closed(2, [2], 2, [18])]),
                 ("reconciler faults 2, each reaching", "reconciler faults 3, each reaching",
-                 "the closing line names 2 runs and totals [3], the root lines 2 and [2]"),
+                 [closed(2, [3], 2, [2])]),
                 ("cycles-reconcilers: 2 runs", "cycles-reconcilers: 3 runs",
-                 "the closing line names 3 runs and totals [2], the root lines 2 and [2]"),
+                 [unwitnessed("fleet-cycles-reconcilers"), closed(3, [2], 2, [2])]),
             ),
         }
         for name in sets:
             lines = ROW_LINES[name]
             others = [line for row in rows if row["id"] != name for line in ROW_LINES[row["id"]]]
-            for old, new, reason in edits[name]:
+            for old, new, reasons in edits[name]:
                 with self.subTest(row=name, edit=new):
                     edited = [line.replace(old, new) for line in lines]
                     self.assertNotEqual(edited, lines)
                     code, report, blocked = self.blocked_in_row("long-run", name, others, edited)
-                    self.assertEqual(code, 4, report)
-                    self.assertEqual(list(blocked), [name], report)
-                    self.assertIn(reason, blocked[name], report)
+                    self.assertEqual((code, blocked), (4, {name: reasons}), report)
             closing = lines[-1]
             prefix = closing.split(": ")[0] + ": " + closing.split(": ")[1]
             with self.subTest(row=name, edit="a closing line outside the form"):
@@ -2580,6 +2618,11 @@ class SelectTests(unittest.TestCase):
             ("control-plane outages past two a run, the rounds summed as before",
              [line.replace("host-restart 10", "host-restart 1") for line in edited("control-plane-outage 8", "control-plane-outage 17")],
              ["the composed kinds ['control-plane-outage'] count more rounds than the 8 runs draw at most"]),
+            # Neither count of the repeated name is past the cap of 8, so no one item of the line shows the ten rounds.
+            ("a capped kind named twice, each count within the cap and the rounds summed as before",
+             [line.replace("host-restart 10", "host-restart 8").replace("volume-loss-released 1", "volume-loss-released 1, zone-loss 5")
+              for line in edited("zone-loss 8", "zone-loss 5")],
+             [composed, "the composed kinds ['zone-loss'] count more rounds than the 8 runs draw at most"]),
             ("an untouched total that disagrees with its lines", edited("passed in 1 runs", "passed in 2 runs"), [counted(8, 2, 8, 1)]),
             ("a kind never drawn", edited("zone-loss 8", "zone-loss 0"), [composed, "the composed kinds count 120 rounds, 8 runs of 16 rounds"]),
             ("composed kinds that miss a round", edited("host-restart 10", "host-restart 9"),
