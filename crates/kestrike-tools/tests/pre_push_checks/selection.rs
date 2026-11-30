@@ -235,7 +235,7 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     let (repository, _) = fixture("no-base-held");
     let base = contract(&repository);
     let full = repository.commit(&[
-        ("scripts/test-gameday-judge.py", STUB),
+        ("crates/kestrike-tools/tests/gameday_judge.rs", ""),
         (
             "crates/kestrike-tools/tests/host_stop_controller/mod.rs",
             "",
@@ -365,9 +365,9 @@ fn a_game_day_judge_input_runs_its_self_test_only_at_a_tip_that_holds_it() {
         return plan_row();
     }
     let (repository, base) = fixture("gameday");
-    let input = "verification/readiness/failover.json";
+    let input = "scripts/fis-profiles.json";
     let unheld = repository.commit(&[(input, "{}\n")]);
-    let held = repository.commit(&[("scripts/test-gameday-judge.py", STUB)]);
+    let held = repository.commit(&[("crates/kestrike-tools/tests/gameday_judge.rs", "")]);
     let head = repository.commit(&[(input, "{\"x\": 1}\n")]);
     assert_plan(
         &repository,
