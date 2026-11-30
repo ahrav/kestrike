@@ -58,22 +58,41 @@ pub(crate) fn unit_name(base: &Base, ordinal: u64) -> String {
     format!("{}{ordinal}", prefix(base))
 }
 
+fn cycle_unit<'n>(name: &'n str, prefix: &str) -> Option<&'n str> {
+    let unit = name.strip_suffix(".service")?;
+    let ordinal = unit.strip_prefix(prefix)?;
+    let canonical = ordinal
+        .parse::<u64>()
+        .is_ok_and(|number| number > 0 && number.to_string() == ordinal);
+    canonical.then_some(unit)
+}
+
 pub(crate) fn live_units(listing: &str, prefix: &str) -> Vec<Live> {
     let live = |line: &str| {
         let mut columns = line.split_whitespace();
-        let unit = columns.next()?.strip_suffix(".service")?;
-        let ordinal = unit.strip_prefix(prefix)?;
-        let canonical = ordinal
-            .parse::<u64>()
-            .is_ok_and(|number| number > 0 && number.to_string() == ordinal);
+        let unit = cycle_unit(columns.next()?, prefix)?;
         let state = columns.nth(1);
         let ended = state.is_some_and(|state| ENDED.contains(&state));
-        (canonical && !ended).then(|| Live {
+        (!ended).then(|| Live {
             unit: unit.to_owned(),
             state: state.map(str::to_owned),
         })
     };
     listing.lines().filter_map(live).collect()
+}
+
+/// A unit with a queued job counts as live whatever its state, since a queued start job can still launch the
+/// owner; `stop` on that unit cancels the job.
+pub(crate) fn queued_units(jobs: &str, prefix: &str) -> Vec<Live> {
+    let queued = |line: &str| {
+        let columns: Vec<&str> = line.split_whitespace().collect();
+        let unit = cycle_unit(columns.get(1)?, prefix)?;
+        Some(Live {
+            unit: unit.to_owned(),
+            state: Some(format!("{} job", columns[2..].join(" "))),
+        })
+    };
+    jobs.lines().filter_map(queued).collect()
 }
 
 pub(crate) fn list_words(prefix: &str) -> Vec<String> {
@@ -86,6 +105,13 @@ pub(crate) fn list_words(prefix: &str) -> Vec<String> {
         "--type=service",
         "--",
     ];
+    let mut words: Vec<String> = words.map(str::to_owned).to_vec();
+    words.push(format!("{prefix}*"));
+    words
+}
+
+pub(crate) fn jobs_words(prefix: &str) -> Vec<String> {
+    let words = ["list-jobs", "--plain", "--no-legend", "--full", "--"];
     let mut words: Vec<String> = words.map(str::to_owned).to_vec();
     words.push(format!("{prefix}*"));
     words
@@ -201,10 +227,20 @@ impl<C: FnMut() -> Option<u64>> Systemd<C> {
 
 impl<C: FnMut() -> Option<u64>> Units for Systemd<C> {
     fn active(&mut self, prefix: &str) -> Result<Vec<Live>, String> {
-        match self.ran("systemctl", &list_words(prefix), true)? {
-            (status, listing) if status.success() => Ok(live_units(&listing, prefix)),
-            (status, _) => Err(format!("systemctl list-units: {status}")),
+        let mut live = match self.ran("systemctl", &list_words(prefix), true)? {
+            (status, listing) if status.success() => live_units(&listing, prefix),
+            (status, _) => return Err(format!("systemctl list-units: {status}")),
+        };
+        let queued = match self.ran("systemctl", &jobs_words(prefix), true)? {
+            (status, jobs) if status.success() => queued_units(&jobs, prefix),
+            (status, _) => return Err(format!("systemctl list-jobs: {status}")),
+        };
+        for job in queued {
+            if !live.iter().any(|unit| unit.unit == job.unit) {
+                live.push(job);
+            }
         }
+        Ok(live)
     }
 
     fn stop(&mut self, unit: &str) -> Result<Stopped, String> {

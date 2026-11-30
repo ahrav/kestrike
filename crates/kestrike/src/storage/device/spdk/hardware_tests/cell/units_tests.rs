@@ -9,8 +9,8 @@ use super::owner::{OpenRecord, Opened};
 use super::owner_tests::Scratch;
 use super::state;
 use super::units::{
-    Live, OWNER_CASE, Stopped, Units, awaited, ended, list_words, live_units, named, run_words,
-    stop_exit, stop_words, unit_name,
+    Live, OWNER_CASE, Stopped, Units, awaited, ended, jobs_words, list_words, live_units, named,
+    queued_units, run_words, stop_exit, stop_words, unit_name,
 };
 
 #[derive(Default)]
@@ -371,6 +371,26 @@ other-4-1.service loaded active running other
             "--type=service",
             "--",
             "-dash-1-4-*",
+        ]
+    );
+    let jobs = "\
+392338 made-run-1-4-3.service start waiting
+392339 made-run-1-4-07.service start waiting
+392340 other-4-1.service start running
+";
+    assert_eq!(
+        queued_units(jobs, "made-run-1-4-"),
+        [live("made-run-1-4-3", Some("start waiting job"))]
+    );
+    assert_eq!(
+        jobs_words("-dash-1-4-"),
+        [
+            "list-jobs",
+            "--plain",
+            "--no-legend",
+            "--full",
+            "--",
+            "-dash-1-4-*"
         ]
     );
     assert_eq!(
