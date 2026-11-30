@@ -25,6 +25,9 @@
 //!   refusal; an accepting mechanism reads its [`Mechanism`] code. A new
 //!   mechanism is a change of the table alone, and the record keeps its
 //!   shape.
+//! - On `nvme` and `hdd`, S2 requires a derived unit of at least
+//!   [`UNIT_BYTES`] bytes. For a smaller derived unit, S2 records
+//!   [`SupplyRefusal::NoMechanism`].
 //! - On a kind whose S1 or S2 has a mechanism, both slots take their
 //!   verdicts from one call of [`PersistenceProfile::derive`] over the facts
 //!   the volume later reads.
@@ -35,6 +38,7 @@
 use super::identify::{AttachFacts, IdentifyFacts, IdentifyMalformed};
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
 use crate::bind::DeviceKind;
+use crate::storage::recovery::UNIT_BYTES;
 
 /// The four supplies, in the order S1 to S4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,7 +83,8 @@ pub enum Mechanism {
 /// Why a supply is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SupplyRefusal {
-    /// The kind has no mechanism for the supply in this build.
+    /// [`mechanism`] returns `None` for the kind and supply, or S2's derived
+    /// unit is smaller than `atomic_floor(kind)` bytes.
     NoMechanism,
     /// The persistence profile's derivation refused.
     Derive(DeriveRefusal),
@@ -185,12 +190,26 @@ const fn mechanisms(kind: DeviceKind) -> [Option<Mechanism>; 4] {
             Some(Mechanism::NvmeReservations),
             Some(Mechanism::ControlPlaneListing),
         ],
-        DeviceKind::Nvme | DeviceKind::Hdd => [None; 4],
+        DeviceKind::Nvme | DeviceKind::Hdd => [
+            Some(Mechanism::CompletionWithoutVolatileCache),
+            Some(Mechanism::IdentifyAtomicUnit),
+            None,
+            None,
+        ],
     }
 }
 
 pub fn mechanism(kind: DeviceKind, supply: Supply) -> Option<Mechanism> {
     mechanisms(kind)[supply.index()]
+}
+
+/// S2 accepts a derived unit of at least this many bytes: [`UNIT_BYTES`] on
+/// `nvme` and `hdd`, and zero on `ebs`, so every unit `ebs` derives meets it.
+const fn atomic_floor(kind: DeviceKind) -> u64 {
+    match kind {
+        DeviceKind::Ebs => 0,
+        DeviceKind::Nvme | DeviceKind::Hdd => UNIT_BYTES,
+    }
 }
 
 fn observe<T>(
@@ -241,9 +260,19 @@ impl DeviceAcceptance {
         facts: &AttachFacts,
         share_fits: bool,
     ) -> Self {
+        let derives =
+            row[Supply::Durable.index()].is_some() || row[Supply::Atomic.index()].is_some();
+        let derived = derives.then(|| PersistenceProfile::derive(facts));
+        let mut row = row;
+        if let Some(Ok(profile)) = &derived
+            && profile
+                .unit()
+                .saturating_mul(u64::from(profile.sector_size()))
+                < atomic_floor(kind)
+        {
+            row[Supply::Atomic.index()] = None;
+        }
         let has = |supply: Supply| row[supply.index()];
-        let derived = (has(Supply::Durable).is_some() || has(Supply::Atomic).is_some())
-            .then(|| PersistenceProfile::derive(facts));
         let verdict = |supply, refusal: Option<DeriveRefusal>| match (has(supply), refusal) {
             (None, _) => SupplyVerdict::Refused(SupplyRefusal::NoMechanism),
             (Some(_), Some(refusal)) => SupplyVerdict::Refused(SupplyRefusal::Derive(refusal)),

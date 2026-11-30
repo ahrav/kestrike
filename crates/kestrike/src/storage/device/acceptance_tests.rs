@@ -5,7 +5,7 @@ use super::acceptance::{
 use std::mem::offset_of;
 
 use super::identify::{AttachFacts, IdentifyMalformed, IdentifyRaw, IdentifySnapshot};
-use super::identify_fixture::{EBS, Fields, SERIAL, facts};
+use super::identify_fixture::{EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, SERIAL, facts};
 use super::profile::{AtomicsRefusal, DeriveRefusal, ProfileRefusal, UnitSource};
 use crate::bind::DeviceKind;
 
@@ -36,13 +36,28 @@ fn form(kind: DeviceKind, fields: Fields) -> DeviceAcceptance {
 }
 
 const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMechanism);
+const ACCEPTED_S1: SupplyVerdict =
+    SupplyVerdict::Accepted(Mechanism::CompletionWithoutVolatileCache);
+const ACCEPTED_S2: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::IdentifyAtomicUnit);
 
 #[test]
-fn no_mechanism_is_every_verdict_of_nvme_and_hdd_and_none_of_ebs() {
+fn no_mechanism_is_s3_and_s4_of_nvme_and_hdd_and_no_verdict_of_ebs() {
     for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
-        assert_eq!(SUPPLIES.map(|supply| mechanism(kind, supply)), [None; 4]);
+        assert_eq!(
+            SUPPLIES.map(|supply| mechanism(kind, supply)),
+            [
+                Some(Mechanism::CompletionWithoutVolatileCache),
+                Some(Mechanism::IdentifyAtomicUnit),
+                None,
+                None,
+            ]
+        );
         let record = form(kind, EBS);
-        assert_eq!(record.verdicts(), [NO_MECHANISM; 4], "{kind}");
+        assert_eq!(
+            record.verdicts(),
+            [ACCEPTED_S1, ACCEPTED_S2, NO_MECHANISM, NO_MECHANISM],
+            "{kind}"
+        );
         assert!(record.unsupplied(), "{kind}");
     }
     let record = form(DeviceKind::Ebs, EBS);
@@ -223,7 +238,9 @@ fn every_kind_reads_s1_to_s3_from_the_pages_and_judges_each_supply_by_its_mechan
                 SupplyVerdict::Accepted(Mechanism::NvmeReservations),
                 SupplyVerdict::Accepted(Mechanism::ControlPlaneListing),
             ],
-            DeviceKind::Nvme | DeviceKind::Hdd => [NO_MECHANISM; 4],
+            DeviceKind::Nvme | DeviceKind::Hdd => {
+                [ineligible, ineligible, NO_MECHANISM, NO_MECHANISM]
+            }
         };
         assert_eq!(record.verdicts(), expected, "{kind}");
     }
@@ -352,4 +369,132 @@ fn an_undecodable_snapshot_reads_undecodable_on_s1_to_s3_with_its_malformation()
             SupplyVerdict::Accepted(Mechanism::ControlPlaneListing),
         ]
     );
+}
+
+/// On `nvme` and `hdd` a derived unit below 4096 bytes reads `NoMechanism`
+/// on S2; `ebs` accepts S2 for the same units, and a record of a local kind
+/// stays unsupplied.
+#[test]
+fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_by_one_derivation_and_a_4096_byte_floor() {
+    let derive = |refusal| SupplyVerdict::Refused(SupplyRefusal::Derive(refusal));
+    let cached = derive(DeriveRefusal::Ineligible(
+        ProfileRefusal::VolatileWriteCache,
+    ));
+    let mut mismatched = facts(NVME_CD01);
+    mismatched.identity.serial = "AWS0000000000000000F".to_owned();
+    let disagreeing = derive(DeriveRefusal::Atomics(AtomicsRefusal::UnitsDisagree {
+        standard: 32,
+        vendor: 16,
+    }));
+    let malformed = derive(DeriveRefusal::Ineligible(ProfileRefusal::Malformed(
+        IdentifyMalformed::SectorSize(8),
+    )));
+    let cases = [
+        (
+            "hdd 8061: 16 KiB",
+            facts(HDD_8061),
+            Some((32, UnitSource::Both)),
+            [ACCEPTED_S1, ACCEPTED_S2],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "eight blocks: 4 KiB",
+            facts(Fields {
+                awupf: 7,
+                ..NVME_CD01
+            }),
+            Some((8, UnitSource::Standard)),
+            [ACCEPTED_S1, ACCEPTED_S2],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "one 4096-byte block",
+            facts(Fields {
+                lbads: 12,
+                ..NVME_CD01
+            }),
+            Some((1, UnitSource::OneBlock)),
+            [ACCEPTED_S1, ACCEPTED_S2],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "nvme cd01: one 512-byte block",
+            facts(NVME_CD01),
+            Some((1, UnitSource::OneBlock)),
+            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "four blocks: 2 KiB",
+            facts(Fields {
+                awupf: 3,
+                ..NVME_CD01
+            }),
+            Some((4, UnitSource::Standard)),
+            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "hdd cd02: a write cache",
+            facts(HDD_CD02),
+            None,
+            [cached, cached],
+            [cached, cached],
+        ),
+        (
+            "mismatched serial",
+            mismatched,
+            None,
+            [derive(DeriveRefusal::Ineligible(ProfileRefusal::Mismatch)); 2],
+            [derive(DeriveRefusal::Ineligible(ProfileRefusal::Mismatch)); 2],
+        ),
+        (
+            "another vendor unit",
+            facts(Fields {
+                vendor: Some((15, 7, 31)),
+                ..HDD_8061
+            }),
+            None,
+            [ACCEPTED_S1, disagreeing],
+            [ACCEPTED_S1, disagreeing],
+        ),
+    ];
+    for (name, facts, unit, local, ebs) in cases {
+        for kind in KINDS {
+            let record = DeviceAcceptance::form(kind, identity(&facts), &facts, true);
+            let expected = match kind {
+                DeviceKind::Ebs => [
+                    ebs[0],
+                    ebs[1],
+                    SupplyVerdict::Accepted(Mechanism::NvmeReservations),
+                    SupplyVerdict::Accepted(Mechanism::ControlPlaneListing),
+                ],
+                DeviceKind::Nvme | DeviceKind::Hdd => {
+                    [local[0], local[1], NO_MECHANISM, NO_MECHANISM]
+                }
+            };
+            assert_eq!(record.verdicts(), expected, "{name} on {kind}");
+            assert_eq!(
+                record.unsupplied(),
+                kind != DeviceKind::Ebs,
+                "{name} on {kind}"
+            );
+            let Observation::Read(atomic) = *record.atomic().reading() else {
+                panic!("{name}: the pages decode");
+            };
+            assert_eq!(atomic.unit, unit, "{name} on {kind}");
+        }
+    }
+    let undecodable = facts(Fields {
+        lbads: 8,
+        ..NVME_CD01
+    });
+    for kind in KINDS {
+        let record = DeviceAcceptance::form(kind, identity(&undecodable), &undecodable, true);
+        assert_eq!(
+            record.verdicts()[..2],
+            [malformed, malformed],
+            "malformed on {kind}"
+        );
+    }
 }

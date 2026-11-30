@@ -9,7 +9,9 @@ use super::super::acceptance::{
 };
 use super::super::disk::{Disk, QuiesceStatus};
 use super::super::identify::IdentifyRaw;
-use super::super::identify_fixture::{EBS, Fields, facts_sized};
+use super::super::identify_fixture::{
+    EBS, Fields, HDD_8061, HDD_CD02, INSTANCE_MODEL, NVME_CD01, facts_sized,
+};
 use super::super::identify_tests::{SERIAL, controller, namespace};
 use super::super::profile::{DeriveRefusal, ProfileRefusal, UnitSource, completion_is_durable};
 use super::checks::{IdentityPart, recorded_identity};
@@ -79,30 +81,19 @@ pub(super) fn own() -> crate::failover::evidence::Pair {
     }
 }
 
-const INSTANCE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
-
-/// The serial an operator states for an instance storage device.
-const STATED: &str = "AWS1F2E3D4C5B6A7980";
-
-/// `Recorded` represents one controller in the identity table; `ctratt` sets CTRATT bit 0 and `reservations` ONCS
-/// bit 5.
+/// `Recorded` represents one controller in the identity table, with the Identify fields its pages carry.
 #[derive(Clone, Copy)]
 struct Recorded {
     kind: DeviceKind,
     pci: (u16, u16),
     serial: &'static str,
     fields: Fields,
-    ctratt: bool,
-    reservations: bool,
 }
 
-const INSTANCE: Fields = Fields {
-    model: INSTANCE_MODEL,
-    vwc: 0,
-    nsfeat: 0,
-    nawupf: 0,
-    nabspf: 0,
-    vendor: None,
+/// This EBS fixture advertises extended host ID and reservation support.
+const RESERVING_EBS: Fields = Fields {
+    ctratt: 1,
+    oncs: 1 << 5,
     ..EBS
 };
 
@@ -111,33 +102,25 @@ const RECORDED: [Recorded; 4] = [
         kind: DeviceKind::Ebs,
         pci: (0x1d0f, 0x8061),
         serial: SERIAL,
-        fields: EBS,
-        ctratt: true,
-        reservations: true,
+        fields: RESERVING_EBS,
     },
     Recorded {
         kind: DeviceKind::Nvme,
         pci: (0x1d0f, 0xcd01),
-        serial: STATED,
-        fields: INSTANCE,
-        ctratt: false,
-        reservations: false,
+        serial: NVME_CD01.serial,
+        fields: NVME_CD01,
     },
     Recorded {
         kind: DeviceKind::Hdd,
         pci: (0x1d0f, 0xcd02),
-        serial: STATED,
-        fields: Fields { vwc: 1, ..INSTANCE },
-        ctratt: false,
-        reservations: false,
+        serial: HDD_CD02.serial,
+        fields: HDD_CD02,
     },
     Recorded {
         kind: DeviceKind::Hdd,
         pci: (0x1d0f, 0x8061),
-        serial: SERIAL,
-        fields: EBS,
-        ctratt: true,
-        reservations: true,
+        serial: HDD_8061.serial,
+        fields: HDD_8061,
     },
 ];
 
@@ -164,7 +147,7 @@ fn script_recorded(bdf: &str, live: &Recorded, sectors: u64) {
     let namespace = *pages.identify.raw().namespace();
     // SAFETY: both bindings are plain integer, array, bitfield and union fields of exactly `IDENTIFY_LEN` bytes, so
     // every byte pattern is a valid value, and the reads are unaligned.
-    let (mut controller, namespace) = unsafe {
+    let (controller, namespace) = unsafe {
         (
             Box::new(
                 controller
@@ -180,12 +163,6 @@ fn script_recorded(bdf: &str, live: &Recorded, sectors: u64) {
             ),
         )
     };
-    controller.ctratt = spdk_sys::spdk_nvme_cdata_ctratt {
-        raw: u32::from(live.ctratt),
-    };
-    let mut oncs = controller.oncs;
-    oncs.set_reservations(u16::from(live.reservations));
-    controller.oncs = oncs;
     SCRIPT.with_borrow_mut(|script| {
         script.controller = Some(controller);
         script.namespace_data = Some(namespace);
@@ -753,8 +730,8 @@ fn readings(
             unit,
         },
         OwnershipReading {
-            extended_host_id: recorded.ctratt,
-            reservations: recorded.reservations,
+            extended_host_id: recorded.fields.ctratt & 1 == 1,
+            reservations: recorded.fields.oncs >> 5 & 1 == 1,
             share_fits,
         },
     )
@@ -774,8 +751,36 @@ fn holds(
 
 const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMechanism);
 
+/// For local rows, `local_record` returns the unit and S1 to S4 verdicts
+/// that `SpdkAttachError::Unsupplied` carries. The one-block unit of `nvme`
+/// on `cd01` is below S2's bound, and `hdd` on `cd02` reports a volatile
+/// write cache.
+fn local_record(index: usize) -> (Option<(u64, UnitSource)>, [SupplyVerdict; 4]) {
+    let durable = SupplyVerdict::Accepted(Mechanism::CompletionWithoutVolatileCache);
+    let cached = SupplyVerdict::Refused(SupplyRefusal::Derive(DeriveRefusal::Ineligible(
+        ProfileRefusal::VolatileWriteCache,
+    )));
+    match index {
+        1 => (
+            Some((1, UnitSource::OneBlock)),
+            [durable, NO_MECHANISM, NO_MECHANISM, NO_MECHANISM],
+        ),
+        2 => (None, [cached, cached, NO_MECHANISM, NO_MECHANISM]),
+        3 => (
+            Some((32, UnitSource::Both)),
+            [
+                durable,
+                SupplyVerdict::Accepted(Mechanism::IdentifyAtomicUnit),
+                NO_MECHANISM,
+                NO_MECHANISM,
+            ],
+        ),
+        _ => panic!("RECORDED[{index}] is no local row"),
+    }
+}
+
 fn unsupplied_record() -> DeviceAcceptance {
-    let facts = super::super::identify_fixture::facts(INSTANCE);
+    let facts = super::super::identify_fixture::facts(NVME_CD01);
     let identity =
         recorded_identity(&RECORDED[1].binding("0000:ab:1c.0", facts.identity.capacity)).unwrap();
     DeviceAcceptance::form(DeviceKind::Nvme, identity, &facts, true)
@@ -826,9 +831,10 @@ fn unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_an
         };
         let unsupplied = match &refused {
             Err(SpdkAttachError::Unsupplied(record)) => {
+                let (unit, verdicts) = local_record(index);
                 record.kind() == recorded.kind
                     && *record.identity() == identity
-                    && holds(record, readings(recorded, None, true), [NO_MECHANISM; 4])
+                    && holds(record, readings(recorded, unit, true), verdicts)
             }
             _ => false,
         };
@@ -884,7 +890,7 @@ fn a_record_without_a_table_row_or_against_the_volume_id_serial_rule_is_refused_
         (
             "ebs-stated",
             Recorded {
-                serial: STATED,
+                serial: NVME_CD01.serial,
                 ..ebs
             },
             IdentityPart::SerialRule,
@@ -1008,7 +1014,10 @@ fn an_ebs_attach_over_the_ebs_fixture_accepts_every_supply_in_the_baseline_call_
 fn an_ebs_write_cache_refuses_s1_and_s2_as_derive_and_leaves_the_driver_attached() {
     let bdf = "scripted:ebs-write-cache";
     let cached = Recorded {
-        fields: Fields { vwc: 1, ..EBS },
+        fields: Fields {
+            vwc: 1,
+            ..RESERVING_EBS
+        },
         ..RECORDED[0]
     };
     SCRIPT.take();
@@ -1099,8 +1108,8 @@ fn a_refusal_ahead_of_the_record_keeps_its_error_and_s3_checks_only_read_on_nvme
             .err();
             let expected = match &refused {
                 Some(SpdkAttachError::Unsupplied(record)) => {
-                    error.is_none()
-                        && holds(record, readings(recorded, None, false), [NO_MECHANISM; 4])
+                    let (unit, verdicts) = local_record(index);
+                    error.is_none() && holds(record, readings(recorded, unit, false), verdicts)
                 }
                 other => *other == error,
             };
@@ -1414,8 +1423,11 @@ fn the_s3_reading_holds_ctratt_bit_0_and_oncs_bit_5_apart_on_nvme() {
     for (ctratt, reservations) in [(true, false), (false, true)] {
         let bdf = format!("scripted:s3-apart-{ctratt}-{reservations}");
         let live = Recorded {
-            ctratt,
-            reservations,
+            fields: Fields {
+                ctratt: u32::from(ctratt),
+                oncs: NVME_CD01.oncs | u16::from(reservations) << 5,
+                ..NVME_CD01
+            },
             ..RECORDED[1]
         };
         SCRIPT.take();

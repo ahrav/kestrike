@@ -1,7 +1,10 @@
-//! Identify pages built by hand for EBS-like devices: each fixture writes
-//! the fields it names at their NVMe and EBS byte offsets, plus a fixed
-//! serial, firmware, version and MDTS and the size `facts_sized` takes, and
-//! zeroes every other byte.
+//! Identify pages built by hand: each fixture writes the fields it names at
+//! their NVMe and EBS byte offsets, plus a fixed firmware, version and the
+//! size `facts_sized` takes, and zeroes every other byte.
+//!
+//! [`NVME_CD01`], [`HDD_CD02`] and [`HDD_8061`] use decoded Identify values
+//! from their respective device captures. The instance storage fixtures use
+//! synthetic serials.
 
 use super::identify::{
     AttachFacts, AttachedIdentity, IDENTIFY_LEN, IdentifyRaw, IdentifySnapshot, TransferLimits,
@@ -9,14 +12,23 @@ use super::identify::{
 
 pub(crate) const SERIAL: &str = "vol0123456789abcdef0";
 const EBS_MODEL: &str = "Amazon Elastic Block Store";
+pub(crate) const INSTANCE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
 /// 64 GiB of 512-byte blocks.
 pub(crate) const SECTORS: u64 = 1 << 27;
 
-/// The Identify fields a fixture sets beside its fixed serial, firmware, version and MDTS and its size.
+/// The Identify fields a fixture sets beside its fixed firmware and version and its size.
 #[derive(Clone, Copy)]
 pub(crate) struct Fields {
     pub(crate) vid: u16,
+    /// The controller serial at controller bytes 4 to 23, and the attached identity's serial.
+    pub(crate) serial: &'static str,
     pub(crate) model: &'static str,
+    /// MDTS, at controller byte 77.
+    pub(crate) mdts: u8,
+    /// CTRATT, at controller bytes 96 to 99.
+    pub(crate) ctratt: u32,
+    /// ONCS, at controller bytes 520 and 521.
+    pub(crate) oncs: u16,
     pub(crate) vwc: u8,
     pub(crate) awupf: u16,
     pub(crate) nsfeat: u8,
@@ -34,7 +46,81 @@ pub(crate) struct Fields {
 /// blocks, no stripe and 256 KiB commands.
 pub(crate) const EBS: Fields = Fields {
     vid: 0x1d0f,
+    serial: SERIAL,
     model: EBS_MODEL,
+    mdts: 6,
+    ctratt: 0,
+    oncs: 0,
+    vwc: 0,
+    awupf: 0,
+    nsfeat: 0x12,
+    lbads: 9,
+    nawupf: 31,
+    nabo: 0,
+    nabspf: 31,
+    vendor: Some((31, 7, 31)),
+    limits: TransferLimits {
+        namespace_max: 262_144,
+        boundary: 0,
+        command: 262_144,
+    },
+};
+
+/// The `nvme` device at PCI ID `1d0f:cd01`.
+pub(crate) const NVME_CD01: Fields = Fields {
+    vid: 0x1d0f,
+    serial: "AWS1F2E3D4C5B6A79801",
+    model: INSTANCE_MODEL,
+    mdts: 5,
+    ctratt: 0,
+    oncs: 0x4,
+    vwc: 0,
+    awupf: 0,
+    nsfeat: 0,
+    lbads: 9,
+    nawupf: 0,
+    nabo: 0,
+    nabspf: 0,
+    vendor: None,
+    limits: TransferLimits {
+        namespace_max: 131_072,
+        boundary: 0,
+        command: 131_072,
+    },
+};
+
+/// The `hdd` device at PCI ID `1d0f:cd02`.
+pub(crate) const HDD_CD02: Fields = Fields {
+    vid: 0x1d0f,
+    serial: "AWS1F2E3D4C5B6A79802",
+    model: INSTANCE_MODEL,
+    mdts: 9,
+    ctratt: 0,
+    oncs: 0,
+    vwc: 1,
+    awupf: 0,
+    nsfeat: 0,
+    lbads: 9,
+    nawupf: 0,
+    nabo: 0,
+    nabspf: 0,
+    vendor: None,
+    limits: TransferLimits {
+        namespace_max: 2_097_152,
+        boundary: 0,
+        command: 2_097_152,
+    },
+};
+
+/// The `hdd` device at PCI ID `1d0f:8061`, an EBS volume. The fixture
+/// assumes [`EBS`]'s vendor unit triple, so NTWPU equals NAWUPF.
+pub(crate) const HDD_8061: Fields = Fields {
+    vid: 0x1d0f,
+    serial: SERIAL,
+    model: EBS_MODEL,
+    mdts: 6,
+    ctratt: 0,
+    oncs: 0,
     vwc: 0,
     awupf: 0,
     nsfeat: 0x12,
@@ -70,11 +156,13 @@ pub(crate) fn facts(fields: Fields) -> AttachFacts {
 pub(crate) fn facts_sized(fields: Fields, sectors: u64) -> AttachFacts {
     let mut c = Box::new([0u8; IDENTIFY_LEN]);
     put(&mut c, 0, &fields.vid.to_le_bytes());
-    put(&mut c, 4, &padded(SERIAL, 20));
+    put(&mut c, 4, &padded(fields.serial, 20));
     put(&mut c, 24, &padded(fields.model, 40));
     put(&mut c, 64, &padded("2.0", 8));
     put(&mut c, 80, &0x0001_0400u32.to_le_bytes());
-    c[77] = 6;
+    c[77] = fields.mdts;
+    put(&mut c, 96, &fields.ctratt.to_le_bytes());
+    put(&mut c, 520, &fields.oncs.to_le_bytes());
     c[525] = fields.vwc;
     put(&mut c, 528, &fields.awupf.to_le_bytes());
     let sector_size = 1u32 << fields.lbads;
@@ -94,7 +182,7 @@ pub(crate) fn facts_sized(fields: Fields, sectors: u64) -> AttachFacts {
     }
     AttachFacts {
         identity: AttachedIdentity {
-            serial: SERIAL.to_owned(),
+            serial: fields.serial.to_owned(),
             nsid: 1,
             sector_size,
             capacity: sectors * u64::from(sector_size),
