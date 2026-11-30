@@ -21,8 +21,6 @@ fn strings(value: &Value) -> Vec<String> {
     }
 }
 
-/// With the run's tag and token written as the fixture's, the creation carries the script's document
-/// and the creation and the start carry the script's words, byte for byte, for each profile.
 #[test]
 fn the_template_document_and_the_requests_for_a_fixed_tag_and_token_are_the_scripts() {
     let path = tree().join("crates/kestrike-tools/tests/fis_controller/requests.jsonl");

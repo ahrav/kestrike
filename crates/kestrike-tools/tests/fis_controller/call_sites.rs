@@ -895,9 +895,9 @@ fn escapes(sources: &[Source]) -> Vec<String> {
             if (has("std") || has("libc")) && has("as") {
                 found.push(format!("{}: a use item renames", source.path));
             }
-            let takes = held.iter().any(|token| {
-                punct(Some(token), '*') || name(Some(token)).is_some_and(barred)
-            });
+            let takes = held
+                .iter()
+                .any(|token| punct(Some(token), '*') || name(Some(token)).is_some_and(barred));
             if has("libc") && takes {
                 found.push(format!("{}: a use item takes from libc", source.path));
             }
@@ -1005,7 +1005,10 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
     );
     for second in ["#[path = \"x_tests.rs\"]\nmod again;\n", "mod x_tests;\n"] {
         assert!(
-            !test_only(&declared(&format!("{gated}\n\n{second}")), "src/a/x_tests.rs"),
+            !test_only(
+                &declared(&format!("{gated}\n\n{second}")),
+                "src/a/x_tests.rs"
+            ),
             "{second} declares the file outside tests"
         );
     }

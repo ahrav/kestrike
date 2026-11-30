@@ -202,8 +202,7 @@ fn unheld<T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
 }
 
 /// For each scenario, the run leaves the readings the fixture's harness set, and the watch leaves the
-/// script's receipt, marks, events and calls, byte for byte. A scenario whose run met the observer
-/// log's lock held is run again.
+/// receipt, marks, events and calls that the scenario's row of `fixed.jsonl` records, byte for byte.
 #[test]
 fn the_watch_records_the_script_s_marks_and_section_for_fixed_readings() {
     let fixture = include_str!("fixed.jsonl");

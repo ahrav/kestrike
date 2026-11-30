@@ -102,14 +102,13 @@ fn each_row_of_the_entry_s_own_rejections_is_rejected_input_with_no_call() {
         let (args, environ) = (row.arrange)(&fixture);
         let entered = enter(&args, &environ);
         crate::fis_support::entry_rejections::unlocked(&fixture);
-        let expected = row.entry.unwrap_or(row.out);
         assert_eq!(
             (
                 entered.code,
                 fixture.scratch.norm(&entered.out),
                 entered.err.as_str()
             ),
-            (Some(2), expected.to_owned(), ""),
+            (Some(2), row.out.to_owned(), ""),
             "{} (line {})",
             row.case,
             row.line
