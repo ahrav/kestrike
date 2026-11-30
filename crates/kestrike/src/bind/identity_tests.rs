@@ -6883,5 +6883,14 @@ fn the_mount_table_read_refuses_a_file_one_byte_past_its_bound() {
         .host
         .mount_table()
         .map_err(|error| error.to_string());
-    assert_eq!(refused, Err("the mount table is unreadable".to_owned()));
+    assert_eq!(
+        refused,
+        Err("the mount table exceeds 67108864 bytes".to_owned())
+    );
+    fs::remove_file(fixture.host.proc.join("self/mounts")).unwrap();
+    let absent = fixture
+        .host
+        .mount_table()
+        .map_err(|error| error.to_string());
+    assert_eq!(absent, Err("the mount table is unreadable".to_owned()));
 }

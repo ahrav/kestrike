@@ -327,12 +327,18 @@ impl Host {
     /// The UTF-8 text of `source` when it holds at most `limit` bytes. The read takes one byte beyond `limit` to tell
     /// an exact fit from a longer source, so a file that never ends costs `limit + 1` bytes.
     pub(crate) fn bounded(source: impl Read, limit: u64) -> Option<String> {
+        Self::fitting(source, limit).ok()?
+    }
+
+    /// `fitting` returns `Ok(None)` when the bounded read succeeds and yields more than `limit` bytes. I/O and UTF-8
+    /// errors propagate as `Err`.
+    pub(crate) fn fitting(source: impl Read, limit: u64) -> io::Result<Option<String>> {
         let mut text = String::new();
         source
             .take(limit.saturating_add(1))
-            .read_to_string(&mut text)
-            .ok()?;
-        (u64::try_from(text.len()).ok()? <= limit).then_some(text)
+            .read_to_string(&mut text)?;
+        let fits = u64::try_from(text.len()).is_ok_and(|len| len <= limit);
+        Ok(fits.then_some(text))
     }
 
     pub(crate) fn read_within(path: &Path, limit: u64) -> Option<String> {
