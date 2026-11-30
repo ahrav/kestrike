@@ -155,17 +155,10 @@ fn object(value: &Value) -> bool {
     matches!(value, Value::Object(_))
 }
 
+const CLOCKS: [&str; 2] = ["trusted", "untrusted"];
+
 fn host_shape(host: &Value) -> bool {
-    let Value::Object(host) = host else {
-        return false;
-    };
-    ["id", "instance", "cpu_family"]
-        .iter()
-        .all(|key| host.get(key).is_some_and(text))
-        && host
-            .get("clock")
-            .is_some_and(|clock| among(clock, &["trusted", "untrusted"]))
-        && matches!(host.get("reference"), Some(Value::Bool(_)))
+    matches!(host, Value::Object(host) if Host::of(host).is_ok())
 }
 
 fn cell_shape(cell: &Value) -> bool {
@@ -299,35 +292,32 @@ struct Host<'a> {
 }
 
 impl<'a> Host<'a> {
-    fn read(at: usize, host: &'a Value) -> Result<Self, Refusal> {
-        let off = |what: &str| {
-            Refusal::fault(text!(
-                "the campaign's host at index ",
-                at,
-                " holds no ",
-                what
-            ))
-        };
-        let Value::Object(members) = host else {
-            return Err(Refusal::fault(text!(
-                "the campaign's host at index ",
-                at,
-                " is no object"
-            )));
-        };
-        let named = |key: &str| match members.get(key) {
+    /// `of` returns the host that `members` holds, or the sentence for the first member that fails: a
+    /// member of another kind, in the order `id`, `instance`, `cpu_family`, `clock` and `reference`,
+    /// comes before an empty text or a clock other than `trusted` and `untrusted`.
+    fn of(members: &'a Object) -> Result<Self, &'static str> {
+        let named = |key: &str, off: &'static str| match members.get(key) {
             Some(Value::String(name)) => Ok(name),
-            _ => Err(off(&format!("text under {key}"))),
+            _ => Err(off),
         };
-        let (id, instance, cpu_family, clock) = (
-            named("id")?,
-            named("instance")?,
-            named("cpu_family")?,
-            named("clock")?,
-        );
+        let id = named("id", "holds no text under id")?;
+        let instance = named("instance", "holds no text under instance")?;
+        let cpu_family = named("cpu_family", "holds no text under cpu_family")?;
+        let clock = named("clock", "holds no text under clock")?;
         let Some(Value::Bool(reference)) = members.get("reference") else {
-            return Err(off("boolean under reference"));
+            return Err("holds no boolean under reference");
         };
+        let empty = [
+            (id, "holds an empty text under id"),
+            (instance, "holds an empty text under instance"),
+            (cpu_family, "holds an empty text under cpu_family"),
+        ];
+        if let Some((_, off)) = empty.into_iter().find(|(name, _)| name.is_empty()) {
+            return Err(off);
+        }
+        if !CLOCKS.iter().any(|word| *clock == *word) {
+            return Err("holds a text under clock other than trusted and untrusted");
+        }
         Ok(Self {
             id,
             instance,
@@ -336,6 +326,15 @@ impl<'a> Host<'a> {
             reference: *reference,
             members,
         })
+    }
+
+    fn read(at: usize, host: &'a Value) -> Result<Self, Refusal> {
+        let off =
+            |what: &str| Refusal::fault(text!("the campaign's host at index ", at, " ", what));
+        let Value::Object(members) = host else {
+            return Err(off("is no object"));
+        };
+        Self::of(members).map_err(off)
     }
 }
 
@@ -361,7 +360,8 @@ struct Entry<'h, 'a> {
 /// # Errors
 ///
 /// `admit_hosts` returns a fault before reading any file if a host is no object, lacks a text under
-/// `id`, `instance`, `cpu_family` or `clock`, or lacks a boolean under `reference`. It also returns
+/// `id`, `instance`, `cpu_family` or `clock`, lacks a boolean under `reference`, holds an empty `id`,
+/// `instance` or `cpu_family`, or holds a `clock` other than `trusted` and `untrusted`. It also returns
 /// the fault of an outcome file's read.
 pub fn admit_hosts(hosts: &[Value], family: &Value) -> Result<Object, Refusal> {
     let hosts = hosts
