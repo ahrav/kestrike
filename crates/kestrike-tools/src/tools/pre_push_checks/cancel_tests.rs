@@ -466,9 +466,8 @@ fn a_start_error_with_no_system_code_is_refused_with_exit_2() {
 fn a_record_outranks_every_result_of_the_scratch_parent_s_read() {
     use std::os::unix::fs::PermissionsExt;
 
-    use super::super::worktree::{
-        Exposure, Mapping, Unusable, Walk, foreign_entry, judged, judged_by,
-    };
+    use super::super::worktree::tests::{foreign_entry, judged};
+    use super::super::worktree::{Exposure, Mapping, Unusable, Walk, judged_by};
     use crate::ownership::status;
     let _serial = serial();
     let scratch = crate::paths::tests::Scratch::new("scratch-parent");
@@ -624,8 +623,8 @@ fn sized(base: &std::path::Path, length: usize) -> std::ffi::OsString {
 fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() {
     use std::os::unix::fs::PermissionsExt;
 
-    use super::super::worktree::tests::apart;
-    use super::super::worktree::{Exposure, Mapping, Root, Unusable, judged};
+    use super::super::worktree::tests::{apart, judged};
+    use super::super::worktree::{Exposure, Mapping, Root, Unusable};
     let _serial = serial();
     let scratch = crate::paths::tests::Scratch::new("scratch-user");
     let shared = scratch.0.join("shared");
@@ -757,7 +756,8 @@ fn a_group_is_gone_once_its_last_process_is_reaped() {
 fn an_overflow_id_that_root_or_the_user_reads_as_refuses_the_scratch_directory() {
     use std::os::unix::fs::PermissionsExt;
 
-    use super::super::worktree::{Mapping, Root, Unusable, judged, mapping};
+    use super::super::worktree::tests::judged;
+    use super::super::worktree::{Mapping, Root, Unusable, mapping};
     let _serial = serial();
     let scratch = crate::paths::tests::Scratch::new("scratch-indistinct");
     let private = scratch.0.join("private");
@@ -851,7 +851,8 @@ fn an_overflow_id_that_root_or_the_user_reads_as_refuses_the_scratch_directory()
 fn the_scratch_directory_s_own_owner_is_judged_once_every_directory_above_it_passes() {
     use std::os::unix::fs::PermissionsExt;
 
-    use super::super::worktree::{Exposure, Mapping, Root, Unusable, judged};
+    use super::super::worktree::tests::judged;
+    use super::super::worktree::{Exposure, Mapping, Root, Unusable};
     let _serial = serial();
     let scratch = crate::paths::tests::Scratch::new("scratch-owner");
     let closed = scratch.0.join("closed");
@@ -977,134 +978,151 @@ fn the_check_judges_the_path_by_the_mapping_of_the_two_files_its_reader_hands_it
     );
 }
 
-/// `listed` hands a caller of `checked_with` the one line of the initial namespace's map, no
-/// overflow file, and `readings` in order as the mount listing, the last of them again for each
-/// later reading. `count` holds the number of readings of the listing.
-fn listed<'a>(
-    readings: &'a [String],
-    count: &'a std::cell::Cell<usize>,
-) -> impl Fn(&str, u64) -> Option<(Vec<u8>, u32)> + 'a {
-    move |name: &str, limit: u64| match (name, limit) {
-        ("self/uid_map", 11_220) => Some((b"0 0 4294967295\n".to_vec(), 0)),
-        ("self/mountinfo", 4_194_304) => {
-            let reading = readings.get(count.get()).or(readings.last());
-            count.set(count.get() + 1);
-            reading.map(|reading| (reading.clone().into_bytes(), 0))
-        }
-        _ => None,
-    }
-}
-
+/// `checked_with` accepts the directory under its ordinary mount entry. It refuses the directory
+/// if the listing assigns its mount ID to another account's FUSE mount or when `reading` is
+/// `None`. The walk requires an absolute path, so `count` stays 0 if `TMPDIR` fails to resolve
+/// to one.
 #[test]
-fn a_mount_id_that_a_fuse_mount_takes_behind_the_first_listing_is_judged_by_the_next_one() {
+fn a_walk_reads_early_and_final_mount_listings_after_validating_the_path() {
     use std::os::unix::fs::PermissionsExt;
 
     use super::super::worktree::tests::{fuse_listing, listing, mount_of};
     use super::super::worktree::{Exposure, Unusable, checked_with};
     let _serial = serial();
-    let scratch = crate::paths::tests::Scratch::new("scratch-mount-taken");
-    let private = scratch.0.join("private");
-    std::fs::create_dir(&private).expect("the directory is made");
-    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))
-        .expect("the mode is set");
-    let Some(id) = mount_of(&private) else {
-        eprintln!("skipped: this kernel reports no mount id, so the listing is not consulted");
-        return;
-    };
-    let other = crate::ownership::real_uid() + 4242;
-    let ordinary = listing(&scratch.0);
-    let taken = fuse_listing(&scratch.0, id, &format!(",user_id={other},allow_other"));
-    let count = std::cell::Cell::new(0);
-    let check = |readings: &[String]| {
-        count.set(0);
-        let judged = checked_with(
-            listed(readings, &count),
-            Some(&scratch.0),
-            private.as_os_str(),
-        );
-        (judged, count.get())
-    };
-    let served = Unusable::Exposed {
-        parent: private.clone(),
-        at: private.clone(),
-        exposure: Exposure::Served {
-            mount: id,
-            maker: Some(other),
-        },
-    };
-    assert_eq!(check(&[ordinary.clone(), taken.clone()]), (Err(served), 3));
-    assert_eq!(
-        check(std::slice::from_ref(&ordinary)),
-        (Ok(private.clone()), 2)
-    );
-    assert_eq!(check(&[taken, ordinary]), (Ok(private.clone()), 3));
-}
-
-#[test]
-fn a_listing_that_differs_behind_each_of_three_walks_refuses_the_scratch_directory() {
-    use std::os::unix::fs::PermissionsExt;
-
-    use super::super::worktree::tests::listing;
-    use super::super::worktree::{Unusable, checked_with};
-    let _serial = serial();
-    let scratch = crate::paths::tests::Scratch::new("scratch-mounts-shift");
+    let scratch = crate::paths::tests::Scratch::new("scratch-listing-read");
     let private = scratch.0.join("private");
     std::fs::create_dir(&private).expect("the directory is made");
     std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))
         .expect("the mode is set");
     let ordinary = listing(&scratch.0);
-    let shifted = |count: usize| -> Vec<String> {
-        (0..count)
-            .map(|turn| {
-                format!(
-                    "{ordinary}{} 1 0:1 / /x rw - tmpfs none rw\n",
-                    900_000 + turn
-                )
-            })
-            .collect()
-    };
-    let count = std::cell::Cell::new(0);
-    let check = |readings: &[String], chosen: &std::ffi::OsStr| {
-        count.set(0);
-        let judged = checked_with(listed(readings, &count), Some(&scratch.0), chosen);
+    let check = |reading: Option<&str>, chosen: &std::ffi::OsStr| {
+        let count = std::cell::Cell::new(0);
+        let file = |name: &str, limit| match (name, limit) {
+            ("self/uid_map", 11_220) => Some((b"0 0 4294967295\n".to_vec(), 0)),
+            ("self/mountinfo", 4_194_304) => {
+                count.set(count.get() + 1);
+                reading.map(|reading| (reading.as_bytes().to_vec(), 0))
+            }
+            _ => None,
+        };
+        let judged = checked_with(file, Some(&scratch.0), chosen);
         (judged, count.get())
     };
     let chosen = private.as_os_str();
-    let refused = Unusable::Shifting {
-        parent: private.clone(),
-    };
-    assert_eq!(check(&shifted(4), chosen), (Err(refused), 4));
-    assert_eq!(check(&shifted(5), chosen).1, 4);
-    assert_eq!(check(&shifted(3), chosen), (Ok(private.clone()), 4));
-    assert_eq!(check(&shifted(2), chosen), (Ok(private.clone()), 3));
-    assert_eq!(check(&shifted(1), chosen), (Ok(private.clone()), 2));
-    let (unread, readings) = check(&[], chosen);
-    assert!(
-        !matches!(unread, Err(Unusable::Shifting { .. })),
-        "{unread:?}"
-    );
-    assert_eq!(readings, 2);
-    let (unresolved, readings) = check(&shifted(4), "".as_ref());
+    assert_eq!(check(Some(&ordinary), chosen), (Ok(private.clone()), 2));
+    let me = crate::ownership::real_uid();
+    let other = if me == 4242 { 4243 } else { 4242 };
+    let taken = mount_of(&private).map(|id| {
+        (
+            id,
+            fuse_listing(&scratch.0, id, &format!(",user_id={other},allow_other")),
+        )
+    });
+    if let Some((id, listed)) = &taken {
+        let refused = |exposure| {
+            Err(Unusable::Exposed {
+                parent: private.clone(),
+                at: private.clone(),
+                exposure,
+            })
+        };
+        let served = Exposure::Served {
+            mount: *id,
+            maker: Some(other),
+        };
+        assert_eq!(check(Some(listed), chosen), (refused(served), 2));
+        assert_eq!(check(None, chosen), (refused(Exposure::Unlisted), 2));
+    } else {
+        assert_eq!(check(None, chosen), (Ok(private.clone()), 2));
+    }
+    let (unresolved, readings) = check(Some(&ordinary), "".as_ref());
     assert!(
         matches!(unresolved, Err(Unusable::Fault(_))),
         "{unresolved:?}"
     );
-    assert_eq!(readings, 4);
+    assert_eq!(readings, 0);
     RECORD.store(libc::SIGTERM, Ordering::SeqCst);
-    let recorded = check(&shifted(4), chosen);
+    let recorded = check(
+        Some(taken.as_ref().map_or(&ordinary, |(_, listed)| listed)),
+        chosen,
+    );
     RECORD.store(0, Ordering::SeqCst);
     assert_eq!(recorded, (Err(Unusable::Cancelled(128 + 15)), 2));
-    let line = Unusable::Shifting { parent: private }.line();
-    let (line, code) = line.expect("the refusal has a line");
-    assert_eq!(code, 2);
-    assert!(
-        line.ends_with(
-            "is refused: the mount table in /proc/self/mountinfo changed while the scratch path \
-             was read, 3 times in a row, so the tool has no reading of the path under one mount \
-             table; run the push again"
-        ),
-        "{line}"
+}
+
+/// Each arm hands `checked_with` one listing for its first read and one for its second, and
+/// counts at the second read the process's descriptors that name `mnt` and `leaf`. A first
+/// listing that marks the mount of `mnt` ID-mapped ends the walk at `mnt`, ahead of the open of
+/// `leaf`, and the ordinary second listing leaves that refusal in force. A second listing that
+/// marks the mount refuses after the walk opened `leaf`.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_first_listing_stops_the_checked_walk_and_the_second_decides_the_entries_it_opened() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    use super::super::worktree::tests::{listing, mount_line, mount_of};
+    use super::super::worktree::{Exposure, Unusable, checked_with};
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("scratch-listing-order");
+    let mnt = scratch.0.join("mnt");
+    let leaf = mnt.join("leaf");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&leaf)
+        .expect("the directories are made");
+    let Some(id) = mount_of(&mnt) else {
+        eprintln!("skipped: the kernel does not report mount ids");
+        return;
+    };
+    let ordinary = listing(&scratch.0);
+    let mapped = ordinary.replace(
+        &mount_line(id, "rw,relatime"),
+        &mount_line(id, "rw,idmapped"),
     );
+    assert_ne!(mapped, ordinary);
+    let named = |path: &std::path::Path| {
+        std::fs::read_dir("/proc/self/fd")
+            .expect("the descriptors are listed")
+            .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+            .filter(|target| target == path)
+            .count()
+    };
+    let check = |first: &str, second: &str| {
+        let reads = std::cell::Cell::new(0);
+        let held = std::cell::Cell::new(None);
+        let file = |name: &str, limit| match (name, limit) {
+            ("self/uid_map", 11_220) => Some((b"0 0 4294967295\n".to_vec(), 0)),
+            ("self/mountinfo", 4_194_304) => {
+                reads.set(reads.get() + 1);
+                let text = if reads.get() == 1 {
+                    assert_eq!((named(&mnt), named(&leaf)), (0, 0));
+                    first
+                } else {
+                    held.set(Some((named(&mnt), named(&leaf))));
+                    second
+                };
+                Some((text.as_bytes().to_vec(), 0))
+            }
+            _ => None,
+        };
+        let judged = checked_with(file, Some(&scratch.0), leaf.as_os_str());
+        assert_eq!((reads.get(), named(&mnt), named(&leaf)), (2, 0, 0));
+        (judged, held.get())
+    };
+    let refused = || {
+        Err(Unusable::Exposed {
+            parent: leaf.clone(),
+            at: mnt.clone(),
+            exposure: Exposure::Mapped,
+        })
+    };
+    assert_eq!(
+        check(&ordinary, &ordinary),
+        (Ok(leaf.clone()), Some((1, 1)))
+    );
+    assert_eq!(check(&mapped, &ordinary), (refused(), Some((1, 0))));
+    assert_eq!(check(&ordinary, &mapped), (refused(), Some((1, 1))));
 }
 
 #[test]
@@ -1164,7 +1182,8 @@ fn a_path_the_kernel_resolves_to_another_directory_than_its_links_name_is_refuse
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::symlink;
 
-    use super::super::worktree::{Unusable, judged, tests::listing};
+    use super::super::worktree::Unusable;
+    use super::super::worktree::tests::{judged, listing};
     let _serial = serial();
     if !cfg!(target_os = "linux") {
         return;
@@ -1362,4 +1381,200 @@ fn the_first_group_that_still_holds_a_process_is_found_among_several() {
         gone(running),
         "the probe reaps the ended leader and finds its group gone"
     );
+}
+
+#[test]
+fn a_signal_recorded_during_the_walk_ends_the_read_with_no_entry_held() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::super::worktree::tests::{Counted, listing};
+    use super::super::worktree::{Mapping, Unusable, judged_by, walked};
+    use crate::ownership::status;
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("scratch-held-record");
+    let private = scratch.0.join("private");
+    std::fs::create_dir(&private).expect("the directory is made");
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))
+        .expect("the mode is set");
+    let me = crate::ownership::real_uid();
+    let mounts = listing(&scratch.0);
+    let read = |recorded: bool| {
+        let counted = Counted::default();
+        let walk = |parent: &std::path::Path| {
+            let listing = || {
+                RECORD.store(if recorded { libc::SIGTERM } else { 0 }, Ordering::SeqCst);
+                Some(mounts.clone().into_bytes())
+            };
+            let trusted = Some(scratch.0.as_path());
+            walked(trusted, parent, me, Mapping::Whole, &&counted, listing)
+        };
+        let read = judged_by(private.as_os_str(), me, Mapping::Whole, walk, status);
+        RECORD.store(0, Ordering::SeqCst);
+        (read, counted.held.get(), counted.opened.get())
+    };
+    let entries = scratch.0.components().count() + 1;
+    assert_eq!(read(false), (Ok(private.clone()), 0, entries));
+    assert_eq!(read(true), (Err(Unusable::Cancelled(143)), 0, entries));
+}
+
+#[test]
+fn a_path_that_resolves_to_the_walk_s_inode_on_another_device_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::super::worktree::tests::reached;
+    use super::super::worktree::{Mapping, Unusable, Walk, judged_by};
+    use crate::ownership::status;
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("scratch-device");
+    let private = scratch.0.join("private");
+    std::fs::create_dir(&private).expect("the directory is made");
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))
+        .expect("the mode is set");
+    let me = crate::ownership::real_uid();
+    let Walk::Reached {
+        device,
+        inode,
+        owner,
+        mode,
+    } = reached(&private)
+    else {
+        panic!("the helper returns a reached directory");
+    };
+    let check = |device: u64, inode: u64| {
+        let walk = |_: &std::path::Path| {
+            Ok(Walk::Reached {
+                device,
+                inode,
+                owner,
+                mode,
+            })
+        };
+        judged_by(private.as_os_str(), me, Mapping::Whole, walk, status)
+    };
+    assert_eq!(check(device, inode), Ok(private.clone()));
+    for (device, inode) in [(device + 1, inode), (device, inode + 1)] {
+        let refused = check(device, inode);
+        let Err(Unusable::Fault(text)) = &refused else {
+            panic!("{refused:?}");
+        };
+        assert!(
+            text.ends_with("resolves to another entry than the directory its names and links give"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn the_scratch_directory_is_judged_by_the_owner_and_the_mode_the_walk_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::super::worktree::tests::reached;
+    use super::super::worktree::{Exposure, Mapping, Unusable, Walk, judged_by};
+    use crate::ownership::status;
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("scratch-walk-status");
+    let private = scratch.0.join("private");
+    std::fs::create_dir(&private).expect("the directory is made");
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))
+        .expect("the mode is set");
+    let me = crate::ownership::real_uid();
+    let Walk::Reached {
+        device,
+        inode,
+        owner,
+        mode,
+    } = reached(&private)
+    else {
+        panic!("the helper returns a reached directory");
+    };
+    let other = [4242, 4243]
+        .into_iter()
+        .find(|id| ![0, me].contains(id))
+        .expect("one of two ids is neither root's nor the runner's");
+    let check = |owner: u32, mode: u32| {
+        let walk = |_: &std::path::Path| {
+            Ok(Walk::Reached {
+                device,
+                inode,
+                owner,
+                mode,
+            })
+        };
+        judged_by(private.as_os_str(), me, Mapping::Whole, walk, status)
+    };
+    let refused = |exposure| {
+        Err(Unusable::Exposed {
+            parent: private.clone(),
+            at: private.clone(),
+            exposure,
+        })
+    };
+    assert_eq!((owner, mode & 0o7777), (me, 0o700));
+    assert_eq!(check(owner, mode), Ok(private.clone()));
+    assert_eq!(check(other, mode), refused(Exposure::Owned(other)));
+    assert_eq!(check(owner, mode | 0o002), refused(Exposure::Writable));
+}
+
+#[test]
+fn the_checked_scratch_reader_confirms_the_path_after_reading_the_mount_listing() {
+    use super::super::worktree::tests::listing;
+    use super::super::worktree::{Exposure, Unusable, checked_with};
+    use std::fs;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("checked-reader-order");
+    let (leaf, other, held) = (
+        scratch.0.join("leaf"),
+        scratch.0.join("other"),
+        scratch.0.join("held"),
+    );
+    for dir in [&leaf, &other] {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(dir)
+            .expect("the directory is made");
+    }
+    let ordinary = listing(&scratch.0);
+    let run = |at_listing: &dyn Fn()| {
+        let reads = std::cell::Cell::new(0);
+        let file = |name: &str, _| match name {
+            "self/uid_map" => Some((b"0 0 4294967295\n".to_vec(), 0)),
+            "self/mountinfo" => {
+                reads.set(reads.get() + 1);
+                if reads.get() == 2 {
+                    at_listing();
+                }
+                Some((ordinary.as_bytes().to_vec(), 0))
+            }
+            _ => None,
+        };
+        let result = checked_with(file, Some(&scratch.0), leaf.as_os_str());
+        assert_eq!(reads.get(), 2);
+        result
+    };
+    assert_eq!(run(&|| {}), Ok(leaf.clone()));
+    assert_eq!(
+        run(
+            &|| fs::set_permissions(&leaf, fs::Permissions::from_mode(0o777))
+                .expect("the mode changes")
+        ),
+        Err(Unusable::Exposed {
+            parent: leaf.clone(),
+            at: leaf.clone(),
+            exposure: Exposure::Writable
+        })
+    );
+    fs::set_permissions(&leaf, fs::Permissions::from_mode(0o700)).expect("the mode is restored");
+    let switched = run(&|| {
+        fs::rename(&leaf, &held).expect("the old leaf moves aside");
+        fs::rename(&other, &leaf).expect("another directory takes its place");
+    });
+    assert_eq!(
+        switched,
+        Err(Unusable::Fault(format!(
+            "{}: the path resolves to another entry than the directory its names and links give",
+            leaf.display()
+        )))
+    );
+    assert_eq!(run(&|| {}), Ok(leaf.clone()));
 }

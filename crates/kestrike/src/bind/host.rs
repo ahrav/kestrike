@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
 use super::identity::ControllerIdentity;
+use super::identity::{IDENTITIES, IdentityRow};
 use super::tool::Running;
 
 /// The search path of every tool the bind runs, as root.
@@ -264,19 +266,26 @@ impl Host {
         }
     }
 
-    /// The controller identity resolution accepts, whose PCI vendor and
-    /// device release requires at a recorded address: an EBS volume's.
+    /// Resolution and release both check controller identity against
+    /// [`IDENTITIES`].
     #[cfg(not(test))]
-    pub(crate) fn controller_identity(&self) -> ControllerIdentity {
-        ControllerIdentity::EBS
+    pub(crate) fn identity_rows(&self) -> [IdentityRow; IDENTITIES.len()] {
+        IDENTITIES
     }
 
-    /// The controller identity resolution accepts, whose PCI vendor and
-    /// device release requires at a recorded address: the identity this
-    /// test's host names.
+    /// Resolution and release both check controller identity against
+    /// [`IDENTITIES`], with this test host's identity in each row that
+    /// names [`ControllerIdentity::EBS`].
     #[cfg(test)]
-    pub(crate) fn controller_identity(&self) -> ControllerIdentity {
-        self.controller
+    pub(crate) fn identity_rows(&self) -> [IdentityRow; IDENTITIES.len()] {
+        IDENTITIES.map(|row| IdentityRow {
+            identity: if row.identity == ControllerIdentity::EBS {
+                self.controller
+            } else {
+                row.identity
+            },
+            ..row
+        })
     }
 
     /// This host, accepting `controller` in place of an EBS volume's
@@ -685,6 +694,13 @@ pub(crate) fn serial_of(volume: &str) -> Option<String> {
 /// digits, the grammar [`Host::resolve`] requires.
 pub fn is_volume_id(text: &str) -> bool {
     serial_of(text).is_some()
+}
+
+/// Whether `text`, with either the `vol` or `vol-` prefix, names a volume
+/// [`is_volume`](crate::failover::identity::is_volume) accepts in its
+/// `vol-` form.
+pub fn is_cache_volume(text: &str) -> bool {
+    volume_id_of(text).is_some_and(|name| crate::failover::identity::is_volume(&name))
 }
 
 /// The volume ID's `vol-` form.

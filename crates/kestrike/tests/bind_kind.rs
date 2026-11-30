@@ -1,0 +1,143 @@
+//! `Host::resolve` holds a controller to the identity rows of its stated kind.
+//! The integration tests exercise the library's `Host::resolve` against the
+//! shipped identity table.
+#![cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::PathBuf;
+
+use kestrike::bind::{DeviceKind, DeviceRequest, Host, IdentityError};
+
+#[path = "../src/scratch.rs"]
+mod scratch;
+
+const BDF: &str = "0000:00:1f.0";
+const VOLUME: &str = "vol-0123456789abcdef0";
+const VOLUME_SERIAL: &str = "vol0123456789abcdef0";
+const STATED: &str = "AWS1F2E3D4C5B6A7980";
+const EBS_MODEL: &str = "Amazon Elastic Block Store";
+const INSTANCE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
+
+fn host(model: &str, device: u16, serial: &str) -> (PathBuf, Host) {
+    let root = scratch::own_dir(&std::env::temp_dir(), "bind-kind", 0o700);
+    let file = |relative: &str, text: &str| {
+        let path = root.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    file("proc/self/mounts", "/dev/nvme0n1p1 / xfs rw 0 0\n");
+    file(&format!("sys/bus/pci/devices/{BDF}/vendor"), "0x1d0f\n");
+    file(
+        &format!("sys/bus/pci/devices/{BDF}/device"),
+        &format!("0x{device:04x}\n"),
+    );
+    file("sys/class/nvme/nvme1/serial", &format!("{serial:<20}\n"));
+    file("sys/class/nvme/nvme1/model", &format!("{model:<40}\n"));
+    file("sys/class/nvme/nvme1/nvme1n1/nsid", "1\n");
+    file("sys/class/nvme/nvme1/nvme1n1/size", "134217728\n");
+    file(
+        "sys/class/nvme/nvme1/nvme1n1/queue/logical_block_size",
+        "4096\n",
+    );
+    symlink(
+        root.join(format!("sys/bus/pci/devices/{BDF}")),
+        root.join("sys/class/nvme/nvme1/device"),
+    )
+    .unwrap();
+    let host = Host {
+        sys: root.join("sys"),
+        proc: root.join("proc"),
+        dev: root.join("dev"),
+        root: root.clone(),
+    };
+    (root, host)
+}
+
+fn request(kind: DeviceKind, serial: Option<&str>) -> DeviceRequest<'_> {
+    DeviceRequest {
+        kind,
+        volume: VOLUME,
+        serial,
+    }
+}
+
+#[test]
+fn the_shipped_table_admits_each_kind_on_each_controller_its_rows_hold() {
+    let mut wrong = Vec::new();
+    for (kind, model, device, serial, stated) in [
+        (DeviceKind::Ebs, EBS_MODEL, 0x8061, VOLUME_SERIAL, None),
+        (
+            DeviceKind::Nvme,
+            INSTANCE_MODEL,
+            0xcd01,
+            STATED,
+            Some(STATED),
+        ),
+        (DeviceKind::Hdd, EBS_MODEL, 0x8061, VOLUME_SERIAL, None),
+        (
+            DeviceKind::Hdd,
+            INSTANCE_MODEL,
+            0xcd02,
+            STATED,
+            Some(STATED),
+        ),
+    ] {
+        let (root, host) = host(model, device, serial);
+        let resolved = host.resolve(&request(kind, stated));
+        fs::remove_dir_all(root).unwrap();
+        let found = resolved.map(|found| (found.bdf, found.kind, found.serial, found.pci));
+        if found != Ok((BDF.to_owned(), kind, serial.to_owned(), (0x1d0f, device))) {
+            wrong.push(format!("{kind} on {device:04x}: {found:?}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn the_shipped_table_refuses_one_contradicted_statement_of_each_code() {
+    let cases = [
+        (
+            (INSTANCE_MODEL, 0xcd01, VOLUME_SERIAL),
+            request(DeviceKind::Ebs, None),
+            IdentityError::KindModel {
+                kind: DeviceKind::Ebs,
+                read: Some(INSTANCE_MODEL.to_owned()),
+            },
+        ),
+        (
+            (INSTANCE_MODEL, 0xcd02, STATED),
+            request(DeviceKind::Nvme, Some(STATED)),
+            IdentityError::KindPci {
+                kind: DeviceKind::Nvme,
+                read: Some((0x1d0f, 0xcd02)),
+            },
+        ),
+        (
+            (EBS_MODEL, 0x8061, STATED),
+            request(DeviceKind::Hdd, Some(STATED)),
+            IdentityError::SerialStated {
+                kind: DeviceKind::Hdd,
+            },
+        ),
+        (
+            (INSTANCE_MODEL, 0xcd01, VOLUME_SERIAL),
+            request(DeviceKind::Nvme, None),
+            IdentityError::SerialMissing {
+                kind: DeviceKind::Nvme,
+            },
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for ((model, device, serial), device_request, expected) in cases {
+        let (root, host) = host(model, device, serial);
+        let refused = host.resolve(&device_request).map(|found| found.bdf);
+        fs::remove_dir_all(root).unwrap();
+        if refused != Err(expected.clone()) {
+            wrong.push(format!(
+                "{device_request:?}: {refused:?}, wanted {expected:?}"
+            ));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}

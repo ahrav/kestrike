@@ -10,7 +10,7 @@ use super::super::profile::completion_is_durable;
 use super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, facts};
 use super::limits::NamespaceFacts;
-use crate::bind::{DEVICE_LOCKS, DeviceLock, NvmeBinding};
+use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, NvmeBinding};
 use crate::native::{ArenaRegistration, Environment, Watchdog, registration_tests};
 
 pub(super) const CONFIG: SpdkConfig = SpdkConfig {
@@ -28,6 +28,9 @@ fn binding(bdf: &str) -> NvmeBinding {
         capacity: 1 << 30,
         original_driver: "nvme".to_owned(),
         original_override: None,
+        kind: DeviceKind::Ebs,
+        serial: "vol0123456789abcdef0".to_owned(),
+        pci: (0x1d0f, 0x8061),
     }
 }
 
@@ -408,6 +411,51 @@ pub(super) fn bind_driver(host: &crate::bind::Host, bdf: &str, driver: &str) {
     let target = host.sys.join("bus/pci/drivers").join(driver);
     std::fs::create_dir_all(&target).unwrap();
     std::os::unix::fs::symlink(target, pci.join("driver")).unwrap();
+}
+
+#[test]
+fn attach_refuses_a_recorded_kind_other_than_ebs_before_the_device_lock_and_the_connect() {
+    let mut wrong = Vec::new();
+    for (kind, device, bdf) in [
+        (DeviceKind::Nvme, 0xcd01, "0000:ab:1e.1"),
+        (DeviceKind::Hdd, 0xcd02, "0000:ab:1e.2"),
+        (DeviceKind::Hdd, 0x8061, "0000:ab:1e.3"),
+    ] {
+        let setup = crate::bind::authority_tests::Setup::new();
+        let mut mappings = setup.lock.mappings().unwrap();
+        let nvme = mappings.nvme.as_mut().unwrap();
+        nvme.bdf = bdf.into();
+        nvme.kind = kind;
+        nvme.pci = (0x1d0f, device);
+        if device != 0x8061 {
+            nvme.serial = "AWS1F2E3D4C5B6A7980".into();
+        }
+        mappings.write(&setup.state.join("mappings")).unwrap();
+        let host = setup.host().clone();
+        bind_driver(&host, bdf, crate::bind::VFIO);
+        let locks = host.under_root(Path::new(DEVICE_LOCKS));
+        let held = DeviceLock::acquire(&locks, bdf).unwrap();
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        SCRIPT.take();
+        let refused = SpdkDisk::<Scripted>::attach_qualification(
+            &host,
+            &setup.lock,
+            &mut registration,
+            CONFIG,
+            own(),
+            crate::storage::ReservationLimits::new(3, 2, 10, 20).unwrap(),
+        );
+        let error = refused.err();
+        drop(held);
+        if error != Some(SpdkAttachError::Identity)
+            || attached().contains(bdf)
+            || !calls().is_empty()
+        {
+            wrong.push(format!("{kind} {device:04x}: {error:?} {:?}", calls()));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 #[test]

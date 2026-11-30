@@ -3538,11 +3538,12 @@ fn each_takeover_clause_fails_alone_and_each_takeover_witness_reads_unreached_wi
 
 /// On `large` root 6, under [`Kinds::ELEVEN`] and a restart with an unknown reply to the shard-record write of the
 /// first shard the host restarts, H1003's restart of shard 6 holds on its attempt bump (`RecoveryCheck::Bump`) after
-/// the bump committed, which leaves the record one attempt above the boot tenure's. The fleet runs no rerun of the
-/// held restart (`refused-reruns 0`); the zone's hosts read the moved record, so H1006, the shard's named standby,
-/// takes shard 6 over at the record's attempt: its tenure is one attempt above the bumped record, and fleet oracle F5
-/// passes with every other oracle. Under [`Plant::UnreadBump`] the hosts keep the record they read before the bump, no
-/// takeover commits, the record stays at the bumped attempt, and F5 fails the run at shard 6 by its name.
+/// the bump committed, which leaves the record one attempt above the boot tenure's. The draw names that restart of
+/// H1003, and H1003's report starts a held entry of shard 6. The fleet runs no rerun of the held restart
+/// (`refused-reruns 0`); the zone's hosts read the moved record, so H1006, the shard's named standby, takes shard 6
+/// over at the record's attempt: its tenure is one attempt above the bumped record, and fleet oracle F5 passes with
+/// every other oracle. Under [`Plant::UnreadBump`] the hosts keep the record they read before the bump, no takeover
+/// commits, the record stays at the bumped attempt, and F5 alone fails the run, at shard 6 by its name.
 #[test]
 #[ignore = "a drawn root of the held restart after an unknown bump reply; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_s_attempt() {
@@ -3563,6 +3564,14 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
             .collect()
     };
     let report = run(&config).expect("a run inside the limits");
+    // H1003 is member 2 of the layout.
+    let drawn = &report.cycles.kinds;
+    assert!(drawn.contains(&(Kind::RestartUnknown, 2)), "{drawn:?}");
+    let held = &report.hosts.held;
+    assert!(
+        (held.iter()).any(|&(_, host, shard)| (host, shard) == (1003, 6)),
+        "{held:?}"
+    );
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
     assert_eq!(report.verdicts.settles, Verdict::Pass);
     assert_eq!(report.hosts.refused_reruns, 0);
@@ -3585,6 +3594,14 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
         "{}",
         planted.summary()
     );
+    // The plant breaks the settle rule alone: every other verdict the scenario judges passes, and none fails.
+    for (name, verdict) in planted.verdicts.named() {
+        match (name, planted.config.scenario.judges(name)) {
+            ("settle or blocker", _) => {}
+            (_, true) => assert_eq!(*verdict, Verdict::Pass, "{name}"),
+            (_, false) => assert_eq!(verdict.rule(), None, "{name}"),
+        }
+    }
     let shard = shard_6(&planted);
     assert_eq!(tenures(&shard), [(10, 1003)]);
     assert_eq!(shard.attempts, 6);

@@ -46,7 +46,7 @@ jobs:
           # A re-run of other failed jobs reports the earlier attempt's workspace. Workspace needs preflight, so an
           # attempt that re-ran either job re-ran the workspace; the lane runs when that workspace succeeded. The FIS
           # campaign runs the controller against live volumes, so it waits on the run's controller suite as well: the
-          # suite is the one automated run of the controller's tests on a merged revision. The suite needs the
+          # suite is the one automated run of the controller's process cases on a merged revision. The suite needs the
           # workspace, so the suite's own attempt names the campaign's, and a re-run of the failed suite alone admits it.
           attempt = int(os.environ["RUN_ATTEMPT"])
           jobs = {job["name"]: (job["conclusion"], job["run_attempt"]) for job in json.load(open("jobs.json"))["jobs"]}
