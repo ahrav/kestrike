@@ -45,25 +45,25 @@ use super::identity::IdentityError;
 use super::walk::Node;
 
 /// The process that holds the namespace open when the check begins.
-const HOLDER: u32 = 4242;
+pub(super) const HOLDER: u32 = 4242;
 /// The ID of the task the host enters behind one of the walk's listings:
 /// a process of its own, or a thread of [`HOLDER`].
-const ENTERED: u32 = 4243;
+pub(super) const ENTERED: u32 = 4243;
 /// The fixture's uptime, 10,000 clock ticks, and a later tick, in which the
 /// entered task starts.
-const UPTIME: &str = "100.00 400.00\n";
-const ENTERED_TICK: u64 = 10_001;
+pub(super) const UPTIME: &str = "100.00 400.00\n";
+pub(super) const ENTERED_TICK: u64 = 10_001;
 
 /// One change the host makes at a read of the check: the read of `path`
 /// waits until `change` has run, and then reads `text`.
-struct Step<'s> {
+pub(super) struct Step<'s> {
     path: PathBuf,
     text: String,
     change: Box<dyn FnOnce() + Send + 's>,
 }
 
 impl<'s> Step<'s> {
-    fn at(path: &Path, text: &str, change: impl FnOnce() + Send + 's) -> Self {
+    pub(super) fn at(path: &Path, text: &str, change: impl FnOnce() + Send + 's) -> Self {
         Self {
             path: path.to_owned(),
             text: text.to_owned(),
@@ -78,7 +78,7 @@ impl<'s> Step<'s> {
 /// holds what the next read of it finds: the FIFO of the next step when
 /// that step names the same path, and otherwise a plain file of the step's
 /// text. A step whose read the check never makes stays unmade.
-fn played<R>(steps: Vec<Step<'_>>, check: impl FnOnce() -> R) -> (R, usize) {
+pub(super) fn played<R>(steps: Vec<Step<'_>>, check: impl FnOnce() -> R) -> (R, usize) {
     let staged = |path: &Path| {
         let mut name = path.file_name().unwrap().to_owned();
         name.push(".staged");
@@ -124,7 +124,7 @@ fn played<R>(steps: Vec<Step<'_>>, check: impl FnOnce() -> R) -> (R, usize) {
 
 /// How the host enters the task that holds the copied table.
 #[derive(Clone, Copy)]
-enum Entry {
+pub(super) enum Entry {
     /// As a process under [`ENTERED`].
     Process,
     /// As thread [`ENTERED`] of [`HOLDER`], on a table of its own.

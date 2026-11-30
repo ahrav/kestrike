@@ -1603,7 +1603,8 @@ fn s3_nominated(fleet: &Fleet<'_>) -> bool {
 /// order. Takeover first: H0's compare-and-swap commits at the record version the witness names, H0 serves s3, and H3's
 /// rerun finds the record naming another owner and runs no restart. Rerun first: H3's restart bumps `E` and serves s3,
 /// and H0's takeover finds the record past the witness's target and writes nothing. Each order commits exactly one
-/// owner change or bump over the version both read. In either order every exit the serving duties name is one the
+/// owner change or bump over the version both read, and the winner's tenure, which serves over the cleared volume,
+/// closes the stall's window. In either order every exit the serving duties name is one the
 /// scenario scripts, and every verdict the stall scenario judges passes. The stall clears in the round of the race,
 /// so each order stops short of the stall scenario's credit, and its credit names the first situation it lacks: the
 /// device-failure hold with the takeover first, where H0 takes s3 over on a device that completes its commands, and
@@ -1717,6 +1718,13 @@ pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_firs
             recoveries.len(),
             2,
             "rerun first {rerun_first}: {recoveries:?}"
+        );
+        // The winner's tenure serves over the cleared volume and closes the stall's window, H0's takeover as H3's
+        // restart does.
+        let windows = &report.volumes.stall_versions;
+        assert!(
+            matches!(windows[..], [(S3, _, Some(_))]),
+            "rerun first {rerun_first}: {windows:?}"
         );
         // Both rerun orders leave H3's recovery slot free.
         let slot = report.hosts.sealed(H3).last().map(|gauges| gauges[2]);

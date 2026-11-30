@@ -988,8 +988,12 @@ def judge_fleet_cycles(row, lines):
         counted = counts_of(composed, FLEET_CYCLE_COMPOSED) if composed else None
         if composed and (counted is None or sum(counted) != runs * rounds):
             reasons.append(f"the composed kinds count {counted and sum(counted)} rounds, {runs} runs of {rounds} rounds")
-        named = dict(item.rsplit(" ", 1) for item in composed[len(FLEET_CYCLE_COMPOSED):].split(", ")) if composed and counted else {}
-        over = [kind for kind, most in FLEET_CYCLE_MOST.items() if int(named.get(kind, 0)) > most * runs]
+        # A kind the line names in more than one item counts the rounds of all of them.
+        named = Counter()
+        for item in composed[len(FLEET_CYCLE_COMPOSED):].split(", ") if composed and counted else ():
+            kind, drawn = item.rsplit(" ", 1)
+            named[kind] += int(drawn)
+        over = [kind for kind, most in FLEET_CYCLE_MOST.items() if named[kind] > most * runs]
         if over:
             reasons.append(f"the composed kinds {over} count more rounds than the {runs} runs draw at most")
     census = FLEET_CYCLE_CENSUS.match(closing_line(lines, FLEET_CYCLE_CENSUS_LINE, reasons) or "")
