@@ -2683,11 +2683,22 @@ pull request that cites a mutation report, follow
   is cited.
 - A lane writes into `EVIDENCE`, by default `evidence` under the directory it
   starts in. `scripts/rust-lane.sh` anchors a relative value to that
-  directory and folds its leading `..` steps, so `EVIDENCE=../name` names a
-  sibling of the checkout. The judges and scans write through
+  directory and folds the `..` steps the value starts with against the
+  directory's physical path, so `EVIDENCE=../name` names a sibling of the
+  checkout. It hands on every later component as named: a `..` step behind
+  a named component, as in `EVIDENCE=sub/../name` or
+  `EVIDENCE=../sub/../name`, stays in the path, and so does each `..` step
+  of an absolute value. The judges and scans write through
   `scripts/hit-gate.py`'s `write_receipt`, which refuses a path that holds a
-  `..` step and a directory that is a link: give an absolute `EVIDENCE`, and a
-  tool's own `--output` or `--evidence`, without `..`.
+  `..` step and a directory that is a link; a lane whose `EVIDENCE` it
+  refuses fails at its first output through that writer, after its shell
+  redirects have written into the directory. Give `EVIDENCE` no `..` step
+  other than the ones a relative value starts with, and a tool's own
+  `--output` or `--evidence` none. A sharded Quint lane,
+  `rust-lane.sh quint SHARD`, is the exception: it replaces `EVIDENCE` with
+  the directory's physical path before its judge, `scripts/judge-quint.py`,
+  writes, so there a `..` step and a link at the directory are followed.
+  `rust-lane.sh quint` without a shard keeps the value the fold left.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
   `scripts/verify-receipts.py admit` refuses a record with neither as

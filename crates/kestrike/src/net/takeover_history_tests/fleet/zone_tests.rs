@@ -854,6 +854,7 @@ fn an_outage_reads_an_ended_tenure_of_another_zone_as_changed() {
     let grounds = Grounds::over(storage_shared(1, fleet.share_on(owner)));
     let pools = Pools::new(&grounds);
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let _inline = Inline::set();
     let booted = fleet.recover(&mut live, (&grounds, &pools), (6, false), &mut draws);
     assert_eq!(booted, Ok(()));
     fleet.start_hosts();
@@ -885,6 +886,7 @@ fn a_first_admission_is_stamped_with_the_page_counts_at_its_submission() {
     let grounds = Grounds::over(storage_shared(1, fleet.share_on(owner)));
     let pools = Pools::new(&grounds);
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let _inline = Inline::set();
     let booted = fleet.recover(&mut live, (&grounds, &pools), (6, false), &mut draws);
     assert_eq!(booted, Ok(()));
     let shard = fleet.cells[6].placement.shard;

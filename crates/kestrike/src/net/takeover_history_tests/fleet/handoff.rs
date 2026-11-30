@@ -9,12 +9,17 @@
 //! In the ended-target form the target's attach entry turns `Ended` between the transfer's reads and its write. The
 //! target's restart then refuses at its record reads and parks: the process keeps the tenure slot its incarnation
 //! took and runs one `host::serve::wait` period per view period until that wait ends the park, on another role or on
-//! a failed role read of a withdrawn client, or its host crashes. A parked restart issues no reservation command and
-//! publishes no status; the host rules `PARKED_DEVICE` and `PARKED_STATUS` judge both on every host scenario's run.
+//! a failed role read of a withdrawn client, or its host crashes. A parked restart publishes no status, which the
+//! host rule `PARKED_STATUS` judges, and a restart that refused at the ended attach issued no reservation command,
+//! which `PARKED_DEVICE` judges.
 //!
 //! A serving tenure that a `Retire` exit ended parks too (`Fleet::park_retired`). Its process runs the same view
 //! periods and publishes the tenure's last status as `host::link::Status::parked`, which `PARKED_STATUS` sets aside.
 //! The slot of its torn-down tenure stays taken, and the park frees no slot when it ends.
+//!
+//! A parked process holds no device, however its park began: the park's log entry lists the reservation commands
+//! of its view periods apart from its restart's, and the host rule `PARKED_PERIOD` fails a command inside a view
+//! period of any park. The three rules judge every host scenario's run.
 //!
 //! A process holds at most one park of a cell: a host runs one process a shard, and a parked process stays that
 //! process until its park ends. `Fleet::park` and `Fleet::park_retired` assert it, and a restart queued for a cell
@@ -65,10 +70,13 @@ pub(crate) struct Park {
     pub(crate) exit: Exit,
     /// The view periods of `host::serve::wait` the park ran.
     pub(crate) periods: u32,
-    /// The reservation commands the cell's table logged during the restart that parked and during each view period
-    /// of the park; a retired serving tenure's park lists those of its view periods alone. Commands other hosts
-    /// issue on the volume between two periods are theirs and are not listed.
+    /// The reservation commands the cell's table logged during the restart that parked; a retired serving tenure's
+    /// park begins with no restart and lists none. A restart that refused after its device step lists that step's
+    /// commands.
     pub(crate) commands: Vec<&'static str>,
+    /// The reservation commands the cell's table logged inside the view periods of the park. Commands other hosts
+    /// issue on the volume between two periods are theirs and are not listed.
+    pub(crate) in_periods: Vec<&'static str>,
     /// The round since the hosts started at which the park ended, and the exit of its last view period, or `None`
     /// for a crash of its host.
     pub(crate) left: Option<(u64, Option<Exit>)>,
@@ -242,9 +250,9 @@ impl<'c> Fleet<'c> {
     }
 
     /// Parks `member`'s process for cell `at` after a restart on `grounds` that ended with the parking exit `exit`.
-    /// The process keeps that ground's tenure slot, and the park's log entry lists the reservation commands the
-    /// cell's table logged from index `from`, the log's length when the restart began; each view period of the park
-    /// adds the commands logged inside it ([`Fleet::park_periods`]).
+    /// The process keeps that ground's tenure slot, and the park's log entry lists, as the restart's, the reservation
+    /// commands the cell's table logged from index `from`, the log's length when the restart began; each view period
+    /// of the park lists the commands logged inside it apart ([`Fleet::park_periods`]).
     pub(super) fn park<'w>(
         &mut self,
         slots: &Slots<'w>,
@@ -264,6 +272,7 @@ impl<'c> Fleet<'c> {
             exit: exit.clone(),
             periods: 0,
             commands,
+            in_periods: Vec::new(),
             left: None,
             published: 0,
         });
@@ -295,6 +304,7 @@ impl<'c> Fleet<'c> {
             exit: exit.clone(),
             periods: 0,
             commands: Vec::new(),
+            in_periods: Vec::new(),
             left: None,
             published: 0,
         });
@@ -326,8 +336,9 @@ impl<'c> Fleet<'c> {
 
     /// One view period of every park: `host::serve::wait` in the restart role over the host's standby-wait client,
     /// whose requests on the parked shard's records the cell excuses as it does a standby wait's. The reservation
-    /// commands the cell's table logs inside the period join the park's list. A period that ends other than
-    /// `Exit::Stopped` ends the park, and so does a crash of the host. A paused host runs no period.
+    /// commands the cell's table logs inside the period join the park's period list ([`Park::in_periods`]). A period
+    /// that ends other than `Exit::Stopped` ends the park, and so does a crash of the host. A paused host runs no
+    /// period.
     pub(super) fn park_periods(&mut self) {
         let mut index = 0;
         while index < self.parks.len() {
@@ -381,11 +392,12 @@ impl<'c> Fleet<'c> {
                     .local_of(parked.member)
                     .expect("the parked process's local record");
                 super::owners::report_in_wait(cell, pair);
+                self.planted = true;
             }
             self.log.parks[parked.entry].periods += 1;
             let table = &self.cells[parked.at].world.reservation;
             let issued = super::owners::commands_since(table, from);
-            self.log.parks[parked.entry].commands.extend(issued);
+            self.log.parks[parked.entry].in_periods.extend(issued);
             if exit == Exit::Stopped {
                 index += 1;
                 continue;
@@ -395,19 +407,25 @@ impl<'c> Fleet<'c> {
     }
 
     /// Ends the park at `index` with its last period's `exit`, or with `None` at a crash of its host. The tenure slot
-    /// a parked restart holds is freed before the host loop next reads or takes a slot ([`Fleet::free_unparked`]),
-    /// and a park that ended with an exit queues the process's next incarnation from the round before this one, so
-    /// the host loop runs it in this round.
+    /// a parked restart holds is freed before the host loop next reads or takes a slot ([`Fleet::free_unparked`]). A
+    /// park whose last period ended with an exit that names a rerun queues the process's next incarnation as a first
+    /// refusal ([`Fleet::queue_rerun`]) from the round before this one, so the host loop runs it in this round. Its
+    /// recovery counts its rounds from this round, the round the park ended, as a standby wait's does
+    /// ([`Fleet::standby_waits`]).
     pub(super) fn leave_park(&mut self, index: usize, exit: Option<Exit>) {
         let parked = self.parks.remove(index);
-        let rerun = exit.is_some();
+        if let Some(exit) = &exit {
+            self.queue_rerun(parked.at, parked.member, exit, false);
+            if matches!(exit, Exit::Rerun(_)) {
+                let key = (parked.at, parked.member);
+                // The queued entry is due in this round: `Fleet::refused_due` reads an entry of an earlier round.
+                let before = self.round.saturating_sub(1);
+                self.refused.insert(key, (before, false));
+                self.rerun_starts.insert(key, self.round);
+            }
+        }
         self.log.parks[parked.entry].left = Some((self.round - self.host_start, exit));
         self.unparked.extend(parked.slot);
-        if rerun {
-            let (key, ended) = ((parked.at, parked.member), self.round.saturating_sub(1));
-            self.refused.insert(key, (ended, false));
-            self.rerun_starts.insert(key, ended);
-        }
     }
 
     /// Frees the tenure slots of the parks that ended since the last call. A park ends inside a turn or at a crash
