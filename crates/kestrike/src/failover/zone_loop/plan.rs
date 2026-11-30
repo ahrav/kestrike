@@ -112,9 +112,11 @@
 //!   returns on the next tick that counts the neighbor impaired. A hold that outlasts the count is the held
 //!   receipt's, which ONE-STATE reads first.
 //! - HOLDS: the operator hold withholds `RecordAttach`, `Attach` and reservations that need a new attach; the zone
-//!   host hold withholds `RecordAttach` and those reservations. Under either hold a `Replace` runs only when its one
-//!   write is the correlated hold: the start of a held receipt or the latch. A survey whose directory read fails or is refused
-//!   reports the operator hold of the last admitted directory.
+//!   host hold withholds `RecordAttach` and those reservations. Each hold also withholds the `End` by which
+//!   `Zone::crowded` frees a full volume's slot for a new attach; the ends of `Zone::ends` and the steps of
+//!   `Zone::unwinds` run under both. Under either hold a `Replace` runs only when its one write is the correlated
+//!   hold: the start of a held receipt or the latch. A survey whose directory read fails or is refused reports the
+//!   operator hold of the last admitted directory.
 
 use core::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
