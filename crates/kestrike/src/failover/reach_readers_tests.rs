@@ -52,13 +52,11 @@ fn reach_tokens_appear_only_under_the_five_reader_modules() {
     );
     assert_eq!(readers(sources), Vec::<String>::new());
     let planted = "crates/kestrike/src/index/planted.rs";
-    let plant = |text: &str| {
-        let mut held = sources.to_vec();
-        held.push((planted.to_owned(), text.to_owned()));
-        held
-    };
+    let plant = |text: &str| [(planted.to_owned(), text.to_owned())];
     for read in [
         "fn f(r: &ShardRecord) -> bool { r.reach == Reach::Instance }",
+        "fn f(r: &ShardRecord) -> bool { r.reach == Reach::Attached }",
+        "fn f(r: &ShardRecord) -> bool { r.reach != Reach::Shared }",
         "use crate::failover::records::Reach;",
         "fn shared() -> crate::failover::Reach { todo!() }",
     ] {

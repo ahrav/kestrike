@@ -1245,6 +1245,8 @@ fn every_step_variant_counts_under_the_label_of_its_name() {
         let events = fed(&|e| e.enrollment_refused(&refusal));
         assert_eq!(counted(ENROLLMENTS, &events.enrollments), variant(&refusal));
     }
+    let single = fed(&|e| e.enrollment_refused(&StandbyRefusal::SingleReach));
+    assert_eq!(counted(ENROLLMENTS, &single.enrollments), "Tenure");
     let request = crate::failover::loss::tests::receipt().request;
     for (decision, label) in [
         (Decision::Provision(request), "Provision"),
@@ -1270,6 +1272,8 @@ fn every_step_variant_counts_under_the_label_of_its_name() {
         let events = fed(&|e| e.failed(error));
         assert_eq!(counted(STEP_ERRORS, &events.errors), variant(&error));
     }
+    let single = fed(&|e| e.failed(ReconcileError::SingleReach));
+    assert_eq!(counted(STEP_ERRORS, &single.errors), "Conflict");
     for error in [CreateError::Unknown, CreateError::Failed] {
         let events = fed(&|e| e.created(&Err::<(), _>(error)));
         assert_eq!(counted(CREATES, &events.creates), variant(&error));

@@ -64,15 +64,16 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 ## Reading `need-fresh` beside `owner-attach-ended`
 
 When the named owner's attach of the active volume has ended, whichever write named it owner, the owner parks
-and publishes no status; no row names it. A shard whose record states single reach (`Reach::Instance` or
-`Reach::Attached`) is given no standby need by `need_of`, is retained by the volume-loss decision and is refused by
-the flip with `SingleReach`, so it counts in neither need. `need-fresh` fires for its shard while the record names no live standby,
+and publishes no status; no row names it. `need-fresh` fires for its shard while the record names no live standby,
 or names one whose live attach of the active volume holds no enrolled pair,
 beside `owner-attach-ended` from the recovery route; the shard waits for a fresh host's attach and takeover, a
 reconciler step behind `StandbyGate` on this tree. The records do not show whether a planned transfer or a
 takeover named the owner
 ([RB-route-recovery](RB-route-recovery.md#reading-owner-attach-ended-beside-need-fresh)); for a handoff the
-operator is running, [RB-handoff](RB-handoff.md#a-transfer-to-an-ended-target) states the case.
+operator is running, [RB-handoff](RB-handoff.md#a-transfer-to-an-ended-target) states the case. A shard whose
+record states single reach (`Reach::Instance` or `Reach::Attached`) is given no standby need by `need_of`, is
+retained by the volume-loss decision and is refused by the flip with `SingleReach`: it counts in
+`owner-attach-ended` and never in `need-fresh`, and no fresh host or takeover is planned for it.
 
 On the reconciler service of this tree the report source answers `Unreachable` for every host, so every active or
 draining host reads `Unknown`. The zone host hold then reads on whenever the zone's hosts outnumber its largest

@@ -74,7 +74,7 @@ use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
 use crate::failover::loss::Provider;
 use crate::failover::reconcile::{Binding, ReconcileError, StandbyGate, bindings_hold, reservable};
 use crate::failover::records::{
-    EventKind, Host, MAX_EVENTS, MIN_ERA, ShardRecord, VolumeId, VolumeRecord,
+    EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
 };
 use crate::failover::report::HostReport;
 use crate::failover::report::status::{AttachOutcome, Reclaim as Reclaimed};
@@ -1008,7 +1008,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(read) => read.into_value(),
             Err(error) => return (self.failed(error.into()), None),
         };
-        if Target::of(&tenure) != target || tenure.active != volume {
+        let shared = tenure.reach == Reach::Shared;
+        if Target::of(&tenure) != target || tenure.active != volume || !shared {
             return (Verdict::Wait(Reason::Moved), None);
         }
         if let Err(verdict) = self.slot(shard, host, target) {

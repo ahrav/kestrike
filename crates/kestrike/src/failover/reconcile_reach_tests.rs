@@ -197,6 +197,52 @@ fn each_guarded_entry_refuses_a_single_reach_shard_before_any_write() {
 }
 
 #[test]
+fn the_flip_guard_stands_behind_its_callers_past_stale_and_spare_checks() {
+    let gate = StandbyGate::qualified();
+    let release = OperatorRelease::diagnosed();
+    let only_shard_read =
+        |recorder: &Recorder| recorder.take() == [Request::Read(Key::Shard(sid()))];
+    for reach in SINGLE {
+        for attempts in [0, 2] {
+            let case = format!("{reach:?}, E = {attempts}");
+            let (store, inputs) = fixture(reach, attempts);
+            let recorder = Recorder::new(&store);
+            let before = all_commits(&store);
+            let behind = Retirement::new(
+                inputs.request.volume,
+                Role::Active,
+                stale(&store),
+                Trigger::VolumeState,
+            )
+            .unwrap();
+            let answer = recorded(&recorder).flip_for(&release, sid(), &behind);
+            assert_eq!(answer, Err(ReconcileError::Stale), "{case}");
+            assert!(only_shard_read(&recorder), "{case}");
+            let exact = crate::storage::store_tests::target_now(&store, sid());
+            let to = recorded(&recorder).flip_to(&gate, sid(), exact, (vol("vol-0b"), host(SPARE)));
+            assert_eq!(to, Err(ReconcileError::Conflict), "{case}");
+            assert!(only_shard_read(&recorder), "{case}");
+            rewrite(&store, |record| ShardRecord {
+                generation: ShardGeneration::new(record.generation.get() + 1).unwrap(),
+                ..record
+            });
+            let moved = all_commits(&store);
+            assert_eq!(
+                recorded(&recorder).flip(&gate, sid(), exact),
+                Ok(Flip::Past),
+                "{case}"
+            );
+            assert!(only_shard_read(&recorder), "{case}");
+            let past = recorded(&recorder).flip_for(&release, sid(), &inputs.request);
+            assert_eq!(past, Ok(Flip::Past), "{case}");
+            assert!(only_shard_read(&recorder), "{case}");
+            assert_eq!(all_commits(&store), moved, "{case}");
+            assert_eq!(moved, before + 1, "{case}: the rewrite alone commits");
+        }
+    }
+}
+
+#[test]
 fn each_guarded_entry_over_the_shared_fixture_reaches_past_the_guard() {
     use crate::failover::flip::FlipRefusal;
     let no_spare = || {
@@ -292,9 +338,17 @@ fn create_shard_refuses_a_label_or_a_binding_and_compares_the_reach_it_finds() {
         },
     ] {
         let store = Shared::new();
+        store.schedule(Arm::Unavailable);
         assert_eq!(
             provisioner(&store).create_shard(unclean),
             Err(ReconcileError::Unclean)
+        );
+        assert_eq!(
+            client(&store)
+                .read::<ShardRecord>(Key::Shard(sid()))
+                .map(drop),
+            Err(StoreError::Unavailable),
+            "the scheduled arm is left for the next request"
         );
         assert_eq!(all_commits(&store), 0);
     }

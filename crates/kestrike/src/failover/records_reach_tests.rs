@@ -25,7 +25,7 @@ fn single(reach: Reach, label: Option<Label>, binding: Option<TenureBinding>) ->
 fn labels() -> [Option<Label>; 3] {
     let label = |state| Label {
         state,
-        id: FormatId::new([0x5a; LABEL_ID]),
+        id: FormatId::new(core::array::from_fn(|i| 0x50 + i as u8)),
     };
     [
         None,
@@ -37,7 +37,7 @@ fn labels() -> [Option<Label>; 3] {
 fn bindings() -> [Option<TenureBinding>; 2] {
     let binding = TenureBinding {
         instance: instance(),
-        execution: Execution::new([0xc3; EXECUTION]),
+        execution: Execution::new(core::array::from_fn(|i| 0xc0 + i as u8)),
     };
     [None, Some(binding)]
 }
@@ -90,6 +90,12 @@ fn a_single_reach_record_encodes_format_4_and_round_trips_for_both_reach_values(
             }
         }
     }
+    let short = TenureBinding {
+        instance: InstanceId::new("i-01234567").unwrap(),
+        ..bindings()[1].unwrap()
+    };
+    let record = single(Reach::Instance, None, Some(short));
+    assert_eq!(ShardRecord::decode(&record.encode()), Ok(record));
     assert_eq!(hex(&shard().encode()), SHARD_GOLDEN);
     let shared = ShardRecord::decode(&unhex(SHARD_GOLDEN)).unwrap();
     assert_eq!(
@@ -243,6 +249,7 @@ fn negative_control_a_decoder_without_the_standby_rule_admits_a_record_that_name
 #[test]
 fn a_reach_label_or_binding_change_breaks_the_tenure_rule() {
     let prior = single(Reach::Instance, labels()[1], bindings()[1]);
+    let (label, bound) = (labels()[1].unwrap(), bindings()[1].unwrap());
     let changed = [
         ShardRecord {
             reach: Reach::Attached,
@@ -264,6 +271,27 @@ fn a_reach_label_or_binding_change_breaks_the_tenure_rule() {
         },
         ShardRecord {
             binding: None,
+            ..prior
+        },
+        ShardRecord {
+            label: Some(Label {
+                id: FormatId::new([0xa5; LABEL_ID]),
+                ..label
+            }),
+            ..prior
+        },
+        ShardRecord {
+            binding: Some(TenureBinding {
+                instance: InstanceId::new("i-0fedcba9876543210").unwrap(),
+                ..bound
+            }),
+            ..prior
+        },
+        ShardRecord {
+            binding: Some(TenureBinding {
+                execution: Execution::new([0x3c; EXECUTION]),
+                ..bound
+            }),
             ..prior
         },
     ];
@@ -311,10 +339,10 @@ const SINGLE_REACH_GOLDEN: &str = concat!(
     "0000000000000000",
     "02",
     "02",
-    "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+    "505152535455565758595a5b5c5d5e5f",
     "13",
     "692d3031323334353637383961626364656630",
-    "c3c3c3c3c3c3c3c3",
+    "c0c1c2c3c4c5c6c7",
 );
 
 #[test]
@@ -323,4 +351,24 @@ fn a_format_4_record_encodes_its_golden_bytes() {
     let golden = SINGLE_REACH_GOLDEN;
     assert_eq!(hex(&record.encode()), golden);
     assert_eq!(ShardRecord::decode(&unhex(golden)), Ok(record));
+}
+
+#[test]
+fn a_corrupted_format_4_record_refuses_or_re_encodes_its_bytes() {
+    let fixtures = [
+        single(Reach::Attached, labels()[2], bindings()[1]).encode(),
+        single(Reach::Instance, None, None).encode(),
+    ];
+    for golden in &fixtures {
+        assert_eq!(golden.len(), SINGLE_REACH_LEN);
+        for mask in 1..=u8::MAX {
+            for at in 0..golden.len() {
+                let mut bytes = golden.clone();
+                bytes[at] ^= mask;
+                if let Ok(value) = ShardRecord::decode(&bytes) {
+                    assert_eq!(value.encode(), bytes, "byte {at} mask {mask:#x}");
+                }
+            }
+        }
+    }
 }

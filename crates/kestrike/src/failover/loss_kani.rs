@@ -79,8 +79,8 @@ mod verification {
             }
         };
         assert_eq!(decision, reference);
-        kani::cover!(decision == Decision::Retain && evidence.1 == Health::Lost);
-        kani::cover!(decision == Decision::Retain && evidence.0 == record.active);
+        kani::cover!(decision == Decision::Retain && shared && evidence.1 == Health::Lost);
+        kani::cover!(decision == Decision::Retain && shared && evidence.0 == record.active);
         kani::cover!(decision == Decision::Retain && own_loss && others == 0 && !shared);
         kani::cover!(matches!(decision, Decision::Provision(_)));
         kani::cover!(matches!(decision, Decision::Hold(Some(_))));

@@ -124,7 +124,8 @@ use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt};
 use crate::failover::reconcile::{end_ready, relist_ready, reservable};
 use crate::failover::records::{
-    EventKind, Host, MAX_ATTACHED, MIN_ERA, RecordedPair, ShardRecord, VolumeId, VolumeRecord,
+    EventKind, Host, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord, VolumeId,
+    VolumeRecord,
 };
 use crate::failover::report::{
     Gauge, Health as HostHealth, HostReport, Metadata, Phase as OwnerPhase, RecoveryCheck,
@@ -374,7 +375,10 @@ fn serving(entry: &VolumeEntry) -> bool {
 }
 
 fn reclaimable(record: &ShardRecord, host: Host) -> bool {
-    record.attempts > 0 && host != record.owner && record.standby != Some(host)
+    record.reach == Reach::Shared
+        && record.attempts > 0
+        && host != record.owner
+        && record.standby != Some(host)
 }
 
 /// Whether `host` is the record's standby with a live attach of the active volume that holds no enrolled pair.
@@ -1653,10 +1657,13 @@ fn zone_host_hold(view: &ZoneView, bounds: &ZoneBounds) -> bool {
     beyond_partition && fraction.exceeded_by(active().filter(bad).count(), active().count())
 }
 
-/// The shard's replacement receipt when it names a later generation than the shard record's.
+/// The receipt that drives the shard's next replacement. For a single-reach shard, `pending` returns `None` even
+/// when `records.receipt` is `Some`.
 pub(crate) fn pending(records: &ShardRecords) -> Option<&Receipt> {
-    (records.receipt.as_ref())
-        .filter(|receipt| receipt.request.generation > records.record.generation)
+    (records.receipt.as_ref()).filter(|receipt| {
+        records.record.reach == Reach::Shared
+            && receipt.request.generation > records.record.generation
+    })
 }
 
 /// The host of the attach event of the volume `records`' pending receipt records as created, as its replacement or

@@ -55,7 +55,7 @@ use std::sync::Arc;
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::{Health, Phase, Receipt};
-use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::failover::records::{Host, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
 use crate::failover::standbys::{ActiveVolume, Census};
 use crate::failover::zone_loop::ZoneLoop;
@@ -270,7 +270,8 @@ impl Lookup {
         read: impl Iterator<Item = &'r ShardRecords>,
     ) -> (BTreeSet<VolumeId>, BTreeSet<VolumeId>) {
         let roles = |records: &'r ShardRecords| {
-            let roles = [Some(&records.active), records.spare.as_ref()];
+            let provider = records.record.reach != Reach::Instance;
+            let roles = [provider.then_some(&records.active), records.spare.as_ref()];
             roles
                 .into_iter()
                 .chain([records.replacement.as_ref()])

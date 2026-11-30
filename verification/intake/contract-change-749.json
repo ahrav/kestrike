@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-749",
+  "kind": "contract-change",
+  "pull_request": 749,
+  "changed": "The invariant of recovery-records-v2-codec-and-successors gains shard format 4, its refusals and the successor rule over reach, label and binding, and its tests gain the single-byte corruption sweep of format 4; the record single-reach-shard-names-no-second-host is added for catalog D3; the transitions and invariants of loss-decision-and-receipt-successor-rule-verified and standby-need-equals-its-reference-predicate-verified, and the invariant of standby-designation-names-one-enrolled-host, state that a record of Instance or Attached reach retains and needs nothing; the transition of tenure-writers-advance-verified states that a binding's instance is fixed at one long ID.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-shard-names-no-second-host",
+    "reason": "Its invariant states the new contract of D3: no stored single-reach record names a second host, no writer starts a replacement, takeover or transfer for it, and the loop plans nothing on host loss; the extended records state the format-4 encoding and the reach clauses of the loss decision and the standby need."
+  }
+}

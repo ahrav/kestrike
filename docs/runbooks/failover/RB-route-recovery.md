@@ -75,12 +75,13 @@ or names one whose live attach of the active volume holds no enrolled pair, sinc
 (`failover/zone_loop/plan.rs`, which wraps `need_of` of `failover/standbys.rs`) counts an owner whose attach is not
 live as lost, and a named standby whose live attach holds no enrolled pair as lost too. With a live named standby
 whose pair is enrolled `need_of` returns no need, and only
-`owner-attach-ended` fires. A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is
-given no standby need by `need_of` at any `E`, is retained by the volume-loss decision and is refused by the flip
-with `SingleReach`, so no `need-fresh` fires for it. At `E = 0` it returns no need either: a
+`owner-attach-ended` fires. At `E = 0` it returns no need either: a
 newly flipped record whose owner's attach ended before its fresh acquisition raised `E` counts in
 `owner-attach-ended`, its row reads `Initial`, and no `need-fresh` fires for it. This guide's reads name no
-recovery for that shard: escalate to `{escalation_owner}` with the count and the `Initial` rows.
+recovery for that shard: escalate to `{escalation_owner}` with the count and the `Initial` rows. A shard whose
+record states single reach (`Reach::Instance` or `Reach::Attached`) is given no standby need by `need_of` at any
+`E`, is retained by the volume-loss decision and is refused by the flip with `SingleReach`, so no `need-fresh` fires
+for it and no third host recovers it: escalate to `{escalation_owner}` with the count.
 
 ## An owner entry that reads `entries.metadata` `unsupported`
 

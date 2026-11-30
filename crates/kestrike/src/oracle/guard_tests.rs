@@ -298,6 +298,8 @@ pub(crate) fn use_tree_violations(
 ///
 /// - If a directory or file under `dir` cannot be read.
 /// - If a file path lies outside `root`.
+const SOURCE_MAX: u64 = 4 << 20;
+
 pub(crate) fn sources(root: &Path, dir: &Path, found: &mut Vec<(String, String)>) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -309,6 +311,8 @@ pub(crate) fn sources(root: &Path, dir: &Path, found: &mut Vec<(String, String)>
                 .unwrap()
                 .to_string_lossy()
                 .into_owned();
+            let len = fs::metadata(&path).unwrap().len();
+            assert!(len <= SOURCE_MAX, "{name}: {len} bytes, above {SOURCE_MAX}");
             found.push((name, fs::read_to_string(&path).unwrap()));
         }
     }

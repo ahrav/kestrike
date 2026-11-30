@@ -361,6 +361,12 @@ pub(super) fn session(lock: &mut OwnerLock, volume: &str) -> Result<Session, Str
             read.value().owner.get()
         ));
     }
+    if read.value().reach != Reach::Shared {
+        return Err(format!(
+            "soak store: shard {SHARD} states {:?} reach, which this composition does not open; {FORMAT}",
+            read.value().reach
+        ));
+    }
     let bumped = client.bump(&read).map_err(failed)?;
     Session::activate(bumped).map_err(|error| format!("soak session: {error:?}"))
 }

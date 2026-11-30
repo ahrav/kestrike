@@ -442,7 +442,7 @@ mod verification {
         kani::cover!(needed == Some(Need::Fresh) && record.standby.is_some());
         kani::cover!(needed == Some(Need::Standby) && record.standby.is_none());
         kani::cover!(needed == Some(Need::Standby) && record.standby.is_some());
-        kani::cover!(needed.is_none() && record.attempts > 0);
+        kani::cover!(needed.is_none() && !single && record.attempts > 0);
         kani::cover!(needed.is_none() && single && record.attempts > 0 && record.standby.is_none());
     }
 

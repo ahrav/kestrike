@@ -463,9 +463,11 @@ pub fn enroll_standby<S: Store, L: WatermarkLog>(
         .map_err(StandbyRefusal::Enrollment)?
     {
         let written = client.replace(&read, next).map_err(StandbyRefusal::Write)?;
-        standby_serving(client, shard, written.value(), holder.host)
-            .map_err(StandbyRefusal::Records)?
-            .standby()?;
+        let standing = standby_serving(client, shard, written.value(), holder.host)
+            .map_err(StandbyRefusal::Records)?;
+        if standing != Standing::Serving {
+            return Err(StandbyRefusal::Tenure);
+        }
     }
     Ok(pair)
 }
@@ -750,7 +752,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
         let next = standby_successor(held, host, era, binding).ok_or(ReconcileError::Conflict)?;
         let written = self.client.replace(&read, next)?;
-        standby_serving(&mut self.client, shard, written.value(), host)?.reconciled()?;
+        if standby_serving(&mut self.client, shard, written.value(), host)? != Standing::Serving {
+            return Err(ReconcileError::Conflict);
+        }
         Ok(StandbyRecorded { volume, host })
     }
 
@@ -1361,6 +1365,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Held);
         }
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        shared(record.value())?;
         let due = next_generation(record.value(), current.request);
         if admitted.is_some() && !due {
             return Err(ReconcileError::Stale);
@@ -1480,6 +1485,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Stale);
         }
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        shared(record.value())?;
         if !next_generation(record.value(), current.request) {
             return Err(ReconcileError::Stale);
         }
