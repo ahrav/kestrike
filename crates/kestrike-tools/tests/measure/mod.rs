@@ -1043,6 +1043,8 @@ fn no_source_file_outside_the_sealed_set_holds_an_impl_of_a_sealed_type() {
         ),
         ("impl<T> Holder<T> for Share where T: Copy {}", 0, "Share"),
         ("unsafe impl Send for TapeError {}", 0, "TapeError"),
+        ("impl Marker for &Workload {}", 0, "Workload"),
+        ("impl<'a> Marker for &'a mut Workload {}", 0, "Workload"),
         (
             "use crate::measure::workload::Workload as W;\nimpl W {}",
             1,
@@ -1069,6 +1071,9 @@ fn no_source_file_outside_the_sealed_set_holds_an_impl_of_a_sealed_type() {
         "fn rows() -> impl Iterator<Item = Workload> { std::iter::empty() }",
         "fn take(workload: impl AsRef<Workload>) {}",
         "struct Workload;\nimpl Workload {}",
+        "struct Local<T>(T);\nimpl Local<crate::measure::workload::Workload> {}",
+        "struct Local<T>(T);\nimpl<T: Into<Workload>> Local<T> {}",
+        "impl Marker for Vec<Workload> {}",
     ] {
         let text = format!("{json}{admitted}\n");
         assert_eq!(impls::outside(&text, &types), Ok(()), "{admitted}");

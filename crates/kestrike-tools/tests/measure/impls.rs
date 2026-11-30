@@ -85,10 +85,31 @@ pub(crate) fn outside(text: &str, sealed: &[String]) -> Result<(), String> {
                 _ => {}
             }
         }
-        let header = &entries[start..end];
-        let qualified = header.iter().any(|entry| word(entry) == "measure");
-        let named = header.iter().map(word).find(|name| {
-            names.contains(name) || qualified && sealed.iter().any(|sealed| sealed == name)
+        let own = |inside: &&Entry| inside.group() == entry.group();
+        let mut header = entries[start..end].iter().filter(own).peekable();
+        if start == at + 1 && header.peek().is_some_and(|first| word(first) == "<") {
+            let mut depth = 0;
+            for inside in header.by_ref() {
+                depth += i64::from(word(inside) == "<") - i64::from(word(inside) == ">");
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+        let prefix = |inside: &&Entry| {
+            matches!(inside.kind(), Kind::Lifetime)
+                || matches!(word(inside), "&" | "*" | "mut" | "const" | "dyn")
+        };
+        let ident =
+            |inside: &&Entry| matches!(inside.kind(), Kind::Ident { .. }) || word(inside) == "::";
+        let path: Vec<&str> = header
+            .skip_while(prefix)
+            .take_while(ident)
+            .map(word)
+            .collect();
+        let qualified = path.contains(&"measure");
+        let named = path.last().filter(|name| {
+            names.contains(name) || qualified && sealed.iter().any(|sealed| sealed == *name)
         });
         if let Some(name) = named {
             return Err(format!("line {}: an impl of {name}", entry.line()));
