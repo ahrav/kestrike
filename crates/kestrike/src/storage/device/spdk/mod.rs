@@ -106,6 +106,8 @@ pub use disk::CanaryError;
 pub(super) use disk::DriverWitness;
 pub use disk::{HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
 pub use limits::LimitsError;
+#[cfg(test)]
+pub(super) use limits::MAX_COMMAND;
 pub(crate) use native::{Native, Spdk};
 #[cfg(test)]
 pub(crate) use outstanding_tests::{

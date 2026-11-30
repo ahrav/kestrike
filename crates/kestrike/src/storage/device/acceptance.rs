@@ -23,12 +23,15 @@
 //!   the kind for the supply, subject to the floor when the supply is S2
 //!   and the kind is `nvme` or `hdd`. A kind with none reads
 //!   [`SupplyRefusal::NoMechanism`]; a mechanism that refuses reads its
-//!   refusal; an accepting mechanism reads its [`Mechanism`] code. A new
-//!   mechanism is a change of the table alone, and the record keeps its
-//!   shape.
+//!   refusal; an accepting mechanism reads its [`Mechanism`] code. The
+//!   table selects a mechanism for each kind and supply, and the verdict
+//!   rules apply the S2 floor.
 //! - The S2 floor: on `nvme` and `hdd`, S2 requires a derived unit of at
-//!   least [`UNIT_BYTES`] bytes. For a smaller derived unit, S2 records
-//!   [`SupplyRefusal::NoMechanism`].
+//!   least [`UNIT_BYTES`] bytes, the metadata layout's transfer unit and
+//!   the smallest unit it tiles. For a smaller derived unit, S2 records
+//!   [`SupplyRefusal::NoMechanism`], so the driver's attach ends at the
+//!   record. On `ebs` the record accepts every derived unit, and the
+//!   volume's attach refuses a unit below the layout's transfer unit.
 //! - On a kind whose S1 or S2 has a mechanism, both slots take their
 //!   verdicts from one call of [`PersistenceProfile::derive`] over the facts
 //!   the volume later reads.
@@ -85,7 +88,8 @@ pub enum Mechanism {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SupplyRefusal {
     /// [`mechanism`] returns `None` for the kind and supply, or, on `nvme`
-    /// and `hdd`, S2's derived unit is below [`UNIT_BYTES`] bytes.
+    /// and `hdd`, S2's derived unit is below 4,096 bytes, the metadata
+    /// layout's transfer unit.
     NoMechanism,
     /// The persistence profile's derivation refused.
     Derive(DeriveRefusal),
@@ -207,8 +211,9 @@ pub fn mechanism(kind: DeviceKind, supply: Supply) -> Option<Mechanism> {
 }
 
 /// The smallest derived unit in bytes that S2's mechanism accepts on `kind`:
-/// [`UNIT_BYTES`] on `nvme` and `hdd`. On `ebs` S2 accepts every derived
-/// unit.
+/// [`UNIT_BYTES`] on `nvme` and `hdd`, the smallest unit the metadata layout
+/// tiles. On `ebs` S2 accepts every derived unit, and the volume's attach
+/// reports a metadata layout refusal for units below [`UNIT_BYTES`].
 const fn atomic_floor(kind: DeviceKind) -> Option<u64> {
     match kind {
         DeviceKind::Ebs => None,

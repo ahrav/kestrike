@@ -10,7 +10,7 @@ use super::super::acceptance::{
 use super::super::disk::{Disk, QuiesceStatus};
 use super::super::identify::IdentifyRaw;
 use super::super::identify_fixture::{
-    EBS, Fields, HDD_8061, HDD_CD02, INSTANCE_MODEL, NVME_CD01, facts_sized,
+    EBS, Fields, HDD_8061, HDD_CD02, INSTANCE_MODEL, NVME_CD01, RESERVING_EBS, facts_sized,
 };
 use super::super::identify_tests::{SERIAL, controller, namespace};
 use super::super::profile::{DeriveRefusal, ProfileRefusal, UnitSource, completion_is_durable};
@@ -90,13 +90,6 @@ struct Recorded {
     fields: Fields,
 }
 
-/// This EBS fixture advertises extended host ID and reservation support.
-const RESERVING_EBS: Fields = Fields {
-    ctratt: 1,
-    oncs: 1 << 5,
-    ..EBS
-};
-
 const RECORDED: [Recorded; 4] = [
     Recorded {
         kind: DeviceKind::Ebs,
@@ -136,14 +129,15 @@ impl Recorded {
     }
 }
 
-/// `script_recorded` requires a fresh attachment at `bdf`. The Identify pages and namespace facts agree on a
-/// capacity of `sectors` 512-byte blocks, and Get Features reads back the host ID [`own`] carries.
+/// The Identify pages and `NamespaceFacts` use the same sector count, and the controller page carries
+/// `live.serial`.
 fn script_recorded(bdf: &str, live: &Recorded, sectors: u64) {
-    let pages = facts_sized(live.fields, sectors);
-    let mut controller = *pages.identify.raw().controller();
-    let mut serial = live.serial.as_bytes().to_vec();
-    serial.resize(20, b' ');
-    controller[4..24].copy_from_slice(&serial);
+    let fields = Fields {
+        serial: live.serial,
+        ..live.fields
+    };
+    let pages = facts_sized(fields, sectors);
+    let controller = *pages.identify.raw().controller();
     let namespace = *pages.identify.raw().namespace();
     // SAFETY: both bindings are plain integer, array, bitfield and union fields of exactly `IDENTIFY_LEN` bytes, so
     // every byte pattern is a valid value, and the reads are unaligned.
@@ -163,11 +157,16 @@ fn script_recorded(bdf: &str, live: &Recorded, sectors: u64) {
             ),
         )
     };
+    let mut namespace_facts = NamespaceFacts { sectors, ..facts() };
+    if live.kind != DeviceKind::Ebs {
+        namespace_facts.max_transfer = fields.limits.namespace_max;
+        namespace_facts.boundary = fields.limits.boundary;
+    }
     SCRIPT.with_borrow_mut(|script| {
         script.controller = Some(controller);
         script.namespace_data = Some(namespace);
         script.pci = Some(live.pci);
-        script.facts = Some(NamespaceFacts { sectors, ..facts() });
+        script.facts = Some(namespace_facts);
         script.feature_host_id = *b"persisted-exhid!";
     });
     assert!(attached().insert(bdf.to_owned()));
@@ -799,7 +798,8 @@ fn unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_an
         SCRIPT.take();
         script_recorded(&bdf, recorded, super::super::identify_fixture::SECTORS);
         assert!(attached().remove(&bdf));
-        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let limits = crate::storage::ReservationLimits::new(2048, 2, 10, 10).unwrap();
+        let share_fits = limits.report_bytes() <= recorded.fields.limits.command;
         let refused = if restart {
             SpdkDisk::<Scripted>::attach_restart(
                 &host,
@@ -834,7 +834,7 @@ fn unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_an
                 let (unit, verdicts) = local_record(recorded);
                 record.kind() == recorded.kind
                     && *record.identity() == identity
-                    && holds(record, readings(recorded, unit, true), verdicts)
+                    && holds(record, readings(recorded, unit, share_fits), verdicts)
             }
             _ => false,
         };
@@ -1420,11 +1420,16 @@ fn the_s3_reading_holds_ctratt_bit_0_and_oncs_bit_5_apart_on_nvme() {
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let mut wrong = Vec::new();
-    for (ctratt, reservations) in [(true, false), (false, true), (true, true)] {
+    for (ctratt, reservations, extended_host_id) in [
+        (1, false, true),
+        (0, true, false),
+        (1, true, true),
+        (2, false, false),
+    ] {
         let bdf = format!("scripted:s3-apart-{ctratt}-{reservations}");
         let live = Recorded {
             fields: Fields {
-                ctratt: u32::from(ctratt),
+                ctratt,
                 oncs: NVME_CD01.oncs | u16::from(reservations) << 5,
                 ..NVME_CD01
             },
@@ -1440,7 +1445,7 @@ fn the_s3_reading_holds_ctratt_bit_0_and_oncs_bit_5_apart_on_nvme() {
         )
         .err();
         let expected = OwnershipReading {
-            extended_host_id: ctratt,
+            extended_host_id,
             reservations,
             share_fits: true,
         };
@@ -1448,8 +1453,15 @@ fn the_s3_reading_holds_ctratt_bit_0_and_oncs_bit_5_apart_on_nvme() {
             Some(SpdkAttachError::Unsupplied(record)) => *record.ownership().reading(),
             _ => Observation::Undecodable(super::super::IdentifyMalformed::Text),
         };
-        if read != Observation::Read(expected) || attached().contains(&bdf) {
-            wrong.push(format!("{ctratt} {reservations}: {refused:?}"));
+        let order = calls();
+        if read != Observation::Read(expected)
+            || order.last() != Some(&Call::Detach)
+            || [Call::GetFeature, Call::AllocQpair, Call::RegisterTimeout]
+                .iter()
+                .any(|call| order.contains(call))
+            || attached().contains(&bdf)
+        {
+            wrong.push(format!("{ctratt} {reservations}: {refused:?} {order:?}"));
         }
     }
     assert_eq!(wrong, Vec::<String>::new());

@@ -2,10 +2,10 @@ use super::acceptance::{
     AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading, Mechanism,
     Observation, OwnershipReading, Supply, SupplyRefusal, SupplyVerdict, mechanism,
 };
-use std::mem::offset_of;
-
-use super::identify::{AttachFacts, IdentifyMalformed, IdentifyRaw, IdentifySnapshot};
-use super::identify_fixture::{EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, SERIAL, facts};
+use super::identify::{AttachFacts, IdentifyMalformed};
+use super::identify_fixture::{
+    EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, RESERVING_EBS, SERIAL, facts,
+};
 use super::profile::{AtomicsRefusal, DeriveRefusal, ProfileRefusal, UnitSource};
 use crate::bind::DeviceKind;
 
@@ -113,7 +113,7 @@ fn nvme_reservations_accepts_s3_of_ebs_alone_with_its_reading() {
         KINDS.map(|kind| mechanism(kind, Supply::Ownership)),
         [Some(Mechanism::NvmeReservations), None, None]
     );
-    let facts = reserving(EBS);
+    let facts = facts(RESERVING_EBS);
     let record = DeviceAcceptance::form(DeviceKind::Ebs, identity(&facts), &facts, true);
     assert_eq!(
         record.ownership().verdict(),
@@ -127,19 +127,6 @@ fn nvme_reservations_accepts_s3_of_ebs_alone_with_its_reading() {
             share_fits: true,
         })
     );
-}
-
-fn reserving(fields: Fields) -> AttachFacts {
-    let mut facts = facts(fields);
-    let raw = facts.identify.raw();
-    let (mut controller, namespace) = (Box::new(*raw.controller()), Box::new(*raw.namespace()));
-    controller[offset_of!(spdk_sys::spdk_nvme_ctrlr_data, ctratt)] |= 1;
-    controller[offset_of!(spdk_sys::spdk_nvme_ctrlr_data, oncs)] |= 1 << 5;
-    facts.identify = IdentifySnapshot::new(
-        IdentifyRaw::from_parts(raw.record().nsid, controller, namespace),
-        fields.limits,
-    );
-    facts
 }
 
 #[test]
@@ -248,7 +235,7 @@ fn every_kind_reads_s1_to_s3_from_the_pages_and_judges_each_supply_by_its_mechan
 
 #[test]
 fn a_row_without_one_mechanism_refuses_that_supply_alone_and_is_unsupplied() {
-    let facts = reserving(EBS);
+    let facts = facts(RESERVING_EBS);
     let row = [
         Some(Mechanism::CompletionWithoutVolatileCache),
         Some(Mechanism::IdentifyAtomicUnit),
@@ -332,6 +319,32 @@ fn a_row_without_one_mechanism_refuses_that_supply_alone_and_is_unsupplied() {
             NO_MECHANISM,
         ]
     );
+}
+
+#[test]
+fn the_s2_floor_alone_leaves_a_full_local_row_unsupplied() {
+    let row = [
+        Some(Mechanism::CompletionWithoutVolatileCache),
+        Some(Mechanism::IdentifyAtomicUnit),
+        Some(Mechanism::NvmeReservations),
+        Some(Mechanism::ControlPlaneListing),
+    ];
+    let accepted = row.map(|mechanism| SupplyVerdict::Accepted(mechanism.unwrap()));
+    let below = facts(NVME_CD01);
+    let at_floor = facts(Fields {
+        awupf: 7,
+        ..NVME_CD01
+    });
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let record = DeviceAcceptance::with_row(kind, row, identity(&below), &below, true);
+        let mut expected = accepted;
+        expected[1] = NO_MECHANISM;
+        assert_eq!(record.verdicts(), expected, "{kind}");
+        assert!(record.unsupplied(), "{kind}");
+        let record = DeviceAcceptance::with_row(kind, row, identity(&at_floor), &at_floor, true);
+        assert_eq!(record.verdicts(), accepted, "{kind}");
+        assert!(!record.unsupplied(), "{kind}");
+    }
 }
 
 #[test]
@@ -443,6 +456,26 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
             }),
             Some((7, UnitSource::Vendor)),
             [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "64 blocks: 32 KiB",
+            facts(Fields {
+                awupf: 63,
+                ..NVME_CD01
+            }),
+            Some((64, UnitSource::Standard)),
+            [ACCEPTED_S1, ACCEPTED_S2],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "32 vendor blocks: 16 KiB",
+            facts(Fields {
+                nsfeat: HDD_8061.nsfeat & !2,
+                ..HDD_8061
+            }),
+            Some((32, UnitSource::Vendor)),
+            [ACCEPTED_S1, ACCEPTED_S2],
             [ACCEPTED_S1, ACCEPTED_S2],
         ),
         (

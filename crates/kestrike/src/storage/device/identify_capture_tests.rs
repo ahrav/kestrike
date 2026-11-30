@@ -8,6 +8,7 @@ use super::profile::{
     AtomicsRefusal, DeriveRefusal, PersistenceProfile, ProfileRefusal, UnitSource,
     completion_is_durable,
 };
+use super::spdk::MAX_COMMAND;
 use crate::failover::records::ACTIVATION_UNIT;
 use crate::storage::recovery::{Area, AreaRefusal, TileRefusal};
 
@@ -23,7 +24,7 @@ struct Captured {
     ctratt: u32,
     oncs: u16,
     mdts: u8,
-    command: u32,
+    namespace_max: u32,
 }
 
 fn digest(fields: Fields) -> String {
@@ -65,13 +66,13 @@ fn assert_holds(fields: Fields, captured: &Captured) {
     assert_eq!(
         facts.identify.transfer(),
         TransferLimits {
-            namespace_max: captured.command,
+            namespace_max: captured.namespace_max,
             boundary: 0,
-            command: captured.command,
+            command: captured.namespace_max.min(MAX_COMMAND),
         },
-        "largest command, no stripe"
+        "largest transfer, no stripe, the driver's command cap"
     );
-    assert_eq!(u64::from(captured.command), 4096 << captured.mdts);
+    assert_eq!(u64::from(captured.namespace_max), 4096 << captured.mdts);
 }
 
 type Change = (&'static str, fn(&mut Fields));
@@ -101,7 +102,7 @@ fn assert_digest(fields: Fields, recorded: &str) {
     assert_eq!(
         digest(fields),
         recorded,
-        "the pages differ from the capture's"
+        "the fixture's pages differ from its recorded digest"
     );
     for (name, change) in CHANGES {
         let mut changed = fields;
@@ -136,7 +137,7 @@ fn the_nvme_cd01_fixture_holds_its_capture_under_its_recorded_digest() {
             ctratt: 0,
             oncs: 0x4,
             mdts: 5,
-            command: 131_072,
+            namespace_max: 131_072,
         },
     );
     assert_made_serial(NVME_CD01.serial);
@@ -162,7 +163,7 @@ fn the_hdd_cd02_fixture_holds_its_capture_under_its_recorded_digest() {
             ctratt: 0,
             oncs: 0,
             mdts: 9,
-            command: 2_097_152,
+            namespace_max: 2_097_152,
         },
     );
     assert_made_serial(HDD_CD02.serial);
@@ -188,7 +189,7 @@ fn the_hdd_8061_fixture_holds_its_capture_under_its_recorded_digest() {
             ctratt: 0,
             oncs: 0,
             mdts: 6,
-            command: 262_144,
+            namespace_max: 262_144,
         },
     );
     assert_eq!(HDD_8061.vendor, EBS.vendor, "the vendor unit premise");
@@ -309,4 +310,22 @@ fn atomics_refusal_units_disagree_refuses_the_hdd_8061_capture_beside_another_ve
             vendor: 16,
         }))
     );
+}
+
+#[test]
+#[should_panic(expected = "exceeds 20 bytes")]
+fn a_fixture_serial_longer_than_its_field_panics() {
+    facts(Fields {
+        serial: "AWS1F2E3D4C5B6A798012",
+        ..NVME_CD01
+    });
+}
+
+#[test]
+#[should_panic(expected = "does not round-trip")]
+fn a_fixture_serial_ending_in_a_space_panics() {
+    facts(Fields {
+        serial: "AWS1F2E3D4C5B6A7980 ",
+        ..NVME_CD01
+    });
 }

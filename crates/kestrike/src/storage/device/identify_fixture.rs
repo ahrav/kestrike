@@ -66,6 +66,14 @@ pub(crate) const EBS: Fields = Fields {
     },
 };
 
+/// An [`EBS`] volume that reports extended host IDs (CTRATT bit 0) and
+/// reservations (ONCS bit 5).
+pub(crate) const RESERVING_EBS: Fields = Fields {
+    ctratt: 1,
+    oncs: 1 << 5,
+    ..EBS
+};
+
 /// The `nvme` device at PCI ID `1d0f:cd01`.
 pub(crate) const NVME_CD01: Fields = Fields {
     vid: 0x1d0f,
@@ -108,7 +116,7 @@ pub(crate) const HDD_CD02: Fields = Fields {
     limits: TransferLimits {
         namespace_max: 2_097_152,
         boundary: 0,
-        command: 2_097_152,
+        command: 262_144,
     },
 };
 
@@ -141,8 +149,14 @@ fn put(page: &mut [u8; IDENTIFY_LEN], at: usize, bytes: &[u8]) {
 }
 
 fn padded(text: &str, width: usize) -> Vec<u8> {
+    assert!(text.len() <= width, "{text:?} exceeds {width} bytes");
     let mut field = text.as_bytes().to_vec();
     field.resize(width, b' ');
+    assert_eq!(
+        super::identify::identify_text(&field).as_deref(),
+        Ok(text),
+        "{text:?} does not round-trip"
+    );
     field
 }
 
