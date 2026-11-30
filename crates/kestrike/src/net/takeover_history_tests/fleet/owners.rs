@@ -1242,11 +1242,10 @@ impl Fleet<'_> {
             let waiter = standby.or(target);
             // A process that the record stopped naming standby, that holds the shard, or whose host stopped publishes
             // no `Standby` for the shard: its wait reads another role, or no wait runs.
-            if self.cells[at]
-                .waiting
-                .is_some_and(|(of, ..)| Some(of) != waiter)
+            if let Some((of, ..)) = self.cells[at].waiting
+                && Some(of) != waiter
             {
-                self.cells[at].waiting = None;
+                self.end_wait(at, of);
             }
             let Some(member) = waiter else {
                 continue;
@@ -1304,14 +1303,14 @@ impl Fleet<'_> {
                     host: of.host.get(),
                     exit: exit.clone(),
                 });
-                cell.waiting = None;
+                let shard = cell.placement.shard.get();
+                self.end_wait(at, member);
                 let rerun = matches!(
                     exit,
                     Exit::Rerun(crate::host::Rerun::RoleChanged | crate::host::Rerun::Records)
                 );
                 if rerun && after.owner == of.host && !self.refused.contains_key(&(at, member)) {
                     if exit == Exit::Rerun(crate::host::Rerun::RoleChanged) {
-                        let shard = cell.placement.shard.get();
                         self.log.role_changes.push((round, shard, of.host.get()));
                     }
                     self.queue_rerun(at, member, &exit, false);

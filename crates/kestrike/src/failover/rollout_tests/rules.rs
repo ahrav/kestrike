@@ -1315,6 +1315,45 @@ fn a_takeover_by_a_pending_transfer_s_target_halts_and_keeps_the_slot() {
     }
 }
 
+/// A flip names the replacement volume's host owner at the next generation with `E = 0`. A planned transfer keeps
+/// its generation, so an unreleased transfer explains no flip onto its own target: the owner change halts as a
+/// takeover and the transfer keeps its slot.
+#[test]
+fn a_flip_onto_a_pending_transfer_s_target_halts_as_a_takeover_and_keeps_the_slot() {
+    use crate::failover::flip::flipped;
+    use crate::failover::records::VolumeId;
+    let mut world = World::new();
+    let mut gate = gate();
+    let command = handoff(&world, 1, 7);
+    let first = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    world.later(1);
+    let spare = VolumeId::new("vol-0b").unwrap();
+    let read = ShardRecord {
+        spare: Some((spare, host(3))),
+        ..world.records[&shard(1)]
+    };
+    let flip = flipped(&read).unwrap();
+    assert_eq!(
+        (flip.owner, flip.generation.get(), flip.attempts),
+        (host(3), read.generation.get() + 1, 0),
+        "the flip names the transfer's target owner at the next generation"
+    );
+    world.records.insert(shard(1), flip);
+    let attached = VolumeEntry {
+        volume: spare,
+        shard: shard(1),
+        ..bare("vol-0b", RecordedRole::Owner)
+    };
+    world.entries.insert(shard(1), attached);
+    let moved = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (moved.state, moved.reason),
+        (State::Halted, Some(Reason::Takeover))
+    );
+    assert_eq!(gate.unreleased().count(), 1);
+}
+
 #[test]
 fn a_transfer_whose_owner_never_took_the_request_stays_unverified_after_its_target_s_restart() {
     let mut world = World::new();
@@ -1548,6 +1587,34 @@ fn an_unreleased_action_is_deliverable_only_while_its_standby_evidence_and_the_g
         rebuilt.deliverable(row.id, &observation),
         Err(Reason::Authorization),
         "a rebuilt restart whose release no Start installed"
+    );
+}
+
+/// A delivery reads the build of the restart's own host, as the admission did: a host whose report names no build
+/// takes no restart request, whether its report lost the build after the admission or a rebuilt gate restored the
+/// row. Another host the gate restarts is still exempt, so the second restored row is refused as the first row's
+/// canary leaves it and not for the first host's build.
+#[test]
+fn a_restart_is_deliverable_only_while_its_own_host_reports_its_build() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    let id = first.admitted[0].id;
+    assert_eq!(gate.deliverable(id, &world.observation()), Ok(()));
+    world.hosts.get_mut(&host(1)).unwrap().digest = None;
+    assert_eq!(
+        gate.deliverable(id, &world.observation()),
+        Err(Reason::Stale),
+        "the host's report lost its build after the admission"
+    );
+    let mut world = World::new();
+    world.hosts.get_mut(&host(1)).unwrap().digest = None;
+    let restored = vec![logged(&world, 7, 1), logged(&world, 8, 2)];
+    assert_eq!(
+        delivered(&mut world, restored),
+        [Err(Reason::Stale), Err(Reason::Canary)],
+        "a rebuilt gate restored a row for a host that reports no build"
     );
 }
 
@@ -2183,6 +2250,52 @@ fn a_hold_on_a_shard_without_an_action_and_load_damage_of_the_tenure_before_the_
         (State::Verifying, Some(Reason::Canary))
     );
     assert_eq!(gate.halt(), None);
+}
+
+/// A held restart the survey reads on the shard of a watched action halts the gate, as a recorded-holder hold or a
+/// device-failure hold there does. `grade` reads a transfer by its target's report and a restart by a fresh report
+/// of its host, so in neither state below does it read the owner's held restart: the survey's blocker is the gate's
+/// one reading of it. The same blocker on a shard with no watched action halts nothing.
+#[test]
+fn a_held_restart_on_the_shard_of_a_watched_action_halts_the_gate() {
+    let held = (ShardState::Protected, Some(Blocker::RestartHeld));
+    let halted = (State::Halted, Some(Reason::RestartRefused));
+    let mut world = World::new();
+    let mut gate = gate();
+    let command = handoff(&world, 1, 7);
+    let first = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    world.later(1);
+    world.states.insert(shard(2), held);
+    let elsewhere = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (elsewhere.state, elsewhere.reason, gate.halt()),
+        (State::Verifying, None, None),
+        "a held restart on a shard with no watched action"
+    );
+    world.later(1);
+    world.states.insert(shard(1), held);
+    let refused = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (refused.state, refused.reason),
+        halted,
+        "a held restart of a watched transfer's outgoing owner"
+    );
+    assert_eq!(gate.unreleased().count(), 1);
+    let mut world = solo();
+    let mut gate = super::gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    world.later(1);
+    world.hosts.get_mut(&host(1)).unwrap().fresh = false;
+    world.states.insert(shard(1), held);
+    let refused = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (refused.state, refused.reason),
+        halted,
+        "a held restart of a watched restart whose host's report is stale"
+    );
+    assert_eq!(gate.unreleased().count(), 1);
 }
 
 #[test]

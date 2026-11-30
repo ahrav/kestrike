@@ -49,11 +49,23 @@
 //!   own entry at a new target and a reclaim keep that sum and are held to its entries alone, and a reservation that
 //!   turns the host's designation into its census entry counts once toward each limit.
 //! - DIRECTORY-SCOPE: only directory-listed shards contribute to `inflight`. A census entry of any other shard
-//!   counts toward `Roles::named` for the host it names.
+//!   counts toward `Roles::named` for the host it names. The survey reads the records of listed shards alone, so
+//!   the store judges such an entry: each tick that plans steps gives one of them a `Release` that carries the
+//!   entry as the census holds it, and `Reconciler::release` drops it exactly where `Census::released` does
+//!   (CENSUS-COVERS in `failover::standbys`). The census keeps the entry while the shard's record names a standby
+//!   or holds the entry's `(g, owner, E)`, or while the entry's host, another host than the owner, holds a live
+//!   attach of the active volume and does not read `Lost`. A census holds one entry per shard, so the kept entries
+//!   number at most the shards the directory leaves out. The entries take turns in shard order by the survey's
+//!   tick number, so every entry gets its turn whichever entries the census keeps. `ZoneLoop::actuate` runs the
+//!   release after the steps of the listed shards and after RETIRE-DISPLACED, on a write they leave (ONE-ATTEMPT
+//!   in `zone_loop::actuate`), so a tick charges at most one write for these entries and none that a listed shard
+//!   or a displaced volume's retirement can use. The places FRESH-FIRST counts as freeable are those of listed
+//!   shards.
 //! - ORDER: in-flight steps, fresh need first, by shard; then the `End` and `Detach` steps by shard; then the
 //!   `ReleaseAttach` steps by shard, so each follows every `Attach` and `Detach` of the plan and the listings they
 //!   read; then new reservations, fresh first, then oldest exposure, then the owner with the most shards lacking a
-//!   live named standby, then shard; then releases by shard.
+//!   live named standby, then shard; then releases by shard; then the `Replace` steps (REPLACE); and last the
+//!   release DIRECTORY-SCOPE gives an entry outside the directory, behind every step of a listed shard.
 //! - FRESH-FIRST: `admit` counts a `Need::Fresh` start of a shard with no census entry as refused when the census
 //!   alone stops it: the active volume's health is known, so the start enters the queue; the tick has an in-flight
 //!   unit left under `enroll_inflight_max` when the start is judged; and its candidate passes the tick's tally, the
@@ -184,7 +196,9 @@ pub enum Step {
         host: Host,
         target: Target,
     },
-    /// `host` and `target` are those of the census entry the plan judged, and `target` differs from the record's.
+    /// `host` and `target` are those of the census entry the plan read. The entry of a shard in the view is one the
+    /// plan judged against the shard's record, whose target differs; the entry of any other shard goes to
+    /// `Reconciler::release` unjudged (DIRECTORY-SCOPE).
     Release {
         shard: Shard,
         host: Host,
@@ -254,6 +268,8 @@ pub struct Plan {
 pub struct Context<'a> {
     pub bounds: &'a ZoneBounds,
     pub now_us: u64,
+    /// The survey's tick number, by which the census entries outside the directory take turns (DIRECTORY-SCOPE).
+    pub tick: u64,
     pub warming: bool,
     pub starts: &'a BTreeMap<(Shard, Host, VolumeId), u64>,
     pub exposure: &'a Exposure,
@@ -1661,6 +1677,25 @@ impl<'a> Zone<'a> {
         }
         steps
     }
+
+    /// DIRECTORY-SCOPE: the release of one census entry whose shard is outside the view, `None` when the view holds
+    /// the shard of every census entry. Of `n` such entries in shard order, the survey of tick number `tick` asks
+    /// for entry `tick % n`, so `n` surveys in a row over one census ask for each entry once.
+    fn release_outside(&self, tick: u64) -> Option<Step> {
+        let listed = |shard: Shard| {
+            (self.ordered)
+                .binary_search_by_key(&shard, |held| held.shard)
+                .is_ok()
+        };
+        let outside = || (self.census.entries()).filter(|&(shard, _)| !listed(shard));
+        let turn = tick.checked_rem(outside().count() as u64)?;
+        let (shard, entry) = outside().nth(turn as usize)?;
+        Some(Step::Release {
+            shard,
+            host: entry.host,
+            target: entry.target,
+        })
+    }
 }
 
 /// What [`Zone::admit`] decided: the attach starts it admitted, the `Need::Fresh` starts the census alone refused,
@@ -1927,6 +1962,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     steps.extend(releases);
     let replaces = zone.replacements(&ordered, &shards, (holds, &steps));
     steps.extend(replaces);
+    steps.extend(zone.release_outside(context.tick));
     Plan {
         steps,
         shards,
@@ -2021,6 +2057,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let context = Context {
             bounds: &self.bounds,
             now_us,
+            tick: memory.tick,
             warming,
             starts: &memory.starts,
             exposure: &memory.exposure,

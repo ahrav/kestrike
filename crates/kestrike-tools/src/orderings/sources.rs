@@ -45,6 +45,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::check_guard::KEYWORDS;
 use super::sites::{
     Members, SourceRefusal, direct_entries, ident, in_production, lexed_alike, line_of, opener,
 };
@@ -405,6 +406,22 @@ enum Reach {
     Arguments,
 }
 
+/// The names one macro invocation holds directly behind `mod`, at any depth. A name's first flag is
+/// true where a brace group follows it in which every `mod` stands before a name and a brace group,
+/// and every `mod` of the invocation stands before a name. Its second flag is true where its `mod`
+/// is a direct entry of the invocation's group.
+type Forms = Vec<(String, bool, bool)>;
+
+/// The macro paths whose invocation declares no module, each compared with an invocation's path as
+/// its tokens spell it. An entry opens with `::` and a crate's name, and the lookup takes that name
+/// for the crate the toolchain ships: under a root's `extern crate .. as core` or a dependency
+/// renamed to `core`, `::core::compile_error` still matches by its spelling.
+const CLEARED: [&str; 1] = ["::core::compile_error"];
+
+/// `lib.rs`, the root of the crate's library target, includes `mod.rs` at the crate root via
+/// `::core::include!("mod.rs");`.
+const WRAPPERS: [&str; 1] = ["lib.rs"];
+
 /// The declarations, macros and path attributes of one module file's tokens.
 #[derive(Default)]
 struct Declarations {
@@ -417,9 +434,12 @@ struct Declarations {
     attributes: usize,
     /// The groups whose direct entries hold an inner path attribute; `None` stands for the top.
     inner: BTreeSet<Option<usize>>,
-    in_macros: BTreeMap<String, bool>,
-    /// True where the tokens of a `macro_rules!` definition hold the keyword `mod`.
-    defines: bool,
+    /// Under each module's inline prefix, joined by `::` and empty for the top, the forms of each
+    /// opaque macro invocation that starts an item of that module. An invocation is opaque unless
+    /// its path stands on [`CLEARED`] and its tokens hold no `mod`.
+    opaque: BTreeMap<String, Vec<Forms>>,
+    /// The count of item invocations at the top that read `::core::include!("mod.rs");`.
+    splices: usize,
 }
 
 fn keyword(source: &str, entry: &Entry, word: &str) -> bool {
@@ -428,11 +448,6 @@ fn keyword(source: &str, entry: &Entry, word: &str) -> bool {
 
 fn folded(name: &str) -> String {
     name.replace('\u{212a}', "K")
-}
-
-fn hold(held: &mut BTreeMap<String, bool>, prefix: &[String], name: &str, filed: bool) {
-    let names: Vec<&str> = prefix.iter().map(String::as_str).chain([name]).collect();
-    *held.entry(folded(&names.join("::"))).or_default() |= filed;
 }
 
 fn sign(source: &str, entry: &Entry, sign: &str) -> bool {
@@ -457,6 +472,43 @@ fn macro_tokens(source: &str, items: &[(usize, &Entry)], at: usize) -> Option<us
     let rules = name == "macro_rules" && entry(2).and_then(|entry| ident(source, entry)).is_some();
     let group = if rules { 3 } else { 2 };
     bracket(entry(group)?).map(|_| at + group)
+}
+
+/// The path of the macro invocation whose name stands at `at` in `items`, where the invocation
+/// starts an item: the path opens `items` or stands behind a `;`, a group or a doc comment. The path
+/// runs through the `::`-joined names ending at `at` and includes any `::` or `$` that stands
+/// directly before the first of them. An unraw name of [`KEYWORDS`] at `at` names no macro.
+fn item_path(source: &str, items: &[(usize, &Entry)], at: usize) -> Option<String> {
+    let entry = |at: usize| items[at].1;
+    if KEYWORDS.iter().any(|word| keyword(source, entry(at), word)) {
+        return None;
+    }
+    let mut start = at;
+    while start >= 2
+        && sign(source, entry(start - 1), "::")
+        && ident(source, entry(start - 2)).is_some()
+    {
+        start -= 2;
+    }
+    if start >= 1
+        && ["::", "$"]
+            .iter()
+            .any(|lead| sign(source, entry(start - 1), lead))
+    {
+        start -= 1;
+    }
+    let starts = start.checked_sub(1).is_none_or(|before| {
+        let before = entry(before);
+        sign(source, before, ";")
+            || bracket(before).is_some()
+            || matches!(before.kind(), Token::DocComment)
+    });
+    starts.then(|| {
+        items[start..=at]
+            .iter()
+            .map(|(_, entry)| &source[entry.range()])
+            .collect()
+    })
 }
 
 /// Whether the attribute whose bracket group is `group` names `path`: its first entry is `path`, or
@@ -677,8 +729,6 @@ fn declarations(
         named.then_some((inner, group))
     };
     let mut found = Declarations::default();
-    let mut defined: BTreeMap<&str, Vec<(&str, bool)>> = BTreeMap::new();
-    let mut invoked: Vec<(&str, Vec<String>)> = Vec::new();
     let mut groups: Vec<(Option<usize>, Vec<String>, Reach)> =
         vec![(None, Vec::new(), Reach::Items)];
     while let Some((group, prefix, reach)) = groups.pop() {
@@ -694,43 +744,63 @@ fn declarations(
                         .take_while(|&index| entries[index].range().start < *close)
                         .filter(|&index| live(&entries[index]))
                         .collect();
-                    let mods: Vec<(&str, Range<usize>, bool)> = inside
-                        .iter()
-                        .filter_map(|&index| {
+                    if held == at + 2
+                        && reach == Reach::Items
+                        && let Some(path) = item_path(source, &items, at)
+                    {
+                        let mods: Vec<usize> = inside
+                            .iter()
+                            .copied()
+                            .filter(|&index| keyword(source, &entries[index], "mod"))
+                            .collect();
+                        let named = |index: usize| {
                             let level = entries[index].group();
                             let beside = |at: usize| {
                                 entries
                                     .get(index + at)
                                     .filter(|entry| entry.group() == level)
                             };
-                            let next =
-                                beside(1).filter(|_| keyword(source, &entries[index], "mod"))?;
-                            let variable = sign(source, next, "$");
-                            let name = if variable { "$" } else { ident(source, next)? };
-                            let last = beside(2 + usize::from(variable));
-                            let filed = last.is_some_and(|last| sign(source, last, ";"));
-                            Some((name, last.map_or(0..0, Entry::range), filed))
-                        })
-                        .collect();
-                    let named = mods.iter().map(|(name, body, filed)| {
-                        let within = |(_, at, filed): &(&str, Range<usize>, bool)| {
-                            *filed && body.start < at.start && at.end <= body.end
+                            let name = beside(1)
+                                .filter(|entry| {
+                                    !KEYWORDS.iter().any(|word| keyword(source, entry, word))
+                                })
+                                .and_then(|entry| ident(source, entry))?;
+                            let body =
+                                beside(2).filter(|entry| bracket(entry) == Some(Bracket::Brace));
+                            Some((name, body.map(Entry::range)))
                         };
-                        (*name, *filed || mods.iter().any(within))
-                    });
-                    if held == at + 2 && reach == Reach::Items {
-                        invoked
-                            .extend(ident(source, items[at].1).map(|name| (name, prefix.clone())));
-                        for (name, filed) in named.filter(|(name, _)| *name != "$") {
-                            hold(&mut found.in_macros, &prefix, name, filed);
+                        let loose: Vec<usize> = mods
+                            .iter()
+                            .filter(|&&index| named(index).and_then(|(_, body)| body).is_none())
+                            .map(|&index| entries[index].range().start)
+                            .collect();
+                        let unnamed = mods.iter().any(|&index| named(index).is_none());
+                        let forms: Forms = mods
+                            .iter()
+                            .filter_map(|&index| {
+                                let (name, body) = named(index)?;
+                                let braced = body.is_some_and(|body| {
+                                    let next = loose.partition_point(|&start| start < body.start);
+                                    loose.get(next).is_none_or(|&start| start >= body.end)
+                                });
+                                let outer = entries[index].group() == Some(items[held].0);
+                                Some((name.to_owned(), braced && !unnamed, outer))
+                            })
+                            .collect();
+                        if !mods.is_empty() || !CLEARED.contains(&path.as_str()) {
+                            let module = found.opaque.entry(prefix.join("::")).or_default();
+                            module.push(forms);
                         }
-                    } else if held == at + 3
-                        && let Some(name) = ident(source, items[at + 2].1)
-                    {
-                        defined.entry(name).or_default().extend(named);
+                        let spliced = prefix.is_empty()
+                            && path == "::core::include"
+                            && bracket(items[held].1) == Some(Bracket::Parenthesis)
+                            && matches!(inside.as_slice(), [only]
+                                if source[entries[*only].range()] == *"\"mod.rs\"")
+                            && items
+                                .get(held + 1)
+                                .is_some_and(|(_, next)| sign(source, next, ";"));
+                        found.splices += usize::from(spliced);
                     }
-                    let module = |&index: &usize| keyword(source, &entries[index], "mod");
-                    found.defines |= held == at + 3 && inside.iter().any(module);
                     let marked = inside.iter().any(|&index| {
                         let entry = &entries[index];
                         if keyword(source, entry, "mod") {
@@ -791,11 +861,6 @@ fn declarations(
             }
         }
     }
-    for (name, prefix) in &invoked {
-        for &(module, filed) in defined.get(name).into_iter().flatten() {
-            hold(&mut found.in_macros, prefix, module, filed);
-        }
-    }
     found.items.sort_by_key(|declaration| declaration.start);
     found.macros.sort_by_key(|(_, tokens, _)| tokens.start);
     Ok(found)
@@ -815,8 +880,7 @@ struct Modules {
     undecided: BTreeSet<String>,
     names: BTreeSet<String>,
     moved: bool,
-    in_macros: BTreeMap<String, bool>,
-    defines: bool,
+    opaque: BTreeMap<String, Vec<Forms>>,
     recorded: BTreeMap<String, String>,
     bare: BTreeSet<String>,
     kin: BTreeMap<String, Vec<Spelling>>,
@@ -987,8 +1051,7 @@ fn modules(
             "{module} holds a path attribute the scope rule cannot read"
         )));
     }
-    found.in_macros = read.in_macros;
-    found.defines = read.defines;
+    found.opaque = read.opaque;
     Ok(found)
 }
 
@@ -1014,6 +1077,31 @@ fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Lo
         .map_or_else(|refusal| refused(module, &refusal), |found| found.loads)
 }
 
+/// The module file that holds loom test `test`, with its text, or `None` where the tokens of the
+/// module files on the test's path leave that file undecided.
+///
+/// The walk starts at the crate's `mod.rs` and seeks each module of the test's path among the items
+/// at file scope or in the current inline module. The walk follows a unique match when the
+/// containing module has no opaque macro invocations among its items. A module that nothing
+/// declares under an entered inline module ends the walk in the enclosing file when the inline
+/// module has no opaque invocation, or when the undeclared module is last in the path and the inline
+/// module's one opaque invocation meets three conditions. Among the direct entries of its group,
+/// `mod` precedes a name whose [`folded`] value equals the undeclared module's and a brace group. At
+/// every depth of its tokens, each `mod` precedes a name. At every depth, each `mod` before a name
+/// [`folded`] equal to the module's or, for a module's name outside ASCII, before a name outside
+/// ASCII, precedes that name and a brace group in which each `mod` precedes a name and a brace
+/// group. All other combinations of matching declarations and opaque invocations yield `None`. The
+/// walk uses tokens as written, including `cfg` attributes and macro invocations. The walk returns a
+/// newly reached file before reading its declarations if the path is exhausted on entry. At the
+/// crate root the walk follows a unique match when each file of [`WRAPPERS`] is readable, holds
+/// `::core::include!("mod.rs");` as its one opaque item invocation, and gives each module at its top
+/// another name than the match.
+///
+/// # Errors
+///
+/// [`Unread::Outside`] when the walk cannot establish that a path or a path attribute's target stays
+/// within the checkout, and [`Unread::NoRust`] when the token reader refuses a module file whose
+/// declarations the walk reads.
 pub fn module_file(
     test: &str,
     root: &Path,
@@ -1030,6 +1118,7 @@ pub fn module_file(
     let mut home = CRATE.to_owned();
     let mut path = under(&home, "mod.rs");
     let mut by_path = false;
+    let mut at_root = true;
     loop {
         let Some(text) = text_at(&path)? else {
             return Ok(None);
@@ -1076,9 +1165,10 @@ pub fn module_file(
             for (_, place) in spellings {
                 places.insert(place.clone().map_err(Unread::Outside)?);
             }
+            let sought = folded(first);
             let alike = |name: &str| {
                 !name.contains("::")
-                    && (folded(name) == folded(first) || (!name.is_ascii() && !first.is_ascii()))
+                    && (folded(name) == sought || (!name.is_ascii() && !first.is_ascii()))
             };
             let spelled_otherwise = declared
                 .names
@@ -1095,25 +1185,53 @@ pub fn module_file(
                 }
                 return Ok(None);
             }
-            if declared.undecided.contains(&key) || declared.defines {
+            if declared.undecided.contains(&key) {
                 return Ok(None);
             }
             let bare = declared.bare.contains(&key);
-            let among = folded(&head);
-            let held = declared
-                .in_macros
-                .range(among.clone()..)
-                .map_while(|(name, filed)| Some((name.strip_prefix(&among)?, *filed)))
-                .filter(|(name, _)| alike(name))
-                .map(|(_, filed)| filed)
-                .reduce(|any, filed| any || filed);
-            let marked = declared.in_macros.get(&format!("{among}$")) == Some(&true);
+            let opaque = declared
+                .opaque
+                .get(&prefix.join("::"))
+                .map_or(&[][..], Vec::as_slice);
+            let emitted = || {
+                let [forms] = opaque else {
+                    return false;
+                };
+                rest.is_empty()
+                    && forms
+                        .iter()
+                        .any(|(name, _, outer)| *outer && folded(name) == sought)
+                    && forms
+                        .iter()
+                        .all(|(name, braced, _)| *braced || !alike(name))
+            };
             match places.len() + usize::from(bare) + usize::from(inline.is_some()) {
-                0 if !prefix.is_empty() && held != Some(true) && !marked => {
+                0 if !prefix.is_empty() && (opaque.is_empty() || emitted()) => {
                     return Ok(Some((path, text)));
                 }
-                1 if held.is_none() => {}
+                1 if opaque.is_empty() => {}
                 _ => return Ok(None),
+            }
+            if at_root && prefix.is_empty() {
+                for wrapper in WRAPPERS {
+                    let file = under(CRATE, wrapper);
+                    let Some(text) = text_at(&file)? else {
+                        return Ok(None);
+                    };
+                    let held = declarations(&text, None)
+                        .map_err(|refusal| no_rust(&file, &SourceRefusal::Tokens(refusal)))?;
+                    let named = |declaration: &Declaration| {
+                        declaration.scoped
+                            && declaration.prefix.is_empty()
+                            && alike(&declaration.name)
+                    };
+                    if held.opaque.get("").map_or(0, Vec::len) != 1
+                        || held.splices != 1
+                        || held.items.iter().any(named)
+                    {
+                        return Ok(None);
+                    }
+                }
             }
             names = rest;
             if let Some(on) = inline {
@@ -1154,6 +1272,7 @@ pub fn module_file(
         home = next;
         path = chosen;
         by_path = moved_here;
+        at_root = false;
     }
 }
 
