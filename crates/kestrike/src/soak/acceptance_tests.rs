@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::acceptance::{Judged, Stepped, attach, concluded, drawn, limits, names_mappings, step};
+use crate::bind::{DeviceKind, NvmeBinding, format_pci};
 use crate::entropy::EntropyError;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
@@ -623,19 +624,43 @@ fn the_soak_s_owner_lock_refuses_a_sibling_of_mappings_before_it_takes_the_lock(
     std::fs::remove_dir_all(&state).unwrap();
 }
 
+fn bound(nvme: &NvmeBinding) -> String {
+    format!(
+        "{} kind={} serial={} nsid={} pci={} sector_size={} capacity={}",
+        nvme.bdf,
+        nvme.kind,
+        nvme.serial,
+        nvme.nsid,
+        format_pci(nvme.pci),
+        nvme.sector_size,
+        nvme.capacity
+    )
+}
+
 #[test]
-fn an_attach_to_another_controller_than_the_checked_read_prints_nothing_and_stops() {
+fn an_attach_to_another_binding_than_the_checked_read_prints_nothing_and_stops() {
     child(
-        "an_attach_to_another_controller_than_the_checked_read_prints_nothing_and_stops",
+        "an_attach_to_another_binding_than_the_checked_read_prints_nothing_and_stops",
         || {
-            let cases = [
-                (0, "0000:5c:1f.0", 0),
-                (0, "0000:5c:1f.3", 1),
-                (0, "0000:5c:1f.4", 2),
-                (1, "0000:5c:1f.1", 0),
+            let differing: [(&str, fn(&mut NvmeBinding)); 7] = [
+                ("address", |nvme| nvme.bdf = "0000:5c:1f.9".to_owned()),
+                ("kind", |nvme| {
+                    nvme.kind = match nvme.kind {
+                        DeviceKind::Ebs => DeviceKind::Hdd,
+                        _ => DeviceKind::Ebs,
+                    }
+                }),
+                ("serial", |nvme| nvme.serial.push('x')),
+                ("nsid", |nvme| nvme.nsid = 2),
+                ("pci", |nvme| nvme.pci.1 ^= 1),
+                ("sector size", |nvme| nvme.sector_size = 4096),
+                ("capacity", |nvme| nvme.capacity += 512),
             ];
-            for (row, bdf, differing) in cases {
-                let setup = recorded_attach(row, Live::Recorded, bdf);
+            let cases = (differing.iter().enumerate())
+                .flat_map(|(function, field)| [(0, function, field), (1, function, field)]);
+            for (row, function, (name, differ)) in cases {
+                let bdf = format!("0000:5c:1{}.{function}", ["e", "f"][row]);
+                let setup = recorded_attach(row, Live::Recorded, &bdf);
                 let mappings = setup.lock.mappings().unwrap();
                 let provenance = Provenance {
                     instance: &mappings.instance,
@@ -644,11 +669,7 @@ fn an_attach_to_another_controller_than_the_checked_read_prints_nothing_and_stop
                 };
                 let recorded = mappings.nvme.clone().unwrap();
                 let mut checked = recorded.clone();
-                match differing {
-                    0 => checked.bdf = "0000:5c:1f.9".to_owned(),
-                    1 => checked.serial = format!("{}x", recorded.serial),
-                    _ => checked.nsid = 2,
-                }
+                differ(&mut checked);
                 let (env, arena) = (Environment::detached(), registration_tests::new_arena());
                 let (registration, _) = registration_tests::registered_counted(&env, &arena);
                 let mut out = Vec::new();
@@ -665,14 +686,72 @@ fn an_attach_to_another_controller_than_the_checked_read_prints_nothing_and_stop
                 assert_eq!(
                     stepped.printed,
                     Err(format!(
-                        "mappings: the attach connected {bdf} serial={} nsid=1, the checked read records {} serial={} nsid={}",
-                        recorded.serial, checked.bdf, checked.serial, checked.nsid
+                        "mappings: the attach connected {}, the checked read records {}",
+                        bound(&recorded),
+                        bound(&checked)
                     )),
-                    "row {row}, field {differing}"
+                    "row {row}, {name}"
                 );
-                assert!(out.is_empty(), "row {row} printed a record");
-                assert_eq!(stepped.watchdog.is_some(), row == 0, "row {row}");
-                assert_eq!(calls().last(), Some(&Call::Detach), "row {row}");
+                assert!(out.is_empty(), "row {row}, {name}: the step printed");
+                assert_eq!(stepped.watchdog.is_some(), row == 0, "row {row}, {name}");
+                assert_eq!(calls().last(), Some(&Call::Detach), "row {row}, {name}");
+            }
+        },
+    );
+}
+
+#[test]
+fn an_attach_refusal_under_another_binding_than_the_checked_read_prints_nothing() {
+    child(
+        "an_attach_refusal_under_another_binding_than_the_checked_read_prints_nothing",
+        || {
+            let live = Live::Serial("vol0fedcba9876543210");
+            let refusal = "attach: identity part=serial read=\"vol0fedcba9876543210\"";
+            for (function, absent) in [(5, false), (6, true)] {
+                let setup = recorded_attach(0, live, &format!("0000:5c:1c.{function}"));
+                let mappings = setup.lock.mappings().unwrap();
+                let provenance = Provenance {
+                    instance: &mappings.instance,
+                    boot: &mappings.boot,
+                    own: own(),
+                };
+                let mut checked = mappings.nvme.clone().unwrap();
+                if absent {
+                    std::fs::remove_file(setup.state.join("mappings")).unwrap();
+                } else {
+                    checked.volume = "vol-0fedcba9876543210".to_owned();
+                }
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let (registration, _) = registration_tests::registered_counted(&env, &arena);
+                let mut out = Vec::new();
+                let stepped = step::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    registration,
+                    provenance,
+                    &checked,
+                    limits().unwrap(),
+                    &mut out,
+                )
+                .unwrap();
+                let printed = stepped.printed.unwrap_err();
+                if absent {
+                    assert!(
+                        printed.starts_with("mappings: Io(")
+                            && printed.ends_with("; attach: mappings"),
+                        "{printed}"
+                    );
+                } else {
+                    assert_eq!(
+                        printed,
+                        format!("mappings: the binding differs from the checked read; {refusal}")
+                    );
+                }
+                assert!(out.is_empty(), "the step printed {out:?}");
+                assert_eq!(
+                    (stepped.judged, stepped.watchdog.is_some()),
+                    (Judged::Refused, false)
+                );
             }
         },
     );
