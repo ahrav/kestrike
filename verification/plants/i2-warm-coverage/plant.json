@@ -1,0 +1,18 @@
+{
+  "id": "i2-warm-coverage",
+  "row": 13,
+  "fix": {
+    "pull_request": 680,
+    "commit": "a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3"
+  },
+  "files": [
+    "crates/kestrike/src/storage/volume/warm.rs"
+  ],
+  "restores": "`convert` omits a restored entry only when its deadline has expired, without the clause `|| job.coverage.excludes(&named.key, CacheVersion(named.version))`, so a warm load restores an entry its coverage covers; the patch restores no fixed defect and removes that condition for the score.",
+  "proof": "storage::volume::warm::tests::a_covered_or_expired_entry_is_omitted_and_its_units_stay_free",
+  "expected": [],
+  "miss_cause": {
+    "cause": "environment",
+    "evidence": "At commit 106b12647 scratch traces at `Volume::warms`, `Volume::warm_step` and the entry of `convert` fired in none of 4,810,388 runs of the 21 live and 3 recovery profiles with 273,286 control and 771,760 history runs, and a trace at the planted check fired in none of 4,984,385 runs of the 21 live and 3 recovery profiles with 542,907 control and 943,996 history runs in two scratch sweeps, so no profile, control or history a sweep schedules reaches the warm load; the long-run worker cases `cycles::seeded_warm_cycles_pass_on_seeds_1_to_16` and `publishing::seeded_restart_cycles_load_the_published_cut_plus_the_suffix` run it, and the second passed on the plant."
+  }
+}

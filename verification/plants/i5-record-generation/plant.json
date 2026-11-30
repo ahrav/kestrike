@@ -1,0 +1,39 @@
+{
+  "id": "i5-record-generation",
+  "row": 15,
+  "fix": {
+    "pull_request": 680,
+    "commit": "a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3"
+  },
+  "files": [
+    "crates/kestrike/src/storage/record/predicate.rs"
+  ],
+  "restores": "`accepts` drops the clause `session >> 32 == reader >> 32`, so a record written under another generation than its reader's is accepted; the patch restores no fixed defect and removes that condition for the score.",
+  "proof": "storage::recovery::corruption_tests::every_matrix_case_ends_in_its_declared_refusal_and_action",
+  "expected": [
+    "upload",
+    "faulted",
+    "contended",
+    "boundary-tiny",
+    "boundary-collision",
+    "boundary-fragmentation",
+    "boundary-mixed-size",
+    "boundary-real-counter",
+    "long",
+    "rekey",
+    "replacing",
+    "failing",
+    "local",
+    "control",
+    "deferring",
+    "uncertain",
+    "settled",
+    "cluster-broad",
+    "cluster-pressure",
+    "cluster-swarm"
+  ],
+  "miss_cause": {
+    "cause": "workload",
+    "evidence": "At commit 106b12647 a scratch trace at the planted clause of `accepts`, which a record reaches once its key, session and identity match, fired in runs of each of the 21 live profiles and of their controls and histories in a sweep of 4,810,388 profile runs, and a trace at the state the plant changes, a record whose session names another generation than its reader while every other clause holds, fired in none of 4,984,385 runs of the 21 live and 3 recovery profiles with 542,907 control and 943,996 history runs in two scratch sweeps, so no run offers `accepts` a record of another generation; `cluster-long` stays out of `expected`, although its runs reach the planted clause, because the profile has no passing run at the default counts."
+  }
+}
