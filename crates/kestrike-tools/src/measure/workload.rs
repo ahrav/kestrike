@@ -14,6 +14,7 @@ pub const RATE_MAX: u64 = 1_000_000;
 pub const DURATION_MAX_S: u64 = 86_400;
 pub const SEED_LIMIT: u64 = 1 << 24;
 pub const SHARE_DIGITS_MAX: usize = 9;
+pub const WEIGHT_SUM_MAX: u64 = 1 << 32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
@@ -57,12 +58,12 @@ impl fmt::Display for Refusal {
             Problem::Repeated => write!(f, "repeats an earlier item"),
             Problem::Digest => write!(f, "is not 64 lowercase hexadecimal digits"),
             Problem::Classes { low, high } if low == high => {
-                write!(f, "is not {low} items, one per item of sizes.object_bytes")
+                write!(f, "differs in length from sizes.object_bytes")
             }
             Problem::Classes { low, high } => {
                 write!(f, "is not {low} to {high} items, one per class")
             }
-            Problem::WeightSum => write!(f, "do not sum to a positive value"),
+            Problem::WeightSum => write!(f, "do not sum to a value from 1 to {WEIGHT_SUM_MAX}"),
             Problem::NotAClass => write!(f, "is none of sizes.object_bytes"),
             Problem::Distribution(name) => write!(f, "names {name:?}; the generator holds uniform"),
             Problem::Share => write!(f, "is not a decimal from 0 to below 1 in 0 to 9 digits"),
@@ -170,7 +171,8 @@ impl Workload {
         let object_bytes = objects.integers(1..=CLASSES_MAX, 1)?;
         let metadata_bytes = metadata.integers(object_bytes.len()..=object_bytes.len(), 0)?;
         let weights_read = weights.integers(object_bytes.len()..=object_bytes.len(), 0)?;
-        if weights_read.iter().all(|&weight| weight == 0) {
+        let sum: u128 = weights_read.iter().map(|&weight| u128::from(weight)).sum();
+        if sum == 0 || sum > u128::from(WEIGHT_SUM_MAX) {
             return Err(weights.refuse(Problem::WeightSum));
         }
         let large_object_bytes = large.integer(1, u64::MAX)?;

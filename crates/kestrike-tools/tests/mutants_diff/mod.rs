@@ -1343,17 +1343,11 @@ fn a_checkout_name_with_a_trailing_space_is_kept() {
     assert_eq!(string(get(&fx.report(Some(&out)), "head")), head);
 }
 
-fn copy_executable(from: &std::path::Path, to: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::copy(from, to).expect("the stand-in is copied");
-    fs::set_permissions(to, fs::Permissions::from_mode(0o755)).expect("the copy is executable");
-}
-
 #[test]
 fn a_relative_cargo_path_names_the_same_program_in_the_worktree() {
     let fx = Fixture::new("relative-cargo");
     fs::create_dir(fx.repo.join("tools")).expect("the directory is made");
-    copy_executable(&fx.cargo, &fx.repo.join("tools/cargo"));
+    crate::restart::executable(&fx.repo.join("tools/cargo"), standins::CARGO);
     fx.plan(&Plan::caught(&one_mutant("2:1: m")));
     let out = fx.start().args(["--cargo", "tools/cargo"]).run();
     assert_eq!(out.code, 0, "{}", out.all());
@@ -1371,7 +1365,7 @@ fn a_relative_path_entry_names_the_same_program_in_the_worktree() {
     fs::create_dir_all(fx.repo.join("real/sub")).expect("the directory is made");
     fs::create_dir(fx.repo.join("real/tools")).expect("the directory is made");
     std::os::unix::fs::symlink("real/sub", fx.repo.join("link")).expect("the link is made");
-    copy_executable(&fx.cargo, &fx.repo.join("real/tools/cargo"));
+    crate::restart::executable(&fx.repo.join("real/tools/cargo"), standins::CARGO);
     fx.plan(&Plan::caught(&one_mutant("2:1: m")));
     let path = fx
         .env

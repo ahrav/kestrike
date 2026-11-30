@@ -3,7 +3,7 @@
 //!
 //! The case starts with the standard library's `Command`: its first word is the program, found on
 //! the `PATH` of the case's environment where it names no path; the rest are its arguments. Its
-//! environment is the one [`LaneStart`] holds, the first entry of each name, with the launch's
+//! environment is the launch's `base`, the first entry of each name, with the launch's
 //! variables added and nothing of the process's own, so the case runs under the variables the target
 //! check and the launch identity read. It takes standard input inherited, and
 //! standard output and standard error on two duplicates of the launch's log; it gets no session or
@@ -29,41 +29,21 @@
 //! that fails with `ESRCH`, mark the case lost: each later look returns `ECHILD`, and no signal is sent
 //! to its id. SIGTERM and SIGKILL go to a case held unreaped with no look at its end first.
 
-use std::fmt;
 use std::io;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::failure::{Failure, SystemError};
 use super::seam::{Case, Launch};
-use crate::environ::{self, Environ};
+use crate::environ;
 use crate::host_stop::{Record, SLICE, sleep};
 use crate::process::refuse_ignored_sigchld;
 use crate::python::returncode;
 
-/// The start of the lane's case, with the environment each case starts under.
-#[derive(Clone)]
-pub struct LaneStart {
-    environment: Environ,
-}
-
-/// `LaneStart` reports only the variable count in debug output because environment values can
-/// contain credentials.
-impl fmt::Debug for LaneStart {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LaneStart")
-            .field("variables", &self.environment.len())
-            .finish()
-    }
-}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LaneStart;
 
 impl LaneStart {
-    /// The start of cases under `environment`, the controller's own: the one its
-    /// [`Invocation`](super::Invocation) carries.
-    pub fn new(environment: Environ) -> Self {
-        Self { environment }
-    }
-
     /// Starts the case `launch` describes, as the module states. The case's signals name its process
     /// id, so the returned [`LaneCase`] is the case's one waiter: nothing else of the process waits
     /// for the case, and SIGCHLD stays waitable, neither ignored nor set with `SA_NOCLDWAIT`, until
@@ -71,10 +51,10 @@ impl LaneStart {
     ///
     /// # Errors
     ///
-    /// `InvalidInput` for a launch with no words, or a name of the held environment or of the
-    /// launch's variables that holds `=` behind its first byte; an error with the refusal's sentence
-    /// where SIGCHLD is ignored or set with `SA_NOCLDWAIT`, or its disposition cannot be read, with
-    /// no case started; the error of a log's duplication and of the start.
+    /// `start` returns `InvalidInput` if `launch.words` is empty or a name in either environment
+    /// contains `=` after its first byte. Before starting the case, `start` returns `Other` with the
+    /// refusal message if SIGCHLD is ignored, has `SA_NOCLDWAIT` set, or has an unreadable
+    /// disposition. `start` also propagates errors from duplicating a log or starting the case.
     pub fn start(&mut self, launch: &Launch<'_>) -> io::Result<LaneCase> {
         let Some((program, arguments)) = launch.words.split_first() else {
             return Err(io::Error::new(
@@ -82,12 +62,12 @@ impl LaneStart {
                 "the case's start names no program",
             ));
         };
-        environ::check(&self.environment)?;
+        environ::check(launch.base)?;
         environ::check(launch.environment)?;
         refuse_ignored_sigchld().map_err(io::Error::other)?;
         let mut command = Command::new(program);
         command.env_clear();
-        environ::give(&mut command, &self.environment);
+        environ::give(&mut command, launch.base);
         command
             .args(arguments)
             .envs(launch.environment.iter().map(|(name, value)| (name, value)))
