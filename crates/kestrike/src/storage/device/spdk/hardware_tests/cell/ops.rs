@@ -68,7 +68,7 @@ pub(crate) struct Request {
     pub(crate) class: usize,
 }
 
-/// The owner seam's operations: `start` begins one or returns its outcome at once, and `step` runs the device and the volume once and reports each operation that ended.
+/// `start` begins an operation or returns its outcome at once. If `start` returns `None`, `step` on the same instance reports completion under the id passed to `start`.
 pub(crate) trait Ops {
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome>;
 
@@ -140,6 +140,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         seed: u64,
         classes: &'t [Class],
     ) -> Option<Self> {
+        let storage = tenure.storage;
+        let fits = |class: &Class| {
+            let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
+            !matches!(decision, Decision::Ineligible(_))
+        };
+        classes.iter().all(fits).then_some(())?;
         Some(Self {
             rig,
             dir,
@@ -170,7 +176,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
 
     fn retire(&mut self) -> bool {
         if !self.marks.retired {
-            self.marks.retired = super::state::remove(self.dir, super::state::OWNER).is_ok();
+            self.marks.retired = super::state::retire(self.dir, super::state::OWNER).is_ok();
         }
         self.marks.retired
     }
