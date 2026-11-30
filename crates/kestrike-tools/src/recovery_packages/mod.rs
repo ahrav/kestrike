@@ -4,7 +4,11 @@
 //! A rule returns a value or a [`Refusal`] in the hit gate's form, whose [`Kind`] says who words its
 //! sentence. Every input arrives as an argument, and every outcome leaves as the return value.
 
+mod measure;
 mod shapes;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 pub use crate::hit_gate::{Kind, Refusal};
+pub use measure::{Line, Lines, Measurements, measure, verdicts};
 pub use shapes::{Injection, WITNESS};

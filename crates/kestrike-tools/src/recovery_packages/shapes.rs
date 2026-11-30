@@ -1,5 +1,11 @@
 //! A package's injection fixes its class, and a repeat prints its injection on a line named by that class.
+//! Each printed line's detail has one shape, compiled once and anchored at both ends of the detail.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::classes;
 use crate::text::Text;
 
 /// The injection determines the package's class.
@@ -32,10 +38,91 @@ impl Injection {
             Self::Sigkill => "process-kill",
         }
     }
+
+    pub(super) fn shape(self) -> &'static Regex {
+        match self {
+            Self::ControllerDisable => &CONTROLLER_DISABLE,
+            Self::Sigkill => &SIGKILL,
+        }
+    }
 }
 
 /// The lines every repeat prints beside its injection's, in the order they are read.
 pub const WITNESS: [&str; 3] = ["retained", "residual", "persisted"];
+
+/// The signed residuals of the residual line, in the line's order.
+pub(super) const RESIDUALS: [&str; 7] = [
+    "filling",
+    "reserved-bytes",
+    "pending-marks",
+    "escrow-units",
+    "quarantined",
+    "resident-slots",
+    "retired-slots",
+];
+/// The unsigned retirement counts that follow the residuals on the residual line.
+pub(super) const RETIREMENT: [&str; 2] = ["retired-bytes", "waste"];
+
+const N: &str = "[0-9]{1,20}";
+
+fn captured() -> String {
+    format!(
+        "captured slot [0-9]{{1,10}} session {N} capture [0-9]{{1,10}} units [0-9]{{1,10}} entries {N}"
+    )
+}
+
+fn whole(pattern: &str) -> Regex {
+    classes::compiled(&format!(r"\A(?:{pattern})\z"))
+}
+
+/// Groups 1 to 5 are the slot, session, capture, units and entries of a captured checkpoint.
+pub(super) static CAPTURED_FIELDS: LazyLock<Regex> = LazyLock::new(|| {
+    whole(&format!(
+        "captured slot ({N}) session ({N}) capture ({N}) units ({N}) entries ({N})"
+    ))
+});
+
+/// Groups 1 to 3 are the CC register, the CSTS register and the checkpoint the injection followed.
+static CONTROLLER_DISABLE: LazyLock<Regex> = LazyLock::new(|| {
+    whole(&format!(
+        "cc 0x([0-9a-f]{{1,8}}) csts 0x([0-9a-f]{{1,8}}) after ({})",
+        captured()
+    ))
+});
+
+/// Groups 1 to 3 are the signal, the process id and the checkpoint the injection followed.
+static SIGKILL: LazyLock<Regex> = LazyLock::new(|| {
+    whole(&format!(
+        "signal ([0-9]{{1,3}}) pid ([0-9]{{1,10}}) after ({})",
+        captured()
+    ))
+});
+
+pub(super) static RETAINED: LazyLock<Regex> = LazyLock::new(|| {
+    whole(&format!(
+        concat!(
+            "S (?P<served>{N})/(?P<eligible>{N}) bytes (?P<bytes>{N}) wrong (?P<wrong>{N}) ",
+            "eligible-bytes (?P<eligible_bytes>{N}) unaffected-bytes (?P<unaffected_bytes>{N}|unmeasured) ",
+            "affected-bytes (?P<affected_bytes>{N}|unmeasured) damaged-units (?P<damaged_units>{N}) ",
+            "omitted (?P<omitted>{N}) installed (?P<installed>{N}) covered-miss (?P<covered_miss>true|false) ",
+            "reserved (?P<reserved>{N}) overlapping (?P<overlapping>{N}) first-hit-us (?P<first_hit_us>{N}|none) ",
+            "session 0x(?P<session>[0-9a-f]{{1,16}}) over checkpoint session 0x(?P<checkpoint_session>[0-9a-f]{{1,16}}) ",
+            "authority (?P<authority>[!-~]+) coverage (?P<coverage>[!-~]+) episode (?P<episode>[!-~]+)"
+        ),
+        N = N
+    ))
+});
+
+/// Groups 1 to 7 are the residuals of [`RESIDUALS`] and groups 8 and 9 the counts of [`RETIREMENT`].
+pub(super) static RESIDUAL: LazyLock<Regex> = LazyLock::new(|| {
+    let signed = RESIDUALS.iter().map(|name| format!("{name} ([+-]{N})"));
+    let counts = RETIREMENT.iter().map(|name| format!("{name} ({N})"));
+    whole(&signed.chain(counts).collect::<Vec<_>>().join(" "))
+});
+
+/// Groups 1 to 3 are the captured checkpoint, the installed count and the omitted count.
+pub(super) static PERSISTED: LazyLock<Regex> =
+    LazyLock::new(|| whole(&format!("({}) installed ({N}) omitted ({N})", captured())));
 
 #[cfg(test)]
 #[path = "shapes_tests.rs"]
