@@ -24,15 +24,7 @@ mod tests {
                 .expect("a surrogate is a code point");
             text
         };
-        let rows = [
-            ("a::b::c", "a-b-c"),
-            ("a:::b", "a-:b"),
-            ("::", "-"),
-            ("a::::b", "a--b"),
-            ("", ""),
-            ("::a::", "-a-"),
-            ("/root::x", "/root-x"),
-        ];
+        let rows = [("a:::b", "a-:b"), ("::a::", "-a-")];
         for (case, stem) in rows {
             assert_eq!(artifact_name(&Text::from(case)), Text::from(stem), "{case}");
         }

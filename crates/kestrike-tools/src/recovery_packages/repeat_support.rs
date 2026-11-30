@@ -157,11 +157,7 @@ pub(crate) fn entry(section: &mut Object) -> &mut Object {
 }
 
 pub(crate) fn count(output: &str, witness: &str) -> usize {
-    if witness.is_empty() {
-        output.chars().count() + 1
-    } else {
-        output.matches(witness).count()
-    }
+    output.matches(witness).count()
 }
 
 pub(crate) fn create(path: &Path, bytes: &[u8]) {

@@ -21,11 +21,15 @@ use crate::hit_gate::{DIGEST, Lane, integer};
 use crate::json::{self, Integer, Object, UniqueError, Value};
 use crate::paths;
 use crate::python;
-use crate::text::{Text, strip_str, text};
+use crate::text::{Text, is_line_break, strip_str, text};
 
 /// `parse` skips one leading UTF-8 byte order mark if present, then decodes one JSON value. The parser
 /// checks each object for duplicate keys at its closing `}`, so it reports a duplicate before a later
 /// syntax error.
+///
+/// The reader recurses once for each level of nesting, so the stack the parse uses grows with the
+/// input's nesting, and a thread with a small stack can run out of it before the refusal past
+/// [`json::MAX_DEPTH`] levels.
 ///
 /// # Errors
 ///
@@ -60,8 +64,12 @@ fn behind(line: &Text, count: usize) -> Text {
         .expect("the code points of a text are each at most U+10FFFF")
 }
 
+fn prefix(name: &str) -> Text {
+    Text::from(format!("observe: {name} "))
+}
+
 fn observed(entry: &Object, stdout: &[Text], stderr: &[Text], name: &str) -> Result<Line, Refusal> {
-    let prefix = Text::from(format!("observe: {name} "));
+    let prefix = prefix(name);
     let raw: Vec<(usize, &Text)> = stderr
         .iter()
         .enumerate()
@@ -142,8 +150,8 @@ pub struct Repeat {
     record: Object,
     bound: BTreeSet<Text>,
     identity: Object,
-    receipt: Text,
-    stderr: Text,
+    receipt_digest: Text,
+    stderr_digest: Text,
     authority: Text,
     coverage: Text,
 }
@@ -166,11 +174,11 @@ impl Repeat {
     }
 
     pub fn receipt_digest(&self) -> &Text {
-        &self.receipt
+        &self.receipt_digest
     }
 
     pub fn stderr_digest(&self) -> &Text {
-        &self.stderr
+        &self.stderr_digest
     }
 
     pub fn authority(&self) -> &Text {
@@ -224,7 +232,7 @@ fn subscript<'a>(value: &'a Value, key: &Value, path: &str) -> Result<Cow<'a, Va
     };
     item.ok_or_else(|| {
         fault(format!(
-            "{path} holds no item {}: {}",
+            "{path} has no item {}: {}",
             python::repr(key),
             shown(value)
         ))
@@ -337,11 +345,9 @@ fn output(stdout: &str, stderr: &str) -> Result<String, Refusal> {
 /// matches before each code point and at the end. A witness with a lone surrogate matches nowhere in
 /// UTF-8.
 fn occurrences(output: &str, witness: &Text) -> usize {
-    match witness.to_str() {
-        Some("") => output.chars().count().saturating_add(1),
-        Some(witness) => output.matches(witness).count(),
-        None => 0,
-    }
+    witness
+        .to_str()
+        .map_or(0, |witness| output.matches(witness).count())
 }
 
 /// `start` holds `entry`'s start event to the run identity `run`, the package's profile and case, the
@@ -390,10 +396,7 @@ fn start(entry: &Object, run: &Value, package: &Object, role: &Value) -> Result<
 /// `bound` returns the host instance and the volume, after it holds the mappings digest to one value
 /// before and after the case.
 fn bound(section: &Object, entry: &Object) -> Result<BTreeSet<Text>, Refusal> {
-    let mappings = match entry.get("mappings") {
-        Some(Value::Object(mappings)) => Some(mappings),
-        _ => None,
-    };
+    let mappings = dict(entry, "mappings");
     let before = within(mappings, "sha256");
     let kept = matches!(before, Value::String(digest) if DIGEST.fullmatch(digest))
         && python::equal(got(entry, "mappings_after"), before);
@@ -432,26 +435,24 @@ struct Artifacts {
 /// bytes of that one read.
 fn artifacts(path: &Text, case_id: &Text) -> Result<Artifacts, Refusal> {
     let stem = stem(path, &artifact_name(case_id));
-    let mut raws = Vec::new();
-    for kind in ["stdout", "stderr"] {
+    let read = |kind: &str| {
         let named = Value::String(text!(stem, ".", kind));
-        raws.push(read_named(&named, &format!("raw {kind} artifact"))?);
-    }
-    let [stdout, stderr] = &raws[..] else {
-        unreachable!("the loop reads two artifacts");
+        read_named(&named, &format!("raw {kind} artifact"))
     };
+    let stdout = read("stdout")?;
+    let stderr = read("stderr")?;
     let mut digests = Object::new();
-    let stderr_digest = Text::from(python::hexdigest(stderr));
+    let stderr_digest = Text::from(python::hexdigest(&stderr));
     digests.insert(
         "stdout",
-        Value::String(Text::from(python::hexdigest(stdout))),
+        Value::String(Text::from(python::hexdigest(&stdout))),
     );
     digests.insert("stderr", Value::String(stderr_digest.clone()));
     Ok(Artifacts {
         digests,
         stderr_digest,
-        stdout: lossy(stdout, "the decoded raw stdout artifact")?,
-        stderr: lossy(stderr, "the decoded raw stderr artifact")?,
+        stdout: lossy(&stdout, "the decoded raw stdout artifact")?,
+        stderr: lossy(&stderr, "the decoded raw stderr artifact")?,
     })
 }
 
@@ -462,10 +463,7 @@ fn counted<'w>(
     output: &str,
     witnesses: &'w [Value],
 ) -> Result<Vec<&'w Text>, Refusal> {
-    let counts = match entry.get("witness_counts") {
-        Some(Value::Object(counts)) => Some(counts),
-        _ => None,
-    };
+    let counts = dict(entry, "witness_counts");
     let mut declared = Vec::new();
     for witness in witnesses {
         let Value::String(witness) = witness else {
@@ -496,14 +494,8 @@ fn counted<'w>(
 /// `carried` refuses the first line whose name a declared witness begins with, `observe: <name> `,
 /// where the printed line `observe: <name> <detail>` does not begin with that witness.
 fn carried(found: &Lines, injection: Injection, declared: &[&Text]) -> Result<(), Refusal> {
-    let [retained, residual, persisted] = WITNESS;
-    for (name, line) in [
-        (retained, &found.retained),
-        (residual, &found.residual),
-        (persisted, &found.persisted),
-        (injection.label(), &found.injection),
-    ] {
-        let prefix = Text::from(format!("observe: {name} "));
+    for (name, line) in named(found, injection) {
+        let prefix = prefix(name);
         let mut printed = prefix.clone();
         printed.push_text(&line.detail);
         if let Some(witness) = declared
@@ -519,6 +511,62 @@ fn carried(found: &Lines, injection: Injection, declared: &[&Text]) -> Result<()
         }
     }
     Ok(())
+}
+
+fn dict<'a>(entry: &'a Object, key: &str) -> Option<&'a Object> {
+    match entry.get(key) {
+        Some(Value::Object(object)) => Some(object),
+        _ => None,
+    }
+}
+
+fn named(found: &Lines, injection: Injection) -> [(&'static str, &Line); 4] {
+    let [retained, residual, persisted] = WITNESS;
+    [
+        (retained, &found.retained),
+        (residual, &found.residual),
+        (persisted, &found.persisted),
+        (injection.label(), &found.injection),
+    ]
+}
+
+fn summarized(entry: &Object, output: &str) -> Result<(), Refusal> {
+    let summary = output
+        .split(|code: char| is_line_break(u32::from(code)))
+        .filter(|line| line.starts_with("test result:"))
+        .map(key)
+        .collect();
+    if python::equal(&Value::Array(summary), got(entry, "summary")) {
+        Ok(())
+    } else {
+        Err(Refusal::refused(Text::from(
+            "the receipt's libtest summary is not the one its raw artifacts give",
+        )))
+    }
+}
+
+fn injection_of(package: &Object) -> Result<Injection, Refusal> {
+    let injection = member(package, "injection", "the package")?;
+    match injection {
+        Value::String(name) => Injection::named(name),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        fault(format!(
+            "the package names no known injection: {}",
+            python::repr(injection)
+        ))
+    })
+}
+
+fn identity(section: &Object) -> Result<Object, Refusal> {
+    let platform = under(got(section, "platform"), "the receipt's platform")?;
+    let mut identity = Object::new();
+    identity.insert("row", within(platform, "row").clone());
+    for member in ["toolchain", "dependencies", "build_environment"] {
+        identity.insert(member, got(section, member).clone());
+    }
+    Ok(identity)
 }
 
 /// `admit` admits the repeat whose lane receipt stands at `path`, under the run identity `run`, for
@@ -550,8 +598,8 @@ pub fn admit(
     let receipt = parse(&data, &text!("receipt ", path))?;
     let receipt_digest = Text::from(python::hexdigest(&data));
     drop(data);
-    let name = member(package, "profile", "the package")?;
     let profiles = subscript(document, &key("profiles"), "the manifest")?;
+    let name = member(package, "profile", "the package")?;
     let profile = subscript(&profiles, name, "the manifest's profiles")?;
     let Value::String(name) = name else {
         return Err(fault(format!(
@@ -580,8 +628,8 @@ pub fn admit(
     }
     let cases = member(section, "cases", "the receipt's hardware section")?;
     let entry = subscript(cases, &zero(), "the receipt's cases")?;
-    let role = member(package, "role", "the package")?;
     let roles = subscript(&profile, &key("roles"), "the package's profile")?;
+    let role = member(package, "role", "the package")?;
     let role_entry = subscript(&roles, role, "the profile's roles")?;
     let declared = subscript(&role_entry, &key("cases"), "the package's role")?;
     let case = subscript(&declared, &zero(), "the role's cases")?;
@@ -597,17 +645,7 @@ pub fn admit(
     };
     let artifacts = artifacts(path, case_id)?;
     let output = output(&artifacts.stdout, &artifacts.stderr)?;
-    let summary = Text::from(output.as_str())
-        .splitlines()
-        .into_iter()
-        .filter(|line| line.starts_with(&Text::from("test result:")))
-        .map(Value::String)
-        .collect();
-    if !python::equal(&Value::Array(summary), got(entry, "summary")) {
-        return Err(Refusal::refused(Text::from(
-            "the receipt's libtest summary is not the one its raw artifacts give",
-        )));
-    }
+    summarized(entry, &output)?;
     let witnesses = subscript(&case, &key("witnesses"), "the package's case")?;
     let witnesses = python::iterated(&witnesses).ok_or_else(|| {
         fault(format!(
@@ -616,17 +654,7 @@ pub fn admit(
         ))
     })?;
     let declared = counted(entry, &output, &witnesses)?;
-    let injection = member(package, "injection", "the package")?;
-    let injection = match injection {
-        Value::String(name) => Injection::named(name),
-        _ => None,
-    }
-    .ok_or_else(|| {
-        fault(format!(
-            "the package names no known injection: {}",
-            python::repr(injection)
-        ))
-    })?;
+    let injection = injection_of(package)?;
     let (stdout, stderr) = (Text::from(artifacts.stdout), Text::from(artifacts.stderr));
     let found = lines(entry, &stdout, &stderr, injection)?;
     carried(&found, injection, &declared)?;
@@ -647,12 +675,7 @@ pub fn admit(
         got(entry, "restoration"),
         &restoration,
     );
-    let platform = under(got(section, "platform"), "the receipt's platform")?;
-    let mut identity = Object::new();
-    identity.insert("row", within(platform, "row").clone());
-    for member in ["toolchain", "dependencies", "build_environment"] {
-        identity.insert(member, got(section, member).clone());
-    }
+    let identity = identity(section)?;
     let mut receipt = Object::new();
     receipt.insert("path", Value::String(path.clone()));
     receipt.insert("sha256", Value::String(receipt_digest.clone()));
@@ -665,8 +688,8 @@ pub fn admit(
         record,
         bound,
         identity,
-        receipt: receipt_digest,
-        stderr: artifacts.stderr_digest,
+        receipt_digest,
+        stderr_digest: artifacts.stderr_digest,
         authority: measurements.authority().clone(),
         coverage: measurements.coverage().clone(),
     })
