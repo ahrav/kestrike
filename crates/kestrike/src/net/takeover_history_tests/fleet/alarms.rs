@@ -318,6 +318,11 @@ const ZONE_LOST: &[&str] = &[
 /// namespace, or below a version its client read, withdraws its store client, which its status names
 /// (`store-instance-change-reconciler`, `store-regression-reconciler`).
 ///
+/// The quorum loss ([`Scenario::QuorumLoss`]) loses H0 and H4 together (`host-silent`). While H4 is down, the
+/// possible probers of H5, the standby of H0's shard s2, stand in one partition, fewer than any quorum counts, so the
+/// zone's status names s2's blocker `QuorumUnreachable` (`quorum-unreachable`; QUORUM-PREMISE in
+/// `failover::zone_loop::plan`), and s2 has no live owner until H4 returns and H5 takes it over (`shard-silent`).
+///
 /// A restart whose bump's reply is unknown holds, and its host's reports carry the held entry with that store outcome
 /// (`unknown-recovery-write`). A lost volume reads lost on the zone's status (`volume-lost`), and its owner's
 /// restart over the lost device holds at a device check, which the held entry carries (`hold-device`); a loss while
@@ -402,7 +407,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             &["hold-device", "volume-lost", "volume-unnamed"]
         }
         Replace(_) => &["hold-device", "shard-silent", "volume-lost"],
-        Wave { .. } | WaveCase(WaveCase::Apart | WaveCase::Unenrolled) => {
+        Wave { .. } | WaveCase(WaveCase::Apart | WaveCase::Unenrolled | WaveCase::Retried) => {
             &["producer-missing", "shard-silent"]
         }
         WaveCase(WaveCase::Refused) => &[

@@ -7,6 +7,7 @@ use std::process::Command;
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::python::{hexdigest, repr};
 
+use crate::fis_support::lane_shape::mappings_format;
 use crate::fis_support::process::{Fixture, LIMIT, Ran, Run, spawn, volume};
 use crate::fis_support::role_aws::{get, object, string};
 use crate::fis_support::{member, member_mut, tree, value};
@@ -184,7 +185,7 @@ fn a_credited_lane_receipt_holds_only_when_the_judge_validates_it_under_the_laun
     let mappings = object(vec![
         ("path", string(&mappings_path)),
         ("sha256", string(&"0".repeat(64))),
-        ("format", string("3")),
+        ("format", string(&mappings_format())),
     ]);
     let shown = format!(
         "records mappings {}, not the launched",
@@ -345,7 +346,7 @@ fn an_episode_with_its_timeout_restoration_and_credited_case_holds() {
         (
             Some(string(&mappings.display().to_string())),
             Some(string(&hexdigest(&mapped))),
-            Some(string("3"))
+            Some(string(&mappings_format()))
         )
     );
     let Value::Array(cases) = member(&lane, &["hardware", "cases"]) else {
