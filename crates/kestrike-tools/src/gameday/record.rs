@@ -1,4 +1,4 @@
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -20,13 +20,18 @@ use crate::python::hex;
 use crate::text::Text;
 use sha2::{Digest, Sha256};
 
+/// `FileId` holds the device and inode numbers that `fstat` and `fstatat` report for one file.
+pub type FileId = (libc::dev_t, libc::ino_t);
+
 /// `Standing` classifies the entry at a record's name after `link_name` returns an error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Standing {
-    /// The record's name and the source name of the link identify the same inode on the same
-    /// device.
+    /// The entry at the record's name has the device and inode numbers of the file this run
+    /// created.
     Linked,
     Absent,
+    /// An entry with other numbers stands at the record's name, and `publish` leaves it in place.
+    /// A symbolic link there is read as itself, so one that resolves to the created file is `Other`.
     Other,
 }
 
@@ -52,17 +57,25 @@ pub trait RecordFiles: Files {
         std::fs::hard_link(entry(directory, from), entry(directory, to))
     }
 
-    fn standing(&self, directory: &File, from: &OsStr, to: &OsStr) -> io::Result<Standing> {
-        let Some(stands) = file_id(directory, to)? else {
-            return Ok(Standing::Absent);
-        };
-        let own =
-            file_id(directory, from)?.ok_or_else(|| io::Error::from_raw_os_error(libc::ENOENT))?;
-        Ok(if stands == own {
-            Standing::Linked
-        } else {
-            Standing::Other
-        })
+    /// `standing` reads the entry at `to` once and compares its numbers with `created`, which the
+    /// caller read from the open descriptor of the file it wrote. `directory` anchors a relative
+    /// `to`. The lookup follows symbolic links in intermediate components and reads the final entry
+    /// itself, so a caller passes one normal component. The numbers identify the created file on a
+    /// local file system while a name or a descriptor holds it.
+    ///
+    /// # Errors
+    ///
+    /// `standing` returns an error if `to` contains a NUL byte or if the read fails with an error
+    /// other than `ENOENT`. `ENOENT` yields `Standing::Absent`. `publish` reads an error as an unknown
+    /// outcome of the link and reports that the record may stand.
+    fn standing(&self, directory: &File, created: FileId, to: &OsStr) -> io::Result<Standing> {
+        let name = CString::new(to.as_bytes())?;
+        match file_id(directory, &name, libc::AT_SYMLINK_NOFOLLOW) {
+            Ok(stands) if stands == created => Ok(Standing::Linked),
+            Ok(_) => Ok(Standing::Other),
+            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => Ok(Standing::Absent),
+            Err(error) => Err(error),
+        }
     }
 
     /// `close` returns errors from `close(2)` that dropping `file` discards.
@@ -81,33 +94,20 @@ fn entry(directory: &File, name: &OsStr) -> PathBuf {
     descriptor_path(directory).join(name)
 }
 
-/// `file_id` returns `None` when `name` is absent. With `AT_SYMLINK_NOFOLLOW`, `fstatat` reads the
-/// symbolic link's own metadata when the final component of `name` is a symlink. `fstatat` resolves
-/// relative paths from `directory`.
-fn file_id(directory: &File, name: &OsStr) -> io::Result<Option<(libc::dev_t, libc::ino_t)>> {
-    let name = CString::new(name.as_bytes())?;
+/// `AT_SYMLINK_NOFOLLOW` selects the final entry itself, including a symlink. With an empty `name`,
+/// `AT_EMPTY_PATH` selects the file open at `at`.
+fn file_id(at: &File, name: &CStr, flags: libc::c_int) -> io::Result<FileId> {
     let mut status = std::mem::MaybeUninit::<libc::stat>::uninit();
     // SAFETY: `name` is a NUL-terminated string and `status` a writable `stat`, both live for the
-    // call, and the borrow of `directory` keeps its descriptor open across it; `fstatat` writes the
-    // whole `stat` when it returns 0.
-    let read = unsafe {
-        libc::fstatat(
-            directory.as_raw_fd(),
-            name.as_ptr(),
-            status.as_mut_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    };
+    // call, and the borrow of `at` keeps its descriptor open across it; `fstatat` writes the whole
+    // `stat` when it returns 0.
+    let read = unsafe { libc::fstatat(at.as_raw_fd(), name.as_ptr(), status.as_mut_ptr(), flags) };
     if read != 0 {
-        let error = io::Error::last_os_error();
-        return match error.raw_os_error() {
-            Some(libc::ENOENT) => Ok(None),
-            _ => Err(error),
-        };
+        return Err(io::Error::last_os_error());
     }
     // SAFETY: `fstatat` returned 0, so it initialized `status`.
     let status = unsafe { status.assume_init() };
-    Ok(Some((status.st_dev, status.st_ino)))
+    Ok((status.st_dev, status.st_ino))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -330,28 +330,35 @@ fn publish(
         Refusal::new(said!("the record cannot be written: ", strerror(&error))).into()
     };
     let written = write_all(files, &file, data).and_then(|()| files.fsync(&file));
+    let created = file_id(&file, c"", libc::AT_EMPTY_PATH);
     let closed = files.close(file);
     closed.map_err(unwritten)?;
     written.map_err(unwritten)?;
     let Err(error) = files.link_name(&target.directory, temporary, &target.name) else {
         return Ok(());
     };
-    // A hard link can create the entry at the record's name and still return an error. Matching
-    // device and inode numbers establish that the record's name holds this run's file.
+    // `link_name` can create the destination entry and still report an error. `standing` checks
+    // that entry against the `FileId` captured before close.
     let exists = error.raw_os_error() == Some(libc::EEXIST);
-    match files.standing(&target.directory, temporary, &target.name) {
-        Ok(Standing::Linked) => Ok(()),
-        Ok(Standing::Absent) if !exists => Err(unwritten(error)),
-        Ok(Standing::Absent | Standing::Other) => Err(Refusal::new(said!(
+    let standing =
+        created.and_then(|created| files.standing(&target.directory, created, &target.name));
+    let appeared = || {
+        Refusal::new(said!(
             target.record,
             " appeared while the judge wrote it; it is left as it stands"
         ))
-        .into()),
-        Err(look) => Err(Unrecorded::may_stand(said!(
+    };
+    match (standing, exists) {
+        (Ok(Standing::Linked), _) => Ok(()),
+        (Ok(Standing::Absent), false) => Err(unwritten(error)),
+        // `link_name` returned `EEXIST` and the later `standing` returned `Absent`. The line keeps
+        // the report of `link_name` that an entry appeared.
+        (Ok(Standing::Absent), true) | (Ok(Standing::Other), _) => Err(appeared().into()),
+        (Err(look), _) => Err(Unrecorded::may_stand(said!(
             target.record,
             " may stand: the link to its name failed (",
             strerror(&error),
-            ") and the two names cannot be compared (",
+            ") and its name cannot be compared with the file the judge wrote (",
             strerror(&look),
             "), so the link's outcome is not known and it is no judged record"
         ))),

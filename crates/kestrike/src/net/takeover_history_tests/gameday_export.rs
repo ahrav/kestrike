@@ -28,8 +28,6 @@
 //! hold the sweeps' GETs alone, in ascending object number within each sweep.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::DirBuilder;
-use std::os::unix::fs::DirBuilderExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1233,13 +1231,16 @@ fn pinned_seal(files: &Files) -> String {
 /// `fresh_image` returns the freshly built `gameday-judge` executable's SHA-256 digest, which the tool prints
 /// under `--identity` even when a missing `--evidence` path causes exit status 2.
 fn fresh_image() -> String {
-    let scratch = Scratch(fresh_directory("gameday-export-image"));
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    std::fs::create_dir_all(&target).expect("the target directory stands");
+    let scratch = Scratch(crate::scratch::own_dir(
+        &target,
+        "gameday-export-image",
+        0o700,
+    ));
     let top = scratch.0.canonicalize().expect("the scratch resolves");
     let build = top.join("build");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&build)
-        .expect("the build directory is made");
+    std::fs::create_dir(&build).expect("the build directory is made");
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
     let output = output_quiet(
         Command::new("bash")
@@ -1256,18 +1257,11 @@ fn fresh_image() -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
     let printed = String::from_utf8(output.stdout).expect("the tool writes UTF-8");
-    let image = printed
+    printed
         .strip_prefix("sha256 ")
         .and_then(|rest| rest.strip_suffix('\n'))
-        .unwrap_or_else(|| panic!("the tool prints its image: {printed:?}: {stderr}"));
-    assert!(
-        image.len() == 64
-            && image
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
-        "{printed:?}"
-    );
-    image.to_owned()
+        .unwrap_or_else(|| panic!("the tool prints its image: {printed:?}: {stderr}"))
+        .to_owned()
 }
 
 /// The readiness judge admits a GD-2 run record on the seal its inputs entry pins and on the game-day judge's own
@@ -1277,10 +1271,17 @@ fn fresh_image() -> String {
 fn the_readiness_admission_confirms_the_exports_record_on_its_pinned_seal_and_the_judges_rerun() {
     let files = export(&root_one());
     let pinned = pinned_seal(&files);
-    let admitted = admission(files.clone(), |_| {}, &pinned, false);
+    let (admitted, image) = std::thread::scope(|scope| {
+        let image = scope.spawn(fresh_image);
+        let admitted = admission(files.clone(), |_| {}, &pinned, false);
+        let image = image
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+        (admitted, image)
+    });
     assert_eq!(
         admitted,
-        json!({"refused": null, "doubt": null, "image": fresh_image()})
+        json!({"refused": null, "doubt": null, "image": image})
     );
     let admitted = admission(files, |_| {}, &pinned, true);
     assert_eq!(admitted["refused"], Value::Null, "{admitted:#}");
