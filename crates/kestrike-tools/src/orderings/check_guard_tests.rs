@@ -672,13 +672,7 @@ fn a_path_attribute_the_two_readings_read_apart_is_refused_beside_a_control_that
         "cfg_attr(a, ".repeat(depth),
         ")".repeat(depth)
     );
-    let rows: [(&str, &str, Vec<String>, &str); 8] = [
-        (
-            "a lone carriage return ahead of it",
-            "mod a {}\r#[path = \"spare.rs\"]\nmod m0;\n",
-            vec![format!("{AT}:1: {LONE}")],
-            "mod a {}\r\n#[path = \"spare.rs\"]\nmod m0;\n",
-        ),
+    let rows: [(&str, &str, Vec<String>, &str); 7] = [
         (
             "a raw string",
             "#[path = r\"spare.rs\"]\nmod m0;\n",
@@ -1379,7 +1373,7 @@ fn a_path_attribute_cancels_no_include_match_at_another_place_of_its_line() {
         assert_eq!(code, 0, "{text:?}: {report:?}");
         assert!(scope(&report).is_empty(), "{text:?}: {report:?}");
     }
-    assert_eq!(super::fed_lines("a\r\nb\nc\n\r\nd"), [0, 1, 1, 1, 2]);
+    assert_eq!(super::returns_ahead("a\r\nb\nc\n\r\nd"), [0, 1, 1, 1, 2]);
 }
 
 #[test]
@@ -1558,6 +1552,11 @@ fn a_kernel_source_with_a_lone_carriage_return_is_refused_beside_its_crlf_contro
             1,
         ),
         (
+            "a path attribute behind a module item",
+            "mod a {}\r#[path = \"spare.rs\"]\nmod m0;\n",
+            1,
+        ),
+        (
             "between two tokens outside a comment",
             "check!(a,\rc\"m\");\n",
             1,
@@ -1586,4 +1585,26 @@ fn a_kernel_source_with_a_lone_carriage_return_is_refused_beside_its_crlf_contro
     let (report, code) = planted(&fed(rows[0].1, "\n"));
     assert_eq!(code, 0, "{report:?}");
     assert!(refusals(&report).is_empty(), "{report:?}");
+    let scanned = "#[path = \"a\u{0}b\"]\nmod m0; // a\rb\n";
+    assert!(rust_tokens::read(scanned).is_ok());
+    let (report, code) = planted(scanned);
+    assert_eq!(code, 1, "{report:?}");
+    assert_eq!(
+        refusals(&report),
+        [("scope file".to_owned(), format!("{AT}:2: {LONE}"))]
+    );
+    for end in ["\n", "\r\n"] {
+        let (report, code) = planted(&fed(scanned, end));
+        assert_eq!(code, 2, "{end:?}: {report:?}");
+        let Value::Object(report) = report else {
+            panic!("the report is an object");
+        };
+        assert_eq!(
+            report.get("error"),
+            Some(&Value::String(Text::from(
+                "unreadable kernel package: the include path 'a\\x00b' holds a NUL byte"
+            ))),
+            "{end:?}"
+        );
+    }
 }

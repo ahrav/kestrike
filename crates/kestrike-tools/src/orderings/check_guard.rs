@@ -29,9 +29,10 @@ const PATH_KEYWORDS: &[&str] = &["Self", "crate", "self", "super"];
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Guard {
-    /// The reader's refusal or the `check!` comparison of each source, then the coverage of each case.
+    /// The reader's refusal, the lone `\r` refusal or the `check!` comparison of each source, then the
+    /// coverage of each case.
     pub(super) checks: Vec<String>,
-    /// The path attribute comparison of each source the token reader accepts, in key order.
+    /// `paths` holds path attribute comparisons for accepted sources in key order.
     pub(super) paths: Vec<String>,
     /// The keys of the sources the token reader refuses and of those that hold a lone `\r`.
     pub(super) refused: BTreeSet<String>,
@@ -517,14 +518,14 @@ fn compare_paths(raw: &str, normalized: &str, reading: &Reading<'_>) -> Vec<(usi
         places.entry(*hash).or_default().1 += 1;
     }
     let lines = Lines::of(normalized);
-    let fed = fed_lines(raw);
+    let ahead = returns_ahead(raw);
     for found in INCLUDED.captures_iter(normalized) {
         let whole = found.get_match();
         let hash = whole.start() + whole.as_str().find('#').expect("INCLUDED holds `#`");
         let path = found.get(1).expect("INCLUDED has group 1").as_str();
         let line = lines.at(hash);
         let places = counts.entry((line, Some(path))).or_default();
-        places.entry(hash + fed[line - 1]).or_default().0 += 1;
+        places.entry(hash + ahead[line - 1]).or_default().0 += 1;
     }
     counts
         .into_iter()
@@ -561,20 +562,20 @@ fn unshared(places: &Places) -> Vec<(usize, usize)> {
     vec![places.values().fold((0, 0), sum)]
 }
 
-/// `fed_lines` returns the count of preceding `\r` bytes for each line of `raw`. When every `\r`
+/// `returns_ahead` returns the count of preceding `\r` bytes for each line of `raw`. When every `\r`
 /// starts a `\r\n` pair, the count equals the number of bytes removed before the line by CRLF
 /// normalization.
-fn fed_lines(raw: &str) -> Vec<usize> {
-    let mut dropped = 0;
-    let mut fed = vec![dropped];
+fn returns_ahead(raw: &str) -> Vec<usize> {
+    let mut returns = 0;
+    let mut ahead = vec![returns];
     for byte in raw.bytes() {
         match byte {
-            b'\n' => fed.push(dropped),
-            b'\r' => dropped += 1,
+            b'\n' => ahead.push(returns),
+            b'\r' => returns += 1,
             _ => {}
         }
     }
-    fed
+    ahead
 }
 
 fn coverage(sources: &BTreeMap<String, String>, cases: &[(Text, Option<Value>)]) -> Vec<String> {

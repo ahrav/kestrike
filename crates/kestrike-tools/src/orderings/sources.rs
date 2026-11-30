@@ -50,7 +50,7 @@ use super::sites::{
     Members, SourceRefusal, direct_entries, ident, in_production, lexed_alike, line_of, opener,
 };
 use crate::classes::{SPACE, WORD, bounded_iter, compiled, is_word};
-use crate::genmc::{INCLUDED, check_names, is_file, no_nul, under_target, walk};
+use crate::genmc::{INCLUDED, check_names, is_file, no_nul, read_text, under_target, walk};
 use crate::json::{Text, Value};
 use crate::paths::{
     Outside, confined, joined, name, normalize, parent, parts, plain, pure, reached, resolve,
@@ -59,7 +59,7 @@ use crate::paths::{
 use crate::production_text::blanked;
 use crate::rust_text::{Lexeme, blank, code, lexemes};
 use crate::rust_tokens::{self, Bracket, Entry, Kind as Token, LiteralKind, Tokens};
-use crate::text::newlines;
+use crate::text::{lone_return, newlines};
 
 /// The crate whose module tree holds the model sources and the included production files.
 const CRATE: &str = "crates/kestrike/src";
@@ -142,9 +142,13 @@ impl Refusal {
     }
 }
 
+/// A model source lookup can fail during path validation or after reading a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unread {
+    /// A path or a path attribute's target that the lookup cannot hold to the checkout.
     Outside(Outside),
+    /// A file the lookup reads that the token reader refuses or that holds a lone `\r`: the file as
+    /// the compiler records it, the line and the refusal's reason.
     NoRust {
         file: String,
         line: usize,
@@ -1722,8 +1726,7 @@ pub fn include_defects(
 /// path attribute. `read` gives each source's text by its path relative to `tree`, the path a holder
 /// is listed and read again under, so a reader that keeps each path's first result reads each source
 /// once; a source whose path is no UTF-8, which `read` cannot name, is read where it stands. A source
-/// with a read error contributes no holder unless `read` reports an `Outside` error, which
-/// `path_holders` propagates, or the read fails on a lone `\r`, which makes the source a holder.
+/// that cannot be read holds none.
 ///
 /// The crate's source directory and each source stand under `tree`, as [`confined`] and [`within`]
 /// decide it: the directory is asked before it is listed, and each source before it is read and
@@ -1751,15 +1754,13 @@ fn path_holders(tree: &Path, read: Reader<'_>) -> io::Result<Vec<String>> {
         let relative = path.strip_prefix(tree).unwrap_or(&path);
         let text = match relative.to_str() {
             Some(relative) => read(relative),
-            None => std::fs::read_to_string(&path)
-                .and_then(|text| SourceRefusal::lines(text).map_err(SourceRefusal::into_error)),
+            None => read_text(&path),
         };
-        let lone = matches!(&text, Err(error) if SourceRefusal::of(error).is_some());
         let text = match text {
             Err(error) if Outside::of(&error).is_some() => return Err(error),
             text => text.unwrap_or_default(),
         };
-        if lone || !path_attributes(&text).is_empty() {
+        if !path_attributes(&text).is_empty() {
             holders.push(text_of(relative)?);
         }
     }
@@ -1802,8 +1803,6 @@ enum Source {
     Text(String),
     Absent,
     Failed(String),
-    /// The file holds a lone `\r`.
-    Refused(SourceRefusal),
 }
 
 /// The production and excluded files the kernel package includes from outside itself, and the
@@ -1851,6 +1850,7 @@ struct Classifier<'r> {
     holders: Vec<String>,
     pathed: BTreeMap<String, BTreeSet<String>>,
     lexed: BTreeMap<String, bool>,
+    lone: BTreeMap<String, SourceRefusal>,
     scope: Scope,
     /// The module files whose standings are being found, one inside the next.
     depth: usize,
@@ -1868,7 +1868,7 @@ impl Classifier<'_> {
         }
     }
 
-    /// The text of `module` through the reader, read once.
+    /// `source` reads `module` once and normalizes `\r\n` and `\r` to `\n`.
     ///
     /// # Errors
     ///
@@ -1876,13 +1876,16 @@ impl Classifier<'_> {
     fn source(&mut self, module: &str) -> io::Result<Source> {
         if !self.texts.contains_key(module) {
             let source = match (self.read)(module) {
-                Ok(text) => Source::Text(text),
+                Ok(text) => {
+                    if let Some(line) = lone_return(&text) {
+                        let refusal = SourceRefusal::Return { line };
+                        self.lone.insert(module.to_owned(), refusal);
+                    }
+                    Source::Text(newlines(text))
+                }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Source::Absent,
                 Err(error) if Outside::of(&error).is_some() => return Err(error),
-                Err(error) => match SourceRefusal::of(&error) {
-                    Some(refusal) => Source::Refused(refusal.clone()),
-                    None => Source::Failed(error.to_string()),
-                },
+                Err(error) => Source::Failed(error.to_string()),
             };
             self.texts.insert(module.to_owned(), source);
         }
@@ -1898,7 +1901,11 @@ impl Classifier<'_> {
                 unreachable!("a module file is parsed after its text is read");
             };
             let reading = if live { Reading::Live } else { Reading::Full };
-            let found = match modules(self.root, module, child, text, reading) {
+            let read = match self.lone.get(module) {
+                Some(refusal) => Err(refusal.clone()),
+                None => modules(self.root, module, child, text, reading),
+            };
+            let found = match read {
                 Ok(found) => found.loads,
                 Err(refusal) => {
                     self.scope.unread.insert(module.to_owned());
@@ -1956,6 +1963,7 @@ impl Classifier<'_> {
         let mut names = BTreeSet::new();
         for module in &named {
             if let Source::Text(text) = self.source(module)?
+                && !self.lone.contains_key(module)
                 && kept_tokens(&text).is_ok()
             {
                 names.extend(declared_names(&text));
@@ -1989,7 +1997,11 @@ impl Classifier<'_> {
         for holder in holders {
             if !self.lexed.contains_key(&holder) {
                 let refusal = match self.texts.get(&holder) {
-                    Some(Source::Text(text)) => kept_tokens(text).err().map(SourceRefusal::Tokens),
+                    Some(Source::Text(text)) => self
+                        .lone
+                        .get(&holder)
+                        .cloned()
+                        .or_else(|| kept_tokens(text).err().map(SourceRefusal::Tokens)),
                     _ => None,
                 };
                 if let Some(refusal) = &refusal {
@@ -2037,11 +2049,6 @@ impl Classifier<'_> {
                 self.once(format!(
                     "{module} cannot be read to classify {file}: {error}"
                 ));
-                found[0] = first(found[0], Some(Standing::Unreadable));
-            }
-            if let Source::Refused(refusal) = &source {
-                self.scope.unread.insert(module.clone());
-                self.once(no_rust(module, refusal).to_string());
                 found[0] = first(found[0], Some(Standing::Unreadable));
             }
             let is_root = self.roots.contains(module);
@@ -2108,7 +2115,8 @@ impl Classifier<'_> {
 /// Unless the read reports a path outside the checkout, the classifier treats an unreadable crate
 /// source as having no path attributes. A read refused as outside the checkout ends the
 /// classification at once, as does a crate source, a module file or a holder that leaves `tree` or
-/// the checkout through a link.
+/// the checkout through a link. Where the classification reads the tokens of a root, a module file or
+/// a path holder that holds a lone `\r`, it refuses that file with the line of the `\r`.
 ///
 /// # Errors
 ///
@@ -2125,7 +2133,10 @@ pub fn scope_files(
     tree: &Path,
     package_walk: PackageWalk<'_>,
 ) -> io::Result<Scope> {
-    let confining = |path: &str| confined_text(root, path, read);
+    let confining = |path: &str| {
+        confined(root, Path::new(path)).map_err(Outside::into_error)?;
+        read(path)
+    };
     let mut classifier = Classifier {
         root,
         read: &confining,
@@ -2136,20 +2147,17 @@ pub fn scope_files(
         holders: Vec::new(),
         pathed: BTreeMap::new(),
         lexed: BTreeMap::new(),
+        lone: BTreeMap::new(),
         scope: Scope::default(),
         depth: 0,
     };
     for holder in path_holders(tree, &confining)? {
-        match classifier.source(&holder)? {
-            Source::Text(text) => {
-                for name in declared_names(&text) {
-                    let holders = classifier.pathed.entry(name).or_default();
-                    holders.insert(holder.clone());
-                }
-                classifier.holders.push(holder);
+        if let Source::Text(text) = classifier.source(&holder)? {
+            for name in declared_names(&text) {
+                let holders = classifier.pathed.entry(name).or_default();
+                holders.insert(holder.clone());
             }
-            Source::Refused(_) => classifier.holders.push(holder),
-            Source::Absent | Source::Failed(_) => {}
+            classifier.holders.push(holder);
         }
     }
     for path in package_walk(package, root)? {

@@ -1172,7 +1172,7 @@ fn a_declaration_read_again_with_a_case_name_of_another_shape_is_refused() {
         )
         .expect("written");
     };
-    let read = |path: &str| crate::genmc::read_source(&copy, path);
+    let read = |path: &str| crate::genmc::read_decoded(&copy, path);
     declare("join/../../x");
     assert_eq!(
         refusal_of(runner.prepare(&read)),

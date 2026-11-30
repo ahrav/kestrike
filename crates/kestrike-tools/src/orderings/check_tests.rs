@@ -6185,7 +6185,7 @@ fn a_rust_source_with_a_lone_carriage_return_is_refused_once_beside_its_crlf_con
     let declaration = "\nmod fill;\n";
     let at = line_of(FILL, ANCHOR);
     let before = |planted: &str| source(FILL, ANCHOR, &format!("{planted}{ANCHOR}"));
-    let rows: [(&str, &str, String, usize); 6] = [
+    let rows: [(&str, &str, String, usize); 5] = [
         (
             "a line comment's tail that reads as a live attribute",
             FILL,
@@ -6216,12 +6216,6 @@ fn a_rust_source_with_a_lone_carriage_return_is_refused_once_beside_its_crlf_con
             source(STORAGE, declaration, &format!("\n// a\rb{declaration}")),
             line_of(STORAGE, declaration) + 1,
         ),
-        (
-            "a crate source that no declaration of the scope names",
-            SLOT,
-            format!("{}// a\rb\n", committed(SLOT)),
-            committed(SLOT).matches('\n').count() + 1,
-        ),
     ];
     for (label, path, planted, line) in rows {
         let (report, code) = checked(vec![(path, text(planted.clone()))]);
@@ -6238,6 +6232,80 @@ fn a_rust_source_with_a_lone_carriage_return_is_refused_once_beside_its_crlf_con
         let fed = |end: &str| checked(vec![(path, text(planted.replace('\r', end)))]);
         assert_eq!(fed("\r\n"), fed("\n"), "{label}'s control");
     }
+}
+
+#[test]
+fn a_crate_source_with_a_lone_carriage_return_is_refused_where_its_tokens_are_read() {
+    let holder = "crates/kestrike/src/failover/reconcile_tests.rs";
+    let expected = checked(vec![]);
+    assert_eq!(expected.1, 0, "{:?}", expected.0);
+    let lone = |path: &str| format!("{}// a\rb\n", committed(path));
+    for path in [SLOT, holder] {
+        assert_eq!(checked(vec![(path, text(lone(path)))]), expected, "{path}");
+    }
+    let moved = source(
+        STORAGE,
+        "\nmod fill;\n",
+        "\n#[path = \"fill_v2.rs\"]\nmod fill;\n",
+    );
+    let decoy = format!(
+        "{}#[path = \"../storage/fill.rs\"]\nmod decoy;\n",
+        lone(holder)
+    );
+    let naming = |end: &str| {
+        checked(vec![
+            (STORAGE, text(moved.clone())),
+            (holder, text(decoy.replace('\r', end))),
+        ])
+    };
+    let (report, code) = naming("\r");
+    assert_eq!(code, 1, "{report:?}");
+    let line = committed(holder).matches('\n').count() + 1;
+    let listed = messages_of(&report, "scope file");
+    let refusal = format!("{holder}:{line}: {LONE}");
+    assert_eq!(
+        listed.iter().filter(|found| **found == refusal).count(),
+        1,
+        "{listed:?}"
+    );
+    let elsewhere = format!("{FILL} is declared only by a path attribute outside its module files");
+    assert!(!listed.iter().any(|found| found.starts_with(&elsewhere)));
+    let fed = naming("\n");
+    assert!(
+        messages_of(&fed.0, "scope file")
+            .iter()
+            .any(|found| found.starts_with(&elsewhere)),
+        "{:?}",
+        fed.0
+    );
+    assert_eq!(naming("\r\n"), fed);
+    let junk = "crates/kestrike/src/storage/junk.rs";
+    let no_rust = "fn planted() {\u{a0}}\n";
+    let attribute = "#[path = \"junk.rs\"]\nmod junk;\n";
+    let lending = |end: &str| {
+        let lender = format!("{}{attribute}", lone(holder)).replace('\r', end);
+        checked(vec![(holder, text(lender)), (junk, text(String::new()))])
+    };
+    let (report, code) = lending("\r");
+    assert_eq!(code, 1, "{report:?}");
+    assert_eq!(messages_of(&report, "scope file"), [refusal]);
+    assert_eq!(lending("\n"), expected);
+    assert_eq!(lending("\r\n"), expected);
+    let searching = |end: &str| {
+        let module = format!("\n// a\rb\n{attribute}mod fill;\n").replace('\r', end);
+        let (report, _) = checked(vec![
+            (STORAGE, text(source(STORAGE, "\nmod fill;\n", &module))),
+            (junk, text(no_rust.to_owned())),
+        ]);
+        messages_of(&report, "scope file")
+            .iter()
+            .filter(|found| found.starts_with(junk))
+            .count()
+    };
+    assert_eq!(
+        [searching("\r"), searching("\n"), searching("\r\n")],
+        [0, 1, 1]
+    );
 }
 
 #[test]

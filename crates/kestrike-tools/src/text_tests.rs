@@ -376,7 +376,7 @@ fn lone_return_gives_the_line_of_the_first_carriage_return_no_line_feed_follows(
         ("a\r\r\nb\n", Some(1)),
         ("a\r\n\rb\n", Some(2)),
         ("a\n\n// b\r/*\n", Some(3)),
-        ("a\r\nb\r\nc\rd\re\n", Some(3)),
+        ("a\r\nb\r\nc\rd\n\re\n", Some(3)),
         ("\u{e9}\n\u{2028}\u{85}\r", Some(2)),
     ];
     for (text, line) in rows {

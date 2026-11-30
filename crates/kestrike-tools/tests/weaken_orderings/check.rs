@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use kestrike_tools::genmc::{package_sources, read_source};
+use kestrike_tools::genmc::{package_sources, read_decoded};
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::orderings::check::check;
 use kestrike_tools::orderings::sites::EXTERNAL;
@@ -47,7 +47,7 @@ fn the_command_prints_the_report_and_writes_nothing() {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    let read = |path: &str| read_source(&top, path);
+    let read = |path: &str| read_decoded(&top, path);
     let (expected, code) = check(&read, &top, &top, EXTERNAL, &package_sources);
     assert_eq!(code, 0);
     let printed = String::from_utf8(run.stdout).expect("UTF-8");

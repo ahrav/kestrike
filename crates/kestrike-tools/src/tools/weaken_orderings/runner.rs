@@ -84,7 +84,8 @@ impl Failure {
 }
 
 /// One read of a file: its text with the file's own line endings, the SHA-256 of its bytes, and
-/// `exact`, which is true when the text holds no `\r`, so that writing the text restores the file.
+/// `exact`, which is true when the text holds no `\r`. A run plants in the text with each line end
+/// as `\n` and writes that text back, which restores an exact file byte for byte.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Source {
     pub(super) text: String,
@@ -399,7 +400,8 @@ impl<'l> Runner<'l> {
     ///
     /// # Errors
     ///
-    /// A refusal of exit 2 for a module file outside the copy, which is not read.
+    /// `model` returns exit 2 when path validation finds a module file outside the copy before reading
+    /// it, or when the lookup reads a file that the token reader refuses or that holds a lone `\r`.
     pub(super) fn model(&self, test: &Text) -> Result<Option<(String, String)>, Halt> {
         if let Some(found) = self.models.borrow().get(test) {
             return Ok(found.clone());

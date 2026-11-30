@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 
 use kestrike_tools::genmc::package_sources;
-use kestrike_tools::genmc::read_source;
+use kestrike_tools::genmc::read_decoded;
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::orderings::check::{GENMC, check};
 use kestrike_tools::orderings::sites::EXTERNAL;
@@ -510,7 +510,7 @@ fn a_stray_source_in_the_invoking_checkout_leaves_the_copy_s_check_alone() {
         "crates/kestrike/src/stray.rs",
         b"#[path = concat!(\"storage/\", \"fill.rs\")] mod fill;\n",
     );
-    let read = |path: &str| read_source(&fixture.repo, path);
+    let read = |path: &str| read_decoded(&fixture.repo, path);
     let (report, code) = check(
         &read,
         &fixture.repo,

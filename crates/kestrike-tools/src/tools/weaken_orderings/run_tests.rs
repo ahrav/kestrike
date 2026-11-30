@@ -1597,3 +1597,32 @@ fn the_check_asks_its_reader_once_for_each_path_and_the_run_reads_no_checked_tex
         assert_eq!(asked.get(&path), Some(&1), "{path}");
     }
 }
+
+#[test]
+fn a_catalog_and_a_declaration_with_carriage_returns_are_selected_as_with_line_feeds() {
+    const DECLARATION: &str = "verification/genmc/expected.json";
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let selected = |catalog: &str, declaration: &str| {
+        let scratch = Scratch::new("weaken-record-line-ends");
+        let mut runner = accepted(&scratch, &launch);
+        for (path, end) in [(CATALOG, catalog), (DECLARATION, declaration)] {
+            let lines = fs::read_to_string(runner.copy.join(path)).expect("reads");
+            assert!(lines.matches('\n').count() > 1, "{path}");
+            fs::write(runner.copy.join(path), lines.replace('\n', end)).expect("written");
+        }
+        let checked = checked_copy(&runner);
+        let (selection, scoped) =
+            match selected_from(&mut runner, &checked, &[Text::from(RUN_FENCE)]) {
+                Ok(selected) => selected,
+                Err(halt) => panic!("{catalog:?} {declaration:?}: {halt:?}"),
+            };
+        let files: Vec<String> = scoped.files.iter().map(ToString::to_string).collect();
+        (checked.0, selection.rows, selection.baseline, files)
+    };
+    let fed = selected("\n", "\n");
+    assert!(!fed.1.is_empty() && !fed.2.is_empty() && !fed.3.is_empty());
+    for (catalog, declaration) in [("\r\n", "\r\n"), ("\r", "\r")] {
+        assert_eq!(selected(catalog, declaration), fed, "{catalog:?}");
+    }
+}

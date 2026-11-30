@@ -134,16 +134,6 @@ pub fn read_decoded(top: &Path, path: &str) -> io::Result<String> {
     fs::read_to_string(top.join(relative))
 }
 
-/// The text of `path`, relative to the checkout's top `top`, as [`read_text`] reads it; empty and `.`
-/// components of `path` name nothing.
-///
-/// # Errors
-///
-/// `read_source` returns the error [`read_text`] returns.
-pub fn read_source(top: &Path, path: &str) -> io::Result<String> {
-    read_decoded(top, path).map(newlines)
-}
-
 /// The metadata of `path` with links followed, or `None` for a path that names no file.
 fn stat(path: &Path) -> io::Result<Option<fs::Metadata>> {
     status(path).map_err(|error| io::Error::new(error.error().kind(), error))
