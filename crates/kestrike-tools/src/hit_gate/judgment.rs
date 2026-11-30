@@ -260,6 +260,7 @@ fn blocked(q: &Object, (workload, phase, _): &Cell) -> Result<Vec<Value>, Refusa
     Ok(reasons)
 }
 
+/// `document` and `campaign` must satisfy the JSON reader's nesting limit of [`json::MAX_DEPTH`] levels.
 pub fn judge(
     document: &Value,
     digest: &Text,
@@ -286,6 +287,7 @@ pub fn judge(
     )
 }
 
+/// `receipt` must satisfy the JSON reader's nesting limit of [`json::MAX_DEPTH`] levels.
 pub fn render(receipt: &Value) -> String {
     let mut text = json::indented_by_nonfinite(receipt, 1);
     text.push('\n');
