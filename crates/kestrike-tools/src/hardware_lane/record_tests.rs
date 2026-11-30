@@ -3,12 +3,13 @@
 //! rule's arguments and the value it returned or the class it raised there; one case holds the rules to
 //! every row. The other cases hold each sentence alone beside a control, and the constants.
 
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use super::{
     MAPPINGS_FORMAT, PATH_INPUTS, acknowledged_exchange, case_arguments, declared_inputs_differ,
     envelope_gaps, function_gap, manifest_refusal, mappings_identity, mappings_path, ordinal,
-    platform_defect, recorded_row, stray_untracked,
+    platform_defect, recorded_row, sorted, stray_untracked,
 };
 use crate::hardware_lane::{DISPOSITIONS, OBSERVED};
 use crate::json::{self, Object, Value};
@@ -53,7 +54,8 @@ fn texts(items: Vec<Text>) -> Value {
 
 /// `as_written` replaces the literal escape `\u0378` with U+0378 in a string at the root or reached
 /// through arrays alone. Unicode 13.0 leaves U+0378 unassigned: Python's `repr` escapes it and
-/// [`Text::repr`] writes it as it is.
+/// [`Text::repr`] writes U+0378 itself. The replay applies `as_written` to `returned` only where an
+/// argument holds U+0378.
 fn as_written(value: &Value) -> Value {
     match value {
         Value::String(text) => {
@@ -61,6 +63,17 @@ fn as_written(value: &Value) -> Value {
         }
         Value::Array(items) => Value::Array(items.iter().map(as_written).collect()),
         other => other.clone(),
+    }
+}
+
+fn holds(value: &Value, code: char) -> bool {
+    match value {
+        Value::String(text) => text.to_string().contains(code),
+        Value::Array(items) => items.iter().any(|item| holds(item, code)),
+        Value::Object(object) => object
+            .iter()
+            .any(|(key, item)| key.to_string().contains(code) || holds(item, code)),
+        _ => false,
     }
 }
 
@@ -72,7 +85,7 @@ fn call(function: &str, arguments: &[Value]) -> Result<Value, Text> {
         "recorded_row" => optional(recorded_row(object(at(0)))),
         "case_arguments" => Value::Array(case_arguments(object(at(0)))?.to_vec()),
         "declared_inputs_differ" => Value::Object(declared_inputs_differ(object(at(0)), at(1))?),
-        "mappings_path" => mappings_path(object(at(0)))?.unwrap_or(Value::Null),
+        "mappings_path" => mappings_path(object(at(0)))?,
         "mappings_identity" => Value::Bool(mappings_identity(object(at(0)))?),
         "acknowledged_exchange" => Value::Bool(acknowledged_exchange(object(at(0)))?),
         "stray_untracked" => Value::Array(stray_untracked(at(0), at(1))?),
@@ -90,15 +103,19 @@ fn call(function: &str, arguments: &[Value]) -> Result<Value, Text> {
     })
 }
 
-/// Each recorded row's rule returns the recorded value, of the same kinds member by member, where the
-/// row holds `returned`, and a fault where it holds `raised`. All twelve rules have a `returned` row;
-/// ten also have a `raised` row.
+/// Each recorded row's rule returns the recorded value where the row holds `returned`, and a fault
+/// where it holds `raised`. Values compare by `json::text`, which writes `1`, `1.0`, `true`, `-0.0` and
+/// `0.0` apart and every NaN as `NaN`. All twelve rules have a `returned` row; ten also have a `raised`
+/// row.
 #[test]
 fn every_rule_returns_each_recorded_value_or_a_fault_where_the_script_raised() {
+    for (left, right) in [("1", "1.0"), ("1", "true"), ("-0.0", "0.0")] {
+        assert_ne!(json::text(&value(left)), json::text(&value(right)));
+    }
     let Some(Value::Array(rows)) = RECORDED.get("rows") else {
         panic!("the recorded file holds its rows");
     };
-    let mut rules: Vec<(&Text, bool)> = Vec::new();
+    let (mut returning, mut raising) = (BTreeSet::new(), BTreeSet::new());
     for row in rows {
         let row = object(row);
         let function = text(row.get("function").expect("a row names its rule"));
@@ -108,7 +125,17 @@ fn every_rule_returns_each_recorded_value_or_a_fault_where_the_script_raised() {
         let result = call(&function.to_string(), arguments);
         match (row.get("returned"), row.get("raised"), &result) {
             (Some(returned), None, Ok(value)) => {
-                assert_eq!(value, &as_written(returned), "{function} {arguments:?}");
+                let expected = if arguments.iter().any(|argument| holds(argument, '\u{378}')) {
+                    as_written(returned)
+                } else {
+                    returned.clone()
+                };
+                assert_eq!(
+                    json::text(value),
+                    json::text(&expected),
+                    "{function} {arguments:?}"
+                );
+                returning.insert(function.to_string());
             }
             (None, Some(Value::String(class)), Err(fault)) => {
                 let fault = fault.to_string();
@@ -125,24 +152,12 @@ fn every_rule_returns_each_recorded_value_or_a_fault_where_the_script_raised() {
                         "{function} {arguments:?}: {fault}"
                     ),
                 }
+                raising.insert(function.to_string());
             }
             _ => panic!("{function} {arguments:?} gives {result:?} against {row:?}"),
         }
-        let raised = row.get("raised").is_some();
-        if !rules.contains(&(function, raised)) {
-            rules.push((function, raised));
-        }
     }
-    let named = |raised: bool| {
-        let mut names: Vec<String> = rules
-            .iter()
-            .filter(|(_, kind)| *kind == raised)
-            .map(|(function, _)| function.to_string())
-            .collect();
-        names.sort();
-        names
-    };
-    let mut every = vec![
+    let every = [
         "acknowledged_exchange",
         "case_arguments",
         "declared_inputs_differ",
@@ -156,9 +171,18 @@ fn every_rule_returns_each_recorded_value_or_a_fault_where_the_script_raised() {
         "recorded_row",
         "stray_untracked",
     ];
-    assert_eq!(named(false), every);
-    every.retain(|name| !["ordinal", "recorded_row"].contains(name));
-    assert_eq!(named(true), every);
+    assert_eq!(
+        returning.iter().map(String::as_str).collect::<Vec<_>>(),
+        every
+    );
+    let raised: Vec<&str> = every
+        .into_iter()
+        .filter(|name| !["ordinal", "recorded_row"].contains(name))
+        .collect();
+    assert_eq!(
+        raising.iter().map(String::as_str).collect::<Vec<_>>(),
+        raised
+    );
 }
 
 #[test]
@@ -230,10 +254,14 @@ fn a_manifest_refusal_is_the_defect_every_host_reads() {
                 |host| platform_defect(&name, &row, &profile, host).expect("the host reads");
             match refusal {
                 Some(refusal) => {
-                    assert!(
-                        refusal.to_string().starts_with("Inconclusive: "),
-                        "{refusal}"
-                    );
+                    let sentence = if supported {
+                        format!(
+                            "Inconclusive: the profile's disposition on platform row row is {disposition}"
+                        )
+                    } else {
+                        "Inconclusive: platform row unsupported: row".to_owned()
+                    };
+                    assert_eq!(refusal.to_string(), sentence);
                     for host in [&inside, &foreign] {
                         assert_eq!(defect(host).as_ref(), Some(&refusal));
                     }
@@ -333,18 +361,30 @@ fn a_falsy_wanted_devices_is_the_one_gap() {
 }
 
 /// For each field in `OBSERVED` except `cpu_features` and `devices`, a host value that differs is the
-/// one gap, written by `repr` on both sides, and the wanted value is no gap.
+/// one gap, the host's value written by `repr` and the wanted value in the script's spelling from
+/// `written`, and the wanted value is no gap.
 #[test]
 fn each_other_field_the_host_holds_otherwise_is_the_one_gap() {
-    let fields: Vec<&str> = OBSERVED
+    let written = [
+        ("instance_type", "'r8g'"),
+        ("cpu_family", "'0x41:0xd4f'"),
+        ("kernel", "'6.12'"),
+        ("firmware", "'1.0'"),
+        ("vfio", "'iommu'"),
+        ("numa_nodes", "'0'"),
+        ("page_size", "4096"),
+        ("hugepage_size", "'2048 kB'"),
+    ];
+    let mut fields: Vec<&str> = OBSERVED
         .into_iter()
         .filter(|field| !["cpu_features", "devices"].contains(field))
         .collect();
-    assert_eq!(fields.len(), 8);
+    fields.sort_unstable();
+    let mut named: Vec<&str> = written.iter().map(|(field, _)| *field).collect();
+    named.sort_unstable();
+    assert_eq!(fields, named);
     let envelope = parsed(ENVELOPE);
-    for field in fields {
-        let wanted =
-            crate::python::repr(envelope.get(field).expect("the envelope holds the field"));
+    for (field, wanted) in written {
         let other = host(&format!(r#"{{"{field}": "other"}}"#));
         let gap = format!("the host's {field} 'other' is not the envelope's {wanted}");
         assert_eq!(gaps(&row("{}"), &other), [gap]);
@@ -499,7 +539,7 @@ fn an_ordinal_is_an_integer_alone() {
 #[test]
 fn the_mappings_path_joins_as_a_posix_path_does() {
     let path = |inputs: &str| mappings_path(&parsed(inputs)).expect("the inputs read");
-    let string = |text: &str| Some(Value::String(Text::from(text)));
+    let string = |text: &str| Value::String(Text::from(text));
     let directory = "KESTRIKE_RELEASE_STATE_DIR";
     assert_eq!(
         path(&format!(r#"{{"{directory}": "/s"}}"#)),
@@ -514,8 +554,8 @@ fn the_mappings_path_joins_as_a_posix_path_does() {
         string("mappings")
     );
     let named = format!(r#"{{"KESTRIKE_MAPPINGS": null, "{directory}": "/s"}}"#);
-    assert_eq!(path(&named), Some(Value::Null));
-    assert_eq!(path("{}"), None);
+    assert_eq!(path(&named), Value::Null);
+    assert_eq!(path("{}"), Value::Null);
 }
 
 const IDENTIFIED: &str = r#"{"inputs": {"KESTRIKE_MAPPINGS": "/m"}, "mappings": {"path": "/m",
@@ -627,7 +667,8 @@ fn a_fault_names_the_member_and_the_kind() {
         fault(case_arguments(&Object::new())),
         "the case holds no `id`"
     );
-    let unsupported = parsed(r#"{"machine": "aarch64"}"#);
+    let mut unsupported = row("{}");
+    unsupported.remove("supported");
     assert_eq!(
         fault(manifest_refusal(
             &Text::from("r"),
@@ -669,7 +710,7 @@ fn a_fault_names_the_member_and_the_kind() {
     );
     assert_eq!(
         fault(envelope_gaps(
-            &row(r#"{"cpu_features": [["a"]]}"#),
+            &row(r#"{"cpu_features": [["fp"]]}"#),
             &host("{}")
         )),
         "the envelope's `cpu_features`: an array stands where a key or a set member is read"
@@ -682,4 +723,111 @@ fn a_fault_names_the_member_and_the_kind() {
         )),
         "the envelope's `devices`: an integer stands where items are read"
     );
+    let mut envelope = row("{}");
+    envelope.insert("envelope", value(r#"["x"]"#));
+    assert_eq!(
+        fault(envelope_gaps(&envelope, &host("{}"))),
+        "the platform row's `envelope`: an array stands where an object is read by key"
+    );
+    envelope.insert("envelope", value(r#""x""#));
+    assert_eq!(
+        fault(function_gap(&Text::from("r"), &envelope, &parsed(BOUND))),
+        "the platform row's `envelope`: a string stands where an object is read by key"
+    );
+    assert_eq!(
+        fault(envelope_gaps(&row(r#"{"devices": 5}"#), &host("{}"))),
+        "the envelope's `devices`: an integer stands where an object is read by key"
+    );
+    assert_eq!(
+        fault(envelope_gaps(&row(r#"{"cpu_features": 5}"#), &host("{}"))),
+        "the envelope's `cpu_features`: an integer stands where items are read"
+    );
+    assert_eq!(
+        fault(function_gap(
+            &Text::from("r"),
+            &row(r#"{"devices": [["0000:00:1f.0"]]}"#),
+            &parsed(BOUND)
+        )),
+        "the envelope's `devices`: an array stands where a key or a set member is read"
+    );
+    assert_eq!(
+        fault(function_gap(
+            &Text::from("r"),
+            &row(r#"{"devices": [1, "a"]}"#),
+            &parsed(BOUND)
+        )),
+        "the envelope's `devices`: 1 and 'a' stand where items are sorted"
+    );
+    let exchange = r#"[{"request": "contain /m", "acknowledged": true, "census": ["x"]}]"#;
+    let listed = parsed(&format!(r#"{{"inputs": ["x"], "channel": {exchange}}}"#));
+    assert_eq!(
+        fault(acknowledged_exchange(&listed)),
+        "the case's `inputs`: an array stands where an object is read by key"
+    );
+    assert_eq!(
+        fault(declared_inputs_differ(
+            &parsed(r#"{"env": []}"#),
+            &Value::Object(Object::new())
+        )),
+        "the role's `env`: an array stands where an object is read by key"
+    );
+    assert_eq!(
+        fault(manifest_refusal(
+            &Text::from("r"),
+            &row("{}"),
+            &Object::new()
+        )),
+        "the profile holds no `platforms`"
+    );
+    let mut unnamed = row("{}");
+    unnamed.remove("machine");
+    assert_eq!(
+        fault(platform_defect(
+            &Text::from("r"),
+            &unnamed,
+            &parsed(RUNS),
+            &host("{}")
+        )),
+        "the platform row holds no `machine`"
+    );
+    let unplaced =
+        r#"{"sha256": "0000000000000000000000000000000000000000000000000000000000000000"}"#;
+    assert_eq!(
+        fault(mappings_identity(&parsed(&format!(
+            r#"{{"mappings": {unplaced}}}"#
+        )))),
+        "the recorded mappings holds no `path`"
+    );
+}
+
+/// Python's `sorted` raises on `[[0], [1, 2], [1, "a"]]` when it compares `"a"` with `2`, after the
+/// first two items compare in order.
+#[test]
+fn a_later_pair_that_does_not_order_is_the_fault() {
+    let items = value(r#"[[0], [1, 2], [1, "a"]]"#);
+    let Value::Array(items) = &items else {
+        panic!("an array");
+    };
+    assert_eq!(
+        fault(sorted(items.iter().collect(), "x")),
+        "x: [1, 2] and [1, 'a'] stand where items are sorted"
+    );
+    let ordered = value(r#"[[0], [1, 2], [1, 3]]"#);
+    let Value::Array(ordered) = &ordered else {
+        panic!("an array");
+    };
+    assert!(sorted(ordered.iter().collect(), "x").is_ok());
+}
+
+/// With `KESTRIKE_MAPPINGS` the array `["\u0378"]`, the expected request holds U+0378 itself, a code
+/// point Unicode 13.0 leaves unassigned: a request with U+0378 is acknowledged, and a request with the
+/// six characters `\u0378` is refused.
+#[test]
+fn an_unassigned_code_point_spells_the_request_with_the_code_point() {
+    let inputs = r#"{"KESTRIKE_MAPPINGS": ["\u0378"]}"#;
+    let exchange = |request: &str| {
+        format!(r#"{{"request": {request}, "acknowledged": true, "census": ["x"]}}"#)
+    };
+    assert!(acknowledged(inputs, &exchange(r#""contain ['\u0378']""#)));
+    assert!(!acknowledged(inputs, &exchange(r#""contain ['\\u0378']""#)));
 }

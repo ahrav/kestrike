@@ -12,6 +12,7 @@
 //! [`Text`] fault that names the member read.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use super::constants::OBSERVED;
 use super::shape::{self, Fault, Item};
@@ -20,7 +21,8 @@ use crate::paths;
 use crate::python::{equal, iterated, less, repr, same, str_of, truthy};
 use crate::text::{Text, text};
 
-/// The mappings format that a case's recorded mappings must name.
+/// The one mappings file format that the binder's mappings reader accepts, which a case's recorded
+/// mappings must name.
 pub const MAPPINGS_FORMAT: &str = "4";
 
 /// The inputs of a case that name a path the case opens.
@@ -90,34 +92,47 @@ fn difference<'a>(items: &'a [Value], taken: &[Value]) -> Vec<&'a Value> {
     kept
 }
 
-/// `sorted(items)` for scalar items, a stable binary insertion. Python raises on a pair it cannot order
-/// by `<` when a list of at least two scalars contains null or mixes strings and numbers. The fault at
-/// `at` names the first item and the first later item incomparable with it. `less` is no total order
-/// over NaN, and the standard sorts may panic on such a comparator.
+/// `sorted(items)` for scalar items: the leading run, reversed where it strictly descends, then a binary
+/// insertion of each later item, the steps by which Python sorts a list of fewer than 64 items. The
+/// fault at `at` names the first pair that `less` cannot order, the earlier item first.
 fn sorted<'a>(mut items: Vec<&'a Value>, at: &str) -> Result<Vec<&'a Value>, Text> {
-    if let Some((first, rest)) = items.split_first()
-        && let Some(other) = rest.iter().find(|other| less(first, other).is_none())
-    {
-        return Err(text!(
-            at,
-            ": ",
-            repr(first),
-            " and ",
-            repr(other),
-            " stand where items are sorted"
-        ));
+    let below = |later: &Value, earlier: &Value| {
+        less(later, earlier).ok_or_else(|| {
+            text!(
+                at,
+                ": ",
+                repr(earlier),
+                " and ",
+                repr(later),
+                " stand where items are sorted"
+            )
+        })
+    };
+    if items.len() < 2 {
+        return Ok(items);
     }
-    for end in 1..items.len() {
-        let (mut low, mut high) = (0, end);
+    let mut run = 2;
+    if below(items[1], items[0])? {
+        while run < items.len() && below(items[run], items[run - 1])? {
+            run += 1;
+        }
+        items[..run].reverse();
+    } else {
+        while run < items.len() && !below(items[run], items[run - 1])? {
+            run += 1;
+        }
+    }
+    for placed in run..items.len() {
+        let (mut low, mut high) = (0, placed);
         while low < high {
             let middle = low + (high - low) / 2;
-            if less(items[end], items[middle]) == Some(true) {
+            if below(items[placed], items[middle])? {
                 high = middle;
             } else {
                 low = middle + 1;
             }
         }
-        items[low..=end].rotate_right(1);
+        items[low..=placed].rotate_right(1);
     }
     Ok(items)
 }
@@ -128,12 +143,11 @@ fn listed(items: &[&Value]) -> Text {
     )))
 }
 
-/// The parts of a pure POSIX path's bytes: its root `/` or `//` where it has one, then its names with
-/// empty and `.` names dropped.
-fn parts(path: &[u8]) -> Vec<&[u8]> {
-    let (root, names) = paths::parts_os(path);
-    let root = (!root.is_empty()).then_some(root);
-    root.into_iter().chain(names).collect()
+fn as_text(value: &Value) -> Option<&Text> {
+    match value {
+        Value::String(text) => Some(text),
+        _ => None,
+    }
 }
 
 /// `ordinal` returns `true` for integers of any size and sign and `false` for booleans and floats,
@@ -198,7 +212,7 @@ pub fn declared_inputs_differ(role: &Object, inputs: &Value) -> Result<Object, T
 }
 
 /// The function returns any `KESTRIKE_MAPPINGS` value unchanged, else `mappings` joined under the
-/// directory `KESTRIKE_RELEASE_STATE_DIR` names, else `None`. An empty directory gives `mappings`. For
+/// directory `KESTRIKE_RELEASE_STATE_DIR` names, else null. An empty directory gives `mappings`. For
 /// a nonempty directory, the function inserts `/` before `mappings` only when the directory ends in a
 /// character other than `/`.
 ///
@@ -206,19 +220,19 @@ pub fn declared_inputs_differ(role: &Object, inputs: &Value) -> Result<Object, T
 ///
 /// The function returns `Err` if it uses `KESTRIKE_RELEASE_STATE_DIR` and the value has a non-string
 /// type.
-pub fn mappings_path(inputs: &Object) -> Result<Option<Value>, Text> {
+pub fn mappings_path(inputs: &Object) -> Result<Value, Text> {
     if let Some(path) = inputs.get("KESTRIKE_MAPPINGS") {
-        return Ok(Some(path.clone()));
+        return Ok(path.clone());
     }
     let Some(directory) = inputs.get("KESTRIKE_RELEASE_STATE_DIR") else {
-        return Ok(None);
+        return Ok(Value::Null);
     };
     let mut path = string(directory, "the input `KESTRIKE_RELEASE_STATE_DIR`")?.clone();
     if !path.is_empty() && !path.as_bytes().ends_with(b"/") {
         path.push_str("/");
     }
     path.push_str("mappings");
-    Ok(Some(Value::String(path)))
+    Ok(Value::String(path))
 }
 
 /// Whether a case's recorded `mappings` names the file its `inputs` point at by its path, digest and
@@ -230,8 +244,8 @@ pub fn mappings_path(inputs: &Object) -> Result<Option<Value>, Text> {
 ///
 /// # Errors
 ///
-/// The function returns `Err` where [`mappings_path`] does, and where the first test holds for
-/// `mappings` without a `path` beside `inputs` whose mappings path is null or absent.
+/// Where `mappings` is an object, the function returns `Err` where [`mappings_path`] does, and where
+/// `mappings` holds no `path` and the mappings path of `inputs` is null.
 pub fn mappings_identity(entry: &Object) -> Result<bool, Text> {
     let Some(Value::Object(facts)) = entry.get("mappings") else {
         return Ok(false);
@@ -241,7 +255,7 @@ pub fn mappings_identity(entry: &Object) -> Result<bool, Text> {
         Some(Value::Object(inputs)) => inputs,
         _ => &empty,
     };
-    let named = mappings_path(inputs)?.unwrap_or(Value::Null);
+    let named = mappings_path(inputs)?;
     if !equal(facts.get("path").unwrap_or(&NULL), &named) {
         return Ok(false);
     }
@@ -295,14 +309,15 @@ pub fn stray_untracked(untracked: &Value, artifacts: &Value) -> Result<Vec<Value
     let (Value::Array(entries), Value::String(artifacts)) = (untracked, artifacts) else {
         return Ok(vec![Value::String(Text::from("unrecorded"))]);
     };
-    let inside = parts(artifacts.as_bytes());
-    if inside.first().is_none_or(|first| *first == b"..") {
+    let (root, inside) = paths::parts_os(artifacts.as_bytes());
+    if root.is_empty() && inside.first().is_none_or(|first| *first == b"..") {
         return Ok(entries.clone());
     }
     let mut stray = Vec::new();
     for entry in entries {
         let path = string(entry, "an untracked entry")?;
-        if !parts(path.as_bytes()).starts_with(&inside) {
+        let (entry_root, names) = paths::parts_os(path.as_bytes());
+        if entry_root != root || !names.starts_with(&inside) {
             stray.push(entry.clone());
         }
     }
@@ -319,8 +334,8 @@ pub fn stray_untracked(untracked: &Value, artifacts: &Value) -> Result<Vec<Value
 /// # Errors
 ///
 /// The function returns `Err` for a truthy `envelope` that is no object; for a truthy wanted
-/// `cpu_features` that does not iterate or holds an array or an object, or whose missing members do not
-/// sort; and for a truthy wanted `devices` that is no object.
+/// `cpu_features` that does not iterate or is an array holding an array or an object, or whose missing
+/// members do not sort; and for a truthy wanted `devices` that is no object.
 pub fn envelope_gaps(row: &Object, host: &Object) -> Result<Vec<Text>, Text> {
     let envelope = object_or_empty(row.get("envelope"), "the platform row's `envelope`")?;
     let mut gaps = Vec::new();
@@ -489,9 +504,10 @@ pub fn platform_defect(
 ///
 /// # Errors
 ///
-/// The function returns `Err` for a truthy `envelope` that is no object; for a truthy `devices` that
-/// does not iterate or holds an array or an object; and where functions stand outside the envelope,
-/// for `devices` whose items do not sort.
+/// Where `functions` is a nonempty array of strings, the function returns `Err` for a truthy
+/// `envelope` that is no object and for a truthy `devices` that does not iterate or is an array holding
+/// an array or an object; where functions stand outside the envelope, it returns `Err` for `devices`
+/// whose items do not sort.
 pub fn function_gap(name: &Text, row: &Object, entry: &Object) -> Result<Option<Text>, Text> {
     let functions = match entry.get("mappings") {
         Some(Value::Object(mappings)) => mappings.get("functions").unwrap_or(&NULL),
@@ -513,15 +529,22 @@ pub fn function_gap(name: &Text, row: &Object, entry: &Object) -> Result<Option<
     let envelope = object_or_empty(row.get("envelope"), "the platform row's `envelope`")?;
     let at = "the envelope's `devices`";
     let declared = set_items(keyed(envelope, "devices"), at)?;
-    let outside = difference(bound, &declared);
+    // Every bound function is a string, and a string equals no item of another kind, so the strings
+    // of `declared` alone decide which functions stand outside it.
+    let covered: BTreeSet<&Text> = declared.iter().filter_map(as_text).collect();
+    let outside: BTreeSet<&Text> = bound
+        .iter()
+        .filter_map(as_text)
+        .filter(|bdf| !covered.contains(bdf))
+        .collect();
     if outside.is_empty() {
         return Ok(None);
     }
-    let outside = sorted(outside, "the functions outside the envelope")?;
+    let outside: Vec<Value> = outside.into_iter().cloned().map(Value::String).collect();
     let declared = sorted(declared.iter().collect(), at)?;
     Ok(Some(text!(
         "binds PCI functions ",
-        listed(&outside),
+        repr(&Value::Array(outside)),
         " outside platform row ",
         name,
         "'s envelope devices ",
