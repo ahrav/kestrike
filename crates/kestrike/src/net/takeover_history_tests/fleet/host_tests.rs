@@ -7787,6 +7787,890 @@ fn a_crash_that_returns_at_once_supersedes_the_rerun_queued_for_its_process() {
     assert_eq!(returned, [(4, H3, s3.recoveries[1].tenure)]);
 }
 
+/// A refusal of the restart's check `check`, as a held restart of cell `at` carries it.
+fn restart_refusal(
+    fleet: &Fleet<'_>,
+    at: usize,
+    check: crate::failover::restart::Check,
+) -> crate::failover::report::RecoveryRefusal {
+    let target = crate::failover::retire::Target::of(&fleet.record_now(at));
+    crate::failover::report::RecoveryRefusal::from(&crate::failover::restart::Refused {
+        check,
+        flip: None,
+        recovery: Some(target),
+    })
+}
+
+/// A member's device hold follows its latest hold. On a fleet whose reconcilers run, H3 holds s3 at a device step
+/// while the volume is stalled, so it joins the cell's device holds. A later hold of H3 with the device up, and one
+/// that refuses `RecordedHolder` over the stalled device, is no device hold and ends the earlier one; a hold at a
+/// device step over the stalled device joins again. On a fleet with no reconciler no hold joins the set.
+#[test]
+fn a_hold_that_is_no_device_hold_ends_the_members_earlier_device_hold() {
+    use super::volumes::{Device, Held};
+    use crate::failover::restart::Check;
+    use crate::storage::store::StoreError;
+    let config = Config::stall(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let at = hosts::FAULTED;
+    let member = fleet.cells[at].holder;
+    let bump = restart_refusal(&fleet, at, Check::Bump(StoreError::Unknown));
+    let recorded = restart_refusal(&fleet, at, Check::RecordedHolder);
+    let device_holds = |fleet: &Fleet<'_>| -> Vec<usize> {
+        fleet.cells[at].device_holds.iter().copied().collect()
+    };
+    let none: [usize; 0] = [];
+
+    fleet.cells[at].device = Device::Stalled;
+    fleet.held(at, member, Held::of_restart(Some(bump)));
+    assert_eq!(
+        device_holds(&fleet),
+        [member],
+        "a hold over the stalled device"
+    );
+    fleet.cells[at].device = Device::Up;
+    fleet.held(at, member, Held::of_restart(Some(bump)));
+    assert_eq!(
+        device_holds(&fleet),
+        none,
+        "the next hold, with the device up"
+    );
+
+    fleet.cells[at].device = Device::Stalled;
+    fleet.held(at, member, Held::of_restart(Some(bump)));
+    assert_eq!(device_holds(&fleet), [member]);
+    fleet.held(at, member, Held::of_restart(Some(recorded)));
+    assert_eq!(
+        device_holds(&fleet),
+        none,
+        "the next hold refuses `RecordedHolder`"
+    );
+
+    let config = Config::host_loss(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let member = fleet.cells[at].holder;
+    fleet.cells[at].device = Device::Stalled;
+    fleet.held(at, member, Held::of_restart(Some(bump)));
+    assert_eq!(device_holds(&fleet), none, "a fleet with no reconciler");
+}
+
+/// Runs `then` on `fleet` with no live tenure and one free tenure slot of `member`, over `member`'s host share.
+fn on_one_slot<'c, R>(
+    fleet: &mut Fleet<'c>,
+    member: usize,
+    then: impl for<'w> FnOnce(&mut Fleet<'c>, &mut Live<'w>, &mut Slots<'w>) -> R,
+) -> R {
+    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let pools = [Pools::new(&grounds[0])];
+    let mut slots = Slots {
+        grounds: &grounds,
+        pools: &pools,
+        members: vec![member],
+        used: vec![false],
+    };
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    then(fleet, &mut live, &mut slots)
+}
+
+/// A hold ends as its process's next incarnation starts, whichever caller starts it. On a fleet whose reconcilers
+/// run, H3's restart of s3 holds at a device step over the stalled volume, so H3 holds s3 and its device. While
+/// H3 is paused a restart starts no incarnation and the hold stands. The stall then clears, and the restart the
+/// host loop runs for the record's owner reads no role, since H3's store request fails: that incarnation held
+/// nothing, so H3 holds neither s3 nor its device, publishes no hold of s3, and has its next incarnation queued.
+#[test]
+fn a_restart_after_a_stall_that_reads_no_role_ends_the_hold_of_the_incarnation_before_it() {
+    use super::volumes::{Device, Restarted};
+    let config = Config::stall(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let at = hosts::FAULTED;
+    let member = fleet.cells[at].holder;
+    fleet.hosts[member].up = hosts::Up::Running;
+    on_one_slot(&mut fleet, member, |fleet, live, slots| {
+        fleet.cells[at].device = Device::Stalled;
+        let restarted = fleet.restart_by(live, slots, (at, true, false), member);
+        let restarted = restarted.expect("a restart that stops on no wait");
+        assert!(matches!(restarted, Restarted::Held));
+        let holds = |fleet: &Fleet<'_>| {
+            let cell = &fleet.cells[at];
+            let held = cell.held.iter().any(|(of, _)| *of == member);
+            (held, cell.device_holds.contains(&member))
+        };
+        assert_eq!(holds(fleet), (true, true));
+
+        fleet.hosts[member].up = hosts::Up::Paused;
+        let restarted = fleet.restart_by(live, slots, (at, true, false), member);
+        assert!(matches!(restarted, Ok(Restarted::Held)));
+        assert_eq!(holds(fleet), (true, true), "a paused host starts none");
+        fleet.hosts[member].up = hosts::Up::Running;
+
+        fleet.unstall(at);
+        assert_eq!(fleet.restarts.pop_front(), Some(at));
+        let unavailable = Arm::Unavailable;
+        fleet
+            .faults
+            .store
+            .borrow_mut()
+            .arm(member as u32, unavailable);
+        let restarted = fleet.restart_named(live, slots, at);
+        restarted.expect("a restart that stops on no wait");
+        assert!(
+            fleet.refused.contains_key(&(at, member)),
+            "the failed role read queues the next incarnation: {:?}",
+            fleet.cells[at].blockers
+        );
+        assert_eq!(
+            holds(fleet),
+            (false, false),
+            "the hold ended with the incarnation that held"
+        );
+        assert_eq!(fleet.holds(live, member).count(), 0);
+    });
+}
+
+/// A stall's end on a started host-loss fleet, at the restart the host loop takes for s3: the device completes
+/// commands again and the cell's restart is queued. When `returned`, H3's return ran first, as a restart of s3 that
+/// held at a device step over the stalled volume.
+fn at_the_restart_after_a_stall<'c, R>(
+    config: &'c Config,
+    returned: bool,
+    then: impl for<'w> FnOnce(&mut Fleet<'c>, &mut Live<'w>, &mut Slots<'w>) -> R,
+) -> R {
+    use super::volumes::Device;
+    let (mut fleet, draws) = hosted(config);
+    fleet.draws = Some(draws);
+    let (at, member) = (3, 3);
+    assert_eq!(fleet.cells[at].placement.owner, member);
+    fleet.hosts[member].up = hosts::Up::Running;
+    on_one_slot(&mut fleet, member, |fleet, live, slots| {
+        fleet.cells[at].device = Device::Stalled;
+        if returned {
+            let restarted = fleet.restart_returned(live, slots, (at, member));
+            restarted.expect("a return that stops on no wait");
+            let held: Vec<_> = fleet.held_returns.iter().copied().collect();
+            assert_eq!(held, [(at, member)], "{:?}", fleet.cells[at].blockers);
+        }
+        fleet.unstall(at);
+        assert_eq!(fleet.restarts.pop_front(), Some(at));
+        then(fleet, live, slots)
+    })
+}
+
+/// Runs the restart the host loop takes for cell 3 and steps its tenure's bring-up until it serves. Returns that
+/// tenure and the zone log's restarts.
+fn restarted_after_the_stall<'w>(
+    fleet: &mut Fleet<'_>,
+    live: &mut Live<'w>,
+    slots: &mut Slots<'w>,
+) -> (Tenure, Vec<(u32, u64, Tenure)>) {
+    let at = 3;
+    let restarted = fleet.restart_named(live, slots, at);
+    restarted.expect("a restart that stops on no wait");
+    assert_eq!(fleet.rises.len(), 1, "{:?}", fleet.cells[at].blockers);
+    let tenure = fleet.rises[0].tenure;
+    while !fleet.rises.is_empty() {
+        let stepped = fleet.step_rises(live);
+        stepped.expect("a bring-up that stops on no wait");
+        fleet.turn(live);
+    }
+    let restarts = fleet.zone_log.restarts.iter();
+    let restarts = restarts.map(|&(shard, host, tenure, _)| (shard, host, tenure));
+    (tenure, restarts.collect())
+}
+
+/// A returned host's held restart completes its return at the restart a stall's end queues, as at the hold's rerun.
+/// H3 returns and its restart of s3 holds over the stalled volume, so the return stays open as a hold. The stall
+/// clears, and the restart the host loop runs for the record's owner is that return's: once its tenure serves, the
+/// zone log records the restart at its tenure, and no held return is left. When that restart holds again, at a bump
+/// that times out, the return stays open as the new hold, and the hold's rerun is queued as a returning one. A
+/// restart after a stall that follows no return is no return's: the zone log records none.
+#[test]
+fn a_returned_host_s_held_restart_completes_its_return_at_the_restart_after_the_stall() {
+    let config = Config::host_loss(1);
+    let _inline = Inline::set();
+    let (at, member) = (3, 3);
+    at_the_restart_after_a_stall(&config, true, |fleet, live, slots| {
+        let (tenure, restarts) = restarted_after_the_stall(fleet, live, slots);
+        assert!(fleet.held_returns.is_empty(), "{:?}", fleet.held_returns);
+        assert_eq!(restarts, [(4, H3, tenure)]);
+    });
+
+    at_the_restart_after_a_stall(&config, true, |fleet, live, slots| {
+        let timeout = Arm::Timeout { commit: false };
+        let mut store = fleet.faults.store.borrow_mut();
+        store.arm_write(member as u32, timeout);
+        drop(store);
+        let restarted = fleet.restart_named(live, slots, at);
+        restarted.expect("a restart that stops on no wait");
+        assert!(fleet.rises.is_empty());
+        let blocker = fleet.cells[at].blockers.last();
+        assert_eq!(blocker.map(String::as_str), Some("Bump"));
+        let held: Vec<_> = fleet.held_returns.iter().copied().collect();
+        assert_eq!(
+            held,
+            [(at, member)],
+            "the return stays open as the new hold"
+        );
+        fleet.rerun_held(at);
+        let returning: Vec<_> = fleet.returning.iter().copied().collect();
+        assert_eq!(returning, [(at, member)]);
+    });
+
+    at_the_restart_after_a_stall(&config, false, |fleet, live, slots| {
+        let (_, restarts) = restarted_after_the_stall(fleet, live, slots);
+        assert_eq!(restarts, []);
+    });
+}
+
+/// A returned host's restart that is queued again completes its return at the restart after a stall. The queue
+/// holds the next incarnation of H3's process for s3 with its return marker, as a return's restart that ended at
+/// a rerun exit leaves it, when a stall's end queues the cell's restart. That restart is the return's, which the
+/// queued incarnation would have run: its incarnation replaces the queued one, and the tenure it acquires is
+/// logged as H3's return of s3.
+#[test]
+fn a_returned_host_s_queued_restart_completes_its_return_at_the_restart_after_the_stall() {
+    let config = Config::host_loss(1);
+    let _inline = Inline::set();
+    let (at, member) = (3, 3);
+    at_the_restart_after_a_stall(&config, false, |fleet, live, slots| {
+        let key = (at, member);
+        fleet.refused.insert(key, (fleet.round, true));
+        fleet.returning.insert(key);
+        let dropped = fleet.log.rerun_dropped;
+        let (tenure, restarts) = restarted_after_the_stall(fleet, live, slots);
+        assert!(fleet.refused.is_empty(), "{:?}", fleet.refused);
+        assert!(fleet.returning.is_empty(), "{:?}", fleet.returning);
+        assert_eq!(fleet.log.rerun_dropped, dropped + 1);
+        assert_eq!(restarts, [(4, H3, tenure)], "the restart is H3's return");
+    });
+}
+
+/// A crash ends its host's device holds and its held returns with its holds. On a fleet whose reconcilers run, H3
+/// and s3's standby both hold s3 at a device step over the stalled volume, each as a returned host's restart. A
+/// pause of H3 keeps every hold, since a paused process holds what it held. H3's crash ends H3's own: the cell's
+/// device holds and the held returns keep the standby's alone.
+#[test]
+fn a_crash_ends_the_crashed_hosts_device_holds_and_held_returns() {
+    use super::volumes::{Device, Held};
+    use crate::failover::restart::Check;
+    use crate::storage::store::StoreError;
+    let config = Config::stall(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let at = hosts::FAULTED;
+    let (member, other) = (fleet.cells[at].holder, fleet.cells[at].placement.standby);
+    assert_ne!(member, other);
+    let bump = restart_refusal(&fleet, at, Check::Bump(StoreError::Unknown));
+    fleet.cells[at].device = Device::Stalled;
+    for of in [member, other] {
+        fleet.held(at, of, Held::of_restart(Some(bump)));
+        fleet.held_returns.insert((at, of));
+    }
+    let holds = |fleet: &Fleet<'_>| -> (Vec<usize>, Vec<(usize, usize)>) {
+        let device = fleet.cells[at].device_holds.iter().copied().collect();
+        (device, fleet.held_returns.iter().copied().collect())
+    };
+    let mut both = vec![member, other];
+    both.sort_unstable();
+    let returns: Vec<_> = both.iter().map(|&of| (at, of)).collect();
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    fleet.hosts[member].up = hosts::Up::Running;
+    let paused = fleet.lose_host(&mut live, member, hosts::Up::Paused);
+    assert!(paused.is_ok(), "the pause");
+    assert_eq!(holds(&fleet), (both, returns), "a pause ends no hold");
+    fleet.hosts[member].up = hosts::Up::Running;
+    let crashed = fleet.lose_host(&mut live, member, hosts::Up::Down);
+    assert!(crashed.is_ok(), "the crash");
+    assert_eq!(holds(&fleet), (vec![other], vec![(at, other)]));
+}
+
+/// The rerun of a held process is a first refusal with no start round of an earlier entry. H3 holds s3, and the
+/// queue still marks an earlier refusal of H3's process for s3 as one that recurred, with the round a tenure
+/// ended. When the device completes commands again the held process's rerun is queued from the round before, with
+/// neither mark: the host loop waits for its turn, and no open loss or older round delays or dates it. The marks
+/// of another process that holds nothing stay.
+#[test]
+fn a_held_process_s_rerun_is_queued_as_a_first_refusal_with_no_earlier_start() {
+    use super::volumes::Held;
+    let config = Config::host_loss(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let (at, member) = (3, 3);
+    let other = (at, fleet.cells[at].placement.standby);
+    assert_ne!(other.1, member);
+    fleet.round = 5;
+    for key in [(at, member), other] {
+        fleet.recurred.insert(key);
+        fleet.rerun_starts.insert(key, 0);
+    }
+    fleet.held(at, member, Held::of_restart(None));
+    fleet.rerun_held(at);
+    let queued: Vec<_> = fleet
+        .refused
+        .iter()
+        .map(|(&key, &entry)| (key, entry))
+        .collect();
+    assert_eq!(queued, [((at, member), (4, true))]);
+    let recurred: Vec<_> = fleet.recurred.iter().copied().collect();
+    assert_eq!(
+        recurred,
+        [other],
+        "the held process's rerun is a first refusal"
+    );
+    let starts: Vec<_> = fleet.rerun_starts.keys().copied().collect();
+    assert_eq!(
+        starts,
+        [other],
+        "the rerun keeps no start round of an earlier entry"
+    );
+}
+
+/// A crash ends every process of its host, so the next incarnation queued for one runs nowhere. The queue holds a
+/// next incarnation of H3's processes for s3 and s0 and one of another host's process for s3, each with its return
+/// marker, its start round and its mark of a refusal that recurred. A pause of H3 keeps them all, since a paused
+/// host's rerun stays queued. H3's crash drops H3's two entries with their marks and counts them, and keeps the
+/// other host's.
+#[test]
+fn a_crash_drops_the_next_incarnations_queued_for_its_host_s_processes() {
+    let config = Config::host_loss(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let member = 3;
+    let other = (3, fleet.cells[3].placement.standby);
+    assert_ne!(other.1, member);
+    let keys = [(0, member), (3, member), other];
+    for key in keys {
+        fleet.refused.insert(key, (fleet.round, true));
+        fleet.returning.insert(key);
+        fleet.rerun_starts.insert(key, 0);
+        fleet.recurred.insert(key);
+    }
+    let queued = |fleet: &Fleet<'_>| -> [Vec<(usize, usize)>; 4] {
+        [
+            fleet.refused.keys().copied().collect(),
+            fleet.returning.iter().copied().collect(),
+            fleet.rerun_starts.keys().copied().collect(),
+            fleet.recurred.iter().copied().collect(),
+        ]
+    };
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    fleet.hosts[member].up = hosts::Up::Running;
+    let paused = fleet.lose_host(&mut live, member, hosts::Up::Paused);
+    assert!(paused.is_ok(), "the pause");
+    let mut all = keys.to_vec();
+    all.sort_unstable();
+    assert_eq!(queued(&fleet), [(); 4].map(|()| all.clone()));
+    assert_eq!(
+        fleet.log.rerun_dropped, 0,
+        "a paused host's rerun stays queued"
+    );
+    fleet.hosts[member].up = hosts::Up::Running;
+    let crashed = fleet.lose_host(&mut live, member, hosts::Up::Down);
+    assert!(crashed.is_ok(), "the crash");
+    assert_eq!(queued(&fleet), [(); 4].map(|()| vec![other]));
+    assert_eq!(fleet.log.rerun_dropped, 2);
+}
+
+/// A new incarnation replaces the one queued for its process. The queue still holds a next incarnation of H3's
+/// process for s3, marked as a returning one that recurred with a start round, when H3 returns and its restart of
+/// s3 runs. While H3 is paused the restart starts no incarnation and the entry stays. Once H3 runs, the restart's
+/// incarnation drops the entry with its marks and counts it; its bump times out and it holds, so the return stays
+/// open as a hold, with no rerun queued until the hold ends. The entries of H3's process for s0 and of another
+/// host's process for s3 stay queued.
+#[test]
+fn a_new_incarnation_replaces_the_one_queued_for_its_process() {
+    use super::volumes::Restarted;
+    let config = Config::host_loss(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let (at, member) = (3, 3);
+    assert_eq!(fleet.cells[at].placement.owner, member);
+    let key = (at, member);
+    let kept = [(0, member), (at, fleet.cells[at].placement.standby)];
+    assert_ne!(kept[1].1, member);
+    for key in [key, kept[0], kept[1]] {
+        fleet.refused.insert(key, (fleet.round, true));
+    }
+    fleet.returning.insert(key);
+    fleet.rerun_starts.insert(key, 0);
+    fleet.recurred.insert(key);
+    let timeout = Arm::Timeout { commit: false };
+    fleet
+        .faults
+        .store
+        .borrow_mut()
+        .arm_write(member as u32, timeout);
+    on_one_slot(&mut fleet, member, |fleet, live, slots| {
+        fleet.hosts[member].up = hosts::Up::Paused;
+        let restarted = fleet.restart_by(live, slots, (at, true, true), member);
+        assert!(matches!(restarted, Ok(Restarted::Held)));
+        assert!(
+            fleet.refused.contains_key(&key),
+            "a paused host starts none"
+        );
+        fleet.hosts[member].up = hosts::Up::Running;
+
+        let returned = fleet.restart_returned(live, slots, key);
+        returned.expect("a return that stops on no wait");
+        assert_eq!(fleet.cells[at].blockers, ["Bump"]);
+        assert_eq!(fleet.log.rerun_dropped, 1);
+        let queued: Vec<_> = fleet.refused.keys().copied().collect();
+        assert_eq!(queued, kept, "the process's own entry alone is dropped");
+        assert!(fleet.returning.is_empty(), "a hold queues no rerun");
+        let held: Vec<_> = fleet.held_returns.iter().copied().collect();
+        assert_eq!(held, [key], "the return stays open as a hold");
+        assert!(fleet.rerun_starts.is_empty(), "{:?}", fleet.rerun_starts);
+        assert!(fleet.recurred.is_empty(), "{:?}", fleet.recurred);
+    });
+}
+
+/// An incarnation whose role read fails under a record that names its host owner deposes the earlier holder, as
+/// one that ends at an exit does. s5's record is rewritten to name H1, its standby, owner at the next attempt, as a
+/// takeover whose reply H1 never read leaves it, and H1's next incarnation for s5 is queued. H1's store requests
+/// fail for three view periods of a tenure's duties, so each incarnation reads no role and queues the next. H4's
+/// boot tenure, which still held the cell, moves to the deposed slots at the first of them and H1 becomes the
+/// holder: the tenure ends `Deposed` at its next record view, inside the outage, and counts as a withdrawal. After
+/// the outage H1 restarts s5.
+#[test]
+fn a_failed_role_read_under_a_record_that_names_its_host_owner_deposes_the_earlier_holder() {
+    const OUTAGE: u64 = 3 * oracles::VIEW_ROUNDS;
+    let (at, member) = (5, 1);
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    // The outage starts in the round the incarnation is queued, ahead of the host loop's take of the queue.
+    let outage = Episode {
+        trigger: Trigger::When(|fleet| !fleet.refused.is_empty()),
+        scope: vec![member],
+        action: Action::Outage,
+        heal: Some(OUTAGE),
+    };
+    fleet.faults = Faults::new(vec![outage], fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        assert_eq!(fleet.cells[at].placement.standby, member);
+        let before = fleet.record_now(at);
+        let taken = ShardRecord {
+            owner: fleet.topology.members[member].host,
+            standby: None,
+            attempts: before.attempts + 1,
+            ..before
+        };
+        commit_shard(fleet, &taken);
+        fleet.refused.insert((at, member), (fleet.round - 1, true));
+        fleet.run_hosts(live, slots)
+    });
+    let report = ran.expect("a run inside the limits");
+    // H4's boot tenure left through its own `Deposed` exit, from a deposed slot.
+    let exits: Vec<_> = (report.duties.exits.iter())
+        .map(|(shard, _, exit, _)| (*shard, exit.clone()))
+        .collect();
+    assert_eq!(exits, [(6, crate::host::Exit::Deposed)]);
+    let withdrawn: Vec<u32> = (report.hosts.withdrawals.iter())
+        .map(|&(shard, _)| shard)
+        .collect();
+    assert_eq!(
+        (withdrawn, report.hosts.unwithdrawn),
+        (vec![6], 0),
+        "{}",
+        report.summary()
+    );
+    let served: Vec<u64> = (report.shards[at].recoveries.iter())
+        .map(|recovered| recovered.host.get())
+        .collect();
+    assert_eq!(served, [1005, H1], "H4's boot tenure, then H1's restart");
+    let unread = (report.shards[at].blockers.iter()).filter(|check| *check == "Unavailable");
+    assert!(
+        unread.count() > 1,
+        "the role read failed more than once: {:?}",
+        report.shards[at].blockers
+    );
+}
+
+/// A failed role read under a record that names another owner leaves the cell's holder. s5's record names H4
+/// owner and H1 its standby, and H1's restart of s5 reads no role, since its store request fails: the restart
+/// reads deposed with its next incarnation queued, and H4 stays the holder of a cell that does not read blocked.
+#[test]
+fn a_failed_role_read_under_another_owner_s_record_leaves_the_holder() {
+    use super::volumes::Restarted;
+    let config = Config::host_loss(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let (at, member) = (5, 1);
+    assert_eq!(fleet.cells[at].placement.standby, member);
+    let owner = fleet.cells[at].holder;
+    assert_ne!(owner, member);
+    fleet.hosts[member].up = hosts::Up::Running;
+    let unavailable = Arm::Unavailable;
+    let mut store = fleet.faults.store.borrow_mut();
+    store.arm(member as u32, unavailable);
+    drop(store);
+    on_one_slot(&mut fleet, member, |fleet, live, slots| {
+        let restarted = fleet.restart_by(live, slots, (at, true, false), member);
+        let restarted = restarted.expect("a restart that stops on no wait");
+        assert!(matches!(restarted, Restarted::Deposed { .. }));
+        assert!(fleet.refused.contains_key(&(at, member)));
+        let cell = &fleet.cells[at];
+        assert_eq!((cell.holder, cell.blocked), (owner, false));
+    });
+}
+
+/// s5's cell as a takeover's call left it.
+struct TakenOver {
+    holder: usize,
+    /// The deposed tenures, each by its cell and the member that held it.
+    deposed: Vec<(usize, usize)>,
+    blocked: bool,
+    blockers: Vec<String>,
+    /// Whether a tenure stands in the cell's own slot.
+    slot: bool,
+}
+
+/// H1's takeover of s5 from H4, whose boot tenure serves, on the host-loss fleet with no fault scripted, and then
+/// the host loop to its end. `arms` reach H1's store requests in order from the period's first: the period sends
+/// four reads ahead of its compare-and-swap. `writes` reach, in order, each write of H1 that finds no such arm.
+/// Returns the cell as the takeover's call left it, and how the run ended.
+fn taken_over_from_a_serving_owner(
+    arms: &[Arm],
+    writes: &[Arm],
+) -> (TakenOver, Result<Report, Stopped>) {
+    let (at, member) = (5, 1);
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let mut left = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        assert_eq!(fleet.cells[at].placement.standby, member);
+        let before = fleet.record_now(at);
+        let witness = crate::failover::detect::host::Revalidated {
+            shard: before.shard,
+            target: crate::failover::retire::Target::of(&before),
+            until_us: u64::MAX,
+        };
+        for &arm in arms {
+            fleet.faults.store.borrow_mut().arm(member as u32, arm);
+        }
+        for &arm in writes {
+            let mut store = fleet.faults.store.borrow_mut();
+            store.arm_write(member as u32, arm);
+        }
+        fleet.take_over(live, slots, member, (before.active, witness, 0))?;
+        assert_eq!(fleet.faults.store.borrow().queued(member as u32), 0);
+        let cell = &fleet.cells[at];
+        left = Some(TakenOver {
+            holder: cell.holder,
+            deposed: fleet.deposed.clone(),
+            blocked: cell.blocked,
+            blockers: cell.blockers.clone(),
+            slot: live[at].is_some(),
+        });
+        fleet.run_hosts(live, slots)
+    });
+    (left.expect("the takeover's call returned"), ran)
+}
+
+/// The shards whose deposed tenure withdrew, and the deposed tenures that never did.
+fn withdrawn(report: &Report) -> (Vec<u32>, u32) {
+    let withdrawals = report.hosts.withdrawals.iter();
+    let shards = withdrawals.map(|&(shard, _)| shard).collect();
+    (shards, report.hosts.unwithdrawn)
+}
+
+/// The next incarnation of a refused takeover makes its host the shard's holder when the record names that host
+/// owner, however the incarnation ended. H1's compare-and-swap for s5 commits with no reply, so its takeover ends
+/// `Rerun(Takeover)` under a record that names H1 owner. In the first run the next incarnation reads no role, and in
+/// the second it reads its role and ends `Rerun(Records)` at its next read. Either way H4's boot tenure moves to the
+/// deposed slots and H1 is the holder, so the tenure's `Deposed` exit counts as a withdrawal, and the incarnation
+/// queued for H1 restarts s5. When the compare-and-swap did not commit, the record still names H4 owner: the
+/// incarnation that reads no role leaves H4 the holder and its tenure in the cell's slot.
+#[test]
+fn a_refused_takeover_s_next_incarnation_makes_its_host_the_holder_under_its_own_record() {
+    let (at, member, owner) = (5, 1, 4);
+    let commit = Arm::Timeout { commit: true };
+    let period = |swap: Arm| [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, swap];
+    let unread = [&period(commit)[..], &[Arm::Unavailable]].concat();
+    let records = [
+        &period(commit)[..],
+        &[Arm::Pass, Arm::Pass, Arm::Unavailable],
+    ]
+    .concat();
+    for (arms, check) in [(unread, "Unavailable"), (records, "Records")] {
+        let (left, ran) = taken_over_from_a_serving_owner(&arms, &[]);
+        assert_eq!(left.blockers, [check]);
+        let cell = (left.holder, left.deposed, left.slot);
+        assert_eq!(cell, (member, vec![(at, owner)], false), "{check}");
+        let report = ran.expect("a run inside the limits");
+        assert_eq!(withdrawn(&report), (vec![6], 0), "{check}");
+        let served: Vec<u64> = (report.shards[at].recoveries.iter())
+            .map(|recovered| recovered.host.get())
+            .collect();
+        assert_eq!(
+            served,
+            [1005, H1],
+            "H4's boot tenure, then H1's restart: {check}"
+        );
+    }
+
+    let lost = Arm::Timeout { commit: false };
+    let unread = [&period(lost)[..], &[Arm::Unavailable]].concat();
+    let (left, ran) = taken_over_from_a_serving_owner(&unread, &[]);
+    assert_eq!(left.blockers, ["Unavailable"]);
+    let cell = (left.holder, left.deposed, left.slot);
+    assert_eq!(cell, (owner, Vec::new(), true));
+    assert!(ran.is_ok(), "{:?}", ran.map(|report| report.summary()));
+}
+
+/// A takeover period that reads its host owner makes that host the shard's holder. s5's record comes to name H1,
+/// its standby, owner while H4's boot tenure serves and every host's record view still names H1 standby. H1's
+/// period for a witness reads the restart role and ends `Rerun(RoleChanged)` ahead of any takeover, and its next
+/// incarnation is queued: H4's tenure moves to the deposed slots and H1 is the holder. H1 then crashes before the
+/// host loop runs that incarnation. The crash drops the queued entry and counts s5 among the shards H1 held, so
+/// H1's return queues s5's restart, and the run ends with H1 serving s5.
+#[test]
+fn a_takeover_period_that_reads_its_host_owner_makes_its_host_the_holder_and_its_return_restarts_the_shard()
+ {
+    let (at, member, owner) = (5, 1, 4);
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        assert_eq!(fleet.cells[at].placement.standby, member);
+        let before = fleet.record_now(at);
+        let host = fleet.topology.members[member].host;
+        let witness = crate::failover::detect::host::Revalidated {
+            shard: before.shard,
+            target: crate::failover::retire::Target::of(&before),
+            until_us: u64::MAX,
+        };
+        let named = ShardRecord {
+            owner: host,
+            standby: None,
+            attempts: before.attempts + 1,
+            ..before
+        };
+        commit_shard(fleet, &named);
+        fleet.take_over(live, slots, member, (before.active, witness, 0))?;
+        let attempt = fleet.log.takeovers.last().expect("the period's attempt");
+        let ended = attempt.refused.as_deref();
+        assert_eq!(ended, Some("Rerun(RoleChanged)"), "the period's exit");
+        let queued: Vec<_> = fleet.refused.keys().copied().collect();
+        assert_eq!(queued, [(at, member)]);
+        let cell = &fleet.cells[at];
+        assert_eq!(
+            (cell.holder, fleet.deposed.clone(), live[at].is_some()),
+            (member, vec![(at, owner)], false),
+            "the period's host holds the shard its record names it owner of"
+        );
+        let lost = fleet.lose_host(live, member, hosts::Up::Down)?;
+        assert!(lost.contains(&at), "the crash counts s5: {lost:?}");
+        assert!(fleet.refused.is_empty(), "{:?}", fleet.refused);
+        fleet.boot_host(member);
+        fleet.queue_returns(member);
+        assert!(fleet.returns.contains(&(at, member)), "{:?}", fleet.returns);
+        fleet.run_hosts(live, slots)
+    });
+    let report = ran.expect("a run inside the limits");
+    let served: Vec<u64> = (report.shards[at].recoveries.iter())
+        .map(|recovered| recovered.host.get())
+        .collect();
+    assert_eq!(served, [1005, H1], "H4's boot tenure, then H1's restart");
+}
+
+/// A refused takeover's next incarnation that ends under a record that names its host owner holds the shard, so
+/// the cell reads blocked on a healthy volume as on a stalled one. H1's compare-and-swap for s5 commits with no
+/// reply. Its next incarnation reads no role, or ends `Rerun(Records)` at a read that fails: the cell reads blocked
+/// until the incarnation queued for H1 serves. In the third run the next incarnation's bump times out and it ends
+/// `Exit::Held`: H1 holds s5 to the end of the run, and the shard's settle row carries the blocker. When the
+/// compare-and-swap did not commit, the record names H4 owner: the failed role read is a blocker of a cell that H4
+/// serves, and the cell does not read blocked.
+#[test]
+fn a_refused_takeover_s_next_incarnation_that_holds_its_shard_reads_blocked_on_a_healthy_volume() {
+    let at = 5;
+    let commit = Arm::Timeout { commit: true };
+    let period = |swap: Arm| [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, swap];
+    let unread = [&period(commit)[..], &[Arm::Unavailable]].concat();
+    let (left, ran) = taken_over_from_a_serving_owner(&unread, &[]);
+    assert_eq!(left.blockers, ["Unavailable"]);
+    assert!(left.blocked, "the incarnation that read no role");
+    let report = ran.expect("a run inside the limits");
+    let settle = &report.evidence.settle[at];
+    assert_eq!((settle.serving, settle.blockers), (true, 0));
+
+    let records = [
+        &period(commit)[..],
+        &[Arm::Pass, Arm::Pass, Arm::Unavailable],
+    ]
+    .concat();
+    let (left, ran) = taken_over_from_a_serving_owner(&records, &[]);
+    assert_eq!(left.blockers, ["Records"]);
+    assert!(left.blocked, "the incarnation that ended `Rerun(Records)`");
+    let report = ran.expect("a run inside the limits");
+    let settle = &report.evidence.settle[at];
+    assert_eq!((settle.serving, settle.blockers), (true, 0));
+
+    let lost = Arm::Timeout { commit: false };
+    let (left, ran) = taken_over_from_a_serving_owner(&[], &[commit, lost]);
+    assert_eq!(left.blockers, ["Bump"]);
+    assert!(left.blocked, "the incarnation that ended `Exit::Held`");
+    let report = ran.expect("a run inside the limits");
+    let settle = &report.evidence.settle[at];
+    assert_eq!((settle.serving, settle.blockers), (false, 1));
+
+    let unread = [&period(lost)[..], &[Arm::Unavailable]].concat();
+    let (left, ran) = taken_over_from_a_serving_owner(&unread, &[]);
+    assert_eq!(left.blockers, ["Unavailable"]);
+    assert!(!left.blocked, "the record names another owner");
+    assert!(ran.is_ok(), "{:?}", ran.map(|report| report.summary()));
+}
+
+/// A standby's wait on a takeover stays recorded while its host is paused, and holds no run open meanwhile. s2's
+/// record names its standby beside another owner, the cell holds no tenure, and the standby waits to take s2
+/// again. While its host runs the host loop waits on that takeover. While the host is paused the wait holds no run
+/// open and stays recorded, so the loop waits on it again once the host resumes. A stopped host's wait ended with
+/// its process, and so did a wait whose record names no standby or names the member owner.
+#[test]
+fn a_paused_standby_s_wait_on_a_takeover_stays_recorded_and_holds_no_run_open() {
+    let config = Config::host_loss(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let at = 2;
+    let member = fleet.cells[at].placement.standby;
+    let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let waits = |fleet: &mut Fleet<'_>, up: hosts::Up| {
+        fleet.hosts[member].up = up;
+        (fleet.retaking(&live), fleet.retakes.get(&at).copied())
+    };
+    fleet.retake(at, member);
+    assert_eq!(waits(&mut fleet, hosts::Up::Running), (true, Some(member)));
+    assert_eq!(
+        waits(&mut fleet, hosts::Up::Paused),
+        (false, Some(member)),
+        "a paused standby holds no run open, and its wait stays recorded"
+    );
+    assert_eq!(waits(&mut fleet, hosts::Up::Running), (true, Some(member)));
+    assert_eq!(
+        waits(&mut fleet, hosts::Up::Down),
+        (false, None),
+        "a stopped standby's wait ended with its process"
+    );
+
+    let read = fleet.record_now(at);
+    let host = fleet.topology.members[member].host;
+    let unnamed = ShardRecord {
+        standby: None,
+        attempts: read.attempts + 1,
+        ..read
+    };
+    let owner = ShardRecord {
+        owner: host,
+        attempts: read.attempts + 2,
+        ..unnamed
+    };
+    for (record, named) in [(unnamed, "no standby"), (owner, "the member owner")] {
+        fleet.retakes.insert(at, member);
+        commit_shard(&fleet, &record);
+        assert_eq!(
+            waits(&mut fleet, hosts::Up::Paused),
+            (false, None),
+            "the record names {named}"
+        );
+    }
+}
+
+/// A paused standby's wait publishes again at the first view period after its host resumes. s2's standby waits on a
+/// takeover with no witness queued when its host pauses: the pause ends the status its wait published, and the wait
+/// stays recorded. The resume starts no period by itself. The wait's next view period reads the standby role and
+/// publishes the `Standby` status at the record's target again, the status an agent answers with a witness, so the
+/// wait that holds the host loop open once more is one a witness can reach.
+#[test]
+fn a_paused_standby_s_wait_publishes_its_status_again_at_the_view_period_after_the_resume() {
+    let config = Config::host_loss(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let at = 2;
+    let member = fleet.cells[at].placement.standby;
+    let host = fleet.topology.members[member].host;
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    fleet.standby_waits();
+    fleet.retake(at, member);
+    let target = crate::failover::retire::Target::of(&fleet.record_now(at));
+    let waits = |fleet: &Fleet<'_>| fleet.cells[at].waiting.map(|(of, target, _)| (of, target));
+    assert_eq!(waits(&fleet), Some((member, target)));
+    assert_eq!(published_by(&fleet, at), [host]);
+    assert!(fleet.nominated.is_empty(), "no witness is queued");
+
+    let paused = fleet.lose_host(&mut live, member, hosts::Up::Paused);
+    assert!(paused.is_ok(), "the pause");
+    assert_eq!(waits(&fleet), None, "the pause ends the published status");
+    assert_eq!(published_by(&fleet, at), []);
+    assert!(!fleet.retaking(&live), "a paused wait holds no run open");
+    assert_eq!(fleet.retakes.get(&at), Some(&member));
+
+    // The resume, as `Effect::Resume` makes it.
+    fleet.hosts[member].up = hosts::Up::Running;
+    fleet.resumed.push((member, fleet.round));
+    fleet.read_records(member);
+    fleet.sync(member);
+    assert_eq!(waits(&fleet), None, "the resume runs no period");
+    assert!(fleet.retaking(&live), "the resumed wait is pending");
+
+    fleet.round += 1;
+    fleet.standby_waits();
+    assert_eq!(waits(&fleet), Some((member, target)));
+    assert_eq!(published_by(&fleet, at), [host]);
+    assert!(fleet.retaking(&live), "the wait a witness can reach");
+}
+
+/// The resend rule reads a wait only while its standby's host is not paused, and counts its window from the round
+/// the host last resumed. s2's standby waits to take s2 again and was addressed one witness for the record's
+/// target, so past the window the rule names s2. While the standby's host is paused no agent addresses it a
+/// witness, and the rule names no cell however long the pause. Once the host resumed, the rule names s2 only past
+/// one more window from the resume.
+#[test]
+fn the_resend_rule_counts_a_paused_standby_s_window_from_its_host_s_resume() {
+    let window = hosts::RESEND_WINDOWS;
+    let config = Config::host_loss(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let at = 2;
+    let member = fleet.cells[at].placement.standby;
+    let shard = fleet.cells[at].placement.shard.get();
+    let target = crate::failover::retire::Target::of(&fleet.record_now(at));
+    fleet.hosts[member].up = hosts::Up::Running;
+    fleet.round = 100;
+    fleet.retake(at, member);
+    fleet.witness(member, shard, target);
+    let read = |fleet: &mut Fleet<'_>, round: u64| {
+        fleet.round = round;
+        fleet.unsent()
+    };
+    assert_eq!(read(&mut fleet, 101 + window), Some(at));
+    fleet.hosts[member].up = hosts::Up::Paused;
+    assert_eq!(
+        read(&mut fleet, 500),
+        None,
+        "a paused standby is addressed no witness"
+    );
+    fleet.hosts[member].up = hosts::Up::Running;
+    fleet.resumed.push((member, 500));
+    assert_eq!(
+        read(&mut fleet, 500 + window),
+        None,
+        "the window counts from the resume"
+    );
+    assert_eq!(read(&mut fleet, 501 + window), Some(at));
+}
+
 /// The standby outage provides the baseline because every boot tenure belongs to another host. Each record view
 /// missed during the holder outage accounts for two fewer duty reads.
 #[test]

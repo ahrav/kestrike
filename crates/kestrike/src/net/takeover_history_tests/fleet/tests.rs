@@ -3201,6 +3201,184 @@ fn a_first_fresh_activation_that_waits_for_a_slot_holds_the_host_loop_open() {
     assert!(matches!(ran, Err(Stopped::Stalled(_))), "{ran:?}");
 }
 
+/// A replacement's first activation ends every incarnation queued for its cell. The displaced volume's processes
+/// hold no local record on the replacement, so none of them runs there. With s3's activation due on H0, the queue
+/// holds a next incarnation of H3, the displaced volume's first owner, for s3 and for s0, each with its return
+/// marker, its start round, its mark of a refusal that recurred and a held return, and the rerun of an ended tenure
+/// of s3. The activation drops the entries of s3 with their marks and counts them, and keeps those of s0; the run
+/// then serves s3 cold over the replacement.
+#[test]
+fn a_first_fresh_activation_drops_the_incarnations_queued_for_its_cell() {
+    let config = Config::lost_alone(1);
+    let at = hosts::FAULTED;
+    let ran = at_the_due_fresh_activation(&config, |fleet, live, slots| {
+        // The host loop fires the round's episodes ahead of the due activation.
+        fleet.episodes(live, slots)?;
+        assert_eq!(fleet.fresh_due(), Some(at));
+        let owner = fleet.member_of(fleet.record_now(at).owner);
+        let other = fleet.cells[at].placement.owner;
+        assert_ne!(
+            owner,
+            Some(other),
+            "the replacement's owner is another host"
+        );
+        assert_eq!(fleet.hosts[other].up, hosts::Up::Running);
+        let (stale, kept) = ((at, other), (0, other));
+        let queued = (fleet.refused.keys())
+            .filter(|key| key.0 == at && **key != stale)
+            .count();
+        let queued = queued + usize::from(fleet.reruns.contains_key(&at));
+        let dropped = fleet.log.rerun_dropped + u32::try_from(queued).expect("a few entries");
+        for key in [stale, kept] {
+            fleet.refused.insert(key, (fleet.round - 1, true));
+            fleet.returning.insert(key);
+            fleet.rerun_starts.insert(key, 0);
+            fleet.recurred.insert(key);
+            fleet.held_returns.insert(key);
+        }
+        let ended = Tenure { g: 1, a: 2 };
+        fleet.reruns.insert(at, (other, ended, fleet.round - 1));
+        fleet.activate_fresh(live, slots, at)?;
+        let cells = |keys: Vec<(usize, usize)>| -> Vec<usize> {
+            keys.into_iter().map(|(cell, _)| cell).collect()
+        };
+        let marks = [
+            cells(fleet.refused.keys().copied().collect()),
+            cells(fleet.returning.iter().copied().collect()),
+            cells(fleet.rerun_starts.keys().copied().collect()),
+            cells(fleet.recurred.iter().copied().collect()),
+            cells(fleet.held_returns.iter().copied().collect()),
+        ];
+        assert_eq!(marks, [(); 5].map(|()| vec![kept.0]));
+        assert!(fleet.reruns.is_empty(), "{:?}", fleet.reruns);
+        assert_eq!(fleet.log.rerun_dropped, dropped + 2);
+        fleet.refused.remove(&kept);
+        fleet.returning.remove(&kept);
+        fleet.rerun_starts.remove(&kept);
+        fleet.recurred.remove(&kept);
+        fleet.held_returns.remove(&kept);
+        fleet.run_hosts(live, slots)
+    });
+    let report = ran.expect("a run inside the limits");
+    assert_eq!(report.volumes.cold, [at as u32 + 1]);
+}
+
+/// The host loop runs no incarnation queued for a cell whose first activation is due. With s3's activation due on
+/// the replacement's owner, the queue holds a due next incarnation of that owner's process for s3, left by the
+/// volume the replacement displaces, with its start round and its mark of a refusal that recurred. The loop's next
+/// pass drops the entry with its marks and counts it ahead of the queue's turn, so no restart runs on the displaced
+/// volume's cell before the activation: beside the same run with no such entry, the run counts one more dropped
+/// rerun and no more reruns of a refused incarnation, and it serves s3 cold over the replacement.
+#[test]
+fn the_host_loop_drops_an_incarnation_queued_for_a_cell_ahead_of_its_due_first_activation() {
+    let config = Config::lost_alone(1);
+    let at = hosts::FAULTED;
+    let counts = |queued: bool| {
+        let mut marks = None;
+        let ran = at_the_due_fresh_activation(&config, |fleet, live, slots| {
+            assert_eq!(fleet.fresh_due(), Some(at));
+            let owner = fleet.member_of(fleet.record_now(at).owner);
+            let key = (at, owner.expect("the replacement's owner"));
+            assert!(!fleet.refused.contains_key(&key), "{:?}", fleet.refused);
+            if queued {
+                fleet.refused.insert(key, (fleet.round - 1, true));
+                fleet.rerun_starts.insert(key, 0);
+                fleet.recurred.insert(key);
+                assert_eq!(fleet.refused_due(), Some((at, key.1, true)));
+                fleet.refused.insert(key, (fleet.round - 1, true));
+            }
+            let ran = fleet.run_hosts(live, slots);
+            marks = Some((
+                fleet.rerun_starts.contains_key(&key),
+                fleet.recurred.contains(&key),
+            ));
+            ran
+        });
+        let report = ran.expect("a run inside the limits");
+        assert_eq!(report.volumes.cold, [at as u32 + 1], "queued {queued}");
+        assert_eq!(marks, Some((false, false)), "queued {queued}");
+        (report.hosts.refused_reruns, report.hosts.rerun_dropped)
+    };
+    let (reruns, dropped) = counts(false);
+    assert_eq!(counts(true), (reruns, dropped + 1));
+}
+
+/// A replacement's first activation ends the return of a host for its cell. A host that stopped while it held the
+/// cell on the displaced volume keeps the cell among the shards it held at its stop (`Fleet::held_at_stop`), and
+/// its return queues the cell's restart (`Fleet::returns`). The replacement enrolls no process of that host, so the
+/// restart would run nowhere. With s3's activation due on H0, the lists hold s3 for H3, the displaced volume's
+/// first owner. In the first run H3 has returned and its restart of s3 is queued: the host loop's pass drops it
+/// ahead of the activation. In the second H3 is down with s3 and s0 among the shards it held: the activation drops
+/// s3 and keeps s0, and H3's return queues no restart of s3. Each run then serves s3 cold.
+#[test]
+fn a_first_fresh_activation_ends_the_return_of_a_host_that_stopped_holding_its_cell() {
+    let config = Config::lost_alone(1);
+    let at = hosts::FAULTED;
+    for returned in [true, false] {
+        let ran = at_the_due_fresh_activation(&config, |fleet, live, slots| {
+            // The host loop fires the round's episodes ahead of the due activation.
+            fleet.episodes(live, slots)?;
+            assert_eq!(fleet.fresh_due(), Some(at));
+            let other = fleet.cells[at].placement.owner;
+            let owner = fleet.member_of(fleet.record_now(at).owner);
+            assert_ne!(
+                owner,
+                Some(other),
+                "the replacement's owner is another host"
+            );
+            assert!(fleet.cells[at].local_of(other).is_some());
+            assert!(fleet.returns.is_empty(), "{:?}", fleet.returns);
+            assert!(fleet.held_at_stop.is_empty(), "{:?}", fleet.held_at_stop);
+            if returned {
+                fleet.returns.push((at, other));
+                return fleet.run_hosts(live, slots);
+            }
+            let lost = fleet.lose_host(live, other, hosts::Up::Down)?;
+            assert!(lost.is_empty(), "H3 holds no cell: {lost:?}");
+            fleet.held_at_stop.extend([(0, other), (at, other)]);
+            fleet.activate_fresh(live, slots, at)?;
+            assert_eq!(fleet.held_at_stop, [(0, other)]);
+            fleet.held_at_stop.clear();
+            fleet.boot_host(other);
+            fleet.queue_returns(other);
+            assert!(fleet.returns.is_empty(), "{:?}", fleet.returns);
+            fleet.run_hosts(live, slots)
+        });
+        let report = ran.expect("a run inside the limits");
+        assert_eq!(report.volumes.cold, [at as u32 + 1], "returned {returned}");
+    }
+}
+
+/// A replacement's first activation ends the restart a cleared stall queued for its cell. With s3's activation due,
+/// the cell stands in `Fleet::restarts`, as an `Unstall` of the displaced volume leaves it, and the host loop takes
+/// that queue ahead of a due activation. The loop's pass drops the cell from the queue first, so no restart runs
+/// on the displaced volume's cell: beside the same run with no such entry the run parks no more processes, and it
+/// serves s3 cold over the replacement.
+#[test]
+fn the_host_loop_drops_a_restart_queued_for_a_cell_ahead_of_its_due_first_activation() {
+    let config = Config::lost_alone(1);
+    let at = hosts::FAULTED;
+    let parks = |queued: bool| {
+        let mut left = None;
+        let ran = at_the_due_fresh_activation(&config, |fleet, live, slots| {
+            assert_eq!(fleet.fresh_due(), Some(at));
+            assert!(fleet.restarts.is_empty(), "{:?}", fleet.restarts);
+            if queued {
+                fleet.restarts.push_back(at);
+            }
+            let ran = fleet.run_hosts(live, slots);
+            left = Some(fleet.restarts.len());
+            ran
+        });
+        let report = ran.expect("a run inside the limits");
+        assert_eq!(report.volumes.cold, [at as u32 + 1], "queued {queued}");
+        assert_eq!(left, Some(0), "queued {queued}");
+        report.hosts.parks.len()
+    };
+    let unqueued = parks(false);
+    assert_eq!(parks(true), unqueued);
+}
+
 /// The host loop runs the first due fresh activation whose owner has a free tenure slot. The lost-alone run on the
 /// `trio` layout, where the shards before s3 have other owners than H0: with s3's activation due on H0, an earlier
 /// cell carries a due retry whose owner has every tenure slot taken. The loop counts the waiting retry unslotted,

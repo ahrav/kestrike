@@ -1304,7 +1304,9 @@ pub(crate) struct HostLog {
     /// shard record named another owner or another tenure of its host when its turn came, whose cell served a
     /// tenure, or whose host was down, and the
     /// rerun of an ended restart, takeover, standby wait or park whose host had stopped, already served the cell or
-    /// had the cell's restart queued as its return. A paused host's rerun stays queued until the host resumes.
+    /// had the cell's restart queued as its return, whose host crashed while it was queued, or whose process started
+    /// another incarnation first. A paused host's rerun stays queued until the host resumes. A replacement's first
+    /// activation drops each rerun queued for its cell and counts it.
     pub(crate) rerun_dropped: u32,
     /// The reruns still queued when the run ended: each a paused host's, whose processes run nothing until it
     /// resumes.
@@ -4004,19 +4006,20 @@ impl<'c> Fleet<'c> {
             }
         }
         if up == Up::Down {
+            // The crash ends the host's holds: its held entries, its device holds and its held returns.
             for cell in &mut self.cells {
                 cell.held.retain(|(of, _)| *of != member);
+                cell.device_holds.remove(&member);
                 cell.attempts.retain(|(of, _)| *of != member);
             }
+            self.held_returns.retain(|&(_, of)| of != member);
             while let Some(index) = self.parks.iter().position(|parked| parked.member == member) {
                 self.leave_park(index, None);
             }
-            // The crash ends every process of the host, so the next incarnation queued for an ended tenure of one
-            // runs nowhere: the return restarts each shard the host held at its stop (`held_at_stop`).
-            let queued = self.reruns.len();
-            self.reruns.retain(|_, (of, ..)| *of != member);
-            let dropped = u32::try_from(queued - self.reruns.len()).unwrap_or(u32::MAX);
-            self.log.rerun_dropped = self.log.rerun_dropped.saturating_add(dropped);
+            // The crash ends every process of the host, so the next incarnation queued for an ended tenure of one,
+            // or for one that refused, runs nowhere: the return restarts each shard the host held at its stop
+            // (`held_at_stop`).
+            self.drop_queued(|_, of| of == member);
         }
         // A stopped or paused host's standby processes publish nothing until a later wait reads their role again.
         for at in 0..self.cells.len() {
@@ -4196,6 +4199,14 @@ impl<'c> Fleet<'c> {
             self.free_unparked(slots);
             if let Some(refusal) = self.draw_refusal.take() {
                 return Err(Stopped::Choice(refusal));
+            }
+            // A first activation that is due ends what the displaced volume's processes left queued for its
+            // cell, ahead of the queue's turn: none of them runs on the cell before the replacement installs.
+            let displaced: Vec<usize> = (self.fresh_dues())
+                .filter(|&at| self.record_now(at).active != self.cells[at].placement.volume)
+                .collect();
+            for at in displaced {
+                self.end_displaced(at);
             }
             if self.rerun_first
                 && let Some(due) = self.refused_due()
@@ -4478,12 +4489,30 @@ impl<'c> Fleet<'c> {
         }
     }
 
+    /// Drops each queued next incarnation whose cell and member `ended` selects and counts it among the dropped
+    /// reruns: the rerun of an ended tenure ([`Fleet::reruns`]), and the next incarnation of a process that refused
+    /// ([`Fleet::refused`]) with its return marker, its start round and its mark of a refusal that recurred. The
+    /// process it was queued for ended, or a new incarnation of that process starts.
+    pub(super) fn drop_queued(&mut self, ended: impl Fn(usize, usize) -> bool) {
+        let queued = self.reruns.len() + self.refused.len();
+        self.reruns.retain(|&at, (member, ..)| !ended(at, *member));
+        self.refused.retain(|&(at, member), _| !ended(at, member));
+        let left = self.reruns.len() + self.refused.len();
+        let dropped = u32::try_from(queued - left).unwrap_or(u32::MAX);
+        self.log.rerun_dropped = self.log.rerun_dropped.saturating_add(dropped);
+        self.returning.retain(|&(at, member)| !ended(at, member));
+        self.rerun_starts
+            .retain(|&(at, member), _| !ended(at, member));
+        self.recurred.retain(|&(at, member)| !ended(at, member));
+    }
+
     /// The device of cell `at`'s volume completes commands again, and each process that holds the shard
-    /// (`Exit::Held`) is due its next incarnation from this round, ahead of the queue's later work; the next
+    /// (`Exit::Held`) is due its next incarnation from this round, ahead of the queue's later work, as a first
+    /// refusal ([`Fleet::recurred`]) with no start round of an earlier entry ([`Fleet::rerun_starts`]); the next
     /// incarnation of a hold of kind `Fresh` is the activation's retry ([`Fleet::fresh_due`]) while the record names
     /// the installed replacement active and the member's host owner, and a restart otherwise. The process and
     /// device holds belong to the incarnation that returned `Exit::Held` and stand until the next one starts
-    /// ([`Fleet::rerun_refused`]).
+    /// ([`Fleet::restart_by`], and [`Fleet::activate_fresh`] for a retry).
     pub(super) fn rerun_held(&mut self, at: usize) {
         self.cells[at].device = super::volumes::Device::Up;
         let ended = self.round.saturating_sub(1);
@@ -4506,6 +4535,10 @@ impl<'c> Fleet<'c> {
                 continue;
             }
             self.refused.insert((at, member), (ended, true));
+            // The rerun is a first refusal with no start round, whatever marks an earlier entry of the process
+            // left behind.
+            self.recurred.remove(&(at, member));
+            self.rerun_starts.remove(&(at, member));
             // A returned host's held restart completes its return at this rerun.
             if self.held_returns.remove(&(at, member)) {
                 self.returning.insert((at, member));
@@ -4592,10 +4625,16 @@ impl<'c> Fleet<'c> {
     /// `Fleet::turn` alone advances the round, after the agents' turns, so each round that passes is one window in
     /// which the agents turned. A standby that was never addressed a witness for the record's present target names
     /// no cell, whatever witnesses for other targets it was addressed, and neither does one whose host booted since
-    /// the last such witness: the witnesses are its running agent's (`Fleet::boot_host`).
+    /// the last such witness: the witnesses are its running agent's (`Fleet::boot_host`). A paused standby publishes
+    /// no status, so no agent addresses it a witness: its wait names no cell while its host is paused, and its
+    /// window counts from the round the host last resumed.
     pub(super) fn unsent(&self) -> Option<usize> {
         self.retakes.iter().find_map(|(&at, &member)| {
-            let since = *self.retaken.get(&at)?;
+            if self.hosts[member].up == Up::Paused {
+                return None;
+            }
+            let resumed = self.resumed.iter().rev().find(|(of, _)| *of == member);
+            let since = (*self.retaken.get(&at)?).max(resumed.map_or(0, |&(_, round)| round));
             let shard = self.cells[at].placement.shard.get();
             let present = crate::failover::retire::Target::of(&self.record_now(at));
             let seen = self.witnessed.get(&(member, shard))?;
@@ -4606,9 +4645,12 @@ impl<'c> Fleet<'c> {
 
     /// Whether a standby waits on a takeover still to run: some cell of [`Fleet::retakes`] has no tenure, or only
     /// the tenure an open loss took from it, which an isolated owner keeps unreachable; its record still names the
-    /// waiting member standby of an owner other than its host, and that member runs.
-    fn retaking(&mut self, live: &Live<'_>) -> bool {
-        let pending: Vec<usize> = (self.retakes.iter())
+    /// waiting member standby of an owner other than its host, and that member runs. A wait whose host is paused
+    /// stays recorded and holds no run open, as a paused host's rerun does (`Fleet::rerun_due`): the host loop
+    /// waits on it again once the host resumes. A wait whose host stopped ended with its process, and one the cell
+    /// or the record no longer bears out is over.
+    pub(super) fn retaking(&mut self, live: &Live<'_>) -> bool {
+        let waiting: Vec<usize> = (self.retakes.iter())
             .filter(|&(&at, &member)| {
                 let record = self.record_now(at);
                 let host = self.topology.members[member].host;
@@ -4619,12 +4661,13 @@ impl<'c> Fleet<'c> {
                 (tenure.is_none() || lost)
                     && record.standby == Some(host)
                     && record.owner != host
-                    && self.hosts[member].up == Up::Running
+                    && self.hosts[member].up != Up::Down
             })
             .map(|(&at, _)| at)
             .collect();
-        self.retakes.retain(|at, _| pending.contains(at));
-        !self.retakes.is_empty()
+        self.retakes.retain(|at, _| waiting.contains(at));
+        let mut members = self.retakes.values();
+        members.any(|&member| self.hosts[member].up == Up::Running)
     }
 
     /// Whether a process refused for the first time still waits for its next incarnation's turn: an entry of
@@ -4869,20 +4912,17 @@ impl<'c> Fleet<'c> {
                         drop(client);
                         self.end_wait(at, member);
                         self.queue_rerun(at, member, &exit, true);
-                        let holds = matches!(exit, crate::host::Exit::Held { .. });
-                        if holds {
+                        if let crate::host::Exit::Held { .. } = exit {
                             self.held(at, member, super::volumes::Held::of_restart(refusal));
                         }
                         let cell = &mut self.cells[at];
                         cell.flip_requests +=
                             usize::from(matches!(exit, crate::host::Exit::Retire(_)));
                         cell.blockers.push(super::owners::blocker(&exit, refusal));
-                        // The process keeps the shard its takeover wrote when its next incarnation ended
-                        // `Exit::Held`, and when the volume is stalled or lost, whichever exit ended it.
-                        let stalled = cell.device != super::volumes::Device::Up;
-                        if stalled || holds {
-                            self.hold_as_owner(live, at, member);
-                        }
+                        // The takeover's write may have committed with no reply. Under a record that names the
+                        // member's host owner the process keeps the shard that write gave it however its next
+                        // incarnation ended, on a healthy volume as on a stalled or lost one.
+                        self.hold_as_owner(live, at, member);
                         return Ok(());
                     }
                     // The next incarnation read the predecessor's record and waits as standby: the agent's next
@@ -4894,11 +4934,14 @@ impl<'c> Fleet<'c> {
                         return Ok(());
                     }
                     // A failed role read is the shard's blocker, which the settle check reads, and ends the
-                    // incarnation with `Rerun::Records`.
+                    // incarnation with `Rerun::Records`. The takeover's write may have committed with no reply:
+                    // under a record that names the member's host owner the process keeps the shard, as after an
+                    // exit.
                     super::owners::Incarnation::Unread(error) => {
                         slots.put_back(member, ground.0);
                         self.end_wait(at, member);
                         self.cells[at].blockers.push(format!("{error:?}"));
+                        self.hold_as_owner(live, at, member);
                         let records = crate::host::Exit::Rerun(crate::host::Rerun::Records);
                         self.queue_rerun(at, member, &records, true);
                         return Ok(());
@@ -4927,8 +4970,12 @@ impl<'c> Fleet<'c> {
                     if let crate::host::Exit::Held { .. } = exit {
                         self.cells[at].refuse(super::owners::blocker(&exit, refusal), false);
                         self.held(at, member, super::volumes::Held::of_takeover(refusal));
-                        self.hold_as_owner(live, at, member);
                     }
+                    // Under a record that names the member's host owner the process keeps the shard however
+                    // its period ended. A period that reads the restart role ends `Rerun(RoleChanged)` ahead of
+                    // any takeover, and a crash of its host before the queued incarnation's turn then counts
+                    // the shard among the ones the host held.
+                    self.hold_as_owner(live, at, member);
                 } else {
                     // The wait goes on, and its status comes from the role read this period made.
                     self.publish_read(at, member, &returned);

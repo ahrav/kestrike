@@ -1442,7 +1442,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v76-held-takeover-record";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v77-holds-follow-process";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3429,8 +3429,9 @@ struct Fleet<'c> {
     returning: std::collections::BTreeSet<(usize, usize)>,
     /// The processes that hold (`Exit::Held`) from a returned host's restart ([`Fleet::restart_returned`]), by cell
     /// and member. When the hold's rerun is queued ([`Fleet::rerun_held`]) the entry moves to `returning`, so
-    /// `returning` holds an entry only while a next incarnation is queued. A new hold of the same process replaces
-    /// the entry ([`Fleet::held`]).
+    /// `returning` holds an entry only while a next incarnation is queued. The restart a stall's end queues for the
+    /// record's owner ([`Fleet::restart_named`]) takes the entry and runs as the return's restart. A new hold of the
+    /// same process replaces the entry ([`Fleet::held`]).
     held_returns: std::collections::BTreeSet<(usize, usize)>,
     /// The entries of `refused` that a serving tenure's rerun (`Fleet::rerun`), a standby wait or a park's end
     /// queued, by cell and member, with the round that tenure, wait or park ended. The next incarnation's recovery
@@ -3447,12 +3448,16 @@ struct Fleet<'c> {
     /// commands again, with the round before that one ([`Fleet::rerun_held`]), and stays while its rerun finds no
     /// free tenure slot ([`Fleet::rerun_refused`]). The host loop runs the next incarnation from the round after
     /// that, as the process's supervisor starts it.
+    ///
+    /// A crash of the host, a new incarnation of the process and a replacement's first activation of the cell each
+    /// drop the entry (`Fleet::drop_queued`).
     refused: std::collections::BTreeMap<(usize, usize), (u64, bool)>,
     /// The cells whose named standby waits again as a standby, by that standby's member: `Fleet::retake` records the
     /// wait after the next incarnation of a takeover that ended `Rerun::Takeover`, and after each rerun of a refused
     /// restart. While the record still names the member standby of an owner other than its host and the cell holds
     /// no tenure, or only the tenure an open loss took from it, the host loop runs on, so the agent's next witness
-    /// reaches the wait; the agent sends one a window while the records name its target.
+    /// reaches the wait; the agent sends one a window while the records name its target. An entry whose host is
+    /// paused stays and holds no run open until the host resumes (`Fleet::retaking`).
     retakes: std::collections::BTreeMap<usize, usize>,
     /// The round `Fleet::retake` last recorded each cell's wait. `Fleet::unsent` reads it for the cells of
     /// [`Fleet::retakes`] alone.
