@@ -1148,9 +1148,10 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
 
 const CLOSED_CASE: &str = "host_stop::launch::a_cut_behind_two_closed_streams_returns_where_sigpipe_has_its_default_action";
 
-/// The child closes both output streams and runs on, so both readers have ended when the cut cancels.
-/// The window gives SIGPIPE its default action first: a cancel that wrote to a pipe with no reader
-/// would end the window with that signal.
+/// The child closes both output streams once the watcher lets it and runs on. The watcher sees the
+/// two reader threads start and then end, and the case holds that end ahead of the cut. The window
+/// gives SIGPIPE its default action and unblocks it first: a cancel that wrote to a pipe with no
+/// reader would end the window with that signal.
 #[test]
 fn a_cut_behind_two_closed_streams_returns_where_sigpipe_has_its_default_action() {
     let Some((_, _)) = window() else {
@@ -1165,12 +1166,43 @@ fn a_cut_behind_two_closed_streams_returns_where_sigpipe_has_its_default_action(
     // caller.
     let reset = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     assert_ne!(reset, libc::SIG_ERR, "{}", io::Error::last_os_error());
+    // SAFETY: all-zero bytes are a valid `sigset_t`, which `sigemptyset` initializes before
+    // `sigaddset` and `pthread_sigmask` read it; the set outlives the calls.
+    let unblocked = unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGPIPE);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut())
+    };
+    assert_eq!(unblocked, 0, "SIGPIPE is unblocked");
+    let (held, gate) = io::pipe().expect("the gate opens");
     let mut command = Command::new("/bin/sh");
     command
-        .args(["-c", "exec >&- 2>&-; exec /bin/sleep 30"])
-        .stdin(Stdio::null());
+        .args(["-c", "read -r line; exec >&- 2>&-; exec /bin/sleep 30"])
+        .stdin(held);
     let store = Delivered::new();
     let mut record = Record::new(&store);
-    let ended = output(&mut record, command, &["closed"], Duration::from_secs(1));
-    assert_eq!(failed(ended), "closed gave no answer: timed out after 1s");
+    let cut = Duration::from_secs(5);
+    let threads = entries("/proc/self/task");
+    let begun = Instant::now();
+    let (ended, closed) = thread::scope(|scope| {
+        use crate::pre_push_checks::push::waited;
+        let watcher = scope.spawn(move || {
+            let readers = |count| waited(|| entries("/proc/self/task") == threads + 1 + count);
+            assert!(readers(2), "both readers start beside the watcher");
+            drop(gate);
+            assert!(
+                readers(0),
+                "both readers end once the child closes its streams"
+            );
+            begun.elapsed()
+        });
+        let ended = output(&mut record, command, &["closed"], cut);
+        (ended, watcher.join().expect("the watcher ends"))
+    });
+    assert!(
+        closed < cut,
+        "both readers ended {closed:?} into a cut of {cut:?}"
+    );
+    assert_eq!(failed(ended), "closed gave no answer: timed out after 5s");
 }
