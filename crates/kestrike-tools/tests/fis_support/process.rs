@@ -183,6 +183,16 @@ impl Running {
 
 pub(crate) fn spawn(mut command: Command) -> Running {
     let shown = format!("{:?}", command.get_program());
+    // SAFETY: Between fork and exec, the child calls async-signal-safe `signal` and uses
+    // `last_os_error()` to capture errno on `SIG_ERR`.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::signal(libc::SIGHUP, libc::SIG_DFL) == libc::SIG_ERR {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     let mut child = command
         .process_group(0)
         .stdin(Stdio::null())
