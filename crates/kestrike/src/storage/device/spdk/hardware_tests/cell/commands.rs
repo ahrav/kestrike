@@ -3,21 +3,24 @@ use std::time::Duration;
 
 use super::super::AbortOnUnwind;
 use super::channel::{Call, Remote};
-use super::device::{Spdk, authorities, bound, finish, no_iommu_allowed};
+use super::device::{Spdk, arena, authorities, bound, finish, no_iommu_allowed};
 use super::exercise::{
     Exercise, Scene, USAGE, clean, end_record, last_start, open_record, opening, record_name,
     serial_held, serve, start_record, started,
 };
 use super::inputs::{Base, Reader};
 use super::ledger::{Book, Ledger};
-use super::measure::{bind, clock_us, held, rooted, settled, tagged};
+use super::measure::{
+    Device, NODE_POLL, admit, bind, clock_us, device, kernel_read, manifest, persisted, release,
+    tagged,
+};
 use super::owner::{OpenRecord, Opened, Refused, Shape, Storages, open};
 use super::pattern::Pattern;
 use super::record::Released;
 use super::rules::Opening;
 use super::state;
 use super::units::{Systemd, Units, awaited, ended, run_words, stop_exit, unit_name};
-use crate::bind::{Binder, Host, SysfsKernel, WcManifest};
+use crate::bind::{Binder, Host, SysfsKernel, mappings_path, prepare_state_dir};
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
 use crate::storage::owner_fixture::TestPlatform;
@@ -60,20 +63,53 @@ fn binder(base: &Base) -> Binder<SysfsKernel> {
     }
 }
 
+fn rooted(host: &Host) -> bool {
+    // SAFETY: `geteuid` always returns the calling process's effective user ID.
+    let root = unsafe { libc::geteuid() } == 0;
+    root && host.in_initial_pid_namespace().is_ok_and(|own| own)
+}
+
+fn held(base: &Base, host: &Host) -> Result<(Device, crate::bind::OwnerLock), String> {
+    if !rooted(host) {
+        return Err("the command runs as root in the host's PID namespace".to_owned());
+    }
+    prepare_state_dir(&base.state, 0)
+        .and_then(|()| persisted(&base.state))
+        .map_err(|error| format!("KESTRIKE_CELL_STATE: {error}"))?;
+    admit(base, 0, |lock| device(base, host, lock))
+}
+
+/// A release runs where the mappings file stands; either way the volume's block node must answer a read inside the limit.
+fn settled(base: &Base, serial: &str, binder: &Binder<SysfsKernel>, limit_us: u64) -> Released {
+    let standing = std::fs::symlink_metadata(mappings_path(&base.state));
+    match standing {
+        Ok(_) => release(serial, binder, limit_us),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let mut now = clock_us;
+            let read = super::measure::awaited(
+                || kernel_read(&binder.host, serial),
+                &mut now,
+                limit_us,
+                || std::thread::sleep(NODE_POLL),
+            );
+            read.ok_or_else(|| "the volume's block node did not return inside the limit".to_owned())
+        }
+        Err(error) => Err(format!("the mappings file: {:?}", error.kind())),
+    }
+}
+
 fn released(base: &Base, serial: &str, limit_us: u64) -> bool {
-    let Released {
-        release,
-        kernel_read,
-    } = settled(base, serial, &binder(base), limit_us);
-    if let Err(error) = &release {
+    let released = settled(base, serial, &binder(base), limit_us);
+    if let Err(error) = &released {
         eprintln!("cell: {error}");
     }
-    let read = kernel_read.unwrap_or_else(|| "Unopened".to_owned());
+    let read = released.clone().unwrap_or_else(|_| "Unopened".to_owned());
     tagged(
+        &mut std::io::stdout().lock(),
         "RELEASE",
         &serde_json::json!({"kernel_read": read}).to_string(),
     );
-    release.is_ok()
+    released.is_ok()
 }
 
 fn refusal(code: &str) -> OpenRecord {
@@ -93,7 +129,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
         let line = open_record(base, ordinal, record);
         state::publish(dir, &record_name("open", ordinal), line.as_bytes()).is_ok()
     };
-    let (mut lock, env) = match bound(dir) {
+    let (mut lock, env) = match bound(dir, serial) {
         Ok(bound) => bound,
         Err(Refused { code }) => {
             noted(&refusal(&code));
@@ -101,7 +137,13 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
         }
     };
     let authorities = authorities(&mut lock, 2);
-    let arena = shape.arena(TestPlatform::linux());
+    let arena = match arena(shape, TestPlatform::linux()) {
+        Ok(arena) => arena,
+        Err(Refused { code }) => {
+            noted(&refusal(&code));
+            return false;
+        }
+    };
     let guard = AbortOnUnwind;
     let mut rig = Spdk {
         lock: &lock,
@@ -112,6 +154,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
         serial: serial.to_owned(),
         bytes: shape.bytes,
         unstopped: false,
+        io: None,
     };
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, dir, shape, &storages);
@@ -192,8 +235,8 @@ fn start_command(var: Var<'_>) -> i32 {
         exercise.base.state.as_path(),
         Host::system(),
     );
-    let device = match held(base, &host) {
-        Ok(device) => device,
+    let (device, lock) = match held(base, &host) {
+        Ok(admitted) => admitted,
         Err(reason) => return usage(&reason),
     };
     let mut units = Systemd {
@@ -205,9 +248,9 @@ fn start_command(var: Var<'_>) -> i32 {
         Ok(live) => return usage(&format!("the unit {} is still active", live.join(" "))),
         Err(error) => return usage(&error),
     }
-    let manifest = match WcManifest::read(&base.wc_manifest) {
+    let manifest = match manifest(&base.wc_manifest) {
         Ok(manifest) => manifest,
-        Err(error) => return usage(&format!("KESTRIKE_CELL_WC_MANIFEST: {error:?}")),
+        Err(error) => return usage(&format!("KESTRIKE_CELL_WC_MANIFEST: {error}")),
     };
     let (Ok(last), Some((_, boot))) = (last_start(dir), host.instance_and_boot()) else {
         return usage("the state directory or the host's boot id is unreadable");
@@ -225,7 +268,7 @@ fn start_command(var: Var<'_>) -> i32 {
     if let Err(error) = state::publish(dir, &record_name("start", ordinal), record.as_bytes()) {
         return failed(&format!("the start record: {:?}", error.kind()));
     }
-    if let Err(error) = bind(base, &device, &manifest, &binder(base)) {
+    if let Err((error, _)) = bind(&device, &manifest, &binder(base), lock) {
         return failed(&error);
     }
     let mut env: Vec<(String, String)> = (PASSED.iter())
@@ -244,7 +287,7 @@ fn start_command(var: Var<'_>) -> i32 {
         .and_then(|()| awaited((dir, base, ordinal), &mut units, (&mut clock_us, limit)));
     match opened {
         Ok(Some((opening, line))) => {
-            tagged("OPEN", line.trim_end());
+            tagged(&mut std::io::stdout().lock(), "OPEN", line.trim_end());
             if opening.open != Opened::Refused {
                 return 0;
             }
@@ -404,13 +447,14 @@ fn check_command(var: Var<'_>) -> i32 {
     let call = call.as_mut().map(|call| call as &mut dyn Call);
     match super::exercise::check(&scene, (ledger, &mut book), call, &mut clock_us) {
         Ok(result) => {
-            tagged("RESULT", &result.to_string());
+            let mut out = std::io::stdout().lock();
+            tagged(&mut out, "RESULT", &result.to_string());
             let clock = serde_json::json!({
                 "source": if same { "monotonic" } else { "none" },
                 "boot_id": boot,
                 "start_boot_id": start.boot_id,
             });
-            tagged("CLOCK", &clock.to_string());
+            tagged(&mut out, "CLOCK", &clock.to_string());
             0
         }
         Err(error) => failed(&error),

@@ -28,6 +28,13 @@ pub(super) fn passing(config: &Config) -> Report {
     report
 }
 
+/// `config`'s run with a passing credit, whose tape replays to an equal report.
+pub(super) fn passing_and_replayed(config: &Config) -> Report {
+    let report = passing(config);
+    assert_eq!(replay(config, &report.recording()), Ok(report.clone()));
+    report
+}
+
 /// The blockers the log entered for `shard`, in order.
 pub(super) fn entered(report: &Report, shard: u32) -> Vec<Blocker> {
     let blockers = report.recon.blockers.iter();
@@ -175,6 +182,71 @@ fn an_impaired_volume_whose_stall_clears_early_restarts_warm_with_no_takeover_on
     assert_eq!((last.host.get(), last.sweep), (H3, Some((7, 7))));
     assert!(report.evidence.settled.iter().all(|settled| settled.served));
     others_keep_serving(&report, &[S3]);
+}
+
+/// The volume log's record of the faults behind the volume-side blockers. An impairment's span opens at the round
+/// its episode fired and closes at the round of its heal: for the brief impairment a round at least
+/// [`hosts::IMPAIRED_ROUNDS`] later, within one tick of which the loop's rows stop naming `VolumeImpaired`, and
+/// never for the impairment with no heal, whose span is in force when the run ends. An operator's release names
+/// the shard whose hold it cleared: the correlated loss ends with s3 lost and cleared, and with the span of s4, the
+/// volume impaired beside it, still open. On a fleet driven directly, a second impairment of a shard whose span is
+/// open joins that span, the first heal closes it, a heal with no open span records nothing, an impairment after
+/// the heal opens a second span, and another shard's impairment and heal open and close that shard's span alone.
+#[test]
+fn the_volume_log_closes_an_impairment_s_span_at_its_heal_and_names_the_shard_a_release_cleared() {
+    let brief = passing(&Config::impaired_brief(1));
+    let fired = brief.hosts.fired[1].expect("the impairment fired");
+    let [(shard, from, Some(healed))] = brief.volumes.impaired[..] else {
+        panic!("one healed span: {:?}", brief.volumes.impaired);
+    };
+    assert_eq!((shard, from), (S3, fired));
+    assert!(
+        healed >= fired + hosts::IMPAIRED_ROUNDS,
+        "{fired} to {healed}"
+    );
+    // The loop's first row after the heal names no blocker, which ends the shard's one run of `VolumeImpaired`.
+    let rows = runs(&brief, S3);
+    let tick = super::reconcile::TICK_ROUNDS;
+    assert!(
+        matches!(rows[..], [(Blocker::VolumeImpaired, _, Some(to))] if (healed..healed + tick).contains(&to)),
+        "{rows:?} after {healed}"
+    );
+
+    let standing = passing(&Config::impaired(1));
+    let fired = standing.hosts.fired[1].expect("the impairment fired");
+    assert_eq!(standing.volumes.impaired, [(S3, fired, None)]);
+
+    let correlated = passing(&Config::correlated(1));
+    let fired = correlated.hosts.fired[0].expect("the impairment fired");
+    let volumes = &correlated.volumes;
+    assert_eq!(volumes.impaired, [(S4, fired, None)]);
+    assert_eq!((&volumes.lost, &volumes.cleared), (&vec![S3], &vec![S3]));
+
+    let config = Config::impaired(1);
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    fleet.host_start = 10;
+    for (round, on) in [
+        (12, false),
+        (13, true),
+        (15, true),
+        (20, false),
+        (22, false),
+    ] {
+        fleet.round = round;
+        fleet.impair(FAULTED, on);
+    }
+    assert_eq!(fleet.volumes.impaired, [(S3, 3, Some(10))]);
+    for (round, at) in [(30, FAULTED), (31, BESIDE)] {
+        fleet.round = round;
+        fleet.impair(at, true);
+    }
+    let spans = [(S3, 3, Some(10)), (S3, 20, None), (S4, 21, None)];
+    assert_eq!(fleet.volumes.impaired, spans);
+    fleet.round = 32;
+    fleet.impair(FAULTED, false);
+    let spans = [(S3, 3, Some(10)), (S3, 20, Some(22)), (S4, 21, None)];
+    assert_eq!(fleet.volumes.impaired, spans);
 }
 
 /// The faulted shard's recoveries after a stall that outlasted one takeover: its seeded owner's, then the successor
@@ -1166,12 +1238,139 @@ pub(super) fn replays_and_refuses_a_short_tape(config: &Config) {
     refuses_a_short_tape(config, recording);
 }
 
+/// A lone loss latches no hold, so `CorrelatedHold` named for its shard excuses nothing. The lone loss's run on
+/// root 1 ends with s3 lost in the volume log, no release, and a receipt no step latched held. On a copy where the
+/// loop's log enters `CorrelatedHold` for s3 and s3 ends unserved under it, F5 fails by the rule's text at s3. With
+/// s3's receipt of that copy held and unreleased, as a latched hold the operator has not released reads, F5 passes:
+/// the one whole report that ends unserved under a standing `CorrelatedHold`.
+///
+/// The hold's half of the faults at a run's end (`Report::end_faults`) reads the receipt by both its flags and the
+/// script by its releases. Of the lone loss's report, whose script releases nothing: the receipt as the run left
+/// it, one that reads held beside its release, and one neither held nor released each state no hold, and one held
+/// and unreleased states s3's, and none once it lies in another cell's slot, where the shard it names is not
+/// the cell's. Of the correlated loss's report, whose script releases s3's hold, a receipt rewritten held and
+/// unreleased states none.
+#[test]
+fn a_lone_loss_latches_no_hold_and_a_correlated_hold_named_for_its_shard_is_unexcused() {
+    let lone = passing(&Config::lost_alone(1));
+    let volumes = &lone.volumes;
+    assert_eq!((&volumes.lost, &volumes.cleared), (&vec![S3], &vec![]));
+    assert_eq!((volumes.latched, volumes.latched_at_create), (0, 0));
+    let receipt = |report: &Report, latched: bool, released: bool| {
+        let mut report = report.clone();
+        let receipt = report.evidence.receipts[FAULTED].as_mut();
+        let receipt = receipt.expect("the lost shard's receipt");
+        assert_eq!(receipt.request.shard.get(), S3);
+        (receipt.held, receipt.released) = (latched, released);
+        report.end_faults().held
+    };
+    let none = BTreeSet::new();
+    assert_eq!(lone.end_faults().held, none);
+    assert_eq!(receipt(&lone, true, true), none);
+    assert_eq!(receipt(&lone, false, false), none);
+    assert_eq!(receipt(&lone, true, false), BTreeSet::from([S3]));
+    let correlated = passing(&Config::correlated(1));
+    assert_eq!(receipt(&correlated, true, false), none);
+    // s3's receipt, held and unreleased, in the slot of another cell: a hold of neither shard.
+    let mut misplaced = lone.clone();
+    let mut held = misplaced.evidence.receipts[FAULTED].take();
+    (held.as_mut().expect("the lost shard's receipt")).held = true;
+    assert_eq!(misplaced.evidence.receipts[BESIDE], None);
+    misplaced.evidence.receipts[BESIDE] = held;
+    assert_eq!(misplaced.end_faults().held, none);
+
+    let mut named = lone.clone();
+    let hold = Blocker::CorrelatedHold;
+    named.recon.enter(S3, Refused::row(hold), hold);
+    let settled = &mut named.evidence.settled[FAULTED];
+    assert_eq!(settled.shard.get(), S3);
+    (settled.served, settled.blocker) = (false, Some(hold));
+    let lapsed = Verdict::Fail(oracles::UNEXCUSED, format!("shard {S3} CorrelatedHold"));
+    assert_eq!(named.judged().settles, lapsed);
+    // The same report with s3's receipt held and unreleased: a hold that stands, in the log and at the end.
+    let receipt = named.evidence.receipts[FAULTED].as_mut();
+    receipt.expect("the lost shard's receipt").held = true;
+    assert_eq!(named.end_faults().held, BTreeSet::from([S3]));
+    assert_eq!(named.judged().settles, Verdict::Pass);
+}
+
+/// A run with no store window and no control-plane window leaves its unserved shards to F5: the recovery judgment
+/// reads none of them there, under either of its two rules. The brief impairment's run on root 1 holds no window
+/// and ends with every shard served. On a copy with s3 ended unserved under `VolumeImpaired`, the blocker its log
+/// entered last and whose impairment healed, the recovery judgment reads `None`, F5 fails by the rule's text at
+/// s3, and so does the credit of the copy judged again.
+#[test]
+fn a_run_with_no_window_leaves_an_unserved_shard_under_a_healed_impairment_to_f5() {
+    let brief = passing(&Config::impaired_brief(1));
+    let log = &brief.degraded;
+    assert!(log.planes.is_empty() && log.windows.is_empty());
+    assert_eq!(oracles::degraded(&brief), None);
+    assert!(matches!(brief.volumes.impaired[..], [(S3, _, Some(_))]));
+    let mut ended = brief.clone();
+    let settled = &mut ended.evidence.settled[FAULTED];
+    assert_eq!(settled.shard.get(), S3);
+    (settled.served, settled.blocker) = (false, Some(Blocker::VolumeImpaired));
+    ended.verdicts = ended.judged();
+    let lapsed = Verdict::Fail(oracles::UNEXCUSED, format!("shard {S3} VolumeImpaired"));
+    assert_eq!(oracles::degraded(&ended), None);
+    assert_eq!(ended.verdicts.settles, lapsed);
+    assert_eq!(ended.credit(), lapsed);
+}
+
+/// The cells a script's impairments leave impaired when a run ends, as F5 and the recovery judgment read them
+/// beside the volume log ([`oracles::impaired_at`]). An impairment with no heal stands from its firing. One with a
+/// heal does not stand, at whatever round its heal falls: every heal of a fired impairment counts. Each cell reads
+/// its own impairments. On one cell the last change decides, as the zone double's one listing of the volume reads:
+/// a later impairment's heal ends a standing one as well, an impairment after a heal stands again whichever of the
+/// two the script lists first, and in one round the script's order decides between one impairment's heal and
+/// another's firing. An impairment whose firing is bound to no round leaves its cell not impaired: alone, beside
+/// a standing impairment of the cell, and whether or not it holds a heal, while another cell's stands.
+#[test]
+fn a_scripts_impairment_stands_at_the_end_only_with_no_heal_and_no_later_heal_of_its_cell() {
+    type Impairment = (usize, Option<u64>, Option<u64>);
+    let cases: [(&[Impairment], &[usize]); 15] = [
+        (&[], &[]),
+        (&[(3, Some(10), None)], &[3]),
+        (&[(3, Some(10), Some(5))], &[]),
+        (&[(3, Some(10), Some(0))], &[]),
+        (&[(3, Some(10), Some(u64::MAX))], &[]),
+        (&[(3, Some(10), Some(5)), (4, Some(12), None)], &[4]),
+        (&[(3, Some(10), None), (3, Some(20), Some(5))], &[]),
+        (&[(3, Some(10), Some(5)), (3, Some(30), None)], &[3]),
+        (&[(3, Some(30), None), (3, Some(10), Some(5))], &[3]),
+        (&[(3, Some(10), Some(5)), (3, Some(15), None)], &[3]),
+        (&[(3, Some(15), None), (3, Some(10), Some(5))], &[]),
+        (&[(3, None, None)], &[]),
+        (&[(3, Some(10), None), (3, None, Some(5))], &[]),
+        (&[(3, Some(10), None), (3, None, None)], &[]),
+        (&[(3, None, Some(5)), (4, Some(12), None)], &[4]),
+    ];
+    for (impairments, impaired) in cases {
+        let expected: BTreeSet<usize> = impaired.iter().copied().collect();
+        let at = format!("{impairments:?}");
+        assert_eq!(oracles::impaired_at(impairments), expected, "{at}");
+    }
+}
+
 /// F5 lets a served shard carry `VolumeImpaired`, the reconciler's retention of an impaired volume its tenure serves
 /// on, and no other blocker; an unserved shard's `VolumeImpaired` or `CorrelatedHold` stays its final blocker past a
-/// later restart's or takeover's hold, and only while no later volume-side blocker was entered.
+/// later restart's or takeover's hold, and only while no later volume-side blocker was entered. Either of the two
+/// excuses its unserved shard only while two records hold its fault in force, the volume log and the faults the
+/// script and the receipts give ([`oracles::EndFaults`]). In the volume log, under `VolumeImpaired` an open span of
+/// the shard's own volume, so a healed span, another shard's open span and no span each fail by the rule's text;
+/// under `CorrelatedHold` one loss of the shard's volume more than the releases that cleared its receipt, so no
+/// loss, a loss the release cleared and another shard's loss each fail, while a second loss after one cleared hold
+/// and a release that cleared another shard's receipt leave the hold standing. In the faults at the run's end, the
+/// shard's own impairment and its own held receipt: a log that holds the fault in force fails beside an end with no
+/// such fault, and beside one that holds the fault of another shard or of the other kind. A served shard's
+/// `VolumeImpaired` and an unserved shard's blocker outside the two read no fault, and a superseded volume-side
+/// blocker fails as unbacked before its fault is read.
 #[test]
 fn a_served_shard_carries_only_volume_impaired_and_a_later_hold_leaves_a_volume_blocker_carried() {
     use super::reconcile::{ReconLog, SettlePhase};
+    use super::volumes::VolumeLog;
+    let unexcused = "a shard ended unserved under a volume blocker whose fault was not in force at the run's end";
+    assert_eq!(unexcused, oracles::UNEXCUSED);
     let shard = crate::net::ownership::Shard::new(1).unwrap();
     let state = |served, blocker| {
         [oracles::Settled {
@@ -1192,22 +1391,64 @@ fn a_served_shard_carries_only_volume_impaired_and_a_later_hold_leaves_a_volume_
     );
     let hold = Refused::row(Blocker::RecordedHolderHold);
     log.enter(1, hold, Blocker::RecordedHolderHold);
+    let unfaulted = (&VolumeLog::default(), &oracles::EndFaults::default());
+    // The faults at the run's end hold shard 1's impairment and its held receipt, so each log below decides.
+    let ended = |impaired: &[u32], held: &[u32]| oracles::EndFaults {
+        impaired: impaired.iter().copied().collect(),
+        held: held.iter().copied().collect(),
+    };
+    let standing = ended(&[1], &[1]);
+    type Span = (u32, u64, Option<u64>);
+    let impaired = |spans: &[Span]| VolumeLog {
+        impaired: spans.to_vec(),
+        ..VolumeLog::default()
+    };
+    let lost = |lost: &[u32], cleared: &[u32]| VolumeLog {
+        lost: lost.to_vec(),
+        cleared: cleared.to_vec(),
+        ..VolumeLog::default()
+    };
 
     let serving = state(true, Blocker::VolumeImpaired);
     assert!(serving[0].settled());
-    assert_eq!(oracles::settled(&serving, &log), Verdict::Pass);
+    assert_eq!(oracles::settled(&serving, &log, unfaulted), Verdict::Pass);
     let stale = state(true, Blocker::RecordedHolderHold);
     assert!(!stale[0].settled());
     let at = "shard 1 Some(RecordedHolderHold)".to_owned();
     assert_eq!(
-        oracles::settled(&stale, &log),
+        oracles::settled(&stale, &log, unfaulted),
         Verdict::Fail(oracles::STALE_BLOCKER, at)
     );
 
-    for carried in [Blocker::VolumeImpaired, Blocker::RecordedHolderHold] {
-        let held = state(false, carried);
-        assert!(held[0].settled());
-        assert_eq!(oracles::settled(&held, &log), Verdict::Pass, "{carried:?}");
+    let held = state(false, Blocker::RecordedHolderHold);
+    assert!(held[0].settled());
+    assert_eq!(oracles::settled(&held, &log, unfaulted), Verdict::Pass);
+    let held = state(false, Blocker::VolumeImpaired);
+    assert!(held[0].settled());
+    let lapsed = Verdict::Fail(unexcused, "shard 1 VolumeImpaired".to_owned());
+    let spans: [(&[Span], bool); 5] = [
+        (&[(1, 4, None)], true),
+        (&[(1, 4, Some(9)), (1, 12, None)], true),
+        (&[(1, 4, Some(9))], false),
+        (&[(2, 4, None)], false),
+        (&[], false),
+    ];
+    for (spans, excused) in spans {
+        let judged = oracles::settled(&held, &log, (&impaired(spans), &standing));
+        let expected = if excused {
+            Verdict::Pass
+        } else {
+            lapsed.clone()
+        };
+        assert_eq!(judged, expected, "{spans:?}");
+    }
+    // An open span in the log beside an end that holds no impairment of the shard: none, another shard's, and
+    // the shard's held receipt alone.
+    let open = impaired(&[(1, 4, None)]);
+    for (impairments, receipts) in [(&[][..], &[][..]), (&[2], &[]), (&[], &[1])] {
+        let faults = (&open, &ended(impairments, receipts));
+        let judged = oracles::settled(&held, &log, faults);
+        assert_eq!(judged, lapsed, "impaired {impairments:?} held {receipts:?}");
     }
 
     let mut later = log.clone();
@@ -1219,11 +1460,40 @@ fn a_served_shard_carries_only_volume_impaired_and_a_later_hold_leaves_a_volume_
     let superseded = state(false, Blocker::VolumeImpaired);
     let at = "shard 1 Some(VolumeImpaired)".to_owned();
     assert_eq!(
-        oracles::settled(&superseded, &later),
+        oracles::settled(&superseded, &later, unfaulted),
         Verdict::Fail(oracles::UNBACKED, at)
     );
     let correlated = state(false, Blocker::CorrelatedHold);
-    assert_eq!(oracles::settled(&correlated, &later), Verdict::Pass);
+    let released = Verdict::Fail(unexcused, "shard 1 CorrelatedHold".to_owned());
+    let holds: [(&[u32], &[u32], bool); 6] = [
+        (&[1], &[], true),
+        (&[1, 1], &[1], true),
+        (&[1], &[2], true),
+        (&[1], &[1], false),
+        (&[2], &[], false),
+        (&[], &[], false),
+    ];
+    for (volumes, cleared, excused) in holds {
+        let faults = (&lost(volumes, cleared), &standing);
+        let judged = oracles::settled(&correlated, &later, faults);
+        let expected = if excused {
+            Verdict::Pass
+        } else {
+            released.clone()
+        };
+        assert_eq!(judged, expected, "lost {volumes:?} cleared {cleared:?}");
+    }
+    // A loss with no release in the log beside an end whose receipts hold no hold of the shard: a lone loss that
+    // latched none, another shard's held receipt, and the shard's impairment alone.
+    let unreleased = lost(&[1], &[]);
+    for (impairments, receipts) in [(&[][..], &[][..]), (&[], &[2]), (&[1], &[])] {
+        let faults = (&unreleased, &ended(impairments, receipts));
+        let judged = oracles::settled(&correlated, &later, faults);
+        assert_eq!(
+            judged, released,
+            "impaired {impairments:?} held {receipts:?}"
+        );
+    }
 }
 
 /// The scheduled roots of the volume scenarios: every check above that runs one root on the fast tier, on root 2,
@@ -1275,7 +1545,7 @@ fn the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell() {
             replays_and_refuses_a_short_tape(&Config::correlated(1))
         }),
         ("held-race-rerun-first root 1", &|| {
-            a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(true);
+            a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(true)
         }),
     ];
     for (name, check) in checks {
@@ -1333,17 +1603,19 @@ fn s3_nominated(fleet: &Fleet<'_>) -> bool {
 /// order. Takeover first: H0's compare-and-swap commits at the record version the witness names, H0 serves s3, and H3's
 /// rerun finds the record naming another owner and runs no restart. Rerun first: H3's restart bumps `E` and serves s3,
 /// and H0's takeover finds the record past the witness's target and writes nothing. Each order commits exactly one
-/// owner change or bump over the version both read. The fast tier runs the takeover-first order; the scheduled case
-/// runs the rerun-first order.
+/// owner change or bump over the version both read. In either order every exit the serving duties name is one the
+/// scenario scripts, and every verdict the stall scenario judges passes. The stall clears in the round of the race,
+/// so each order stops short of the stall scenario's credit, and its credit names the first situation it lacks: the
+/// device-failure hold with the takeover first, where H0 takes s3 over on a device that completes its commands, and
+/// the stalled shard's takeover with the rerun first, where H3 keeps s3. Each order runs its control: the loser's
+/// write committed beside the winner's at the version both read, one more owner at the winner's attempt, fails the
+/// one-owner rule by name. The fast tier runs the takeover-first order; the scheduled case runs the rerun-first
+/// order.
 #[test]
 fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_to_one_winner_in_either_order() {
-    let report = a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(false);
-    // Control: the loser's write committed beside the winner's at the version both read, one more owner at the
-    // winner's attempt, fails the one-owner rule by name.
-    let twice = loser_beside_winner(&report, H3);
     let two = "two hosts own one attempt of a shard";
     assert_eq!(two, oracles::TWO_OWNERS);
-    assert_eq!(twice.rule(), Some(two));
+    a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(false);
 }
 
 /// The one-owner verdict over `report`'s histories with s3's last version repeated under `loser` as owner.
@@ -1361,8 +1633,9 @@ fn loser_beside_winner(report: &Report, loser: u64) -> Verdict {
     oracles::one_owner(&histories, &report.evidence.activations)
 }
 
-/// The checks of the test above with the held process's rerun ordered first (`rerun_first`) or second.
-pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_first: bool) -> Report {
+/// The checks of the test above with the held process's rerun ordered first (`rerun_first`) or second, and the
+/// order's control.
+pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_first: bool) {
     let mut script = Scenario::Stall.episodes(false);
     script.push(super::faults::Episode {
         trigger: super::faults::Trigger::When(s3_nominated),
@@ -1434,11 +1707,11 @@ pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_firs
             .filter(|pair| (pair[0].owner, pair[0].attempts) != (pair[1].owner, pair[1].attempts))
             .map(|pair| (pair[1].owner.get(), pair[1].attempts))
             .collect();
-        let held = first.attempts + 1;
+        let booted = first.attempts + 1;
         assert_eq!(
             changes,
-            [(H3, held), (winner, held + 1)],
-            "rerun first {rerun_first}: H3's held bump, then the winner's write"
+            [(H3, booted), (winner, booted + 1)],
+            "rerun first {rerun_first}: H3's boot bump, then the winner's write"
         );
         assert_eq!(
             recoveries.len(),
@@ -1453,11 +1726,32 @@ pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_firs
             "rerun first {rerun_first}: host {H3}"
         );
         assert_eq!(
-            report.verdicts.one_owner,
-            Verdict::Pass,
+            hosts::unscripted_exit(&report),
+            None,
             "rerun first {rerun_first}"
         );
-        report
+        // The stall scenario's credit judges every verdict but the census cap, which reads pass or unrun here.
+        for (name, verdict) in report.verdicts.named() {
+            match report.config.scenario.judges(name) {
+                true => assert_eq!(verdict, &Verdict::Pass, "rerun first {rerun_first}: {name}"),
+                false => assert_eq!(verdict.rule(), None, "rerun first {rerun_first}: {name}"),
+            }
+        }
+        let missing = match rerun_first {
+            false => hosts::DEVICE_HOLD,
+            true => hosts::STALLED_TAKEOVER,
+        };
+        assert_eq!(
+            report.credit(),
+            Verdict::Unrun(missing),
+            "rerun first {rerun_first}: {}",
+            report.summary()
+        );
+        assert_eq!(
+            loser_beside_winner(&report, loser).rule(),
+            Some(oracles::TWO_OWNERS),
+            "rerun first {rerun_first}"
+        );
     }
 }
 
@@ -1535,4 +1829,47 @@ fn a_damaged_root_raises_no_retirement_request_and_misses_the_earlier_format_wit
         assert!(report.volumes.served_retirements.is_empty(), "warm {warm}");
         assert_eq!(flips(&report, FAULTED as u32 + 1), 0, "warm {warm}");
     }
+}
+
+/// A replacement volume starts its cell's attempt counts again. In the lone-loss run H0, s3's standby, takes s3
+/// over on the lost volume and holds, one attempt of H0 on that volume. The reconciler replaces the volume, and H0
+/// activates the replacement by the fresh path and serves: its first attempt on the new volume. A hold of H0's next
+/// incarnation then reads two attempts, the fresh activation and the hold, and none of the lost volume's.
+#[test]
+fn a_hold_on_a_replacement_volume_counts_from_its_fresh_activation() {
+    use crate::failover::report::RecoveryRefusal;
+    use crate::failover::restart::Check;
+    use crate::storage::store::StoreError;
+    let config = Config::lost_alone(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let fleet = seeded.expect("a recorded topology");
+    let _agent = super::AgentPlant::set(&config);
+    let _inline = Inline::set();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        fleet.run_hosts(live, slots)?;
+        let member = fleet.cells[FAULTED].holder;
+        assert_eq!(fleet.topology.members[member].host.get(), H0);
+        let held_on_the_lost_volume = (fleet.log.takeovers.iter())
+            .any(|attempt| (attempt.shard, attempt.host) == (S3, H0) && attempt.refused.is_some());
+        assert!(held_on_the_lost_volume, "{:?}", fleet.log.takeovers);
+        assert!(fleet.cells[FAULTED].cold, "s3 serves from its replacement");
+        let target = crate::failover::retire::Target::of(&fleet.record_now(FAULTED));
+        let refusal = RecoveryRefusal::from(&crate::failover::restart::Refused {
+            check: Check::Bump(StoreError::Unknown),
+            flip: None,
+            recovery: Some(target),
+        });
+        fleet.held(FAULTED, member, volumes::Held::of_restart(Some(refusal)));
+        let idle: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+        let mut holds = fleet.holds(&idle, member);
+        let (_, held, _) = holds.find(|(at, ..)| *at == FAULTED).expect("the hold");
+        assert_eq!(
+            held.status().recovery(0).attempts,
+            Some(2),
+            "the fresh activation and the hold"
+        );
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
 }

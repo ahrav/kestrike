@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate ships, or the gate stays closed. |
 | Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate. Excludes the readiness gates of `verification/readiness/failover.json`, which `scripts/readiness.py` judges. |
@@ -22,10 +22,15 @@ Each step is a blocking check: the code does not enforce its condition, so the g
 confirmed it. Steps 1 to 7 are READ-ONLY: they read configuration and code and change nothing.
 
 On this tree no production path reaches an owner process (`HostGate::qualified` is `#[cfg(test)]`,
-`host/gate.rs`) or a reconciler write (`StandbyGate::qualified` and `OperatorRelease::diagnosed` are
-`#[cfg(test)]`, `failover/reconcile.rs`). Every runbook step that drives a gated reconciler write or an owner
-process reads `TBD - BLOCKS EXECUTION` until the change names its command. Steps that control the reconciler unit
-or edit its configuration or the directory file run on this tree, under their own target proofs and approvals.
+`host/gate.rs`) or a reconciler write. The gated writes take a `StandbyGate` or an `OperatorRelease`, whose
+constructors `StandbyGate::qualified` and `OperatorRelease::diagnosed` are `#[cfg(test)]`
+(`failover/reconcile.rs`). Six writes of the same file take no gate: `Reconciler::create_shard`, `provision`,
+`record_attach`, `add_spare`, `retire` and `retire_spare`. No production binary calls them: the zone loop
+reaches `record_attach`, `add_spare`, `retire` and `retire_spare` only from its actuation, which takes a
+`StandbyGate`, and the service runs the survey alone. Every runbook step that drives a reconciler write or an
+owner process reads `TBD - BLOCKS EXECUTION` until the change names its command. Steps that control the
+reconciler unit or edit its configuration or the directory file run on this tree, under their own target proofs
+and approvals.
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -35,33 +40,77 @@ or edit its configuration or the directory file run on this tree, under their ow
 - **Action:** confirm that the supervisor reruns an ended owner incarnation after a backoff between incarnations
   and never gives up. A parked or waiting process whose store client withdrew ends `Rerun::Records` so that the
   next incarnation reopens a client from the durable watermark (`host/exit.rs`, #268); a hold that no takeover or
-  fresh-host attach ends ends at the caller's rerun (`failover/restart.rs`, DEVICE-FAILURE-HOLD). The supervisor's rate is the only bound on those
-  reruns.
-- **Expected invariant:** a backoff value is named and is above zero; the policy has no retry limit.
+  fresh-host attach ends ends at the caller's rerun (`failover/restart.rs`, DEVICE-FAILURE-HOLD). The
+  supervisor's rate is the only bound on those reruns. Confirm two more rules that the code states for the
+  supervisor and does not enforce:
+  - STARTING-ORDER, an invariant of the host module: the supervisor runs one incarnation of a volume at a time,
+    gives each the incarnation number after the volume's last (`Incarnation::next`), and finishes or abandons
+    the previous incarnation's hand-over of its final status (`recover::hand_over`) before the next one publishes
+    its `Starting` status.
+  - HOST-HEALTH, the host agent's rule (`Agent::healthy`): the agent reads a process silent once its last status
+    is older than `RESTART_GRACE_US` (60 s), unless that status reads phase `Parked` or `Closing`, and it reads
+    a role that has had no status for that long the same way. One silent process of a shard whose record names a
+    standby on another host turns the host's health bit false, and the bit is host-wide: every shard the host
+    owns with a standby on another host is then open to a takeover. The agent counts the grace from its own
+    receipt of the process's last status to its receipt of the next status of that volume, which replaces it
+    (`Received::at`, set in `Agent::receive`; `silent` in `Agent::healthy`). So after an end that leaves a last
+    status of phase `Starting`, `Recovering`, `Standby`, `Serving` or `Withdrawn`, the span the 60 s cover runs
+    from that last status to the successor's first status, and three times add up to it: the time the ended
+    incarnation ran behind its last status, the backoff, and the successor's start time up to its first status
+    at the agent. That sum does not pass `RESTART_GRACE_US`, or the change names each wait that passes it and
+    accepts that effect. A supervisor sized so that the backoff plus the start time alone stay below the grace
+    can pass it by the first term. The change names which status each end leaves last, and the longest time an
+    incarnation can run behind that status: on this tree the serving duties publish a tenure's last status in
+    the phase its authority holds, a waiting host publishes `Standby`, and no production caller publishes a
+    `Starting` status, a parked one or a held final one. A held end is outside the bound: the agent reads the
+    process held from its final status, or from the exit label `held` that its successor's statuses carry,
+    until a successor serves.
+- **Expected invariant:** a backoff value is named and is above zero; the policy has no retry limit; one
+  incarnation of a volume runs at a time, each with the next incarnation number; the hand-over ends before the
+  next start; after every end whose last status reads phase `Starting`, `Recovering`, `Standby`, `Serving` or
+  `Withdrawn`, the time from that last status to the successor's first status, the ended incarnation's run
+  behind its last status included, does not pass `RESTART_GRACE_US` or is named with its effect. An end whose
+  last status reads `Parked` or `Closing`, and a held end, are outside this bound.
 - **Timeout:** none.
-- **Deviation:** no backoff, or a retry limit: the gate stays closed.
+- **Deviation:** no backoff, or a retry limit; two incarnations of a volume can run at once, or a hand-over can
+  outlive the next start; the time from a last status to the successor's first status can pass
+  `RESTART_GRACE_US` after an end inside the bound and the change does not name it, or the change counts that
+  time from the incarnation's end and not from its last status: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the policy text and its values.
+- **Evidence:** the policy text and its values, the numbering and hand-over order, and for each end its last
+  status; for each end inside the bound also the longest run behind that status, the backoff and the start
+  time, with their sum beside `RESTART_GRACE_US`.
 
 ### Step 2: The gone rule's settle time covers every detach in flight
 
 - **Effect:** READ-ONLY
 - **Precondition:** each zone's `{config}`.
-- **Target proof:** `detach_settle_us` of each zone and each owner's periods.
+- **Target proof:** `detach_settle_us` of each zone, each owner's periods and deadlines, and the deployment's
+  reconciler count per zone.
 - **Action:** the loop refuses a `detach_settle_us` at or below `DETACH_SETTLE_FLOOR_US` (120 s,
   `ZoneConfig::validate` in `failover/zone_loop/config.rs`), which equals the owner's listing hold
-  `LISTING_HOLD_US`. Confirm the other half: every owner's periods stay below the listing hold
-  (`host::duties::Periods`), and every reconciler that may still have a detach request in flight for the zone is
-  counted, since each loop tracks only its own requests in its process memory
+  `LISTING_HOLD_US`. Confirm the other half, in two parts. The owners: an owner's periods come only from
+  `Periods::new` (`host::duties::Periods`), which refuses a listing deadline above 1 s and periods that hold a
+  listing for `LISTING_HOLD_US` or longer. That bound holds while each store call ends within the
+  `store_deadline_us` the owner passed, and no code compares that value with the store client's call: confirm
+  that each owner's store client ends a call, its one request and the watermark-log write after a raised mark,
+  within it. A listing that returns after its deadline needs no check: the owner drops it. The reconcilers: one
+  reconciler runs in a zone at a time, since each loop tracks only its own requests in its process memory
   (`failover/zone_loop/actuate.rs`, RECORD-SETTLED; #264, #265).
-- **Expected invariant:** one reconciler per zone at a time, or a settle time that covers the requests of every
-  reconciler that ran in the zone within it.
+  No settle time covers the detach requests of a second loop that still runs. A loop that starts after another
+  ended is covered by its own wait of `tick_us + detach_settle_us` from its first survey, which RECORD-SETTLED
+  applies where the volume record cannot exclude a detach request of an earlier run.
+- **Expected invariant:** one reconciler per zone at a time, and a reconciler that starts after another ended
+  waits `tick_us + detach_settle_us` from its first survey (RECORD-SETTLED); every owner's store client ends
+  each call within the `store_deadline_us` its periods were built with.
 - **Timeout:** none.
-- **Deviation:** two reconcilers can run in one zone with overlapping lives: the gate stays closed.
+- **Deviation:** two reconcilers can run in one zone with overlapping lives, or an owner's store call can
+  outlast its `store_deadline_us`: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the configuration values and the deployment's reconciler count per zone.
+- **Evidence:** the configuration values, each owner's period and deadline values beside its store client's call
+  deadline, and the deployment's reconciler count per zone.
 
 ### Step 3: A publishing host runs on storage with no sequence arena
 

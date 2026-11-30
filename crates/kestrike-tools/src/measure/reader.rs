@@ -57,7 +57,7 @@ impl fmt::Display for Fault {
         write!(f, "byte {}: ", self.at)?;
         match &self.kind {
             FaultKind::NotUtf8 => write!(f, "invalid UTF-8"),
-            FaultKind::End => write!(f, "the input ends inside a value"),
+            FaultKind::End => write!(f, "the input ends before a whole value"),
             FaultKind::Unexpected(byte) => write!(f, "unexpected byte 0x{byte:02x}"),
             FaultKind::Number => write!(f, "malformed number"),
             FaultKind::Range => write!(f, "an integer above 2^64 - 1"),

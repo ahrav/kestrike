@@ -18,11 +18,25 @@ impl Header {
     fn line(&self) -> String {
         format!(
             "{{\"form\":{TAPE_FORM},\"kind\":{},\"seed\":{},\"workload_sha256\":{}}}",
-            Value::from(self.kind.as_str()),
+            quoted(&self.kind),
             self.seed,
-            Value::from(self.workload_sha256.as_str())
+            quoted(&self.workload_sha256)
         )
     }
+}
+
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,14 +52,15 @@ fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key)?.as_str().map(str::to_owned)
 }
 
-fn row(line: &str, closed: bool) -> Option<Row> {
+fn row(line: &str, name: &str, due_us: Option<u64>) -> Option<Row> {
+    let closed = due_us.is_none();
     let value: Value = serde_json::from_str(line).ok()?;
     let [offset, op, key, class, version] = value.as_array()?.as_slice() else {
         return None;
     };
     let offset_us = match (closed, offset) {
         (true, Value::Null) => None,
-        (false, offset) => Some(offset.as_u64()?),
+        (false, offset) => Some(offset.as_u64()?).filter(|&offset| Some(offset) == due_us),
         (true, _) => return None,
     };
     let op = match op.as_str()? {
@@ -53,10 +68,13 @@ fn row(line: &str, closed: bool) -> Option<Row> {
         "get" => Op::Get,
         _ => return None,
     };
+    if (op == Op::Fill) != (name == "load") {
+        return None;
+    }
     let request = Request {
         op,
         key: key.as_u64()?,
-        version: version.as_u64()?,
+        version: version.as_u64().filter(|&version| version == 1)?,
         class: usize::try_from(class.as_u64()?).ok()?,
     };
     let offset = offset_us.map_or("null".to_owned(), |offset| offset.to_string());
@@ -72,6 +90,9 @@ fn row(line: &str, closed: bool) -> Option<Row> {
 
 impl Tape {
     pub(crate) fn parse(text_: &str) -> Result<Self, String> {
+        if text_.is_empty() {
+            return Err("the tape is empty".to_owned());
+        }
         let body = text_
             .strip_suffix('\n')
             .ok_or("the tape ends with no line feed")?;
@@ -79,7 +100,7 @@ impl Tape {
             .split('\n')
             .enumerate()
             .map(|(at, line)| (at + 1, line));
-        let (_, first) = lines.next().ok_or("the tape is empty")?;
+        let (_, first) = lines.next().ok_or("line 1: the tape's header")?;
         let header = serde_json::from_str::<Value>(first)
             .ok()
             .and_then(|value| {
@@ -110,15 +131,33 @@ impl Tape {
                 Some(rate) => format!("{{\"section\":\"{name}\",\"rows\":{rows},\"rate\":{rate}}}"),
                 None => format!("{{\"section\":\"{name}\",\"rows\":{rows}}}"),
             };
-            if written != line || (name == "open") != rate.is_some_and(|rate| rate > 0) {
+            let population = tape.load.len() as u64;
+            if written != line
+                || (name == "open") != rate.is_some_and(|rate| rate > 0)
+                || (name == "saturation" && rows != population)
+            {
                 return Err(refused());
             }
             let mut section = Vec::new();
-            for _ in 0..rows {
+            for index in 0..rows {
                 let (at, line) = lines
                     .next()
                     .ok_or_else(|| format!("section {name} is short"))?;
-                section.push(row(line, name != "open").ok_or_else(|| format!("line {at}: a row"))?);
+                let due_us = rate.filter(|_| name == "open").map(|rate| {
+                    let due = u128::from(index) * 1_000_000 / u128::from(rate);
+                    u64::try_from(due).ok()
+                });
+                let keyed = |key: u64| match name {
+                    "load" => key == index,
+                    "saturation" => key < population,
+                    _ => true,
+                };
+                let read = (due_us.is_none_or(|due| due.is_some()))
+                    .then(|| row(line, name, due_us.flatten()))
+                    .flatten()
+                    .filter(|row| keyed(row.request.key))
+                    .ok_or_else(|| format!("line {at}: a row"))?;
+                section.push(read);
             }
             match name {
                 "load" => tape.load = section,

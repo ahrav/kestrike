@@ -7,6 +7,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "fleet-held-and-standby-statuses-come-from-the-owner-processes-and-a-gray-owner-is-not-nominated",
-    "reason": "Every Exit::Held is a hold whether or not its sequence refused, quorum-unreachable is judged in a scenario with a planted control, the attach-closed witness names the host whose attach ends, and the standby status the fleet sends is the one the production wait published."
+    "reason": "Every Exit::Held is a hold whether or not its sequence refused, quorum-unreachable is judged in a scenario with a planted control, the attach-closed witness is bound to the third attach's host, and the standby status the fleet sends is the one the production wait published."
   }
 }
