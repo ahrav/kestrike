@@ -4280,6 +4280,27 @@ fn the_lookup_counts_each_place_of_a_module() {
                 ("crates/kestrike/src/group/model.rs", ""),
             ],
             "group::model::t",
+            Ok(None),
+        ),
+        (
+            "a path declaration inside a macro under an inline prefix",
+            vec![
+                (
+                    TREE,
+                    "mod g { emit! { #[path = \"real.rs\"] mod model; } }\n",
+                ),
+                ("crates/kestrike/src/g/real.rs", ""),
+            ],
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "an inline module inside a macro under an inline prefix",
+            vec![
+                (TREE, "mod g { m! { mod model { } } }\n"),
+                ("crates/kestrike/src/g/model.rs", ""),
+            ],
+            "g::model::t",
             found(TREE),
         ),
         (
@@ -4820,10 +4841,109 @@ fn the_lookup_counts_each_place_of_a_module() {
             "a::c::b::t",
             found("crates/kestrike/src/a/c/x.rs"),
         ),
+        (
+            "an ASCII declaration beside its U+212A spelling among a macro's tokens",
+            vec![
+                (
+                    TREE,
+                    "#[cfg(not(loom))]\nmod K;\n#[cfg(loom)]\nemit! { mod \u{212a} {} }\n",
+                ),
+                ("crates/kestrike/src/K.rs", ""),
+            ],
+            "K::t",
+            Ok(None),
+        ),
+        (
+            "an ASCII declaration beside another name among a macro's tokens",
+            vec![
+                (
+                    TREE,
+                    "#[cfg(not(loom))]\nmod K;\n#[cfg(loom)]\nemit! { mod x {} }\n",
+                ),
+                ("crates/kestrike/src/K.rs", ""),
+            ],
+            "K::t",
+            found("crates/kestrike/src/K.rs"),
+        ),
+        (
+            "a target outside the checkout on a sibling spelled with U+212A",
+            vec![(TREE, "#[path = \"/nowhere/model.rs\"]\nmod \u{212a};\n")],
+            "K::t",
+            absolute(1, "/nowhere/model.rs"),
+        ),
+        (
+            "a path declaration beside its U+212A spelling under opposite cfgs",
+            vec![
+                (
+                    TREE,
+                    "#[cfg(a)]\n#[path = \"one.rs\"]\nmod K;\n#[cfg(not(a))]\n#[path = \"two.rs\"]\nmod \u{212a};\n",
+                ),
+                ("crates/kestrike/src/one.rs", ""),
+                ("crates/kestrike/src/two.rs", ""),
+            ],
+            "K::t",
+            Ok(None),
+        ),
+        (
+            "a path declaration beside another name under opposite cfgs",
+            vec![
+                (
+                    TREE,
+                    "#[cfg(a)]\n#[path = \"one.rs\"]\nmod K;\n#[cfg(not(a))]\n#[path = \"two.rs\"]\nmod x;\n",
+                ),
+                ("crates/kestrike/src/one.rs", ""),
+                ("crates/kestrike/src/two.rs", ""),
+            ],
+            "K::t",
+            found("crates/kestrike/src/one.rs"),
+        ),
+        (
+            "a path attribute without a value on an inline module",
+            vec![(TREE, "#[path]\nmod a { mod b; }\n"), (b, "")],
+            "a::b::t",
+            Ok(None),
+        ),
+        (
+            "an inner path attribute without a value",
+            vec![(TREE, "mod a { #![path] mod b; }\n"), (b, "")],
+            "a::b::t",
+            Ok(None),
+        ),
+        (
+            "a suffixed target on an inline module",
+            vec![(TREE, "#[path = \"x\"y]\nmod a { mod b; }\n"), (b, "")],
+            "a::b::t",
+            Ok(None),
+        ),
+        (
+            "an inner attribute without a value that names no path",
+            vec![(TREE, "mod a { #![allow] mod b; }\n"), (b, "")],
+            "a::b::t",
+            found(b),
+        ),
+        (
+            "a usable outer path before an inner path attribute without a value",
+            vec![(TREE, "#[path = \"d\"]\nmod a { #![path] mod b; }\n")],
+            "a::t",
+            found(TREE),
+        ),
     ];
     for (label, files, test, expected) in rows {
         assert_eq!(lookup(files, test), expected, "{label}");
     }
+    let emitted = |invoked: &str| {
+        let declared = format!(
+            "macro_rules! emit {{ () => {{ mod model {{}} }}; }}\n#[cfg(loom)]\n{invoked}!();\n\
+             #[cfg(not(loom))]\nmod model;\n"
+        );
+        recorded(vec![(TREE, declared.leak()), (model, "")], "model::t")
+    };
+    let (found, asked) = emitted("emit");
+    assert_eq!(found, Ok(None));
+    assert_eq!(asked, [TREE]);
+    let (found, asked) = emitted("other");
+    assert_eq!(found, Ok(Some(model.to_owned())));
+    assert!(asked.iter().any(|path| path == model), "{asked:?}");
     let climbing = |steps: usize| {
         let target = format!("{}model.rs", "../".repeat(steps));
         let declared = format!("mod group {{ #[path = \"{target}\"] mod model; }}\n");

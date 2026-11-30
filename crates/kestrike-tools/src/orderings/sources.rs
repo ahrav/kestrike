@@ -415,11 +415,20 @@ struct Declarations {
     attributes: usize,
     /// The groups whose direct entries hold an inner path attribute; `None` stands for the top.
     inner: BTreeSet<Option<usize>>,
-    in_macros: BTreeSet<String>,
+    in_macros: BTreeMap<String, bool>,
 }
 
 fn keyword(source: &str, entry: &Entry, word: &str) -> bool {
     matches!(entry.kind(), Token::Ident { raw: false }) && source[entry.range()] == *word
+}
+
+fn folded(name: &str) -> String {
+    name.replace('\u{212a}', "K")
+}
+
+fn hold(held: &mut BTreeMap<String, bool>, prefix: &[String], name: &str, filed: bool) {
+    let names: Vec<&str> = prefix.iter().map(String::as_str).chain([name]).collect();
+    *held.entry(folded(&names.join("::"))).or_default() |= filed;
 }
 
 fn sign(source: &str, entry: &Entry, sign: &str) -> bool {
@@ -592,17 +601,23 @@ fn declaration_at(
             break;
         }
     }
-    let malformed = attributes.iter().any(|&(_, group)| {
+    let unusable = |group: usize| {
         let held = direct_entries(tokens, Some(group));
         held.first()
             .is_some_and(|(_, name)| ident(source, name) == Some("path"))
             && path_value(source, &held).is_none()
-    });
-    let paths = attributes
+    };
+    let outer = attributes.iter().any(|&(_, group)| unusable(group));
+    let paths: Vec<PathAttribute> = attributes
         .into_iter()
         .rev()
         .flat_map(|(hash, group)| held_paths(source, tokens, hash, group))
         .collect();
+    let held = body.map_or_else(Vec::new, |body| direct_entries(tokens, Some(body)));
+    let inner = !paths.iter().any(|path| path.direct)
+        && held.windows(3).any(|at| {
+            sign(source, at[0].1, "#") && sign(source, at[1].1, "!") && unusable(at[2].0)
+        });
     Some(Declaration {
         start: entry(start).range().start,
         end: last.range().end,
@@ -610,7 +625,7 @@ fn declaration_at(
         name,
         body,
         paths,
-        malformed,
+        malformed: outer || inner,
         scoped,
     })
 }
@@ -658,6 +673,8 @@ fn declarations(
         named.then_some((inner, group))
     };
     let mut found = Declarations::default();
+    let mut defined: BTreeMap<&str, Vec<(&str, bool)>> = BTreeMap::new();
+    let mut invoked: Vec<(&str, Vec<String>)> = Vec::new();
     let mut groups: Vec<(Option<usize>, Vec<String>, Reach)> =
         vec![(None, Vec::new(), Reach::Items)];
     while let Some((group, prefix, reach)) = groups.pop() {
@@ -673,16 +690,23 @@ fn declarations(
                         .take_while(|&index| entries[index].range().start < *close)
                         .filter(|&index| live(&entries[index]))
                         .collect();
-                    for &index in inside.iter().filter(|_| held == at + 2) {
-                        let named = entries.get(index + 1).filter(|next| {
-                            keyword(source, &entries[index], "mod")
-                                && next.group() == entries[index].group()
-                        });
-                        if let Some(name) = named.and_then(|next| ident(source, next)) {
-                            let mut names = prefix.clone();
-                            names.push(name.to_owned());
-                            found.in_macros.insert(names.join("::"));
+                    let named = inside.iter().filter_map(|&index| {
+                        let level = entries[index].group();
+                        let next = entries.get(index + 1).filter(|next| {
+                            keyword(source, &entries[index], "mod") && next.group() == level
+                        })?;
+                        let last = entries.get(index + 2).filter(|last| last.group() == level);
+                        let filed = last.is_some_and(|last| sign(source, last, ";"));
+                        Some((ident(source, next)?, filed))
+                    });
+                    if held == at + 2 {
+                        invoked
+                            .extend(ident(source, items[at].1).map(|name| (name, prefix.clone())));
+                        for (name, filed) in named {
+                            hold(&mut found.in_macros, &prefix, name, filed);
                         }
+                    } else if let Some(name) = ident(source, items[at + 2].1) {
+                        defined.entry(name).or_default().extend(named);
                     }
                     let marked = inside.iter().any(|&index| {
                         let entry = &entries[index];
@@ -744,6 +768,11 @@ fn declarations(
             }
         }
     }
+    for (name, prefix) in &invoked {
+        for &(module, filed) in defined.get(name).into_iter().flatten() {
+            hold(&mut found.in_macros, prefix, module, filed);
+        }
+    }
     found.items.sort_by_key(|declaration| declaration.start);
     found.macros.sort_by_key(|(_, tokens, _)| tokens.start);
     Ok(found)
@@ -763,9 +792,10 @@ struct Modules {
     undecided: BTreeSet<String>,
     names: BTreeSet<String>,
     moved: bool,
-    in_macros: BTreeSet<String>,
+    in_macros: BTreeMap<String, bool>,
     recorded: BTreeMap<String, String>,
     bare: BTreeSet<String>,
+    kin: BTreeMap<String, Vec<Spelling>>,
 }
 
 fn modules(
@@ -837,13 +867,13 @@ fn modules(
         if lookup {
             found.names.insert(name.clone());
         }
+        if declaration.malformed {
+            found.undecided.insert(name.clone());
+        }
         if let Some(body) = declaration.body {
             let pathed = found.inline.entry(name).or_default();
             *pathed |= !declaration.paths.is_empty() || read.inner.contains(&Some(body));
             continue;
-        }
-        if declaration.malformed {
-            found.undecided.insert(name.clone());
         }
         if let Some(at) = declaration
             .paths
@@ -910,8 +940,11 @@ fn modules(
                 let declared = found.loads.attributed.entry(place.clone()).or_default();
                 declared.insert(name.clone());
             }
+            let spelling = (under(&spelled, target), place);
+            let kin = found.kin.entry(folded(&name)).or_default();
+            kin.push(spelling.clone());
             let spellings = found.loads.written.entry(name.clone()).or_default();
-            spellings.push((under(&spelled, target), place));
+            spellings.push(spelling);
         }
     }
     if !lookup && (path_attributes(&view).len() != paired || read.attributes != paired) {
@@ -994,7 +1027,7 @@ pub fn module_file(
                 .map_or(&[][..], Vec::as_slice);
             let inline = declared.inline.get(&key).copied();
             if pathed && !spellings.is_empty() {
-                for (recorded, place) in spellings {
+                for (recorded, place) in declared.kin.get(&folded(&key)).into_iter().flatten() {
                     if let Err(outside) = place
                         && recorded.starts_with('/')
                     {
@@ -1012,22 +1045,29 @@ pub fn module_file(
                 .range(head.clone()..)
                 .map_while(|name| name.strip_prefix(&head))
                 .any(|name| {
-                    let folded = |name: &str| name.replace('\u{212a}', "K");
                     !name.contains("::")
                         && name != first
                         && ((!name.is_ascii() && !first.is_ascii())
                             || folded(name) == folded(first))
                 });
             if spelled_otherwise {
+                for (recorded, place) in declared.kin.get(&folded(&key)).into_iter().flatten() {
+                    if let Err(outside) = place
+                        && (!pathed || recorded.starts_with('/'))
+                    {
+                        return Err(Unread::Outside(outside.clone()));
+                    }
+                }
                 return Ok(None);
             }
             if declared.undecided.contains(&key) {
                 return Ok(None);
             }
             let bare = declared.bare.contains(&key);
+            let held = declared.in_macros.get(&folded(&key));
             match places.len() + usize::from(bare) + usize::from(inline.is_some()) {
-                0 if !prefix.is_empty() => return Ok(Some((path, text))),
-                1 if !declared.in_macros.contains(&key) => {}
+                0 if !prefix.is_empty() && held != Some(&true) => return Ok(Some((path, text))),
+                1 if held.is_none() => {}
                 _ => return Ok(None),
             }
             names = rest;

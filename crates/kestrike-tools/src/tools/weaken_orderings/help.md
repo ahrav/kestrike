@@ -152,13 +152,18 @@ module's items: the file's top and the bodies of the inline modules that
 stand there. An inline module keeps the walk in its file, and its children
 load from the directory its name adds; a file ends the inline prefix. A
 module that nothing declares directly inside an entered inline module
-ends the walk in the file it stands in. The lookup gives no model source
+ends the walk in the file it stands in, unless the tokens of a macro
+name it ahead of a `;`. The tokens of a macro invocation under the same
+inline modules, and of a `macro_rules!` definition in this file that
+such an invocation names, name each module they hold behind `mod`; a
+macro defined in another file names none. The lookup gives no model source
 for a module counted other than once, for one whose path attribute holds
 an escape, for one with a direct path attribute whose value is other than
 one unsuffixed string literal, for one whose first direct path attribute
 follows a `cfg_attr` path to another target, for one whose declarations
-spell their first direct path attributes two ways, for one named behind
-`mod` among a macro invocation's tokens under the same inline modules,
+spell their first direct path attributes two ways, for one counted once
+that the tokens of a macro name, for one nothing declares that they name
+ahead of a `;`,
 for a name holding `/`, for a name outside ASCII where the file declares
 another such name beside it or one equal to it once U+212A reads as `K`,
 and for a file below an inline module that a path attribute names or
