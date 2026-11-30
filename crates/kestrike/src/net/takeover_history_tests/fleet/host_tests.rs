@@ -1787,11 +1787,14 @@ fn a_cycles_shape_admits_two_reconcilers_a_zone_and_its_faults_name_one() {
 
 /// The drawn cycles on two reconcilers a zone run the large layout with two reconcilers a zone and draw every kind
 /// of [`Kinds::DRAWN`](super::cycles::Kinds::DRAWN) but the reconciler crash, which the row's reconciler witness
-/// (`Reconciled`) does not judge: the script of each of the row's roots holds no reconciler crash.
+/// (`Reconciled`) does not judge: the script of each of the row's roots holds no reconciler crash. The scripts of the
+/// row's roots hold a reconciler store fault between them, an outage or a latency, which the row's long-run case
+/// requires of its runs: a draw that leaves the roots without one, or a range of no root, fails here.
 #[test]
 fn the_two_reconciler_row_draws_every_drawn_kind_but_the_reconciler_crash() {
     use super::cycles::{Kind, Kinds, RECONCILER_ROOTS, reconciled_config};
     use super::topology::Topology;
+    let mut faults = 0;
     for root in RECONCILER_ROOTS {
         let config = reconciled_config(root);
         assert_eq!(config.shape.reconcilers, 2, "root {root}");
@@ -1811,7 +1814,10 @@ fn the_two_reconciler_row_draws_every_drawn_kind_but_the_reconciler_crash() {
             super::cycles::draw(of, &mut draws, config.drawn).expect("a drawn script");
         let crashes = (rounds.iter()).filter(|(kind, _)| *kind == Kind::ReconcilerCrash);
         assert_eq!(crashes.count(), 0, "root {root}: {rounds:?}");
+        let fault = |kind: Kind| matches!(kind, Kind::ReconcilerOutage | Kind::ReconcilerLatency);
+        faults += rounds.iter().filter(|(kind, _)| fault(*kind)).count();
     }
+    assert!(faults > 0, "no root of the row draws a reconciler fault");
 }
 
 /// A host scenario's owners each acknowledge an INVALIDATE of object 1, so a shape of one object leaves a GET
@@ -4648,19 +4654,16 @@ fn a_drawn_loss_pause_or_isolation_targets_a_host_that_owns_a_shard() {
 
 /// A drawn volume loss leaves its zone's hosts and volumes out of every later round, and lands on a shard whose boot
 /// tenure serves. On 64 roots of each kind set the long-run rows draw (the drawn kinds, and those with link delays or
-/// with device errors beside them), no round after the loss restarts, loses, pauses, isolates, cuts or delays a host
-/// of the loss's zone, loses the zone, or stalls, impairs or errors a volume in it, and no earlier round restarted,
-/// took over, stalled or errored the lost shard's boot owner's shards. The sets reach a link delay after a loss and a
-/// window of device errors before and after one.
+/// with device errors beside them), no round after the loss loses a second volume, restarts, loses, pauses, isolates,
+/// cuts or delays a host of the loss's zone, loses the zone, or stalls, impairs or errors a volume in it, and no
+/// earlier round restarted, lost, paused or isolated the lost shard's boot owner, stalled or errored the lost shard's
+/// volume, or lost its zone. The sets reach a link delay after a loss and a window of device errors before and after
+/// one.
 #[test]
 fn a_drawn_volume_loss_leaves_its_zone_hosts_and_volumes_out_of_every_later_round() {
-    use super::cycles::{Kind, Kinds};
+    use super::cycles::{DELAY_KINDS, ERROR_KINDS, Kind, Kinds};
     use super::topology::Topology;
-    let sets = [
-        Kinds::DRAWN,
-        Kinds::DRAWN.with(Kind::LinkDelay),
-        Kinds::DRAWN.with(Kind::DeviceError),
-    ];
+    let sets = [Kinds::DRAWN, DELAY_KINDS, ERROR_KINDS];
     let (mut delayed_after, mut errored_before, mut errored_after) = (0, 0, 0);
     for drawn in sets {
         let mut losses = 0;
@@ -4717,6 +4720,8 @@ fn a_drawn_volume_loss_leaves_its_zone_hosts_and_volumes_out_of_every_later_roun
                         topology.placements[target as usize].zone == zone
                     }
                     Kind::ZoneLoss => target == u64::from(zone.0),
+                    // The draw admits one volume loss a run, whatever the zone of a second.
+                    Kind::VolumeLoss => true,
                     _ => false,
                 };
                 assert!(
@@ -4737,34 +4742,48 @@ fn a_drawn_volume_loss_leaves_its_zone_hosts_and_volumes_out_of_every_later_roun
     );
 }
 
-/// The drawn kinds act on what they target: a link drop cuts its host from the next host of its zone, a link delay
-/// delays its host's links to every other host, and an impairment and a volume loss name their cells, the loss with
-/// the impairment of the first other cell of its zone and a release of its own receipt.
+/// The drawn kinds act on what they target: a link drop cuts its host from the next host of its zone by member index,
+/// the first when its host is the last, which one root at least draws, and heals after `LINK_ROUNDS`; a link delay
+/// delays its host's links to every other host; an impairment names its cell under an empty scope and heals after
+/// `IMPAIRED_ROUNDS`; and a volume loss names its cell with the impairment of the first other cell of its zone and a
+/// release of its own receipt, three episodes of an empty scope and a heal of `None`. A link drop, an impairment and
+/// a loss's impairment and loss each fire at their round's first round; the loss's release fires when a predicate
+/// over the fleet holds, which `a_drawn_loss_release_is_due_on_the_loss_clock_and_never_on_an_impairments` calls.
 #[test]
 fn the_link_and_volume_kinds_act_on_their_targets() {
-    use super::cycles::{Kind, Kinds};
+    use super::cycles::{DELAY_KINDS, FIRST_ROUND, Kind, LINK_ROUNDS, SPAN_ROUNDS};
     use super::topology::Topology;
-    let mut seen = std::collections::BTreeSet::new();
+    let (mut seen, mut wrapped) = (std::collections::BTreeSet::new(), 0);
     for root in 1..=64 {
         let mut draws = Draws::record(root);
         let topology = Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
-        let drawn = Kinds::DRAWN.with(Kind::LinkDelay);
         let (episodes, rounds) =
-            super::cycles::draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
+            super::cycles::draw((&topology, 1), &mut draws, DELAY_KINDS).expect("a drawn script");
         let mut at = 0;
-        for &(kind, target) in &rounds {
+        for (round, &(kind, target)) in rounds.iter().enumerate() {
             let of = &episodes[at..at + kind.episodes()];
             at += kind.episodes();
             let member = target as usize;
+            let what = format!("{} of {target} on root {root}", kind.name());
+            // Each kind judged here fires at its round's first round: a crash kind alone draws an offset.
+            let first = FIRST_ROUND + round as u64 * SPAN_ROUNDS;
+            let timed = |episode: &Episode| match episode.trigger {
+                Trigger::AtTime(time) => Some(time),
+                _ => None,
+            };
             match kind {
                 Kind::LinkDrop => {
-                    let Action::Drop(to) = &of[0].action else {
-                        panic!("root {root}: a link drop's action {:?}", of[0].action);
-                    };
-                    assert_eq!(of[0].scope, [member]);
-                    assert_eq!(to.len(), 1);
-                    assert_ne!(to[0], member, "root {root}: a drop of a host from itself");
-                    assert_eq!(topology.members[to[0]].zone, topology.members[member].zone);
+                    let zone = topology.members[member].zone;
+                    let mut others = (0..topology.members.len())
+                        .filter(|&m| m != member && topology.members[m].zone == zone);
+                    let first_of_zone = others.clone().next();
+                    let next = others.find(|&m| m > member).or(first_of_zone);
+                    let next = next.expect("another host of the zone");
+                    wrapped += usize::from(next < member);
+                    assert_eq!(of[0].scope, [member], "{what}");
+                    assert_eq!(of[0].action, Action::Drop(vec![next]), "{what}");
+                    assert_eq!(of[0].heal, Some(LINK_ROUNDS), "{what}");
+                    assert_eq!(timed(&of[0]), Some(first), "{what}");
                 }
                 Kind::LinkDelay => {
                     assert_eq!(of[0].scope, [member]);
@@ -4773,7 +4792,12 @@ fn the_link_and_volume_kinds_act_on_their_targets() {
                         .collect();
                     assert_eq!(of[0].action, Action::Delay(others, 1));
                 }
-                Kind::VolumeImpair => assert_eq!(of[0].action, Action::Impair(member)),
+                Kind::VolumeImpair => {
+                    assert_eq!(of[0].action, Action::Impair(member), "{what}");
+                    assert!(of[0].scope.is_empty(), "{what}");
+                    assert_eq!(of[0].heal, Some(hosts::IMPAIRED_ROUNDS), "{what}");
+                    assert_eq!(timed(&of[0]), Some(first), "{what}");
+                }
                 Kind::VolumeLoss => {
                     let beside = (0..topology.placements.len())
                         .find(|&o| {
@@ -4790,6 +4814,18 @@ fn the_link_and_volume_kinds_act_on_their_targets() {
                             &Action::Release(member)
                         ]
                     );
+                    for (n, episode) in of.iter().enumerate() {
+                        assert!(episode.scope.is_empty(), "{what}: episode {n}");
+                        assert_eq!(episode.heal, None, "{what}: episode {n}");
+                    }
+                    assert_eq!(
+                        timed(&of[0]),
+                        Some(first),
+                        "the impairment beside the {what}"
+                    );
+                    assert_eq!(timed(&of[1]), Some(first), "the {what}");
+                    let release = matches!(of[2].trigger, Trigger::When(_));
+                    assert!(release, "the release of the {what}");
                 }
                 _ => continue,
             }
@@ -4804,6 +4840,7 @@ fn the_link_and_volume_kinds_act_on_their_targets() {
         Kind::VolumeLoss,
     ];
     assert!(kinds.iter().all(|kind| seen.contains(kind)), "{seen:?}");
+    assert!(wrapped > 0, "no root drops a link of its zone's last host");
 }
 
 /// The background workload's FILL and fresh INVALIDATE objects lie above the checkpoint objects and above the FILL
@@ -4927,15 +4964,16 @@ fn each_composed_kind_draws_a_crash_and_its_store_fault_at_one_time() {
 /// other than the composed kinds draw one episode at its round's first round: a reconciler crash of its zone's
 /// reconciler with no heal, a delay of one round on the links between its host and every other host, healed after
 /// `LINK_ROUNDS`, and a window of device errors on its cell's volume, healed after `ERROR_ROUNDS`. A kind with no
-/// expectation here fails the test, and each kind is judged on at least one root of 64.
+/// expectation here fails the test, and each kind is judged on at least one root of 64. The list holds the
+/// reconciler crash once whether or not `Kinds::DRAWN` holds it.
 #[test]
-fn each_held_out_standalone_kind_draws_its_one_episode() {
+fn the_reconciler_crash_and_each_held_out_standalone_kind_draw_one_episode() {
     use super::cycles::{FIRST_ROUND, Kind, Kinds, LINK_ROUNDS, SPAN_ROUNDS};
     use super::topology::Topology;
     let composed = [Kind::RestartOutage, Kind::RestartUnknown, Kind::LossUnknown];
-    let held_out = (Kind::ALL.into_iter())
-        .filter(|kind| !Kinds::DRAWN.contains(*kind) && !composed.contains(kind));
-    let standalone = std::iter::once(Kind::ReconcilerCrash).chain(held_out);
+    let standalone = (Kind::ALL.into_iter()).filter(|kind| {
+        *kind == Kind::ReconcilerCrash || !Kinds::DRAWN.contains(*kind) && !composed.contains(kind)
+    });
     let mut kinds = 0;
     for kind in standalone {
         kinds += 1;
@@ -4963,6 +5001,7 @@ fn each_held_out_standalone_kind_draws_its_one_episode() {
                 judged += 1;
                 let target = target as usize;
                 let what = format!("{} of {target} on root {root}", kind.name());
+                assert_eq!(of.episodes(), 1, "{what}");
                 let (scope, action, heal) = match kind {
                     Kind::ReconcilerCrash => {
                         let zones = topology.members.iter().map(|member| member.zone.0);
@@ -4979,7 +5018,7 @@ fn each_held_out_standalone_kind_draws_its_one_episode() {
                         let errors = Action::DeviceError(target);
                         (Vec::new(), errors, Some(super::cycles::ERROR_ROUNDS))
                     }
-                    other => panic!("{} is held out with no expectation", other.name()),
+                    other => panic!("{} is judged with no expectation", other.name()),
                 };
                 let episode = &episodes[firsts[round]];
                 let at = FIRST_ROUND + round as u64 * SPAN_ROUNDS;
@@ -4996,7 +5035,10 @@ fn each_held_out_standalone_kind_draws_its_one_episode() {
         }
         assert!(judged > 0, "{} judged on no root of 64", kind.name());
     }
-    assert_eq!(kinds, 3, "the held-out standalone kinds");
+    assert_eq!(
+        kinds, 3,
+        "the reconciler crash and the held-out standalone kinds"
+    );
 }
 
 /// A scripted crash of the tiny fleet's one reconciler, with no other fault: the running loop drops and the crash
@@ -10689,45 +10731,65 @@ fn a_drawn_volume_loss_counts_only_with_its_own_shard_lost_and_cleared() {
     );
 }
 
-/// The release of a drawn volume loss runs on the loss's clock. An impairment sets the injector's last volume fault
-/// and no loss, and the release is never due on it, where [`hosts::release_due`] is. After a loss at round `r` the
-/// release is due from `r + UNHELD_ROUNDS` while no hold latched and from `held_since + RELEASE_ROUNDS` once one
-/// did, and not a round earlier; an impairment before the loss moves neither.
+/// The release of a drawn volume loss runs on the loss's clock: the test calls the predicate that the release of a
+/// drawn loss carries as its trigger. An impairment (`Fleet::impair`) sets the injector's last volume fault and no
+/// loss, and the release is never due on it, where [`hosts::release_due`] is. After a loss at round `r` the release
+/// is due from `r + UNHELD_ROUNDS` while no hold latched and from `held_since + RELEASE_ROUNDS` once one did, and not
+/// a round earlier, whether the injector's last volume fault is the loss's own round or a later one; the impairment
+/// before the loss moves neither.
 #[test]
 fn a_drawn_loss_release_is_due_on_the_loss_clock_and_never_on_an_impairments() {
+    use super::cycles::Kinds;
+    use super::topology::Topology;
     use super::volumes::{RELEASE_ROUNDS, UNHELD_ROUNDS};
+    let drawn = (1..=64).find_map(|root| {
+        let mut draws = Draws::record(root);
+        let topology = Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
+        let (episodes, _) =
+            super::cycles::draw((&topology, 1), &mut draws, Kinds::DRAWN).expect("a drawn script");
+        (episodes.iter()).find_map(|episode| match (&episode.action, episode.trigger) {
+            (Action::Release(_), Trigger::When(due)) => Some(due),
+            _ => None,
+        })
+    });
+    let due = drawn.expect("a root of 64 draws a volume loss with a release on a predicate");
     let config = Config::large(1);
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
     let mut fleet = seeded.expect("a recorded topology");
     let (impaired, lost, held) = (100, 500, 510);
-    fleet.volumes.faulted_at = Some(impaired);
+    fleet.round = impaired;
+    fleet.impair(0, true);
+    assert_eq!(
+        (fleet.volumes.faulted_at, fleet.volumes.lost_at),
+        (Some(impaired), None),
+        "an impairment is a volume fault and no loss"
+    );
     fleet.round = lost - 1;
     assert!(impaired + UNHELD_ROUNDS < fleet.round && hosts::release_due(&fleet));
-    assert!(
-        !hosts::loss_release_due(&fleet),
-        "an impairment and no loss"
-    );
-    fleet.volumes.faulted_at = Some(lost);
+    assert!(!due(&fleet), "an impairment and no loss");
     fleet.volumes.lost_at = Some(lost);
-    for (round, due) in [
-        (lost + UNHELD_ROUNDS - 1, false),
-        (lost + UNHELD_ROUNDS, true),
-    ] {
-        fleet.round = round;
-        assert_eq!(
-            hosts::loss_release_due(&fleet),
-            due,
-            "unheld, round {round}"
-        );
-    }
-    fleet.volumes.held_since = Some(held);
-    for (round, due) in [
-        (held + RELEASE_ROUNDS - 1, false),
-        (held + RELEASE_ROUNDS, true),
-    ] {
-        fleet.round = round;
-        assert_eq!(hosts::loss_release_due(&fleet), due, "held, round {round}");
+    // The loss's own round, as the loss step leaves the last fault, and a volume fault after the loss.
+    for faulted in [lost, lost + 7] {
+        fleet.volumes.faulted_at = Some(faulted);
+        fleet.volumes.held_since = None;
+        for (round, expected) in [
+            (lost + UNHELD_ROUNDS - 1, false),
+            (lost + UNHELD_ROUNDS, true),
+        ] {
+            fleet.round = round;
+            let what = format!("unheld, round {round}, last fault {faulted}");
+            assert_eq!(due(&fleet), expected, "{what}");
+        }
+        fleet.volumes.held_since = Some(held);
+        for (round, expected) in [
+            (held + RELEASE_ROUNDS - 1, false),
+            (held + RELEASE_ROUNDS, true),
+        ] {
+            fleet.round = round;
+            let what = format!("held, round {round}, last fault {faulted}");
+            assert_eq!(due(&fleet), expected, "{what}");
+        }
     }
 }
 
@@ -10744,6 +10806,9 @@ fn a_drawn_loss_release_is_due_on_the_loss_clock_and_never_on_an_impairments() {
 /// window as an outage does, a peer's row that charged it no round leaves the peer spared, and a reconciler that
 /// never ticked fails `complete`, also beside a tick under an actor of no reconciler of the shape, or one of its
 /// own under the other zone's name.
+///
+/// A drawn round's position is the count of the episodes of the rounds before it: for the same fault drawn after a
+/// volume loss, whose round fires three episodes, the window of position 3 reads `reached` 1 and that of position 1, 0.
 #[test]
 fn a_reconciler_fault_reaches_its_named_reconciler_alone() {
     use super::cycles::{Kind as Drawn, Reconciled};
@@ -11013,6 +11078,20 @@ fn a_reconciler_fault_reaches_its_named_reconciler_alone() {
         assert_eq!((read.ticking, read.reached), (3, 1), "{stranger:?}");
         assert!(!read.complete(&shape), "{stranger:?}");
     }
+    let later = [(Drawn::VolumeLoss, 0), (Drawn::ReconcilerOutage, 3)];
+    let positioned = |episode: usize| {
+        let window = Window {
+            episode,
+            ..outage()
+        };
+        let read = Reconciled::of(&log(ticks(), vec![window]), &later, &shape);
+        (read.ticking, read.faults, read.reached)
+    };
+    assert_eq!(
+        [positioned(3), positioned(1)],
+        [(4, 1, 1), (4, 1, 0)],
+        "a fault drawn after a volume loss's three episodes, by a window of position 3 and of position 1"
+    );
 }
 
 /// The rounds and the store windows on cell 3's serving duties that the watch from host round `from` to `now` shares,
@@ -11184,7 +11263,7 @@ fn a_duty_store_fault_excuses_the_view_floor_on(config: &Config) {
         };
         (watch, oracles::untouched(&[watch], &served, 1))
     };
-    // The watch's 300 rounds hold 100 view periods; the window and its recovery take 43 of them, leaving 85 whole
+    // The watch's 300 rounds hold 100 view periods; the window and its recovery take 43 rounds, leaving 85 whole
     // periods less one for the split: 84 views are due under the window and 100 without it.
     // The duties' views are store reads the duty counts attribute to them; each call reads up to `count` of each.
     let mut read = 0;
@@ -11236,14 +11315,26 @@ fn a_duty_store_fault_excuses_the_view_floor_on(config: &Config) {
 }
 
 /// Every drawn-cycles run logs its reconcilers' ticks, a script with no store or control-plane fault included; a run
-/// of another scenario logs them only for such a fault.
+/// of another scenario logs them only for such a fault. `Fleet::faulted` reads false for a restart run and for a
+/// settle run, whose reconciler runs under an empty script, and true for a store-outage run by its store window and
+/// for a control-plane-outage run by its outage, each under the script its scenario gives it.
 #[test]
 fn a_cycles_run_logs_its_reconciler_ticks_with_no_store_fault() {
-    for (config, logs) in [(Config::large(1), true), (Config::six(1), false)] {
+    // Each row: the configuration, whether its script is cleared, and whether the run logs its ticks.
+    let rows = [
+        (Config::large(1), true, true),
+        (Config::six(1), true, false),
+        (Config::settle(1), false, false),
+        (Config::store_outage(1), false, true),
+        (Config::plane_outage(1), false, true),
+    ];
+    for (config, clear, logs) in rows {
         let mut draws = Draws::record(config.root);
         let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
         let mut fleet = seeded.expect("a recorded topology");
-        fleet.faults.episodes.clear();
+        if clear {
+            fleet.faults.episodes.clear();
+        }
         assert_eq!(fleet.faulted(), logs, "{:?}", config.scenario);
     }
 }
@@ -11251,7 +11342,8 @@ fn a_cycles_run_logs_its_reconciler_ticks_with_no_store_fault() {
 /// A served neighbour GET is judged against the watch of the loss that drew it: with two losses watching one cell and
 /// the first released from it, a GET of the first goes unjudged even though the second's watch of the cell is kept,
 /// a GET of the second is judged, and an unserved GET of the first is still judged. A GET with no loss keeps the
-/// cell rule: it goes unjudged only while some loss released the cell and no watch of the cell was kept.
+/// cell rule: it goes unjudged only while some loss released the cell and no watch of the cell was kept. Once the
+/// releases are cleared, the filter judges it under an empty watch list, and every GET of the two losses with it.
 #[test]
 fn a_neighbour_get_is_judged_against_its_own_loss_watch() {
     let config = Config::host_loss(1);
@@ -11296,6 +11388,17 @@ fn a_neighbour_get_is_judged_against_its_own_loss_watch() {
         judged(&fleet, &[]),
         [(Some(1), true), (Some(0), false)],
         "no kept watch of the cell"
+    );
+    fleet.released.clear();
+    assert_eq!(
+        judged(&fleet, &[]),
+        [
+            (Some(0), true),
+            (Some(1), true),
+            (Some(0), false),
+            (None, true)
+        ],
+        "no kept watch of the cell and no loss that released it"
     );
 }
 

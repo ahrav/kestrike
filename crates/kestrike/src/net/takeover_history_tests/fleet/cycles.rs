@@ -1606,8 +1606,16 @@ fn failed_runs(failed: &[String], lines: &[String]) -> String {
 /// The roots of the drawn cycles under a link delay ([`delayed_discovery`]).
 pub(crate) const DELAY_ROOTS: std::ops::RangeInclusive<u64> = 1..=4;
 
+/// The kinds the drawn cycles under a link delay draw from ([`delayed_discovery`]): [`Kinds::DRAWN`] and
+/// [`Kind::LinkDelay`].
+pub(crate) const DELAY_KINDS: Kinds = Kinds::DRAWN.with(Kind::LinkDelay);
+
 /// The roots of the drawn cycles under windows of device errors ([`errored_discovery`]).
 pub(crate) const ERROR_ROOTS: std::ops::RangeInclusive<u64> = 1..=4;
+
+/// The kinds the drawn cycles under windows of device errors draw from ([`errored_discovery`]): [`Kinds::DRAWN`] and
+/// [`Kind::DeviceError`].
+pub(crate) const ERROR_KINDS: Kinds = Kinds::DRAWN.with(Kind::DeviceError);
 
 /// Whether a run's drawn link delays were in force: each of the `delays` drawn rounds of [`Kind::LinkDelay`] held a
 /// delay on some pair of hosts for [`LINK_ROUNDS`] host rounds at least, its own rounds counted apart, and the run sent
@@ -1625,7 +1633,7 @@ pub(crate) fn delayed(delays: usize, delay: &Delay) -> bool {
     }
 }
 
-/// Runs the drawn cycles of `Config::large` with [`Kinds::DRAWN`] and [`Kind::LinkDelay`] on each of `roots`: each
+/// Runs the drawn cycles of `Config::large` with [`DELAY_KINDS`] on each of `roots`: each
 /// run must end with credit pass beside an equal replay, and its drawn link delays must have been in force
 /// ([`delayed`]). Under a link delay the untouched-shards check can read unrun, since the delayed rounds move the
 /// windows its neighbour GETs must fall in, so these runs witness no pass of it; every other fleet check judges them.
@@ -1642,7 +1650,7 @@ pub(crate) fn delayed_discovery(
     let (mut runs, mut delays, mut total) = (0, 0, Delay::default());
     for root in roots {
         let config = Config {
-            drawn: Kinds::DRAWN.with(Kind::LinkDelay),
+            drawn: DELAY_KINDS,
             ..Config::large(root)
         };
         let report = match credited_run(config) {
@@ -1685,7 +1693,7 @@ pub(crate) fn delayed_discovery(
     Ok(lines)
 }
 
-/// Runs the drawn cycles of `Config::large` with [`Kinds::DRAWN`] and [`Kind::DeviceError`] on each of `roots`: each
+/// Runs the drawn cycles of `Config::large` with [`ERROR_KINDS`] on each of `roots`: each
 /// run must end with credit pass beside an equal replay, which holds the witness that each run that drew windows of
 /// device errors failed a device command in one ([`errored`]). The windows move the rounds of the requests the
 /// untouched-shards check needs, so these runs witness no pass of it. Returns one line a run and a closing line with
@@ -1702,7 +1710,7 @@ pub(crate) fn errored_discovery(
     let (mut runs, mut windows, mut commands) = (0, 0, 0);
     for root in roots {
         let config = Config {
-            drawn: Kinds::DRAWN.with(Kind::DeviceError),
+            drawn: ERROR_KINDS,
             ..Config::large(root)
         };
         let report = match credited_run(config) {
