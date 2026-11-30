@@ -12,7 +12,7 @@
 //! The version and layout fields are read before the crc, so a block whose version bytes 8..10 or layout bytes 12..24 were damaged reads as unsupported or foreign, which refuses a cold attach, where damage elsewhere reads as invalid. A damaged version field leaves the crc unmatched, so such a block reads `Unsupported` and never `Foreign`.
 
 use super::super::record::{Crc32c, RunningCrc};
-use super::layout::{ROOT_BLOCKS, UNIT_BYTES, tile};
+use super::layout::{ROOT_BLOCKS, UNIT_BYTES};
 use crate::failover::records::ROOT_UNITS;
 
 pub(crate) const MAGIC: [u8; 8] = *b"IMGCMETA";
@@ -182,7 +182,7 @@ pub(crate) enum Folded {
 }
 
 impl Fold {
-    /// Starts the fold over `first`, the first `layout.unit` bytes of a block, when they have the magic and record a unit above `layout.unit` that is a whole number of `layout.unit` pieces, that [`tile`] admits for the recorded prefix and whose two root blocks fit the root area; `unit` narrows that to one recorded unit.
+    /// `first` must contain the first `layout.unit` bytes of a block and start with `MAGIC`. The recorded unit must be a multiple of `layout.unit` greater than `layout.unit`, and the root area must fit two blocks of that size. If supplied, `unit` must equal the recorded unit.
     pub(crate) fn begin(
         crc: Crc32c,
         layout: Layout,
@@ -194,10 +194,8 @@ impl Fold {
             return None;
         }
         let recorded = u32::from_le_bytes(field(first, UNIT_AT));
-        let units = u64::from_le_bytes(field(first, UNITS_AT));
         let admitted = recorded > layout.unit
             && recorded.is_multiple_of(layout.unit)
-            && tile(units, u64::from(recorded)).is_ok()
             && u64::from(recorded) * ROOT_BLOCKS <= ROOT_UNITS * UNIT_BYTES
             && unit.is_none_or(|unit| unit == recorded);
         if !admitted {
