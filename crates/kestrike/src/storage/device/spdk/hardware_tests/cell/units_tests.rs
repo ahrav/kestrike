@@ -164,13 +164,13 @@ made-run-1-4-99999999999999999999.service loaded active running past u64
 other-4-1.service loaded active running other
 ";
     assert_eq!(
-        live_units(listing, "made-run-1-4-").unwrap(),
+        live_units(listing, "made-run-1-4-"),
         ["made-run-1-4-1", "made-run-1-4-2"]
     );
     let unknown = "made-run-1-4-1.service loaded maintenance dead one\n";
-    assert!(live_units(unknown, "made-run-1-4-").is_err());
+    assert_eq!(live_units(unknown, "made-run-1-4-"), ["made-run-1-4-1"]);
     let short = "made-run-1-4-1.service loaded\n";
-    assert!(live_units(short, "made-run-1-4-").is_err());
+    assert_eq!(live_units(short, "made-run-1-4-"), ["made-run-1-4-1"]);
     assert_eq!(
         list_words("-dash-1-4-"),
         [
