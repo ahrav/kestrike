@@ -12,7 +12,6 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use super::inputs::Inputs;
-use super::state;
 use super::tape::Tape;
 
 pub(crate) const TAPE: &str = "cell-tape";
@@ -40,7 +39,7 @@ pub(crate) fn sha256_of(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-/// Runs `inputs.tools` with `inputs.top` and `words`, and returns its exit code with its standard output, which is published as the state directory's file `name`. A child still running when the clock reaches the limit, or whose output passes `budget` bytes, is killed and reaped.
+/// Runs `inputs.tools` with `inputs.top` and `words`, and returns its exit code with its standard output. A child still running when the clock reaches the limit, or whose output passes `budget` bytes, is killed and reaped.
 pub(crate) fn tool(
     inputs: &Inputs,
     words: &[&OsStr],
@@ -66,13 +65,16 @@ pub(crate) fn tool(
         .open(&staged)
         .map_err(failed)?;
     let ended = stage.try_clone().map_err(failed).and_then(|out| {
-        let mut child = Command::new(&inputs.tools)
+        let quiet = crate::bind::fixture::spawn_quiet();
+        let spawned = Command::new(&inputs.tools)
             .arg(&inputs.top)
             .args(words)
             .stdin(Stdio::null())
             .stdout(out)
-            .spawn()
-            .map_err(|error| format!("{}: {:?}", inputs.tools.display(), error.kind()))?;
+            .spawn();
+        drop(quiet);
+        let mut child =
+            spawned.map_err(|error| format!("{}: {:?}", inputs.tools.display(), error.kind()))?;
         loop {
             let within = (stage.metadata()).is_ok_and(|meta| meta.len() <= budget);
             match child.try_wait() {
@@ -107,7 +109,6 @@ pub(crate) fn tool(
             return Err(over());
         }
         let text = String::from_utf8(bytes).map_err(|_| format!("{name}: not UTF-8"))?;
-        state::publish(&inputs.state, name, text.as_bytes()).map_err(failed)?;
         Ok((code, text))
     });
     let _ = fs::remove_file(&staged);

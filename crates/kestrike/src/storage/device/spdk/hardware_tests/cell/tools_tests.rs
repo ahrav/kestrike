@@ -41,8 +41,7 @@ fn a_tool_that_prints_past_its_budget_is_ended_and_its_output_is_dropped() {
     let gone = !std::path::Path::new(&format!("/proc/{}", child.trim())).exists();
     assert!(gone, "{child}");
     assert_eq!(staged(&scratch), Vec::<String>::new());
-    let kept = std::fs::read_to_string(scratch.path().join("cell-out")).unwrap();
-    assert_eq!(kept, "0123456789");
+    assert!(!scratch.path().join("cell-out").exists());
 }
 
 #[test]

@@ -85,6 +85,8 @@ fn a_stale_mappings_file_is_removed_only_with_both_controllers_on_the_kernel_dri
 
 #[test]
 fn a_reused_binding_needs_its_identity_record_and_a_fresh_bind_writes_one() {
+    // `_quiet` serializes this test with spawns that use `spawn_quiet()`: a child forked while the owner lock is held can retain the lock until exec and block reacquisition.
+    let _quiet = crate::bind::fixture::spawn_quiet();
     let scratch = Scratch::new();
     let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
     let user = owner(dir);
@@ -477,6 +479,7 @@ fn a_run_cut_by_an_unacknowledged_fill_or_at_the_samples_limit_ends_with_exit_1(
 
 #[test]
 fn the_samples_are_published_under_the_owner_lock_with_their_digest() {
+    let _quiet = crate::bind::fixture::spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     let other = OwnerLock::acquire(dir).unwrap();

@@ -260,7 +260,7 @@ fn a_workload_file_gives_its_plan_and_a_malformed_one_is_refused() {
     }
 }
 
-/// The tape step passes the generator its words, publishes its output in the state directory, and refuses a tape of another digest, kind or seed, an exit other than 0 and a generator still running at the limit, leaving no staged file.
+/// The tape step passes the generator its words and refuses a tape of another digest, kind or seed, an exit other than 0 and a generator still running at the limit, leaving no file of its own in the state directory.
 #[test]
 fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     let scratch = Scratch::new();
@@ -276,10 +276,6 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
         inputs.workload.display()
     );
     assert_eq!(words, expected);
-    assert_eq!(
-        state::read(scratch.path(), "cell-tape").unwrap().as_deref(),
-        Some(TAPE)
-    );
 
     let other = "0".repeat(64);
     assert!(taped(&inputs, ("made", &other), ROOM, (&mut clock(), u64::MAX)).is_err());
@@ -312,12 +308,12 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     let child = std::fs::read_to_string(&pid).unwrap();
     let entry = Path::new("/proc").join(child.trim());
     assert!(child.trim().parse::<u32>().is_ok() && !entry.exists());
-    let left: Vec<_> = std::fs::read_dir(scratch.path())
+    let mut left: Vec<_> = std::fs::read_dir(scratch.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.starts_with('.'))
         .collect();
-    assert!(left.is_empty(), "{left:?}");
+    left.sort();
+    assert_eq!(left, ["golden", "pid", "script", "words"]);
 }
 
 #[test]
@@ -412,6 +408,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         samples.display()
     );
     assert_eq!(words, format!("{handed}\n"));
+    assert_eq!(state::read(scratch.path(), "cell-measures").unwrap(), None);
 
     let mut candidate = inputs.clone();
     candidate.class = "candidate".to_owned();
