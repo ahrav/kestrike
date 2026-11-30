@@ -1,15 +1,16 @@
 //! The site reading of a scoped file: its production text, its scanned text, its sites in order, and the
 //! defects that hide a site from the reading, each as a sentence.
 //!
-//! A site is one `Ordering` stronger than `Relaxed`, or one fence call, in the production text that
-//! [`analyzed`] gives, matched outside comments and literals. A fence call is a call of a path, a leading
-//! `::` included, whose last segment holds `fence`, declarations and definitions aside; it spans from the
-//! first character of its path to the end of the call and a `;` directly after it. An `r#` directly
-//! before the fence name, with `::` before it, is part of the name. One of [`KEYWORDS`] that begins the
-//! path with `::` after it is no segment, so the path starts at that `::`. A hook of [`HOOKS`]
-//! mentioned as `S::NAME` is no site while the file holds at least one definition of it with a body and
-//! every such body is empty. An ordering passed directly to a fence call belongs to the fence; an ordering
-//! nested deeper in the fence's arguments is a site of its own.
+//! A site is one `Ordering` stronger than `Relaxed`, or one fence call, among the tokens of the
+//! production text that [`analyzed`] gives. A fence name is an identifier, its `r#` dropped, that holds
+//! `fence`. Before a parenthesis group it is a call, whose path runs back over `::`, names, a turbofish,
+//! a `$` directly before the fence name, a leading `::` and a leading qualified group. When a plain
+//! keyword of [`KEYWORDS`] or `_` precedes a rooted `::`, the path starts at that `::`. The site spans
+//! from the path's first token to the call's closing bracket and a `;` whose token starts at that
+//! bracket's end. The site reader skips `S::NAME` references to a hook in [`HOOKS`] when the file
+//! defines at least one body for the hook and every body contains only doc comments. An ordering
+//! directly in a fence call's group belongs to the fence; an ordering nested deeper in the fence's
+//! arguments is a site of its own.
 //!
 //! [`read`] counts the sites in the part of a test-only element after its first brace block.
 //!
@@ -18,7 +19,7 @@
 //! last argument: an ordering directly in the call's brackets before it is no site and a defect, and an
 //! `S::NAME` mention there is unread. A compare-exchange's success ordering is an `rmw` and its failure
 //! ordering a `load`, and `fetch_update`'s set and fetch orderings are an `rmw` and a `load`, each read
-//! by argument position while no earlier argument holds `<` or `>` outside brackets. The op of a
+//! by argument position. The op of a
 //! strength constant, a `const NAME: Ordering` item, comes from each `S::NAME` mention in the file's
 //! scanned text: the mentions must all sit in atomic calls of one op. A constant with no such mention
 //! takes its op from the pin the caller gives for the file and the constant's name, and is unread
@@ -26,34 +27,25 @@
 //! `Ordering::` path start on one line; otherwise [`read`] counts that path as an ordinary ordering site.
 //!
 //! The production text spells each ordering variant as part of an `Ordering::` path and names each fence
-//! path only in a path call whose callee the reading delimits whole, a macro fragment, or a forwarder
-//! invocation `name!(<type>, std::sync::atomic::fence);`. Each fence site that starts with `$` sits in
-//! the sole arm of a `macro_rules!` definition: `($name:ty, $fence:path) => {..}`. That macro has at least
-//! one production invocation. Each invocation passes `std::sync::atomic::fence` at macro nesting depth
-//! zero, and the invocations follow the definition with only blank text between. Each invoked forwarder
-//! holds a fence site that starts with `$`. A word or a path segment directly before `$fence` joins the
-//! site's path. Only sites that start with `$` trigger the forwarder requirements. The production-text
-//! rules must identify a unique end for each test-only element. Each departure from these rules is a
-//! defect.
-//!
-//! Offsets are byte offsets of the source, which the production and scanned texts share. Each fence
-//! window spans 200 code points of the source before and after a fence name.
-//! Each pattern compiles with Python's classes; [`captures_bounded`] checks Python's `\b` at a match's word
-//! edges, and `fence_path` also matches the fence path before a final newline, as Python's `$` does.
-//! The word class uses the `regex` crate's Unicode tables, which can assign letters and numbers that the
-//! Python interpreter's Unicode tables leave unassigned.
+//! path only in a fence call, a macro fragment, or a forwarder invocation
+//! `name!(<type>, std::sync::atomic::fence);`. Each fence site that starts with `$` sits in the brace
+//! group of a `macro_rules!` definition whose sole arm is `($name:ty, $fence:path) => {..}`. That macro
+//! has at least one production invocation. Each invocation passes `std::sync::atomic::fence` and occurs
+//! outside all other macro groups. The invocations form a contiguous token sequence immediately after
+//! the definition in the same group. Each invoked forwarder holds a fence site that starts with `$`.
+//! Only sites that start with `$` trigger the forwarder requirements. The production-text rules must
+//! identify a unique end for each test-only element. Each departure from these rules is a defect.
 
-use std::collections::BTreeSet;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use regex::{Match, Regex};
+use regex::Regex;
 
-use crate::classes::{Class, SPACE, WORD, bounded_iter, captures_bounded, compiled, is_word};
-use crate::production_text::{analyzed, closing};
-use crate::rust_text::{Lexeme, ahead, back, lexemes};
+use crate::classes::{SPACE, WORD, compiled};
+use crate::production_text::analyzed;
 use crate::rust_tokens::{self, Bracket, Entry, Kind as Token, Refusal, Tokens};
-use crate::text::strip_str;
 
 /// The hooks a strength type defines, which a file mentions as `S::NAME`.
 pub const HOOKS: [&str; 5] = [
@@ -196,36 +188,6 @@ impl Reading {
     }
 }
 
-static FENCE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\$?{WORD}*fence{WORD}*")));
-
-/// A gap between two tokens: a character of [`SPACE`], or U+200E or U+200F, which Rust's lexer also
-/// reads as white space.
-pub(super) const GAP: &str = r"[\s\x1c-\x1f\x{200e}\x{200f}]";
-
-/// The path before a fence name, at the end of a window. [`fence_path`] also tries the window without a
-/// final newline.
-static FENCE_PATH: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(&format!(
-        r"(?:::{GAP}*)?(?:(?:<(?:[^<>]|<[^<>]*>)*>|{WORD}+){GAP}*::{GAP}*)*\$?{WORD}*\z"
-    ))
-});
-
-/// A qualified path's angle group at the start of a text: its `<` and the first `>` outside a nested
-/// group, the one [`FENCE_PATH`] reads.
-static ANGLE_GROUP: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A<(?:[^<>]|<[^<>]*>)*>"));
-
-/// The combining marks, categories `Mn` and `Mc`, which a Rust identifier may hold after its first
-/// character and which [`WORD`] leaves out of a word. A fence path that starts directly behind one,
-/// as `b::` of `a\u{338}b::fence(..)` does, gives a callee the matcher cannot delimit; a mark directly
-/// before the fence name, with no path between, leaves the site at the name.
-static MARK: LazyLock<Class> = LazyLock::new(|| Class::new(r"[\p{Mn}\p{Mc}]"));
-
-/// The first segment of a path and the `::` after it.
-static LEADING: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A({WORD}+){GAP}*::")));
-
-/// `r#` before a fence name, with `::` before it and a [`GAP`] between.
-static RAW_NAME: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"::{GAP}*r#\z")));
-
 /// The strict and reserved keywords of the 2024 edition that are no path segment: all of them but
 /// `crate`, `self`, `super` and `Self` (Rust Reference, Keywords and Paths).
 const KEYWORDS: [&str; 48] = [
@@ -236,38 +198,11 @@ const KEYWORDS: [&str; 48] = [
     "virtual", "yield", "try", "gen",
 ];
 
-static FORWARDER: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(&format!(
-        r"({WORD}+){SPACE}*!{SPACE}*\({SPACE}*[{WORD}:<>]+{SPACE}*,{SPACE}*std{SPACE}*::{SPACE}*sync{SPACE}*::{SPACE}*atomic{SPACE}*::{SPACE}*\z"
-    ))
-});
-
-static ARM: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(&format!(
-        r"\A{SPACE}*\({SPACE}*\${WORD}+{SPACE}*:{SPACE}*ty{SPACE}*,{SPACE}*\$fence{SPACE}*:{SPACE}*path{SPACE}*\){SPACE}*=>{SPACE}*\{{"
-    ))
-});
-
 pub(super) static MACRO: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
         r"(?:macro_rules{SPACE}*!{SPACE}*(?:r#)?{WORD}+|{WORD}+{SPACE}*!){SPACE}*[(\[{{]"
     ))
 });
-
-static MACRO_RULES: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"macro_rules!{SPACE}*(?:r#)?({WORD}+){SPACE}*\{{")));
-
-static INVOCATION: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"({WORD}+){SPACE}*!{SPACE}*[(\[{{]")));
-
-static DEFINED: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"fn{SPACE}+\z")));
-static STRENGTH_PATH: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"S{SPACE}*::{SPACE}*\z")));
-static METHOD_DOT: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\.{SPACE}*\z")));
-static TYPED: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A{SPACE}*:")));
-static CALL: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A{SPACE}*\(")));
-static PASSED: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A{SPACE}*\){SPACE}*;")));
-static ARM_TAIL: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A{SPACE}*;?{SPACE}*\z")));
 
 /// The scanned text of a file, the source whose code points measure its windows, and the production
 /// text, which keeps each literal outside a test-only element. The three share byte offsets.
@@ -339,11 +274,6 @@ pub(super) fn body_open(text: &str, index: usize) -> Option<usize> {
     None
 }
 
-/// `text[start..end]`, or the empty text when `start` lies past `end`.
-fn between(text: &str, start: usize, end: usize) -> &str {
-    text.get(start..end).unwrap_or("")
-}
-
 /// The source's text of `start..end` with each character the scanned text blanks as one space.
 fn spelled(view: View<'_>, start: usize, end: usize) -> String {
     view.source[start..end]
@@ -394,14 +324,26 @@ enum Reach {
     Open,
 }
 
+enum Angle {
+    List(usize),
+    Open,
+    Shift,
+    Sign,
+}
+
 pub(super) struct Members<'t> {
     source: &'t str,
     entries: Vec<(usize, &'t Entry)>,
+    blocks: OnceCell<BTreeSet<usize>>,
 }
 
 impl<'t> Members<'t> {
     pub(super) fn new(source: &'t str, entries: Vec<(usize, &'t Entry)>) -> Self {
-        Members { source, entries }
+        Members {
+            source,
+            entries,
+            blocks: OnceCell::new(),
+        }
     }
 
     pub(super) fn entry(&self, at: usize) -> Option<&'t Entry> {
@@ -444,6 +386,44 @@ impl<'t> Members<'t> {
         self.ident(at).is_some() && !self.keyword(at)
     }
 
+    fn text(&self, at: usize) -> Option<&'t str> {
+        self.entry(at).map(|entry| &self.source[entry.range()])
+    }
+
+    fn bracket(&self, at: usize) -> Option<Bracket> {
+        match self.entry(at)?.kind() {
+            Token::Group { bracket, .. } => Some(*bracket),
+            _ => None,
+        }
+    }
+
+    fn bare(&self, at: usize) -> bool {
+        self.entry(at)
+            .is_some_and(|entry| matches!(entry.kind(), Token::Ident { raw: false }))
+            && self
+                .ident(at)
+                .is_some_and(|name| name == "_" || KEYWORDS.contains(&name))
+    }
+
+    fn opens_after(&self, before: usize) -> bool {
+        let prior = before.checked_sub(1);
+        match self.entry(before).map(Entry::kind) {
+            Some(Token::Lifetime) => prior.is_some_and(|word| self.word(word, "break")),
+            Some(Token::Group {
+                bracket: Bracket::Square,
+                ..
+            }) => prior.is_some_and(|pound| self.sign(pound) == Some("#")),
+            Some(Token::Group {
+                bracket: Bracket::Brace,
+                ..
+            }) => self
+                .blocks
+                .get_or_init(|| self.statement_ends())
+                .contains(&before),
+            _ => false,
+        }
+    }
+
     fn word(&self, at: usize, word: &str) -> bool {
         self.keyword(at) && self.ident(at) == Some(word)
     }
@@ -463,7 +443,7 @@ impl<'t> Members<'t> {
             Some(">") => !closed,
             Some("::" | "?" | "#" | "$") => false,
             Some(_) => true,
-            None => self.keyword(before),
+            None => self.keyword(before) || self.opens_after(before),
         }
     }
 
@@ -550,30 +530,49 @@ impl<'t> Members<'t> {
     }
 
     pub(super) fn split(&self) -> (Vec<Range<usize>>, Option<usize>) {
+        let (arguments, open, _) = self.walk();
+        (arguments, open)
+    }
+
+    fn angle(&self, at: usize, closed: bool) -> Angle {
+        if self.touches(at, "=") {
+            return Angle::Sign;
+        }
+        let bound = at
+            .checked_sub(1)
+            .is_some_and(|before| self.sign(before) == Some("::"))
+            || self.behind_as(at);
+        if bound || self.operand_start(at, closed) {
+            match self.reach(at) {
+                Reach::Closed(close) if bound || self.sign(close + 1) == Some("::") => {
+                    Angle::List(close)
+                }
+                Reach::Open if bound => Angle::Open,
+                _ => Angle::Sign,
+            }
+        } else if self.touches(at, "<") {
+            Angle::Shift
+        } else {
+            Angle::Sign
+        }
+    }
+
+    fn walk(&self) -> (Vec<Range<usize>>, Option<usize>, Vec<(usize, usize)>) {
         let (mut arguments, mut open, mut start) = (Vec::new(), None, 0);
-        let (mut at, mut closed) = (0, false);
+        let (mut at, mut closed, mut lists) = (0, false, Vec::new());
         while at < self.entries.len() {
             match self.sign(at) {
-                Some("<") if self.touches(at, "=") => {}
-                Some("<") => {
-                    let bound = at
-                        .checked_sub(1)
-                        .is_some_and(|before| self.sign(before) == Some("::"))
-                        || self.behind_as(at);
-                    if bound || self.operand_start(at, closed) {
-                        match self.reach(at) {
-                            Reach::Closed(close) if bound || self.sign(close + 1) == Some("::") => {
-                                at = close + 1;
-                                closed = true;
-                                continue;
-                            }
-                            Reach::Open if bound => open = Some(at),
-                            _ => {}
-                        }
-                    } else if self.touches(at, "<") {
-                        at += 1;
+                Some("<") => match self.angle(at, closed) {
+                    Angle::List(close) => {
+                        lists.push((at, close));
+                        at = close + 1;
+                        closed = true;
+                        continue;
                     }
-                }
+                    Angle::Open => open = Some(at),
+                    Angle::Shift => at += 1,
+                    Angle::Sign => {}
+                },
                 Some("|") if self.operand_start(at, closed) => {
                     if let Some(close) =
                         (at + 1..self.entries.len()).find(|&here| self.sign(here) == Some("|"))
@@ -592,7 +591,91 @@ impl<'t> Members<'t> {
             at += 1;
         }
         arguments.push(start..self.entries.len());
-        (arguments, open)
+        (arguments, open, lists)
+    }
+
+    fn statement_ends(&self) -> BTreeSet<usize> {
+        let mut ends = BTreeSet::new();
+        let mut at = 0;
+        while at < self.len() {
+            at = self.statement(at, &mut ends).max(at + 1);
+        }
+        ends
+    }
+
+    fn statement(&self, mut at: usize, ends: &mut BTreeSet<usize>) -> usize {
+        loop {
+            let inner = usize::from(self.sign(at + 1) == Some("!"));
+            if self.sign(at) == Some("#") && self.bracket(at + 1 + inner) == Some(Bracket::Square) {
+                at += 2 + inner;
+            } else if matches!(self.entry(at).map(Entry::kind), Some(Token::Lifetime))
+                && self.sign(at + 1) == Some(":")
+            {
+                at += 2;
+            } else {
+                break;
+            }
+        }
+        while ["pub", "unsafe", "async", "extern", "const", "move"]
+            .iter()
+            .any(|word| self.word(at, word))
+        {
+            at += 1;
+            let literal = matches!(self.entry(at).map(Entry::kind), Some(Token::Literal { .. }));
+            if literal || self.bracket(at) == Some(Bracket::Parenthesis) {
+                at += 1;
+            }
+        }
+        let brace = |from: usize| {
+            (from..self.len()).find(|&place| self.bracket(place) == Some(Bracket::Brace))
+        };
+        let end = if self.bracket(at) == Some(Bracket::Brace) {
+            Some(at)
+        } else if ["if", "match", "while", "for", "loop"]
+            .iter()
+            .any(|word| self.word(at, word))
+        {
+            let mut end = brace(at + 1);
+            while let Some(last) = end.filter(|&last| self.word(last + 1, "else")) {
+                end = if self.word(last + 2, "if") {
+                    brace(last + 3)
+                } else {
+                    brace(last + 2).filter(|&block| block == last + 2)
+                };
+            }
+            end
+        } else if ["fn", "impl", "trait", "mod", "struct", "enum"]
+            .iter()
+            .any(|word| self.word(at, word))
+            || self.text(at) == Some("macro_rules")
+        {
+            let mut depth = 0_usize;
+            let item = (at + 1..self.len()).find(|&place| {
+                match self.sign(place) {
+                    Some("<") => depth += 1,
+                    Some(">") => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                depth == 0
+                    && (self.sign(place) == Some(";")
+                        || self.bracket(place) == Some(Bracket::Brace))
+            });
+            match item {
+                Some(place) if self.sign(place) == Some(";") => return place + 1,
+                found => found,
+            }
+        } else {
+            None
+        };
+        match end {
+            Some(end) => {
+                ends.insert(end);
+                end + 1
+            }
+            None => (at..self.len())
+                .find(|&place| self.sign(place) == Some(";"))
+                .map_or(self.len(), |semicolon| semicolon + 1),
+        }
     }
 }
 
@@ -651,6 +734,20 @@ impl<'t> Table<'t> {
             .filter(|&(index, _)| self.read(index))
             .collect();
         Members::new(self.source, entries)
+    }
+
+    fn body(&self, index: usize) -> Option<usize> {
+        let members = self.members(self.entry(index)?.group());
+        let at = members.position(index)?;
+        if !members.word(at.checked_sub(1)?, "fn") {
+            return None;
+        }
+        let end = (at + 1..members.len()).find(|&place| {
+            members.bracket(place) == Some(Bracket::Brace) || members.sign(place) == Some(";")
+        })?;
+        (members.bracket(end) == Some(Bracket::Brace))
+            .then(|| members.index(end))
+            .flatten()
     }
 
     fn opened(&self, group: Option<usize>) -> Option<usize> {
@@ -784,286 +881,304 @@ pub(super) fn is_rust_space(c: char) -> bool {
     )
 }
 
-/// Whether an operand may start at `at`. Past white space, `at` stands at the start of the text, after
-/// one of `=!&|^+-*/%<>([{,;.`, or after a word of [`KEYWORDS`] other than `true` and `false`. An `r#`
-/// prefix makes the word an identifier. A string or char literal of the production text, which the
-/// scanned text blanks, and a postfix `.await` each end an operand, so none starts after them.
-fn operand_start(view: View<'_>, at: usize) -> bool {
-    let prior = view.scanned[..at].trim_end_matches(is_rust_space);
-    let literal = lexemes(&view.production[prior.len()..at])
-        .iter()
-        .any(|(kind, ..)| matches!(kind, Lexeme::String | Lexeme::Char));
-    if literal {
-        return false;
-    }
-    match prior.chars().next_back() {
-        None => true,
-        Some(c) if is_word(c) => {
-            let word = prior.trim_end_matches(is_word);
-            let name = &prior[word.len()..];
-            let awaited = name == "await" && word.trim_end_matches(is_rust_space).ends_with('.');
-            !matches!(name, "true" | "false")
-                && KEYWORDS.contains(&name)
-                && !word.ends_with("r#")
-                && !awaited
-        }
-        Some(c) => "=!&|^+-*/%<>([{,;.".contains(c),
-    }
-}
-
-/// The hooks of [`HOOKS`] that `scanned` defines with at least one body, each body empty.
-fn empty_hooks(scanned: &str) -> Vec<&'static str> {
-    let last = back(scanned, scanned.len(), 1);
-    HOOKS
-        .into_iter()
-        .filter(|name| {
-            let definition = compiled(&format!(r"fn{SPACE}+{name}"));
-            let bodies: Vec<&str> = bounded_iter(&definition, scanned)
-                .filter_map(|found| {
-                    let brace = body_open(scanned, found.get_match().end())?;
-                    let close = closing(scanned, brace).map_or(last, |end| end - 1);
-                    Some(between(scanned, brace + 1, close))
-                })
-                .collect();
-            !bodies.is_empty() && bodies.iter().all(|body| strip_str(body).is_empty())
-        })
-        .collect()
-}
-
-/// The span of the fence path at the end of `scanned[window..end]`, as Python's `search` finds it with a `$` that
-/// matches at the end and before a final newline: the leftmost start, and at one start the match that
-/// runs to the end. White space alone, a line break included, may separate a leading word from a rooted
-/// path such as `::std::...`; where that word is one of [`KEYWORDS`], the path
-/// starts at the `::` after it: `return ::std::sync::atomic::fence(..)` gives a site that starts at
-/// `::std`. A path that ends before a final newline is counted back from the fence name by its length: a
-/// callee `<W>::x` on the line above `fence(` gives a site that starts at `W>` and a prefix that ends
-/// with `<`. A word with `r#` directly before it in `scanned` is a raw identifier and stays a segment, as
-/// does a macro variable whose name follows `$` with optional Rust white space between, and the tail of a
-/// longer word that the window opens inside. The
-/// scanner treats a word immediately following `'` or `'r#` as a label name and cuts it from the path.
-/// A leading angle group whose `<` follows a finished operand, where [`operand_start`] gives false, whose
-/// closing `>` is that of `=>` or `->`, or that holds `{`, `}` or `;` at its own depth as
-/// [`holds_block_edge`] reads it, reads as a comparison or a shift and is cut the same way, and the path
-/// starts at the rooted `::` behind it: `if a < b && n > ::std::sync::atomic::fence(..) {` and
-/// `if a < b { match m { X => ::std::sync::atomic::fence(..) } }` each give a site that starts at `::std`.
-/// The group of `<[u8; 1] as Gate>::fence()` and of `<Wrap<{ 1 }> as Gate>::fence()` is a qualified
-/// path's and stays the path's first segment.
-fn fence_path(view: View<'_>, window: usize, end: usize) -> (usize, usize) {
-    let scanned = view.scanned;
-    let before = &scanned[window..end];
-    let span = |found: regex::Match<'_>| (found.start(), found.end());
-    let full = FENCE_PATH
-        .find(before)
-        .map_or((before.len(), before.len()), span);
-    let short = before
-        .strip_suffix('\n')
-        .and_then(|rest| FENCE_PATH.find(rest))
-        .map(span);
-    let (start, end) = match short {
-        Some(short) if short.0 < full.0 => short,
-        _ => full,
-    };
-    let path = &before[start..end];
-    let comparison = ANGLE_GROUP.find(path).filter(|group| {
-        let group = group.as_str();
-        !operand_start(view, window + start)
-            || group.ends_with("=>")
-            || group.ends_with("->")
-            || holds_block_edge(group)
-    });
-    if let Some(group) = comparison {
-        let rooted = path[group.end()..].find("::").unwrap_or(0);
-        return (start + group.end() + rooted, end);
-    }
-    let keyword = LEADING.captures(&before[start..end]).filter(|found| {
-        let prior = &scanned[..window + start];
-        let word = found.get(1).expect("LEADING has group 1").as_str();
-        prior.ends_with('\'')
-            || prior.ends_with("'r#")
-            || (word == "_" || KEYWORDS.contains(&word))
-                && !prior.ends_with("r#")
-                && !after_dollar(prior)
-                && !prior.chars().next_back().is_some_and(is_word)
-    });
-    match keyword {
-        Some(found) => (start + found.get_match().end() - "::".len(), end),
-        None => (start, end),
-    }
-}
-
-/// Whether `group`, an angle group from its `<` to its `>`, holds `{`, `}` or `;` at its own depth:
-/// outside `(..)`, `[..]` and a nested `<..>`.
-fn holds_block_edge(group: &str) -> bool {
-    let (mut depth, mut angles) = (0_usize, 0_usize);
-    group.chars().any(|c| {
-        match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth = depth.saturating_sub(1),
-            '<' => angles += 1,
-            '>' => angles = angles.saturating_sub(1),
-            '{' | '}' | ';' => return depth == 0 && angles == 1,
-            _ => {}
-        }
-        false
-    })
-}
-
-/// Whether a `$` stands before the word that starts at the end of `text`, with white space alone
-/// between.
-fn after_dollar(text: &str) -> bool {
-    text.trim_end_matches(is_rust_space).ends_with('$')
-}
-
-/// Whether Python's `\w$` finds a match in `text`: its last character, or the one before a final newline,
-/// is a word character. A qualified call `<W>::f()` at the start of a line, after a line that ends in a
-/// word, therefore has a callee the matcher cannot delimit.
-fn ends_in_word(text: &str) -> bool {
-    let mut last = text.chars().rev();
-    match last.next() {
-        Some('\n') => last.next().is_some_and(is_word),
-        found => found.is_some_and(is_word),
-    }
-}
-
-/// The fence calls of a scanned text, each fence name the reading counts outside a delimited path call,
-/// and the macro each forwarder invocation that passes `std::sync::atomic::fence` invokes.
 struct Fences {
     found: Vec<Site>,
     stray: Vec<(usize, &'static str)>,
     forwards: Vec<String>,
 }
 
-fn fence_calls(view: View<'_>) -> Fences {
-    let View {
-        source, scanned, ..
-    } = view;
+/// A group's read entries, and the open position of each angle list [`Members::walk`] closes there,
+/// keyed by the position of the list's `>`.
+type Walked<'t> = (Members<'t>, BTreeMap<usize, usize>);
+
+fn fence_calls(table: Table<'_>) -> Fences {
     let mut fences = Fences {
         found: Vec::new(),
         stray: Vec::new(),
         forwards: Vec::new(),
     };
-    let empty = empty_hooks(scanned);
-    for found in bounded_iter(&FENCE, scanned) {
-        let name = found.get_match();
-        let (start, end) = (name.start(), name.end());
-        let window = back(source, start, 200);
-        let before = &scanned[window..start];
-        let after = &scanned[end..ahead(source, end, 200)];
-        if captures_bounded(&DEFINED, before, 0).is_some()
-            || (name.as_str().starts_with('$') && TYPED.is_match(after))
-        {
+    let empty = empty_hooks(table);
+    let mut walked: BTreeMap<Option<usize>, Walked<'_>> = BTreeMap::new();
+    for index in 0..table.len() {
+        let (Some(entry), Some(name)) = (table.entry(index), table.ident(index)) else {
+            continue;
+        };
+        if !name.contains("fence") || !table.read(index) {
             continue;
         }
-        if empty.contains(&name.as_str()) && captures_bounded(&STRENGTH_PATH, before, 0).is_some() {
+        let (members, closes) = walked.entry(entry.group()).or_insert_with(|| {
+            let members = table.members(entry.group());
+            let closes = members
+                .walk()
+                .2
+                .into_iter()
+                .map(|(open, close)| (close, open));
+            (members, closes.collect())
+        });
+        let Some(at) = members.position(index) else {
+            continue;
+        };
+        let behind =
+            |sign: &str| at.checked_sub(1).and_then(|before| members.sign(before)) == Some(sign);
+        let defined = at
+            .checked_sub(1)
+            .is_some_and(|before| members.word(before, "fn"));
+        let fragment = behind("$") && members.sign(at + 1) == Some(":");
+        let hook = empty.contains(&name)
+            && behind("::")
+            && at.checked_sub(2).and_then(|path| members.ident(path)) == Some("S");
+        if defined || fragment || hook {
             continue;
         }
-        let Some(call) = CALL.find(after) else {
-            let forwarder = captures_bounded(&FORWARDER, before, 0);
-            match forwarder {
-                Some(forwarder) if name.as_str() == "fence" && PASSED.is_match(after) => {
-                    let macro_name = forwarder.get(1).expect("FORWARDER has group 1");
-                    fences.forwards.push(macro_name.as_str().to_owned());
-                }
-                _ => fences
+        let offset = entry.range().start;
+        let call = members.entry(at + 1).and_then(|group| match group.kind() {
+            Token::Group {
+                bracket: Bracket::Parenthesis,
+                open,
+                close,
+            } => Some((*open, *close)),
+            _ => None,
+        });
+        let Some((open, close)) = call else {
+            match forwarded(table, index, name) {
+                Some(invoked) => fences.forwards.push(invoked.to_owned()),
+                None => fences
                     .stray
-                    .push((start, "a fence path named outside a call")),
+                    .push((offset, "a fence path named outside a call")),
             }
             continue;
         };
-        let path_end = RAW_NAME
-            .find(before)
-            .map_or(start, |raw| window + raw.start() + "::".len());
-        let (path_start, path_stop) = fence_path(view, window, path_end);
-        let path_points = source[window + path_start..window + path_stop]
-            .chars()
-            .count();
-        let site_start = back(source, path_end, path_points);
-        let prefix = &scanned[window..site_start];
-        if METHOD_DOT.is_match(prefix) {
-            fences.stray.push((start, "a fence called as a method"));
+        let start = path_start(members, closes, at);
+        if start.checked_sub(1).and_then(|before| members.sign(before)) == Some(".") {
+            fences.stray.push((offset, "a fence called as a method"));
             continue;
         }
-        let variable = after_dollar(&scanned[..site_start]);
-        let last = prefix.chars().next_back();
-        if variable
-            || matches!(last, Some('>' | ':'))
-            || (path_points > 0 && last.is_some_and(|c| MARK.contains(c)))
-            || ends_in_word(prefix)
-        {
+        if undelimited(members, start) {
             fences
                 .stray
-                .push((start, "a fence callee the matcher cannot delimit"));
+                .push((offset, "a fence callee the matcher cannot delimit"));
             continue;
         }
-        let open = end + call.end() - 1;
-        let close = call_end(scanned, open);
-        let semicolon = usize::from(scanned.as_bytes().get(close) == Some(&b';'));
+        let semicolon = members.sign(at + 2) == Some(";")
+            && members
+                .entry(at + 2)
+                .is_some_and(|after| after.range().start == close + 1);
         fences.found.push(Site {
-            start: site_start,
-            end: close + semicolon,
+            start: members
+                .entry(start)
+                .map_or(offset, |first| first.range().start),
+            end: close + 1 + usize::from(semicolon),
             kind: Kind::Fence { open },
         });
     }
     fences
 }
 
-/// The defects of the tie between each `$fence` call, the `macro_rules!` whose body holds it, and that
-/// macro's production invocations: each passes `std::sync::atomic::fence`, none lies among another macro's
-/// tokens, the body is one arm `($name:ty, $fence:path) => {..}`, and the invocations follow the definition
-/// with blank text alone between.
-fn forwarder_defects(scanned: &str, fences: &Fences) -> Vec<String> {
-    let spans: Vec<(String, usize, usize)> = bounded_iter(&MACRO_RULES, scanned)
-        .map(|found| {
-            let open = found.get_match().end() - 1;
-            let name = found.get(1).expect("MACRO_RULES has group 1").as_str();
-            (
-                name.to_owned(),
-                open,
-                closing(scanned, open).unwrap_or(scanned.len()),
-            )
-        })
-        .collect();
-    let (mut owners, mut defects) = (BTreeSet::new(), Vec::new());
-    for site in &fences.found {
-        if scanned.as_bytes()[site.start] != b'$' {
+fn path_start(members: &Members<'_>, closes: &BTreeMap<usize, usize>, at: usize) -> usize {
+    let mut start = at;
+    if at.checked_sub(1).and_then(|before| members.sign(before)) == Some("$") {
+        start = at - 1;
+    }
+    while let Some(colons) = start
+        .checked_sub(1)
+        .filter(|&colons| members.sign(colons) == Some("::"))
+    {
+        let Some(before) = colons.checked_sub(1) else {
+            return colons;
+        };
+        if members.ident(before).is_some() && !members.bare(before) {
+            start = before;
             continue;
         }
-        match spans
-            .iter()
-            .find(|&&(_, low, high)| low < site.start && site.start < high)
-        {
+        let list = (members.sign(before) == Some(">"))
+            .then(|| closes.get(&before))
+            .flatten();
+        match (list, list.and_then(|&open| open.checked_sub(1))) {
+            (Some(&open), Some(prior)) if members.sign(prior) == Some("::") => start = open,
+            (Some(_), Some(prior)) if members.name(prior) => start = prior,
+            (Some(&open), _) => return open,
+            (None, _) => return colons,
+        }
+    }
+    start
+}
+
+fn undelimited(members: &Members<'_>, start: usize) -> bool {
+    let Some(before) = start.checked_sub(1) else {
+        return false;
+    };
+    let dollar = |at: usize| members.sign(at) == Some("$");
+    let keyword = members.bare(before);
+    dollar(before)
+        || (keyword
+            && members.sign(start) == Some("::")
+            && before.checked_sub(1).is_some_and(dollar))
+        || (members.ident(before).is_some() && !keyword)
+}
+
+fn forwarded<'t>(table: Table<'t>, index: usize, name: &str) -> Option<&'t str> {
+    let holder = table.entry(index)?.group()?;
+    let parenthesized = matches!(
+        table.entry(holder)?.kind(),
+        Token::Group {
+            bracket: Bracket::Parenthesis,
+            ..
+        }
+    );
+    let members = table.members(Some(holder));
+    let at = members.position(index)?;
+    let tail = ["std", "::", "sync", "::", "atomic", "::"];
+    let comma = at.checked_sub(tail.len() + 1)?;
+    let spelled =
+        (0..tail.len()).all(|offset| members.text(comma + 1 + offset) == Some(tail[offset]));
+    let typed = (0..comma).all(|place| {
+        members.ident(place).is_some()
+            || matches!(members.sign(place), Some("::" | ":" | "<" | ">"))
+    });
+    let passed = name == "fence"
+        && parenthesized
+        && at + 1 == members.len()
+        && comma > 0
+        && members.sign(comma) == Some(",")
+        && spelled
+        && typed;
+    let around = table.members(table.entry(holder)?.group());
+    let place = around.position(holder)?;
+    let invoked =
+        around.sign(place.checked_sub(1)?) == Some("!") && around.sign(place + 1) == Some(";");
+    (passed && invoked)
+        .then(|| around.ident(place.checked_sub(2)?))
+        .flatten()
+}
+
+fn empty_hooks(table: Table<'_>) -> Vec<&'static str> {
+    HOOKS
+        .into_iter()
+        .filter(|&hook| {
+            let bodies: Vec<bool> = (0..table.len())
+                .filter(|&index| table.read(index) && table.ident(index) == Some(hook))
+                .filter_map(|index| table.body(index))
+                .map(|body| {
+                    let inner = table.members(Some(body));
+                    (0..inner.len()).all(|at| {
+                        matches!(inner.entry(at).map(Entry::kind), Some(Token::DocComment))
+                    })
+                })
+                .collect();
+            !bodies.is_empty() && bodies.into_iter().all(|empty| empty)
+        })
+        .collect()
+}
+
+struct Macro<'t> {
+    name: &'t str,
+    group: usize,
+    holder: Option<usize>,
+    place: usize,
+    next: usize,
+}
+
+/// `macros` returns brace-delimited `macro_rules!` definitions, invocations, and the group indices of
+/// all matched definitions and invocations.
+fn macros(table: Table<'_>) -> (Vec<Macro<'_>>, Vec<Macro<'_>>, BTreeSet<usize>) {
+    let (mut definitions, mut invocations, mut groups) = (Vec::new(), Vec::new(), BTreeSet::new());
+    let mut seen = BTreeSet::new();
+    for index in 0..table.len() {
+        let Some(holder) = table.entry(index).map(Entry::group) else {
+            continue;
+        };
+        if !seen.insert(holder) {
+            continue;
+        }
+        let members = table.members(holder);
+        for place in 0..members.len() {
+            let group = |at: usize| match members.entry(at).map(Entry::kind) {
+                Some(Token::Group { bracket, .. }) => Some((*bracket, members.index(at)?)),
+                _ => None,
+            };
+            let bang = members.sign(place + 1) == Some("!");
+            let defined = (members.text(place) == Some("macro_rules") && bang)
+                .then(|| Some((members.ident(place + 2)?, group(place + 3)?)))
+                .flatten();
+            if let Some((name, (bracket, inner))) = defined {
+                groups.insert(inner);
+                if bracket == Bracket::Brace {
+                    definitions.push(Macro {
+                        name,
+                        group: inner,
+                        holder,
+                        place,
+                        next: place + 4,
+                    });
+                }
+                continue;
+            }
+            let invoked = bang
+                .then(|| Some((members.ident(place)?, group(place + 2)?)))
+                .flatten();
+            if let Some((name, (_, inner))) = invoked {
+                groups.insert(inner);
+                let after = place + 3;
+                invocations.push(Macro {
+                    name,
+                    group: inner,
+                    holder,
+                    place,
+                    next: after + usize::from(members.sign(after) == Some(";")),
+                });
+            }
+        }
+    }
+    definitions.sort_by_key(|definition| definition.group);
+    invocations.sort_by_key(|invocation| invocation.group);
+    (definitions, invocations, groups)
+}
+
+fn forwarder_defects(table: Table<'_>, fences: &Fences) -> Vec<String> {
+    let (definitions, invocations, groups) = macros(table);
+    let (mut owners, mut defects) = (BTreeSet::new(), Vec::new());
+    for site in &fences.found {
+        if table.source.as_bytes()[site.start] != b'$' {
+            continue;
+        }
+        let owner = definitions.iter().find(|definition| {
+            table.entry(definition.group).is_some_and(|group| {
+                group.range().start < site.start && site.start < group.range().end - 1
+            })
+        });
+        match owner {
             Some(owner) => {
-                owners.insert(owner.clone());
+                owners.insert((owner.name, owner.group, owner.holder, owner.next));
             }
             None => defects.push(format!(
                 "line {}: a $fence call lies in no macro_rules! body",
-                line_of(scanned, site.start)
+                line_of(table.source, site.start)
             )),
         }
     }
-    let owned: BTreeSet<&str> = owners.iter().map(|(name, _, _)| name.as_str()).collect();
+    let owned: BTreeSet<&str> = owners.iter().map(|&(name, ..)| name).collect();
     let passed: BTreeSet<&str> = fences.forwards.iter().map(String::as_str).collect();
     for name in passed.difference(&owned) {
         defects.push(format!(
             "{name}! receives std::sync::atomic::fence and holds no $fence call"
         ));
     }
-    let groups: Vec<(usize, usize)> = bounded_iter(&MACRO, scanned)
-        .map(|found| {
-            let open = found.get_match().end() - 1;
-            (open, call_end(scanned, open))
-        })
-        .collect();
-    for (name, low, high) in &owners {
-        let invoked: Vec<(usize, usize)> = named(&INVOCATION, scanned, name, |group| group.end())
-            .into_iter()
-            .map(|whole| (whole.start(), whole.end() - 1))
+    for &(name, group, holder, next) in &owners {
+        let invoked: Vec<&Macro<'_>> = invocations
+            .iter()
+            .filter(|invocation| invocation.name == name)
             .collect();
-        if invoked.iter().any(|&(offset, _)| {
-            groups
-                .iter()
-                .any(|&(first, last)| first < offset && offset < last)
-        }) {
+        let nested = |invocation: &&Macro<'_>| {
+            let mut around = invocation.holder;
+            while let Some(outer) = around {
+                if groups.contains(&outer) {
+                    return true;
+                }
+                around = table.entry(outer).and_then(Entry::group);
+            }
+            false
+        };
+        if invoked.iter().any(nested) {
             defects.push(format!(
                 "{name}! is invoked among another macro's tokens, which the matcher cannot expand"
             ));
@@ -1080,18 +1195,11 @@ fn forwarder_defects(scanned: &str, fences: &Fences) -> Vec<String> {
                 invoked.len()
             ));
         }
-        let mut cursor = ARM.find(&scanned[low + 1..]).and_then(|arm| {
-            let arm_open = low + 1 + arm.end() - 1;
-            let after_arm = closing(scanned, arm_open).unwrap_or(*low);
-            let tail = between(scanned, after_arm, back(scanned, *high, 1));
-            ARM_TAIL.is_match(tail).then_some(*high)
-        });
-        for &(offset, open) in &invoked {
-            if let Some(at) = cursor {
-                let end = call_end(scanned, open);
-                cursor = (offset >= at && strip_str(&scanned[at..offset]).is_empty())
-                    .then(|| end + usize::from(scanned.as_bytes().get(end) == Some(&b';')));
-            }
+        let mut cursor = one_arm(table, group).then_some(next);
+        for invocation in &invoked {
+            cursor = cursor
+                .filter(|&at| invocation.holder == holder && invocation.place == at)
+                .map(|_| invocation.next);
         }
         if cursor.is_none() {
             defects.push(format!(
@@ -1103,26 +1211,35 @@ fn forwarder_defects(scanned: &str, fences: &Fences) -> Vec<String> {
     defects
 }
 
-fn named<'h>(
-    regex: &Regex,
-    text: &'h str,
-    name: &str,
-    resume: fn(Match<'h>) -> usize,
-) -> Vec<Match<'h>> {
-    let (mut found, mut at) = (Vec::new(), 0);
-    while let Some(candidate) = captures_bounded(regex, text, at) {
-        let (whole, group) = (
-            candidate.get_match(),
-            candidate.get(1).expect("the pattern has group 1"),
-        );
-        if group.as_str() == name {
-            found.push(whole);
-            at = whole.end();
-        } else {
-            at = resume(group);
-        }
-    }
-    found
+fn one_arm(table: Table<'_>, group: usize) -> bool {
+    let arm = table.members(Some(group));
+    let bracket = |at: usize| match arm.entry(at).map(Entry::kind) {
+        Some(Token::Group { bracket, .. }) => Some(*bracket),
+        _ => None,
+    };
+    let matcher = table.members(arm.index(0));
+    let spelled = [
+        Some("$"),
+        None,
+        Some(":"),
+        Some("ty"),
+        Some(","),
+        Some("$"),
+        Some("fence"),
+        Some(":"),
+        Some("path"),
+    ];
+    let named = matcher.len() == spelled.len()
+        && matcher.ident(1).is_some()
+        && spelled
+            .iter()
+            .enumerate()
+            .all(|(at, text)| text.is_none() || matcher.text(at) == *text);
+    named
+        && bracket(0) == Some(Bracket::Parenthesis)
+        && arm.sign(1) == Some("=>")
+        && bracket(2) == Some(Bracket::Brace)
+        && (arm.len() == 3 || (arm.len() == 4 && arm.sign(3) == Some(";")))
 }
 
 /// An ordering that stands before the last argument of a call of a [`single_ordering`] method: its
@@ -1273,7 +1390,7 @@ pub fn read(path: &str, text: &str, pins: &[Pin]) -> Reading {
             line_of(text, offset)
         )
     }));
-    let fences = fence_calls(view);
+    let fences = fence_calls(table);
     defects.extend(fences.stray.iter().map(|&(offset, why)| {
         format!(
             "{path}:{}: {why} hides the sites it names from the matcher",
@@ -1281,7 +1398,7 @@ pub fn read(path: &str, text: &str, pins: &[Pin]) -> Reading {
         )
     }));
     defects.extend(
-        forwarder_defects(scanned, &fences)
+        forwarder_defects(table, &fences)
             .into_iter()
             .map(|defect| format!("{path}: {defect}")),
     );

@@ -21,28 +21,45 @@ compiler's lexer yields them, outside comments, literals and test-only
 elements: an ordering is `Ordering`, `::` and a variant, each name compared
 with its `r#` dropped, and its call is the parenthesis group that directly
 holds it, its method the identifier behind a `.` before the group. Fence
-calls are matched outside comments and literals. A
-fence call is a call of a path, a leading `::` included, whose last
-segment holds `fence`, declarations and definitions
-aside. An `r#` directly before the fence name, with `::` before it, is
-part of the name. A strict or reserved keyword other than `crate`,
-`self`, `super` and `Self` that begins the path and has `::` after it is
-no segment, so the call starts at that `::`. A hook of `HOOKS` mentioned as `S::NAME` is excluded by name while
-the file holds at least one definition of it with a body and every such
-body is empty; the rule reads only that file. An ordering passed directly
-to a fence call belongs to the fence; an ordering nested deeper in the
-fence's arguments is a site of its own. A scoped file's production text
-spells each ordering variant as part of an `Ordering::` path and names
-each fence path only in a path call whose callee the matcher delimits
-whole, a macro fragment, or a forwarder invocation
-`name!(<type>, std::sync::atomic::fence);`. Each `$fence` call sits in
-the body of a `macro_rules!` that is one arm
-`($name:ty, $fence:path) => {..}`. That macro's production invocations, at
-least one, all pass `std::sync::atomic::fence`, lie among no other macro's
-tokens and follow the definition with only blank text between, so each
-invocation expands that arm; no other macro receives the std fence. This
-binds each forwarder's source text to the std fence; the type argument
-stays free.
+calls are read from the same tokens. A fence name is an identifier whose
+name, its `r#` dropped, holds `fence`; a lifetime or a label is none. A
+fence name behind `fn` is a definition, one behind `$` and before `:` a
+matcher's fragment, and a hook of `HOOKS` behind `S::` is no site while
+the file defines that hook with at least one body and every such body
+holds no token but doc comments; a definition is `fn`, the name and the
+first brace group behind it among one group's tokens, before a `;`. A
+fence name before a parenthesis group is a call. Its path runs back over
+`::`, names, raw ones included, a turbofish, a `$` directly before the
+fence name, a leading `::` and a leading qualified group `<..>`. A
+strict or reserved keyword other than `crate`, `self`, `super` and
+`Self`, or `_`, written without `r#` before a rooted `::` is no
+segment, so the call starts at that `::`. A leading `<` opens a qualified
+group where the angle rules below read a qualified path: where an operand
+may start, which also holds behind a label that follows `break`, behind
+an outer attribute and behind a brace group that ends a statement (a
+block, the last block of an `if`, `match`, `while`, `for` or `loop`,
+or an item's body, at a statement's start), and where its `>` has `::`
+behind it. Any other leading angle group is a comparison or a shift, and
+the path starts at the rooted `::` behind it. The site spans from the
+path's first token to the call's closing bracket and a `;` whose token
+starts where that bracket ends. A `.` before the path makes a fence
+called as a method; a `$` directly before the path or before its leading
+keyword, and a name directly before the path, make a callee the matcher
+cannot delimit. An ordering passed directly to a fence call belongs to
+the fence; an ordering nested deeper in the fence's arguments is a site
+of its own. A scoped file's production text spells each ordering variant
+as part of an `Ordering::` path and names each fence path only in a path
+call whose callee the matcher delimits, a matcher's fragment, or a
+forwarder invocation `name!(<type>, std::sync::atomic::fence);` whose
+type holds names, `::`, `:`, `<` and `>`. Each `$fence` call sits in
+the brace group of a `macro_rules!` definition that is one arm
+`($name:ty, $fence:path) => {..}` and an optional `;`. That macro's
+production invocations, at least one, all pass
+`std::sync::atomic::fence`, lie in no other invocation's or
+definition's group and follow the definition in its group with no token
+between, so each invocation expands that arm; no other macro receives the
+std fence. This binds each forwarder's source text to the std fence; the
+type argument stays free.
 
 A step is one level of weakening: `SeqCst` goes to `Acquire` for a `load`,
 `Release` for a `store` and `AcqRel` for an `rmw`; `AcqRel` goes to

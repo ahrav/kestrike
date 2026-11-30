@@ -714,7 +714,6 @@ fn a_hidden_spelling_of_an_ordering_is_refused() {
         "fn peek(order: Ordering) { apply(order, std::sync::atomic::fence); }",
         "fn peek(word: &W) { word.acquire_fence(); }",
         "fn peek() { $crate::x::settle_fence(); }",
-        "fn peek<W>() { <W as Foo<Bar<Baz>>>::acquire_fence(); }",
     ] {
         refused(
             with_source(FILL, ANCHOR, &format!("{spelling}\n{ANCHOR}")),
@@ -722,6 +721,12 @@ fn a_hidden_spelling_of_an_ordering_is_refused() {
             "hides",
         );
     }
+    let qualified = "fn peek<W>() { <W as Foo<Bar<Baz>>>::acquire_fence(); }";
+    refused(
+        with_source(FILL, ANCHOR, &format!("{qualified}\n{ANCHOR}")),
+        "unrowed site",
+        "<W as Foo<Bar<Baz>>>::acquire_fence(); lies in no row's find",
+    );
     let raw = "fn peek(s: &AtomicU64) -> u64 { s.load(Ordering::r#Acquire) }";
     refused(
         with_source(FILL, ANCHOR, &format!("{raw}\n{ANCHOR}")),
@@ -4555,9 +4560,9 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
         ("Self ", format!("Self {fence}")),
         ("union ", format!("union {fence}")),
         ("_x ", format!("_x {fence}")),
-        ("r#return ", format!("return {fence}")),
-        (&format!("r#return{far}"), format!("return{far}{fence}")),
-        (&format!("xreturn{far}"), format!("return{far}{fence}")),
+        ("r#return ", format!("r#return {fence}")),
+        (&format!("r#return{far}"), format!("r#return{far}{fence}")),
+        (&format!("xreturn{far}"), format!("xreturn{far}{fence}")),
         (&format!("return{far}"), fence.to_owned()),
     ] {
         let text = format!("fn extra() {{\n    {word}{fence}\n}}\n");
@@ -4567,14 +4572,21 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
             "{word}"
         );
     }
+    for (gap, line) in [("return", 2), ("return\n", 3), ("_", 2)] {
+        let text = format!("fn extra() {{\n    {gap}{fence}\n}}\n");
+        assert_eq!(
+            read_sites(FILL, &text),
+            (vec![(line, fence.to_owned(), "fence")], Vec::new()),
+            "{gap:?}"
+        );
+    }
     for (gap, line) in [
-        ("return", 2),
-        ("return\n", 3),
         ("$return ", 2),
         ("$ return ", 2),
         ("$ /* c */ return ", 2),
         (&format!("${}return ", " ".repeat(200)), 2),
-        ("_", 2),
+        ("$r#return ", 2),
+        ("$r#return", 2),
     ] {
         let text = format!("fn extra() {{\n    {gap}{fence}\n}}\n");
         let (sites, defects) = read_sites(FILL, &text);
@@ -4691,23 +4703,15 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
         read_sites(FILL, &labeled("ab")),
         (vec![(2, fence.to_owned(), "fence")], Vec::new())
     );
-    for text in [
-        labeled("a\u{338}b"),
-        "fn extra() {\n    a\u{338}b::fence(Ordering::SeqCst);\n}\n".to_owned(),
-    ] {
-        let (sites, defects) = read_sites(FILL, &text);
-        assert_eq!(
-            (sites.iter().map(|site| site.2).collect::<Vec<_>>(), defects),
-            (
-                vec!["unread"],
-                vec![format!(
-                    "{FILL}:2: a fence callee the matcher cannot delimit hides the sites it names \
-                     from the matcher"
-                )]
-            ),
-            "{text:?}"
-        );
-    }
+    assert_eq!(
+        read_sites(FILL, &labeled("a\u{338}b")),
+        (vec![(2, fence.to_owned(), "fence")], Vec::new())
+    );
+    let marked = "a\u{338}b::fence(Ordering::SeqCst);";
+    assert_eq!(
+        read_sites(FILL, &format!("fn extra() {{\n    {marked}\n}}\n")),
+        (vec![(2, marked.to_owned(), "fence")], Vec::new())
+    );
 }
 
 /// In `std::sync::atomic::r#fence(..);` the fence site is the whole call. A row whose replace keeps
@@ -4774,7 +4778,7 @@ fn a_fence_row_that_keeps_a_raw_path_prefix_is_refused() {
             "std::sync::atomic:: r#fence(Ordering::SeqCst);",
             "std::sync::atomic:: r#fence(Ordering::SeqCst);",
         ),
-        ("r#fence(Ordering::SeqCst);", "fence(Ordering::SeqCst);"),
+        ("r#fence(Ordering::SeqCst);", "r#fence(Ordering::SeqCst);"),
     ] {
         let text = format!("fn extra() {{\n    {call}\n}}\n");
         assert_eq!(
