@@ -438,7 +438,7 @@ class JudgeTlc(unittest.TestCase):
         `replay-without-watermark`, `replay-without-epoch` and `result-after-replacement`."""
         bounds = receipt["bounds"]["cases"]
         kills = [name for name, case in CASES.items() if CHECK.killing(case)]
-        self.assertEqual(len(kills), 57)
+        self.assertEqual(len(kills), 58)
         for name in kills:
             self.assertTrue(bounds[name].get("baseline") and bounds[name].get("mutated"), name)
         self.assertEqual(bounds["publish-missing-range"]["baseline"], "put")
@@ -1076,12 +1076,13 @@ class StaticContract(unittest.TestCase):
         self.assertIn(text, str(caught.exception))
 
     def test_the_committed_tree_meets_the_contract_with_every_kill_case(self):
-        """The committed registry, cases and models pass, and the kill rules cover all 57 kill cases, the identity
+        """The committed registry, cases and models pass, and the kill rules cover all 58 kill cases, the identity
         cases `admit-over-put-cap` and `admit-over-peer-put-cap`, which kill `PutCaps`, and
         `replay-without-watermark`, `replay-without-epoch` and `result-after-replacement`, which kill
         `ResultHasAdmission`, among them."""
         basis = judge_tlc.static_contract(CHECK, EXPECTED, list(CHECK.cases()), ROOT / "tla")
-        self.assertEqual(len(basis), 57)
+        self.assertEqual(len(basis), 58)
+        self.assertEqual(basis["provider-statement-false"], {"baseline": "device", "mutated": ["OldServe"]})
         for name in ("open-skips-label-compare", "open-admits-blank-device"):
             self.assertEqual(basis[name], {"baseline": "device", "mutated": ["Admit"]})
         self.assertEqual(basis["attach-keeps-old-tenure"], {"baseline": "device", "mutated": ["Attach"]})

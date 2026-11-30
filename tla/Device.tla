@@ -23,14 +23,15 @@
 (* record's checkpoint and saved-state names with the label; the model     *)
 (* holds saved state on the devices alone, so the cleared label stands for *)
 (* all three. A tenure that is enrolling or serving when the successor     *)
-(* write commits runs on as an old tenure: it writes to its device and     *)
-(* serves from it under its own generation, and it writes no record. The   *)
+(* write commits runs on as an old tenure: it writes to its device and it  *)
+(* writes no record. The                                                   *)
 (* attach of a device ends every old tenure on that device, which is the   *)
-(* controller reset of the connect. Each invariant reads a served state    *)
-(* against the generation of the tenure that served it, so an old tenure's *)
-(* serve of its own state behind the successor write passes at any         *)
-(* distance behind it: this is the old owner of a false provider           *)
-(* statement, which serves until its next record read.                     *)
+(* controller reset of the connect. The invariants are checked under the   *)
+(* provider's statement, PredecessorEnded: the predecessor's processes     *)
+(* have ended by the successor write, so an old tenure serves nothing and  *)
+(* every serve is the owner's under the record's generation. Where the     *)
+(* statement is false the old owner serves until its next record read,     *)
+(* and that serve breaks ServedWhereWritten.                               *)
 (*                                                                         *)
 (* Five abstractions bound what the model claims. A decider may read at    *)
 (* any time, so the model covers every evidence the generation rule        *)
@@ -78,8 +79,7 @@ NoRead == [on |-> FALSE, ver |-> 0, gen |-> 0]
 \* rec: the shard record; disk: each device's root slots and saved state;
 \* mount: the device under the name; own: the owner process; old: the old
 \* tenures still running; dec: each decider's read; born: the generation
-\* each drawn ID was drawn in; home: the first device each generation
-\* enrolled;
+\* each drawn ID was drawn in; home: the devices each generation enrolled;
 \* served: every state served. The length of born numbers the next ID; its
 \* entries and home are read by the invariants alone.
 VARIABLES rec, disk, mount, own, old, dec, born, home, served
@@ -92,7 +92,7 @@ Valid(d) == {disk[d].roots[1], disk[d].roots[2]} \ {0}
 Reset(d, n, i) == [disk EXCEPT ![d] = [roots |-> [@.roots EXCEPT ![n] = i], saved |-> {}]]
 \* Device `d` after a tenure of generation `g` saved state on it.
 Saved(d, g) == [disk EXCEPT ![d].saved = @ \cup {[dev |-> d, gen |-> g]}]
-\* State `x` served from device `d` by a tenure of generation `g`.
+\* State `x` served from device `d` with the record at generation `g`.
 Entry(d, x, g) == [dev |-> d, tag |-> x, gen |-> g, ids |-> Valid(d)]
 
 TypeOK ==
@@ -103,7 +103,7 @@ TypeOK ==
     /\ old \subseteq Tenure
     /\ dec \in [Deciders -> [on : BOOLEAN, ver : Nat, gen : Gens]]
     /\ born \in Seq(Gens)
-    /\ home \in [Gens -> Devices \cup {0}]
+    /\ home \in [Gens -> SUBSET Devices]
     /\ served \subseteq [dev : Devices, tag : Tag, gen : Gens, ids : SUBSET Ids]
 
 Init ==
@@ -114,7 +114,7 @@ Init ==
     /\ old = {}
     /\ dec = [k \in Deciders |-> NoRead]
     /\ born = <<>>
-    /\ home = [g \in Gens |-> 0]
+    /\ home = [g \in Gens |-> {}]
     /\ served = {}
 
 \* The owner attaches the device under the name. The connect resets the
@@ -155,12 +155,12 @@ Format ==
     /\ UNCHANGED <<rec, mount, old, dec, born, home, served>>
 
 \* Both RESET roots persist: the label commits, and the tenure serves. `home`
-\* keeps the first device a generation enrolled, so a second enrollment in
-\* that generation is a replacement the invariant sees at its serve.
+\* gathers every device a generation enrolled, so a second enrollment in one
+\* generation is a replacement the invariant sees.
 Commit ==
     /\ own.stage = "drawn" /\ own.wrote = 2
     /\ rec' = [rec EXCEPT !.label = "committed", !.ver = @ + 1]
-    /\ home' = IF home[rec.gen] = 0 THEN [home EXCEPT ![rec.gen] = own.dev] ELSE home
+    /\ home' = [home EXCEPT ![rec.gen] = @ \cup {own.dev}]
     /\ own' = [own EXCEPT !.stage = "live", !.wrote = 0]
     /\ UNCHANGED <<disk, mount, old, dec, born, served>>
 
@@ -223,10 +223,16 @@ OldSave ==
     /\ \E t \in old : t.stage = "live" /\ disk' = Saved(t.dev, t.gen)
     /\ UNCHANGED <<rec, mount, own, old, dec, born, home, served>>
 
-\* An old tenure that was serving serves saved state of its device.
+\* The provider's statement behind a successor write: the predecessor's
+\* processes have ended. The model takes it as true.
+PredecessorEnded == TRUE
+
+\* Where the provider's statement is false, an old tenure that was serving
+\* serves saved state of its device with the record at a later generation.
 OldServe ==
+    /\ ~PredecessorEnded
     /\ \E t \in old : /\ t.stage = "live"
-                      /\ \E x \in disk[t.dev].saved : served' = served \cup {Entry(t.dev, x, t.gen)}
+                      /\ \E x \in disk[t.dev].saved : served' = served \cup {Entry(t.dev, x, rec.gen)}
     /\ UNCHANGED <<rec, disk, mount, own, old, dec, born, home>>
 
 \* Another device, the other enrolled one or a blank one, takes the name.
@@ -294,24 +300,21 @@ Spec == Init /\ [][Next]_vars
 
 -----------------------------------------------------------------------------
 \* Every served state was written on the device that serves it and in the
-\* generation of the tenure that serves it, which for the owner is the
-\* record's and for an old tenure the one it held. Saved state stays on the
-\* device it was written to, so the generation is what a step can break.
+\* record's generation at the serve. Saved state stays on the device it was
+\* written to, so the generation is what a step can break.
 ServedWhereWritten == \A s \in served : s.tag = [dev |-> s.dev, gen |-> s.gen]
 
-\* A generation serves only the first device it enrolled, and the record
+\* A generation serves only the one device it enrolled, and the record
 \* never stands below a generation that enrolled a device. So a device other
 \* than the enrolled one is served only under another generation, and that
 \* generation is a higher one.
 ReplacementIsNewGeneration ==
-    /\ \A s \in served : home[s.gen] = s.dev
-    /\ \A g \in Gens : home[g] # 0 => g <= rec.gen
+    /\ \A s \in served : home[s.gen] = {s.dev}
+    /\ \A g \in Gens : home[g] # {} => g <= rec.gen
 
 \* No blank device is served, under a committed label or any other, and no
 \* device is served while a root of it carries an ID drawn in another
-\* generation than the serving tenure's, which is a lower one. The serving
-\* tenure is the owner or an old tenure, so an old tenure's serve is read
-\* against the generation it held.
+\* generation than the record's at the serve, which is a lower one.
 SupersededNeverServed == \A s \in served : s.ids # {} /\ \A i \in s.ids : born[i] = s.gen
 
 Safety == ServedWhereWritten /\ ReplacementIsNewGeneration /\ SupersededNeverServed

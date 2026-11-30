@@ -847,12 +847,13 @@ def recovery_cases():
 
 
 DEVICE_ACTIONS = ("Attach", "Draw", "Resume", "Format", "Commit", "Admit", "RefuseOther", "RefuseBlank",
-                  "Save", "Serve", "Stop", "OldFormat", "OldSave", "OldServe", "Substitute", "Return",
+                  "Save", "Serve", "Stop", "OldFormat", "OldSave", "Substitute", "Return",
                   "Decide", "Succeed", "Lose", "Done")
 
 
 def device(name, settings=None, coverage=DEVICE_ACTIONS, **fields):
-    """A case of the device identity model."""
+    """A case of the device identity model. The coverage of its positive case leaves out `OldServe`, which the
+    provider's statement disables in the checked model."""
     return Case(name, base="Device.cfg", settings=settings or {}, module="DeviceMC", target="Device.tla",
                 coverage=coverage, **fields)
 
@@ -860,8 +861,9 @@ def device(name, settings=None, coverage=DEVICE_ACTIONS, **fields):
 def device_cases():
     """The positive case, witnesses of the refusals, of the states the invariants constrain and of the loser of two
     deciders on one read version, the mutations of the model's three rules (the label compare, the cleared label and
-    the successor write's version condition), one of the blank-device refusal and one of the attach that ends the old
-    tenures on its device. The kept label runs against two invariants, so each conjunct of `Safety` has a mutation
+    the successor write's version condition), one of the blank-device refusal, one of the attach that ends the old
+    tenures on its device and one of the provider's statement, under which an old tenure serves nothing. The kept
+    label runs against two invariants, so each conjunct of `Safety` has a mutation
     that names it."""
     yield device("device")
     for case in ("DevNoOtherDevice", "DevNoOtherUnderPending", "DevNoOtherUnderCommitted", "DevNoBlankDevice",
@@ -882,6 +884,8 @@ def device_cases():
          ("    /\\ dec[k].on\n    /\\ dec[k].ver = rec.ver\n", "    /\\ dec[k].on\n")),
         ("attach-keeps-old-tenure", "SupersededNeverServed",
          ("    /\\ old' = {t \\in old : t.dev # mount}\n", "    /\\ old' = old\n")),
+        ("provider-statement-false", "ServedWhereWritten",
+         ("PredecessorEnded == TRUE\n", "PredecessorEnded == FALSE\n")),
     ):
         yield device(name, coverage=(), invariant=invariant, mutation=mutation, expected=violation(invariant))
 
