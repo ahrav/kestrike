@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-789-admission",
+  "kind": "contract-change",
+  "pull_request": 789,
+  "changed": "The invariant of the obligation record assignment-authentication-and-first-failure-order states the deletion check by reach: an unknown or true deletion observation refuses for a shared or attached device, and an instance storage device passes the deletion check under every observation while the instance, volume and AZ checks keep their order; the connect refuses Binding before the device lock and the native connect when the mappings file records another volume or a device of another reach than the admission checked. Its transition names the mapped inputs: ebs on 1d0f:8061 (shared), hdd on 1d0f:8061 (attached), nvme on 1d0f:cd01 and hdd on 1d0f:cd02 (instance), with every other pair shared.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "assignment-authentication-and-first-failure-order",
+    "reason": "The record's invariant and transition state the reach rule, and its tests add the reach matrix of failover::admission_tests, the order of each reach, the owner lock's mapped reach on the prepare and fresh paths and the connect's refusal of a remapped reach; the baseline tests it lists pass unedited."
+  }
+}

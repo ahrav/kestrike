@@ -5,6 +5,7 @@
 //!   The driver borrow bounds the statement's lifetime, so a later attach reads a statement of its own.
 //! - Drivers in `storage::device` issue `SingleReach` statements. Gate tests assume them for driver doubles.
 //! - A statement names the pair the stating driver admits medium commands for.
+//! - [`reach_of`] classifies the kind and PCI identity a mappings file records.
 //!
 //! ```compile_fail,E0451
 //! # use kestrike::storage::SingleReach;
@@ -62,11 +63,12 @@ impl SingleReach<'_> {
     }
 }
 
-/// Instance storage at `1d0f:cd01` and `1d0f:cd02` ends with its instance, an `hdd` volume on the EBS controller
-/// `1d0f:8061` attaches to one host and outlives it, and an `ebs` volume is shared.
+/// [`reach_of`] classifies the kind and PCI identity recorded in a mappings file.
 pub(crate) fn reach_of(kind: DeviceKind, pci: (u16, u16)) -> Reach {
     match (kind, pci) {
-        (DeviceKind::Nvme | DeviceKind::Hdd, (0x1d0f, 0xcd01 | 0xcd02)) => Reach::Instance,
+        (DeviceKind::Nvme, (0x1d0f, 0xcd01)) | (DeviceKind::Hdd, (0x1d0f, 0xcd02)) => {
+            Reach::Instance
+        }
         (DeviceKind::Hdd, (0x1d0f, 0x8061)) => Reach::Attached,
         _ => Reach::Shared,
     }

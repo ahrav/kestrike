@@ -86,7 +86,7 @@ fn negative_control_an_admission_that_observes_the_az_first_fails_the_order() {
     });
 }
 
-/// Only an explicit `false` deletion observation admits: an unknown observation and `true` both refuse `DeleteOnTermination` before the AZ is observed.
+/// For a shared device, only an explicit `false` deletion observation admits: an unknown observation and `true` both refuse `DeleteOnTermination` before the AZ is observed.
 #[test]
 fn deletion_requires_an_explicit_false_observation() {
     for deletion in [None, Some(true)] {
@@ -106,36 +106,101 @@ fn deletion_requires_an_explicit_false_observation() {
     }
 }
 
+/// Attached devices follow the shared-device check order. For instance devices with `delete_on_termination` set to
+/// `None` or `Some(true)`, `admit` checks the instance first, then the volume, and observes the AZ only if both match.
+#[test]
+fn every_reach_keeps_the_instance_volume_and_az_refusals_in_order() {
+    refuses_in_order(|assignment, instance, az: Observe<'_>, volume| {
+        admission::admit(assignment, instance, az, (volume, Reach::Attached))
+    });
+    for deletion in [None, Some(true)] {
+        let mut a = sample();
+        a.delete_on_termination = deletion;
+        let valid = verified(&a);
+        let rows = [
+            (
+                "i-clone",
+                "vol-0fffffffffffffff0",
+                Err(AdmissionError::Instance),
+            ),
+            (
+                a.instance.as_str(),
+                "vol-0fffffffffffffff0",
+                Err(AdmissionError::Volume),
+            ),
+            (
+                a.instance.as_str(),
+                a.volume.as_str(),
+                Err(AdmissionError::Az),
+            ),
+        ];
+        for (instance, volume, expected) in rows {
+            let observed = std::cell::Cell::new(false);
+            let admitted = admission::admit(
+                &valid,
+                instance,
+                || {
+                    observed.set(true);
+                    Ok("us-east-1b".into())
+                },
+                (volume, Reach::Instance),
+            );
+            assert_eq!(admitted, expected, "{deletion:?} {instance} {volume}");
+            assert_eq!(
+                observed.get(),
+                expected == Err(AdmissionError::Az),
+                "{deletion:?} {instance} {volume}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_assignment_check_admits_an_instance_device_under_every_stored_deletion_observation() {
-    use crate::bind::DeviceKind;
+    use crate::bind::{DeviceKind, IDENTITIES};
     use crate::storage::device::reach_of;
     let reaches = [
-        (
-            reach_of(DeviceKind::Nvme, (0x1d0f, 0xcd01)),
-            Reach::Instance,
-        ),
-        (reach_of(DeviceKind::Hdd, (0x1d0f, 0xcd02)), Reach::Instance),
-        (reach_of(DeviceKind::Hdd, (0x1d0f, 0x8061)), Reach::Attached),
-        (reach_of(DeviceKind::Ebs, (0x1d0f, 0x8061)), Reach::Shared),
+        (DeviceKind::Nvme, (0x1d0f, 0xcd01), Reach::Instance),
+        (DeviceKind::Hdd, (0x1d0f, 0xcd02), Reach::Instance),
+        (DeviceKind::Hdd, (0x1d0f, 0x8061), Reach::Attached),
+        (DeviceKind::Ebs, (0x1d0f, 0x8061), Reach::Shared),
+        (DeviceKind::Nvme, (0x1d0f, 0xcd02), Reach::Shared),
+        (DeviceKind::Hdd, (0x1d0f, 0xcd01), Reach::Shared),
+        (DeviceKind::Ebs, (0x1d0f, 0xcd01), Reach::Shared),
+        (DeviceKind::Nvme, (0x1d0f, 0x8061), Reach::Shared),
+        (DeviceKind::Nvme, (0x1d0e, 0xcd01), Reach::Shared),
+        (DeviceKind::Hdd, (0x1d0e, 0xcd02), Reach::Shared),
     ];
-    for (mapped, expected) in reaches {
-        assert_eq!(mapped, expected);
+    for row in IDENTITIES {
+        assert!(
+            reaches[..4]
+                .iter()
+                .any(|&(kind, pci, _)| (kind, pci) == (row.kind, row.identity.pci)),
+            "{row:?} has no stated reach"
+        );
+    }
+    for (kind, pci, expected) in reaches {
+        let mapped = reach_of(kind, pci);
+        assert_eq!(mapped, expected, "{kind:?} {pci:x?}");
         for deletion in [None, Some(true), Some(false)] {
             let mut a = sample();
             a.delete_on_termination = deletion;
             let valid = verified(&a);
+            let waived = mapped == Reach::Instance || deletion == Some(false);
             let admitted = admission::admit(
                 &valid,
                 &a.instance,
-                || Ok(a.az.clone()),
+                || {
+                    assert!(waived, "AZ observed after a deletion refusal");
+                    Ok(a.az.clone())
+                },
                 (&a.volume, mapped),
             );
-            let expected = match (mapped, deletion) {
-                (Reach::Instance, _) | (_, Some(false)) => Ok(binding()),
-                _ => Err(AdmissionError::DeleteOnTermination),
+            let expected = match waived {
+                true => Ok(binding()),
+                false => Err(AdmissionError::DeleteOnTermination),
             };
-            assert_eq!(admitted, expected, "{mapped:?} {deletion:?}");
+            assert_eq!(admitted, expected, "{kind:?} {pci:x?} {deletion:?}");
         }
     }
 }
