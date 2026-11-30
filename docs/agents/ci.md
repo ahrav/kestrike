@@ -878,9 +878,17 @@ naming both verdicts. The launcher builds the tool for that rerun alone, from
 the checkout's sources, in the directory DIR inside the rerun's own, as
 [a fresh build](tools.md#a-fresh-build) states, so the rerun runs the judge of
 the checked checkout and no binary an earlier build left; a cold build counts
-in the rerun's time. The rerun reads its child's wait status itself: a status
+in the rerun's time. The rerun starts that child without `BASH_ENV`, so the
+shell that runs the launcher reads no startup file. The rerun reads its
+child's wait status itself: a status
 that another handler took or the process discarded leaves the record
-unconfirmed. Either seal refusal reads MISSING; a record that differs
+unconfirmed. It admits the tool's record only at the exit the record's verdict
+gives, 0 for `HELD` and 1 for any other verdict; a record at the other exit
+leaves the record unconfirmed with
+`the game-day judge's exit <code> contradicts its record's verdict <verdict>`.
+At exit 2 it passes on the tool's refusal from the last line of standard error
+that starts with `gameday-judge: ` to the end, since a name the refusal quotes
+can hold a line feed. Either seal refusal reads MISSING; a record that differs
 from the rerun's reads FAILED when the rerun reads DISPROVEN and MISSING
 otherwise. Absent evidence, or evidence the game-day judge refuses, leaves a
 HELD record UNVERIFIED with that reason. For every other package `judge` reads
@@ -1030,12 +1038,21 @@ the launcher for the cases of the readiness rerun.
 A refused command line exits 2 with the usage line and
 `gameday-judge: error: <words>`, and a host other than Linux exits 2 with
 `gameday-judge: error: the judge needs Linux`; neither writes a record.
-Every other exit 2 writes its reason as one line `gameday-judge: <reason>`, which ends in
-`; no record written` except where this run's record was linked at FILE, the
-directory sync failed and the record's removal is not known to be durable.
+Every other exit 2 writes its reason as `gameday-judge: <reason>` and a line
+feed; the reason spans more than one line where it quotes a name that holds a
+line feed. The reason ends in `; no record written` except in two cases, in
+each of which this run's record may stand at FILE: the record was linked at
+FILE, the directory sync failed and the record's removal is not known to be
+durable; or the link to FILE's name returned an error and the tool could not
+compare the two names, so the link's outcome is not known.
 The tool publishes the record as a new file of a random name in FILE's
 directory, synced, then linked to FILE's name, which fails where an entry
-stands there, and the directory synced. Three arguments serve
+stands there, and the directory synced. Behind an error of that link the tool
+reads both names once in the directory it holds open, with no link followed:
+where both are one file the link was made and the publication goes on; where
+FILE's name is absent the run ends with the error's line; where another file
+stands there it is left as it stands, and the run ends with the line of an
+entry that appeared. Three arguments serve
 `scripts/readiness.py`, which starts the tool for its rerun, and change
 nothing of the judgment: `--catalog CATALOG`
 and `--profiles PROFILES` name the game-day catalog and the fault-injection
