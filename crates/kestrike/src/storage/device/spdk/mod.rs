@@ -6,7 +6,9 @@
 //!   size, capacity), copies the controller and namespace Identify data
 //!   into the driver's [`AttachFacts`](super::AttachFacts) before any later
 //!   native call, refuses a namespace with metadata or protection
-//!   information or a sector size that does not divide 4 KiB, and allocates
+//!   information or a sector size that does not divide 4 KiB, forms the
+//!   [`DeviceAcceptance`](super::DeviceAcceptance) record from that copy,
+//!   and allocates
 //!   one I/O qpair sized so every accepted command, split at the namespace's
 //!   boundary, fits SPDK's trackers and request pool.
 //! - A submit is refused before SPDK sees it at the admission depth, for a
@@ -97,7 +99,7 @@ mod stop_register_tests;
 #[cfg(test)]
 mod stop_tests;
 
-pub(crate) use checks::attaches_kind;
+pub use checks::IdentityPart;
 #[cfg(test)]
 pub use disk::CanaryError;
 #[cfg(test)]

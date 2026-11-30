@@ -128,7 +128,7 @@ impl Cycle {
             &start_record(&self.base, ordinal, BOOT, clocks),
         );
         let storages = Storages::default();
-        let (record, tenure) = open(rig, dir, &shape, &storages);
+        let (record, tenure) = open(rig, dir, &shape, &storages, &mut || ());
         self.publish("open", ordinal, &open_record(&self.base, ordinal, &record));
         let (noted, _) = opening(dir, ordinal, &self.base).unwrap().unwrap();
         let Some(mut tenure) = tenure else {
@@ -832,6 +832,7 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         session: Some(7),
         owner_file,
         fallback: false,
+        unproven: false,
     };
     let noted = |ordinal: u64, open, owner_file| {
         cycle.publish(

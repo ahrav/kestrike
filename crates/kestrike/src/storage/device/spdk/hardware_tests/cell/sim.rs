@@ -4,7 +4,9 @@ use std::rc::Rc;
 
 use super::cap::Capped;
 use super::owner::{CellRig, Cut, Refused, variant};
-use crate::storage::device::sim::{Media, SimConfig, SimControl, SimDisk, media, sim_attached};
+use crate::storage::device::sim::{
+    Media, QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
+};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::session_at;
 use crate::storage::volume_fixture::{BUFFER, DEPTH, TICK, config_for, facts_for, step};
@@ -24,6 +26,12 @@ pub(crate) struct Sim<'a> {
     pub(crate) generation: u64,
     pub(crate) serial: String,
     pub(crate) store_refuses: bool,
+    pub(crate) halted: bool,
+    pub(crate) quiesce: Option<QuiesceMode>,
+    /// `stop_driver` and `close` each add one.
+    pub(crate) stops: u32,
+    /// While set, `stop_driver` drops its driver, clears `control` and returns the cut `stop-driver`.
+    pub(crate) stop_refuses: bool,
 }
 
 impl<'a> Sim<'a> {
@@ -37,7 +45,20 @@ impl<'a> Sim<'a> {
             generation: 3,
             serial: SERIAL.to_owned(),
             store_refuses: false,
+            halted: false,
+            quiesce: None,
+            stops: 0,
+            stop_refuses: false,
         }
+    }
+
+    pub(crate) fn control(&self) -> Option<&SimControl> {
+        self.control.as_ref()
+    }
+
+    /// `attached` returns true after `device` succeeds and becomes false when `close` or `stop_driver` clears `control`, even if `stop_driver` returns a cut.
+    pub(crate) fn attached(&self) -> bool {
+        self.control.is_some()
     }
 
     fn device(&mut self) -> Result<Capped<SimDisk>, Refused> {
@@ -48,8 +69,14 @@ impl<'a> Sim<'a> {
         };
         let facts = facts_for(capacity, BUFFER);
         let (disk, control) = sim_attached(config, Rc::clone(&self.media), facts);
+        control.set_halted(self.halted);
+        if let Some(mode) = self.quiesce {
+            control.set_quiesce(mode);
+        }
+        let capped =
+            Capped::new(disk, self.bytes).map_err(|(error, _)| Refused::new(variant(&error)))?;
         self.control = Some(control);
-        Capped::new(disk, self.bytes).map_err(|(error, _)| Refused::new(variant(&error)))
+        Ok(capped)
     }
 }
 
@@ -81,6 +108,7 @@ impl<'a> Rig<'a> for Sim<'a> {
     fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
         drop(volume);
         self.control = None;
+        self.stops += 1;
     }
 }
 
@@ -91,6 +119,10 @@ impl<'a> CellRig<'a> for Sim<'a> {
 
     fn serial(&self) -> &str {
         &self.serial
+    }
+
+    fn cap(&self) -> u64 {
+        self.bytes
     }
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
@@ -136,6 +168,10 @@ impl<'a> CellRig<'a> for Sim<'a> {
     fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
         drop(disk);
         self.control = None;
+        self.stops += 1;
+        if self.stop_refuses {
+            return Err(Cut::new("stop-driver"));
+        }
         Ok(())
     }
 }

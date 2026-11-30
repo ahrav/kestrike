@@ -32,7 +32,7 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, &dir, &shape(), &storages);
+    let (record, tenure) = open(&mut rig, &dir, &shape(), &storages, &mut || ());
     assert_eq!(record.open, Opened::Cold);
     let session = record.session.unwrap();
     let done = Arc::new(AtomicBool::new(false));

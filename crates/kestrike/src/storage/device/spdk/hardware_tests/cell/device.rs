@@ -314,6 +314,10 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         &self.serial
     }
 
+    fn cap(&self) -> u64 {
+        self.bytes
+    }
+
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
         (self.authorities.pop_front()).unwrap_or_else(|| Err(Refused::new("store")))
     }

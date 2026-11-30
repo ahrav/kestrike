@@ -30,6 +30,14 @@ pub(crate) struct Samples {
     limit: u64,
 }
 
+fn listed(op: Op, outcome: Outcome) -> bool {
+    use Outcome::{Acked, Error, Hit, Miss, Refused};
+    matches!(
+        (op, outcome),
+        (Op::Get, Hit | Miss | Refused | Error) | (Op::Fill, Acked | Refused | Error)
+    )
+}
+
 fn digits(value: u64) -> u64 {
     u64::from(value.checked_ilog10().unwrap_or(0)) + 1
 }
@@ -95,6 +103,7 @@ impl Samples {
         ))
     }
 
+    /// The caller must keep at most one phase open at a time.
     pub(crate) fn begin(
         &mut self,
         phase: &'static str,
@@ -113,6 +122,11 @@ impl Samples {
     }
 
     pub(crate) fn take(&mut self, sample: Sample) -> Result<(), Cut> {
+        let (op, outcome) = (sample.op, sample.outcome);
+        if !listed(op, outcome) {
+            let (op, outcome) = (op.word(), outcome.word());
+            return Err(Cut::new(format!("samples: a row of {op} {outcome}")));
+        }
         self.admit(row_bytes(&sample))?;
         self.staged.push(sample);
         Ok(())
@@ -144,33 +158,12 @@ impl Samples {
         Ok(())
     }
 
+    /// `whole` returns true after the header and after each phase closes, until the next phase opens.
     pub(crate) fn whole(&self) -> bool {
         self.open.is_none()
     }
 
     pub(crate) fn text(&self) -> &str {
         &self.text
-    }
-}
-
-impl Op {
-    pub(crate) fn word(self) -> &'static str {
-        match self {
-            Self::Get => "get",
-            Self::Fill => "fill",
-            Self::Invalidate => "invalidate",
-        }
-    }
-}
-
-impl Outcome {
-    pub(crate) fn word(self) -> &'static str {
-        match self {
-            Self::Hit => "hit",
-            Self::Miss => "miss",
-            Self::Acked => "acked",
-            Self::Refused => "refused",
-            Self::Error => "error",
-        }
     }
 }
