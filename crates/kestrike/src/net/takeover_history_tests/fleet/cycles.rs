@@ -137,15 +137,34 @@ impl Kind {
 
     /// Whether a drawn round of the kind crashes hosts, and so draws its crash offset ([`OFFSETS`]).
     pub(crate) fn crashes(self) -> bool {
-        matches!(
-            self,
+        self.crashed(1) > 0
+    }
+
+    /// The hosts a drawn round of the kind crashes in a fleet of `zone` hosts a zone: the one host a restart or a
+    /// loss targets, every host of the zone a zone's loss targets, and none for every other kind.
+    pub(crate) fn crashed(self, zone: usize) -> usize {
+        match self {
             Self::Restart
-                | Self::Loss
-                | Self::ZoneLoss
-                | Self::RestartOutage
-                | Self::RestartUnknown
-                | Self::LossUnknown
-        )
+            | Self::Loss
+            | Self::RestartOutage
+            | Self::RestartUnknown
+            | Self::LossUnknown => 1,
+            Self::ZoneLoss => zone,
+            Self::Pause
+            | Self::Isolation
+            | Self::Stall
+            | Self::ReconcilerOutage
+            | Self::ReconcilerLatency
+            | Self::DutyOutage
+            | Self::DutyLatency
+            | Self::PlaneOutage
+            | Self::ReconcilerCrash
+            | Self::LinkDrop
+            | Self::LinkDelay
+            | Self::VolumeImpair
+            | Self::VolumeLoss
+            | Self::DeviceError => 0,
+        }
     }
 
     /// The episodes a drawn round of the kind fires: two for a composed kind, the crash and its store fault, and three
@@ -987,7 +1006,7 @@ impl Fleet<'_> {
             let before = serving.owner.held_invalidations();
             let taken = holds && super::super::hold(serving, invalidate).is_ok();
             if taken && serving.owner.held_invalidations() > before {
-                let page = self.cells[at].world.page_key(invalidate);
+                let page = self.cells[at].page_key(invalidate);
                 self.cells[at].unsettled.push((invalidate, page, tenure));
                 self.cycles.holds.push((at, invalidate, tenure, submitted));
                 self.cycles.work.held += 1;
@@ -1125,8 +1144,13 @@ impl Fleet<'_> {
     /// Whether the fleet is at rest: every fired episode has healed, every bring-up has risen, and the host loop holds
     /// no restart of a named owner or of a returned host, no next incarnation of an owner process and no takeover
     /// witness, queued or held, for a standby's period. Such a process or period reads its shard's records when it
-    /// runs, so an episode that fired ahead of it would sample that shard as untouched and then see the read.
+    /// runs, so an episode that fired ahead of it would sample that shard as untouched and then see the read. Each
+    /// reconciler whose loop dropped has also started its next incarnation: a drawn crash drops a loop only on a
+    /// running reconciler ([`Fleet::crash_reconciler`]), so the next round's episode waits with its boundary for the
+    /// restart.
     pub(super) fn rested(&self) -> bool {
+        use super::reconcile::Status::Running;
+        let down = self.reconcilers.iter().any(|actor| actor.status != Running);
         self.faults.healed()
             && self.rises.is_empty()
             && self.restarts.is_empty()
@@ -1135,6 +1159,7 @@ impl Fleet<'_> {
             && self.refused.is_empty()
             && self.nominated.is_empty()
             && self.held_witness.is_none()
+            && !down
     }
 
     /// Whether an episode set for round `at` may fire: in a drawn-cycles run, once the boundary before its round is
@@ -1238,6 +1263,9 @@ pub(crate) fn witnesses(report: &Report) -> Vec<(bool, &'static str)> {
         .count();
     // A composed round fires two episodes: every drawn episode fires.
     let episodes = report.hosts.fired.len();
+    // Each drawn reconciler crash dropped a running loop: one that fired on a reconciler already down counts none.
+    let crashes = (log.kinds.iter()).filter(|(kind, _)| *kind == Kind::ReconcilerCrash);
+    let dropped = log.reconciler_crashes as usize == crashes.count();
     let read = (log.samples.iter())
         .all(|b| b.transients.is_some() && !matches!(b.tables, Tables::Unreadable(_)));
     let untouched = match report.verdicts.untouched {
@@ -1246,12 +1274,15 @@ pub(crate) fn witnesses(report: &Report) -> Vec<(bool, &'static str)> {
         _ => false,
     };
     vec![
-        (fired == episodes && log.kinds.len() == ROUNDS, CYCLE_ROUNDS),
+        (
+            fired == episodes && log.kinds.len() == ROUNDS && dropped,
+            CYCLE_ROUNDS,
+        ),
         (boundaries_complete(report), CYCLE_BOUNDARIES),
         (read && !log.samples.is_empty(), CYCLE_UNREAD),
         (untouched, CYCLE_UNTOUCHED),
         (worked(&log.work), CYCLE_WORK),
-        (windowed(log), CYCLE_WINDOWS),
+        (windowed(report), CYCLE_WINDOWS),
         (errored(report), CYCLE_ERRORS),
         (lost(report), CYCLE_LOSSES),
     ]
@@ -1298,11 +1329,18 @@ pub(crate) fn worked(work: &Work) -> bool {
         && work.held > 0
 }
 
-/// Whether the log read one window a host crash, and the census's reached sites are exactly those its windows
-/// reached.
-pub(crate) fn windowed(log: &CycleLog) -> bool {
+/// Whether the log read one window a host crash, its windows number the host crashes its drawn kinds define
+/// ([`Kind::crashed`], with the hosts of a zone from the run's shape), and the census's reached sites are exactly
+/// those its windows reached. A crash that meets a host already down counts no crash and reads no window, so a run
+/// with fewer windows than its drawn kinds define takes no credit for a round whose crash dropped no tenure.
+pub(crate) fn windowed(report: &Report) -> bool {
+    let log = &report.cycles;
+    let zone = report.config.shape.hosts as usize;
+    let drawn: usize = (log.kinds.iter()).map(|(kind, _)| kind.crashed(zone)).sum();
     let reached: BTreeSet<(Class, Site)> = log.windows.iter().flat_map(reach).collect();
-    log.windows.len() == log.crashes as usize && reached == log.reached
+    log.windows.len() == log.crashes as usize
+        && log.windows.len() == drawn
+        && reached == log.reached
 }
 
 /// Whether the run sampled a boundary before each drawn round and after the last, and each boundary names every
@@ -1879,9 +1917,10 @@ fn unwindowed(report: &Report) -> Result<(), String> {
 
 /// The boundary ledger's planted controls over a passing report: a transient at one sample fails by
 /// `CYCLE_TRANSIENT`, storage tables the conservation judge refuses fail by the judge's rule, and an unread pool or
-/// unreadable tables read `Unrun(CYCLE_UNREAD)`. The witnesses' controls: a round that did not fire and a drawn round
-/// the log lacks read `Unrun(CYCLE_ROUNDS)`, and an untouched-shards check that is unrun for a reason other than
-/// `NO_OVERLAP` reads `Unrun(CYCLE_UNTOUCHED)`. Six controls read `Unrun(CYCLE_BOUNDARIES)`: a boundary short of the
+/// unreadable tables read `Unrun(CYCLE_UNREAD)`. The witnesses' controls: a round that did not fire, a drawn round
+/// the log lacks and one dropped reconciler loop more than the drawn reconciler crashes read `Unrun(CYCLE_ROUNDS)`,
+/// and an untouched-shards check that is unrun for a reason other than `NO_OVERLAP` reads `Unrun(CYCLE_UNTOUCHED)`.
+/// Six controls read `Unrun(CYCLE_BOUNDARIES)`: a boundary short of the
 /// count, a duplicate `(round, shard)` sample, a boundary missing one shard's sample, a boundary sampled after its
 /// round's episode fired, a report short of one shard of the shape with that shard's boundary entries, and a report
 /// whose first episodes of rounds one and two fired in each other's places. Ten workloads read `Unrun(CYCLE_WORK)`:
@@ -1889,9 +1928,9 @@ fn unwindowed(report: &Report) -> Result<(), String> {
 /// short of its last boundary's round, one that ran a span before the hosts started, a round before its work round or
 /// a round after it beside a boundary sampled at its round, one whose span held no INVALIDATE on a tenure it admits,
 /// and one whose held count is above its spans' sum.
-/// A census that credits the persistence site while no crash window held an INVALIDATE, and a
-/// crash with no window, read `Unrun(CYCLE_WINDOWS)`. A receipt cleared for a shard whose volume loss the run did not
-/// draw reads `Unrun(CYCLE_LOSSES)`.
+/// A census that credits the persistence site while no crash window held an INVALIDATE, a crash with no window, and
+/// a counted crash with its window beyond the host crashes the drawn kinds define read `Unrun(CYCLE_WINDOWS)`. A
+/// receipt cleared for a shard whose volume loss the run did not draw reads `Unrun(CYCLE_LOSSES)`.
 ///
 /// If the boundaries name every shard as unserved, the run yields `Verdict::Unrun(CYCLE_UNREAD)`.
 ///
@@ -1926,9 +1965,10 @@ fn controls(report: &Report) -> Result<(), String> {
             ));
         }
     }
-    // A round that did not fire, a drawn round the log lacks, a boundary short of the count, an untouched-shards
-    // check that read unrun for another reason, a workload short of a hold or a span, a persistence site credited
-    // while no crash window held an INVALIDATE and a crash with no window each read unrun by their own witness.
+    // A round that did not fire, a drawn round the log lacks, a dropped reconciler loop beyond the drawn crashes, a
+    // boundary short of the count, an untouched-shards check that read unrun for another reason, a workload short of
+    // a hold or a span, a persistence site credited while no crash window held an INVALIDATE, a crash with no window
+    // and a crash with its window beyond the drawn host crashes each read unrun by their own witness.
     let whole = |edit: &dyn Fn(&mut Report)| {
         let mut report = report.clone();
         edit(&mut report);
@@ -1942,10 +1982,19 @@ fn controls(report: &Report) -> Result<(), String> {
             }),
             CYCLE_ROUNDS,
         ),
+        // The log lacks its last drawn round, with the loop that round dropped when it crashed a reconciler.
         (
             whole(&|report| {
-                report.cycles.kinds.pop();
+                let lacked = report.cycles.kinds.pop();
+                if matches!(lacked, Some((Kind::ReconcilerCrash, _))) {
+                    report.cycles.reconciler_crashes -= 1;
+                }
             }),
+            CYCLE_ROUNDS,
+        ),
+        // One dropped reconciler loop more than the drawn reconciler crashes.
+        (
+            whole(&|report| report.cycles.reconciler_crashes += 1),
             CYCLE_ROUNDS,
         ),
         (
@@ -2008,9 +2057,17 @@ fn controls(report: &Report) -> Result<(), String> {
             }),
             CYCLE_WINDOWS,
         ),
+        (whole(&|report| report.cycles.crashes += 1), CYCLE_WINDOWS),
+        // One counted crash, with a window that held nothing, beyond the host crashes the drawn kinds define.
         (
             whole(&|report| {
-                report.cycles.windows.pop();
+                let log = &mut report.cycles;
+                log.crashes += 1;
+                log.windows.push(Window {
+                    member: 0,
+                    gets: 0,
+                    invalidations: 0,
+                });
             }),
             CYCLE_WINDOWS,
         ),
@@ -2097,4 +2154,88 @@ fn controls(report: &Report) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{hosts, run_shared};
+    use super::*;
+
+    /// The planted forms of [`controls`] read their verdicts on a passing report that crashed hosts and on one that
+    /// crashed none. Root 1 of the `large` layout passes with crash windows, and its controls read their verdicts.
+    /// Root 2 under a drawn set with no kind that crashes a host passes with no crash, no window and no reached site,
+    /// since the windows witness holds for a run that drew no host crash, and its controls read their verdicts too:
+    /// the crash with no window is planted as one crash more than the windows, a form that changes every report.
+    /// Root 2 is the root of 1 to 8 of that set on which every other planted form reaches its witness; on the other
+    /// seven the dependency-fault judgments refuse an altered copy first. Root 1's report with its crashes, windows
+    /// and reached sites cleared is no run without a host crash: its drawn kinds crash hosts, so it reads the windows
+    /// witness unrun.
+    #[test]
+    fn the_boundary_controls_read_their_verdicts_on_a_passing_report_with_no_crash() {
+        let report = run_shared(&Config::large(1)).expect("a run inside the limits");
+        assert_eq!(
+            hosts::expected(&report),
+            Verdict::Pass,
+            "{}",
+            report.summary()
+        );
+        assert!(!report.cycles.windows.is_empty(), "root 1 crashes a host");
+        assert_eq!(controls(&report), Ok(()));
+        let mut cleared = report;
+        cleared.cycles.windows.clear();
+        cleared.cycles.crashes = 0;
+        cleared.cycles.reached.clear();
+        assert_eq!(hosts::expected(&cleared), Verdict::Unrun(CYCLE_WINDOWS));
+        // The eleven kinds less the restart, the loss and the zone's loss, with the four kinds of `Kinds::DRAWN`
+        // beside them that crash no host: an explicit set, so a kind that joins `DRAWN` leaves this tape as it is.
+        let drawn = Kinds::ELEVEN
+            .without(Kind::Restart)
+            .without(Kind::Loss)
+            .without(Kind::ZoneLoss)
+            .with(Kind::LinkDrop)
+            .with(Kind::VolumeImpair)
+            .with(Kind::VolumeLoss)
+            .with(Kind::ReconcilerCrash);
+        let config = Config {
+            drawn,
+            ..Config::large(2)
+        };
+        let quiet = run_shared(&config).expect("a run inside the limits");
+        let crashing = |(kind, _): &Drawn| kind.crashes();
+        assert!(!quiet.cycles.kinds.iter().any(crashing), "no host crash");
+        assert_eq!(
+            hosts::expected(&quiet),
+            Verdict::Pass,
+            "{}",
+            quiet.summary()
+        );
+        assert_eq!(quiet.cycles.crashes, 0);
+        assert!(quiet.cycles.windows.is_empty() && quiet.cycles.reached.is_empty());
+        assert_eq!(controls(&quiet), Ok(()));
+    }
+
+    /// A drawn reconciler crash counts as a fired round only when it dropped a running loop. Root 2 of the `large`
+    /// layout draws two reconciler crashes, one in its last round, and each dropped a loop: the run passes, and its
+    /// controls read their verdicts, the log that lacks its last round among them, planted with the loop that round
+    /// dropped. The same report with one loop fewer dropped, as a crash that fired on a reconciler still down
+    /// leaves it, reads the rounds witness unrun.
+    #[test]
+    fn a_drawn_reconciler_crash_that_dropped_no_loop_leaves_the_rounds_witness_unrun() {
+        let report = run_shared(&Config::large(2)).expect("a run inside the limits");
+        let crashed = |(kind, _): &Drawn| *kind == Kind::ReconcilerCrash;
+        assert!(report.cycles.kinds.last().is_some_and(crashed));
+        let crashes = report.cycles.kinds.iter().filter(|drawn| crashed(drawn));
+        assert_eq!(crashes.count(), 2);
+        assert_eq!(report.cycles.reconciler_crashes, 2);
+        assert_eq!(
+            hosts::expected(&report),
+            Verdict::Pass,
+            "{}",
+            report.summary()
+        );
+        assert_eq!(controls(&report), Ok(()));
+        let mut undropped = report;
+        undropped.cycles.reconciler_crashes -= 1;
+        assert_eq!(hosts::expected(&undropped), Verdict::Unrun(CYCLE_ROUNDS));
+    }
 }

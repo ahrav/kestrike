@@ -1401,6 +1401,18 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
             .and_then(|report| report.commit)
     }
 
+    /// One expiry step on the owner's storage: whether it removed a
+    /// resident, whether it found no clock sample, and the slots it
+    /// visited; `None` when the step was refused.
+    fn expire_once(&self) -> Option<(bool, bool, usize)> {
+        let report = self.storage().expire_step(&mut budget()).ok()?;
+        Some((
+            removed(report.commit),
+            report.clock_unavailable,
+            report.visited,
+        ))
+    }
+
     /// Fails a collected publication the client still holds and does not
     /// report: the upload's recorded outcome is published, its request is
     /// live, and the client's result for it is another or none. A client's

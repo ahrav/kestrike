@@ -692,7 +692,11 @@ mod expire_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod extent;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod extent_census_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod extent_payload_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod extent_return_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod failed_tries_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
