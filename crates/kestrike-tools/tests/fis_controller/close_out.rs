@@ -2030,3 +2030,180 @@ fn an_interrupt_alone_is_named_by_its_own_number() {
         "the controller was interrupted by signal 2 during cleanup"
     );
 }
+
+const KILLED: &str = "the case's custody is unknown (after the episode): the lane was killed; its case may still hold the devices";
+
+/// An episode whose first readiness sleep passes the clock's range: the case has started and the
+/// arming is still ahead. With `stays`, the case ignores the abandon mark and is killed in cleanup, so
+/// custody is unknown; else it ends at the mark and nothing is in doubt.
+fn overflowed(label: &str, stays: bool, writes: impl FnOnce(&Scene) -> Writes) -> Closed {
+    let mut scene = Scene::new(label, LATENCY);
+    scene.poll = 1e300;
+    scene.profile_set("ready_seconds", "10000000000");
+    scene.profile_set("case_seconds", "1000000000000");
+    let writes = writes(&scene);
+    let lane = LanePlan::default();
+    let closing = Closing {
+        exit: if stays { -9 } else { 0 },
+        ignore_abandon: stays,
+        stays,
+        ..Closing::of(&lane)
+    };
+    let run = Run {
+        closing: Some(closing),
+        lane,
+        ..Run::default()
+    };
+    scene.closed_over(run, Vec::new(), &writes)
+}
+
+fn sleep_overflow(closed: &Closed) {
+    let Err(Stopped::Failed(Failure::Overflow(sentence))) = &closed.result else {
+        panic!("the sleep's overflow leaves the episode: {closed:?}");
+    };
+    assert!(
+        sentence
+            .to_string()
+            .ends_with(" s passes the range of the clock's sleep"),
+        "{sentence}"
+    );
+    assert!(closed.receipt.is_none(), "no receipt: {closed:?}");
+    assert!(closed.out.is_empty(), "no verdict line: {:?}", closed.out);
+    assert_eq!(closed.count("fis create-experiment-template"), 0);
+}
+
+#[test]
+fn an_overflow_that_leaves_the_episode_writes_the_final_marker_where_custody_is_unknown() {
+    let closed = overflowed("close-overflow-custody", true, |scene| scene.writes(None));
+    sleep_overflow(&closed);
+    assert_eq!(closed.marker_text(), KILLED);
+    let Value::Object(record) = closed.marker_record() else {
+        panic!("the marker is an object");
+    };
+    assert!(
+        record.get("durable").is_none(),
+        "a case in doubt alone: {record:?}"
+    );
+    assert!(closed.err.is_empty(), "{:?}", closed.err);
+
+    let control = overflowed("close-overflow-custody-known", false, |scene| {
+        scene.writes(None)
+    });
+    sleep_overflow(&control);
+    assert!(
+        control.marker.is_none(),
+        "with nothing in doubt no marker is written: {control:?}"
+    );
+    assert!(control.err.is_empty(), "{:?}", control.err);
+}
+
+#[test]
+fn an_overflow_with_nothing_in_doubt_leaves_a_marker_that_stands_as_it_was() {
+    let standing = |scene: &Scene| {
+        let marker = scene.marker();
+        fs::create_dir_all(marker.parent().expect("the marker has a directory"))
+            .expect("the custody directory is made");
+        fs::write(&marker, "{}").expect("a marker stands before the episode");
+        scene.writes(None)
+    };
+    let closed = overflowed("close-overflow-standing", false, standing);
+    sleep_overflow(&closed);
+    assert_eq!(
+        closed.marker.as_deref(),
+        Some(&b"{}"[..]),
+        "the marker that stood is neither lifted nor written again"
+    );
+
+    let doubted = overflowed("close-overflow-standing-doubt", true, standing);
+    sleep_overflow(&doubted);
+    assert_eq!(
+        doubted.marker_text(),
+        KILLED,
+        "with custody unknown the final marker takes the name"
+    );
+}
+
+#[test]
+fn a_final_marker_that_cannot_be_written_behind_an_overflow_is_named_on_standard_error() {
+    let closed = overflowed("close-overflow-unwritten", true, |scene| Writes {
+        marker_refused: true,
+        ..scene.writes(None)
+    });
+    sleep_overflow(&closed);
+    assert!(closed.marker.is_none(), "{closed:?}");
+    assert_eq!(
+        closed.err,
+        format!(
+            "quarantine marker unwritten: {}: [Errno 28] No space left on device\n",
+            closed.marker_path.display()
+        )
+    );
+
+    let control = overflowed("close-overflow-written", true, |scene| scene.writes(None));
+    assert!(control.marker.is_some() && control.err.is_empty());
+}
+
+/// A call limit of 3,000,000 s passes the range of a call's timeout at the first describe, whose
+/// child the fake seam reports as started.
+fn call_overflowed(
+    label: &str,
+    taps: Vec<Tap>,
+) -> (Closed, &'static kestrike_tools::host_stop::Delivered) {
+    let mut scene = Scene::new(label, LATENCY);
+    scene.aws_seconds = 3_000_000.0;
+    let marker = scene.marker();
+    fs::create_dir_all(marker.parent().expect("the marker has a directory"))
+        .expect("the custody directory is made");
+    fs::write(&marker, "{}").expect("a marker stands before the episode");
+    let delivered = store();
+    scene.signals = Some(delivered);
+    let closed = scene.closed_unheld(Run::default(), taps, &kestrike_tools::host_stop::Disk);
+    (closed, delivered)
+}
+
+#[test]
+fn a_signal_stored_beside_an_overflow_ends_in_the_marker_and_the_receipt_and_one_without_passes_out()
+ {
+    let (closed, delivered) = call_overflowed(
+        "close-overflow-signal",
+        vec![Tap::signal("call-start", 1, When::Before)],
+    );
+    assert_eq!(closed.code(), 5, "{closed:?}");
+    assert_eq!(
+        (
+            closed.written_text("verdict"),
+            closed.written_text("first_failure"),
+            closed.written_text("status")
+        ),
+        (
+            "INCONCLUSIVE".to_owned(),
+            SIGNALLED.to_owned(),
+            "CONTROLLER_LOST".to_owned()
+        ),
+        "{closed:?}"
+    );
+    assert!(
+        closed.marker.is_none(),
+        "the marker's step ran and lifted the marker that stood"
+    );
+    assert_eq!(delivered.stored(), None, "the episode took its signal");
+    assert_eq!(
+        closed.count("ec2 describe-volumes"),
+        0,
+        "{:?}",
+        closed.calls
+    );
+
+    let (quiet, delivered) = call_overflowed("close-overflow-quiet", Vec::new());
+    let Err(Stopped::Failed(Failure::Overflow(sentence))) = &quiet.result else {
+        panic!("the call's overflow leaves the episode: {quiet:?}");
+    };
+    assert_eq!(
+        sentence.to_string(),
+        "a call of 3000000 s passes the range of the call's timeout"
+    );
+    assert!(quiet.receipt.is_none() && quiet.out.is_empty() && quiet.err.is_empty());
+    assert_eq!(quiet.marker.as_deref(), Some(&b"{}"[..]));
+    assert_eq!(delivered.stored(), None);
+    assert_eq!(quiet.count("ec2 describe-volumes"), 0, "{:?}", quiet.calls);
+}

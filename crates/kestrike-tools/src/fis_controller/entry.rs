@@ -100,7 +100,7 @@ pub fn run<S: Seam>(
         }
         Err(Ended::Uncaught(shown)) => {
             let _ = writeln!(err, "{TOOL}: {shown}");
-            1
+            written(out.flush(), 1, err)
         }
     }
 }
@@ -154,17 +154,47 @@ fn custody_failure(error: &CustodyError) -> Ended {
 
 fn decoded(bytes: &[u8]) -> Result<Value, Ended> {
     let skipped = if bytes.starts_with(UTF8_MARK) { 3 } else { 0 };
-    let text = std::str::from_utf8(&bytes[skipped..])
-        .map_err(|error| Ended::Rejected(text!("UnicodeDecodeError: ", error.to_string())))?;
-    json::parse(text).map_err(|error| undecoded(&error))
+    parsed(utf8(&bytes[skipped..])?)
 }
 
-fn undecoded(error: &json::Error) -> Ended {
-    if error.reason() == json::DEPTH_REASON {
-        Ended::Uncaught(text!("RecursionError: ", error.to_string()))
-    } else {
-        Ended::Rejected(text!("JSONDecodeError: ", error.to_string()))
+/// [`parsed`] counts the outermost array or object as depth 1 and ends the run with an uncaught
+/// `RecursionError` at depth [`NESTING`].
+const NESTING: usize = 995;
+
+/// The offset of the first `[` or `{` in `text` that opens depth [`NESTING`]. Only delimiters
+/// outside strings affect the depth.
+fn nested(text: &[u8]) -> Option<usize> {
+    let (mut open, mut quoted, mut escaped) = (0usize, false, false);
+    for (at, byte) in text.iter().enumerate() {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' if quoted => escaped = true,
+            b'"' => quoted = !quoted,
+            b'[' | b'{' if !quoted => {
+                open += 1;
+                if open == NESTING {
+                    return Some(at);
+                }
+            }
+            b']' | b'}' if !quoted => open = open.saturating_sub(1),
+            _ => {}
+        }
     }
+    None
+}
+
+/// If nesting reaches [`NESTING`] before the first JSON error, `parsed` returns the
+/// `RecursionError`.
+fn parsed(text: &str) -> Result<Value, Ended> {
+    let parsed = json::parse(text);
+    let read = parsed
+        .as_ref()
+        .map_or_else(json::Error::offset, |_| text.len());
+    if let Some(at) = nested(&text.as_bytes()[..read]) {
+        let reason = format!("an array or an object is nested {NESTING} deep at byte {at}");
+        return Err(Ended::Uncaught(text!("RecursionError: ", reason)));
+    }
+    parsed.map_err(|error| Ended::Rejected(text!("JSONDecodeError: ", error.to_string())))
 }
 
 fn utf8(bytes: &[u8]) -> Result<&str, Ended> {
@@ -213,8 +243,7 @@ fn checked<S: Seam>(
     let operator_path = pure(Path::new(&command.operator));
     let operator_bytes =
         fs::read(&operator_path).map_err(|error| system(&error, &[&operator_path]))?;
-    let operator_document =
-        json::parse(utf8(&operator_bytes)?).map_err(|error| undecoded(&error))?;
+    let operator_document = parsed(utf8(&operator_bytes)?)?;
     let operator = check_operator(&operator_document).map_err(rejected)?;
     let manifest = check_manifest(&document).map_err(rejected)?;
     check_episode(&episode_name, &manifest).map_err(rejected)?;

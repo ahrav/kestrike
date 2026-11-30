@@ -28,14 +28,20 @@ struct Real {
     aws: Aws,
     clocks: System,
     calls: usize,
+    starts: usize,
 }
 
 impl Real {
     fn over(stand_in: &StandIn) -> Self {
+        Self::of(&stand_in.aws())
+    }
+
+    fn of(aws: &Text) -> Self {
         Self {
-            aws: Aws::new(&stand_in.aws()).expect("the command splits"),
+            aws: Aws::new(aws).expect("the command splits"),
             clocks: System,
             calls: 0,
+            starts: 0,
         }
     }
 }
@@ -52,6 +58,11 @@ impl Seam for Real {
     ) -> Result<Option<Value>, Interrupted> {
         self.calls += 1;
         self.aws.call(record, words, limit)
+    }
+
+    fn starts(&mut self, record: &mut Record<'_>, words: &[OsString]) -> Result<bool, Failure> {
+        self.starts += 1;
+        self.aws.starts(record, words)
     }
 
     fn clocks(&mut self) -> &mut System {
@@ -364,6 +375,94 @@ fn a_limit_kills_the_child_and_a_limit_of_zero_starts_none() {
         begun.elapsed() < Duration::from_secs(8),
         "a limit of zero ends the call at once, where the stand-in sleeps 30 s"
     );
+}
+
+/// Whether this process has a child that no wait has reaped, running or ended.
+fn has_child() -> bool {
+    // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone, and
+    // `WNOWAIT` leaves every child waitable for its own waiter.
+    let found = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let options = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
+        libc::waitid(libc::P_ALL, 0, &mut info, options)
+    };
+    if found == 0 {
+        return true;
+    }
+    let error = io::Error::last_os_error();
+    assert_eq!(error.raw_os_error(), Some(libc::ECHILD), "{error}");
+    false
+}
+
+/// Under calls of 3,000,000 s, past the range of a call's timeout, the real seam starts the child
+/// first. A stand-in that starts is killed and reaped, and the call then returns the limit's
+/// overflow; a command that names no program reads as no reply. The window holds no other child, so
+/// the look for an unreaped child sees the stand-in alone; its control arm is a child the window
+/// itself holds unreaped.
+#[test]
+fn a_limit_past_the_call_s_range_starts_the_child_and_reaps_it_ahead_of_the_overflow() {
+    let name = "fis_controller::aws::a_limit_past_the_call_s_range_starts_the_child_and_reaps_it_ahead_of_the_overflow";
+    if role().is_none() {
+        passed("range", &window(name, "range", &[], &[]));
+        return;
+    }
+    assert!(!has_child(), "the window starts with no child");
+    let mut held = std::process::Command::new("/usr/bin/sleep")
+        .arg("30")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("the held child starts");
+    assert!(has_child(), "the look sees a child that is held unreaped");
+    held.kill().expect("the held child is killed");
+    assert!(has_child(), "a killed child stands until it is reaped");
+    held.wait().expect("the held child is reaped");
+    assert!(!has_child());
+
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    let wide = Deadlines::new(0.05, 3_000_000.0).expect("the seconds are admitted");
+    let hang = call_words(&["ec2", "hang"]);
+    let stand_in = StandIn::new("aws-range");
+    let mut real = Real::over(&stand_in);
+    let begun = Instant::now();
+    let reply = fis_controller::call(&mut real, &wide, &mut record, &hang, None);
+    assert_eq!(
+        reply,
+        Err(Failure::Overflow(Text::from(
+            "a call of 3000000 s passes the range of the call's timeout"
+        )))
+    );
+    assert!(
+        begun.elapsed() < Duration::from_secs(20),
+        "the child was ended at once, where the stand-in sleeps 30 s"
+    );
+    assert!(!has_child(), "the stand-in was killed and reaped");
+    assert_eq!((real.starts, real.calls), (1, 0));
+
+    let mut absent = Real::of(&stand_in.absent());
+    let reply = fis_controller::call(&mut absent, &wide, &mut record, &hang, None);
+    assert_eq!(reply, Ok(None), "a start that fails is no reply");
+    assert_eq!((absent.starts, absent.calls), (1, 0));
+    assert!(!has_child());
+
+    let narrow = Deadlines::new(0.05, 30.0).expect("the seconds are admitted");
+    let describe = call_words(&["ec2", "describe-volumes"]);
+    let reply = fis_controller::call(&mut real, &narrow, &mut record, &describe, None);
+    assert_eq!(reply, Ok(Some(ok())), "a limit within the range is a call");
+    assert_eq!((real.starts, real.calls), (1, 1));
+
+    store.deliver(Signal::Terminate);
+    record.arm();
+    let mut real = Real::over(&StandIn::new("aws-range-signal"));
+    let reply = fis_controller::call(&mut real, &wide, &mut record, &hang, None);
+    assert_eq!(
+        reply,
+        Err(Failure::Interrupted(Interrupted(Signal::Terminate))),
+        "a stored signal ends the call before the start"
+    );
+    assert_eq!((real.starts, real.calls), (0, 0));
 }
 
 #[test]

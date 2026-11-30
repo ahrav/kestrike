@@ -142,12 +142,15 @@ const CALL_MILLISECONDS: u64 = 2_147_483_647;
 /// Makes one call of `words` through `seam` under [`Deadlines::limit`] at `deadline`: none without a
 /// call where the limit is zero or less, else the seam's reply, with a reply of JSON `null` read as
 /// none. At entry and after [`Deadlines::limit`] returns, an armed `record` raises a stored signal,
-/// taking precedence over a limit error or `Ok(None)` and skipping the seam call.
+/// taking precedence over a limit error or `Ok(None)` and skipping the seam call. For a limit past
+/// the range of the call's timeout, `call` asks [`Seam::starts`]: a start that failed is none, as it
+/// is for every other call, and a child that started is killed and reaped before the limit's
+/// [`Failure::Overflow`] returns.
 ///
 /// # Errors
 ///
-/// `call` propagates the signal raised by `record.read()` and errors from [`Deadlines::limit`] and
-/// [`Seam::call`].
+/// `call` propagates the signal raised by `record.read()` and errors from [`Deadlines::limit`],
+/// [`Seam::starts`] and [`Seam::call`].
 pub fn call(
     seam: &mut impl Seam,
     deadlines: &Deadlines,
@@ -159,7 +162,17 @@ pub fn call(
     seam.command()?;
     let limit = deadlines.limit(seam.clocks(), deadline);
     record.read()?;
-    let Some(limit) = limit? else {
+    let limit = match limit {
+        Err(overflow @ Failure::Overflow(_)) => {
+            return if seam.starts(record, words)? {
+                Err(overflow)
+            } else {
+                Ok(None)
+            };
+        }
+        limit => limit?,
+    };
+    let Some(limit) = limit else {
         return Ok(None);
     };
     Ok(seam

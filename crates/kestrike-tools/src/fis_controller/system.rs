@@ -49,6 +49,13 @@ impl Seam for Real {
         self.aws.as_ref().map(drop).map_err(Clone::clone)
     }
 
+    fn starts(&mut self, record: &mut Record<'_>, words: &[OsString]) -> Result<bool, Failure> {
+        match &self.aws {
+            Ok(aws) => aws.starts(record, words),
+            Err(_) => Ok(false),
+        }
+    }
+
     fn clocks(&mut self) -> &mut System {
         &mut self.clocks
     }

@@ -1,7 +1,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use super::{Ended, bound, custody_failure, stopped};
+use super::{Ended, NESTING, bound, custody_failure, nested, parsed, stopped};
 use crate::fis_controller::episode::Stopped;
 use crate::fis_controller::error::{Error, Rejected};
 use crate::fis_controller::failure::{Failure, SystemError};
@@ -98,4 +98,53 @@ fn each_custody_error_is_rejected_input_under_its_class() {
         assert!(classed.starts_with(line), "{shown}: {classed}");
         assert!(classed.ends_with(&shown), "{shown}: {classed}");
     }
+}
+
+/// The depth counts each `[` and `{` that is open outside a string: a bracket in a string, behind
+/// an escaped quote or an escaped backslash included, and a bracket that has closed count for
+/// nothing.
+#[test]
+fn the_nesting_counts_the_brackets_that_are_open_outside_strings() {
+    let open = |count: usize| "[".repeat(count);
+    assert_eq!(NESTING, 995);
+    assert_eq!(nested(open(994).as_bytes()), None);
+    assert_eq!(nested(open(995).as_bytes()), Some(994));
+    let mixed = format!("{}{{", "[{\"a\":".repeat(497));
+    assert_eq!(nested(mixed.as_bytes()), Some(mixed.len() - 1));
+    let closed = format!("{}][", open(994));
+    assert_eq!(nested(closed.as_bytes()), None);
+    assert_eq!(nested(format!("{closed}[").as_bytes()), Some(996));
+    let quoted = format!(
+        "[\"{}\\\"{}\\\\\",{}",
+        open(995),
+        "{".repeat(995),
+        open(993)
+    );
+    assert_eq!(nested(quoted.as_bytes()), None);
+    assert_eq!(nested(format!("{quoted}[").as_bytes()), Some(quoted.len()));
+}
+
+/// A document's depth is judged up to the reader's first error: a text that opens its 995th
+/// bracket ahead of the error is the uncaught error, and one whose error comes first is rejected
+/// input, a text nested past the reader's own depth included.
+#[test]
+fn a_document_is_refused_for_its_nesting_ahead_of_a_later_error_alone() {
+    let open = |count: usize| "[".repeat(count);
+    let uncaught = |at: usize| {
+        Ended::Uncaught(Text::from(format!(
+            "RecursionError: an array or an object is nested 995 deep at byte {at}"
+        )))
+    };
+    assert_eq!(parsed(&open(995)), Err(uncaught(994)));
+    assert_eq!(parsed(&open(2000)), Err(uncaught(994)));
+    assert_eq!(parsed(&format!(" {}x", open(995))), Err(uncaught(995)));
+    let Err(Ended::Rejected(early)) = parsed(&format!("[x{}", open(995))) else {
+        panic!("an error ahead of the 995th bracket is rejected input");
+    };
+    assert_eq!(
+        early,
+        Text::from("JSONDecodeError: expected a value at byte 1")
+    );
+    let taken = format!("{}{}", open(994), "]".repeat(994));
+    assert!(parsed(&taken).is_ok());
 }
