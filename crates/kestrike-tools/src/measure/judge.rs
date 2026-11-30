@@ -61,16 +61,23 @@ impl Line {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verdict {
+    kind: String,
     measures: &'static [&'static str],
     lines: Vec<Line>,
     notes: Vec<String>,
 }
 
 impl Verdict {
-    accessors!(copied {} borrowed { lines: [Line], notes: [String] });
+    accessors!(copied {} borrowed { kind: str, lines: [Line], notes: [String] });
 
-    pub fn select(mut self, targets: &Targets) -> Verdict {
-        let id = |name: &str| format!("{}.{name}", targets.kind());
+    /// `select` keeps the lines the targets name and notes each measure they leave out. It returns
+    /// `Err(Refusal::Kind)` when the targets name a kind other than the judged workload's, an
+    /// empty list included.
+    pub fn select(mut self, targets: &Targets) -> Result<Verdict, Refusal> {
+        if targets.kind() != self.kind {
+            return Err(Refusal::Kind);
+        }
+        let id = |name: &str| format!("{}.{name}", self.kind);
         self.lines.retain(|line| targets.holds(&id(line.name)));
         for name in self
             .measures
@@ -78,12 +85,12 @@ impl Verdict {
             .filter(|name| !targets.holds(&id(name)))
         {
             let note = format!(
-                "{}: left out; the targets file holds no such target",
-                quoted(&id(name))
+                "{:?}: left out; the targets file holds no such target",
+                id(name)
             );
             self.notes.push(note);
         }
-        self
+        Ok(self)
     }
 }
 
@@ -193,10 +200,21 @@ fn judge_within(workload: &Workload, samples: &Samples, cap: u64) -> Result<Verd
     tally.restarted(workload, restart, span_end)?;
     tally.refilled(workload, refill)?;
     Ok(Verdict {
+        kind: workload.kind().to_owned(),
         measures: &MEASURES,
         lines: tally.lines,
         notes: tally.notes,
     })
+}
+
+fn acknowledged(restart: &Phase, span_end: u128, population: u64) -> HashMap<u64, u64> {
+    let mut filled: HashMap<u64, u64> = HashMap::new();
+    let inside = |fill: &&Row| u128::from(fill.end_us()) <= span_end && fill.key() < population;
+    for fill in acked(restart).filter(inside) {
+        let end = filled.entry(fill.key()).or_insert(fill.end_us());
+        *end = (*end).min(fill.end_us());
+    }
+    filled
 }
 
 fn hits(phase: &Phase) -> impl Iterator<Item = &Row> {
@@ -320,12 +338,8 @@ impl Tally {
             .expect("a restart phase holds command_us");
         let span_s = u128::from(workload.restart_span_s());
         let within = |row: &Row| u128::from(row.end_us()) <= span_end;
-        let mut filled: HashMap<u64, u64> = HashMap::new();
-        for fill in acked(restart) {
-            let end = filled.entry(fill.key()).or_insert(fill.end_us());
-            *end = (*end).min(fill.end_us());
-        }
         let population = workload.population_objects();
+        let filled = acknowledged(restart, span_end, population);
         let recovered = || {
             hits(restart)
                 .filter(|hit| within(hit) && hit.key() < population)

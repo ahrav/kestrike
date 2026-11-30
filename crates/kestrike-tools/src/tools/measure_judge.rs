@@ -81,7 +81,9 @@ fn judged(paths: &Paths) -> Result<(Verdict, String), String> {
     let verdict = judge::judge(&workload, &samples)
         .map_err(|refusal| named(&paths.input, refusal.to_string()))?;
     let verdict = match &targets {
-        Some(targets) => verdict.select(targets),
+        Some(targets) => verdict
+            .select(targets)
+            .map_err(|refusal| named(&paths.input, refusal.to_string()))?,
         None => verdict,
     };
     Ok((verdict, workload.kind().to_owned()))

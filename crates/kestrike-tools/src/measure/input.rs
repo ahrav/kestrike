@@ -31,12 +31,15 @@ pub fn flags<'a, const N: usize>(
 
 /// `file` returns the bytes of the regular file at `path`, or `Err` when the file is longer than
 /// `limit` bytes. If `fs::metadata` identifies a FIFO, `file` returns `Err` before `File::open`
-/// can block.
+/// can block. If the opened file reports a length above `limit`, `file` returns `Err` before
+/// reading. `file` then reads at most `limit.saturating_add(1)` bytes and returns `Err` if the
+/// byte count exceeds `limit`, for a file that grows after reporting its length.
 pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     let regular = |kind: fs::FileType| match kind.is_file() {
         true => Ok(()),
         false => Err(io::Error::other("the path names no regular file")),
     };
+    let longer = || io::Error::other(format!("the file is longer than {limit} bytes"));
     let mut bytes = Vec::new();
     let read = fs::metadata(path)
         .and_then(|meta| regular(meta.file_type()))
@@ -45,17 +48,13 @@ pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
             let meta = file.metadata()?;
             regular(meta.file_type())?;
             if meta.len() > limit {
-                return Err(io::Error::other(format!(
-                    "the file is longer than {limit} bytes"
-                )));
+                return Err(longer());
             }
-            file.take(limit.saturating_add(1)).read_to_end(&mut bytes)
+            let length = file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+            match length as u64 > limit {
+                true => Err(longer()),
+                false => Ok(()),
+            }
         });
-    match read {
-        Ok(length) if length as u64 > limit => {
-            Err(format!("the file is longer than {limit} bytes"))
-        }
-        Ok(_) => Ok(bytes),
-        Err(error) => Err(error.to_string()),
-    }
+    read.map(|()| bytes).map_err(|error| error.to_string())
 }
