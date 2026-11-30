@@ -73,6 +73,19 @@ fn draw_mixes_the_exclusive_or_of_its_mixed_counter_and_its_mixed_seed() {
     assert_ne!(draw(1, 1, 0), draw(0, 1, 1));
 }
 
+#[test]
+fn draw_gives_its_known_answers_at_indexes_above_2_to_the_32() {
+    for (seed, c, i, answer) in [
+        (6, 2, 4_294_967_296, 13_913_393_935_850_838_195),
+        (6, 2, 4_294_967_297, 12_809_570_596_798_631_662),
+        (6, 4, 86_399_999_999, 18_115_537_796_599_439_387),
+        (16_777_215, 1, 549_755_826_233, 229_058_375_205_668_822),
+        (16_777_215, 3, 1_099_511_627_775, 9_084_606_668_886_864_340),
+    ] {
+        assert_eq!(draw(seed, c, i), answer, "draw({seed}, {c}, {i})");
+    }
+}
+
 /// The draw takes the same value when its seed and its counter change places.
 #[test]
 fn every_seed_stands_below_the_counters_of_the_streams_a_tape_draws() {
