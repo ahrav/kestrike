@@ -143,7 +143,7 @@ pub(crate) fn attach_or_hold<D>(
     let leased = registration.devices();
     attach(registration).inspect_err(|error| {
         if registration.devices() > leased {
-            hold(&format!("attach: {error:?} kept the controller attached"));
+            hold(&format!("attach: {error} kept the controller attached"));
         }
     })
 }

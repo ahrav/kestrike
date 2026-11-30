@@ -600,3 +600,126 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
         );
     }
 }
+
+#[test]
+fn a_refused_ebs_record_writes_each_derive_refusal_and_each_undecodable_reading() {
+    let identity = "address=0000:00:1f.0 kind=ebs serial=vol0123456789abcdef0 nsid=1";
+    let cached = form(DeviceKind::Ebs, Fields { vwc: 1, ..EBS });
+    let expected = [
+        identity,
+        "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512 capacity=68719476736",
+        "S1 derive refusal=ineligible-volatile-write-cache volatile_write_cache=true",
+        "S2 derive refusal=ineligible-volatile-write-cache sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=none",
+        "S3 nvme-reservations extended_host_id=false reservations=false share_fits=true",
+        "S4 control-plane-listing reading=nothing-at-attach",
+        "verdict=refused",
+    ];
+    assert_eq!(cached.to_string(), expected.join("\n"));
+    let malformed = form(DeviceKind::Ebs, Fields { lbads: 8, ..EBS });
+    let refusal = "derive refusal=ineligible-malformed-sector-size exponent=8";
+    let slots = [
+        format!("S1 {refusal} undecodable=sector-size exponent=8"),
+        format!("S2 {refusal} undecodable=sector-size exponent=8"),
+        "S3 nvme-reservations undecodable=sector-size exponent=8".to_owned(),
+        "S4 control-plane-listing reading=nothing-at-attach".to_owned(),
+        "verdict=refused".to_owned(),
+    ];
+    let text = malformed.to_string();
+    assert_eq!(text.lines().skip(2).collect::<Vec<_>>(), slots, "{text}");
+}
+
+#[test]
+fn every_derive_refusal_writes_one_code_and_its_values_as_field_value_pairs() {
+    let cases = [
+        (
+            DeriveRefusal::Ineligible(ProfileRefusal::Incomplete),
+            "ineligible-incomplete",
+        ),
+        (
+            DeriveRefusal::Ineligible(ProfileRefusal::Malformed(IdentifyMalformed::Text)),
+            "ineligible-malformed-text",
+        ),
+        (
+            DeriveRefusal::Ineligible(ProfileRefusal::Malformed(IdentifyMalformed::LbaFormat {
+                index: 3,
+                last: 1,
+            })),
+            "ineligible-malformed-lba-format index=3 last=1",
+        ),
+        (
+            DeriveRefusal::Ineligible(ProfileRefusal::Mismatch),
+            "ineligible-mismatch",
+        ),
+        (
+            DeriveRefusal::Atomics(AtomicsRefusal::UnitsDisagree {
+                standard: 8,
+                vendor: 16,
+            }),
+            "atomics-units-disagree standard=8 vendor=16",
+        ),
+        (
+            DeriveRefusal::Atomics(AtomicsRefusal::BoundaryOffset {
+                offset: 32,
+                period: 32,
+            }),
+            "atomics-boundary-offset offset=32 period=32",
+        ),
+        (
+            DeriveRefusal::Atomics(AtomicsRefusal::SectorSize { sector_size: 8192 }),
+            "atomics-sector-size sector_size=8192",
+        ),
+        (
+            DeriveRefusal::Atomics(AtomicsRefusal::UnitExceedsCommand {
+                unit_bytes: 1 << 20,
+                command: 1 << 18,
+            }),
+            "atomics-unit-exceeds-command unit_bytes=1048576 command=262144",
+        ),
+        (
+            DeriveRefusal::Atomics(AtomicsRefusal::UnitNotGranularityPower {
+                unit: 24,
+                granularity: 8,
+            }),
+            "atomics-unit-not-granularity-power unit=24 granularity=8",
+        ),
+        (
+            DeriveRefusal::Atomics(AtomicsRefusal::StripeNotPowerOfTwo { stripe: 3 }),
+            "atomics-stripe-not-power-of-two stripe=3",
+        ),
+        (
+            DeriveRefusal::Atomics(AtomicsRefusal::NoQualifyingRange),
+            "atomics-no-qualifying-range",
+        ),
+    ];
+    for (refusal, text) in cases {
+        let verdict = SupplyVerdict::Refused(SupplyRefusal::Derive(refusal));
+        assert_eq!(verdict.to_string(), format!("derive refusal={text}"));
+    }
+}
+
+#[test]
+fn every_atomic_unit_source_writes_its_own_word() {
+    let reading = |unit| AtomicReading {
+        sector_size: 4096,
+        awupf: 1,
+        nawupf: 7,
+        namespace_atomics: true,
+        unit,
+    };
+    let fields = "sector_size=4096 awupf=1 nawupf=7 namespace_atomics=true";
+    for (unit, text) in [
+        (
+            Some((1, UnitSource::OneBlock)),
+            "unit=1 unit_source=one-block",
+        ),
+        (
+            Some((8, UnitSource::Standard)),
+            "unit=8 unit_source=standard",
+        ),
+        (Some((4, UnitSource::Vendor)), "unit=4 unit_source=vendor"),
+        (Some((8, UnitSource::Both)), "unit=8 unit_source=both"),
+        (None, "unit=none"),
+    ] {
+        assert_eq!(reading(unit).to_string(), format!("{fields} {text}"));
+    }
+}

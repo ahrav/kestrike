@@ -1,5 +1,5 @@
 //! The SIGTERM handler sets `REQUESTED` through an async-signal-safe atomic
-//! store. `start` saves the whole inherited `sigaction`, handler, flags and
+//! store. `Serving::installed` saves the inherited `sigaction` with its handler, flags and
 //! mask, and `drop` restores it, so a process that inherited a non-default
 //! action keeps it once the loop ends.
 
@@ -29,6 +29,20 @@ pub(crate) struct Serving {
 
 impl Serving {
     pub(crate) fn start(limit: Duration) -> Self {
+        #[cfg_attr(
+            not(test),
+            expect(unused_mut, reason = "only the test build records the limit")
+        )]
+        let mut serving = Self::installed();
+        eprintln!("owner serving until {limit:?} or SIGTERM");
+        #[cfg(test)]
+        {
+            serving.limit = limit;
+        }
+        serving
+    }
+
+    pub(crate) fn installed() -> Self {
         assert!(
             !ACTIVE.swap(true, Ordering::Relaxed),
             "one serving loop owns SIGTERM at a time"
@@ -52,12 +66,11 @@ impl Serving {
             ACTIVE.store(false, Ordering::Relaxed);
             panic!("SIGTERM accepts the close handler");
         }
-        eprintln!("owner serving until {limit:?} or SIGTERM");
         Self {
             #[cfg(test)]
             start: Instant::now(),
             #[cfg(test)]
-            limit,
+            limit: Duration::MAX,
             #[cfg(test)]
             reported: false,
             previous,
@@ -97,7 +110,7 @@ impl Serving {
 
 impl Drop for Serving {
     fn drop(&mut self) {
-        // SAFETY: restores the action `start` replaced, handler, flags and mask alike.
+        // SAFETY: `drop` restores the handler, flags and mask saved by `Serving::installed`.
         unsafe { libc::sigaction(libc::SIGTERM, &self.previous, std::ptr::null_mut()) };
         ACTIVE.store(false, Ordering::Relaxed);
     }

@@ -144,8 +144,9 @@ mod table_unaligned_tests;
 mod torn_write;
 
 pub use acceptance::{
-    AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading, Mechanism,
-    Observation, OwnershipReading, Supply, SupplyRefusal, SupplySlot, SupplyVerdict,
+    AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
+    Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal, SupplySlot,
+    SupplyVerdict,
 };
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
@@ -192,16 +193,16 @@ pub use reservation::{
 #[cfg(test)]
 pub use spdk::CanaryError;
 pub use spdk::connect;
+#[cfg(test)]
+pub(crate) use spdk::{
+    Call, Live, Scripted, calls, recorded_attach, scripted_attached, scripted_device_commanded,
+    scripted_reserving, scripted_silent, scripted_silent_at, scripted_table, withdraw_with,
+};
 pub use spdk::{
     EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram, LimitsError, Reading,
     SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
 };
 pub(crate) use spdk::{Native, Spdk};
-#[cfg(test)]
-pub(crate) use spdk::{
-    scripted_attached, scripted_device_commanded, scripted_reserving, scripted_silent,
-    scripted_silent_at, scripted_table, withdraw_with,
-};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{
     Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,

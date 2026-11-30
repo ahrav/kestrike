@@ -28,7 +28,7 @@ use crate::storage::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Call {
+pub(crate) enum Call {
     ConnectOptions,
     Connect,
     Register,
@@ -206,7 +206,7 @@ fn answered<T>(value: T, answer: Answer) -> T {
     value
 }
 
-pub(super) fn calls() -> Vec<Call> {
+pub(crate) fn calls() -> Vec<Call> {
     SCRIPT.with_borrow(|script| script.calls.clone())
 }
 
