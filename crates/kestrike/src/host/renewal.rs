@@ -105,7 +105,8 @@ impl<P: Platform, D: Disk> Tenancy for Volume<'_, '_, P, D> {
     }
 }
 
-/// `sent_at` records the serving-clock sample taken before the latest shard read. One handle serves one tenure.
+/// `sent_at` records the serving-clock sample taken before the latest shard read. One handle serves one tenure: a
+/// fresh handle holds no `sent_at`, which makes the first read due at once after the tenure crosses the boundary.
 pub struct Renewal<'c> {
     client: &'c mut dyn ShardRead,
     volume: VolumeId,
@@ -113,6 +114,7 @@ pub struct Renewal<'c> {
 }
 
 impl<'c> Renewal<'c> {
+    /// `volume` identifies the tenure's attached active volume.
     pub fn new<S: Store, L: WatermarkLog>(client: &'c mut Client<S, L>, volume: VolumeId) -> Self {
         Self {
             client,
@@ -121,7 +123,8 @@ impl<'c> Renewal<'c> {
         }
     }
 
-    pub fn sent_at(&self) -> Option<u64> {
+    #[cfg(test)]
+    pub(crate) fn sent_at(&self) -> Option<u64> {
         self.sent_at
     }
 

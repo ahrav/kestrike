@@ -365,6 +365,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         self.authority.bounds.report_period()
     }
 
+    /// `serving_now` returns a fresh serving-clock sample for deadline checks.
     pub(crate) fn serving_now(&mut self) -> u64 {
         self.authority_deadlines();
         self.authority_effects();

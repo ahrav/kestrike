@@ -2345,6 +2345,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.report_period()
     }
 
+    /// `serving_now` samples the volume's serving clock for deadline checks, observes the authority at turn time
+    /// `now_us`, and returns the sample.
     pub(crate) fn serving_now(&mut self, now_us: u64) -> u64 {
         let now = self.volume.serving_now();
         self.observe_authority(now_us);
