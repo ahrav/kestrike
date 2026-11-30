@@ -1,0 +1,466 @@
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use kestrike_tools::json::{self, Value};
+use kestrike_tools::python::{hexdigest, repr};
+
+use crate::fis_support::process::{Fixture, LIMIT, Ran, Run, spawn, volume};
+use crate::fis_support::role_aws::{get, object, string};
+use crate::fis_support::{member, member_mut, tree, value};
+use crate::restart::shell_word as word;
+
+use super::case_support::{observe, observe_with, script, verdict};
+
+fn host_program(name: &str) -> PathBuf {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|directory| directory.join(name))
+        .find(|program| {
+            fs::metadata(program)
+                .is_ok_and(|status| status.is_file() && status.permissions().mode() & 0o111 != 0)
+        })
+        .unwrap_or_else(|| panic!("{name} stands on this host's PATH"))
+}
+
+fn python() -> PathBuf {
+    host_program("python3")
+}
+
+fn git() -> PathBuf {
+    host_program("git")
+}
+
+fn host_path() -> OsString {
+    let mut directories: Vec<PathBuf> = Vec::new();
+    for program in [python(), git()] {
+        let directory = program
+            .parent()
+            .expect("a program's directory")
+            .to_path_buf();
+        if !directories.contains(&directory) {
+            directories.push(directory);
+        }
+    }
+    std::env::join_paths(directories).expect("the directories join")
+}
+
+const GRADE: &str = r#"import importlib.util, json, sys
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+readiness, lane = load("readiness", sys.argv[1]), load("hardware_lane", sys.argv[2])
+episode, hardware, profiles, pinned = sys.argv[3:7]
+receipt = json.load(open(episode))["fis"]["lane_receipt"]
+revision = json.load(open(receipt))["hardware"]["revision"]
+judges = readiness.Judges({"acceptance_ctx": None, "log": None, "fis": json.load(open(profiles)), "files": {
+    "hardware_profiles_sha256": open(hardware, "rb").read(), "fis_profiles_sha256": open(pinned, "rb").read()}}, lane)
+graded = readiness.fis_grade(judges.fis("fis-read-latency", {"episode": episode, "lane": receipt}, revision), revision)
+json.dump([graded["grade"], graded["reason"]], sys.stdout)
+"#;
+
+fn judged(label: &str) -> Fixture {
+    let python = word(&python());
+    let fixture = Fixture::new(label);
+    let host = fixture.at("host-bin");
+    fs::create_dir(&host).expect("the host programs' directory is made");
+    let log = word(&fixture.at("host-python3.log"));
+    let logged = format!("#!/bin/sh\necho host >> {log}\nexec {python} \"$@\"\n");
+    script(&host.join("python3"), &logged);
+    fixture
+}
+
+fn run_judged(fixture: &mut Fixture) -> Ran {
+    let before = fixture.logged("host-python3.log").len();
+    let mut entries = vec![fixture.at("host-bin")];
+    entries.extend(std::env::split_paths(&host_path()));
+    let path = std::env::join_paths(entries).expect("the entries join");
+    let ran = fixture.run_episode(Run {
+        environ: vec![("PATH", Some(path))],
+        ..Run::default()
+    });
+    assert_eq!(
+        (
+            fixture.logged("host-python3.log").len(),
+            fixture.logged("python3.log")
+        ),
+        (before + 1, Vec::new()),
+        "the controller started the host's python3 once and no stand-in"
+    );
+    ran
+}
+
+fn receipt_path(fixture: &Fixture) -> PathBuf {
+    fixture.at("artifacts/fis-fis-read-latency-e1.json")
+}
+
+fn grade(fixture: &Fixture, pinned: &Path) -> (String, String) {
+    let scripts = tree().join("scripts");
+    let mut command = Command::new(python());
+    command
+        .args(["-I", "-c", GRADE])
+        .arg(scripts.join("readiness.py"))
+        .arg(scripts.join("hardware-lane.py"))
+        .arg(receipt_path(fixture))
+        .arg(&fixture.hardware_manifest)
+        .arg(fixture.at("fis-profiles.json"))
+        .arg(pinned)
+        .env_clear()
+        .env("PATH", host_path());
+    let (status, stdout, stderr) = spawn(command).wait(LIMIT);
+    assert!(status.success(), "{status:?}: {stderr}");
+    match value(&stdout) {
+        Value::Array(pair) => match pair.as_slice() {
+            [Value::String(grade), Value::String(reason)] => {
+                (grade.to_string(), reason.to_string())
+            }
+            other => panic!("a grade and a reason, not {other:?}"),
+        },
+        other => panic!("a grade and a reason, not {other:?}"),
+    }
+}
+
+fn rewritten(fixture: &Fixture, changes: Vec<(&str, Value)>) {
+    let path = receipt_path(fixture);
+    let mut receipt = value(&fs::read_to_string(&path).expect("the receipt reads"));
+    let Value::Object(section) = member_mut(&mut receipt, &["fis"]) else {
+        panic!("the receipt holds its section");
+    };
+    for (key, changed) in changes {
+        section.insert(key, changed);
+    }
+    fs::write(&path, json::line(&receipt)).expect("the receipt is rewritten");
+}
+
+const BINDINGS: [&str; 4] = [
+    "hardware_manifest",
+    "lane_receipt_sha256",
+    "profile_sha256",
+    "fis_profiles_sha256",
+];
+
+fn lane_plan(changes: Vec<(&str, Value)>) -> Value {
+    observe_with(&["timeout", "restored"], changes)
+}
+
+fn unjudged(fixture: &mut Fixture, name: &str, parts: &[&str]) {
+    let ran = run_judged(fixture);
+    assert_eq!(
+        verdict(&ran),
+        (Some(1), "INCONCLUSIVE".to_owned()),
+        "{name}: {}",
+        ran.out()
+    );
+    let failure = ran.text("first_failure");
+    for part in parts {
+        assert!(failure.contains(part), "{name}: {part}: {failure}");
+    }
+    assert_eq!(
+        ran.get("release_proof"),
+        Some(&Value::Bool(false)),
+        "{name}: no release proof"
+    );
+    let named: Vec<&str> = BINDINGS
+        .into_iter()
+        .filter(|key| ran.get(key).is_some())
+        .collect();
+    assert_eq!(named, Vec::<&str>::new(), "{name}: no binding of a credit");
+}
+
+#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[test]
+fn a_credited_lane_receipt_holds_only_when_the_judge_validates_it_under_the_launched_identity() {
+    let mut fixture = judged("judged-identity");
+    let ran = run_judged(&mut fixture);
+    assert_eq!(verdict(&ran), (Some(0), "HELD".to_owned()), "{}", ran.out());
+    for key in BINDINGS {
+        assert!(ran.get(key).is_some(), "the credited run names {key}");
+    }
+    let mappings_path = fixture.at("mappings").display().to_string();
+    let mappings = object(vec![
+        ("path", string(&mappings_path)),
+        ("sha256", string(&"0".repeat(64))),
+        ("format", string("3")),
+    ]);
+    let shown = format!(
+        "records mappings {}, not the launched",
+        repr(&Value::Array(vec![mappings.clone()]))
+    );
+    let revision = "f".repeat(40);
+    let names = |names: &[&str]| Value::Array(names.iter().map(|name| string(name)).collect());
+    let cases: Vec<(&str, (&str, Value), String)> = vec![
+        (
+            "a credited flag beside a lacking witness",
+            ("case", object(vec![("witness_counts", object(Vec::new()))])),
+            "lacks witnesses".to_owned(),
+        ),
+        (
+            "a credited flag beside a failed exit",
+            (
+                "case",
+                object(vec![("exit", Value::Integer(101u64.into()))]),
+            ),
+            "exited 101".to_owned(),
+        ),
+        (
+            "another episode",
+            ("receipt", object(vec![("episode", string("e9"))])),
+            "names episode 'e9', not the launched 'e1'".to_owned(),
+        ),
+        (
+            "another revision",
+            ("receipt", object(vec![("revision", string(&revision))])),
+            format!("names revision '{revision}', not the launched"),
+        ),
+        (
+            "another profile",
+            ("receipt", object(vec![("profile", string("fis-write"))])),
+            "names profile 'fis-write', not the launched 'fis-read'".to_owned(),
+        ),
+        (
+            "another role",
+            ("receipt", object(vec![("role", string("client"))])),
+            "names role 'client', not the launched 'owner'".to_owned(),
+        ),
+        (
+            "other mappings",
+            ("case", object(vec![("mappings", mappings)])),
+            shown,
+        ),
+        (
+            "no identity",
+            ("drop", names(&["profile", "role", "episode", "revision"])),
+            "names profile None, not the launched".to_owned(),
+        ),
+    ];
+    for (name, change, reason) in cases {
+        fixture.plan(None, Some(lane_plan(vec![change])));
+        let rejects = "the hardware judge rejects the case's lane receipt: ";
+        unjudged(&mut fixture, name, &[rejects, &reason]);
+    }
+    let valid = fs::read(&fixture.hardware_manifest).expect("the hardware manifest reads");
+    for (name, text) in [("unparsed", "{"), ("malformed", "{}")] {
+        fs::write(&fixture.hardware_manifest, &valid).expect("the manifest is restored");
+        fixture.plan(
+            None,
+            Some(lane_plan(vec![("corrupt_manifest", string(text))])),
+        );
+        let part = format!(
+            "cannot be judged against the hardware manifest {}: ",
+            fixture.hardware_manifest.display()
+        );
+        unjudged(&mut fixture, name, &[&part]);
+    }
+}
+
+fn whole(document: &Value, path: &[&str]) -> i64 {
+    match member(document, path) {
+        Value::Integer(whole) => whole.to_string().parse().expect("a whole number"),
+        other => panic!("a whole number at {path:?}, not {other:?}"),
+    }
+}
+
+fn graded(grade: &str, reason: &str) -> (String, String) {
+    (grade.to_owned(), reason.to_owned())
+}
+
+#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[test]
+fn an_episode_with_its_timeout_restoration_and_credited_case_holds() {
+    let mut fixture = judged("judged-held");
+    let aws = object(vec![
+        ("volumes", Value::Array(vec![volume(&[])])),
+        ("initiating_seconds", Value::Float(0.5)),
+    ]);
+    fixture.plan(Some(aws), None);
+    let manifest = fixture.hardware_manifest.clone();
+    let link = fixture.at("hardware-link.json");
+    std::os::unix::fs::symlink(&manifest, &link).expect("the link is made");
+    fixture.hardware_manifest = link;
+    let ran = run_judged(&mut fixture);
+    assert_eq!(ran.code, Some(0), "{}", ran.out());
+    let shown = |key: &str| ran.text(key);
+    assert_eq!(
+        (shown("verdict"), shown("status"), shown("experiment_id")),
+        ("HELD".to_owned(), "COMPLETED".to_owned(), "EXP1".to_owned())
+    );
+    assert_eq!(shown("attachment"), "single");
+    assert!(ran.flag("release_proof"), "{}", ran.out());
+    let bytes = fs::read(&manifest).expect("the manifest reads");
+    let resolved = manifest.canonicalize().expect("the manifest resolves");
+    let named = object(vec![
+        ("path", string(&resolved.display().to_string())),
+        ("sha256", string(&hexdigest(&bytes))),
+    ]);
+    assert_eq!(ran.get("hardware_manifest"), Some(&named));
+    let lane_receipt = PathBuf::from(shown("lane_receipt"));
+    let lane_bytes = fs::read(&lane_receipt).expect("the lane receipt reads");
+    let lane = value(&String::from_utf8_lossy(&lane_bytes));
+    let mut command = Command::new(git());
+    command.arg("-C").arg(tree()).args(["rev-parse", "HEAD"]);
+    let (status, stdout, stderr) = spawn(command).wait(LIMIT);
+    assert!(status.success(), "git rev-parse: {status:?}: {stderr}");
+    let head = stdout.trim().to_owned();
+    assert_eq!(member(&lane, &["hardware", "revision"]), &string(&head));
+    let profile = member(&fixture.loaded, &["profiles", "fis-read-latency"]);
+    assert_eq!(
+        (shown("lane_receipt_sha256"), shown("profile_sha256")),
+        (
+            hexdigest(&lane_bytes),
+            kestrike_tools::measurement_frame::canonical(profile)
+        )
+    );
+    let profiles = fixture.at("fis-profiles.json");
+    let verified = graded("VERIFIED", "the episode reads HELD");
+    assert_eq!(grade(&fixture, &profiles), verified);
+    let ran_under = fs::read(&profiles).expect("the profiles read");
+    assert_eq!(shown("fis_profiles_sha256"), hexdigest(&ran_under));
+    let mut relaxed = value(&String::from_utf8_lossy(&ran_under));
+    let action = match member(&relaxed, &["profiles", "fis-read-latency", "action"]) {
+        Value::String(action) => action.to_string(),
+        other => panic!("an action, not {other:?}"),
+    };
+    if let Value::Array(types) = member_mut(&mut relaxed, &["eligible_types", &action]) {
+        types.push(string("unlisted"));
+    }
+    let pinned = fixture.at("relaxed-profiles.json");
+    fs::write(&pinned, json::line(&relaxed)).expect("the relaxed manifest is written");
+    let (stale, reason) = grade(&fixture, &pinned);
+    assert_eq!(stale, "STALE", "{reason}");
+    assert!(
+        reason.contains("ran under fault-injection manifest"),
+        "{reason}"
+    );
+    let mappings = fixture.at("mappings");
+    let facts = kestrike_tools::hardware_host::mappings_facts(mappings.as_os_str())
+        .expect("the mappings file has facts");
+    let fact = |key: &str| facts.get(key).cloned();
+    let mapped = fs::read(&mappings).expect("the mappings read");
+    assert_eq!(
+        (fact("path"), fact("sha256"), fact("format")),
+        (
+            Some(string(&mappings.display().to_string())),
+            Some(string(&hexdigest(&mapped))),
+            Some(string("3"))
+        )
+    );
+    let Value::Array(cases) = member(&lane, &["hardware", "cases"]) else {
+        panic!("the lane receipt holds its cases");
+    };
+    assert_eq!(get(&cases[0], "mappings"), Some(&Value::Object(facts)));
+    let section = Value::Object(ran.section.clone());
+    assert_eq!(
+        member(&section, &["first_timeout", "name"]),
+        &string("timeout")
+    );
+    let start = whole(&section, &["effect_window", "start_ordinal"]);
+    assert!(whole(&section, &["first_timeout", "ordinal"]) > start);
+    assert!(
+        !fixture.at("artifacts/fis-e1.started").exists(),
+        "the start mark is cleared after the case"
+    );
+    assert_eq!(ran.get("abort"), Some(&Value::Null));
+    assert!(fixture.count("fis delete-experiment-template") >= 1);
+    assert_eq!(
+        (
+            member(&section, &["effect_window", "start_time"]),
+            member(&section, &["effect_window", "end_time"])
+        ),
+        (&string("t0"), &string("t1"))
+    );
+    assert!(start < whole(&section, &["effect_window", "end_ordinal"]));
+    assert_eq!(
+        fs::read_to_string(fixture.at("lane-ran")).expect("the lane ran"),
+        "1000000",
+        "the case's timeout sits below the delay"
+    );
+    let template = value(&fs::read_to_string(fixture.at("template.json")).expect("the template"));
+    let parameter = |key: &str| member(&template, &["actions", "fault", "parameters", key]).clone();
+    assert_eq!(
+        member(&template, &["actions", "fault", "actionId"]),
+        &string("aws:ebs:volume-io-latency")
+    );
+    assert_eq!(parameter("readIOLatencyMilliseconds"), string("2000"));
+    assert_eq!(
+        parameter("writeIOPercentage"),
+        string("0.1"),
+        "the action's least percentage"
+    );
+    assert_eq!(
+        parameter("writeIOLatencyMilliseconds"),
+        string("10"),
+        "the action's least latency"
+    );
+    let arn = format!(
+        "arn:aws:ec2:us-east-1:111122223333:volume/{}",
+        crate::fis_support::VOLUME
+    );
+    assert_eq!(
+        member(&template, &["targets", "Volumes", "resourceArns"]),
+        &Value::Array(vec![string(&arn)])
+    );
+}
+
+#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[test]
+fn an_inconclusive_episode_rewritten_to_held_earns_no_readiness_credit() {
+    let mut fixture = judged("judged-rewritten");
+    let restored_early = lane_plan(vec![("after_end", Value::Array(Vec::new()))]);
+    let cases: [(&str, Value, bool); 2] = [
+        ("no restored bytes", observe(&["timeout"]), false),
+        ("restored before the fault ended", restored_early, true),
+    ];
+    for (name, lane, moved) in cases {
+        fixture.plan(None, Some(lane));
+        let ran = run_judged(&mut fixture);
+        assert_eq!(
+            (
+                ran.code,
+                ran.text("status"),
+                ran.text("verdict"),
+                ran.get("release_proof").cloned()
+            ),
+            (
+                Some(1),
+                "COMPLETED".to_owned(),
+                "INCONCLUSIVE".to_owned(),
+                Some(Value::Bool(false))
+            ),
+            "{name}: {}",
+            ran.out()
+        );
+        assert!(
+            ran.text("first_failure")
+                .contains("no restored bytes after the fault ended"),
+            "{name}: {}",
+            ran.out()
+        );
+        let profiles = fixture.at("fis-profiles.json");
+        let unverified = graded("UNVERIFIED", "the episode reads INCONCLUSIVE");
+        assert_eq!(grade(&fixture, &profiles), unverified, "{name}");
+        let mut window = match ran.get("effect_window") {
+            Some(Value::Object(window)) => window.clone(),
+            other => panic!("{name}: an effect window, not {other:?}"),
+        };
+        if moved {
+            let start = window.get("start_ordinal").cloned().expect("the start");
+            window.insert("end_ordinal", start);
+        }
+        rewritten(
+            &fixture,
+            vec![
+                ("verdict", string("HELD")),
+                ("release_proof", Value::Bool(true)),
+                ("first_failure", Value::Null),
+                ("effect_window", Value::Object(window)),
+            ],
+        );
+        let (regraded, reason) = grade(&fixture, &profiles);
+        assert_eq!(regraded, "UNVERIFIED", "{name}: {reason}");
+        assert!(reason.contains("fault window"), "{name}: {reason}");
+    }
+}

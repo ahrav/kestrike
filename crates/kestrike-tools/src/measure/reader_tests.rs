@@ -123,6 +123,12 @@ fn truncated_and_misplaced_input_is_refused() {
 fn a_refusal_names_its_byte() {
     let text = parse(b"[1] x").expect_err("refused").to_string();
     assert_eq!(text, "byte 4: bytes behind the value");
+    for (input, text) in [
+        (&b""[..], "byte 0: the input ends before a whole value"),
+        (b"[1,", "byte 3: the input ends before a whole value"),
+    ] {
+        assert_eq!(parse(input).expect_err("refused").to_string(), text);
+    }
 }
 
 #[test]

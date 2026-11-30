@@ -1,3 +1,12 @@
+//! `measure-tape tape --workload FILE --seed N` writes one measured run's tape to standard output.
+//! `run` follows symbolic links and requires FILE to resolve to a regular file.
+//! `run` refuses a FILE longer than `FILE_MAX_BYTES`, which is 1 MiB.
+//!
+//! `run` returns the exit status: 0 once `tape::write` has written and flushed the whole tape.
+//! The status is 1 for a workload file `run` cannot read or refuses, and for a seed outside `seeds`.
+//! The status is 2 for a usage fault. A run that exits 1 or 2 leaves standard output empty.
+//! The status is 3 on an output error; standard output may then hold a partial tape.
+
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Write};

@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 
 use crate::restart::{expect_child, started_again, unclaimed};
 
-/// The variable that tells the child it runs a row's reads.
+/// The child uses the environment variable named by `ROLE` to locate and remove the row's start token.
 const ROLE: &str = "KESTRIKE_PRE_PUSH_ROW";
 const PASSED: &str = "the row's child passed: ";
 

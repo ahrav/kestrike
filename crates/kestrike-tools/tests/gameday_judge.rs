@@ -458,3 +458,63 @@ fn a_refused_command_line_the_help_and_a_file_size_limit_end_with_the_tools_code
     );
     assert_eq!(fs::read_dir(&out).expect("the directory lists").count(), 0);
 }
+
+fn changed(path: &Path, change: impl FnOnce(&mut Value)) {
+    let mut value = decoded(path);
+    change(&mut value);
+    write_json(path, &value);
+}
+
+/// Both arms remove the stop marks and set the restoration time to 99, before the run window's
+/// start, so they differ only in whether the seal names `injection/restoration.json`.
+fn restored_before_the_start(to: &Path, sealed: bool) {
+    copied(&held(), to);
+    let mut unnamed = vec!["injection/stop.json", "injection/stopped.json"];
+    for mark in &unnamed {
+        fs::remove_file(to.join(mark)).expect("the mark is removed");
+    }
+    if !sealed {
+        unnamed.push("injection/restoration.json");
+    }
+    changed(&to.join("injection/restoration.json"), |restoration| {
+        put(restoration, "time", parse_unique("99").expect("a time"));
+    });
+    changed(&to.join("injection/collected.json"), |seal| {
+        let Value::Object(seal) = seal else {
+            panic!("the seal is an object")
+        };
+        let Some(Value::Object(files)) = seal.get_mut("files") else {
+            panic!("the seal names its files")
+        };
+        for mark in unnamed {
+            files.remove(mark).expect("the seal names the mark");
+        }
+    });
+    resealed(to);
+}
+
+#[test]
+fn an_unsealed_restoration_dated_before_the_run_window_exits_2_and_a_sealed_one_is_judged() {
+    let scratch = Scratch::new();
+    let (named, unnamed) = (scratch.0.join("named"), scratch.0.join("unnamed"));
+    restored_before_the_start(&named, true);
+    restored_before_the_start(&unnamed, false);
+    let judged = scratch.0.join("judged.json");
+    let output = judge(&named, &judged).output().expect("the judge runs");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(
+        member(&decoded(&judged), "run_status"),
+        &text("FAILED_TO_INJECT")
+    );
+    let refused = scratch.0.join("refused.json");
+    let output = judge(&unnamed, &refused).output().expect("the judge runs");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "gameday-judge: injection/restoration.json stands unsealed and dates 99, less than the clock \
+         error after the run window's end 400, so the seal must name it; no record written\n"
+    );
+    assert!(!refused.exists());
+}

@@ -97,7 +97,11 @@ impl<C: Case> Closing<'_, '_, C> {
         }
     }
 
-    fn ended(&mut self, record: &mut Record<'_>, result: Result<(), Halt>) -> Result<bool, Error> {
+    fn ended(
+        &mut self,
+        record: &mut Record<'_>,
+        result: Result<(), Halt>,
+    ) -> Result<bool, Stopped> {
         let stored = record.read().err();
         if let Some(Interrupted(signal)) = stored {
             self.interruption(signal, "");
@@ -105,8 +109,12 @@ impl<C: Case> Closing<'_, '_, C> {
         let section = &mut self.episode.section;
         match result {
             Ok(()) => return Ok(stored.is_none()),
-            Err(Halt::Bound(error)) if stored.is_none() => return Err(error),
+            Err(Halt::Bound(error)) if stored.is_none() => return Err(Stopped::Bound(error)),
             Err(Halt::Bound(_)) => {}
+            Err(Halt::Escaped(failure)) if stored.is_none() => {
+                return Err(Stopped::Failed(failure));
+            }
+            Err(Halt::Escaped(_)) => {}
             Err(Halt::Interrupted(signal)) => self.interruption(signal, ""),
             Err(Halt::Rejected(sentence)) => section.fail(Verdict::Invalid, sentence, None),
             Err(Halt::Fault(fault)) => {
@@ -133,7 +141,7 @@ impl<C: Case> Closing<'_, '_, C> {
         seam: &mut S,
         files: &impl Files,
         record: &mut Record<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), Stopped> {
         record.arm();
         let episode = &mut *self.episode;
         let ran = halted(caught(record, |record| episode.run(seam, files, record)));
@@ -153,7 +161,7 @@ impl<C: Case> Closing<'_, '_, C> {
         seam: &mut S,
         files: &impl Files,
         record: &mut Record<'_>,
-    ) {
+    ) -> Result<(), Stopped> {
         self.late(record);
         debug_assert!(!record.is_armed());
         let interrupted = self.interrupted;
@@ -163,8 +171,13 @@ impl<C: Case> Closing<'_, '_, C> {
         })
         .and_then(|result| result.map_err(Fault::Failed));
         self.late(record);
-        if let Err(fault) = cleaned {
-            self.escaped(&fault);
+        let Err(fault) = cleaned else {
+            return Ok(());
+        };
+        self.escaped(&fault);
+        match fault {
+            Fault::Failed(failure @ Failure::Overflow(_)) => Err(Stopped::Failed(failure)),
+            _ => Ok(()),
         }
     }
 
@@ -172,43 +185,97 @@ impl<C: Case> Closing<'_, '_, C> {
         let episode = &mut *self.episode;
         let progress = episode.progress();
         unconfirmed(&mut episode.section, &progress, fault.classed());
-        if matches!(fault, Fault::Panicked(_)) && progress.lost_creation.is_some() {
+        // A panic or an overflow left cleanup with steps unrun, so behind the arming the fault's
+        // end is unconfirmed whatever the steps that ran recorded.
+        let cut = matches!(
+            fault,
+            Fault::Panicked(_) | Fault::Failed(Failure::Overflow(_))
+        );
+        if cut && progress.lost_creation.is_some() {
             episode.insert("fault_end_unconfirmed", Value::Bool(true));
         }
-        let running = episode.case.as_mut().is_some_and(running);
-        if running {
-            let reason = "cleanup failed before the case ended; it may still hold the devices";
-            episode.insert("custody_unknown", Value::String(Text::from(reason)));
+        let settled =
+            episode.section.contains("case_exit") || episode.section.contains("custody_unknown");
+        let reason = match episode.case.as_mut().map(look) {
+            None => None,
+            Some(None) => Some(Text::from(
+                "cleanup failed before the case ended; it may still hold the devices",
+            )),
+            Some(Some(_)) if settled => None,
+            Some(Some(code)) if code < 0 => Some(text!(
+                "cleanup failed and the lane's supervisor died by signal ",
+                Text::from(code.unsigned_abs().to_string()),
+                "; its case group may still hold the devices"
+            )),
+            Some(Some(code)) if code == i32::from(HELD) => {
+                Some(Text::from("cleanup failed and the case left custody held"))
+            }
+            Some(Some(_)) => None,
+        };
+        if let Some(reason) = reason {
+            episode.insert("custody_unknown", Value::String(reason));
+        }
+    }
+
+    /// Whether the section holds a doubt that the final marker names: a fault whose end is
+    /// unconfirmed, or a case whose custody is unknown.
+    fn doubt(&self) -> bool {
+        let section = &self.episode.section;
+        section.get("fault_end_unconfirmed").is_some_and(truthy)
+            || section.contains("custody_unknown")
+    }
+
+    fn mark(&mut self, files: &impl Files, record: &mut Record<'_>) -> Result<(), Failure> {
+        let episode = &mut *self.episode;
+        let progress = episode.progress();
+        let note = "after the episode";
+        let section = &mut episode.section;
+        episode
+            .marker
+            .write(files, record, section, &progress, note, None, Moment::Final)
+    }
+
+    /// The marker's step of an episode that an error ends ahead of its receipt. A doubt the section
+    /// holds is written as the final marker, so the host stays quarantined behind the error; with no
+    /// doubt, the marker that stands stays as it is. A marker that cannot be written is named on
+    /// `err`, the one record of it on this path.
+    ///
+    /// The step leaves a marker at least as strong as the one that stood. An overflow that leaves
+    /// cleanup behind the arming has recorded the fault's end as unconfirmed, so the final marker is
+    /// durable, as the arming marker was, and names the template while its deletion is unconfirmed.
+    /// A cleanup that ran to its end has recorded each doubt it could not resolve, and the final
+    /// marker names those.
+    fn hold(&mut self, files: &impl Files, record: &mut Record<'_>, err: &mut dyn Write) {
+        debug_assert!(!record.is_armed());
+        if !self.doubt() {
+            return;
+        }
+        if let Err(failure) = self.mark(files, record) {
+            let shown = self.episode.marker.shown();
+            let _ = writeln!(err, "quarantine marker unwritten: {shown}: {failure}");
         }
     }
 
     fn settle(&mut self, files: &impl Files, record: &mut Record<'_>) -> Result<bool, Stopped> {
         debug_assert!(!record.is_armed());
-        let episode = &mut *self.episode;
-        let section = &episode.section;
-        let doubt = section.get("fault_end_unconfirmed").is_some_and(truthy)
-            || section.contains("custody_unknown");
         let mut quarantined = true;
-        if doubt {
-            let progress = episode.progress();
-            let note = "after the episode";
-            let section = &mut episode.section;
-            match episode
-                .marker
-                .write(files, record, section, &progress, note, None, Moment::Final)
-            {
+        if self.doubt() {
+            match self.mark(files, record) {
                 Ok(()) => {}
                 Err(Failure::System(error)) => {
                     let unwritten = text!("unwritten: ", error.to_string());
-                    episode.insert("quarantine", Value::String(unwritten));
+                    self.episode.insert("quarantine", Value::String(unwritten));
                     quarantined = false;
                 }
                 Err(
-                    other
-                    @ (Failure::Unreadable(_) | Failure::Refused(_) | Failure::Interrupted(_)),
+                    other @ (Failure::Unreadable(_)
+                    | Failure::Refused(_)
+                    | Failure::Overflow(_)
+                    | Failure::Interrupted(_)),
                 ) => return Err(Stopped::Failed(other)),
             }
         } else {
+            let episode = &mut *self.episode;
             match episode.marker.remove(files, &mut episode.section) {
                 Ok(()) => {}
                 Err(Unremoved::Removal(error)) => {
@@ -337,12 +404,14 @@ impl<C: Case> Closing<'_, '_, C> {
     }
 }
 
-fn running<C: Case>(case: &mut C) -> bool {
-    match catch_unwind(AssertUnwindSafe(|| !matches!(case.ended(), Ok(Some(_))))) {
-        Ok(running) => running,
+/// `look` returns `Some(code)` when `Case::ended` reports an exit code. It returns `None` when the
+/// case is running or `Case::ended` returns an error or panics.
+fn look<C: Case>(case: &mut C) -> Option<i32> {
+    match catch_unwind(AssertUnwindSafe(|| case.ended().ok().flatten())) {
+        Ok(code) => code,
         Err(payload) => {
             panicked(payload);
-            true
+            None
         }
     }
 }
@@ -386,6 +455,7 @@ fn unconfirmed(section: &mut Section, progress: &Progress, classed: Text) {
 enum Halt {
     Rejected(Text),
     Bound(Error),
+    Escaped(Failure),
     Interrupted(Signal),
     Fault(Fault),
 }
@@ -404,6 +474,7 @@ impl From<Failure> for Halt {
     fn from(failure: Failure) -> Self {
         match failure {
             Failure::Interrupted(Interrupted(signal)) => Self::Interrupted(signal),
+            overflow @ Failure::Overflow(_) => Self::Escaped(overflow),
             other => Self::Fault(Fault::Failed(other)),
         }
     }
@@ -429,8 +500,11 @@ pub fn episode<S: Seam>(
         interrupted: false,
     };
     let ran = closing.run(seam, files, &mut record);
-    closing.clean(seam, files, &mut record);
-    ran.map_err(Stopped::Bound)?;
+    let cleaned = closing.clean(seam, files, &mut record);
+    if let Err(stopped) = cleaned.and(ran) {
+        closing.hold(files, &mut record, err);
+        return Err(stopped);
+    }
     let quarantined = closing.settle(files, &mut record)?;
     let written = closing.receipt(files, &mut record, err).map_err(lined)?;
     closing.lines(name, written, out, err).map_err(lined)?;
