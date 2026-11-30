@@ -1045,9 +1045,11 @@ class Episode:
         log = os.open(self.case_log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
         try:
             case = subprocess.Popen(argv, env=env, stdout=log, stderr=log, pass_fds=inherited)
+            # The case is recorded ahead of the log's close, so a close that fails leaves a started case that
+            # cleanup ends.
+            self.case = case
         finally:
             os.close(log)
-        self.case = case
         self.run_deadline = time.monotonic() + run_bound(self.profile, self.operator, self.args.aws_seconds)
         deadline = self.window(self.profile["ready_seconds"])
         unverified = False
@@ -1541,8 +1543,17 @@ def episode(args, manifest, name, operator, manifest_sha256=None):
                 # quarantined.
                 run.section["fault_end_unconfirmed"] = True
                 run.section.setdefault("template_unconfirmed", run.lost_creation)
-            if run.case is not None and run.case.poll() is None:
+            ended = run.case.poll() if run.case is not None else None
+            if run.case is not None and ended is None:
                 run.section["custody_unknown"] = "cleanup failed before the case ended; it may still hold the devices"
+            elif ended is not None and "case_exit" not in run.section and "custody_unknown" not in run.section:
+                # A case that ended with no exit recorded is judged as its ordinary end judges it: a death by a
+                # signal and the held exit leave custody in doubt.
+                if ended < 0:
+                    run.section["custody_unknown"] = (f"cleanup failed and the lane's supervisor died by signal "
+                                                      f"{-ended}; its case group may still hold the devices")
+                elif ended == HELD_EXIT:
+                    run.section["custody_unknown"] = "cleanup failed and the case left custody held"
     # The late handler stays installed through the quarantine marker and the receipt, so a signal now is recorded
     # and both files are still written.
     quarantined = True

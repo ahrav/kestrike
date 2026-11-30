@@ -967,10 +967,14 @@ fn a_write_after_a_duty_exit_excuses_no_deposition_the_exits_turn_did_not_meet()
 /// is when the World observes the publication. s0's boot tenure runs its duties under a capture policy, with no
 /// observation after its turns, until the shard record names a checkpoint the history holds no capture of. An
 /// INVALIDATE's hold then removes object 1 from the resident set, and the observation that follows records the
-/// checkpoint's members, object 1 among them, each on its own payload unit.
+/// checkpoint's members, object 1 among them, each under its first label on its own payload unit: no object has a
+/// later label at the observation. Before the observation the history names two other checkpoints and reads the
+/// record's cut as a successor's fence reads it, and the observation's rows carry the cut of that read, which is
+/// neither the next cut after the captures the history holds nor the next after the checkpoints it has named.
 #[test]
 fn a_published_capture_records_its_checkpoints_entries_after_the_resident_set_changed() {
-    use super::super::{CUT, Event, hold};
+    use super::super::{CUT, Event, first, hold};
+    use crate::oracle::Label;
     use crate::storage::warm_sim::row_unit;
     driven(
         &Config::host_loss(1),
@@ -1002,19 +1006,37 @@ fn a_published_capture_records_its_checkpoints_entries_after_the_resident_set_ch
             objects.sort_unstable();
             assert_eq!(objects, [1, 2, 3, 4, 5, 6, 7, 8], "the seeded objects");
             assert_eq!(hold(serving, 1), Ok(true), "the hold removed object 1");
+            for ahead in 1..=2 {
+                let other = crate::failover::records::NamedCheckpoint {
+                    capture: named.capture.wrapping_add(ahead),
+                    ..named
+                };
+                assert_ne!(world.cut_of(other), CUT, "another checkpoint's cut");
+            }
+            let cut = world.cut_named().expect("the record names a checkpoint");
             let before = world.events.len();
             note_capture(world, serving);
-            let cut = world.cut_named().expect("the record names a checkpoint");
+            assert_eq!(
+                world.cut_named(),
+                Some(cut),
+                "the observation keeps the cut"
+            );
             assert_ne!(cut, CUT, "the published checkpoint has a cut of its own");
-            let captured: Vec<(u8, (u32, u32))> = (world.events[before..].iter())
+            let captured: Vec<(u8, Label, (u32, u32))> = (world.events[before..].iter())
                 .filter_map(|event| match event {
                     Event::Captured {
-                        n, units, cut: of, ..
-                    } if *of == cut => Some((*n, *units)),
+                        n,
+                        label,
+                        units,
+                        cut: of,
+                    } if *of == cut => Some((*n, *label, *units)),
                     _ => None,
                 })
                 .collect();
-            assert_eq!(captured, members, "checkpoint {named:?}");
+            let labelled: Vec<(u8, Label, (u32, u32))> = (members.iter())
+                .map(|&(n, units)| (n, first(n), units))
+                .collect();
+            assert_eq!(captured, labelled, "checkpoint {named:?}");
         },
     );
 }
