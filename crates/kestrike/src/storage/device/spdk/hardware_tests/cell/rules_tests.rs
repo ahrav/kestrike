@@ -116,6 +116,7 @@ fn the_rules_judge_a_hit_of_the_unjudged_key_and_rules_5_and_6_each_clause() {
     answers[skipped as usize] = Answer::Miss;
     assert_eq!(judged(&answers, &warm, Event::Plain, None), Some("3"));
     answers[judged_key] = held;
+    let lost = answers.clone();
     assert_eq!(
         judged(&answers, &warm, Event::Plain, None),
         None,
@@ -174,6 +175,38 @@ fn the_rules_judge_a_hit_of_the_unjudged_key_and_rules_5_and_6_each_clause() {
         peer: Some((&peer, &theirs)),
     };
     assert_eq!(case.verdict(), Some("6"), "rule 2 holds over both ledgers");
+    let again = ledger_of(vec![Line {
+        session: session(3, 4),
+        ..fill
+    }]);
+    let mut case = Case {
+        ledger: &again,
+        ..case
+    };
+    assert_eq!(case.verdict(), Some("6"), "a later fill clears no cover");
+    let filled_only = ledger_of(vec![fill]);
+    case.peer = Some((&peer, &filled_only));
+    assert_eq!(case.verdict(), None);
+
+    let mut lines = first.lines.clone();
+    lines.push(Line {
+        seq: KEYS,
+        op: Op::Fill,
+        key: skipped,
+        version: 1,
+        session: session(3, 2),
+    });
+    let refilled = ledger_of(lines);
+    let case = Case {
+        pattern: &pattern,
+        ledger: &refilled,
+        open: &warm,
+        clean: true,
+        answers: &lost,
+        event: Event::Plain,
+        peer: None,
+    };
+    assert_eq!(case.verdict(), Some("3"), "a recorded refill ends the skip");
 }
 
 #[test]

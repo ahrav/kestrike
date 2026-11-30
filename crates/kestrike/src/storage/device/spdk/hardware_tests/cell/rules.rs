@@ -124,7 +124,7 @@ fn covered(lines: &[&Line], key: u64, version: u64) -> bool {
         return false;
     };
     let fill = |line: &&Line| line.op == Op::Fill && line.version == version;
-    own[..last].iter().any(fill) && !own[last..].iter().any(fill)
+    own[..last].iter().any(fill)
 }
 
 impl Case<'_> {
@@ -154,7 +154,10 @@ impl Case<'_> {
         if !self.clean || self.event == Event::Replace {
             return true;
         }
-        let skipped = unjudged(self.pattern, self.ledger);
+        let written = pattern_lines(self.pattern, self.ledger);
+        let skipped = (self.pattern.acts().get(written))
+            .map(|act| act.key)
+            .filter(|key| !self.ledger.lines[written..].iter().any(|l| l.key == *key));
         self.open.open == Opened::Warm
             && (0..self.pattern.keys).all(|key| {
                 Some(key) == skipped
