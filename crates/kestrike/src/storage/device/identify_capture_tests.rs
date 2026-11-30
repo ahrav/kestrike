@@ -307,34 +307,25 @@ fn tile_refusal_unit_below_io_unit_refuses_the_area_of_the_nvme_cd01_profile() {
     }
 }
 
+fn cd02_refuses_on_its_cache_bit(
+    derive: impl Fn(Fields) -> Result<PersistenceProfile, DeriveRefusal>,
+) -> Result<(), &'static str> {
+    let ineligible = DeriveRefusal::Ineligible(ProfileRefusal::VolatileWriteCache);
+    for vwc in [HDD_CD02.vwc, 0b111] {
+        if derive(Fields { vwc, ..HDD_CD02 }).err() != Some(ineligible) {
+            return Err("the cd02 capture with VWC bit 0 set derives a profile");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn profile_refusal_volatile_write_cache_refuses_the_hdd_cd02_capture_on_its_cache_bit() {
-    let ineligible = DeriveRefusal::Ineligible(ProfileRefusal::VolatileWriteCache);
-    assert_eq!(derive(HDD_CD02).err(), Some(ineligible));
+    assert_eq!(cd02_refuses_on_its_cache_bit(derive), Ok(()));
     let facts = facts(HDD_CD02);
     assert_eq!(
         completion_is_durable(facts.identify.raw().record(), &facts.identity),
         Err(ProfileRefusal::VolatileWriteCache)
-    );
-    assert_eq!(
-        derive(Fields {
-            vwc: 0b111,
-            ..HDD_CD02
-        })
-        .err(),
-        Some(ineligible)
-    );
-}
-
-/// `HDD_CD02` records VWC as `1`, so clearing bit 0 yields `0`; `0b110`
-/// keeps bit 0 clear while setting bits 1 and 2.
-#[test]
-fn negative_control_the_hdd_cd02_capture_with_its_cache_bit_cleared_derives_a_profile() {
-    assert_eq!(
-        derive(HDD_CD02).err(),
-        Some(DeriveRefusal::Ineligible(
-            ProfileRefusal::VolatileWriteCache
-        ))
     );
     for vwc in [0, 0b110] {
         let profile = derive(Fields { vwc, ..HDD_CD02 })
@@ -345,6 +336,20 @@ fn negative_control_the_hdd_cd02_capture_with_its_cache_bit_cleared_derives_a_pr
             "VWC {vwc:#05b}"
         );
     }
+}
+
+#[test]
+fn negative_control_the_hdd_cd02_capture_with_its_cache_bit_cleared_derives_a_profile() {
+    let ignoring_the_cache_bit = |fields: Fields| {
+        derive(Fields {
+            vwc: fields.vwc & !1,
+            ..fields
+        })
+    };
+    assert_eq!(
+        cd02_refuses_on_its_cache_bit(ignoring_the_cache_bit),
+        Err("the cd02 capture with VWC bit 0 set derives a profile")
+    );
 }
 
 #[test]

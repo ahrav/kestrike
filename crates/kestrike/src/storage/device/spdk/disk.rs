@@ -466,7 +466,6 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         Ok(disk)
     }
 
-    /// Attach creates the acceptance record.
     pub fn acceptance(&self) -> &DeviceAcceptance {
         &self.acceptance
     }
