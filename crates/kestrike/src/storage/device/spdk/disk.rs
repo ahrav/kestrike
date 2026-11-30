@@ -436,7 +436,6 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         Ok(disk)
     }
 
-    /// The record the attach formed, with a mechanism for every supply.
     pub fn acceptance(&self) -> &DeviceAcceptance {
         &self.acceptance
     }
@@ -546,10 +545,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     ///
     /// # Safety
     ///
-    /// `ctrlr` is connected with `own`'s host ID, with no qpair allocated and no
-    /// callback registered, `expected.address` is marked attached for it, and no bind
-    /// or release runs on `expected.address` for `'l`; `attach` borrows the owner
-    /// lock for `'l` to guarantee that.
+    /// `ctrlr` was connected with options that carry `own`'s extended host
+    /// ID, with no qpair allocated and no callback registered, and is polled
+    /// only on this thread; `expected.address` is marked attached for it, and
+    /// no bind or release runs on `expected.address` for `'l`; `attach` borrows
+    /// the owner lock for `'l` to guarantee that. Only a successful
+    /// confirmation by Get Features shows the controller holds that ID.
     pub(super) unsafe fn configured(
         ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
         kind: DeviceKind,
@@ -630,15 +631,15 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
 
     /// `IdentifyRaw::capture` copies controller data from the same Identify structure that `identity_matches`
     /// reads, and the acceptance record uses that copy. A record that holds [`SupplyRefusal::NoMechanism`](super::super::SupplyRefusal::NoMechanism) ends the
-    /// configuration before `configure` confirms the host ID or allocates a qpair. The CTRATT and reservation share
-    /// checks refuse only on a kind with an ownership mechanism; `DeviceAcceptance::form` receives `share_fits` on
-    /// every kind.
+    /// configuration.
     ///
     /// # Safety
     ///
-    /// `ctrlr` is connected with host ID `exhid`, with no qpair allocated and no
-    /// callback registered, and polled only on this thread. `request` meets the
-    /// contract of [`confirm_host_id`].
+    /// `ctrlr` was connected with options that carry the extended host ID
+    /// `exhid`, with no qpair allocated and no callback registered, and is
+    /// polled only on this thread. `request` meets the contract of
+    /// [`confirm_host_id`], whose success alone shows the controller holds
+    /// `exhid`.
     unsafe fn configure(
         ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
         kind: DeviceKind,
@@ -650,17 +651,16 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     ) -> Result<Configured, SpdkAttachError> {
         use SpdkAttachError::Identity;
         // SAFETY: the controller's identity data and namespace live as long as it stays attached, and no admin completion runs in this block, so nothing writes either structure during the copy.
-        let (matched, ns, raw) = unsafe {
+        let (ns, raw) = unsafe {
             let data = N::controller_data(ctrlr.as_ptr());
             let identity = data.as_ref().ok_or(Identity(IdentityPart::Controller))?;
             let pci = N::pci_ids(ctrlr.as_ptr());
             let ns = NonNull::new(N::namespace(ctrlr.as_ptr(), expected.nsid))
                 .ok_or(Identity(IdentityPart::Namespace))?;
-            let matched = identity_matches(&identity.sn, &identity.mn, pci, expected);
+            identity_matches(&identity.sn, &identity.mn, pci, expected).map_err(Identity)?;
             let raw = IdentifyRaw::capture(identity, N::namespace_data(ns.as_ptr()), expected.nsid);
-            (matched, ns, raw)
+            (ns, raw)
         };
-        matched.map_err(Identity)?;
         let raw = raw.ok_or(SpdkAttachError::Capture)?;
         let reserves = mechanism(kind, Supply::Ownership) == Some(Mechanism::NvmeReservations);
         if reserves && raw.ctratt() & 1 == 0 {
@@ -689,7 +689,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 command: limits.transfer,
             },
         );
-        let facts = AttachFacts {
+        let attach_facts = AttachFacts {
             identity: AttachedIdentity {
                 serial: expected.serial.clone(),
                 nsid: expected.nsid,
@@ -698,7 +698,14 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             },
             identify,
         };
-        let acceptance = DeviceAcceptance::form(kind, expected.clone(), &facts, share_fits);
+        let acceptance = DeviceAcceptance::form(
+            kind,
+            expected.address.clone(),
+            expected.model.clone(),
+            expected.pci,
+            &attach_facts,
+            share_fits,
+        );
         if acceptance.unsupplied() {
             return Err(SpdkAttachError::Unsupplied(Box::new(acceptance)));
         }
@@ -736,7 +743,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             limits,
             qpair,
             slots,
-            facts,
+            facts: attach_facts,
             acceptance,
         })
     }
@@ -874,15 +881,15 @@ impl<N: Native> SpdkDisk<'_, N> {
             super::super::Observation::Read(reading) => reading.share_fits,
             super::super::Observation::Undecodable(_) => true,
         };
-        let identity = AcceptedIdentity {
-            serial: facts.identity.serial.clone(),
-            nsid: facts.identity.nsid,
-            sector_size: facts.identity.sector_size,
-            capacity: facts.identity.capacity,
-            ..self.acceptance.identity().clone()
-        };
-        self.acceptance =
-            DeviceAcceptance::form(self.acceptance.kind(), identity, &facts, share_fits);
+        let held = self.acceptance.identity();
+        self.acceptance = DeviceAcceptance::form(
+            self.acceptance.kind(),
+            held.address.clone(),
+            held.model.clone(),
+            held.pci,
+            &facts,
+            share_fits,
+        );
         self.facts = facts;
     }
 
@@ -919,15 +926,9 @@ impl<N: Native> SpdkDisk<'_, N> {
         };
         let acceptance = DeviceAcceptance::form(
             crate::bind::DeviceKind::Ebs,
-            AcceptedIdentity {
-                address: address.to_owned(),
-                serial: facts.identity.serial.clone(),
-                model: String::new(),
-                pci: (0, 0),
-                nsid: 1,
-                sector_size: limits.sector_size,
-                capacity: limits.capacity,
-            },
+            address.to_owned(),
+            String::new(),
+            (0, 0),
             &facts,
             true,
         );

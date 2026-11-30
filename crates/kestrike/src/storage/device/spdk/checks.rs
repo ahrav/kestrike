@@ -4,7 +4,7 @@
 use super::super::acceptance::AcceptedIdentity;
 use super::super::disk::{QuiesceStatus, RefusalReason};
 use super::super::identify::identify_text;
-use crate::bind::{IDENTITIES, NvmeBinding, SerialRule, serial_of};
+use crate::bind::{IDENTITIES, NvmeBinding, SerialRule, is_serial, serial_of};
 
 /// Attach checks the live controller against the identity recorded for its address.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,7 +13,8 @@ pub enum IdentityPart {
     Record,
     /// The identity table has no row for the recorded kind and PCI pair.
     Row,
-    /// The row's serial is the volume ID, and the recorded serial differs from the volume's `vol` form.
+    /// The recorded serial breaks the row's [`SerialRule`]: on a volume-ID row it differs from the volume's `vol`
+    /// form, and on a stated row [`is_serial`] refuses it.
     SerialRule,
     /// SPDK returned no controller Identify data.
     Controller,
@@ -43,9 +44,13 @@ pub(crate) fn recorded_identity(binding: &NvmeBinding) -> Result<AcceptedIdentit
         .iter()
         .find(|row| row.kind == binding.kind && row.identity.pci == binding.pci)
         .ok_or(IdentityPart::Row)?;
-    if row.serial == SerialRule::VolumeId
-        && serial_of(&binding.volume).as_deref() != Some(binding.serial.as_str())
-    {
+    let broken = match row.serial {
+        SerialRule::VolumeId => {
+            serial_of(&binding.volume).as_deref() != Some(binding.serial.as_str())
+        }
+        SerialRule::Stated => !is_serial(&binding.serial),
+    };
+    if broken {
         return Err(IdentityPart::SerialRule);
     }
     Ok(AcceptedIdentity {
@@ -87,6 +92,20 @@ pub(crate) fn identity_matches(
         return Err(IdentityPart::Pci { read: pci });
     }
     Ok(())
+}
+
+/// SPDK enumerates active namespace IDs in ascending order, ending at `0`. A
+/// step that fails to ascend ends the walk as unlisted, which bounds it.
+pub(crate) fn namespace_listed(nsid: u32, first: u32, mut next: impl FnMut(u32) -> u32) -> bool {
+    let mut id = first;
+    while id != 0 && id < nsid {
+        let following = next(id);
+        if following <= id {
+            return false;
+        }
+        id = following;
+    }
+    nsid != 0 && id == nsid
 }
 
 /// The refusal for a nonzero `spdk_nvme_ns_cmd_*` result, and whether it
