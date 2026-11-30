@@ -2407,8 +2407,8 @@ Git read, scan or check. Each check,
 On a record the tool sends SIGKILL to the group of the running check or add
 while its leader is the tool's own child that it has not reaped, a leader that
 ended and waits for its reap included, then reaps the leader; a leader already
-reaped gets no signal. The `cargo` of the host stop row is the one leader
-the tool does not reap there: it waits for that `cargo` to end and leaves
+reaped gets no signal. The `cargo` of a row that builds into `target/tools`
+is the one kind of leader the tool does not reap there: it waits for that `cargo` to end and leaves
 its reap to the probe of its group, behind the worktree's removal. On Apple's systems a `killpg` that fails with `EPERM`
 beside a leader that has ended reads as a group already ended, also where the
 group's only live members are processes the tool may not signal, which then
