@@ -1,15 +1,17 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::LazyLock;
 
 use super::{PHASES, RESERVATION, calibrate};
-use crate::hit_gate::Kind;
+use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
+use crate::measurement_frame::Control;
 use crate::measurement_frame::evidence_problem;
-use crate::measurement_frame::test_support::{items, members};
+use crate::measurement_frame::test_support::{Opens, items, members};
 use crate::paths::tests::Scratch;
+use crate::plants::files::strerror;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
@@ -44,11 +46,14 @@ fn hex(x: &Value) -> Value {
 
 fn evidence() -> Scratch {
     let scratch = Scratch::new("calibration-evidence");
-    let shown = Text::from_os(scratch.0.as_os_str());
+    let shown = scratch
+        .0
+        .to_str()
+        .expect("the recorded reasons quote <dir> plainly, so TMPDIR names a path of UTF-8 bytes");
     assert_eq!(
-        shown.repr(),
+        Text::from(shown).repr(),
         format!("'{shown}'"),
-        "the recorded reasons quote <dir> plainly, so TMPDIR names no quote, backslash or non-UTF-8 byte"
+        "the recorded reasons quote <dir> plainly, so TMPDIR names no quote or backslash"
     );
     for (name, body) in members(RECORDED.get("evidence").expect("the evidence is recorded")).iter()
     {
@@ -215,13 +220,26 @@ fn each_recorded_calibration_gives_the_recorded_section_and_drift_control() {
         let (section, drift) = found.expect("a calibration of the shape");
         let keys: Vec<String> = section.iter().map(|(key, _)| key.to_string()).collect();
         assert_eq!(keys, ["terms", "reasons"], "{row:?}");
+        if items(row)[0] == Value::String(Text::from("an end evidence of no file")) {
+            let enoent = strerror(&io::Error::from_raw_os_error(libc::ENOENT));
+            let whole = Text::from(format!(
+                "calibration end evidence '{}/absent' is unreadable: {enoent}",
+                scratch.0.display()
+            ));
+            assert_eq!(
+                section.get("reasons"),
+                Some(&Value::Array(vec![Value::String(whole.clone())])),
+                "{row:?}"
+            );
+            assert_eq!(drift.1, [whole], "{row:?}");
+        }
         let expected = members(expected);
         assert_eq!(
-            recorded_form(&section, &scratch.0),
-            cut(
+            json::dump(&recorded_form(&section, &scratch.0)),
+            json::dump(&cut(
                 expected.get("section").expect("a recorded section").clone(),
                 &scratch.0
-            ),
+            )),
             "{row:?}"
         );
         assert_eq!(
@@ -386,7 +404,12 @@ fn a_fault_of_the_evidence_read_leaves_the_calibration_with_it() {
         (Kind::Fault, called.sentence())
     );
     let end = scratch.0.join("end");
-    let (_, (observed, reasons)) = run(end.to_str().expect("a path of UTF-8")).expect("a problem");
+    let end = end.to_str().expect("a path of UTF-8");
+    let mut opens = Opens::of(&scratch.0);
+    run("/proc/self/mem").expect_err("the read faults");
+    assert_eq!(opens.opened(), Vec::<String>::new());
+    let (_, (observed, reasons)) = run(end).expect("a problem");
+    assert_eq!(opens.opened(), ["end", "end"]);
     assert_eq!(observed, None);
     assert_eq!(reasons.len(), 1, "{reasons:?}");
     assert!(
@@ -395,4 +418,45 @@ fn a_fault_of_the_evidence_read_leaves_the_calibration_with_it() {
             .ends_with("is not the file its SHA-256 names"),
         "{reasons:?}"
     );
+}
+
+fn calibrated(name: &str, place: &Path) -> Result<(Object, Control), Refusal> {
+    let row = rows("calibrate")
+        .iter()
+        .find(|row| items(row)[0] == Value::String(Text::from(name)))
+        .unwrap_or_else(|| panic!("the row {name}"));
+    let placed_row = placed(row, place);
+    let [
+        _,
+        calibration,
+        terms,
+        band,
+        reservation,
+        scored,
+        hosts,
+        block_hosts,
+        _,
+    ] = items(&placed_row)
+    else {
+        panic!("a calibration's arguments and its result, not {row:?}");
+    };
+    calibrate(
+        Some(calibration),
+        terms,
+        band,
+        reservation,
+        &texts_of(scored),
+        members(hosts),
+        &texts_of(block_hosts),
+    )
+}
+
+#[test]
+fn calibrate_opens_each_phase_evidence_once_the_start_ahead_of_the_end() {
+    let scratch = evidence();
+    let mut opens = Opens::of(&scratch.0);
+    calibrated("taken", &scratch.0).expect("a calibration of the shape");
+    assert_eq!(opens.opened(), ["start", "end"]);
+    calibrated("one evidence file", &scratch.0).expect("a calibration of the shape");
+    assert_eq!(opens.opened(), ["start", "start"]);
 }
