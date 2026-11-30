@@ -847,7 +847,8 @@ def recovery_cases():
 
 
 DEVICE_ACTIONS = ("Attach", "Draw", "Resume", "Format", "Commit", "Admit", "RefuseOther", "RefuseBlank",
-                  "Save", "Serve", "Stop", "OldStep", "Substitute", "Return", "Decide", "Succeed", "Lose", "Done")
+                  "Save", "Serve", "Stop", "OldFormat", "OldSave", "OldServe", "Substitute", "Return",
+                  "Decide", "Succeed", "Lose", "Done")
 
 
 def device(name, coverage=(), **fields):
@@ -856,24 +857,26 @@ def device(name, coverage=(), **fields):
 
 
 def device_cases():
-    """The positive case, witnesses of the refusals and of the states the invariants constrain, and the mutations
-    of R11's three rules: the label compare, the cleared label and the successor write's version condition. The
-    kept label runs against two invariants, so each conjunct of `Safety` has a mutation that names it."""
+    """The positive case, witnesses of the refusals and of the states the invariants constrain, the mutations of
+    R11's three rules (the label compare, the cleared label and the successor write's version condition) and one
+    of the attach that ends the old tenures on its device. The kept label runs against two invariants, so each
+    conjunct of `Safety` has a mutation that names it."""
     yield device("device", coverage=DEVICE_ACTIONS)
     for case in ("DevNoOtherDevice", "DevNoBlankDevice", "DevNoReplacementServed", "DevNoSupersededRefusal",
                  "DevNoRedrawnLabel", "DevNoLastGeneration"):
         yield device(case, extra=f"INVARIANT {case}\n", expected=violation(case))
-    for name, invariant, old, new in (
+    kept_label = ('label |-> "none", id |-> 0, ver |-> rec.ver + 1]', "label |-> rec.label, id |-> rec.id, ver |-> rec.ver + 1]")
+    for name, invariant, mutation in (
         ("open-skips-label-compare", "SupersededNeverServed",
-         '    /\\ rec.label = "committed" /\\ Valid(own.dev) = {rec.id}\n', '    /\\ rec.label = "committed"\n'),
-        ("successor-keeps-label", "ReplacementIsNewGeneration",
-         'label |-> "none", id |-> 0, ver |-> rec.ver + 1]', "label |-> rec.label, id |-> rec.id, ver |-> rec.ver + 1]"),
-        ("kept-label-serves-old-state", "ServedWhereWritten",
-         'label |-> "none", id |-> 0, ver |-> rec.ver + 1]', "label |-> rec.label, id |-> rec.id, ver |-> rec.ver + 1]"),
+         ('    /\\ rec.label = "committed" /\\ Valid(own.dev) = {rec.id}\n', '    /\\ rec.label = "committed"\n')),
+        ("successor-keeps-label", "ReplacementIsNewGeneration", kept_label),
+        ("kept-label-serves-old-state", "ServedWhereWritten", kept_label),
         ("successor-without-version", "ReplacementIsNewGeneration",
-         "    /\\ dec[k].on\n    /\\ dec[k].ver = rec.ver\n", "    /\\ dec[k].on\n"),
+         ("    /\\ dec[k].on\n    /\\ dec[k].ver = rec.ver\n", "    /\\ dec[k].on\n")),
+        ("attach-keeps-old-tenure", "SupersededNeverServed",
+         ("    /\\ old' = {t \\in old : t.dev # mount}\n", "    /\\ old' = old\n")),
     ):
-        yield device(name, invariant=invariant, mutation=(old, new), expected=violation(invariant))
+        yield device(name, invariant=invariant, mutation=mutation, expected=violation(invariant))
 
 
 # Statements that prune or merge the explored states, or override the deadlock check.

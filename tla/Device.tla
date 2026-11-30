@@ -36,8 +36,15 @@
 (* which the exact-version write gives it, and a superseded enrollment     *)
 (* cannot commit because it has become an old tenure. Sessions are outside *)
 (* the model, so a pending label's own root resets over without the        *)
-(* StaleSession refusal. A process that resumes with no open is left out:  *)
-(* every tenure here starts at an attach.                                  *)
+(* StaleSession refusal, and the attach writes no record: the returning    *)
+(* owner's bump, which loses to a decider on one read version, has no      *)
+(* step, and a decider whose read precedes an attach may still commit. A   *)
+(* process that resumes with no open is left out: every tenure here starts *)
+(* at an attach.                                                           *)
+(*                                                                         *)
+(* A root slot changes only by an enrollment's RESET root. A slot that     *)
+(* turns invalid or unreadable beside a valid one, and an operator who     *)
+(* clears the root slots, have no step, so a device enrolls at most once.  *)
 EXTENDS Naturals, Sequences
 
 CONSTANTS
@@ -45,6 +52,12 @@ CONSTANTS
     Gens,      \* the record's generations, from 0
     Ids,       \* format IDs, drawn in order from 1
     Deciders   \* the readers that may write a successor
+
+\* 0 stands for the absent device and the blank slot, an ID is its place in
+\* the order of the draws, and the generations run from 0 without a gap.
+ASSUME /\ 0 \notin Devices
+       /\ \A i \in Ids : i > 0 /\ (i > 1 => i - 1 \in Ids)
+       /\ 0 \in Gens /\ \A g \in Gens : g > 0 => g - 1 \in Gens
 
 First == CHOOSE d \in Devices : \A e \in Devices : d <= e
 Last == CHOOSE g \in Gens : \A h \in Gens : h <= g
@@ -59,7 +72,8 @@ NoRead == [on |-> FALSE, ver |-> 0, gen |-> 0]
 \* mount: the device under the name; own: the owner process; old: the old
 \* tenures still running; dec: each decider's read; born: the generation
 \* each drawn ID was drawn in; home: the device each generation enrolled;
-\* served: every state served. born and home decide nothing.
+\* served: every state served. The length of born numbers the next ID; its
+\* entries and home are read by the invariants alone.
 VARIABLES rec, disk, mount, own, old, dec, born, home, served
 vars == <<rec, disk, mount, own, old, dec, born, home, served>>
 
@@ -181,22 +195,25 @@ Stop ==
     /\ own' = Down
     /\ UNCHANGED <<rec, disk, mount, old, dec, born, home, served>>
 
-\* A step of an old tenure behind the successor write: its next RESET root,
-\* a save on its device, or a serve of that device's saved state, each under
-\* the generation it held.
-OldStep(t) ==
-    /\ t \in old
-    /\ \/ /\ t.stage = "drawn" /\ t.wrote < 2
+\* The steps of an old tenure behind the successor write, each under the
+\* generation it held. A superseded enrollment writes its next RESET root.
+OldFormat ==
+    /\ \E t \in old :
+          /\ t.stage = "drawn" /\ t.wrote < 2
           /\ disk' = Reset(t.dev, t.wrote + 1, t.id)
           /\ old' = (old \ {t}) \cup {[t EXCEPT !.wrote = @ + 1]}
-          /\ UNCHANGED served
-       \/ /\ t.stage = "live"
-          /\ disk' = Saved(t.dev, t.gen)
-          /\ UNCHANGED <<old, served>>
-       \/ /\ t.stage = "live"
-          /\ \E x \in disk[t.dev].saved : served' = served \cup {Entry(t.dev, x, t.gen)}
-          /\ UNCHANGED <<disk, old>>
-    /\ UNCHANGED <<rec, mount, own, dec, born, home>>
+    /\ UNCHANGED <<rec, mount, own, dec, born, home, served>>
+
+\* An old tenure that was serving saves state on its device.
+OldSave ==
+    /\ \E t \in old : t.stage = "live" /\ disk' = Saved(t.dev, t.gen)
+    /\ UNCHANGED <<rec, mount, own, old, dec, born, home, served>>
+
+\* An old tenure that was serving serves saved state of its device.
+OldServe ==
+    /\ \E t \in old : /\ t.stage = "live"
+                       /\ \E x \in disk[t.dev].saved : served' = served \cup {Entry(t.dev, x, t.gen)}
+    /\ UNCHANGED <<rec, disk, mount, own, old, dec, born, home>>
 
 \* Another device, the other enrolled one or a blank one, takes the name.
 Substitute ==
@@ -218,8 +235,9 @@ Decide(k) ==
     /\ UNCHANGED <<rec, disk, mount, own, old, born, home, served>>
 
 \* The successor write: the generation after the one decider `k` read, with
-\* the label cleared, at the exact version of that read. A tenure that is
-\* enrolling or serving runs on as an old tenure.
+\* the label cleared, at the exact version of that read, which makes the
+\* generation read the record's own. A tenure that is enrolling or serving
+\* runs on as an old tenure.
 Succeed(k) ==
     /\ dec[k].on
     /\ dec[k].ver = rec.ver
@@ -240,7 +258,9 @@ Lose(k) ==
     /\ dec' = [dec EXCEPT ![k] = NoRead]
     /\ UNCHANGED <<rec, disk, mount, own, old, born, home, served>>
 
-\* At the last generation an open that ended held stays held.
+\* At the last generation an open that ended held stays held. Stop and
+\* Attach leave every state a successor, so this stutter names the end of
+\* the generations and is needed by no deadlock check.
 Done ==
     /\ rec.gen = Last
     /\ own.stage \in Held
@@ -250,7 +270,7 @@ Next ==
     \/ Attach \/ Draw \/ Resume \/ Format \/ Commit \/ Admit
     \/ RefuseOther \/ RefuseBlank \/ Save \/ Stop
     \/ \E x \in Tag : Serve(x)
-    \/ \E t \in Tenure : OldStep(t)
+    \/ OldFormat \/ OldSave \/ OldServe
     \/ Substitute \/ Return
     \/ \E k \in Deciders : Decide(k) \/ Succeed(k) \/ Lose(k)
     \/ Done
@@ -259,7 +279,9 @@ Spec == Init /\ [][Next]_vars
 
 -----------------------------------------------------------------------------
 \* Every served state was written on the device that serves it and in the
-\* generation of the tenure that serves it.
+\* generation of the tenure that serves it, which for the owner is the
+\* record's and for an old tenure the one it held. Saved state stays on the
+\* device it was written to, so the generation is what a step can break.
 ServedWhereWritten == \A s \in served : s.tag = [dev |-> s.dev, gen |-> s.gen]
 
 \* A generation serves only the device it enrolled, so a device other than
