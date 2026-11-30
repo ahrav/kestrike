@@ -112,21 +112,26 @@ pub unsafe trait Native {
     ///
     /// # Safety
     ///
-    /// The caller meets the named SPDK function's requirements.
+    /// The caller must meet the requirements of
+    /// `spdk_nvme_ctrlr_get_first_active_ns` and serialize this call with
+    /// other walks, lookups, and polls on `ctrlr`.
     unsafe fn first_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u32;
 
     /// `spdk_nvme_ctrlr_get_next_active_ns`.
     ///
     /// # Safety
     ///
-    /// The caller meets the named SPDK function's requirements.
+    /// The caller must meet the requirements of
+    /// `spdk_nvme_ctrlr_get_next_active_ns` and serialize this call with
+    /// other walks, lookups, and polls on `ctrlr`.
     unsafe fn next_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, previous: u32) -> u32;
 
     /// `spdk_nvme_ctrlr_get_ns`.
     ///
     /// # Safety
     ///
-    /// The caller meets the named SPDK function's requirements.
+    /// The caller must meet the requirements of `spdk_nvme_ctrlr_get_ns` and
+    /// serialize this call with other walks, lookups, and polls on `ctrlr`.
     unsafe fn namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, nsid: u32) -> *mut sys::spdk_nvme_ns;
 
     /// `spdk_nvme_ns_get_data`.
