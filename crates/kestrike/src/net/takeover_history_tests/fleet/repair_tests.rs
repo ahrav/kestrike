@@ -741,10 +741,17 @@ fn a_foreign_registrant_raises_retirement_requested_with_no_flip_and_no_create_o
             .ends_with("; profile hostile:foreign-registrant")
     );
     assert_eq!(report.credit().rule(), Some(oracles::FLIP_REQUEST));
-    // The catalog's entry requires the flip-request failure and the retirement blocker of the same run: a copy
-    // whose log names no such blocker keeps the failure as its credit and does not meet the entry.
+    // The catalog's entry, whose configuration on this root is the run's, requires the flip-request failure and the
+    // retirement blocker of the same run: a copy whose log names no such blocker keeps the failure as its credit and
+    // does not meet the entry, and the entry's credit of the copy names the witness it missed. A copy whose credit
+    // fails by another rule names that credit.
     let entry = (super::catalog::catalog().into_iter()).find(|entry| entry.name == "foreign");
     let entry = entry.expect("the catalog's foreign entry");
+    assert_eq!(
+        entry.on(root),
+        Config::foreign(root),
+        "the shared run is of the entry's own configuration"
+    );
     assert_eq!(
         entry.required,
         super::catalog::Required::Fails(oracles::FLIP_REQUEST)
@@ -758,6 +765,13 @@ fn a_foreign_registrant_raises_retirement_requested_with_no_flip_and_no_create_o
         Verdict::Unrun(hosts::RETIREMENT)
     );
     assert!(!entry.met(&unrequested));
+    let missed = entry.credited(&unrequested, &Ok(unrequested.clone()));
+    assert_eq!(missed, Err(format!("unrun [{}]", hosts::RETIREMENT)));
+    let mut owned_twice = report.clone();
+    owned_twice.verdicts.one_owner = Verdict::Fail(oracles::TWO_OWNERS, "shard 1".into());
+    let other = entry.credited(&owned_twice, &Ok(owned_twice.clone()));
+    let credit = format!("FAIL [{}] at shard 1", oracles::TWO_OWNERS);
+    assert_eq!(other, Err(credit));
     // s0's serving tenure ends `Retire` through its teardown, with its owner's parts returned, and its process parks
     // with that exit; the parked process publishes the status that carries the flip request.
     let (shard, tenure, exit, _) = report.duties.exits.first().expect("s0's exit").clone();
@@ -836,20 +850,6 @@ fn a_retired_park_that_sent_its_statuses_fails_the_unpublished_park_check() {
     let unsettled = Verdict::Fail(oracles::UNSETTLED, "shard 1".into());
     assert_eq!((blocker, settles), (None, unsettled));
     assert!(published.is_some_and(|rounds| rounds > 0), "{published:?}");
-}
-
-#[test]
-fn the_catalogs_foreign_entry_is_met_by_its_flip_request_failure_only_with_its_witness() {
-    let mut catalog = super::catalog::catalog().into_iter();
-    let entry = catalog.find(|entry| entry.name == "foreign");
-    let entry = entry.expect("the catalog's foreign entry");
-    let mut report = run(&entry.on(1)).expect("a run inside the limits");
-    assert!(entry.met(&report), "{}", report.summary());
-    let retirement = Blocker::RetirementRequested;
-    (report.recon.blockers).retain(|(_, _, blocker, _)| *blocker != retirement);
-    assert_eq!(report.credit().rule(), Some(oracles::FLIP_REQUEST));
-    assert_eq!(hosts::expected(&report), Verdict::Unrun(hosts::RETIREMENT));
-    assert!(!entry.met(&report), "{}", report.summary());
 }
 
 /// The catalog's zone-paused entry is met on root 1 by its required outcome, a legal pass with every witness reached.
@@ -2226,7 +2226,8 @@ fn a_replayed_forced_decision_holds_the_recorded_index() {
 /// latency and unknown replies of the serving duties on root 2, with the hit-read controls of latency and unknown
 /// replies and the plants past the last cell on root 1. The restart cells on root 2 (outage, latency, the unknown
 /// bump that committed, the kill arms) and the unknown bump that did not commit on roots 1 and 2; the reconciler's
-/// store outage and the control-plane outage that never heal, and the restart controls, on root 1. The takeover cells
+/// store outage and the control-plane outage that never heal, and the restart controls with the takeover cells'
+/// latency and unhealed controls (restart-controls), on root 1. The takeover cells
 /// on root 2 (outage, latency, the unknown swap that committed) and the unknown swap that did not commit on roots 1
 /// and 2; the live planted controls of the restart and the takeover cells on root 1. The five successive-owner cells
 /// on root 2 with their live planted controls on root 1, the deposed-stale-view cell on roots 1 and 2 with its
