@@ -18,7 +18,7 @@
 //! last argument: an ordering directly in the call's brackets before it is no site and a defect, and an
 //! `S::NAME` mention there is unread. A compare-exchange's success ordering is an `rmw` and its failure
 //! ordering a `load`, and `fetch_update`'s set and fetch orderings are an `rmw` and a `load`, each read
-//! by argument position while no earlier argument holds `<` or `>` outside brackets. The op of a
+//! by argument position up to the first `<`, `>`, `->` or `=>` entry in the call's brackets. The op of a
 //! strength constant, a `const NAME: Ordering` item, comes from each `S::NAME` mention in the file's
 //! scanned text: the mentions must all sit in atomic calls of one op. A constant with no such mention
 //! takes its op from the pin the caller gives for the file and the constant's name, and is unread
@@ -36,14 +36,15 @@
 //! rules must identify a unique end for each test-only element. Each departure from these rules is a
 //! defect.
 //!
-//! Offsets are byte offsets of the source, which the production and scanned texts share. Each window
-//! spans a count of code points of the source: 200 before and after a fence name, 200 before a method.
+//! Offsets are byte offsets of the source, which the production and scanned texts share. Each fence
+//! window spans 200 code points of the source before and after a fence name.
 //! Each pattern compiles with Python's classes; [`captures_bounded`] checks Python's `\b` at a match's word
 //! edges, and `fence_path` also matches the fence path before a final newline, as Python's `$` does.
 //! The word class uses the `regex` crate's Unicode tables, which can assign letters and numbers that the
 //! Python interpreter's Unicode tables leave unassigned.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::{Match, Regex};
@@ -51,6 +52,7 @@ use regex::{Match, Regex};
 use crate::classes::{Class, SPACE, WORD, bounded_iter, captures_bounded, compiled, is_word};
 use crate::production_text::{analyzed, closing};
 use crate::rust_text::{Lexeme, ahead, back, lexemes};
+use crate::rust_tokens::{self, Bracket, Entry, Kind as Token, Refusal, Tokens};
 use crate::text::strip_str;
 
 /// The hooks a strength type defines, which a file mentions as `S::NAME`.
@@ -89,13 +91,13 @@ impl Strength {
         }
     }
 
-    fn of(name: &str) -> Self {
+    fn of(name: &str) -> Option<Self> {
         match name {
-            "SeqCst" => Self::SeqCst,
-            "AcqRel" => Self::AcqRel,
-            "Acquire" => Self::Acquire,
-            "Release" => Self::Release,
-            _ => unreachable!("ORDERING's group names one of the four variants, not {name}"),
+            "SeqCst" => Some(Self::SeqCst),
+            "AcqRel" => Some(Self::AcqRel),
+            "Acquire" => Some(Self::Acquire),
+            "Release" => Some(Self::Release),
+            _ => None,
         }
     }
 }
@@ -160,13 +162,15 @@ impl Site {
 }
 
 /// The reading of one scoped file. Each defect names the file and, where the defect has one place, its
-/// line.
+/// line. Where the token reader refuses the file, `refusal` holds its refusal and `sites` and `defects`
+/// are empty.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reading {
     production: String,
     scanned: String,
     sites: Vec<Site>,
     defects: Vec<String>,
+    refusal: Option<Refusal>,
 }
 
 impl Reading {
@@ -186,18 +190,11 @@ impl Reading {
     pub fn defects(&self) -> &[String] {
         &self.defects
     }
+
+    pub fn refusal(&self) -> Option<&Refusal> {
+        self.refusal.as_ref()
+    }
 }
-
-static ORDERING: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(&format!(
-        r"Ordering{SPACE}*::{SPACE}*(SeqCst|AcqRel|Acquire|Release)"
-    ))
-});
-
-static SPELLING: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"Ordering{SPACE}*(?:::{SPACE}*\*|as)")));
-
-static VARIANT: LazyLock<Regex> = LazyLock::new(|| compiled("(?:SeqCst|AcqRel|Acquire|Release)"));
 
 static FENCE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\$?{WORD}*fence{WORD}*")));
 
@@ -257,26 +254,11 @@ pub(super) static MACRO: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-static CONSTANT: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(&format!(
-        r"const{SPACE}+({WORD}+){SPACE}*:{SPACE}*Ordering{SPACE}*={SPACE}*\z"
-    ))
-});
-
 static MACRO_RULES: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"macro_rules!{SPACE}*(?:r#)?({WORD}+){SPACE}*\{{")));
 
-static MENTION: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"S{SPACE}*::{SPACE}*({WORD}+)")));
-
 static INVOCATION: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"({WORD}+){SPACE}*!{SPACE}*[(\[{{]")));
-
-static METHOD: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(&format!(
-        r"\.{SPACE}*({WORD}+){SPACE}*(?:::<[^>]*>)?{SPACE}*\z"
-    ))
-});
 
 static DEFINED: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"fn{SPACE}+\z")));
 static STRENGTH_PATH: LazyLock<Regex> =
@@ -377,24 +359,483 @@ fn spelled(view: View<'_>, start: usize, end: usize) -> String {
         .collect()
 }
 
-/// The offset of the `(` of the call whose brackets directly hold `offset`, and the name of the method
-/// the call names, empty where none stands before the bracket.
-fn called(view: View<'_>, offset: usize) -> Option<(usize, &str)> {
-    let scanned = view.scanned;
-    let index = opener(scanned, offset).filter(|&index| scanned.as_bytes()[index] == b'(')?;
-    let window = &scanned[back(view.source, index, 200)..index];
-    let name = METHOD
-        .captures(window)
-        .and_then(|found| found.get(1))
-        .map_or("", |name| name.as_str());
-    Some((index, name))
-}
-
 /// Whether `name` is an atomic method that takes one ordering, its last argument: `load`, `store`,
 /// `swap` or a `fetch_` method other than `fetch_update`.
 fn single_ordering(name: &str) -> bool {
     matches!(name, "load" | "store" | "swap")
         || (name.starts_with("fetch_") && name != "fetch_update")
+}
+
+pub(super) fn in_production(production: &str, offset: usize) -> bool {
+    production
+        .as_bytes()
+        .get(offset)
+        .is_some_and(|&byte| byte != b' ')
+}
+
+pub(super) fn direct_entries(tokens: &Tokens, group: Option<usize>) -> Vec<(usize, &Entry)> {
+    tokens.direct_entries(group).into_iter().flatten().collect()
+}
+
+pub(super) fn ident<'t>(source: &'t str, entry: &Entry) -> Option<&'t str> {
+    match entry.kind() {
+        Token::Ident { raw } => source[entry.range()].get(if *raw { 2 } else { 0 }..),
+        _ => None,
+    }
+}
+
+pub(super) fn sign<'t>(source: &'t str, entry: &Entry) -> Option<&'t str> {
+    matches!(entry.kind(), Token::Punct).then(|| &source[entry.range()])
+}
+
+enum Reach {
+    Closed(usize),
+    Ended,
+    Open,
+}
+
+pub(super) struct Members<'t> {
+    source: &'t str,
+    entries: Vec<(usize, &'t Entry)>,
+}
+
+impl<'t> Members<'t> {
+    pub(super) fn new(source: &'t str, entries: Vec<(usize, &'t Entry)>) -> Self {
+        Members { source, entries }
+    }
+
+    pub(super) fn entry(&self, at: usize) -> Option<&'t Entry> {
+        self.entries.get(at).map(|&(_, entry)| entry)
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(super) fn index(&self, at: usize) -> Option<usize> {
+        self.entries.get(at).map(|&(index, _)| index)
+    }
+
+    pub(super) fn position(&self, index: usize) -> Option<usize> {
+        self.entries
+            .binary_search_by_key(&index, |&(index, _)| index)
+            .ok()
+    }
+
+    pub(super) fn sign(&self, at: usize) -> Option<&'t str> {
+        self.entry(at).and_then(|entry| sign(self.source, entry))
+    }
+
+    pub(super) fn ident(&self, at: usize) -> Option<&'t str> {
+        self.entry(at).and_then(|entry| ident(self.source, entry))
+    }
+
+    fn keyword(&self, at: usize) -> bool {
+        let behind = at.checked_sub(1).and_then(|before| self.sign(before));
+        self.entry(at)
+            .is_some_and(|entry| matches!(entry.kind(), Token::Ident { raw: false }))
+            && self
+                .ident(at)
+                .is_some_and(|name| !matches!(name, "true" | "false") && KEYWORDS.contains(&name))
+            && !matches!(behind, Some("." | "$"))
+    }
+
+    fn name(&self, at: usize) -> bool {
+        self.ident(at).is_some_and(|name| name != "_") && !self.keyword(at)
+    }
+
+    fn word(&self, at: usize, word: &str) -> bool {
+        self.keyword(at) && self.ident(at) == Some(word)
+    }
+
+    fn touches(&self, at: usize, next: &str) -> bool {
+        let (Some(entry), Some(after)) = (self.entry(at), self.entry(at + 1)) else {
+            return false;
+        };
+        self.sign(at + 1) == Some(next) && entry.range().end == after.range().start
+    }
+
+    fn relational(&self, at: usize) -> bool {
+        self.touches(at, "=") || (self.touches(at, "<") && self.touches(at + 1, "="))
+    }
+
+    fn paired(&self, close: usize) -> Option<usize> {
+        let mut depth = 0_usize;
+        let opened = (0..=close).rev().find(|&here| {
+            match self.sign(here) {
+                Some(">") => depth += 1,
+                Some("<") if !self.relational(here) => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            depth == 0
+        })?;
+        matches!(self.reach(opened), Reach::Closed(end) if end == close).then_some(opened)
+    }
+
+    fn operand_start(&self, at: usize, closed: bool) -> bool {
+        let Some(before) = at.checked_sub(1) else {
+            return true;
+        };
+        match self.sign(before) {
+            Some(">") => !closed,
+            Some("::" | "?" | "#" | "$") => false,
+            Some(_) => true,
+            None => self.keyword(before),
+        }
+    }
+
+    fn holds_commas(&self, at: usize) -> bool {
+        at.checked_sub(1).is_some_and(|before| {
+            self.sign(before) == Some("::") || self.name(before) || self.word(before, "for")
+        })
+    }
+
+    fn behind_as(&self, at: usize) -> bool {
+        let mut start = at.checked_sub(1).filter(|&before| self.name(before));
+        while let Some(segment) = start {
+            match segment.checked_sub(2) {
+                Some(name) if self.sign(name + 1) == Some("::") && self.name(name) => {
+                    start = Some(name);
+                }
+                _ => break,
+            }
+        }
+        let Some(first) = start else {
+            return false;
+        };
+        let Some(mut before) = first.checked_sub(1) else {
+            return false;
+        };
+        if self.sign(before) == Some("$") && self.ident(first) != Some("crate") {
+            return false;
+        }
+        if matches!(self.sign(before), Some("::" | "$")) {
+            let Some(prior) = before.checked_sub(1) else {
+                return false;
+            };
+            before = prior;
+            if self.sign(before) == Some(">") {
+                let Some(prior) = self.paired(before).and_then(|opened| opened.checked_sub(1))
+                else {
+                    return false;
+                };
+                before = prior;
+            }
+        }
+        loop {
+            if self.word(before, "as") {
+                return true;
+            }
+            let prefix = matches!(self.sign(before), Some("*" | "&"))
+                || ["const", "mut", "dyn"]
+                    .iter()
+                    .any(|word| self.word(before, word))
+                || self
+                    .entry(before)
+                    .is_some_and(|entry| matches!(entry.kind(), Token::Lifetime));
+            match before.checked_sub(1) {
+                Some(prior) if prefix => before = prior,
+                _ => return false,
+            }
+        }
+    }
+
+    fn reach(&self, at: usize) -> Reach {
+        let mut lists = vec![(at, self.holds_commas(at))];
+        for here in at + 1..self.entries.len() {
+            let Some(&(opened, holds)) = lists.last() else {
+                break;
+            };
+            match self.sign(here) {
+                Some("<") if !self.relational(here) => {
+                    lists.push((here, self.holds_commas(here)));
+                }
+                Some(">") => {
+                    lists.pop();
+                    if lists.is_empty() {
+                        return Reach::Closed(here);
+                    }
+                }
+                Some("=>" | ";") => return Reach::Ended,
+                Some(",") if here == opened + 1 || !holds => return Reach::Ended,
+                _ => {}
+            }
+        }
+        Reach::Open
+    }
+
+    pub(super) fn split(&self) -> (Vec<Range<usize>>, Option<usize>) {
+        let (mut arguments, mut open, mut start) = (Vec::new(), None, 0);
+        let (mut at, mut closed, mut pattern) = (0, false, false);
+        while at < self.entries.len() {
+            let eq = self.sign(at) == Some("=") && (at == 0 || self.sign(at - 1) != Some("."));
+            if self.word(at, "let") || (self.word(at, "for") && self.sign(at + 1) != Some("<")) {
+                pattern = true;
+            } else if eq || self.sign(at) == Some(",") {
+                pattern = false;
+            }
+            match self.sign(at) {
+                Some("<") if self.relational(at) => {}
+                Some("<") => {
+                    let binder = at
+                        .checked_sub(1)
+                        .is_some_and(|before| self.word(before, "for"));
+                    let bound = at
+                        .checked_sub(1)
+                        .is_some_and(|before| self.sign(before) == Some("::"))
+                        || self.behind_as(at);
+                    let lifetime = at.checked_sub(1).and_then(|before| self.entry(before));
+                    let lifetime =
+                        lifetime.is_some_and(|entry| matches!(entry.kind(), Token::Lifetime));
+                    if bound || lifetime || self.operand_start(at, closed) {
+                        match self.reach(at) {
+                            Reach::Closed(close)
+                                if bound || binder || self.sign(close + 1) == Some("::") =>
+                            {
+                                at = close + 1;
+                                closed = !binder;
+                                continue;
+                            }
+                            Reach::Open if bound => open = Some(at),
+                            _ => {}
+                        }
+                    } else if self.touches(at, "<") {
+                        at += 1;
+                    }
+                }
+                Some("|") if !pattern && self.operand_start(self.attributed(at), closed) => {
+                    let end = self.entries.len();
+                    if let Some(close) = (at + 1..end).find(|&here| self.sign(here) == Some("|")) {
+                        at = close;
+                        if self.sign(close + 1) == Some("->") {
+                            let mut depth = 0_usize;
+                            let body = (close + 2..end)
+                                .take_while(|&here| !matches!(self.sign(here), Some(";" | "=>")))
+                                .filter(|&here| {
+                                    match self.sign(here) {
+                                        Some("<") => depth += 1,
+                                        Some(">") => depth = depth.saturating_sub(1),
+                                        _ => {}
+                                    }
+                                    depth == 0
+                                })
+                                .find(|&here| {
+                                    matches!(
+                                        self.entry(here).map(Entry::kind),
+                                        Some(Token::Group {
+                                            bracket: Bracket::Brace,
+                                            ..
+                                        })
+                                    )
+                                });
+                            at = body.unwrap_or(close);
+                        }
+                    }
+                }
+                Some("|") if self.touches(at, "|") => at += 1,
+                Some(",") => {
+                    arguments.push(start..at);
+                    start = at + 1;
+                }
+                _ => {}
+            }
+            closed = false;
+            at += 1;
+        }
+        arguments.push(start..self.entries.len());
+        (arguments, open)
+    }
+
+    fn attributed(&self, mut at: usize) -> usize {
+        while at >= 2
+            && self.sign(at - 2) == Some("#")
+            && self
+                .entry(at - 1)
+                .is_some_and(|group| self.source[group.range()].starts_with('['))
+        {
+            at -= 2;
+        }
+        at
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Table<'t> {
+    source: &'t str,
+    production: &'t str,
+    tokens: &'t Tokens,
+}
+
+impl<'t> Table<'t> {
+    fn len(&self) -> usize {
+        self.tokens.entries().len()
+    }
+
+    fn entry(&self, index: usize) -> Option<&'t Entry> {
+        self.tokens.entries().get(index)
+    }
+
+    fn ident(&self, index: usize) -> Option<&'t str> {
+        self.entry(index)
+            .and_then(|entry| ident(self.source, entry))
+    }
+
+    fn keyword(&self, index: usize, word: &str) -> bool {
+        self.entry(index)
+            .is_some_and(|entry| matches!(entry.kind(), Token::Ident { raw: false }))
+            && self.ident(index) == Some(word)
+    }
+
+    fn sign(&self, index: usize) -> Option<&'t str> {
+        self.entry(index).and_then(|entry| sign(self.source, entry))
+    }
+
+    fn read(&self, index: usize) -> bool {
+        self.entry(index)
+            .is_some_and(|entry| in_production(self.production, entry.range().start))
+    }
+
+    fn adjacent(&self, from: usize, to: usize) -> bool {
+        let group = self.entry(from).map(Entry::group);
+        (from..=to).all(|index| self.read(index) && self.entry(index).map(Entry::group) == group)
+    }
+
+    fn path(&self, index: usize) -> Option<Strength> {
+        let path = self.adjacent(index, index + 2)
+            && self.ident(index) == Some("Ordering")
+            && self.sign(index + 1) == Some("::");
+        path.then(|| self.ident(index + 2).and_then(Strength::of))
+            .flatten()
+    }
+
+    fn members(&self, group: Option<usize>) -> Members<'t> {
+        let entries = direct_entries(self.tokens, group)
+            .into_iter()
+            .filter(|&(index, _)| self.read(index))
+            .collect();
+        Members::new(self.source, entries)
+    }
+
+    fn opened(&self, group: Option<usize>) -> Option<usize> {
+        match self.entry(group?)?.kind() {
+            Token::Group { open, .. } => Some(*open),
+            _ => None,
+        }
+    }
+
+    fn called(&self, index: usize) -> Option<(usize, &'t str)> {
+        let group = self.entry(index)?.group()?;
+        let holder = self.entry(group)?;
+        if !matches!(
+            holder.kind(),
+            Token::Group {
+                bracket: Bracket::Parenthesis,
+                ..
+            }
+        ) {
+            return None;
+        }
+        let around = self.members(holder.group());
+        let Some(mut at) = around.position(group) else {
+            return Some((group, ""));
+        };
+        if at > 0 && around.sign(at - 1) == Some(">") {
+            match around
+                .paired(at - 1)
+                .and_then(|opened| opened.checked_sub(1))
+            {
+                Some(path) if around.sign(path) == Some("::") => at = path,
+                _ => return Some((group, "")),
+            }
+        }
+        let name = at
+            .checked_sub(2)
+            .filter(|&dot| around.sign(dot) == Some("."))
+            .and_then(|dot| around.ident(dot + 1));
+        Some((group, name.unwrap_or("")))
+    }
+
+    fn call_op(&self, index: usize) -> Result<Op, &'t str> {
+        let Some((group, name)) = self.called(index) else {
+            return Ok(Op::Unread);
+        };
+        let members = self.members(Some(group));
+        let Some(at) = members.position(index) else {
+            return Ok(Op::Unread);
+        };
+        let (arguments, open) = members.split();
+        let argument = arguments.partition_point(|range| range.end <= at);
+        if single_ordering(name) {
+            let later = arguments.get(argument + 1..).unwrap_or_default();
+            let last = later.iter().all(Range::is_empty) && open.is_none_or(|open| open < at);
+            return match name {
+                _ if !last => Err(name),
+                "load" => Ok(Op::Load),
+                "store" => Ok(Op::Store),
+                _ => Ok(Op::Rmw),
+            };
+        }
+        let angled =
+            (0..at).any(|here| matches!(members.sign(here), Some("<" | ">" | "->" | "=>")));
+        Ok(match (name, angled, argument) {
+            (_, true, _) => Op::Unread,
+            ("compare_exchange" | "compare_exchange_weak", _, 2) | ("fetch_update", _, 0) => {
+                Op::Rmw
+            }
+            ("compare_exchange" | "compare_exchange_weak", _, 3) | ("fetch_update", _, 1) => {
+                Op::Load
+            }
+            _ => Op::Unread,
+        })
+    }
+
+    fn constant(&self, index: usize) -> Option<&'t str> {
+        let first = index.checked_sub(5)?;
+        let declared = self.adjacent(first, index)
+            && self.keyword(first, "const")
+            && !first.checked_sub(1).is_some_and(|before| {
+                self.sign(before) == Some("$") && self.adjacent(before, first)
+            })
+            && self.sign(first + 2) == Some(":")
+            && self.ident(first + 3) == Some("Ordering")
+            && self.sign(first + 4) == Some("=")
+            && self.entry(first).map(Entry::line) == self.entry(index).map(Entry::line);
+        declared.then(|| self.ident(first + 1)).flatten()
+    }
+
+    fn mention_ops(&self, name: &str) -> BTreeSet<Op> {
+        let form = ascii_form(name);
+        (0..self.len())
+            .filter(|&index| {
+                self.adjacent(index, index + 2)
+                    && self.ident(index) == Some("S")
+                    && self.sign(index + 1) == Some("::")
+            })
+            .filter_map(|index| {
+                let mention = self.ident(index + 2)?;
+                let same = mention == name
+                    || match (ascii_form(mention), &form) {
+                        (Some(mention), Some(form)) => mention == *form,
+                        (None, None) => return Some(Op::Unread),
+                        _ => false,
+                    };
+                let dollar = index.checked_sub(1).is_some_and(|before| {
+                    self.sign(before) == Some("$") && self.adjacent(before, index)
+                });
+                same.then(|| {
+                    self.call_op(index)
+                        .ok()
+                        .filter(|_| !dollar)
+                        .unwrap_or(Op::Unread)
+                })
+            })
+            .collect()
+    }
+}
+
+fn ascii_form(name: &str) -> Option<String> {
+    let form = name.replace('\u{212a}', "K");
+    form.is_ascii().then_some(form)
 }
 
 /// Whether `c` is white space as Rust's lexer reads it (Rust Reference, Whitespace).
@@ -412,11 +853,6 @@ pub(super) fn is_rust_space(c: char) -> bool {
             | '\u{2028}'
             | '\u{2029}'
     )
-}
-
-/// Whether the `>` at `at` of `scanned` closes an angle group: the `>` of `->` and of `=>` closes none.
-fn closes_angle(scanned: &str, at: usize) -> bool {
-    !scanned[..at].ends_with(['-', '='])
 }
 
 /// Whether an operand may start at `at`. Past white space, `at` stands at the start of the text, after
@@ -444,127 +880,6 @@ fn operand_start(view: View<'_>, at: usize) -> bool {
         }
         Some(c) => "=!&|^+-*/%<>([{,;.".contains(c),
     }
-}
-
-/// Whether the angle group that the `<` at `at` of `scanned` opens closes as that of a qualified path.
-/// The scan counts `<` and `>` outside brackets, with [`closes_angle`], and ends at a `;`, at a bracket
-/// that closes one opened before `at`, and at a comma directly inside the group. The `>` that closes the
-/// group must be followed by `::` after optional white space.
-fn closes_as_path(scanned: &str, at: usize) -> bool {
-    let (mut depth, mut angles) = (0_usize, 0_usize);
-    for (index, c) in scanned[at..].char_indices() {
-        let here = at + index;
-        match c {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' if depth == 0 => return false,
-            ')' | ']' | '}' => depth -= 1,
-            ';' if depth == 0 => return false,
-            ',' if depth == 0 && angles == 1 => return false,
-            '<' if depth == 0 => angles += 1,
-            '>' if depth == 0 && closes_angle(scanned, here) => {
-                angles -= 1;
-                if angles == 0 {
-                    return scanned[here + 1..]
-                        .trim_start_matches(is_rust_space)
-                        .starts_with("::");
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-/// Whether the `<` at `at` of the scanned text opens a qualified path, `<T as Trait>::NAME`: an operand
-/// may start there, as [`operand_start`] reads it, and its angle group closes as [`closes_as_path`]
-/// reads it. A `<` directly behind other `<` opens one where the first `<` of that run stands at an
-/// operand's start and each `<` of the run up to it opens a group that closes as a path's, as in
-/// `<<T as A>::B as C>::D`; the second `<` of a shift `1 << 1` opens none.
-fn qualified_path(view: View<'_>, at: usize) -> bool {
-    let scanned = view.scanned;
-    let first = scanned[..at].trim_end_matches('<').len();
-    operand_start(view, first) && (first..=at).all(|open| closes_as_path(scanned, open))
-}
-
-/// Whether the argument at `offset` of a call's brackets is its last: every comma of the brackets'
-/// depth after it is a trailing one, with white space and comments alone between it and the closing
-/// bracket. `last_argument` passes over the commas inside a turbofish, `::<..>`, and inside the angle
-/// group of a [`qualified_path`], and gives false for a call whose closing bracket stands inside either;
-/// [`closes_angle`] reads each `>`, so the `>` of `=>` leaves a turbofish open.
-/// A string or char literal of the production text after the comma, which the scanned text blanks, is
-/// an argument.
-fn last_argument(view: View<'_>, offset: usize) -> bool {
-    let scanned = view.scanned;
-    let opens = |at: usize| {
-        scanned[..at]
-            .trim_end_matches(is_rust_space)
-            .ends_with("::")
-            || qualified_path(view, at)
-    };
-    let (mut depth, mut generic, mut comma) = (0_usize, 0_usize, None);
-    let mut end = scanned.len();
-    for (index, c) in scanned[offset..].char_indices() {
-        let at = offset + index;
-        match c {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' if depth == 0 => {
-                end = at;
-                break;
-            }
-            ')' | ']' | '}' => depth -= 1,
-            '<' if depth == 0 && (generic > 0 || opens(at)) => generic += 1,
-            '>' if depth == 0 && generic > 0 && closes_angle(scanned, at) => generic -= 1,
-            ',' if depth == 0 && generic == 0 && comma.is_none() => comma = Some(at + 1),
-            _ => {}
-        }
-    }
-    let Some(after) = comma else {
-        return generic == 0;
-    };
-    generic == 0
-        && scanned[after..end].chars().all(is_rust_space)
-        && !lexemes(&view.production[after..end])
-            .iter()
-            .any(|(kind, ..)| matches!(kind, Lexeme::String | Lexeme::Char))
-}
-
-/// The op of the call argument at `offset`, read from the atomic method whose argument it is. The one
-/// ordering of a [`single_ordering`] method is its last argument.
-///
-/// # Errors
-///
-/// `call_op` returns the method's name for an argument before the last of a [`single_ordering`] method.
-fn call_op<'t>(view: View<'t>, offset: usize) -> Result<Op, &'t str> {
-    let scanned = view.scanned;
-    let Some((index, name)) = called(view, offset) else {
-        return Ok(Op::Unread);
-    };
-    if single_ordering(name) {
-        return match name {
-            _ if !last_argument(view, offset) => Err(name),
-            "load" => Ok(Op::Load),
-            "store" => Ok(Op::Store),
-            _ => Ok(Op::Rmw),
-        };
-    }
-    let (mut depth, mut commas, mut generic) = (0_isize, 0_usize, false);
-    for byte in scanned[index + 1..offset].bytes() {
-        match byte {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth -= 1,
-            _ if depth == 0 => {
-                commas += usize::from(byte == b',');
-                generic |= matches!(byte, b'<' | b'>');
-            }
-            _ => {}
-        }
-    }
-    Ok(match (name, generic, commas) {
-        (_, true, _) => Op::Unread,
-        ("compare_exchange" | "compare_exchange_weak", _, 2) | ("fetch_update", _, 0) => Op::Rmw,
-        ("compare_exchange" | "compare_exchange_weak", _, 3) | ("fetch_update", _, 1) => Op::Load,
-        _ => Op::Unread,
-    })
 }
 
 /// The hooks of [`HOOKS`] that `scanned` defines with at least one body, each body empty.
@@ -885,49 +1200,54 @@ fn named<'h>(
 /// offset, its variant and the method.
 type Misplaced<'t> = (usize, Strength, &'t str);
 
-/// Each site of the view in order of start, given its fence calls and the pins of the file at `path`,
-/// with each ordering outside a constant's initializer for which [`call_op`] returns a method.
 fn ordered_sites<'t>(
     view: View<'t>,
+    tokens: &'t Tokens,
     fences: &[Site],
     path: &str,
     pins: &[Pin],
 ) -> (Vec<Site>, Vec<Misplaced<'t>>) {
-    let scanned = view.scanned;
+    let table = Table {
+        source: view.source,
+        production: view.production,
+        tokens,
+    };
     let mut found = fences.to_vec();
     let mut hidden = Vec::new();
-    for ordering in bounded_iter(&ORDERING, scanned) {
-        let whole = ordering.get_match();
-        let start = whole.start();
+    for index in 0..table.len() {
+        let Some(strength) = table.path(index) else {
+            continue;
+        };
+        let (Some(first), Some(last)) = (table.entry(index), table.entry(index + 2)) else {
+            continue;
+        };
+        let start = first.range().start;
+        let opened = table.opened(first.group());
         let owned = fences.iter().any(|fence| {
             fence.start <= start
                 && start < fence.end
-                && matches!(fence.kind, Kind::Fence { open } if opener(scanned, start) == Some(open))
+                && matches!(fence.kind, Kind::Fence { open } if opened == Some(open))
         });
         if owned {
             continue;
         }
-        let strength = Strength::of(ordering.get(1).expect("ORDERING has group 1").as_str());
-        let line = scanned[..start]
-            .rfind('\n')
-            .map_or(0, |newline| newline + 1);
-        let op = match captures_bounded(&CONSTANT, &scanned[line..start], 0) {
-            Some(constant) => {
-                let name = constant.get(1).expect("CONSTANT has group 1").as_str();
-                let ops: BTreeSet<Op> = named(&MENTION, scanned, name, |group| group.start())
-                    .into_iter()
-                    .map(|mention| call_op(view, mention.start()).unwrap_or(Op::Unread))
-                    .collect();
+        let op = match table.constant(index) {
+            Some(name) => {
+                let ops = table.mention_ops(name);
                 match ops.len() {
                     0 => pins
                         .iter()
-                        .find(|&&(file, constant, _)| file == path && constant == name)
+                        .find(|&&(file, constant, _)| {
+                            file == path
+                                && (constant == name
+                                    || ascii_form(name).is_some_and(|form| form == constant))
+                        })
                         .map_or(Op::Unread, |&(_, _, op)| op),
                     1 => ops.into_iter().next().expect("one op"),
                     _ => Op::Unread,
                 }
             }
-            None => match call_op(view, start) {
+            None => match table.call_op(index) {
                 Ok(op) => op,
                 Err(method) => {
                     hidden.push((start, strength, method));
@@ -937,12 +1257,34 @@ fn ordered_sites<'t>(
         };
         found.push(Site {
             start,
-            end: whole.end(),
+            end: last.range().end,
             kind: Kind::Ordering { strength, op },
         });
     }
     found.sort_by_key(|site| site.start);
     (found, hidden)
+}
+
+fn spellings(table: Table<'_>) -> Vec<(usize, usize)> {
+    (0..table.len())
+        .filter(|&index| table.ident(index) == Some("Ordering"))
+        .filter_map(|index| {
+            let last = if table.adjacent(index, index + 2)
+                && table.sign(index + 1) == Some("::")
+                && table.sign(index + 2) == Some("*")
+            {
+                index + 2
+            } else if table.adjacent(index, index + 1) && table.keyword(index + 1, "as") {
+                index + 1
+            } else {
+                return None;
+            };
+            Some((
+                table.entry(index)?.range().start,
+                table.entry(last)?.range().end,
+            ))
+        })
+        .collect()
 }
 
 /// The reading of the scoped file at `path`, the path relative to the checkout's top, whose text is
@@ -956,26 +1298,46 @@ pub fn read(path: &str, text: &str, pins: &[Pin]) -> Reading {
         scanned: analysis.scanned(),
     };
     let scanned = view.scanned;
-    let mut defects: Vec<String> = bounded_iter(&SPELLING, scanned)
-        .map(|found| {
-            let whole = found.get_match();
+    let tokens = match rust_tokens::read(text) {
+        Ok(tokens) => tokens,
+        Err(refusal) => {
+            return Reading {
+                production: analysis.production().to_owned(),
+                scanned: scanned.to_owned(),
+                sites: Vec::new(),
+                defects: Vec::new(),
+                refusal: Some(refusal),
+            };
+        }
+    };
+    let table = Table {
+        source: text,
+        production: view.production,
+        tokens: &tokens,
+    };
+    let mut defects: Vec<String> = spellings(table)
+        .into_iter()
+        .map(|(start, end)| {
             format!(
                 "{path}:{}: {} hides the sites it names from the matcher",
-                line_of(text, whole.start()),
-                spelled(view, whole.start(), whole.end())
+                line_of(text, start),
+                spelled(view, start, end)
             )
         })
         .collect();
-    let named: BTreeSet<usize> = bounded_iter(&ORDERING, scanned)
-        .map(|found| found.get(1).expect("ORDERING has group 1").start())
+    let named: BTreeSet<usize> = (0..table.len())
+        .filter(|&index| table.path(index).is_some())
+        .map(|index| index + 2)
         .collect();
-    for found in bounded_iter(&VARIANT, scanned) {
-        let whole = found.get_match();
-        if !named.contains(&whole.start()) {
+    for index in 0..table.len() {
+        let variant = table.read(index)
+            && table.ident(index).and_then(Strength::of).is_some()
+            && !named.contains(&index);
+        if let (true, Some(entry)) = (variant, table.entry(index)) {
             defects.push(format!(
                 "{path}:{}: {} outside an Ordering:: path hides its site from the matcher",
-                line_of(text, whole.start()),
-                whole.as_str()
+                entry.line(),
+                table.ident(index).unwrap_or_default()
             ));
         }
     }
@@ -998,7 +1360,7 @@ pub fn read(path: &str, text: &str, pins: &[Pin]) -> Reading {
             .into_iter()
             .map(|defect| format!("{path}: {defect}")),
     );
-    let (sites, hidden) = ordered_sites(view, &fences.found, path, pins);
+    let (sites, hidden) = ordered_sites(view, &tokens, &fences.found, path, pins);
     defects.extend(hidden.into_iter().map(|(offset, strength, method)| {
         format!(
             "{path}:{}: Ordering::{} before the last argument of {method} hides its site from the \
@@ -1012,9 +1374,10 @@ pub fn read(path: &str, text: &str, pins: &[Pin]) -> Reading {
         scanned: scanned.to_owned(),
         sites,
         defects,
+        refusal: None,
     }
 }
 
 #[cfg(test)]
 #[path = "sites_tests.rs"]
-mod tests;
+pub(super) mod tests;

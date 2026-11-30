@@ -203,8 +203,10 @@ fn pair(tops: Tops) -> Pair {
             .stdin(Stdio::null())
             .output()
             .expect("git starts");
+        assert!(listed.status.success(), "git worktree list: {listed:?}");
         String::from_utf8_lossy(&listed.stdout)
-            .matches("worktree ")
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
             .count()
     };
     let (a, first_errors) = start_in(

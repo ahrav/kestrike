@@ -2846,9 +2846,11 @@ fn suffixed(evictions: u8, suffix: Suffix, chain: Chain) -> (World, Appended) {
 }
 
 /// A takeover replays the checkpoint and the suffixes. Object 2 serves the bytes of the label that replaced the
-/// captured one, the evicted object 3 misses and is no member of the retained set, and every other object serves;
-/// a removal record on the media excludes its object whether or not the store certified its suffix. When the
-/// removal record never reached the media, object 3 stays in the retained set and serves.
+/// captured one, the evicted object 3 misses and is no member of the retained set, and every other object serves
+/// under its first label; a removal record on the media excludes its object whether or not the store certified its
+/// suffix. When the removal record never reached the media, object 3 stays in the retained set and serves. Over
+/// certified suffixes the warm load installs the three entries they leave, and the tenure that opens accepts no
+/// device write and leaves the record's manifest and every unit of the media as the takeover found them.
 #[test]
 fn a_takeover_replays_the_suffixes_and_a_removal_that_never_landed_keeps_its_entry() {
     for suffix in [Suffix::Certified, Suffix::Landed, Suffix::Unwritten] {
@@ -2857,16 +2859,37 @@ fn a_takeover_replays_the_suffixes_and_a_removal_that_never_landed_keeps_its_ent
             appended.unreserved.is_none() && appended.blocks.len() == 1,
             "{suffix:?}"
         );
+        let found = (world.evidence().0, world.a.media.borrow().clone());
         let served = serve_taken(&mut world, c_host(), |world, serving, outcome| {
             assert_eq!(outcome, MetadataOutcome::Open, "{suffix:?}");
+            if suffix == Suffix::Certified {
+                assert_eq!(serving.owner.recovery_report().warm.installed, 3);
+                assert_eq!(serving.control.accepted(Operation::Write), 0);
+                assert_eq!(world.evidence().0, found.0, "the manifest is kept");
+                assert!(
+                    *world.a.media.borrow() == found.1,
+                    "every unit of the media is as the takeover found it"
+                );
+            }
             serving.read_all(world)
         });
         assert!(
             world.served_label(2, SECOND),
             "{suffix:?}: object 2 serves its second label"
         );
+        for n in [1, 4] {
+            assert!(
+                world.served_label(n, first(n)),
+                "{suffix:?}: object {n} serves its first label"
+            );
+        }
         let kept = if suffix == Suffix::Unwritten { 4 } else { 3 };
         assert_eq!(served.contains(&3), kept == 4, "{suffix:?}: {served:?}");
+        assert_eq!(
+            world.missed(3),
+            kept == 3,
+            "{suffix:?}: the GET of the evicted object answers that it is missing"
+        );
         let account = account(world.judged());
         assert_eq!(
             (account.members, account.served),
@@ -2880,19 +2903,28 @@ fn a_takeover_replays_the_suffixes_and_a_removal_that_never_landed_keeps_its_ent
 /// A qualification failure, kept as a test of the present behavior. The accepted suffix contract loses to a damaged
 /// delta block only the entries that depend on it. Here one certified delta block is damaged and recorded as an
 /// injected fault: A's removal of object 3, on which no member of the retained set depends, or the earlier tenure's
-/// replacement of object 2. The warm load refuses the whole slot, restores nothing, and the history fails "a
-/// retained entry outside every damage set was lost on host loss" for the pair of objects 1 and 4, which no
-/// damaged unit holds. The volume, the record and every other unit stay as they were.
+/// replacement of object 2. The warm load refuses the whole slot, installs and restores nothing, and the history
+/// fails "a retained entry outside every damage set was lost on host loss" for the pair of objects 1 and 4, which
+/// no damaged unit holds. The volume, the record and every unit of the media, the damaged one with its damaged
+/// bytes, stay as the takeover found them.
 #[test]
 fn a_damaged_certified_suffix_block_refuses_the_whole_load_and_fails_fault_local_retention() {
     let lost = "a retained entry outside every damage set was lost on host loss";
     use crate::storage::warm_sim::{block_unit, region};
     for lsn in [2 * region() - 1, region()] {
-        let (mut world, _) = suffixed(1, Suffix::Certified, Chain::Short);
+        let (mut world, appended) = suffixed(1, Suffix::Certified, Chain::Short);
+        assert!(
+            appended.unreserved.is_none() && appended.blocks.len() == 1,
+            "block {lsn}: the store recorded A's suffix and its log sealed one removal block"
+        );
+        let intact = world.a.media.borrow().clone();
         world.corrupt(block_unit(lsn));
         let before = world.evidence();
+        let damaged = world.a.media.borrow().clone();
+        assert!(damaged != intact, "block {lsn}: the flip changed the media");
         let outcome = serve_taken(&mut world, c_host(), |world, serving, outcome| {
             assert!(serving.resident().is_empty(), "nothing was restored");
+            assert_eq!(serving.owner.recovery_report().warm.installed, 0);
             assert_eq!(serving.control.accepted(Operation::Write), 0);
             let recovered = Step::Recovered {
                 tenure: serving.tenure,
@@ -2913,6 +2945,10 @@ fn a_damaged_certified_suffix_block_refuses_the_whole_load_and_fails_fault_local
             world.evidence().0,
             before.0,
             "the record keeps its manifest"
+        );
+        assert!(
+            *world.a.media.borrow() == damaged,
+            "block {lsn}: every unit of the media is as the takeover found it"
         );
         assert_eq!(
             violated(world.judged_group(&[1, 4])),

@@ -60,7 +60,7 @@ pub(crate) const VIEW_READS: &str = "an untouched shard's reads were other than 
 pub(crate) const TENURE_MOVED: &str = "an untouched shard changed its tenure";
 pub(crate) const STANDBY_READS: &str = "an untouched shard's standby made more than two record reads or a write in a view period of its wait";
 pub(crate) const NO_WAIT: &str =
-    "no untouched shard's standby ran a view period of its wait during a recovery";
+    "no untouched shard's standby read a record in a view period of its wait during a recovery";
 pub(crate) const REFUSED: &str = "an untouched shard did not serve a request its object's bytes";
 pub(crate) const NO_NEIGHBOUR: &str = "no request reached an untouched shard during a recovery";
 pub(crate) const NO_WATCH: &str = "a request reached a shard that no watch covers";
@@ -308,10 +308,19 @@ pub(crate) struct HostUse {
     pub(crate) host: Host,
     pub(crate) roles: u32,
     pub(crate) shares: Vec<HostShare>,
-    /// The sum, over the shards the host owns, of the largest peak window bytes any recovery of the shard reported.
+    /// The sum, over the shards with a load on the host, of each shard's largest load there. A load counts the larger
+    /// of its storage's peak window bytes and the read bytes its device double accepted from the attach on, over
+    /// every share window of the load.
     pub(crate) peak_bytes: u64,
 }
 
+/// Judges each host's recovery share. `ROLES` fails a host whose load attached under fewer owners than the host's
+/// roles, `READS` fails a host whose [`HostUse::peak_bytes`] passed twice a share's `bytes`, and a run whose hosts
+/// all sum to zero is `Unrun`. `READS` compares `peak_bytes`, the sum of each shard's largest load on the host, with
+/// twice the bytes of one share interval, and judges no single window. A shard that loads twice on the host adds
+/// only its larger load. `READS` passes a limiter that admits every charge while that sum stays within twice the
+/// share, and it fails a correct run whose sum on one host is above twice `Shape::share_bytes`. The doc of `Shape`
+/// gives the sum under `Config::limited`.
 pub(crate) fn within_share(hosts: &[HostUse]) -> Verdict {
     for HostUse {
         host,
@@ -483,9 +492,12 @@ pub(crate) fn untouched(
     if requests.is_empty() {
         return Verdict::Unrun(NO_NEIGHBOUR);
     }
-    // A run with hosts needs one view period of a watched standby's wait to judge the standby's bound.
+    // A run with hosts needs one view period of a watched standby's wait with a read to judge the standby's bound.
+    // A period inside a store outage of the standby's host counts no read: the outage answers before the counting
+    // store sees the request.
     let hosted = watched.iter().any(|watch| watch.waits.is_some());
-    let waited = (watched.iter()).any(|watch| watch.waits.is_some_and(|waits| waits.periods > 0));
+    let waited =
+        (watched.iter()).any(|watch| watch.waits.is_some_and(|waits| waits.most_reads > 0));
     if hosted && !waited {
         return Verdict::Unrun(NO_WAIT);
     }
@@ -713,7 +725,8 @@ pub(crate) const WAVE_REFUSAL_UNHALTED: &str =
     "a deploy phase read an admitted restart held or refused and its gate did not halt for it";
 pub(crate) const ALARM_SET: &str = "the fired alarm rows differ from the scenario's expected set";
 pub(crate) const ALARM_UNREAD: &str = "the alarm oracle's reader refused a sealed report or status";
-pub(crate) const ALARM_UNSEALED: &str = "a report or status writer refused a due record, or a status writer an early one its scenario does not script";
+pub(crate) const ALARM_UNSEALED: &str =
+    "a report or status writer refused a due record, or a status writer an early one";
 pub(crate) const ALARM_NOT_JUDGED: &str = "the scenario states no expected alarm set";
 pub(crate) const ALARM_PLANTED: &str = "a planted run's alarm set is not judged";
 pub(crate) const ALARM_INCOMPLETE: &str = "a scenario's alarm set was not judged";

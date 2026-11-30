@@ -24,8 +24,9 @@ use crate::storage::{CacheVersion, CommandToken, ExtentLease, Operation, Writabl
 
 use super::super::datagram::PeerId;
 use super::super::fetch::Outcome;
-use super::super::frame::Status;
+use super::super::frame::{Kind, Status};
 use super::super::geometry::{FRAGMENT_LEN, FragmentGeometry};
+use super::super::link::Landed;
 use super::super::observe::Failure;
 use super::super::owner_tests::{collect, key, payload};
 use super::super::requests::{PeerCensus, RequestId};
@@ -36,6 +37,7 @@ mod cancelled_reads;
 mod cancelled_uploads;
 mod closed_references;
 pub(crate) mod cohorts;
+mod command_tokens;
 mod copies;
 mod covered_successors;
 mod deadline_edges;
@@ -56,6 +58,7 @@ mod late_results;
 mod lent_commands;
 mod lost_completes;
 mod lost_results;
+mod middle_fragments;
 mod named_gets;
 mod old_rights;
 mod peer_charges;
@@ -107,6 +110,9 @@ pub(super) struct State<'s, 'm> {
     supplied_at: usize,
     /// Read commands the history holds.
     held: Vec<CommandToken>,
+    /// The device's acceptance ordinals of the reads a census history
+    /// released.
+    reads: Vec<u64>,
     /// Read commands the hold lets run before it holds the next.
     pass: u32,
     /// Device events the hold has examined, over the device's life.
@@ -130,8 +136,11 @@ pub(super) struct State<'s, 'm> {
     /// the cancel began.
     cancelled: Option<(PeerId, u32)>,
     /// The owner's live requests when a cancel or stop began, the volume's
-    /// count of reads that waited when SS2's peer GET was issued, or the
-    /// table slot of the one PUT the owner held when LW's waiter began.
+    /// count of reads that waited when SS2's peer GET was issued, the table
+    /// slot of the one PUT the owner held when LW's waiter began, the
+    /// length of the volume's record of bound commands when the fill-serial
+    /// histories' upload began, or, for I1's sweep, the slot and incarnation
+    /// its publication bound, as one word.
     kept: u64,
     /// Frames the owner had sent when it closed.
     sent: u64,
@@ -140,8 +149,12 @@ pub(super) struct State<'s, 'm> {
     /// GETs the owner had admitted when I9's successor was issued.
     admitted: u64,
     /// GET frames the link had carried toward the owner when I9's wire
-    /// slot freed.
+    /// slot freed, or the carried ordinal the reader's link gives its next
+    /// datagram when a census history's cancel began.
     carried: u64,
+    /// The receipt base and grant the client held when a late-ACK history
+    /// read its receipt of every fragment.
+    receipt: (u32, u32),
     /// Transmit references the links withheld when a cancel began.
     refs: u64,
     /// The time a bounded wait began.
@@ -712,6 +725,82 @@ fn fresh_exact_b(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     fresh_exact_of(world, &version_b())
 }
 
+/// Judges the decided GET of the published replacement `object`: each
+/// fragment the client hands out carries the allocation word of the
+/// publishing lease, the value the record header stores. The step releases
+/// the lease. The world's read check judges the GET first, against the
+/// registry the fill registered the replacement in; a GET that ends another
+/// way than `Complete`, returns other bytes than the replacement's or hands
+/// out no fragment leaves the witness that did not form unmarked. The
+/// judgment compares with the lease's word changed in the bits of `plant`:
+/// 0 in the histories, and a control's other value makes it a word no
+/// fragment of the publication carries.
+fn read_named(world: &mut Mixed<'_, '_, '_>, object: &[u8], plant: u64) -> u64 {
+    let word = world
+        .history
+        .lease
+        .take()
+        .map(|lease| lease.id().record_tag() ^ plant);
+    let Some(word) = word else {
+        return premised(world, false, "the publishing lease held until the read");
+    };
+    let id = *world.history.ids.last().expect("a fresh GET");
+    let (mut bytes, mut handed, mut foreign) = (Vec::new(), 0_u32, 0_u32);
+    while let Some(fragment) = world.scene.clients[0].take(id) {
+        handed += 1;
+        foreign += u32::from(fragment.manifest().allocation != word);
+        bytes.extend_from_slice(fragment.bytes());
+    }
+    let outcome = world.collect_get(0, id);
+    let _ = world.scene.clients[0].retire(id);
+    let Some(outcome) = outcome else {
+        return premised(world, false, "the GET ended Complete");
+    };
+    if handout_misread(world, outcome, &bytes) {
+        return 0;
+    }
+    if foreign > 0 {
+        return fail(
+            world,
+            Obligation::Bytes,
+            "delivered identity differs from the acquired content",
+        );
+    }
+    if premised(
+        world,
+        outcome == Outcome::Complete,
+        "the GET ended Complete",
+    ) == 0
+        || premised(
+            world,
+            bytes == object,
+            "the GET returned the replacement's exact bytes",
+        ) == 0
+    {
+        return 0;
+    }
+    premised(
+        world,
+        handed > 0,
+        "every fragment handed out named the published allocation",
+    )
+}
+
+fn read_named_b(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    read_named(world, &version_b(), 0)
+}
+
+fn read_named_long(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    read_named(world, &long_b(), 0)
+}
+
+/// A control: the judgment compares each fragment with the lease's word
+/// changed in its lowest bit, as it reads a fragment that names another
+/// allocation than the published one.
+fn read_named_other(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    read_named(world, &version_b(), 1)
+}
+
 /// The judged mark of the two histories that read every ready upload's
 /// held count against its lane ring after the take turn and after the
 /// next.
@@ -719,7 +808,7 @@ const I10_HELD_COUNT_READ: &str =
     "every ready upload's held count equalled its lane ring's entries at both reads";
 
 /// The obligation each check's mark judges.
-const CHECKS: [(&str, Obligation); 59] = [
+const CHECKS: [(&str, Obligation); 70] = [
     ("old right returned its version", Obligation::Bytes),
     (INCOMPLETE_OVER_PREFIX, Obligation::Contain),
     ("fresh GET missed", Obligation::History),
@@ -751,6 +840,10 @@ const CHECKS: [(&str, Obligation); 59] = [
     ),
     ("a held sample served before its expiry", Obligation::Bytes),
     ("a sample at the deadline missed", Obligation::History),
+    (
+        "a sweep below the deadline kept the version",
+        Obligation::History,
+    ),
     (
         "the client deadline passed with the write held",
         Obligation::Custody,
@@ -853,16 +946,35 @@ const CHECKS: [(&str, Obligation); 59] = [
         "the upload whose write unwound ended unpublished",
         Obligation::History,
     ),
+    (CENSUS_ONE_ACTIVE, Obligation::Resources),
+    (CENSUS_ONE_DRAINING, Obligation::Resources),
+    (CENSUS_STILL_ACTIVE, Obligation::Resources),
+    (CENSUS_NONE, Obligation::Resources),
+    (BEFORE_READY_GRANTED, Obligation::History),
     (
         "the owner validated no fragment after the known result",
         Obligation::History,
+    ),
+    (
+        "the client's receipt stayed at or above the one read earlier",
+        Obligation::Resources,
     ),
     (
         "the cancelled upload refused fragment 1",
         Obligation::Custody,
     ),
     (BELOW_BASE_REFUSED, Obligation::Custody),
+    (TWICE_ONE_SLOT, Obligation::Custody),
     (PAST_MANIFEST_REFUSED, Obligation::History),
+    (FILL_SERIAL_NAMED, Obligation::History),
+    (
+        "every receipt and ACK stayed within the count",
+        Obligation::History,
+    ),
+    (
+        "every fragment handed out named the published allocation",
+        Obligation::Bytes,
+    ),
 ];
 
 /// The obligations a history's marks activated.
@@ -898,6 +1010,8 @@ fn activated(marks: &[&'static str]) -> Vec<Obligation> {
         .chain(&peer_charges::CHECKS)
         .chain(&rekeys::CHECKS)
         .chain(&refused::CHECKS)
+        .chain(&middle_fragments::CHECKS)
+        .chain(&command_tokens::CHECKS)
         .filter(|(check, _)| marks.contains(check))
         .map(|&(_, obligation)| obligation)
         .collect()
@@ -1083,6 +1197,549 @@ fn judge_cancel(world: &mut Mixed<'_, '_, '_>, live: u64, now: u64) -> u64 {
     mark(world, "cancel kept custody")
 }
 
+/// The peer of the client that issues the census histories' GET, and the
+/// other client's.
+const CENSUS_READER: PeerId = PeerId(1);
+const CENSUS_OTHER: PeerId = PeerId(0);
+
+/// The reader's link, and the owner's end of it.
+const CENSUS_LINK: usize = 1;
+const CENSUS_OWNER_END: usize = 1;
+
+const CENSUS_ARMED: &str = "device reads held";
+const CENSUS_ONE_ACTIVE: &str = "the census counted the held GET once, active";
+const CENSUS_TAKEN: &str = "the owner took the reader's CANCEL";
+const CENSUS_RESENT: &str = "the owner took a GET the reader resent";
+const CENSUS_DEVICE_HOLDS: &str = "the device held the request's command at the check";
+const CENSUS_ONE_DRAINING: &str = "the census counted the draining GET once, draining";
+const CENSUS_UNCANCELLED: &str = "the GET was left uncancelled";
+const CENSUS_STILL_ACTIVE: &str = "the census still counted the held GET once, active";
+const CENSUS_COMPLETED: &str = "the uncancelled GET completed";
+const CENSUS_GONE: &str = "the owner let the request go after its read returned";
+const CENSUS_NONE: &str = "the census counted no request";
+
+/// Holds every device read, and installs on the reader's link a tap that
+/// captures every frame and changes none; transmit references return as
+/// usual.
+fn census_arm_reads(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    world.history.hold_reads = true;
+    pressured_gets::set_rules(world, Vec::new());
+    mark(world, CENSUS_ARMED)
+}
+
+/// Notes the carried ordinal the reader's link gives its next datagram:
+/// every datagram the reader sends once the cancel began carries that one
+/// or a later one.
+fn census_cancel_began(world: &mut Mixed<'_, '_, '_>) {
+    world.history.carried = world.scene.nets[CENSUS_LINK].borrow().carried();
+}
+
+fn census_cancel(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    census_cancel_began(world);
+    cancel_old(world, now)
+}
+
+/// A falsifier: the cancel begins and the reader sends no CANCEL, so its
+/// GET stays live and its retransmissions reach the owner.
+fn census_cancel_unsent(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    census_cancel_began(world);
+    cancel_unsent(world, now)
+}
+
+/// Whether the reader's link handed the owner a frame of kind `kind`
+/// that the reader sent once the cancel began: the tap saw such a frame
+/// toward the owner that no rule dropped, and the link's delivery log
+/// holds a whole delivery of the datagram that carried it. The evidence
+/// is the link's and reads no request count.
+fn census_taken(world: &Mixed<'_, '_, '_>, kind: Kind) -> bool {
+    let net = world.scene.nets[CENSUS_LINK].borrow();
+    let (deliveries, _) = net.deliveries();
+    net.rules().captures().iter().any(|capture| {
+        capture.kind == Some(kind)
+            && capture.toward == CENSUS_OWNER_END
+            && capture.ordinal >= world.history.carried
+            && capture.decision.drop.is_none()
+            && deliveries.iter().any(|delivery| {
+                delivery.toward == CENSUS_OWNER_END
+                    && delivery.ordinal == capture.ordinal
+                    && delivery.landed == Landed::Delivered
+            })
+    })
+}
+
+/// Whether the owner took a CANCEL the reader sent once the cancel began.
+/// The owner handles a datagram in the turn whose receive takes it, so it
+/// has ended the request the CANCEL names.
+fn census_cancel_taken(world: &Mixed<'_, '_, '_>) -> bool {
+    census_taken(world, Kind::Cancel)
+}
+
+fn census_cancel_taken_or_late(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    census_cancel_taken(world) || now > world.history.since + CANCEL_BOUND_US
+}
+
+/// The reader's and the other peer's requests as the per-peer census shows
+/// them: `(active, draining)` each.
+fn census_peers(world: &Mixed<'_, '_, '_>) -> ((u32, u32), (u32, u32)) {
+    let reader = world.scene.owner.peer_census(CENSUS_READER);
+    let other = world.scene.owner.peer_census(CENSUS_OTHER);
+    (
+        (reader.active, reader.draining),
+        (other.active, other.draining),
+    )
+}
+
+/// The history holds a device token of the GET's read and the device holds
+/// a command.
+fn census_device_holds(world: &Mixed<'_, '_, '_>) -> bool {
+    !world.history.held.is_empty() && world.scene.control.outstanding() > 0
+}
+
+/// The owner's two reports of its requests: the per-peer census as
+/// `census_peers` reads it, and the table's active, draining and live
+/// requests.
+type CensusReport = (((u32, u32), (u32, u32)), (u32, u32, u32));
+
+fn census_reported(world: &Mixed<'_, '_, '_>) -> CensusReport {
+    let census = world.scene.owner.census();
+    (
+        census_peers(world),
+        (census.active, census.draining, census.live()),
+    )
+}
+
+/// Judges `reported` against the history's count: the reader holds
+/// `active` active requests and `draining` draining ones, the other peer
+/// holds none, and the table holds the reader's, with their sum live. A
+/// difference in either report is the rule.
+fn census_judge(
+    world: &mut Mixed<'_, '_, '_>,
+    reported: CensusReport,
+    (active, draining): (u32, u32),
+    agreed: &'static str,
+) -> u64 {
+    let counted = (
+        ((active, draining), (0, 0)),
+        (active, draining, active + draining),
+    );
+    if reported != counted {
+        return fail(
+            world,
+            Obligation::Resources,
+            "a production report disagreed with the independent count",
+        );
+    }
+    mark(world, agreed)
+}
+
+/// Judges the owner's reports against the history's count.
+fn census_compare(world: &mut Mixed<'_, '_, '_>, count: (u32, u32), agreed: &'static str) -> u64 {
+    let reported = census_reported(world);
+    census_judge(world, reported, count, agreed)
+}
+
+/// The held point's premise, marked as `witness` when it forms: the
+/// history issued the GET and no request after it, and the device holds
+/// the GET's read.
+fn census_held_formed(world: &mut Mixed<'_, '_, '_>, witness: &'static str) -> bool {
+    let issued = world.gets[1].is_some() && world.history.ids.is_empty();
+    let formed = issued && census_device_holds(world);
+    premised(world, formed, witness) != 0
+}
+
+/// The GET's read is held and nothing ended the GET: the owner holds one
+/// active request.
+fn census_judge_held(
+    world: &mut Mixed<'_, '_, '_>,
+    witness: &'static str,
+    agreed: &'static str,
+) -> u64 {
+    if !census_held_formed(world, witness) {
+        return 0;
+    }
+    census_compare(world, (1, 0), agreed)
+}
+
+/// A control: at the held point the reader's per-peer census is read with
+/// the GET charged twice, as an owner that counted one admitted GET twice
+/// against its peer would report it. The table's report is the owner's.
+fn census_held_charged_twice(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if !census_held_formed(world, "old read held") {
+        return 0;
+    }
+    let (((active, draining), other), table) = census_reported(world);
+    census_judge(
+        world,
+        (((active + 1, draining), other), table),
+        (1, 0),
+        CENSUS_ONE_ACTIVE,
+    )
+}
+
+fn census_held_active(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    census_judge_held(world, "old read held", CENSUS_ONE_ACTIVE)
+}
+
+/// The step in the cancel's place: it sends no cancel and starts the wait
+/// of the cancel's bound, after which the request is judged again.
+fn census_left_uncancelled(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.since = now;
+    world.history.wake = Some(now + CANCEL_BOUND_US + 1);
+    mark(world, CENSUS_UNCANCELLED)
+}
+
+/// The cancel's bound has passed since the step in the cancel's place.
+fn census_bound_passed(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    now > world.history.since + CANCEL_BOUND_US
+}
+
+fn census_still_active(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    census_judge_held(world, CENSUS_DEVICE_HOLDS, CENSUS_STILL_ACTIVE)
+}
+
+/// The draining point's two premises, each marked as it forms: the owner
+/// took the reader's CANCEL within the cancel's bound, and the device
+/// still holds the GET's read. One that fails to form ends the run
+/// unsuccessful under its name.
+fn census_drain_formed(world: &mut Mixed<'_, '_, '_>, now: u64) -> bool {
+    let taken = census_cancel_taken(world) && now <= world.history.since + CANCEL_BOUND_US;
+    if premised(world, taken, CENSUS_TAKEN) == 0 {
+        return false;
+    }
+    let holds = census_device_holds(world);
+    premised(world, holds, CENSUS_DEVICE_HOLDS) != 0
+}
+
+/// The owner took the CANCEL of the GET within the cancel's bound while
+/// the device still holds its read: the request drains, so the owner holds
+/// no active request and one draining one.
+fn census_draining(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if !census_drain_formed(world, now) {
+        return 0;
+    }
+    census_compare(world, (0, 1), CENSUS_ONE_DRAINING)
+}
+
+/// The falsifier's draining step. Its own premise comes first: the owner
+/// took a GET the reader resent once the cancel began. The reader's
+/// traffic therefore reached the owner, and the draining point's first
+/// premise stays unformed because none of it was a CANCEL.
+fn census_draining_unsent(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let resent = census_taken(world, Kind::Get);
+    if premised(world, resent, CENSUS_RESENT) == 0 {
+        return 0;
+    }
+    census_draining(world, now)
+}
+
+/// A control: at the draining point the table's census is read with its
+/// draining requests counted active instead, as an owner that left an
+/// ended request among its active ones would report it. The report's live
+/// count is the owner's, so the judgment fails on the phase alone. The
+/// per-peer report is the owner's.
+fn census_draining_counted_active(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if !census_drain_formed(world, now) {
+        return 0;
+    }
+    let (peers, (active, draining, live)) = census_reported(world);
+    census_judge(
+        world,
+        (peers, (active + draining, 0, live)),
+        (0, 1),
+        CENSUS_ONE_DRAINING,
+    )
+}
+
+/// A control: at the draining point the reader's per-peer census is read
+/// with its draining request left active, as an owner that ended a
+/// cancelled request and never moved its peer's count would report it. The
+/// table's report is the owner's.
+fn census_draining_left_active(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if !census_drain_formed(world, now) {
+        return 0;
+    }
+    let (((active, draining), other), table) = census_reported(world);
+    census_judge(
+        world,
+        (((active + draining, 0), other), table),
+        (0, 1),
+        CENSUS_ONE_DRAINING,
+    )
+}
+
+/// Releases the held read, notes the device's acceptance ordinal of each
+/// read it releases, and starts the bounded wait for the owner to let the
+/// request go.
+fn census_release(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let reads = world
+        .scene
+        .control
+        .held()
+        .iter()
+        .filter(|command| world.history.held.contains(&command.token))
+        .map(|command| command.ordinal)
+        .collect();
+    world.history.reads = reads;
+    world.history.since = now;
+    world.history.wake = Some(now + BOUND_US + 1);
+    release_reads(world, now)
+}
+
+/// Whether the device still holds a read the history released: its command
+/// pending, or its completion posted and not delivered. The evidence is
+/// the device's and reads no request count.
+fn census_read_outstanding(world: &Mixed<'_, '_, '_>) -> bool {
+    world
+        .scene
+        .control
+        .held()
+        .iter()
+        .any(|command| world.history.reads.contains(&command.ordinal))
+}
+
+fn census_peers_idle(world: &Mixed<'_, '_, '_>) -> bool {
+    census_peers(world) == ((0, 0), (0, 0))
+}
+
+fn census_gone_or_late(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    census_peers_idle(world) || now > world.history.since + BOUND_US
+}
+
+/// What the owner holds of the history's ended GET while the device still
+/// holds the read the history released, as `(active, draining)`: the
+/// request draining.
+const CENSUS_UNTIL_RETURN: &[(u32, u32)] = &[(0, 1)];
+
+/// What the owner may hold of the ended GET once the device returned its
+/// read: the request still draining, or none.
+const CENSUS_AFTER_RETURN: &[(u32, u32)] = &[(0, 1), (0, 0)];
+
+/// The history released the cancelled GET's read and the owner let the
+/// request go: the owner holds none.
+fn census_none_left(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let reported = census_reported(world);
+    census_judge_gone(world, reported)
+}
+
+/// The premise of the uncancelled GET's last point, marked when it forms:
+/// the client collected the GET as complete. The owner ends a request when
+/// the transport takes its COMPLETE, so a completed GET is draining or
+/// gone at the owner; a GET the client ended otherwise may still be
+/// active there.
+fn census_completed_formed(world: &mut Mixed<'_, '_, '_>) -> bool {
+    let completed = world.gets[1]
+        .as_ref()
+        .is_some_and(|get| get.outcome == Some(Outcome::Complete));
+    premised(world, completed, CENSUS_COMPLETED) != 0
+}
+
+/// The uncancelled GET completed and the owner let its request go: the
+/// owner holds none.
+fn census_none_left_completed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if !census_completed_formed(world) {
+        return 0;
+    }
+    let reported = census_reported(world);
+    census_judge_gone(world, reported)
+}
+
+/// Judges `reported` at the last point, once the history's GET ended. The
+/// counts the owner may hold of that one request come from the device:
+/// while it still holds the read the history released, the request
+/// draining; once it returned the read, the request draining or none. Both
+/// reports must show one of them for the reader and none for the other
+/// peer, under no premise: reports that differ from each other, or that
+/// agree on a count the history has ruled out, are the rule. The count
+/// they show is then read for the premise that the history released the
+/// read, the device returned it and the owner let the request go: a
+/// request the owner still holds when the bound since the release passes
+/// ends the run unsuccessful under the premise's name, since no agreed
+/// property states a time by which the owner releases a request.
+fn census_judge_gone(world: &mut Mixed<'_, '_, '_>, reported: CensusReport) -> u64 {
+    let outstanding = census_read_outstanding(world);
+    let allowed = if outstanding {
+        CENSUS_UNTIL_RETURN
+    } else {
+        CENSUS_AFTER_RETURN
+    };
+    let shown = allowed.iter().find(|&&(active, draining)| {
+        reported
+            == (
+                ((active, draining), (0, 0)),
+                (active, draining, active + draining),
+            )
+    });
+    let Some(&count) = shown else {
+        return fail(
+            world,
+            Obligation::Resources,
+            "a production report disagreed with the independent count",
+        );
+    };
+    let formed = world.history.held.is_empty() && !outstanding && count == (0, 0);
+    if premised(world, formed, CENSUS_GONE) == 0 {
+        return 0;
+    }
+    mark(world, CENSUS_NONE)
+}
+
+/// The owner's two reports with one more active request of the reader.
+fn census_one_more_active(world: &Mixed<'_, '_, '_>) -> CensusReport {
+    let (((active, draining), other), (table_active, table_draining, live)) =
+        census_reported(world);
+    (
+        ((active + 1, draining), other),
+        (table_active + 1, table_draining, live + 1),
+    )
+}
+
+/// A control: at the drained point the reader's per-peer census is read
+/// with the released request kept active, as an owner whose release
+/// cleared the table's count and left its peer's would report it. The
+/// table's report is the owner's.
+fn census_gone_peer_kept(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let (((active, draining), other), table) = census_reported(world);
+    census_judge_gone(world, (((active + 1, draining), other), table))
+}
+
+/// A control: at the drained point both reports are read with the
+/// released request active again, as an owner whose release returned a
+/// cancelled request to its active count would report it. The two reports
+/// agree with each other.
+fn census_gone_active_again(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let reported = census_one_more_active(world);
+    census_judge_gone(world, reported)
+}
+
+/// A control: the release step itself judges both reports with no
+/// request, as an owner that let a draining request go before the device
+/// returned its read would report it. The judgment runs in the turn of the
+/// release, so the device still holds the released read.
+fn census_release_judged_gone(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if census_release(world, now) == 0 {
+        return 0;
+    }
+    census_judge_gone(world, (((0, 0), (0, 0)), (0, 0, 0)))
+}
+
+/// A control: the completed GET's last point judges both reports with the
+/// request still active, as an owner that sent the COMPLETE and left the
+/// request in its active count would report it.
+fn census_completed_left_active(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if !census_completed_formed(world) {
+        return 0;
+    }
+    let reported = census_one_more_active(world);
+    census_judge_gone(world, reported)
+}
+
+const BEFORE_READY_UNGRANTED: &str = "upload prepared, undecided, with no grant and no source slot";
+const BEFORE_READY_ANSWERED: &str = "the early fragment answered by the upload's phase";
+const BEFORE_READY_REFUSED: &str = "the ungranted upload refused fragment 0";
+const BEFORE_READY_GRANTED: &str = "fragment 0 taken under the owner's grant";
+
+/// The grant the uploading client holds for upload `id`.
+fn before_ready_grant(world: &Mixed<'_, '_, '_>, id: RequestId) -> Option<u32> {
+    world.scene.clients[0]
+        .put_receipt(id)
+        .map(|(_, _, grant)| grant)
+}
+
+/// Fixes the manifest and reads the premise in the same call: the upload
+/// is undecided, holds a grant of 0 and no source slot. No turn of the
+/// world ran since the PREPARE was handed over, so the owner's READY cannot
+/// have arrived. With `early`, supplies fragment 0 in the same step: the
+/// client must refuse it `NotReady` and take no slot for it. An accepted
+/// fragment, or a slot holding a fragment after the supply, is a source
+/// slot's take before READY. A control passes `planted`, the answer its
+/// judgment reads in place of the client's; the supply and the premise are
+/// the client's own.
+fn before_ready_prepare(
+    world: &mut Mixed<'_, '_, '_>,
+    early: bool,
+    planted: Option<Result<(), SupplyRefused>>,
+) -> u64 {
+    use super::super::upload::SupplyRefused;
+    let id = world.history.put.expect("a PUT");
+    let object = version_b();
+    if world.scene.clients[0]
+        .prepare(id, 0, object.len() as u32, super::TTL_MS)
+        .is_err()
+    {
+        return STAY;
+    }
+    let ungranted = put_undecided(world, id)
+        && before_ready_grant(world, id) == Some(0)
+        && sources_held(world) == 0;
+    let marked = premised(world, ungranted, BEFORE_READY_UNGRANTED);
+    if marked == 0 || !early {
+        return marked;
+    }
+    let answer = world.scene.clients[0].supply(id, 0, &object).map(|_| ());
+    let after = sources_held(world);
+    match planted.unwrap_or(answer) {
+        Ok(()) => fail(
+            world,
+            Obligation::History,
+            "the attempt's phases are out of order",
+        ),
+        Err(SupplyRefused::NotReady) if after > 0 => fail(
+            world,
+            Obligation::History,
+            "the attempt's phases are out of order",
+        ),
+        Err(SupplyRefused::NotReady) => mark(world, BEFORE_READY_REFUSED),
+        Err(_) => premised(world, false, BEFORE_READY_ANSWERED),
+    }
+}
+
+fn before_ready_prepare_and_supply(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    before_ready_prepare(world, true, None)
+}
+
+/// A control: the client's answer to the fragment supplied before READY is
+/// read as an acceptance, as a client that takes a fragment with no grant
+/// would answer.
+fn before_ready_prepare_and_supply_accepted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    before_ready_prepare(world, true, Some(Ok(())))
+}
+
+fn before_ready_prepare_alone(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    before_ready_prepare(world, false, None)
+}
+
+/// Supplies fragment 0 once the client takes it. The client took it under
+/// a grant when the upload holds one at that point; a take with the grant
+/// still 0 is the rule. A control passes `planted`, the grant its judgment
+/// reads in place of the client's; the supply is the client's own.
+fn before_ready_supply_judged(world: &mut Mixed<'_, '_, '_>, planted: Option<u32>) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let object = version_b();
+    match world.scene.clients[0].supply(id, 0, &object) {
+        Ok(_) => {}
+        Err(_) => return STAY,
+    }
+    let grant = before_ready_grant(world, id);
+    if planted.or(grant).is_none_or(|grant| grant == 0) {
+        return fail(
+            world,
+            Obligation::History,
+            "the attempt's phases are out of order",
+        );
+    }
+    mark(world, BEFORE_READY_GRANTED)
+}
+
+fn before_ready_supply_granted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    before_ready_supply_judged(world, None)
+}
+
+/// A control: the grant at the take is read as 0, as it would be had the
+/// client taken the fragment before the owner's READY.
+fn before_ready_supply_ungranted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    before_ready_supply_judged(world, Some(0))
+}
+
 /// Free source slots the history requires before the second supply. The
 /// client refuses a fragment below the receipt base by its index before it
 /// reads the free list. With one free slot left, a client that lacked that
@@ -1197,6 +1854,160 @@ fn below_base_read_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     fresh_exact_of(world, &long_b())
 }
 
+const TWICE_TAKEN: &str = "the upload took fragment 0 into a source slot";
+const TWICE_REFUSED: &str = "the second supply of fragment 0 was refused for its index";
+const TWICE_ONE_SLOT: &str = "one source slot held fragment 0";
+const TWICE_SECOND_SLOT: &str = "a second slot took fragment 0's bytes";
+
+/// Bytes of the twice-supplied histories' object: two whole fragments.
+const TWICE_OBJECT_BYTES: usize = 2 * FRAGMENT_LEN as usize;
+const TWICE_FRAGMENTS: u32 = 2;
+
+fn twice_object() -> Vec<u8> {
+    payload(TWICE_OBJECT_BYTES, 41)
+}
+
+/// Starts the upload under key 1 and records its object as the one a later
+/// read may return.
+fn twice_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.fragment = 0;
+    world.history.allowed = vec![twice_object()];
+    put_begin_with(world, CacheVersion(0), twice_object(), LABEL_B, now)
+}
+
+fn twice_prepare(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    incidents::prepare_len(world, TWICE_OBJECT_BYTES)
+}
+
+/// Source slots of the uploading client that hold a fragment whose bytes
+/// are `bytes`.
+fn twice_holding(world: &Mixed<'_, '_, '_>, bytes: &[u8]) -> usize {
+    world.scene.clients[0]
+        .sources()
+        .iter()
+        .filter(|slot| slot.piece().is_some() && slot.bytes() == bytes)
+        .count()
+}
+
+/// What the supply step does once the client took fragment 0.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TwiceSupply {
+    /// Nothing more: the slots are judged after the one supply.
+    Once,
+    /// Supplies fragment 0 again and judges the client's answer.
+    Again,
+    /// A control: supplies fragment 0 again and reads the client's answer as
+    /// an acceptance.
+    AgainJudgedAccepted,
+    /// A control: supplies fragment 1 with the bytes of fragment 0, so two
+    /// source slots hold those bytes.
+    OnceHeldTwice,
+}
+
+/// Supplies fragment 0 once the client accepts it, and under `Again`
+/// supplies it a second time before the step returns. No turn runs between
+/// the two supplies, so no receipt can have passed the fragment and the
+/// upload still holds its slot. An accepted second supply, or two slots
+/// holding the fragment, is the rule; a refusal by the index with one slot
+/// holding the fragment is the witness. The two fragments differ in their
+/// bytes, so a slot's bytes name its fragment. Each control makes the
+/// client's own supplies and forms the premise as the passing histories
+/// do: one reads the answer to the second supply as an acceptance, and the
+/// other has the client take fragment 0's bytes into a second slot, as
+/// fragment 1, before the slots are counted.
+fn twice_supply_first(world: &mut Mixed<'_, '_, '_>, then: TwiceSupply) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let object = twice_object();
+    let first = fragment_of(&object, 0);
+    if first == fragment_of(&object, 1) {
+        world.first.record(Failure::Unsuccessful(TWICE_TAKEN));
+        return 0;
+    }
+    if world.scene.clients[0].supply(id, 0, first).is_err() {
+        return STAY;
+    }
+    world.history.fragment = 1;
+    mark(world, TWICE_TAKEN);
+    match then {
+        TwiceSupply::Once => {}
+        TwiceSupply::Again | TwiceSupply::AgainJudgedAccepted => {
+            let answer = world.scene.clients[0].supply(id, 0, first).map(|_| ());
+            let judged = if then == TwiceSupply::AgainJudgedAccepted {
+                Ok(())
+            } else {
+                answer
+            };
+            match judged {
+                Ok(()) => {
+                    return fail(
+                        world,
+                        Obligation::Custody,
+                        "an attempt took one fragment into two source slots",
+                    );
+                }
+                Err(SupplyRefused::Index) => {
+                    mark(world, TWICE_REFUSED);
+                }
+                Err(_) => {
+                    world.first.record(Failure::Unsuccessful(TWICE_REFUSED));
+                    return 0;
+                }
+            }
+        }
+        TwiceSupply::OnceHeldTwice => {
+            let taken = world.scene.clients[0].supply(id, 1, first).is_ok();
+            if premised(world, taken, TWICE_SECOND_SLOT) == 0 {
+                return 0;
+            }
+        }
+    }
+    match twice_holding(world, first) {
+        0 => {
+            world.first.record(Failure::Unsuccessful(TWICE_ONE_SLOT));
+            0
+        }
+        1 => mark(world, TWICE_ONE_SLOT),
+        _ => fail(
+            world,
+            Obligation::Custody,
+            "an attempt took one fragment into two source slots",
+        ),
+    }
+}
+
+fn twice_supply_first_twice(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    twice_supply_first(world, TwiceSupply::Again)
+}
+
+fn twice_supply_first_once(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    twice_supply_first(world, TwiceSupply::Once)
+}
+
+/// A control: the client's answer to the second supply of fragment 0 is
+/// read as an acceptance, as a client that takes a held fragment into a
+/// second slot would answer.
+fn twice_supply_first_judged_accepted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    twice_supply_first(world, TwiceSupply::AgainJudgedAccepted)
+}
+
+/// A control: after the one supply of fragment 0 the client takes those
+/// bytes again as fragment 1, so the count finds them in two source slots,
+/// as it would had the upload taken fragment 0 twice.
+fn twice_supply_first_held_twice(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    twice_supply_first(world, TwiceSupply::OnceHeldTwice)
+}
+
+/// Supplies the fragments after the first, resuming at one the client
+/// refused.
+fn twice_supply_rest(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    incidents::supply_below(world, &twice_object(), TWICE_FRAGMENTS)
+}
+
+/// The GET of key 1 reads the uploaded object exactly.
+fn twice_read_back(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    fresh_exact_of(world, &twice_object())
+}
+
 /// Fragments in the manifest of the past-manifest histories' object, and so
 /// the first index past it.
 const PAST_MANIFEST_COUNT: u32 = 2;
@@ -1306,6 +2117,132 @@ fn past_manifest_supply_first(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 
 fn past_manifest_supply_second(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     past_manifest_supply(world, 1, PAST_MANIFEST_SECOND)
+}
+
+const FILL_SERIAL_WHOLE: &str = "the volume's record of bound commands kept every acceptance";
+const FILL_SERIAL_BOUND: &str = "the volume bound a write command after the upload began";
+const FILL_SERIAL_HELD: &str = "the client held the upload's serial";
+const FILL_SERIAL_NAMED: &str =
+    "every write command bound for the upload named the client's serial";
+
+/// Notes the commands the volume has bound, so the resident object's write
+/// is skipped, then starts the upload of `object` under key 1. The upload
+/// is the only fill after that reading, so every write command bound later
+/// belongs to it.
+fn fill_serial_begin(world: &mut Mixed<'_, '_, '_>, object: Vec<u8>, now: u64) -> u64 {
+    world.history.kept = world.scene.owner.volume_bound().0.len() as u64;
+    world.history.fragment = 0;
+    put_begin_with(world, CacheVersion(0), object, LABEL_B, now)
+}
+
+fn fill_serial_short_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    fill_serial_begin(world, version_b(), now)
+}
+
+fn fill_serial_long_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    fill_serial_begin(world, long_b(), now)
+}
+
+/// The serial of each write command the volume bound after the begin
+/// step's reading, in acceptance order, and whether the record lost an
+/// acceptance.
+fn fill_serial_writes(world: &Mixed<'_, '_, '_>) -> (Vec<u64>, bool) {
+    let (bound, overflow) = world.scene.owner.volume_bound();
+    let noted = world.history.kept as usize;
+    let serials = bound
+        .get(noted..)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|(_, owner)| match owner {
+            crate::storage::Bound::Write { serial, .. } => Some(*serial),
+            _ => None,
+        })
+        .collect();
+    (serials, overflow)
+}
+
+/// The volume bound a write command after the upload began, or the client
+/// decided the upload.
+fn fill_serial_write_bound(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    !fill_serial_writes(world).0.is_empty() || put_decided(world, now)
+}
+
+/// Marks `witness` once when `formed`. Otherwise ends the run unsuccessful
+/// under it; `Err` carries the failed step's outcome.
+fn fill_serial_premise(
+    world: &mut Mixed<'_, '_, '_>,
+    formed: bool,
+    witness: &'static str,
+) -> Result<(), u64> {
+    if !formed {
+        world.first.record(Failure::Unsuccessful(witness));
+        return Err(0);
+    }
+    if !world.history.marks.contains(&witness) {
+        mark(world, witness);
+    }
+    Ok(())
+}
+
+/// Judges the write commands bound since the upload began against the
+/// serial the client holds for the upload, read while the upload is live:
+/// the rule when one names another serial. The premises are a whole record,
+/// a write command of the upload and a serial the client holds. A control
+/// passes `foreign`, and its judgment then reads each bound command's
+/// serial advanced by one, as a volume that bound the upload's writes for
+/// another fill would record them; the premises are the volume's and the
+/// client's own.
+fn fill_serial_judge(world: &mut Mixed<'_, '_, '_>, foreign: bool) -> Result<(), u64> {
+    let (serials, overflow) = fill_serial_writes(world);
+    let id = world.history.put.expect("a PUT");
+    let held = world.scene.clients[0]
+        .put_receipt(id)
+        .map(|(serial, _, _)| serial);
+    fill_serial_premise(world, !overflow, FILL_SERIAL_WHOLE)?;
+    fill_serial_premise(world, !serials.is_empty(), FILL_SERIAL_BOUND)?;
+    fill_serial_premise(world, held.is_some(), FILL_SERIAL_HELD)?;
+    if serials
+        .iter()
+        .any(|&serial| Some(serial + u64::from(foreign)) != held)
+    {
+        return Err(fail(
+            world,
+            Obligation::History,
+            "the rows of one attempt name two serials",
+        ));
+    }
+    Ok(())
+}
+
+fn fill_serial_named(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    match fill_serial_judge(world, false) {
+        Ok(()) => mark(world, FILL_SERIAL_NAMED),
+        Err(outcome) => outcome,
+    }
+}
+
+/// A control: the commands bound for the upload are judged under the serial
+/// after their own, the record of a volume that bound them for another
+/// fill than the one the client's serial names.
+fn fill_serial_named_foreign(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    match fill_serial_judge(world, true) {
+        Ok(()) => mark(world, FILL_SERIAL_NAMED),
+        Err(outcome) => outcome,
+    }
+}
+
+/// Judges the commands bound up to the client's decision, then marks a
+/// published upload. An upload that ended otherwise leaves its publication
+/// unmarked, which the last step reports as an unsuccessful run.
+fn fill_serial_result(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if let Err(outcome) = fill_serial_judge(world, false) {
+        return outcome;
+    }
+    let id = world.history.put.expect("a PUT");
+    if world.collect_put(id) != Some(UploadOutcome::Published) {
+        return 1;
+    }
+    mark(world, "upload published")
 }
 
 /// Cancels the upload after its DATA was accepted.
@@ -2636,6 +3573,51 @@ const H1_PUT_JUDGED_UNSUPPLIED: [Step; 14] = replaced(
     step("put-result-unsupplied", put_decided, put_published),
 );
 
+/// A supply before READY: one upload of the one-fragment replacement. The
+/// step that fixes the upload's manifest supplies fragment 0 in the same
+/// call, before any turn of the world could bring the owner's READY. The
+/// client must refuse it with `SupplyRefused::NotReady` and take no slot
+/// for it; anything else is a source slot's take before READY, which the
+/// rule "the attempt's phases are out of order" states. Both histories then
+/// supply fragment 0 once the client takes it, require a grant at that
+/// point and end with the upload published. `h1-put-after-ready` takes the
+/// same steps without the early supply.
+const H1_PUT_BEFORE_READY: [Step; 5] = [
+    step("put-begin", active_put, put_begin),
+    step("prepare-supply", always, before_ready_prepare_and_supply),
+    step("supply", always, before_ready_supply_granted),
+    step("published", put_decided, put_published),
+    JUDGE,
+];
+
+const H1_PUT_AFTER_READY: [Step; 5] = [
+    step("put-begin", active_put, put_begin),
+    step("prepare", always, before_ready_prepare_alone),
+    step("supply", always, before_ready_supply_granted),
+    step("published", put_decided, put_published),
+    JUDGE,
+];
+
+/// The control of the supply before READY: the same steps, with the
+/// client's answer to the early fragment judged as an acceptance.
+const H1_PUT_BEFORE_READY_ACCEPTED: [Step; 5] = replaced(
+    H1_PUT_BEFORE_READY,
+    "prepare-supply",
+    step(
+        "prepare-supply-accepted",
+        always,
+        before_ready_prepare_and_supply_accepted,
+    ),
+);
+
+/// The control of the take under the owner's grant: the steps of
+/// `h1-put-after-ready`, with the grant at the take judged as 0.
+const H1_PUT_AFTER_READY_UNGRANTED: [Step; 5] = replaced(
+    H1_PUT_AFTER_READY,
+    "supply",
+    step("supply-ungranted", always, before_ready_supply_ungranted),
+);
+
 /// A supply below the receipt base: one upload of the three-fragment
 /// object. The client supplies fragment 0 alone, and the history waits
 /// until the upload's receipt base passed it and no source slot holds a
@@ -2672,6 +3654,69 @@ const H1_PUT_BELOW_BASE_JUDGED_AT_BASE: [Step; 10] = replaced(
     H1_PUT_BELOW_BASE,
     "supply-again",
     step("supply-at-base", always, below_base_supply_at_base),
+);
+
+/// A second supply of a held fragment: one upload of an object of two
+/// whole fragments. Once the client accepts fragment 0, the same step
+/// supplies fragment 0 again, while the upload still holds its source slot.
+/// The client must refuse it with `SupplyRefused::Index`, and one source
+/// slot holds the fragment; an accepted second supply or two slots holding
+/// it is the rule "an attempt took one fragment into two source slots".
+/// The history then supplies fragment 1, waits for the upload to publish
+/// and reads key 1 back exactly. `h1-put-once-supplied` supplies fragment 0
+/// once and judges the slots alone.
+///
+/// Property: the supply order of the `net::upload` module documentation,
+/// "`UploadCore::supply` admits any in-range fragment of the right length
+/// that the upload does not hold", and the check of an attempt's source
+/// slots in `oracle::attempts`, which raises the rule text over every
+/// history's recorded rows; the oracle's test
+/// `a_tenure_is_taken_once_and_before_the_attempt_s_result` of
+/// `oracle::custody_tests::remote_put_sources` holds the oracle to it. The
+/// text is in `narrate/rules.rs`; `h1-put-twice-supplied-judged-accepted`
+/// and `h1-put-once-supplied-held-in-two-slots` are its controls here,
+/// which the obligation record
+/// `composed-custody-histories-hold-their-witnesses-and-replay` of
+/// `verification/obligations.json` lists.
+const H1_PUT_TWICE_SUPPLIED: [Step; 8] = [
+    step("put-begin", active_put, twice_begin),
+    step("put-prepare", always, twice_prepare),
+    step("put-supply-first", always, twice_supply_first_twice),
+    step("put-supply-rest", always, twice_supply_rest),
+    step("put-result", put_decided, incidents::ended_published),
+    step("key-get", incidents::uploader_idle, fresh_get),
+    step("key-read", fresh_decided, twice_read_back),
+    JUDGE,
+];
+
+const H1_PUT_ONCE_SUPPLIED: [Step; 8] = replaced(
+    H1_PUT_TWICE_SUPPLIED,
+    "put-supply-first",
+    step("put-supply-first", always, twice_supply_first_once),
+);
+
+/// The control of the second supply of a held fragment: the same steps,
+/// with the client's answer to the second supply judged as an acceptance.
+const H1_PUT_TWICE_SUPPLIED_ACCEPTED: [Step; 8] = replaced(
+    H1_PUT_TWICE_SUPPLIED,
+    "put-supply-first",
+    step(
+        "put-supply-first-judged-accepted",
+        always,
+        twice_supply_first_judged_accepted,
+    ),
+);
+
+/// The control of the slot count: the steps of `h1-put-once-supplied`, with
+/// fragment 0's bytes held in two source slots when the slots are counted.
+const H1_PUT_ONCE_SUPPLIED_HELD_TWICE: [Step; 8] = replaced(
+    H1_PUT_TWICE_SUPPLIED,
+    "put-supply-first",
+    step(
+        "put-supply-first-held-twice",
+        always,
+        twice_supply_first_held_twice,
+    ),
 );
 
 /// A supply past the manifest: one upload of an object of two whole
@@ -2711,6 +3756,94 @@ const H1_PUT_PAST_MANIFEST_UNOFFERED: [Step; 6] = [
     step("supply-first", always, past_manifest_supply_first),
     step("supply-second", always, past_manifest_supply_second),
     step("published", put_decided, put_published),
+    JUDGE,
+];
+
+/// The serial an upload's AUTHORITY names: the serial the owner gives the
+/// client for an upload is the serial of the fill whose write commands the
+/// volume accepts. One upload of the one-fragment replacement is the only
+/// fill after the begin step's reading of the volume's bound commands. Once
+/// the volume bound a write command after that reading, and again at the
+/// client's decision, every such command must name the serial the client
+/// holds for the upload; another serial is the rule "the rows of one
+/// attempt name two serials". `h1-put-fill-serial-long` uploads the
+/// three-fragment replacement and is judged the same way.
+///
+/// Property: the `net::frame` module documentation, "PUT AUTHORITY carries
+/// the request, the key and the nonzero fill serial in the allocation
+/// field, and every later PUT kind names its fill attempt by that serial",
+/// and the `oracle::attempts` module documentation, "Each remote upload's
+/// client rows agree with the owner rows of the same attempt", whose check
+/// of an attempt's owner rows raises the rule text over every history's
+/// recorded rows. The text is in `narrate/rules.rs`;
+/// `h1-put-fill-serial-judged-foreign` is its control here, which the
+/// obligation record
+/// `composed-custody-histories-hold-their-witnesses-and-replay` of
+/// `verification/obligations.json` lists.
+const H1_PUT_FILL_SERIAL: [Step; 6] = [
+    step("put-begin", active_put, fill_serial_short_begin),
+    step("put-prepare", always, put_prepare),
+    step("put-supply", always, put_supply),
+    step("serial", fill_serial_write_bound, fill_serial_named),
+    step("put-result", put_decided, fill_serial_result),
+    JUDGE,
+];
+
+const H1_PUT_FILL_SERIAL_LONG: [Step; 6] = replaced(
+    replaced(
+        replaced(
+            H1_PUT_FILL_SERIAL,
+            "put-begin",
+            step("put-begin", active_put, fill_serial_long_begin),
+        ),
+        "put-prepare",
+        step("put-prepare", always, incidents::long_prepare),
+    ),
+    "put-supply",
+    step("put-supply", always, incidents::long_supply),
+);
+
+/// The control of the serial check: the steps of `h1-put-fill-serial`,
+/// with the bound commands judged under another serial than their own once
+/// the volume bound a write command for the upload.
+const H1_PUT_FILL_SERIAL_FOREIGN: [Step; 6] = replaced(
+    H1_PUT_FILL_SERIAL,
+    "serial",
+    step(
+        "serial-foreign",
+        fill_serial_write_bound,
+        fill_serial_named_foreign,
+    ),
+);
+/// H1 with no hold but the publishing lease: a replacement of one fragment
+/// is filled and published, and a GET of its key hands out fragments that
+/// each name the allocation the lease names. A fragment that names another
+/// allocation fails the oracle's rule for a delivery, "delivered identity
+/// differs from the acquired content" (`oracle::delivery`).
+const H1_GET_NAMED: [Step; 5] = [
+    step("fill", always, fill_b),
+    step("publish", fill_written, publish_fill),
+    step("get", active_put, fresh_get),
+    step("read", fresh_decided, read_named_b),
+    JUDGE,
+];
+
+/// The same for a replacement of three fragments, the last short.
+const H1_GET_NAMED_LONG: [Step; 5] = [
+    step("fill-long", always, fill_long),
+    step("publish-long", fill_written, publish_fill),
+    step("get", active_put, fresh_get),
+    step("read", fresh_decided, read_named_long),
+    JUDGE,
+];
+
+/// A control of `H1_GET_NAMED`: its read step judges the same fragments
+/// against another word than the lease names.
+const H1_GET_NAMED_OTHER: [Step; 5] = [
+    step("fill", always, fill_b),
+    step("publish", fill_written, publish_fill),
+    step("get", active_put, fresh_get),
+    step("read", fresh_decided, read_named_other),
     JUDGE,
 ];
 
@@ -2763,6 +3896,176 @@ const H2_GET_EARLY: [Step; 10] = replaced(
     H2_GET,
     "cancel-kept",
     step("cancel-released", cancel_received, cancel_released),
+);
+
+/// H2 for the owner's request census (`Owner::census`: `active`,
+/// `draining` and `live()`): the report agrees with the history's own
+/// count of the requests the owner holds. Property: the `net::requests`
+/// module documentation, "Each live request is active or draining, and
+/// counts against its peer's share and the table's total" and "Draining
+/// requests keep their slot and their share until released"; the
+/// obligation record `ended-get-drains-until-three-ends` of
+/// `verification/obligations.json` states how long an ended GET drains: "a
+/// draining request waits for its error, its read and its device returns".
+/// The history issues one GET, through the second client, and nothing
+/// else, so the owner holds at most that one request. Each point's
+/// premises are the history's own evidence: it issued the GET and holds
+/// the device tokens of its read, so the read has not returned; it
+/// cancelled the GET or did not; the reader's link handed the owner the
+/// reader's CANCEL within the cancel's bound, which the link's tap and
+/// delivery log show, so the owner ended the cancelled request; it
+/// released the read. From these it states what the owner holds at three
+/// points, and each step judges both of the owner's reports, the per-peer
+/// census and the table's, against that: one request active while the
+/// read is held; none active and one draining, one live, once the owner
+/// ended the cancelled request while the device still holds its read;
+/// none once the read returned. `h2-get` judges `live() >= kept` at the
+/// cancel and so passes an over-count; a report that differs here, the
+/// reader's GET charged twice, the cancelled request left active or
+/// released under its held read, is "a production report disagreed with
+/// the independent count". A point the history cannot establish from its
+/// own evidence ends the run unsuccessful under that point's name. At the
+/// last point the history has no evidence of its own that the owner let
+/// the request go, and knows which counts the owner may hold: while the
+/// device still holds the read the history released, the request
+/// draining; once the device returned it, the request draining or none.
+/// Reports that differ from each other or that agree on another count are
+/// the rule; the count they show is then read for the premise, so a
+/// request still draining when the bound since the release passes ends
+/// the run unsuccessful.
+const H2_GET_CENSUS: [Step; 10] = [
+    step("arm", always, census_arm_reads),
+    step("old-get", active_get, old_get),
+    step("old-read-held", read_held, census_held_active),
+    step("cancel", always, census_cancel),
+    step("draining", census_cancel_taken_or_late, census_draining),
+    step("release-old-read", always, census_release),
+    step("drained", census_gone_or_late, census_none_left),
+    step("successor-get", active_get, successor_get),
+    step("successor-read", successor_decided, successor_get_exact),
+    JUDGE,
+];
+
+/// A control: the draining point judges a census that counts the draining
+/// request active, so the comparison fails through its rule while the
+/// live counts agree.
+const H2_GET_CENSUS_COUNTED_ACTIVE: [Step; 10] = replaced(
+    H2_GET_CENSUS,
+    "draining",
+    step(
+        "draining-counted-active",
+        census_cancel_taken_or_late,
+        census_draining_counted_active,
+    ),
+);
+
+/// A control: the draining point judges a per-peer census that leaves the
+/// cancelled request active, so the comparison fails through its rule on
+/// the per-peer report alone.
+const H2_GET_CENSUS_LEFT_ACTIVE: [Step; 10] = replaced(
+    H2_GET_CENSUS,
+    "draining",
+    step(
+        "draining-left-active",
+        census_cancel_taken_or_late,
+        census_draining_left_active,
+    ),
+);
+
+/// A control: the drained point judges a per-peer census that keeps the
+/// released request beside a table that holds none, so the two reports
+/// fail through the rule on their disagreement.
+const H2_GET_CENSUS_PEER_KEPT: [Step; 10] = replaced(
+    H2_GET_CENSUS,
+    "drained",
+    step(
+        "drained-peer-kept",
+        census_gone_or_late,
+        census_gone_peer_kept,
+    ),
+);
+
+/// A control: the drained point judges two reports that agree on the
+/// released request being active again, a count the history has ruled
+/// out, so they fail through the rule.
+const H2_GET_CENSUS_ACTIVE_AGAIN: [Step; 10] = replaced(
+    H2_GET_CENSUS,
+    "drained",
+    step(
+        "drained-active-again",
+        census_gone_or_late,
+        census_gone_active_again,
+    ),
+);
+
+/// A control: the release step judges two reports of no request while the
+/// device still holds the read it releases, so they fail through the rule.
+const H2_GET_CENSUS_GONE_BEFORE_RETURN: [Step; 10] = replaced(
+    H2_GET_CENSUS,
+    "release-old-read",
+    step("release-judged-gone", always, census_release_judged_gone),
+);
+
+/// A falsifier: the reader sends no CANCEL, so the draining point's first
+/// premise never forms. Its draining step first requires that the owner
+/// took a GET the reader resent once the cancel began, so the run ends
+/// under the draining premise only where the reader's traffic arrived.
+const H2_GET_CENSUS_CANCEL_UNSENT: [Step; 10] = replaced(
+    replaced(
+        H2_GET_CENSUS,
+        "cancel",
+        step("cancel-unsent", always, census_cancel_unsent),
+    ),
+    "draining",
+    step(
+        "draining-unsent",
+        census_cancel_taken_or_late,
+        census_draining_unsent,
+    ),
+);
+
+/// A control: the held point judges a per-peer census that charges the
+/// reader's GET twice, so the comparison fails through its rule on the
+/// per-peer report alone.
+const H2_GET_CENSUS_CHARGED_TWICE: [Step; 10] = replaced(
+    H2_GET_CENSUS,
+    "old-read-held",
+    step(
+        "old-read-held-charged-twice",
+        read_held,
+        census_held_charged_twice,
+    ),
+);
+
+/// The same GET with no cancel: one request active when the read is first
+/// held, and again once the cancel's bound has passed with no cancel sent,
+/// where the cancelled GET is judged draining at the latest; the read is
+/// released and the GET completes with the resident object. That it
+/// completed is the last point's premise: the owner ended the request when
+/// its COMPLETE was sent, so it holds the request draining or holds none,
+/// as after a cancel.
+const H2_GET_CENSUS_UNCANCELLED: [Step; 9] = [
+    step("arm", always, census_arm_reads),
+    step("old-get", active_get, old_get),
+    step("old-read-held", read_held, census_held_active),
+    step("no-cancel", always, census_left_uncancelled),
+    step("still-active", census_bound_passed, census_still_active),
+    step("release-old-read", always, census_release),
+    step("old-read", old_decided, old_exact),
+    step("completed", census_gone_or_late, census_none_left_completed),
+    JUDGE,
+];
+
+/// A control: the completed GET's last point judges two reports that
+/// agree on the request being active still, so they fail through the rule.
+const H2_GET_CENSUS_COMPLETED_LEFT_ACTIVE: [Step; 9] = replaced(
+    H2_GET_CENSUS_UNCANCELLED,
+    "completed",
+    step(
+        "completed-left-active",
+        census_gone_or_late,
+        census_completed_left_active,
+    ),
 );
 
 /// The steps of H2 for GET with the second GET issued before the cancel,
@@ -3501,6 +4804,21 @@ const H1_PUT_WITNESSES: &[&str] = &[
     "DATA references held past the old GET",
     "qualified exact read",
 ];
+const H1_BEFORE_READY_WITNESSES: &[&str] = &[
+    "upload begun",
+    BEFORE_READY_UNGRANTED,
+    BEFORE_READY_REFUSED,
+    BEFORE_READY_GRANTED,
+    "upload published",
+];
+const H1_AFTER_READY_WITNESSES: &[&str] = &[
+    "upload begun",
+    BEFORE_READY_UNGRANTED,
+    BEFORE_READY_GRANTED,
+    "upload published",
+];
+/// The mark both judging steps hold before they judge.
+const H1_BEFORE_READY_PREMISE: &[&str] = &[BEFORE_READY_UNGRANTED];
 const H1_BELOW_BASE_WITNESSES: &[&str] = &[
     "upload prepared",
     BELOW_BASE_FIRST,
@@ -3517,6 +4835,30 @@ const H1_BELOW_BASE_UNREPEATED_WITNESSES: &[&str] = &[
     BELOW_BASE_ONCE,
     "upload DATA supplied",
     "upload published",
+    "qualified exact read",
+];
+const H1_TWICE_SUPPLIED_WITNESSES: &[&str] = &[
+    "upload begun",
+    "upload prepared",
+    TWICE_TAKEN,
+    TWICE_REFUSED,
+    TWICE_ONE_SLOT,
+    "upload DATA supplied",
+    incidents::ENDED_PUBLISHED,
+    "qualified exact read",
+];
+/// The mark the supply step holds before it judges the second supply.
+const H1_TWICE_SUPPLIED_PREMISE: &[&str] = &[TWICE_TAKEN];
+/// The marks the supply step holds before it counts the slots of the
+/// control that holds the bytes twice.
+const H1_HELD_TWICE_PREMISE: &[&str] = &[TWICE_TAKEN, TWICE_SECOND_SLOT];
+const H1_ONCE_SUPPLIED_WITNESSES: &[&str] = &[
+    "upload begun",
+    "upload prepared",
+    TWICE_TAKEN,
+    TWICE_ONE_SLOT,
+    "upload DATA supplied",
+    incidents::ENDED_PUBLISHED,
     "qualified exact read",
 ];
 const H1_PAST_MANIFEST_WITNESSES: &[&str] = &[
@@ -3537,6 +4879,21 @@ const H1_PAST_MANIFEST_UNOFFERED_WITNESSES: &[&str] = &[
     PAST_MANIFEST_SECOND,
     "upload published",
 ];
+const H1_FILL_SERIAL_WITNESSES: &[&str] = &[
+    FILL_SERIAL_WHOLE,
+    FILL_SERIAL_BOUND,
+    FILL_SERIAL_HELD,
+    FILL_SERIAL_NAMED,
+    "upload published",
+];
+/// The marks the serial step holds before it judges the bound commands.
+const H1_FILL_SERIAL_PREMISE: &[&str] = &[FILL_SERIAL_WHOLE, FILL_SERIAL_BOUND, FILL_SERIAL_HELD];
+const H1_NAMED_WITNESSES: &[&str] = &[
+    "replacement published",
+    "the GET ended Complete",
+    "the GET returned the replacement's exact bytes",
+    "every fragment handed out named the published allocation",
+];
 const H2_WITNESSES: &[&str] = &[
     "old read held",
     "held read cancelled",
@@ -3545,6 +4902,30 @@ const H2_WITNESSES: &[&str] = &[
     "the cancelled request drained after its terminal",
     "successor reused the slot at a higher generation",
     "qualified exact read",
+];
+const H2_CENSUS_WITNESSES: &[&str] = &[
+    CENSUS_ARMED,
+    "old read held",
+    CENSUS_ONE_ACTIVE,
+    "held read cancelled",
+    CENSUS_TAKEN,
+    CENSUS_DEVICE_HOLDS,
+    CENSUS_ONE_DRAINING,
+    CENSUS_GONE,
+    CENSUS_NONE,
+    "qualified exact read",
+];
+const H2_CENSUS_UNCANCELLED_WITNESSES: &[&str] = &[
+    CENSUS_ARMED,
+    "old read held",
+    CENSUS_ONE_ACTIVE,
+    CENSUS_UNCANCELLED,
+    CENSUS_DEVICE_HOLDS,
+    CENSUS_STILL_ACTIVE,
+    CENSUS_COMPLETED,
+    CENSUS_GONE,
+    CENSUS_NONE,
+    "old right returned its version",
 ];
 const H2_BESIDE_WITNESSES: &[&str] = &[
     "old read held",
@@ -3691,8 +5072,10 @@ const H1: &[Obligation] = &[Obligation::Bytes, Obligation::History];
 /// `H1` with `Progress`: the declaration of `h1-get-publish-revoked`, whose
 /// violation fails the replacement's publication.
 const H1_PROGRESS: &[Obligation] = &[Obligation::Bytes, Obligation::History, Obligation::Progress];
+const H1_TWICE_SUPPLIED: &[Obligation] = &[Obligation::Custody, Obligation::History];
 const HISTORY: &[Obligation] = &[Obligation::History];
 const PROGRESS: &[Obligation] = &[Obligation::Progress];
+const BYTES: &[Obligation] = &[Obligation::Bytes];
 /// The declaration of `h1-put-below-base` and its control: the refusal of
 /// the second supply is a custody check, and the publication and the exact
 /// read are history checks.
@@ -3705,6 +5088,8 @@ const CUSTODY_HISTORY: &[Obligation] = &[
     Obligation::History,
 ];
 const H4: &[Obligation] = &[Obligation::Resources, Obligation::Progress];
+const RESOURCES_HISTORY: &[Obligation] = &[Obligation::Resources, Obligation::History];
+const BYTES_RESOURCES: &[Obligation] = &[Obligation::Bytes, Obligation::Resources];
 
 const fn history(
     name: &'static str,
@@ -3850,7 +5235,7 @@ impl History {
     }
 }
 
-pub(crate) const HISTORIES: [History; 68] = [
+pub(crate) const HISTORIES: [History; 92] = [
     history("h1-get", &H1_GET, H1_WITNESSES, H1, Expect::Pass),
     control(
         history(
@@ -3951,6 +5336,116 @@ pub(crate) const HISTORIES: [History; 68] = [
             "upload published",
         ],
     ),
+    sourcing(
+        uploading(
+            history(
+                "h1-put-twice-supplied",
+                &H1_PUT_TWICE_SUPPLIED,
+                H1_TWICE_SUPPLIED_WITNESSES,
+                H1_TWICE_SUPPLIED,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        TWICE_OBJECT_BYTES as u32,
+    ),
+    sourcing(
+        uploading(
+            history(
+                "h1-put-once-supplied",
+                &H1_PUT_ONCE_SUPPLIED,
+                H1_ONCE_SUPPLIED_WITNESSES,
+                H1_TWICE_SUPPLIED,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        TWICE_OBJECT_BYTES as u32,
+    ),
+    control(
+        sourcing(
+            uploading(
+                history(
+                    "h1-put-twice-supplied-judged-accepted",
+                    &H1_PUT_TWICE_SUPPLIED_ACCEPTED,
+                    H1_TWICE_SUPPLIED_WITNESSES,
+                    H1_TWICE_SUPPLIED,
+                    Expect::Violation(
+                        Obligation::Custody,
+                        "an attempt took one fragment into two source slots",
+                    ),
+                ),
+                1,
+            ),
+            TWICE_OBJECT_BYTES as u32,
+        ),
+        H1_TWICE_SUPPLIED_PREMISE,
+    ),
+    control(
+        sourcing(
+            uploading(
+                history(
+                    "h1-put-once-supplied-held-in-two-slots",
+                    &H1_PUT_ONCE_SUPPLIED_HELD_TWICE,
+                    H1_ONCE_SUPPLIED_WITNESSES,
+                    H1_TWICE_SUPPLIED,
+                    Expect::Violation(
+                        Obligation::Custody,
+                        "an attempt took one fragment into two source slots",
+                    ),
+                ),
+                1,
+            ),
+            TWICE_OBJECT_BYTES as u32,
+        ),
+        H1_HELD_TWICE_PREMISE,
+    ),
+    uploading(
+        history(
+            "h1-put-before-ready",
+            &H1_PUT_BEFORE_READY,
+            H1_BEFORE_READY_WITNESSES,
+            HISTORY,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "h1-put-after-ready",
+            &H1_PUT_AFTER_READY,
+            H1_AFTER_READY_WITNESSES,
+            HISTORY,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    control(
+        uploading(
+            history(
+                "h1-put-before-ready-judged-accepted",
+                &H1_PUT_BEFORE_READY_ACCEPTED,
+                H1_BEFORE_READY_WITNESSES,
+                HISTORY,
+                Expect::Violation(Obligation::History, "the attempt's phases are out of order"),
+            ),
+            1,
+        ),
+        H1_BEFORE_READY_PREMISE,
+    ),
+    control(
+        uploading(
+            history(
+                "h1-put-after-ready-judged-ungranted",
+                &H1_PUT_AFTER_READY_UNGRANTED,
+                H1_AFTER_READY_WITNESSES,
+                HISTORY,
+                Expect::Violation(Obligation::History, "the attempt's phases are out of order"),
+            ),
+            1,
+        ),
+        H1_BEFORE_READY_PREMISE,
+    ),
     uploading(
         history(
             "h1-put-below-base",
@@ -4007,6 +5502,78 @@ pub(crate) const HISTORIES: [History; 68] = [
         ),
         H1_PAST_MANIFEST_PREMISE,
     ),
+    getting(
+        uploading(
+            history(
+                "h1-put-fill-serial",
+                &H1_PUT_FILL_SERIAL,
+                H1_FILL_SERIAL_WITNESSES,
+                HISTORY,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        [0, 0],
+    ),
+    getting(
+        uploading(
+            history(
+                "h1-put-fill-serial-long",
+                &H1_PUT_FILL_SERIAL_LONG,
+                H1_FILL_SERIAL_WITNESSES,
+                HISTORY,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        [0, 0],
+    ),
+    control(
+        getting(
+            uploading(
+                history(
+                    "h1-put-fill-serial-judged-foreign",
+                    &H1_PUT_FILL_SERIAL_FOREIGN,
+                    H1_FILL_SERIAL_WITNESSES,
+                    HISTORY,
+                    Expect::Violation(
+                        Obligation::History,
+                        "the rows of one attempt name two serials",
+                    ),
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        H1_FILL_SERIAL_PREMISE,
+    ),
+    history(
+        "h1-get-names-its-allocation",
+        &H1_GET_NAMED,
+        H1_NAMED_WITNESSES,
+        BYTES,
+        Expect::Pass,
+    ),
+    history(
+        "h1-get-long-names-its-allocation",
+        &H1_GET_NAMED_LONG,
+        H1_NAMED_WITNESSES,
+        BYTES,
+        Expect::Pass,
+    ),
+    control(
+        history(
+            "h1-get-judged-by-another-allocation",
+            &H1_GET_NAMED_OTHER,
+            H1_NAMED_WITNESSES,
+            BYTES,
+            Expect::Violation(
+                Obligation::Bytes,
+                "delivered identity differs from the acquired content",
+            ),
+        ),
+        &["replacement published"],
+    ),
     history(
         "h2-get",
         &H2_GET,
@@ -4062,6 +5629,128 @@ pub(crate) const HISTORIES: [History; 68] = [
         H2_WITNESSES,
         CUSTODY_HISTORY,
         Expect::Unsuccessful("the owner ended the cancelled request"),
+    ),
+    history(
+        "h2-get-census",
+        &H2_GET_CENSUS,
+        H2_CENSUS_WITNESSES,
+        RESOURCES_HISTORY,
+        Expect::Pass,
+    ),
+    history(
+        "h2-get-census-uncancelled",
+        &H2_GET_CENSUS_UNCANCELLED,
+        H2_CENSUS_UNCANCELLED_WITNESSES,
+        BYTES_RESOURCES,
+        Expect::Pass,
+    ),
+    control(
+        history(
+            "h2-get-census-counted-active",
+            &H2_GET_CENSUS_COUNTED_ACTIVE,
+            H2_CENSUS_WITNESSES,
+            RESOURCES_HISTORY,
+            Expect::Violation(
+                Obligation::Resources,
+                "a production report disagreed with the independent count",
+            ),
+        ),
+        &[
+            "old read held",
+            "held read cancelled",
+            CENSUS_TAKEN,
+            CENSUS_DEVICE_HOLDS,
+        ],
+    ),
+    control(
+        history(
+            "h2-get-census-left-active",
+            &H2_GET_CENSUS_LEFT_ACTIVE,
+            H2_CENSUS_WITNESSES,
+            RESOURCES_HISTORY,
+            Expect::Violation(
+                Obligation::Resources,
+                "a production report disagreed with the independent count",
+            ),
+        ),
+        &[
+            "old read held",
+            "held read cancelled",
+            CENSUS_TAKEN,
+            CENSUS_DEVICE_HOLDS,
+        ],
+    ),
+    control(
+        history(
+            "h2-get-census-peer-kept",
+            &H2_GET_CENSUS_PEER_KEPT,
+            H2_CENSUS_WITNESSES,
+            RESOURCES_HISTORY,
+            Expect::Violation(
+                Obligation::Resources,
+                "a production report disagreed with the independent count",
+            ),
+        ),
+        &[CENSUS_ONE_DRAINING, "old read released"],
+    ),
+    control(
+        history(
+            "h2-get-census-active-again",
+            &H2_GET_CENSUS_ACTIVE_AGAIN,
+            H2_CENSUS_WITNESSES,
+            RESOURCES_HISTORY,
+            Expect::Violation(
+                Obligation::Resources,
+                "a production report disagreed with the independent count",
+            ),
+        ),
+        &[CENSUS_ONE_DRAINING, "old read released"],
+    ),
+    control(
+        history(
+            "h2-get-census-gone-before-return",
+            &H2_GET_CENSUS_GONE_BEFORE_RETURN,
+            H2_CENSUS_WITNESSES,
+            RESOURCES_HISTORY,
+            Expect::Violation(
+                Obligation::Resources,
+                "a production report disagreed with the independent count",
+            ),
+        ),
+        &[CENSUS_ONE_DRAINING, "old read released"],
+    ),
+    control(
+        history(
+            "h2-get-census-completed-left-active",
+            &H2_GET_CENSUS_COMPLETED_LEFT_ACTIVE,
+            H2_CENSUS_UNCANCELLED_WITNESSES,
+            BYTES_RESOURCES,
+            Expect::Violation(
+                Obligation::Resources,
+                "a production report disagreed with the independent count",
+            ),
+        ),
+        &[CENSUS_STILL_ACTIVE, CENSUS_COMPLETED],
+    ),
+    history(
+        "h2-get-census-cancel-unsent",
+        &H2_GET_CENSUS_CANCEL_UNSENT,
+        H2_CENSUS_WITNESSES,
+        RESOURCES_HISTORY,
+        Expect::Unsuccessful(CENSUS_TAKEN),
+    ),
+    control(
+        history(
+            "h2-get-census-charged-twice",
+            &H2_GET_CENSUS_CHARGED_TWICE,
+            H2_CENSUS_WITNESSES,
+            RESOURCES_HISTORY,
+            Expect::Violation(
+                Obligation::Resources,
+                "a production report disagreed with the independent count",
+            ),
+        ),
+        &[CENSUS_ARMED, "old read held"],
     ),
     uploading(
         history(
@@ -4692,8 +6381,15 @@ pub(crate) fn every() -> impl Iterator<Item = &'static History> {
         .chain(incidents::descending::DESCENDING.iter())
         .chain(incidents::unknowns::UNKNOWNS.iter())
         .chain(incidents::INCIDENTS.iter())
+        .chain(incidents::RETRIED_PREPARES.iter())
         .chain(incidents::RESENT_FRAGMENTS.iter())
         .chain(incidents::PROVEN_STOP_CLOSES.iter())
+        .chain(incidents::ACKS_AFTER_A_LATER_ONE.iter())
+        .chain(incidents::CONSUMED_FRAGMENTS_RESENT.iter())
+        .chain(incidents::DEADLINE_HELD_SOURCES.iter())
+        .chain(incidents::SOURCES_PAST_A_LOST_SEND.iter())
+        .chain(incidents::SWEEPS_BELOW_A_DEADLINE.iter())
+        .chain(incidents::ACKS_WITHIN_THE_MANIFEST.iter())
         .chain(cohorts::COHORTS.iter())
         .chain(handshakes::HANDSHAKES.iter())
         .chain(copies::COPIES.iter())
@@ -4742,6 +6438,8 @@ fn scenarios() -> impl Iterator<Item = &'static History> {
         .chain(peer_charges::PEER_CHARGES.iter())
         .chain(rekeys::REKEYS.iter())
         .chain(refused::REFUSED_GETS.iter())
+        .chain(middle_fragments::MIDDLE_FRAGMENTS.iter())
+        .chain(command_tokens::COMMAND_TOKENS.iter())
 }
 
 /// The scenario a history's name selects.
@@ -4922,6 +6620,35 @@ mod tests {
         );
     }
 
+    fn cancel_before_the_rest(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
+        let id = world.history.put.expect("a PUT");
+        world.scene.clients[0].cancel(id);
+        1
+    }
+
+    /// An upload cancelled before its second fragment is supplied never
+    /// publishes, so the premise `ENDED_PUBLISHED` of the read-back stays
+    /// unformed and the run reports `Failure::Unsuccessful(ENDED_PUBLISHED)`.
+    /// The later GET reads the resident version exactly, which is no
+    /// violation of the read.
+    #[test]
+    fn an_upload_that_ends_unpublished_ends_its_history_unsuccessful_under_the_premise() {
+        const CANCELLED: [super::Step; 8] = super::replaced(
+            super::H1_PUT_TWICE_SUPPLIED,
+            "put-supply-rest",
+            super::step("put-cancel", super::always, cancel_before_the_rest),
+        );
+        let (profile, mut plan, goal) =
+            super::named("h1-put-twice-supplied", 3).expect("the history");
+        plan.script = &CANCELLED;
+        assert_eq!(
+            ended_of((profile, plan, goal)).1,
+            Some(super::Failure::Unsuccessful(
+                super::incidents::ENDED_PUBLISHED
+            ))
+        );
+    }
+
     /// The roots the sibling families' seeded test pins: a small one and two
     /// drawn from the 64-bit range.
     pub(super) const ROOTS: [u64; 3] = [11, 4_302_617_955_180_736_441, 15_611_090_472_388_207_913];
@@ -5084,59 +6811,196 @@ mod tests {
         }
     }
 
-    /// A supply of a fragment the receipt base passed is refused by its index
-    /// under three pinned roots, and the upload publishes with and without
-    /// that supply. Each run ends as its history declares and replays
-    /// equal, so a run a limit stopped fails here, and the control of the
-    /// judgment ends in its violation under the same roots.
+    /// The owner's request census equals the history's own count under
+    /// each sampled root, with the held GET cancelled and left uncancelled.
+    /// A run that a limit stops before its last step records no failure
+    /// either, so each run is also recorded: it ends as declared, a pass,
+    /// and its bundle replays to an equal digest.
     #[test]
-    fn a_supply_below_the_receipt_base_is_refused_at_pinned_roots() {
-        for name in [
-            "h1-put-below-base",
-            "h1-put-below-base-unrepeated",
-            "h1-put-below-base-judged-at-base",
-        ] {
-            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
-            for root in [1, 250, 500] {
-                ends_as_declared_at(history, root);
-            }
-        }
-    }
-
-    /// A fragment offered at the fragment count is refused by its index under
-    /// three pinned roots, and the upload publishes with and without the
-    /// offer. Passing requires completion: a run that a refused supply
-    /// holds at its step until a limit records no failure, so each run must
-    /// also end as declared and replay equal.
-    #[test]
-    fn a_supply_past_the_manifest_is_refused_at_pinned_roots() {
-        for name in ["h1-put-past-manifest", "h1-put-past-manifest-unoffered"] {
+    fn the_census_counts_a_held_get_once_through_its_cancel_and_drain() {
+        for name in ["h2-get-census", "h2-get-census-uncancelled"] {
             let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
             assert_eq!(history.expect, Expect::Pass, "{name}");
-            for root in [1, 250, 500] {
+            for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
                 assert_eq!(first_failure(name, root), None, "{name} under {root}");
                 ends_as_declared_at(history, root);
             }
         }
     }
 
-    /// The control of the supply past the manifest ends in its violation
-    /// and replays equal under the same three roots.
+    /// Each census control fails through its rule under each sampled root:
+    /// a table census that counts the draining GET active disagrees with
+    /// the history's count although the live counts are equal, and so do a
+    /// per-peer census that charges the held GET twice and one that leaves
+    /// the cancelled GET active; a per-peer census that keeps the released
+    /// GET disagrees with a table that holds none, and two reports that
+    /// agree on the released GET being active again, on no request while
+    /// the device holds the released read, or on the completed GET being
+    /// active still disagree with the counts the history allows.
     #[test]
-    fn a_supply_past_the_manifest_judged_accepted_fails_history_under_pinned_roots() {
-        let name = "h1-put-past-manifest-judged-accepted";
+    fn each_census_control_fails_the_census_comparison() {
+        for name in [
+            "h2-get-census-counted-active",
+            "h2-get-census-charged-twice",
+            "h2-get-census-left-active",
+            "h2-get-census-peer-kept",
+            "h2-get-census-active-again",
+            "h2-get-census-gone-before-return",
+            "h2-get-census-completed-left-active",
+        ] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+                assert_eq!(
+                    first_failure(name, root),
+                    Some(super::Failure::Violation(
+                        crate::oracle::Obligation::Resources,
+                        "a production report disagreed with the independent count",
+                    )),
+                    "{name} under {root}"
+                );
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// The census falsifier ends unsuccessful under the draining point's
+    /// first premise under each sampled root. Its own premise precedes
+    /// that one, so each run shows a resent GET that the owner took once
+    /// the cancel began and that did not form the premise of a CANCEL.
+    #[test]
+    fn a_resent_get_forms_no_cancel_premise() {
+        let name = "h2-get-census-cancel-unsent";
         let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
-        assert_eq!(
-            history.expect,
-            Expect::Violation(
-                crate::oracle::Obligation::History,
-                "a source slot named a fragment beyond the attempt's manifest",
-            ),
-            "{name}"
-        );
-        for root in [1, 250, 500] {
+        for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+            assert_eq!(
+                first_failure(name, root),
+                Some(super::Failure::Unsuccessful(super::CENSUS_TAKEN)),
+                "{name} under {root}"
+            );
             ends_as_declared_at(history, root);
         }
+    }
+
+    /// What eight owner miscounts end in, each read at the point that
+    /// first shows it. A GET charged twice in both reports, a cancelled
+    /// request released while the device holds its read, a released request
+    /// that the peer's count keeps beside a table that holds none, a
+    /// released request that both reports show active again or draining
+    /// twice, a request both reports drop in the turn of the release, and
+    /// a completed request both reports show active still fail through the
+    /// rule. A request both reports still show draining once after its
+    /// read returned leaves the drained point's premise unformed.
+    #[test]
+    fn an_owner_miscount_fails_the_rule_or_leaves_the_drained_premise_unformed() {
+        use super::{Failure, Mixed, Step, replaced, step};
+        const RULE: Failure = Failure::Violation(
+            crate::oracle::Obligation::Resources,
+            "a production report disagreed with the independent count",
+        );
+        fn charged_twice(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+            if !super::census_held_formed(world, "old read held") {
+                return 0;
+            }
+            let reported = (((2, 0), (0, 0)), (2, 0, 2));
+            super::census_judge(world, reported, (1, 0), super::CENSUS_ONE_ACTIVE)
+        }
+        fn released_at_the_cancel(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+            if !super::census_drain_formed(world, now) {
+                return 0;
+            }
+            let reported = (((0, 0), (0, 0)), (0, 0, 0));
+            super::census_judge(world, reported, (0, 1), super::CENSUS_ONE_DRAINING)
+        }
+        fn never_released(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+            super::census_judge_gone(world, (((0, 1), (0, 0)), (0, 1, 1)))
+        }
+        fn kept_by_the_peer_alone(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+            super::census_judge_gone(world, (((1, 0), (0, 0)), (0, 0, 0)))
+        }
+        fn active_again(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+            super::census_judge_gone(world, (((1, 0), (0, 0)), (1, 0, 1)))
+        }
+        fn held_twice(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+            super::census_judge_gone(world, (((0, 2), (0, 0)), (0, 2, 2)))
+        }
+        const CHARGED: [Step; 10] = replaced(
+            super::H2_GET_CENSUS,
+            "old-read-held",
+            step("old-read-held-charged", super::read_held, charged_twice),
+        );
+        const RELEASED: [Step; 10] = replaced(
+            super::H2_GET_CENSUS,
+            "draining",
+            step(
+                "draining-released",
+                super::census_cancel_taken_or_late,
+                released_at_the_cancel,
+            ),
+        );
+        const KEPT: [Step; 10] = replaced(
+            super::H2_GET_CENSUS,
+            "drained",
+            step("drained-kept", super::census_gone_or_late, never_released),
+        );
+        const PEER_KEPT: [Step; 10] = replaced(
+            super::H2_GET_CENSUS,
+            "drained",
+            step(
+                "drained-peer-kept",
+                super::census_gone_or_late,
+                kept_by_the_peer_alone,
+            ),
+        );
+        const ACTIVE_AGAIN: [Step; 10] = replaced(
+            super::H2_GET_CENSUS,
+            "drained",
+            step(
+                "drained-active-again",
+                super::census_gone_or_late,
+                active_again,
+            ),
+        );
+        const HELD_TWICE: [Step; 10] = replaced(
+            super::H2_GET_CENSUS,
+            "drained",
+            step("drained-held-twice", super::census_gone_or_late, held_twice),
+        );
+        fn completed_left_active(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+            super::census_judge_gone(world, (((1, 0), (0, 0)), (1, 0, 1)))
+        }
+        const COMPLETED_ACTIVE: [Step; 9] = replaced(
+            super::H2_GET_CENSUS_UNCANCELLED,
+            "completed",
+            step(
+                "completed-left-active",
+                super::census_gone_or_late,
+                completed_left_active,
+            ),
+        );
+        let cancelled = "h2-get-census";
+        let scripts: [(&str, &'static [Step], Failure); 8] = [
+            (cancelled, &CHARGED, RULE),
+            (cancelled, &RELEASED, RULE),
+            (cancelled, &KEPT, Failure::Unsuccessful(super::CENSUS_GONE)),
+            (cancelled, &PEER_KEPT, RULE),
+            (cancelled, &ACTIVE_AGAIN, RULE),
+            (cancelled, &HELD_TWICE, RULE),
+            (cancelled, &super::H2_GET_CENSUS_GONE_BEFORE_RETURN, RULE),
+            ("h2-get-census-uncancelled", &COMPLETED_ACTIVE, RULE),
+        ];
+        let endings: Vec<_> = scripts
+            .iter()
+            .map(|&(name, script, _)| {
+                let (profile, mut plan, goal) = super::named(name, 3).expect("the history");
+                plan.script = script;
+                ended_of((profile, plan, goal)).1
+            })
+            .collect();
+        let declared: Vec<_> = scripts
+            .into_iter()
+            .map(|(.., ending)| Some(ending))
+            .collect();
+        assert_eq!(endings, declared);
     }
 
     /// The supply after a cancel and its uncancelled sibling end as declared
@@ -5168,6 +7032,42 @@ mod tests {
             Expect::Violation(
                 crate::oracle::Obligation::Custody,
                 "a source slot was taken after the attempt's result or cancel",
+            ),
+            "{name}"
+        );
+        for root in [1, 250, 500] {
+            ends_as_declared_at(history, root);
+        }
+    }
+
+    /// A fragment offered at the fragment count is refused by its index under
+    /// three pinned roots, and the upload publishes with and without the
+    /// offer. Passing requires completion: a run that a refused supply
+    /// holds at its step until a limit records no failure, so each run must
+    /// also end as declared and replay equal.
+    #[test]
+    fn a_supply_past_the_manifest_is_refused_at_pinned_roots() {
+        for name in ["h1-put-past-manifest", "h1-put-past-manifest-unoffered"] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(history.expect, Expect::Pass, "{name}");
+            for root in [1, 250, 500] {
+                assert_eq!(first_failure(name, root), None, "{name} under {root}");
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// The control of the supply past the manifest ends in its violation
+    /// and replays equal under the same three roots.
+    #[test]
+    fn a_supply_past_the_manifest_judged_accepted_fails_history_under_pinned_roots() {
+        let name = "h1-put-past-manifest-judged-accepted";
+        let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+        assert_eq!(
+            history.expect,
+            Expect::Violation(
+                crate::oracle::Obligation::History,
+                "a source slot named a fragment beyond the attempt's manifest",
             ),
             "{name}"
         );
@@ -5234,6 +7134,167 @@ mod tests {
         let verdicts = [wire(3, 7), wire(3, 6), wire(3, 8), wire(4, 7), wire(4, 0)]
             .map(|new| super::took_identity(old, new));
         assert_eq!(verdicts, [true, true, false, false, false]);
+    }
+
+    /// Every write command the volume binds for an upload names the serial the
+    /// client holds for it, under three pinned roots, for an upload of one
+    /// fragment and of three: each root ends with the declared pass and
+    /// replays equal. Passing requires completion: a run that a limit stops
+    /// at a waiting step records no failure.
+    #[test]
+    fn an_uploads_write_commands_name_the_clients_serial_at_pinned_roots() {
+        for name in ["h1-put-fill-serial", "h1-put-fill-serial-long"] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(history.expect, Expect::Pass, "{name}");
+            for root in [1, 250, 500] {
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// The control of the serial check ends in its violation and replays
+    /// equal under the same three roots.
+    #[test]
+    fn an_uploads_write_commands_judged_under_another_serial_fail_history_under_pinned_roots() {
+        let name = "h1-put-fill-serial-judged-foreign";
+        let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+        assert_eq!(
+            history.expect,
+            Expect::Violation(
+                crate::oracle::Obligation::History,
+                "the rows of one attempt name two serials",
+            ),
+            "{name}"
+        );
+        for root in [1, 250, 500] {
+            ends_as_declared_at(history, root);
+        }
+    }
+
+    /// A supply of a fragment the receipt base passed is refused by its index
+    /// under three pinned roots, and the upload publishes with and without
+    /// that supply. Each run ends as its history declares and replays
+    /// equal, so a run a limit stopped fails here, and the control of the
+    /// judgment ends in its violation under the same roots.
+    #[test]
+    fn a_supply_below_the_receipt_base_is_refused_at_pinned_roots() {
+        for name in [
+            "h1-put-below-base",
+            "h1-put-below-base-unrepeated",
+            "h1-put-below-base-judged-at-base",
+        ] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            for root in [1, 250, 500] {
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// A second supply of a fragment the upload still holds is refused by its
+    /// index under three pinned roots, and one source slot holds the fragment
+    /// with and without that supply. Each run ends as its history declares
+    /// and replays equal, so a run a limit stopped fails here, and the two
+    /// controls of the judgment, one for the answer to the second supply and
+    /// one for the slot count, end in their violation under the same roots.
+    #[test]
+    fn a_second_supply_of_a_held_fragment_is_refused_at_pinned_roots() {
+        for name in [
+            "h1-put-twice-supplied",
+            "h1-put-once-supplied",
+            "h1-put-twice-supplied-judged-accepted",
+            "h1-put-once-supplied-held-in-two-slots",
+        ] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            for root in [1, 250, 500] {
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// A fragment supplied before the owner's READY is refused under three
+    /// pinned roots, and the fragment is taken under the owner's grant with
+    /// and without the early supply.
+    /// Passing requires completion: a run that a limit stops before its
+    /// script ends records no failure either, so each run must also end as
+    /// its history declares and replay to an equal digest.
+    #[test]
+    fn a_supply_before_ready_is_refused_at_pinned_roots() {
+        for name in ["h1-put-before-ready", "h1-put-after-ready"] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(history.expect, Expect::Pass, "{name}");
+            for root in [1, 250, 500] {
+                assert_eq!(first_failure(name, root), None, "{name} under {root}");
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// The two controls of the supply before READY end in their violation
+    /// and replay equal under the same three roots.
+    #[test]
+    fn a_supply_before_ready_judged_out_of_order_fails_history_under_pinned_roots() {
+        for name in [
+            "h1-put-before-ready-judged-accepted",
+            "h1-put-after-ready-judged-ungranted",
+        ] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(
+                history.expect,
+                Expect::Violation(
+                    crate::oracle::Obligation::History,
+                    "the attempt's phases are out of order",
+                ),
+                "{name}"
+            );
+            for root in [1, 250, 500] {
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// A GET of a published replacement of one fragment, and of three, hands
+    /// out fragments that each name the published allocation under three
+    /// pinned roots. Passing requires completion: a run whose GET a limit
+    /// stops undecided records no failure, so each run must also end as
+    /// declared and replay equal.
+    #[test]
+    fn a_get_names_its_allocation_at_pinned_roots() {
+        for name in [
+            "h1-get-names-its-allocation",
+            "h1-get-long-names-its-allocation",
+        ] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(history.expect, Expect::Pass, "{name}");
+            for root in [1, 250, 500] {
+                assert_eq!(first_failure(name, root), None, "{name} under {root}");
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// The control that judges the same fragments by another allocation
+    /// word ends in its violation and replays equal under the same three
+    /// roots.
+    #[test]
+    fn a_get_judged_by_another_allocation_fails_bytes_under_pinned_roots() {
+        let name = "h1-get-judged-by-another-allocation";
+        let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+        assert_eq!(
+            history.expect,
+            Expect::Violation(
+                crate::oracle::Obligation::Bytes,
+                "delivered identity differs from the acquired content",
+            ),
+            "{name}"
+        );
+        for root in [1, 250, 500] {
+            assert_eq!(
+                first_failure(name, root),
+                history.expect.failure(),
+                "{name} under {root}"
+            );
+            ends_as_declared_at(history, root);
+        }
     }
 
     /// The duplicated-charge control fails through its rule under roots
@@ -5395,6 +7456,36 @@ mod tests {
                 "a source slot named a fragment beyond the attempt's manifest",
             ),
             (
+                "h1-put-twice-supplied-judged-accepted",
+                Custody,
+                "an attempt took one fragment into two source slots",
+            ),
+            (
+                "h1-put-once-supplied-held-in-two-slots",
+                Custody,
+                "an attempt took one fragment into two source slots",
+            ),
+            (
+                "h1-put-fill-serial-judged-foreign",
+                History,
+                "the rows of one attempt name two serials",
+            ),
+            (
+                "h1-get-judged-by-another-allocation",
+                Bytes,
+                "delivered identity differs from the acquired content",
+            ),
+            (
+                "h1-put-before-ready-judged-accepted",
+                History,
+                "the attempt's phases are out of order",
+            ),
+            (
+                "h1-put-after-ready-judged-ungranted",
+                History,
+                "the attempt's phases are out of order",
+            ),
+            (
                 "h3-get-releasing",
                 Custody,
                 "a close released DATA the device still held",
@@ -5524,6 +7615,41 @@ mod tests {
                 Custody,
                 "a device stop ended the links' custody",
             ),
+            (
+                "h2-get-census-counted-active",
+                Resources,
+                "a production report disagreed with the independent count",
+            ),
+            (
+                "h2-get-census-charged-twice",
+                Resources,
+                "a production report disagreed with the independent count",
+            ),
+            (
+                "h2-get-census-left-active",
+                Resources,
+                "a production report disagreed with the independent count",
+            ),
+            (
+                "h2-get-census-peer-kept",
+                Resources,
+                "a production report disagreed with the independent count",
+            ),
+            (
+                "h2-get-census-active-again",
+                Resources,
+                "a production report disagreed with the independent count",
+            ),
+            (
+                "h2-get-census-gone-before-return",
+                Resources,
+                "a production report disagreed with the independent count",
+            ),
+            (
+                "h2-get-census-completed-left-active",
+                Resources,
+                "a production report disagreed with the independent count",
+            ),
         ];
         for (name, obligation, rule) in killed {
             let declared = HISTORIES.iter().find(|h| h.name == name).expect(name);
@@ -5541,6 +7667,7 @@ mod tests {
             "h5-get-no-read",
             "h5-put-no-read",
             "h2-get-uncancelled",
+            "h2-get-census-cancel-unsent",
         ];
         for name in falsifiers {
             let declared = HISTORIES.iter().find(|h| h.name == name).expect(name);
@@ -5860,6 +7987,26 @@ mod tests {
                 "df1-put-unsupplied-judged-not-started",
                 History,
                 "a deferred upload ended with an outcome its deadline cannot give",
+            ),
+            (
+                "mf1-get-middle-data-dropped-read-altered",
+                Bytes,
+                "a complete read returned bytes other than the label's content",
+            ),
+            (
+                "mf1-get-middle-data-dropped-read-as-resident",
+                History,
+                "a qualified GET missed the visible version's exact bytes",
+            ),
+            (
+                "ct1-reads-in-sequence-second-read-altered",
+                Bytes,
+                "a complete read returned bytes other than the label's content",
+            ),
+            (
+                "ct1-reads-in-sequence-second-token-read-as-first",
+                Custody,
+                "an exclusive custodian retook an incarnation it had returned",
             ),
         ];
         let unsuccessful = [
