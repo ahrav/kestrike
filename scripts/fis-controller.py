@@ -331,15 +331,15 @@ def mapped_volume():
         raise Rejected(f"the mappings file cannot be read: {error}") from None
     if len(data) > MAPPINGS_BYTES:
         raise Rejected(f"the mappings file is larger than {MAPPINGS_BYTES} bytes")
-    volumes, kinds, pairs = [], [], []
-    for line in data.decode(errors="replace").splitlines():
-        key, _, value = line.partition("=")
-        if key == "nvme.volume":
-            volumes.append(value)
-        elif key == "nvme.kind":
+    text = data.decode(errors="replace")
+    kinds, pairs = [], []
+    for line in text.split("\n"):
+        key, _, value = (line[:-1] if line.endswith("\r") else line).partition("=")
+        if key == "nvme.kind":
             kinds.append(value)
         elif key == "nvme.pci":
             pairs.append(value)
+    volumes = [value for key, _, value in (line.partition("=") for line in text.splitlines()) if key == "nvme.volume"]
     if not volumes:
         raise Rejected("the mappings record no volume")
     if len(kinds) != 1 or len(pairs) != 1 or (kinds[0], pairs[0]) not in VOLUME_ID_BINDINGS:
@@ -1627,7 +1627,12 @@ def episode(args, manifest, name, operator, manifest_sha256=None):
         signal.signal(signal.SIGINT, signal.SIG_DFL)
         signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM, signal.SIGINT})
     verdict = run.section["verdict"]
-    print(f"{name}: {verdict}{'' if verdict == 'HELD' else ': ' + run.section['first_failure']}")
+    line = f"{name}: {verdict}{'' if verdict == 'HELD' else ': ' + run.section['first_failure']}"
+    try:
+        print(line)
+    except UnicodeEncodeError:
+        encoding = sys.stdout.encoding or "ascii"
+        print(line.encode(encoding, "backslashreplace").decode(encoding))
     if written:
         print(f"receipt: {out}", file=sys.stderr)
     if run.section.get("case_exit") == HELD_EXIT or "custody_unknown" in run.section or not quarantined:

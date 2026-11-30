@@ -3571,7 +3571,7 @@ class Controller(unittest.TestCase):
                                   artifacts=str(self.state / "artifacts"), lane="true", manifest="")
         path = self.state / "record-mappings"
         rows = record_rows()
-        self.assertEqual(len(rows), 18)
+        self.assertEqual(len(rows), 20)
         for row in rows:
             want = row["want"]
             with self.subTest(mappings=row["mappings"]):
@@ -3639,6 +3639,17 @@ class Controller(unittest.TestCase):
                 self.assertFalse((self.state / "lane-ran").exists(), "the lane never started")
                 launches = self.state / "launches.log"
                 self.assertEqual(launches.read_text() if launches.exists() else "", "", "no case was launched")
+
+    def test_a_refusal_that_stdout_cannot_encode_still_announces_the_receipt_and_its_exit(self):
+        """A recorded kind with a character an ASCII stdout cannot encode: the verdict line escapes it, the receipt keeps
+        the sentence as read and is announced on stderr, and the episode exits 2 as INVALID."""
+        (self.state / "mappings").write_text(recorded("nvme", "1d0f:cd01").replace("nvme.kind=nvme\n", "nvme.kind=\u00e9bs\n"))
+        code, out, section = self.run_episode(environ={"PYTHONIOENCODING": "ascii"})
+        sentence = "the mappings record kind ['\u00e9bs'] on ['1d0f:cd01'], which is no EBS volume"
+        self.assertEqual((code, section.get("verdict")), (2, "INVALID"), out)
+        self.assertEqual(section["first_failure"], sentence)
+        self.assertIn("fis-read-latency: INVALID: the mappings record kind ['\\xe9bs'] on ['1d0f:cd01']", out)
+        self.assertEqual(self.calls(), [], "nothing was described or injected")
 
     def test_restoration_needs_one_ok_row_named_by_each_target(self):
         """The restoration poll confirms the fault's end only on a status reply that holds exactly one row for the

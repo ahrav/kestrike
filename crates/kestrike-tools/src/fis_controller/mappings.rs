@@ -21,6 +21,8 @@ const VOLUME_ID_BINDINGS: [(&str, &str); 2] = [("ebs", "1d0f:8061"), ("hdd", "1d
 
 /// `mapped_volume` checks the binding against the same bounded read that supplies the volume.
 /// The first `=` separates key and value; a line with no `=` yields an empty value.
+/// A form feed keeps the following text in the same mappings value, even when the text begins with
+/// `nvme.kind` or `nvme.pci`.
 /// It returns the value of the first `nvme.volume` line when the read also holds exactly one
 /// `nvme.kind` line and exactly one `nvme.pci` line whose values, compared as text, are a pair of
 /// `VOLUME_ID_BINDINGS`.
@@ -62,19 +64,24 @@ fn record(data: &[u8]) -> Result<Text, Rejected> {
         )));
     }
     let decoded = String::from_utf8_lossy(data);
-    let (mut volume, mut kinds, mut pairs) = (None, Vec::new(), Vec::new());
+    let (mut kinds, mut pairs) = (Vec::new(), Vec::new());
+    for line in decoded.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        match line.split_once('=').unwrap_or((line, "")) {
+            ("nvme.kind", value) => kinds.push(Text::from(value)),
+            ("nvme.pci", value) => pairs.push(Text::from(value)),
+            _ => {}
+        }
+    }
+    let mut volume = None;
     for line in Text::from(decoded.into_owned()).splitlines() {
         let line = line
             .to_str()
             .expect("a line of bytes decoded with replacement holds no surrogate");
         let (key, value) = line.split_once('=').unwrap_or((line, ""));
-        match key {
-            "nvme.volume" => {
-                volume.get_or_insert_with(|| Text::from(value));
-            }
-            "nvme.kind" => kinds.push(Text::from(value)),
-            "nvme.pci" => pairs.push(Text::from(value)),
-            _ => {}
+        if key == "nvme.volume" {
+            volume = Some(Text::from(value));
+            break;
         }
     }
     let Some(volume) = volume else {
