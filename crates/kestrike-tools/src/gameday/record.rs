@@ -1,4 +1,4 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -19,6 +19,16 @@ use crate::plants::files::strerror;
 use crate::python::hex;
 use crate::text::Text;
 use sha2::{Digest, Sha256};
+
+/// `Standing` classifies the entry at a record's name after `link_name` returns an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// The record's name and the source name of the link identify the same inode on the same
+    /// device.
+    Linked,
+    Absent,
+    Other,
+}
 
 /// A test implements `RecordFiles` to fail or observe one step of a record's publication, and keeps
 /// the system's call for every other step.
@@ -42,6 +52,19 @@ pub trait RecordFiles: Files {
         std::fs::hard_link(entry(directory, from), entry(directory, to))
     }
 
+    fn standing(&self, directory: &File, from: &OsStr, to: &OsStr) -> io::Result<Standing> {
+        let Some(stands) = file_id(directory, to)? else {
+            return Ok(Standing::Absent);
+        };
+        let own =
+            file_id(directory, from)?.ok_or_else(|| io::Error::from_raw_os_error(libc::ENOENT))?;
+        Ok(if stands == own {
+            Standing::Linked
+        } else {
+            Standing::Other
+        })
+    }
+
     /// `close` returns errors from `close(2)` that dropping `file` discards.
     fn close(&self, file: File) -> io::Result<()> {
         crate::fixtures::close(file)
@@ -56,6 +79,35 @@ fn descriptor_path(directory: &File) -> PathBuf {
 
 fn entry(directory: &File, name: &OsStr) -> PathBuf {
     descriptor_path(directory).join(name)
+}
+
+/// `file_id` returns `None` when `name` is absent. With `AT_SYMLINK_NOFOLLOW`, `fstatat` reads the
+/// symbolic link's own metadata when the final component of `name` is a symlink. `fstatat` resolves
+/// relative paths from `directory`.
+fn file_id(directory: &File, name: &OsStr) -> io::Result<Option<(libc::dev_t, libc::ino_t)>> {
+    let name = CString::new(name.as_bytes())?;
+    let mut status = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `name` is a NUL-terminated string and `status` a writable `stat`, both live for the
+    // call, and the borrow of `directory` keeps its descriptor open across it; `fstatat` writes the
+    // whole `stat` when it returns 0.
+    let read = unsafe {
+        libc::fstatat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            status.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if read != 0 {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ENOENT) => Ok(None),
+            _ => Err(error),
+        };
+    }
+    // SAFETY: `fstatat` returned 0, so it initialized `status`.
+    let status = unsafe { status.assume_init() };
+    Ok(Some((status.st_dev, status.st_ino)))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,7 +269,9 @@ fn inside(root: &[u8], parent: &[u8]) -> Option<bool> {
     Some(common == root)
 }
 
-/// On an error, `Unrecorded::written` is true where this run's entry may remain at the target's name.
+/// On an error, `Unrecorded::written` is true where this run's entry may remain at the target's name:
+/// after a directory sync error that leaves the durability of the entry's removal uncertain, and
+/// when `link_name` and the subsequent `standing` check both return errors.
 pub fn write_record(
     target: &Target,
     data: &[u8],
@@ -279,19 +333,29 @@ fn publish(
     let closed = files.close(file);
     closed.map_err(unwritten)?;
     written.map_err(unwritten)?;
-    files
-        .link_name(&target.directory, temporary, &target.name)
-        .map_err(|error| {
-            if error.raw_os_error() == Some(libc::EEXIST) {
-                Refusal::new(said!(
-                    target.record,
-                    " appeared while the judge wrote it; it is left as it stands"
-                ))
-                .into()
-            } else {
-                unwritten(error)
-            }
-        })
+    let Err(error) = files.link_name(&target.directory, temporary, &target.name) else {
+        return Ok(());
+    };
+    // A hard link can create the entry at the record's name and still return an error. Matching
+    // device and inode numbers establish that the record's name holds this run's file.
+    let exists = error.raw_os_error() == Some(libc::EEXIST);
+    match files.standing(&target.directory, temporary, &target.name) {
+        Ok(Standing::Linked) => Ok(()),
+        Ok(Standing::Absent) if !exists => Err(unwritten(error)),
+        Ok(Standing::Absent | Standing::Other) => Err(Refusal::new(said!(
+            target.record,
+            " appeared while the judge wrote it; it is left as it stands"
+        ))
+        .into()),
+        Err(look) => Err(Unrecorded::may_stand(said!(
+            target.record,
+            " may stand: the link to its name failed (",
+            strerror(&error),
+            ") and the two names cannot be compared (",
+            strerror(&look),
+            "), so the link's outcome is not known and it is no judged record"
+        ))),
+    }
 }
 
 fn write_all(files: &impl RecordFiles, file: &File, mut data: &[u8]) -> io::Result<()> {
