@@ -44,6 +44,12 @@ fn hex(x: &Value) -> Value {
 
 fn evidence() -> Scratch {
     let scratch = Scratch::new("calibration-evidence");
+    let shown = Text::from_os(scratch.0.as_os_str());
+    assert_eq!(
+        shown.repr(),
+        format!("'{shown}'"),
+        "the recorded reasons quote <dir> plainly, so TMPDIR names no quote, backslash or non-UTF-8 byte"
+    );
     for (name, body) in members(RECORDED.get("evidence").expect("the evidence is recorded")).iter()
     {
         let path = scratch.0.join(name.to_str().expect("a name of UTF-8"));
@@ -175,9 +181,8 @@ fn each_recorded_calibration_gives_the_recorded_section_and_drift_control() {
             panic!("a calibration's arguments and its result, not {row:?}");
         };
         let expected = items(row).last().expect("a row ends with its result");
-        let calibration = (!matches!(calibration, Value::Null)).then_some(calibration);
         let found = calibrate(
-            calibration,
+            Some(calibration),
             terms,
             band,
             reservation,
@@ -185,6 +190,22 @@ fn each_recorded_calibration_gives_the_recorded_section_and_drift_control() {
             members(hosts),
             &texts_of(block_hosts),
         );
+        if matches!(calibration, Value::Null) {
+            let absent = calibrate(
+                None,
+                terms,
+                band,
+                reservation,
+                &texts_of(scored),
+                members(hosts),
+                &texts_of(block_hosts),
+            );
+            assert_eq!(
+                absent.as_ref().ok(),
+                found.as_ref().ok(),
+                "None and null give one result: {row:?}"
+            );
+        }
         if raises(expected) {
             let fault = found.expect_err("the script raises, so the library faults");
             assert_eq!(fault.kind(), Kind::Fault, "{row:?}");
@@ -192,6 +213,8 @@ fn each_recorded_calibration_gives_the_recorded_section_and_drift_control() {
             continue;
         }
         let (section, drift) = found.expect("a calibration of the shape");
+        let keys: Vec<String> = section.iter().map(|(key, _)| key.to_string()).collect();
+        assert_eq!(keys, ["terms", "reasons"], "{row:?}");
         let expected = members(expected);
         assert_eq!(
             recorded_form(&section, &scratch.0),

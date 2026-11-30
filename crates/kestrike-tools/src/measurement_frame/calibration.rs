@@ -1,3 +1,6 @@
+//! [`calibrate`] is this module's one reader of files: it reads the evidence of each of the
+//! calibration's two phases through [`evidence_problem`].
+
 use std::collections::BTreeSet;
 
 use super::bound::{Control, fault, index, object, ordered, texts};
@@ -48,8 +51,15 @@ fn subset(left: &[Value], right: &[Value]) -> bool {
 /// section's reasons that stand ahead of [`RESERVATION`], or, where those are empty and `band` is null,
 /// with the band's reason; `drifted` where a term's lower drift is above `band`; unreached where a term's
 /// upper drift is above it; else `stable`. A `calibration` of `None` or null gives the reason that the
-/// campaign holds none in both. `scored` holds the scored positions' evidence digests, `hosts` each host's
-/// admission record by name and `block_hosts` the usable blocks' hosts.
+/// campaign holds none in both. `scored` holds the evidence digest of every block position of the
+/// campaign, unusable blocks included, `hosts` each host's admission record by name and `block_hosts` the
+/// hosts of the usable blocks alone.
+///
+/// # Errors
+///
+/// `calibrate` calls [`evidence_problem`] before it reads each phase's `host`, the start phase ahead of
+/// the end. A problem it returns is a reason; a fault of its read returns as `Err`, as does a member of
+/// `calibration` that is missing or of another shape.
 pub fn calibrate(
     calibration: Option<&Value>,
     terms: &Value,
@@ -69,27 +79,28 @@ pub fn calibrate(
     let start = index(calibration, "calibration", "start")?;
     let end = index(calibration, "calibration", "end")?;
     let mut reasons = Vec::new();
-    let mut named = [&Value::Null; 2];
-    for ((name, phase), named) in PHASES.into_iter().zip([start, end]).zip(&mut named) {
+    let mut ran_on = [&Value::Null; 2];
+    for ((word, phase), ran) in PHASES.into_iter().zip([start, end]).zip(&mut ran_on) {
         let evidence = index(phase, "calibration phase", "evidence")?;
-        let what = text!("calibration ", name, " evidence");
+        let what = text!("calibration ", word, " evidence");
         match evidence_problem(evidence, &what)? {
             Err(problem) => reasons.push(problem),
             Ok(_) => {
-                let digest = index(evidence, "calibration evidence", "sha256")?;
-                if key_of(digest, "evidence digest")?.is_some_and(|digest| scored.contains(digest))
-                {
+                if matches!(
+                    index(evidence, "calibration evidence", "sha256")?,
+                    Value::String(digest) if scored.contains(digest)
+                ) {
                     reasons.push(text!(
                         "the calibration's ",
-                        name,
+                        word,
                         " evidence is a scored position's, so it is not measured apart from scored elapsed time"
                     ));
                 }
             }
         }
-        *named = index(phase, "calibration phase", "host")?;
-        let host = key_of(named, "calibration host")?
-            .and_then(|name| hosts.get_text(name))
+        *ran = index(phase, "calibration phase", "host")?;
+        let host = key_of(ran, "calibration host")?
+            .and_then(|key| hosts.get_text(key))
             .filter(|host| truthy(host));
         match host {
             Some(host) if truthy(index(host, "admitted host", "admitted")?) => {
@@ -97,23 +108,23 @@ pub fn calibrate(
                 if equal(clock, &Value::String(Text::from("untrusted"))) {
                     reasons.push(text!(
                         "the calibration's ",
-                        name,
+                        word,
                         " host ",
-                        str_of(named),
+                        str_of(ran),
                         " has an untrusted clock, so its rates are not measured"
                     ));
                 }
             }
             _ => reasons.push(text!(
                 "the calibration's ",
-                name,
+                word,
                 " host ",
-                str_of(named),
+                str_of(ran),
                 " is no admitted host"
             )),
         }
     }
-    let [start_host, end_host] = named;
+    let [start_host, end_host] = ran_on;
     if !equal(start_host, end_host) {
         reasons.push(Text::from(
             "the calibration's start and end ran on different hosts, so their drift compares nothing",
@@ -147,9 +158,7 @@ pub fn calibrate(
         reasons.push(Text::from(
             "the campaign holds no usable block, so the calibration's drift describes no scored host",
         ));
-    } else if !key_of(start_host, "calibration host")?
-        .is_some_and(|name| block_hosts.contains(name))
-    {
+    } else if !matches!(start_host, Value::String(host) if block_hosts.contains(host)) {
         reasons.push(text!(
             "the calibration host ",
             str_of(start_host),

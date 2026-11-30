@@ -159,10 +159,13 @@ const SIX: NonZeroUsize = NonZeroUsize::new(6).expect("6 is above 0");
 
 const ENOUGH: usize = 1100;
 
-/// `format_general` rounds the exact binary value to `digits` significant digits, half to even. It uses
-/// fixed notation when the rounded decimal exponent is in `-4..digits`; otherwise it uses scientific
-/// notation with a signed exponent of at least two digits. It trims trailing fractional zeros and removes
-/// the decimal point when the fraction is empty (at six digits: `900`, `1295.5`, `1e+06`, `1e-05`, `-0`).
+/// `format_general` writes Python's `format(value, f'.{digits}g')` for a count up to `i32::MAX`, and
+/// [`format_g`] is that text at six digits; a larger count, which Python's `format` refuses, writes the
+/// text of a count of 1,100. It rounds the exact binary value to `digits` significant digits, half to
+/// even. It uses fixed notation when the rounded decimal exponent is in `-4..digits`; otherwise it uses
+/// scientific notation with a signed exponent of at least two digits. It trims trailing fractional zeros
+/// and removes the decimal point when the fraction is empty (at six digits: `900`, `1295.5`, `1e+06`,
+/// `1e-05`, `-0`).
 /// It writes `nan`, `inf` and `-inf` for the non-finite floats.
 pub fn format_general(value: f64, digits: NonZeroUsize) -> String {
     if value.is_nan() {

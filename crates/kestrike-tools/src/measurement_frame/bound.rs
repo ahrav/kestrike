@@ -1,3 +1,7 @@
+//! [`member_bound`] gives one family member's bound entry of a stratum, [`decide`] its verdict and
+//! [`aa_control`] the A/A control over every entry. [`aa_control`] reads every entry's `aa` before it
+//! tests any A/A bound, so a missing `aa` faults even where an earlier A/A bound excludes zero.
+
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
@@ -21,15 +25,21 @@ pub type Control = (Option<&'static str>, Vec<Text>);
 /// untrusted clock degrades it.
 pub type Sets<'a> = [Vec<(&'a Value, bool)>; 3];
 
-/// The stratum-wide arguments of [`member_bound`]: the statistics' horizon block count or null, the
-/// stratum's held-out block count, the statistics' power, the stratum's label and its stratum-wide
-/// reasons.
+/// The stratum-wide arguments of [`member_bound`].
 #[derive(Clone, Copy, Debug)]
 pub struct Stratum<'a> {
+    /// The statistics' horizon block count: null or a whole number below 2^64. The rank scan of the
+    /// planning power runs once for each count up to it, and the statistics check holds it to at most
+    /// [`MAX_CELLS`].
     pub horizon: &'a Value,
+    /// The count of every held-out block of the stratum, those left out of [`Sets`] as unusable
+    /// included.
     pub supplied: u64,
+    /// The statistics' power, a number or a boolean wherever [`pilot_floor`] takes it.
     pub power: &'a Value,
+    /// The stratum's label in the reasons.
     pub name: &'a Text,
+    /// The stratum-wide reasons that open the entry's reasons.
     pub shared: &'a [Text],
 }
 
@@ -45,12 +55,9 @@ pub(super) fn fault(sentence: Text) -> Refusal {
 
 /// `value[key]` of a decoded object; `of` names the object in the fault.
 pub(super) fn index<'a>(value: &'a Value, of: &str, key: &str) -> Result<&'a Value, Refusal> {
-    match value {
-        Value::Object(members) => members
-            .get(key)
-            .ok_or_else(|| fault(text!("the ", of, " holds no ", key))),
-        _ => Err(fault(text!("the ", of, " is no object"))),
-    }
+    object(value, of)?
+        .get(key)
+        .ok_or_else(|| fault(text!("the ", of, " holds no ", key)))
 }
 
 /// The members of a decoded object; `of` names it in the fault.
@@ -194,7 +201,7 @@ fn horizon_of(horizon: &Value) -> Result<Option<u64>, Refusal> {
     }
 }
 
-fn number(value: &Value) -> Result<f64, Refusal> {
+fn power_of(value: &Value) -> Result<f64, Refusal> {
     match value {
         Value::Bool(flag) => Ok(f64::from(u8::from(*flag))),
         Value::Integer(integer) => Ok(nearest_double(&integer.to_string())),
@@ -215,19 +222,18 @@ fn interval(bound: [Option<f64>; 2]) -> Value {
     )
 }
 
-fn count(n: usize) -> Value {
-    Value::Integer(Integer::from(n))
-}
-
-fn length(n: usize) -> u64 {
-    u64::try_from(n).expect("a length fits a u64")
-}
-
 /// One stratum's bound entry on `member` at level `at`, an object of `blocks` (the contrast count of each
 /// kind of [`SETS`]), `bound` (the order bound of the held-out contrasts), `aa`, `tolerance`, `floor` and
 /// `reasons`. `aa` is null without a null contrast, two nulls where fewer null contrasts than usable null
 /// blocks stand, and the order bound of the null contrasts otherwise. `reasons` starts with
 /// `stratum.shared`. A degraded block gives no contrast where the field's or the row's unit is [`timed`].
+///
+/// # Errors
+///
+/// A fault where a member the steps read is missing or of another shape, where `stratum.horizon` is
+/// neither null nor a whole number below 2^64, where `stratum.power` is no number or boolean at the call
+/// of [`pilot_floor`], which follows a tolerance and two pilot contrasts, and each fault of a function it
+/// calls.
 pub fn member_bound(
     sets: &Sets<'_>,
     member: &Text,
@@ -273,6 +279,7 @@ pub fn member_bound(
         ));
     }
     let held = &contrasts[HELD_OUT];
+    let usable = u64::try_from(held.len()).expect("a length fits a u64");
     let horizon = horizon_of(stratum.horizon)?;
     match horizon {
         None => reasons.push(Text::from(
@@ -285,7 +292,7 @@ pub fn member_bound(
             " held-out blocks, not the fixed horizon's ",
             horizon.to_string()
         )),
-        Some(horizon) if length(held.len()) < horizon => reasons.push(text!(
+        Some(horizon) if usable < horizon => reasons.push(text!(
             held.len(),
             " of the fixed horizon's ",
             horizon.to_string(),
@@ -328,7 +335,7 @@ pub fn member_bound(
     } else if let Some(tolerance) = tolerance {
         let lows: Vec<f64> = pilot.iter().map(|side| side.0).collect();
         let s = stdev(&lows)?;
-        floor = pilot_floor(tail, number(stratum.power)?, s, tolerance)?;
+        floor = pilot_floor(tail, power_of(stratum.power)?, s, tolerance)?;
         match (floor, horizon) {
             (None, _) => reasons.push(text!(
                 "no horizon up to ",
@@ -370,7 +377,7 @@ pub fn member_bound(
     };
     let mut blocks = Object::new();
     for (kind, found) in SETS.iter().zip(&contrasts) {
-        blocks.insert(*kind, count(found.len()));
+        blocks.insert(*kind, Value::Integer(Integer::from(found.len())));
     }
     let mut entry = Object::new();
     entry.insert("blocks", Value::Object(blocks));
@@ -503,7 +510,7 @@ pub fn aa_control(bounds: &Value) -> Result<Control, Refusal> {
         .collect();
     let mut wide = Vec::new();
     for (key, entry, low, high) in &aa {
-        if unbounded.contains(key) || !held_out(entry)? {
+        if is_null(low) || is_null(high) || !held_out(entry)? {
             continue;
         }
         let tolerance = index(entry, "bound entry", "tolerance")?;
