@@ -6,6 +6,7 @@ mod device;
 mod device_tests;
 mod inputs;
 mod inputs_tests;
+mod json;
 mod measure;
 mod measure_steps_tests;
 mod measure_tests;

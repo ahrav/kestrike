@@ -1,9 +1,9 @@
 //! What `measure` is given: the `KESTRIKE_CELL_*` variables and the keys of the workload file this crate reads.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
-use serde::Deserialize;
-
+use super::json::{self, Field, Value};
 use super::ops::Class;
 use super::owner::Shape;
 use super::phases::Plan;
@@ -131,114 +131,178 @@ impl Inputs {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Sizes {
+const CLASSES_MAX: usize = 64;
+const POPULATION_MAX: u64 = 1 << 32;
+const CONCURRENCY_MAX: u32 = 1024;
+const RATE_MAX: u64 = 1_000_000;
+const DURATION_MAX_S: u64 = 86_400;
+const SEED_LIMIT: u64 = 1 << 24;
+const SHARE_DIGITS_MAX: usize = 9;
+const KIND_MAX_BYTES: usize = 32;
+const WEIGHT_SUM_MAX: u64 = 1 << 32;
+const VOLUME_GIB_LIMIT: u64 = 1 << 20;
+
+#[derive(Debug)]
+pub(crate) struct Workload {
+    pub(crate) kind: String,
+    pub(crate) seeds: Vec<u64>,
     object_bytes: Vec<u64>,
     metadata_bytes: Vec<u64>,
-    weights: Vec<u64>,
-    #[serde(rename = "large_object_bytes")]
-    _large_object_bytes: u64,
     volume_gib: u64,
     population_objects: u64,
-    #[serde(rename = "keys")]
-    _keys: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Rates {
     concurrency: u32,
     requests_per_second: u64,
-    #[serde(rename = "miss_share")]
-    _miss_share: serde_json::Number,
-    #[serde(rename = "raw_flush")]
-    _raw_flush: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Durations {
     steady_s: u64,
     saturation_s: u64,
     restart_span_s: u64,
     refill_cap_s: u64,
 }
 
-/// The keys of a workload file this crate reads; an unknown or repeated key is refused, and the sealed generator holds the file's whole rule.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Workload {
-    pub(crate) kind: String,
-    #[serde(rename = "inputs")]
-    _inputs: Vec<serde_json::Value>,
-    sizes: Sizes,
-    rates: Rates,
-    durations: Durations,
-    pub(crate) seeds: Vec<u64>,
+fn integers(field: &Field<'_>, low: u64) -> Result<Vec<u64>, String> {
+    let items = field.items()?;
+    (items.iter().map(|item| item.integer(low, u64::MAX))).collect()
 }
 
 impl Workload {
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
-        let workload: Self = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-        let (sizes, rates, spans) = (&workload.sizes, &workload.rates, &workload.durations);
-        let classes = sizes.object_bytes.len();
-        let spans = [
-            spans.steady_s,
-            spans.saturation_s,
-            spans.restart_span_s,
-            spans.refill_cap_s,
-        ];
-        let checks = [
-            ("sizes", (1..=64).contains(&classes)),
-            (
-                "sizes.metadata_bytes",
-                sizes.metadata_bytes.len() == classes,
-            ),
-            ("sizes.weights", sizes.weights.len() == classes),
-            (
-                "sizes.object_bytes",
-                sizes.object_bytes.iter().all(|&bytes| bytes > 0),
-            ),
-            (
-                "sizes.metadata_bytes",
-                (sizes.object_bytes.iter().zip(&sizes.metadata_bytes)).all(|(&body, &metadata)| {
-                    body.checked_add(metadata)
-                        .is_some_and(|record| record <= MAX_RECORD)
-                }),
-            ),
-            ("sizes.volume_gib", (1..1 << 20).contains(&sizes.volume_gib)),
-            (
-                "sizes.population_objects",
-                (1..=1 << 32).contains(&sizes.population_objects),
-            ),
-            ("rates.concurrency", (1..=1024).contains(&rates.concurrency)),
-            (
-                "rates.requests_per_second",
-                (1..=1_000_000).contains(&rates.requests_per_second),
-            ),
-            (
-                "durations",
-                spans.iter().all(|span| (1..=86_400).contains(span)),
-            ),
-            ("seeds", !workload.seeds.is_empty()),
-        ];
-        match checks.iter().find(|(_, holds)| !holds) {
-            Some((key, _)) => Err(format!("{key} is out of its range")),
-            None => Ok(workload),
+        let root = json::parse(bytes)?;
+        let [kind, inputs, sizes, rates, durations, seeds] = Field::root(&root).members([
+            "kind",
+            "inputs",
+            "sizes",
+            "rates",
+            "durations",
+            "seeds",
+        ])?;
+        let named = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+        let kind_text = kind.text()?;
+        if !(1..=KIND_MAX_BYTES).contains(&kind_text.len()) || !kind_text.bytes().all(named) {
+            return Err(
+                kind.refuse("is not 1 to 32 bytes of lower-case ASCII letters, digits and hyphens")
+            );
         }
+        let mut paths = HashSet::new();
+        for item in inputs.items()? {
+            let [path, digest] = item.members(["path", "sha256"])?;
+            match path.text()? {
+                "" => return Err(path.refuse("is empty")),
+                text if !paths.insert(text) => return Err(path.refuse("repeats an earlier item")),
+                _ => {}
+            }
+            let hex = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+            let sha256 = digest.text()?;
+            if sha256.len() != 64 || !sha256.bytes().all(hex) {
+                return Err(digest.refuse("is not 64 lowercase hexadecimal digits"));
+            }
+        }
+
+        let [objects, metadata, weights, large, volume, population, keys] = sizes.members([
+            "object_bytes",
+            "metadata_bytes",
+            "weights",
+            "large_object_bytes",
+            "volume_gib",
+            "population_objects",
+            "keys",
+        ])?;
+        let object_bytes = integers(&objects, 1)?;
+        if !(1..=CLASSES_MAX).contains(&object_bytes.len()) {
+            return Err(objects.refuse("is not 1 to 64 items, one per class"));
+        }
+        let per_class = |field: &Field<'_>| {
+            let values = integers(field, 0)?;
+            match values.len() == object_bytes.len() {
+                true => Ok(values),
+                false => Err(field.refuse("differs in length from sizes.object_bytes")),
+            }
+        };
+        let metadata_bytes = per_class(&metadata)?;
+        let sum: u128 = (per_class(&weights)?.iter())
+            .map(|&weight| u128::from(weight))
+            .sum();
+        if sum == 0 || sum > u128::from(WEIGHT_SUM_MAX) {
+            return Err(weights.refuse("do not sum to a value from 1 to 4294967296"));
+        }
+        if !object_bytes.contains(&large.integer(1, u64::MAX)?) {
+            return Err(large.refuse("is none of sizes.object_bytes"));
+        }
+        let volume_gib = volume.integer(1, VOLUME_GIB_LIMIT - 1)?;
+        let population_objects = population.integer(1, POPULATION_MAX)?;
+        if keys.text()? != "uniform" {
+            return Err(keys.refuse("names a distribution other than uniform"));
+        }
+
+        let [concurrency, rate, miss_share, raw_flush] = rates.members([
+            "concurrency",
+            "requests_per_second",
+            "miss_share",
+            "raw_flush",
+        ])?;
+        let concurrency_read = concurrency.integer(1, u64::from(CONCURRENCY_MAX))?;
+        let requests_per_second = rate.integer(1, RATE_MAX)?;
+        let digits = match miss_share.value() {
+            Value::Integer(0) => Some(""),
+            Value::Decimal(token) => token.strip_prefix("0."),
+            _ => None,
+        };
+        let share = |digits: &str| {
+            digits.len() <= SHARE_DIGITS_MAX && digits.bytes().all(|byte| byte.is_ascii_digit())
+        };
+        if !digits.is_some_and(share) {
+            return Err(miss_share.refuse("is not a decimal from 0 to below 1 in 0 to 9 digits"));
+        }
+        raw_flush.boolean()?;
+
+        let [steady, saturation, restart_span, refill_cap] =
+            durations.members(["steady_s", "saturation_s", "restart_span_s", "refill_cap_s"])?;
+        let steady_s = steady.integer(1, DURATION_MAX_S)?;
+        let saturation_s = saturation.integer(1, DURATION_MAX_S)?;
+        let restart_span_s = restart_span.integer(1, DURATION_MAX_S)?;
+        let refill_cap_s = refill_cap.integer(1, DURATION_MAX_S)?;
+
+        let mut read_seeds: Vec<u64> = Vec::new();
+        for item in seeds.items()? {
+            let seed = item.integer(0, SEED_LIMIT - 1)?;
+            if read_seeds.contains(&seed) {
+                return Err(item.refuse("repeats an earlier item"));
+            }
+            read_seeds.push(seed);
+        }
+        if read_seeds.is_empty() {
+            return Err(seeds.refuse("is empty"));
+        }
+
+        let record = |(&body, &metadata): (&u64, &u64)| {
+            (body.checked_add(metadata)).is_some_and(|record| record <= MAX_RECORD)
+        };
+        if !object_bytes.iter().zip(&metadata_bytes).all(record) {
+            return Err(metadata.refuse("with its class's object_bytes is above 1073741824"));
+        }
+        Ok(Self {
+            kind: kind_text.to_owned(),
+            seeds: read_seeds,
+            object_bytes,
+            metadata_bytes,
+            volume_gib,
+            population_objects,
+            concurrency: u32::try_from(concurrency_read).unwrap_or(CONCURRENCY_MAX),
+            requests_per_second,
+            steady_s,
+            saturation_s,
+            restart_span_s,
+            refill_cap_s,
+        })
     }
 
     pub(crate) fn volume_bytes(&self) -> u64 {
-        self.sizes.volume_gib << 30
+        self.volume_gib << 30
     }
 
     /// The plan of a run: a key for each object of the population and for each row of the open section, which bounds that section's misses.
     pub(crate) fn plan(&self, run: &str, bytes: u64, limit_us: u64) -> Option<Plan> {
-        let (sizes, spans) = (&self.sizes, &self.durations);
-        let rows = (self.rates.requests_per_second)
-            .checked_mul(spans.steady_s.max(spans.restart_span_s))?;
-        let classes = (sizes.metadata_bytes.iter().zip(&sizes.object_bytes))
+        let rows =
+            (self.requests_per_second).checked_mul(self.steady_s.max(self.restart_span_s))?;
+        let classes = (self.metadata_bytes.iter().zip(&self.object_bytes))
             .map(|(&metadata, &body)| {
                 Some(Class {
                     metadata: usize::try_from(metadata).ok()?,
@@ -249,17 +313,17 @@ impl Workload {
         Some(Plan {
             shape: Shape {
                 bytes,
-                keys: sizes.population_objects.checked_add(rows)?,
+                keys: self.population_objects.checked_add(rows)?,
                 classes,
-                concurrency: self.rates.concurrency,
+                concurrency: self.concurrency,
             },
             run: run.to_owned(),
-            population: sizes.population_objects,
-            rate: self.rates.requests_per_second,
-            steady_s: spans.steady_s,
-            saturation_s: spans.saturation_s,
-            restart_span_s: spans.restart_span_s,
-            refill_cap_s: spans.refill_cap_s,
+            population: self.population_objects,
+            rate: self.requests_per_second,
+            steady_s: self.steady_s,
+            saturation_s: self.saturation_s,
+            restart_span_s: self.restart_span_s,
+            refill_cap_s: self.refill_cap_s,
             limit_us,
             samples_limit: super::samples::FILE_LIMIT,
         })
