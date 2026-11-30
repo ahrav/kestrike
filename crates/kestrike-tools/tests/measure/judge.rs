@@ -1,7 +1,5 @@
-#[cfg(target_os = "linux")]
 use std::fs;
 use std::path::Path;
-#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -54,10 +52,8 @@ fn stderr(run: &Output) -> String {
     String::from_utf8_lossy(&run.stderr).into_owned()
 }
 
-#[cfg(target_os = "linux")]
 struct Scratch(PathBuf);
 
-#[cfg(target_os = "linux")]
 impl Scratch {
     fn new() -> Scratch {
         Scratch(super::scratch())
@@ -75,7 +71,6 @@ impl Scratch {
     }
 }
 
-#[cfg(target_os = "linux")]
 impl Drop for Scratch {
     fn drop(&mut self) {
         let removed = fs::read_dir(&self.0).and_then(|entries| {
@@ -132,7 +127,7 @@ fn two_runs_on_the_golden_samples_file_print_the_golden_measure_lines() {
     assert!(line("origin-load").ends_with(&load), "{lines}");
     let text = stderr(&first);
     let steady_hits = counted(phase(&samples, PhaseName::Steady), Op::Get, Outcome::Hit);
-    let ranked = format!("hit-latency-p50: {steady_hits} rows give no lower order rank");
+    let ranked = format!("hit-latency-p50: {steady_hits} rows give no lower or upper order rank");
     assert!(text.contains(&ranked), "{text}");
     let refill = phase(&samples, PhaseName::Refill);
     let mut keys: Vec<u64> = refill
@@ -156,7 +151,6 @@ fn two_runs_on_the_golden_samples_file_print_the_golden_measure_lines() {
     assert!(text.contains(&faults), "{text}");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
     let scratch = Scratch::new();
@@ -180,7 +174,6 @@ fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
     assert!(run.stdout.is_empty());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_refused_input_exits_1_with_no_line() {
     let scratch = Scratch::new();
@@ -330,7 +323,6 @@ fn samples_to_a_pipe_with_no_reader_exits_3() {
     assert!(stderr(&run).contains("not written whole"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_fifo_at_the_samples_path_is_refused_with_no_open_of_it() {
     use std::sync::mpsc::{self, RecvTimeoutError};
@@ -357,7 +349,9 @@ fn a_fifo_at_the_samples_path_is_refused_with_no_open_of_it() {
     let reader =
         std::os::unix::fs::OpenOptionsExt::custom_flags(reader.read(true), libc::O_NONBLOCK)
             .open(&fifo);
-    writer.join().expect("the writer ends");
+    if reader.is_ok() {
+        writer.join().expect("the writer ends");
+    }
     drop(reader);
     assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
     assert!(run.stdout.is_empty());

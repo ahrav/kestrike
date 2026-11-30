@@ -77,12 +77,10 @@ impl Verdict {
             .collect()
     }
 
-    /// `select` keeps the lines the targets name and notes each measure they leave out. It returns
-    /// `Err(Refusal::Kind)` when the targets name a kind other than the judged workload's, an
-    /// empty list included.
+    /// `select` keeps the lines the targets name and notes each measure they leave out.
     pub fn select(mut self, targets: &Targets) -> Result<Verdict, Refusal> {
         if targets.kind() != self.kind {
-            return Err(Refusal::Kind);
+            return Err(Refusal::TargetsKind);
         }
         let id = |name: &str| format!("{}.{name}", self.kind);
         self.lines.retain(|line| targets.holds(&id(line.name)));
@@ -105,6 +103,7 @@ impl Verdict {
 pub enum Refusal {
     Digest,
     Kind,
+    TargetsKind,
     Seed,
     Absent(PhaseName),
     Rows { measure: &'static str, count: usize },
@@ -115,6 +114,7 @@ impl fmt::Display for Refusal {
         match self {
             Refusal::Digest => write!(f, "the samples file names another workload file's digest"),
             Refusal::Kind => write!(f, "the samples file names another kind"),
+            Refusal::TargetsKind => write!(f, "the targets file names another kind"),
             Refusal::Seed => write!(f, "the samples file's seed is none of the workload's seeds"),
             Refusal::Absent(name) => write!(f, "the samples file lacks the phase {}", name.word()),
             Refusal::Rows { measure, count } => {
@@ -277,8 +277,12 @@ impl Tally {
         let ranks = bounds::ranks(n, q);
         let (low, high) = match (ranks.low(), ranks.high()) {
             (Some(low), Some(high)) => (low, high),
-            (low, _) => {
-                let side = if low.is_none() { "lower" } else { "upper" };
+            (low, high) => {
+                let side = match (low, high) {
+                    (None, None) => "lower or upper",
+                    (None, _) => "lower",
+                    _ => "upper",
+                };
                 self.notes.push(format!(
                     "{name}: {n} rows give no {side} order rank at 95 percent"
                 ));
@@ -373,7 +377,7 @@ impl Tally {
                 span_s * MICROS
             }
         };
-        let inside = restart.rows().iter().filter(|row| within(row)).count();
+        let inside = restart.rows().iter().any(within);
         let load = fetched as u128;
         let name = "first-recovered-hit";
         self.lines.push(Line::clamped(
@@ -383,7 +387,7 @@ impl Tally {
             value,
             value,
         ));
-        if inside == 0 {
+        if !inside {
             let rows = restart.rows().len();
             self.notes.push(format!(
                 "origin-load: phase restart holds no row inside the span ({rows} rows in the phase)"

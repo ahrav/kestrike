@@ -1,0 +1,30 @@
+use std::path::Path;
+
+use super::{open_on, supported, target};
+
+#[test]
+fn the_target_is_64_bit_linux_on_x86_64_or_aarch64() {
+    assert!(target("linux", "x86_64", 64) && target("linux", "aarch64", 64));
+    for (os, arch, bits) in [
+        ("linux", "x86_64", 32),
+        ("linux", "aarch64", 32),
+        ("linux", "riscv64", 64),
+        ("macos", "aarch64", 64),
+    ] {
+        assert!(!target(os, arch, bits), "{os} {arch} {bits}");
+    }
+    assert_eq!(
+        supported(std::env::consts::OS, std::env::consts::ARCH),
+        target(std::env::consts::OS, std::env::consts::ARCH, usize::BITS)
+    );
+}
+
+#[test]
+fn the_open_refuses_another_target_before_it_opens_the_path() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    for (os, arch) in [("macos", "aarch64"), ("linux", "riscv64")] {
+        let refused = open_on(&path, os, arch).expect_err("another target is refused");
+        assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported);
+    }
+    assert!(open_on(&path, "linux", "aarch64").is_ok());
+}

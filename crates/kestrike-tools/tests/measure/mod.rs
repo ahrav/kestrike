@@ -399,7 +399,7 @@ fn the_root_refuses_a_target_other_than_linux_on_x86_64_and_aarch64_ahead_of_its
     ] {
         assert_eq!(supported(os, arch), admitted, "{os} on {arch}");
     }
-    let target = Err("the tool runs on Linux for x86-64 and aarch64 alone".to_owned());
+    let target = Err("the tool runs on 64-bit Linux for x86-64 and aarch64 alone".to_owned());
     let none: [OsString; 0] = [];
     assert_eq!(admit("macos", "aarch64", &none, arguments), target);
     assert_eq!(admit("linux", "riscv64", &none, arguments), target);
