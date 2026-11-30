@@ -194,7 +194,7 @@ fn every_row_returns_its_recorded_defects_or_a_fault_where_the_script_raised() {
             _ => panic!("{row:?} gives {result:?}"),
         }
     }
-    assert_eq!((returned, raised), (154, 62));
+    assert_eq!((returned, raised), (165, 63));
 }
 
 #[test]
@@ -596,6 +596,23 @@ fn the_limit_sums_deadline_poll_observer_and_grace_in_that_order() {
         alone("killed", &edits("killed", "0.1", "5.350000000000001")),
         format!("{K} records no duration within its 0.1 s deadline: 5.350000000000001")
     );
+    for (deadline, grace, seconds, above) in [
+        ("1", "1.1", "7.15", "7.150000000000001"),
+        ("3", "0.1", "8.15", "8.150000000000002"),
+    ] {
+        let edits = |seconds: &str| {
+            format!(
+                r#"[[["role", "cases", 0, "deadline"], {deadline}],
+                    [["role", "cases", 0, "grace"], {grace}],
+                    [["section", "cases", 0, "seconds"], {seconds}]]"#
+            )
+        };
+        assert_eq!(defects("killed", &edits(seconds)), Vec::<String>::new());
+        assert_eq!(
+            alone("killed", &edits(above)),
+            format!("{K} records no duration within its {deadline} s deadline: {above}")
+        );
+    }
 }
 
 /// An integer `seconds` meets the limit by exact value: 2**53 + 5 rounds to the limit 2**53 + 4 as a
@@ -641,6 +658,14 @@ fn the_summary_is_read_behind_the_exit_and_the_count() {
     assert_eq!(
         fault("pair", r#"[[["section", "cases", 0, "summary"], [5]]]"#),
         "the recorded `summary` item: an integer stands where a string is read"
+    );
+    assert_eq!(
+        alone(
+            "killed",
+            r#"[[["section", "cases", 0, "exit"], 0], [["section", "cases", 0, "executed"], 1],
+                [["section", "cases", 0, "summary"], [5]]]"#
+        ),
+        format!("{K} was not killed at its declared point; exit 0")
     );
 }
 
@@ -879,6 +904,11 @@ fn a_passing_summary_is_one_text_of_one_passing_line_counting_the_expected_tests
     entry.insert("summary", run(&line));
     let case = object(&value(r#"{"expected": 1}"#)).clone();
     assert_eq!(passing_summary(&entry, &case), Ok(false));
+    let failed = line.replace("ok. 1 passed; 0 failed", "FAILED. 0 passed; 1 failed");
+    for text in [failed, format!("{line}{line}")] {
+        entry.insert("summary", Value::Array(vec![run(&text)]));
+        assert_eq!(passing_summary(&entry, &Object::new()), Ok(false), "{text}");
+    }
 }
 
 /// The parse refuses a text that holds a lone surrogate, so a passing line beside one is no passing
@@ -945,6 +975,14 @@ fn platforms_that_cannot_be_read_for_the_row_are_a_fault() {
             (
                 r#"[[["platforms"], 5]]"#,
                 "the manifest's `platforms`: an integer",
+            ),
+            (
+                r#"[[["platforms"], true]]"#,
+                "the manifest's `platforms`: a boolean",
+            ),
+            (
+                r#"[[["platforms"], 1.5]]"#,
+                "the manifest's `platforms`: a float",
             ),
             (
                 r#"[[["platforms"], null]]"#,
@@ -1018,6 +1056,14 @@ fn recorded_cases_that_cannot_be_read_are_a_fault() {
             (
                 r#"[[["section", "cases"], 5]]"#,
                 "the receipt's `cases`: an integer",
+            ),
+            (
+                r#"[[["section", "cases"], true]]"#,
+                "the receipt's `cases`: a boolean",
+            ),
+            (
+                r#"[[["section", "cases", 0, "inputs"], 5]]"#,
+                "a recorded case's `inputs`: an integer",
             ),
             (
                 r#"[[["section", "cases"], null]]"#,
