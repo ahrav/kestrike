@@ -908,3 +908,29 @@ fn a_command_us_before_the_previous_end_names_the_command_and_not_the_opening() 
         format!("line {}: holds a command_us before its begin_us", OPENS[3])
     );
 }
+
+#[test]
+fn a_line_longer_than_4096_bytes_is_refused_with_its_number_before_it_is_parsed() {
+    let padded = |length: usize| {
+        let head = "[5000310,";
+        let tail = r#"5000310,5001200,"fill",1,1048576,"acked"]"#;
+        format!(
+            "{head}{}{tail}",
+            " ".repeat(length - head.len() - tail.len())
+        )
+    };
+    let at_limit = padded(super::LINE_MAX_BYTES);
+    assert_eq!(at_limit.len(), 4096);
+    let samples =
+        Samples::read(replaced(4, &at_limit).as_bytes()).expect("a line of 4,096 bytes reads");
+    assert_eq!(samples.phases()[0].rows()[1].end_us(), 5_001_200);
+    let past = padded(super::LINE_MAX_BYTES + 1);
+    assert_eq!(refused(&replaced(4, &past)), (4, Problem::LongLine));
+    let broken = format!("[{}", "1,".repeat(3000));
+    assert_eq!(refused(&replaced(4, &broken)), (4, Problem::LongLine));
+    let unended = format!("{GOLDEN}{}", "7".repeat(4097));
+    assert_eq!(
+        refused(&unended),
+        (GOLDEN.lines().count() + 1, Problem::LongLine)
+    );
+}
