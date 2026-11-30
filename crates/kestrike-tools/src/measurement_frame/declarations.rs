@@ -1,0 +1,270 @@
+//! The module parses a Python source in a child process that runs under the time limit of a
+//! `Sources` value.
+
+use std::collections::BTreeSet;
+use std::ffi::{CString, OsStr};
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+use super::child::{Ended, output_within};
+use super::repository::{Sources, lossy};
+use crate::environ::get;
+use crate::hit_gate::Refusal;
+use crate::python::returncode;
+use crate::text::{Text, text};
+
+/// The program that `python_declarations` runs as `<python> -I -B -c PROGRAM`, with the source's
+/// bytes on standard input.
+///
+/// It decodes standard input as UTF-8 and writes one reply as UTF-8 to standard output. The walk
+/// starts with the module, scans each body in source order and visits pending classes newest first;
+/// for each function, asynchronous function and class directly in a visited body it writes the line
+/// `def <name>` or `class <name>` behind the first line `declared`. If `ast.parse` raises
+/// `SyntaxError` or `ValueError`, the program writes `refused` and then the exception's text. It
+/// exits 0 after either reply. A source that starts with U+FEFF keeps that code point in the decoded
+/// text, so `ast.parse` refuses it.
+const PROGRAM: &str = r#"import ast, sys
+source = sys.stdin.buffer.read().decode('utf-8')
+try:
+    pending = [ast.parse(source)]
+except (SyntaxError, ValueError) as error:
+    reply = f'refused\n{error}\n'
+else:
+    found = []
+    while pending:
+        for node in pending.pop().body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                found.append(f'def {node.name}\n')
+            elif isinstance(node, ast.ClassDef):
+                found.append(f'class {node.name}\n')
+                pending.append(node)
+    reply = 'declared\n' + ''.join(found)
+sys.stdout.buffer.write(reply.encode('utf-8'))
+"#;
+
+const ARGS: [&str; 4] = ["-I", "-B", "-c", PROGRAM];
+
+/// Python 3.11 and later take the interpreter's location from these variables under `-I` as well,
+/// and look for a virtual environment's configuration beside it.
+const LAUNCHERS: [&str; 2] = ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"];
+
+/// `python_declarations` returns the distinct declaration texts for functions, asynchronous functions
+/// and classes directly in the module's body of `content` or in the body of a class found that way:
+/// `def <name>` for a function of either kind and `class <name>` for a class. It starts the Python
+/// command of `sources` by the path `located` gives, in the build directory, with the environment and
+/// the time limit of `sources`. The limit counts from the spawn's return over the write of the input,
+/// the end of both output streams and the child's exit; the wait for the child after its kill at the
+/// limit has no bound.
+///
+/// The call trusts the interpreter it starts. `-I` ignores `PYTHONPATH`, `PYTHONHOME` and
+/// `PYTHONWARNINGS`; the interpreter's installation, its standard library and its site initialization
+/// run as installed.
+///
+/// The call must be the child's only waiter until the child is reaped. Until the call returns, the
+/// caller keeps SIGCHLD at its default disposition or at a handler without `SA_NOCLDWAIT`, and keeps
+/// SIGPIPE ignored, as Rust's runtime sets it before `main`, so that a child that closes its input
+/// early ends the write of the input.
+///
+/// # Errors
+///
+/// For a `refused` header, `python_declarations` returns [`Refusal::refused`] with
+/// `does not parse as Python: <message>`. `<message>` contains the text after the header's line,
+/// excluding the final line feed. The function returns [`Refusal::fault`] before any start where the
+/// environment of `sources` sets `PYTHONEXECUTABLE` or `__PYVENV_LAUNCHER__` to a value that is not
+/// empty, and where `located` finds no command. For a command named without a slash, a relative
+/// build directory beside a relative or empty entry of the `PATH` is such a fault, and so is a
+/// directory of the file found that does not resolve; the child starts by that directory's resolved
+/// path and the file's own name. A regular file whose access probe fails with an error other than a
+/// denial or a failed lookup remains the candidate. The launch attempt reports any execution error.
+/// `python_declarations` returns a fault for a child that did not start, passed the limit or exited
+/// unsuccessfully; for SIGCHLD ignored or carrying `SA_NOCLDWAIT` at the start; for a failed poll,
+/// read or write of a pipe, output that cannot be held in memory, a failed kill or a failed wait; and
+/// for a reply that `replied` faults.
+pub fn python_declarations(sources: &Sources, content: &str) -> Result<BTreeSet<Text>, Refusal> {
+    let named = Text::from_os(sources.python());
+    let fault = |tail: Text| Refusal::fault(text!("`", named, "` ", tail));
+    let launcher = LAUNCHERS
+        .into_iter()
+        .find(|name| get(sources.environ(), name).is_some_and(|value| !value.is_empty()));
+    if let Some(launcher) = launcher {
+        return Err(fault(text!("did not run: the environment sets ", launcher)));
+    }
+    let program = located(sources).map_err(|reason| fault(text!("did not run: ", reason)))?;
+    let limit = sources.limit();
+    let started = output_within(
+        program.as_os_str(),
+        &ARGS,
+        sources.build(),
+        sources.environ(),
+        Some(content.as_bytes()),
+        limit,
+    )?;
+    let output = match started {
+        Ended::Exited(output) => output,
+        Ended::Unstarted(error) => return Err(fault(text!("did not run: ", error.to_string()))),
+        Ended::Passed(_) => {
+            return Err(fault(text!(
+                "did not run: timed out after ",
+                limit.as_secs_f64().to_string(),
+                " seconds"
+            )));
+        }
+    };
+    if !output.status.success() {
+        let mut ended = text!("exited ", returncode(output.status));
+        if let Some(last) = lossy(&output.stderr).strip().splitlines().pop() {
+            ended.push_str(": ");
+            ended.push_text(&last);
+        }
+        return Err(fault(ended));
+    }
+    let reply = String::from_utf8(output.stdout).map_err(|error| {
+        fault(text!(
+            "replied with output that is not UTF-8: ",
+            error.utf8_error().to_string()
+        ))
+    })?;
+    replied(&reply, &fault)
+}
+
+/// `located` returns the path the child starts: the Python command of `sources` where it holds a
+/// slash, and otherwise the first file of that name that `executable` accepts in a directory of the
+/// environment's `PATH`, with an empty or relative entry taken under the build directory, where the
+/// child starts. `located` rejects a relative build directory paired with such an entry before
+/// testing any file. For the first match, `located` returns the path from `physical`. The
+/// interpreter places its installation by this path, its `argv[0]`.
+fn located(sources: &Sources) -> Result<PathBuf, Text> {
+    let python = sources.python();
+    if python.as_bytes().contains(&b'/') {
+        return Ok(PathBuf::from(python));
+    }
+    let path = get(sources.environ(), "PATH")
+        .ok_or("a command named without a slash needs a PATH in the environment")?;
+    let build = sources.build();
+    if build.is_relative() && std::env::split_paths(path).any(|entry| entry.is_relative()) {
+        return Err(Text::from(
+            "the build directory is relative, and a relative or empty entry of the PATH in the environment is taken under it",
+        ));
+    }
+    let directory = std::env::split_paths(path)
+        .map(|entry| build.join(entry))
+        .find(|directory| executable(&directory.join(python)))
+        .ok_or(
+            "no directory of the PATH in the environment holds an executable file of that name",
+        )?;
+    physical(&directory, python)
+}
+
+/// `physical` returns `name` under the path `directory` resolves to in the file system, which is
+/// absolute and holds no `..` and no link. `name` stays as given: an interpreter that is a link
+/// places its installation by the link.
+fn physical(directory: &Path, name: &OsStr) -> Result<PathBuf, Text> {
+    match directory.canonicalize() {
+        Ok(resolved) => Ok(resolved.join(name)),
+        Err(error) => Err(text!(
+            "the directory ",
+            Text::from_os(directory.as_os_str()).repr(),
+            " of the file found on the PATH does not resolve: ",
+            error.to_string()
+        )),
+    }
+}
+
+/// `executable` returns true when `path` names a regular file and `admitted` accepts the result of
+/// the probe for execution by this process's effective user and groups, which the kernel checks at
+/// the start.
+fn executable(path: &Path) -> bool {
+    let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    if !path.metadata().is_ok_and(|status| status.is_file()) {
+        return false;
+    }
+    // SAFETY: `name` is a NUL-terminated string that outlives the call, and `faccessat` takes its
+    // other three arguments by value.
+    let probed =
+        unsafe { libc::faccessat(libc::AT_FDCWD, name.as_ptr(), libc::X_OK, libc::AT_EACCESS) };
+    admitted(if probed == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    })
+}
+
+/// `admitted` holds where the probe of a regular file succeeded, and where it failed with an error
+/// other than a denial (`EACCES`) and a failed lookup (`ENOENT`, `ENOTDIR`, `ELOOP`,
+/// `ENAMETOOLONG`). Such an error, `EPERM` or `ENOSYS` from a host that refuses the probe itself,
+/// leaves execute permission unknown. The file remains a candidate, and the start attempt reports
+/// any execution error.
+fn admitted(probe: io::Result<()>) -> bool {
+    match probe {
+        Ok(()) => true,
+        Err(error) => !matches!(
+            error.raw_os_error(),
+            Some(libc::EACCES | libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::ENAMETOOLONG)
+        ),
+    }
+}
+
+/// `replied` reads the reply of the child: `declared` and one row for each declaration, or `refused`
+/// and the parser's message, each line ending with a line feed. Every other form is a fault.
+fn replied(reply: &str, fault: &dyn Fn(Text) -> Refusal) -> Result<BTreeSet<Text>, Refusal> {
+    let Some(body) = reply.strip_suffix('\n') else {
+        return Err(fault(Text::from("replied with no final line feed")));
+    };
+    let (first, rest) = match body.split_once('\n') {
+        Some((first, rest)) => (first, Some(rest)),
+        None => (body, None),
+    };
+    match (first, rest) {
+        ("declared", None) => Ok(BTreeSet::new()),
+        ("declared", Some(rows)) => rows
+            .split('\n')
+            .map(|row| {
+                if declares(row) {
+                    Ok(Text::from(row))
+                } else {
+                    Err(fault(text!(
+                        "replied the row ",
+                        Text::from(row).repr(),
+                        ", which names no def or class"
+                    )))
+                }
+            })
+            .collect(),
+        ("refused", Some(message)) => Err(Refusal::refused(text!(
+            "does not parse as Python: ",
+            message
+        ))),
+        ("refused", None) => Err(fault(Text::from("replied refused with no message"))),
+        (other, _) => Err(fault(text!(
+            "replied ",
+            Text::from(other).repr(),
+            ", which is neither declared nor refused"
+        ))),
+    }
+}
+
+/// `declares` holds for `def <name>` and `class <name>`, where an ASCII character of the name is a
+/// letter, `_` or, past the first, a digit, and any other character is neither whitespace nor a
+/// control. A letter or a number outside ASCII passes whatever Unicode release the interpreter holds.
+fn declares(row: &str) -> bool {
+    row.strip_prefix("def ")
+        .or_else(|| row.strip_prefix("class "))
+        .is_some_and(|name| {
+            name.chars().enumerate().all(|(at, letter)| {
+                if letter.is_ascii() {
+                    letter == '_'
+                        || letter.is_ascii_alphabetic()
+                        || (at > 0 && letter.is_ascii_digit())
+                } else {
+                    !(letter.is_whitespace() || letter.is_control())
+                }
+            }) && !name.is_empty()
+        })
+}
+
+#[cfg(test)]
+#[path = "declarations_tests.rs"]
+mod tests;

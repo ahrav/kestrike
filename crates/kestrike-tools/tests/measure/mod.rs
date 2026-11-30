@@ -642,6 +642,16 @@ fn walked(root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
+fn walked_name(package: &Path, path: &Path) -> Result<String, String> {
+    let inside = path
+        .strip_prefix(package)
+        .map_err(|_| format!("{path:?} stands outside the package"))?;
+    let inside = inside
+        .to_str()
+        .ok_or_else(|| format!("{path:?} is no UTF-8 path"))?;
+    Ok(format!("crates/kestrike-tools/{inside}"))
+}
+
 fn sealed_text(top: &Path, path: &str) -> String {
     let full = top.join(path);
     unlinked(&full, false).unwrap_or_else(|reason| panic!("{reason}"));
@@ -1121,11 +1131,7 @@ fn no_source_file_outside_the_sealed_set_holds_an_impl_of_a_sealed_type() {
     assert!(types.iter().any(|name| name == "Workload"), "{types:?}");
     let mut files = 0;
     for path in walked(&package().join("src")).unwrap_or_else(|reason| panic!("{reason}")) {
-        let inside = path.strip_prefix(package()).expect("a path of the package");
-        let inside = inside
-            .to_str()
-            .unwrap_or_else(|| panic!("{path:?} is no UTF-8 path"));
-        let name = format!("crates/kestrike-tools/{inside}");
+        let name = walked_name(&package(), &path).unwrap_or_else(|reason| panic!("{reason}"));
         if !name.ends_with(".rs") || sealed.contains(&name) {
             continue;
         }
@@ -1343,4 +1349,19 @@ fn a_type_nested_past_the_bound_is_refused_and_the_scan_returns() {
         scanned,
         Err("line 1: a type nests deeper than 64 groups".to_owned())
     );
+}
+
+#[test]
+fn a_walked_name_is_the_whole_utf_8_path_and_another_path_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let package = package();
+    let named = walked_name(&package, &package.join("src/measure/tape.rs"));
+    assert_eq!(
+        named,
+        Ok("crates/kestrike-tools/src/measure/tape.rs".to_owned())
+    );
+    let raw = std::ffi::OsStr::from_bytes(b"src/measure/t\xffpe.rs");
+    let refused = walked_name(&package, &package.join(raw)).expect_err("not UTF-8");
+    assert!(refused.ends_with("is no UTF-8 path"), "{refused}");
+    assert!(walked_name(&package, Path::new("/elsewhere/x.rs")).is_err());
 }
