@@ -30,6 +30,7 @@ use crate::storage::{
 
 const DELTA: u64 = 1_000;
 const PERIOD: u64 = 100;
+const DEADLINE: u64 = 50;
 const STEP: u64 = 10;
 const OFFSET: u64 = 10 * DELTA;
 
@@ -147,7 +148,7 @@ fn tenure<'a>(
     }
     let (disk, control) = device_with(7, BUFFER);
     control.state_single_reach(own());
-    let bounds = Bounds::new(8, 1, DELTA, PERIOD, PERIOD, 0).expect("bounds");
+    let bounds = Bounds::new(8, 1, DELTA, DEADLINE, PERIOD, 0).expect("bounds");
     let serving = OwnerClock {
         strategy: Strategy::Honest {
             offset_us: OFFSET,
@@ -261,7 +262,7 @@ fn an_outage_from_the_crossing_holds_the_bring_up_until_a_naming_read_opens_the_
     let mut renewal = Renewal::new(&mut client);
     started!(world, owner, control, gate);
     inline(|| {
-        while world.now() < outage {
+        while world.now() + STEP < outage {
             let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
             assert_eq!(rising, Rising::Initializing, "at {}", world.now());
         }
@@ -278,11 +279,15 @@ fn an_outage_from_the_crossing_holds_the_bring_up_until_a_naming_read_opens_the_
         );
         let reads = world.timed.reads.borrow().clone();
         assert!(reads.iter().all(|(_, answered)| !answered), "{reads:?}");
-        assert!(reads.len() as u64 >= outage / PERIOD - 2, "{reads:?}");
+        let count = reads.len() as u64;
+        assert!(
+            (outage / (PERIOD + STEP) - 1..=outage / PERIOD + 1).contains(&count),
+            "{reads:?}"
+        );
         for pair in reads.windows(2) {
             assert!(
-                pair[1].0 - pair[0].0 >= PERIOD,
-                "a retry is the next periodic read: {reads:?}"
+                (PERIOD..=PERIOD + STEP).contains(&(pair[1].0 - pair[0].0)),
+                "a retry is the first turn at the next period: {reads:?}"
             );
         }
         while world
