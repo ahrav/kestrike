@@ -5262,6 +5262,20 @@ fn a_module_file_the_two_readings_lex_apart_is_refused_where_it_is_read_live() {
     let refused = loads(&top(), STORAGE, child, apart, true);
     assert_eq!(messages(&refused.refusals), [sentence.as_str()]);
     assert!(refused.bare.is_empty());
+    let dropped = "#!/*\nmod steps;\n";
+    let at_two = sentence.replace(":1: ", ":2: ");
+    let refused = loads(&top(), STORAGE, child, dropped, true);
+    assert_eq!(messages(&refused.refusals), [at_two.as_str()]);
+    assert!(refused.bare.is_empty());
+    let full = loads(&top(), STORAGE, child, dropped, false);
+    assert_eq!(full.refusals, vec![]);
+    assert_eq!(
+        full.bare.iter().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "crates/kestrike/src/storage/steps.rs",
+            "crates/kestrike/src/storage/steps/mod.rs"
+        ]
+    );
     for (source, live) in [(apart, false), (alike, true), (alike, false)] {
         let read = loads(&top(), STORAGE, child, source, live);
         assert_eq!(read.refusals, vec![], "{source:?} live {live}");
@@ -5473,13 +5487,6 @@ fn the_classification_reads_each_declaration_the_lexer_yields() {
         (
             "a space behind `mod`",
             "mod steps;\n".to_owned(),
-            steps.clone(),
-            vec![],
-            vec![],
-        ),
-        (
-            "a dropped first line that opens a comment",
-            "#!/*\nmod steps;\n".to_owned(),
             steps.clone(),
             vec![],
             vec![],
