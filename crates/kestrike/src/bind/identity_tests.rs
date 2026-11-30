@@ -2306,8 +2306,12 @@ fn a_ring_pass_beside_exiting_threads_completes() {
             scope.spawn(|| {
                 while !stop.load(Ordering::Relaxed) {
                     std::thread::scope(|short| {
-                        for _ in 0..8 {
-                            short.spawn(|| drop(fs::File::open("/proc/self/stat")));
+                        let short: Vec<_> = (0..8)
+                            .map(|_| short.spawn(|| drop(fs::File::open("/proc/self/stat"))))
+                            .collect();
+                        // Joining waits for every worker in the batch to finish exiting before the next batch starts.
+                        for thread in short {
+                            thread.join().unwrap();
                         }
                     });
                 }
