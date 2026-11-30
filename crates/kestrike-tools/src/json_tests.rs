@@ -2,10 +2,12 @@
 //! the input holds. The reader and [`Integer`] hold an integer of at most 4,300 digits, the length up to which
 //! Python converts an integer to and from text by default; a longer integer token is refused.
 
+use std::time::Duration;
+
 use crate::json::{
-    Integer, MAX_DEPTH, MAX_INTEGER_DIGITS, Text, UniqueError, Value, dump, indented,
-    indented_in_order, indented_unescaped, line, line_sorted, parse, parse_members, parse_unique,
-    text, text_sorted,
+    INDEXED, Integer, MAX_DEPTH, MAX_INTEGER_DIGITS, Object, Text, UniqueError, Value, dump,
+    indented, indented_in_order, indented_unescaped, line, line_sorted, parse, parse_members,
+    parse_unique, text, text_sorted,
 };
 
 fn round_trip(text: &str) -> String {
@@ -546,4 +548,638 @@ fn the_unescaped_layout_refuses_a_surrogate_of_a_string_or_a_key() {
         indented_unescaped(&paired, 1).as_deref(),
         Ok("[\n \"\u{1f600}\"\n]")
     );
+}
+
+/// The stack of a thread that reads or compares a value of [`MAX_DEPTH`] levels: 128 KiB, which a read
+/// or an equality walk with calls on every level of such a value passes under the profile values the
+/// `workspace` lane sets, and which a walk that holds its open containers on the heap stays far below.
+pub(crate) const SMALL_STACK: usize = 128 << 10;
+
+/// The result of `work` on a thread of [`SMALL_STACK`] bytes of stack. The thread carries the calling
+/// thread's name, so the line of a stack overflow names the case.
+pub(crate) fn on_small_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    let name = std::thread::current()
+        .name()
+        .unwrap_or("small stack")
+        .to_owned();
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name(name)
+            .stack_size(SMALL_STACK)
+            .spawn_scoped(scope, work)
+            .expect("the thread starts")
+            .join()
+            .expect("the work returns")
+    })
+}
+
+/// How the levels of a nested text are made: of arrays, of objects, or of the two in turn with an
+/// object outermost.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Shape {
+    Arrays,
+    Objects,
+    Alternating,
+}
+
+pub(crate) const SHAPES: [Shape; 3] = [Shape::Arrays, Shape::Objects, Shape::Alternating];
+
+impl Shape {
+    fn is_object(self, level: usize) -> bool {
+        match self {
+            Self::Arrays => false,
+            Self::Objects => true,
+            Self::Alternating => level.is_multiple_of(2),
+        }
+    }
+}
+
+/// The opening brackets of `depth` levels of `shape`, each object's with its one key `a`.
+fn opened(shape: Shape, depth: usize) -> String {
+    let open = |level| {
+        if shape.is_object(level) {
+            "{\"a\":"
+        } else {
+            "["
+        }
+    };
+    (0..depth).map(open).collect()
+}
+
+/// `inner` inside `depth` levels of `shape`, with no white space.
+pub(crate) fn nested(shape: Shape, depth: usize, inner: &str) -> String {
+    let close = |level| if shape.is_object(level) { '}' } else { ']' };
+    let closed: String = (0..depth).rev().map(close).collect();
+    format!("{}{inner}{closed}", opened(shape, depth))
+}
+
+/// The members of an object in which every second member repeats an earlier key, each as the number of
+/// its key and its value. Member `2n` brings the new key `n`; member `2n + 1` spells again one of the
+/// keys `0..=n`, which a linear congruential sequence picks. A member's value is its own index.
+fn repeating(count: usize) -> Vec<(usize, usize)> {
+    let mut state = 1_u32;
+    let mut member = |at: usize| {
+        if at.is_multiple_of(2) {
+            return (at / 2, at);
+        }
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let picked = usize::try_from(state >> 8).expect("24 bits fit a usize");
+        (picked % (at / 2 + 1), at)
+    };
+    (0..count).map(&mut member).collect()
+}
+
+/// The object of `members`, the key of number `n` spelled `k<n>`, with no white space.
+fn object_text(members: &[(usize, usize)]) -> String {
+    let members: Vec<String> = members
+        .iter()
+        .map(|(key, value)| format!("\"k{key}\":{value}"))
+        .collect();
+    format!("{{{}}}", members.join(","))
+}
+
+/// Asserts that `object` holds the keys `k0`, `k1` and so on in that order, each with its integer of
+/// `values`, and no other member.
+fn assert_keys_in_order(object: &Object, values: &[usize]) {
+    assert_eq!(object.len(), values.len());
+    for (at, (member, value)) in object.iter().zip(values).enumerate() {
+        let expected = (
+            Text::from(format!("k{at}")),
+            Value::Integer(Integer::from(*value)),
+        );
+        assert_eq!(*member, expected, "member {at}");
+    }
+}
+
+/// The CPU time the calling thread has used. It leaves out a wait for a processor and the CPU time of
+/// other threads. Load on the host still raises it for the same work, so a bound on it needs a margin
+/// above the work's cost.
+fn thread_cpu_time() -> Duration {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid, writable `timespec` that outlives the call, and `clock_gettime` writes
+    // only that struct.
+    let failed = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+    assert_eq!(failed, 0, "the thread's CPU clock reads");
+    Duration::new(
+        u64::try_from(now.tv_sec).expect("whole seconds from zero"),
+        u32::try_from(now.tv_nsec).expect("nanoseconds below a second"),
+    )
+}
+
+/// The result of `work` and the CPU time the calling thread spent on it.
+pub(crate) fn with_cpu_time<T>(work: impl FnOnce() -> T) -> (T, Duration) {
+    let before = thread_cpu_time();
+    let result = work();
+    (result, thread_cpu_time() - before)
+}
+
+/// One object of 200,000 distinct keys reads with each key at its place, in less than five seconds of
+/// the reading thread's CPU time. The bound is a guard against a read that searches the members so
+/// far for each key: its work grows with the square of the count and passes the bound many times
+/// over, where a read that finds a key through an index stays far inside it.
+#[test]
+fn an_object_of_200_000_keys_reads_in_the_cpu_time_of_one_lookup_a_member() {
+    let values: Vec<usize> = (0..200_000).collect();
+    let members: Vec<(usize, usize)> = values.iter().map(|&at| (at, at)).collect();
+    let text = object_text(&members);
+    let (read, spent) = with_cpu_time(|| parse(&text));
+    let Ok(Value::Object(object)) = read else {
+        panic!("the object reads");
+    };
+    assert!(spent < Duration::from_secs(5), "the read took {spent:?}");
+    assert_keys_in_order(&object, &values);
+}
+
+/// Among 50,000 members of which every second one repeats an earlier key, each key stands where it
+/// first appears and holds the value of the last member that spells it.
+#[test]
+fn each_key_among_50_000_members_keeps_its_first_place_and_takes_its_last_value() {
+    let members = repeating(50_000);
+    let mut last = vec![0; 25_000];
+    for &(key, value) in &members {
+        last[key] = value;
+    }
+    let Ok(Value::Object(object)) = parse(&object_text(&members)) else {
+        panic!("the object reads");
+    };
+    assert_keys_in_order(&object, &last);
+}
+
+/// On either side of the count of members from which the reader finds a key through its index, a
+/// member that repeats the first, a middle or the last key gives the object that [`Object::insert`]
+/// builds from the same members in order: the key keeps its place and takes the later value, and the
+/// members after the repeat follow.
+#[test]
+fn a_repeat_on_either_side_of_the_index_reads_as_insertions_in_order() {
+    for count in 1..=2 * INDEXED + 1 {
+        for repeated in [0, count / 2, count - 1] {
+            let mut members: Vec<(usize, usize)> = (0..count).map(|at| (at, at)).collect();
+            members.extend([
+                (repeated, count),
+                (count, count + 1),
+                (repeated, count + 2),
+                (count, count + 3),
+            ]);
+            let mut inserted = Object::new();
+            for &(key, value) in &members {
+                inserted.insert(format!("k{key}"), Value::Integer(Integer::from(value)));
+            }
+            assert_eq!(
+                parse(&object_text(&members)),
+                Ok(Value::Object(inserted)),
+                "{count} keys, then k{repeated} again"
+            );
+        }
+    }
+}
+
+/// Past the count of members from which the reader finds a key through its index, a key that holds a
+/// lone surrogate is one key under either spelling of its escape, and the key that spells the escape
+/// in six characters is another: the surrogate keeps its place among the first members and takes its
+/// last value, and the spelled key is appended.
+#[test]
+fn the_index_finds_a_key_by_its_decoded_code_points() {
+    let fillers: Vec<String> = (0..INDEXED - 1)
+        .map(|at| format!("\"k{at}\":{at}"))
+        .collect();
+    let text = format!(
+        r#"{{{},"\ud800":1,"\\ud800":2,"\uD800":3,"\ud800":4}}"#,
+        fillers.join(",")
+    );
+    let integer = |value: usize| Value::Integer(Integer::from(value));
+    let mut expected: Vec<(Text, Value)> = (0..INDEXED - 1)
+        .map(|at| (Text::from(format!("k{at}")), integer(at)))
+        .collect();
+    let lone = Text::from_code_points([0xd800]).expect("a code point");
+    expected.extend([(lone, integer(4)), (Text::from("\\ud800"), integer(2))]);
+    let Ok(Value::Object(object)) = parse(&text) else {
+        panic!("the object reads");
+    };
+    assert_eq!(object.into_members().collect::<Vec<_>>(), expected);
+}
+
+/// `into_members` gives the members a read object holds, owned and in document order: a repeated key
+/// once, at its first place with its last value. A member under a key that holds a lone surrogate is
+/// moved out with its value, and an empty object gives no member.
+#[test]
+fn into_members_moves_each_member_out_in_document_order() {
+    let object = |text: &str| match parse(text) {
+        Ok(Value::Object(object)) => object,
+        other => panic!("{text} reads as an object, not {other:?}"),
+    };
+    let integer = |value: u64| Value::Integer(Integer::from(value));
+    let members: Vec<(Text, Value)> = object(r#"{"b":1,"a":[2],"b":3}"#).into_members().collect();
+    assert_eq!(
+        members,
+        [
+            (Text::from("b"), integer(3)),
+            (Text::from("a"), Value::Array(vec![integer(2)])),
+        ]
+    );
+    let lone = Text::from_code_points([0xd800]).expect("a code point");
+    let moved = object(r#"{"k":1,"\ud800":{"deep":[2]},"z":3}"#)
+        .into_members()
+        .find(|(key, _)| *key == lone)
+        .map(|(_, value)| value);
+    let mut deep = Object::new();
+    deep.insert("deep", Value::Array(vec![integer(2)]));
+    assert_eq!(moved, Some(Value::Object(deep)));
+    assert_eq!(object("{}").into_members().count(), 0);
+}
+
+/// Among 2,000 members of which every second one repeats an earlier key, the object holds the keys in
+/// the order they first appear, each with the value of `VALUES` at its place.
+#[test]
+fn the_object_of_2_000_members_with_repeats_holds_each_key_once_in_order() {
+    #[rustfmt::skip]
+    const VALUES: [usize; 1000] = [
+        1475, 1511, 941, 925, 855, 1851, 1695, 1961, 549, 1241, 497, 145, 195, 1627, 1737, 1595, 845, 965, 1325, 341,
+        1185, 1249, 1051, 1393, 1145, 1279, 1247, 1593, 265, 1353, 675, 923, 1653, 159, 693, 201, 1817, 74, 1271, 185,
+        1177, 603, 931, 1337, 1751, 1427, 235, 1461, 1885, 1329, 1481, 102, 517, 1191, 407, 817, 1921, 114, 1047, 997,
+        121, 1697, 417, 1787, 1747, 1665, 1469, 1151, 967, 737, 140, 147, 1543, 1861, 1157, 445, 1931, 1927, 273, 471,
+        1567, 1165, 1477, 1513, 168, 1423, 839, 1729, 1657, 178, 787, 1105, 467, 919, 1949, 1901, 461, 229, 1963, 1855,
+        1361, 963, 1365, 773, 777, 237, 409, 819, 1345, 629, 757, 613, 224, 1581, 1827, 487, 323, 523, 1735, 238,
+        1069, 375, 244, 246, 1935, 1987, 1875, 1183, 256, 631, 1673, 707, 264, 1535, 465, 1001, 725, 331, 695, 1121,
+        939, 1355, 1933, 981, 288, 1759, 1991, 1895, 1493, 1613, 1061, 302, 1769, 1681, 1699, 469, 837, 1013, 797, 1617,
+        1629, 1755, 1471, 326, 633, 1489, 473, 1799, 1213, 1273, 1507, 1977, 591, 749, 893, 987, 1679, 1031, 356, 1893,
+        385, 1917, 425, 366, 1349, 1771, 387, 1801, 376, 378, 585, 1063, 1203, 386, 767, 735, 1441, 977, 485, 1169,
+        601, 1929, 404, 541, 408, 729, 991, 957, 793, 1865, 420, 1433, 1457, 771, 1449, 511, 717, 434, 723, 665,
+        867, 1611, 1761, 993, 1101, 450, 1341, 1417, 1311, 1373, 460, 1975, 1565, 1739, 1709, 470, 1033, 795, 1141, 1109,
+        1291, 1731, 484, 1923, 1139, 615, 1857, 755, 863, 498, 1005, 1523, 504, 1025, 508, 510, 929, 514, 1129, 1125,
+        520, 1527, 1197, 1925, 887, 530, 1897, 1221, 536, 1969, 1911, 1073, 1237, 953, 1067, 1397, 552, 554, 917, 753,
+        1127, 562, 1389, 697, 568, 761, 1835, 1201, 1717, 578, 1335, 1713, 584, 975, 1293, 1985, 1339, 625, 1899, 598,
+        1447, 1869, 1965, 1579, 1155, 1775, 1263, 1981, 1131, 831, 1003, 1089, 1181, 805, 628, 1551, 1135, 634, 636, 955,
+        640, 1405, 655, 1421, 1753, 650, 727, 1773, 656, 899, 1357, 1103, 664, 763, 1573, 1877, 1259, 1607, 1529, 1999,
+        1549, 1625, 684, 1907, 1321, 690, 692, 694, 1517, 1225, 1245, 945, 704, 1667, 781, 710, 1487, 714, 911, 1533,
+        720, 871, 724, 1833, 1309, 1519, 1035, 734, 736, 813, 740, 743, 744, 1671, 1879, 1781, 752, 1443, 1331, 758,
+        1233, 1783, 803, 766, 1571, 775, 772, 1779, 776, 1323, 780, 782, 1307, 786, 788, 790, 792, 1515, 796, 798,
+        800, 1605, 1623, 806, 1267, 1889, 1555, 814, 816, 818, 1663, 1659, 824, 1187, 1831, 1409, 832, 834, 836, 838,
+        840, 842, 1045, 846, 848, 853, 852, 854, 1381, 858, 1455, 862, 864, 866, 971, 870, 872, 1239, 876, 1795,
+        880, 882, 1741, 886, 1431, 905, 892, 1651, 1009, 898, 1725, 1261, 1021, 906, 1499, 910, 912, 914, 1711, 918,
+        920, 1577, 924, 1903, 1205, 930, 1017, 1723, 1085, 1633, 940, 1849, 1027, 946, 948, 1971, 952, 954, 956, 958,
+        960, 962, 999, 1647, 1147, 970, 1093, 1451, 976, 1207, 980, 1649, 1453, 1997, 1283, 990, 992, 1951, 996, 1655,
+        1039, 1002, 1887, 1006, 1537, 1675, 1012, 1014, 1016, 1018, 1020, 1022, 1024, 1026, 1028, 1030, 1032, 1503, 1867, 1785,
+        1040, 1042, 1044, 1113, 1137, 1495, 1403, 1943, 1635, 1107, 1060, 1062, 1829, 1483, 1068, 1589, 1072, 1074, 1076, 1078,
+        1219, 1082, 1553, 1111, 1088, 1641, 1621, 1094, 1096, 1098, 1277, 1117, 1757, 1106, 1108, 1110, 1112, 1114, 1116, 1189,
+        1120, 1485, 1124, 1913, 1128, 1130, 1132, 1134, 1136, 1363, 1140, 1843, 1841, 1315, 1148, 1150, 1152, 1685, 1255, 1158,
+        1160, 1547, 1164, 1166, 1231, 1937, 1881, 1174, 1343, 1351, 1180, 1182, 1184, 1847, 1253, 1979, 1637, 1419, 1215, 1691,
+        1995, 1333, 1204, 1206, 1909, 1825, 1212, 1689, 1216, 1557, 1701, 1222, 1224, 1226, 1228, 1230, 1473, 1234, 1236, 1377,
+        1383, 1993, 1467, 1407, 1791, 1609, 1252, 1859, 1256, 1258, 1260, 1262, 1839, 1289, 1268, 1603, 1272, 1601, 1276, 1957,
+        1280, 1327, 1284, 1947, 1583, 1290, 1292, 1294, 1531, 1298, 1300, 1777, 1703, 1306, 1308, 1915, 1411, 1314, 1749, 1318,
+        1320, 1322, 1324, 1326, 1328, 1330, 1332, 1334, 1336, 1815, 1340, 1342, 1344, 1346, 1615, 1350, 1352, 1354, 1356, 1367,
+        1521, 1362, 1439, 1366, 1368, 1727, 1372, 1973, 1719, 1378, 1837, 1382, 1384, 1386, 1388, 1599, 1392, 1394, 1396, 1398,
+        1400, 1402, 1891, 1497, 1408, 1410, 1429, 1959, 1416, 1715, 1420, 1743, 1424, 1426, 1428, 1430, 1432, 1434, 1436, 1438,
+        1440, 1442, 1444, 1446, 1569, 1643, 1452, 1539, 1809, 1458, 1460, 1462, 1464, 1466, 1468, 1470, 1472, 1474, 1476, 1478,
+        1669, 1953, 1484, 1486, 1488, 1490, 1492, 1494, 1585, 1498, 1500, 1502, 1504, 1506, 1508, 1510, 1763, 1871, 1516, 1518,
+        1520, 1522, 1793, 1526, 1705, 1530, 1532, 1534, 1536, 1538, 1661, 1542, 1955, 1546, 1548, 1550, 1552, 1561, 1556, 1558,
+        1560, 1562, 1564, 1566, 1568, 1570, 1572, 1574, 1576, 1797, 1580, 1582, 1584, 1586, 1588, 1590, 1592, 1677, 1596, 1598,
+        1600, 1602, 1813, 1606, 1608, 1989, 1612, 1789, 1616, 1618, 1620, 1622, 1624, 1626, 1628, 1630, 1632, 1634, 1683, 1853,
+        1640, 1642, 1644, 1646, 1648, 1650, 1652, 1654, 1656, 1658, 1660, 1662, 1664, 1666, 1668, 1670, 1672, 1674, 1676, 1678,
+        1693, 1682, 1684, 1686, 1688, 1690, 1692, 1694, 1696, 1698, 1700, 1702, 1704, 1819, 1708, 1710, 1712, 1873, 1716, 1823,
+        1720, 1722, 1724, 1726, 1728, 1730, 1732, 1734, 1736, 1883, 1740, 1742, 1744, 1746, 1939, 1750, 1752, 1967, 1807, 1758,
+        1760, 1762, 1764, 1766, 1768, 1770, 1821, 1774, 1776, 1983, 1780, 1782, 1784, 1786, 1788, 1790, 1792, 1794, 1796, 1798,
+        1800, 1802, 1919, 1806, 1808, 1810, 1812, 1814, 1816, 1818, 1820, 1822, 1824, 1826, 1828, 1830, 1832, 1834, 1836, 1838,
+        1840, 1842, 1844, 1846, 1848, 1905, 1852, 1854, 1856, 1858, 1860, 1862, 1864, 1866, 1868, 1870, 1872, 1874, 1876, 1878,
+        1880, 1882, 1884, 1886, 1888, 1890, 1892, 1894, 1941, 1945, 1900, 1902, 1904, 1906, 1908, 1910, 1912, 1914, 1916, 1918,
+        1920, 1922, 1924, 1926, 1928, 1930, 1932, 1934, 1936, 1938, 1940, 1942, 1944, 1946, 1948, 1950, 1952, 1954, 1956, 1958,
+        1960, 1962, 1964, 1966, 1968, 1970, 1972, 1974, 1976, 1978, 1980, 1982, 1984, 1986, 1988, 1990, 1992, 1994, 1996, 1998,
+    ];
+    let Ok(Value::Object(object)) = parse(&object_text(&repeating(2000))) else {
+        panic!("the object reads");
+    };
+    assert_keys_in_order(&object, &VALUES);
+}
+
+/// The cases that hold the four reads beside one another: `parse`, `parse_members`, `parse_unique` and
+/// `parse_strict`, which is compiled for Linux alone.
+#[cfg(target_os = "linux")]
+mod four_reads {
+    use super::{SHAPES, Shape, nested, on_small_stack, opened};
+    use crate::json::{
+        DEPTH_REASON, Error, Integer, MAX_DEPTH, Object, StrictError, Text, UniqueError, Value,
+        parse, parse_members, parse_strict, parse_unique, text,
+    };
+
+    /// One text as `parse`, `parse_members`, `parse_unique` and `parse_strict` read it, in that order.
+    struct Reads(
+        Result<Value, Error>,
+        Result<Value, Error>,
+        Result<Value, UniqueError>,
+        Result<Value, StrictError>,
+    );
+
+    fn read(text: &str) -> Reads {
+        Reads(
+            parse(text),
+            parse_members(text),
+            parse_unique(text),
+            parse_strict(text),
+        )
+    }
+
+    /// Each read's result as one line: a value as [`text`] writes it; a syntax or limit error as its
+    /// reason and its byte; a repeat as the name refused and, in brackets, the runs of keys it carries;
+    /// a refused number in the strict read's words.
+    fn told(reads: &Reads) -> [String; 4] {
+        let syntax = |error: &Error| format!("{} at {}", error.reason(), error.offset());
+        let repeat = |name: &Text, runs: &[(Text, usize)]| {
+            let runs: Vec<String> = runs
+                .iter()
+                .map(|(key, count)| format!("{key}*{count}"))
+                .collect();
+            format!("repeats {name} [{}]", runs.join(" "))
+        };
+        let plain = |read: &Result<Value, Error>| match read {
+            Ok(value) => text(value),
+            Err(error) => syntax(error),
+        };
+        [
+            plain(&reads.0),
+            plain(&reads.1),
+            match &reads.2 {
+                Ok(value) => text(value),
+                Err(UniqueError::Syntax(error)) => syntax(error),
+                Err(UniqueError::Repeated(name, runs)) => repeat(name, runs),
+            },
+            match &reads.3 {
+                Ok(value) => text(value),
+                Err(StrictError::Syntax(error)) => syntax(error),
+                Err(StrictError::Repeated(name, runs)) => repeat(name, runs),
+                Err(number @ StrictError::Number(_)) => number.to_string(),
+            },
+        ]
+    }
+
+    /// The text the read that keeps every member writes back for a text of [`nested`]: each object as
+    /// the array of its key and its value, and an empty object as an empty array.
+    fn as_members(nested: &str) -> String {
+        nested
+            .replace("{}", "[]")
+            .replace("{\"a\":", "[\"a\",")
+            .replace('}', "]")
+    }
+
+    /// The value of `nested(shape, depth, "1")`, built from the innermost level outwards; with
+    /// `members`, each object is the array of its key and its value.
+    fn nested_value(shape: Shape, depth: usize, members: bool) -> Value {
+        let key = || Text::from("a");
+        let one = Value::Integer(Integer::from(1_u64));
+        (0..depth).rev().fold(one, |inner, level| {
+            if !shape.is_object(level) {
+                Value::Array(vec![inner])
+            } else if members {
+                Value::Array(vec![Value::String(key()), inner])
+            } else {
+                let mut object = Object::new();
+                object.insert(key(), inner);
+                Value::Object(object)
+            }
+        })
+    }
+
+    /// Each shape with the byte of the opening bracket of its level past [`MAX_DEPTH`].
+    const PAST: [(Shape, usize); 3] = [
+        (Shape::Arrays, 1000),
+        (Shape::Objects, 5000),
+        (Shape::Alternating, 3000),
+    ];
+
+    fn in_each_read(line: String) -> [String; 4] {
+        [line.clone(), line.clone(), line.clone(), line]
+    }
+
+    /// A value of `MAX_DEPTH` levels reads, and one level more is refused at its opening bracket, in
+    /// each read and each shape on a thread of `SMALL_STACK` bytes. The values come back through the
+    /// join handle, and the test's own thread compares, writes and drops them.
+    #[test]
+    fn each_read_takes_a_value_at_the_limit_on_a_small_stack_and_refuses_one_level_more() {
+        for (shape, bracket) in PAST {
+            let limit = nested(shape, MAX_DEPTH, "1");
+            let past = nested(shape, MAX_DEPTH + 1, "1");
+            let (at_limit, beyond) = on_small_stack(|| (read(&limit), read(&past)));
+            let value = |members| nested_value(shape, MAX_DEPTH, members);
+            assert!(at_limit.0 == Ok(value(false)), "parse of {shape:?}");
+            assert!(at_limit.1 == Ok(value(true)), "parse_members of {shape:?}");
+            assert!(at_limit.2 == Ok(value(false)), "parse_unique of {shape:?}");
+            assert!(at_limit.3 == Ok(value(false)), "parse_strict of {shape:?}");
+            let written = [limit.clone(), as_members(&limit), limit.clone(), limit];
+            assert!(told(&at_limit) == written, "{shape:?} written back");
+            drop(at_limit);
+            let refused = in_each_read(format!("{DEPTH_REASON} at {bracket}"));
+            assert_eq!(told(&beyond), refused, "{shape:?}");
+        }
+    }
+
+    /// An empty array and an empty object read as the `MAX_DEPTH`th level and are refused one level
+    /// deeper, at their opening bracket, as is a container there whose first token is bad. A repeat in
+    /// an outer object yields, in every read, to nesting
+    /// past the limit and to a bad token `MAX_DEPTH` levels deep in a later member.
+    #[test]
+    fn an_empty_container_reads_at_the_limit_and_is_refused_past_it() {
+        for (shape, bracket) in PAST {
+            for empty in ["[]", "{}"] {
+                let limit = nested(shape, MAX_DEPTH - 1, empty);
+                let written = [
+                    limit.clone(),
+                    as_members(&limit),
+                    limit.clone(),
+                    limit.clone(),
+                ];
+                assert!(told(&read(&limit)) == written, "{empty} in {shape:?}");
+                let past = nested(shape, MAX_DEPTH, empty);
+                let refused = in_each_read(format!("{DEPTH_REASON} at {bracket}"));
+                assert_eq!(told(&read(&past)), refused, "{empty} in {shape:?}");
+            }
+            for malformed in ["{x", "[x"] {
+                let past = format!("{}{malformed}", opened(shape, MAX_DEPTH));
+                let refused = in_each_read(format!("{DEPTH_REASON} at {bracket}"));
+                assert_eq!(told(&read(&past)), refused, "{malformed} in {shape:?}");
+            }
+        }
+        let repeat = r#"{"a":1,"a":2,"b":"#;
+        let too_deep = nested(Shape::Arrays, MAX_DEPTH, "1");
+        let bad_token = format!("{}x", opened(Shape::Arrays, MAX_DEPTH - 1));
+        for (rest, refusal) in [
+            (too_deep, format!("{DEPTH_REASON} at 1016")),
+            (bad_token, "expected a value at 1016".to_owned()),
+        ] {
+            let found = told(&read(&format!("{repeat}{rest}}}")));
+            assert_eq!(found, in_each_read(refusal));
+        }
+    }
+
+    /// An innermost container up to its error, the error's reason, its byte at depth 1, and its bytes
+    /// at depth 2 and at depth `MAX_DEPTH` inside arrays, objects and the two in turn.
+    type ErrorRow = (&'static str, &'static str, usize, [usize; 3], [usize; 3]);
+
+    /// A text that ends in an error inside one, two and `MAX_DEPTH` open containers is refused by each
+    /// read with the row's reason at the row's byte.
+    #[test]
+    fn an_error_at_each_depth_keeps_its_reason_and_its_byte() {
+        #[rustfmt::skip]
+        let rows: &[ErrorRow] = &[
+            ("[x]", "expected a value", 1, [2, 6, 6], [1000, 4996, 3000]),
+            ("[1,x]", "expected a value", 3, [4, 8, 8], [1002, 4998, 3002]),
+            ("{x}", "expected a key", 1, [2, 6, 6], [1000, 4996, 3000]),
+            (r#"{"a":x}"#, "expected a value", 5, [6, 10, 10], [1004, 5000, 3004]),
+            (r#"{"a":1,x}"#, "expected a key", 7, [8, 12, 12], [1006, 5002, 3006]),
+            ("[tru]", "expected a value", 1, [2, 6, 6], [1000, 4996, 3000]),
+            ("[\"\\q\"]", "an invalid escape", 3, [4, 8, 8], [1002, 4998, 3002]),
+            ("[01]", "expected ',' or ']'", 2, [3, 7, 7], [1001, 4997, 3001]),
+            ("[-]", "expected a digit", 2, [3, 7, 7], [1001, 4997, 3001]),
+            (r#"{"a" 1}"#, "expected ':'", 5, [6, 10, 10], [1004, 5000, 3004]),
+            (r#"{"a":1,"b" 2}"#, "expected ':'", 11, [12, 16, 16], [1010, 5006, 3010]),
+            ("[1 2]", "expected ',' or ']'", 3, [4, 8, 8], [1002, 4998, 3002]),
+            (r#"{"a":1 "b":2}"#, "expected ',' or '}'", 7, [8, 12, 12], [1006, 5002, 3006]),
+            ("[1,2 3]", "expected ',' or ']'", 5, [6, 10, 10], [1004, 5000, 3004]),
+            (r#"{"a":1,"b":2 "c":3}"#, "expected ',' or '}'", 13, [14, 18, 18], [1012, 5008, 3012]),
+            ("[", "expected a value", 1, [2, 6, 6], [1000, 4996, 3000]),
+            ("[1", "expected ',' or ']'", 2, [3, 7, 7], [1001, 4997, 3001]),
+            ("[1,", "expected a value", 3, [4, 8, 8], [1002, 4998, 3002]),
+            ("{", "expected a key", 1, [2, 6, 6], [1000, 4996, 3000]),
+            (r#"{"a""#, "expected ':'", 4, [5, 9, 9], [1003, 4999, 3003]),
+            (r#"{"a":"#, "expected a value", 5, [6, 10, 10], [1004, 5000, 3004]),
+            (r#"{"a":1"#, "expected ',' or '}'", 6, [7, 11, 11], [1005, 5001, 3005]),
+            (r#"{"a":1,"#, "expected a key", 7, [8, 12, 12], [1006, 5002, 3006]),
+            (r#"["a"#, "an unterminated string", 3, [4, 8, 8], [1002, 4998, 3002]),
+            (r#"{"a"#, "an unterminated string", 3, [4, 8, 8], [1002, 4998, 3002]),
+            ("[1,2", "expected ',' or ']'", 4, [5, 9, 9], [1003, 4999, 3003]),
+            (r#"{"a":1,"b":2"#, "expected ',' or '}'", 12, [13, 17, 17], [1011, 5007, 3011]),
+            ("[}", "expected a value", 1, [2, 6, 6], [1000, 4996, 3000]),
+            ("{]", "expected a key", 1, [2, 6, 6], [1000, 4996, 3000]),
+            ("[1}", "expected ',' or ']'", 2, [3, 7, 7], [1001, 4997, 3001]),
+            (r#"{"a":1]"#, "expected ',' or '}'", 6, [7, 11, 11], [1005, 5001, 3005]),
+        ];
+        for &(innermost, reason, first, second, deepest) in rows {
+            let depths = [(1, [first; 3]), (2, second), (MAX_DEPTH, deepest)];
+            for (depth, bytes) in depths {
+                for (shape, byte) in SHAPES.into_iter().zip(bytes) {
+                    let text = format!("{}{innermost}", opened(shape, depth - 1));
+                    let refused = in_each_read(format!("{reason} at {byte}"));
+                    let found = told(&read(&text));
+                    assert_eq!(found, refused, "{innermost} at depth {depth} of {shape:?}");
+                }
+            }
+        }
+    }
+
+    /// A key that holds a lone surrogate and the key that spells its escape in six characters are two
+    /// keys: the refusing reads name the surrogate as the repeat, and the unique read carries the three
+    /// runs with their decoded keys.
+    #[test]
+    fn a_repeat_is_named_by_its_decoded_key() {
+        let text = r#"{"\ud800":1,"\\ud800":2,"\uD800":3}"#;
+        let lone = Text::from_code_points([0xd800]).expect("a code point");
+        let spelled = Text::from("\\ud800");
+        let runs = vec![(lone.clone(), 1), (spelled, 1), (lone.clone(), 1)];
+        assert_eq!(
+            parse_unique(text),
+            Err(UniqueError::Repeated(lone.clone(), runs))
+        );
+        assert_eq!(
+            parse_strict(text),
+            Err(StrictError::Repeated(lone, Vec::new()))
+        );
+    }
+
+    /// Each row holds a text and the line of each read for it; a row of one line holds it for all
+    /// four. The rows cover two refusals in one text, where the one the reader meets first is returned
+    /// and a repeat is met when its own object closes; the runs of keys a repeat of the unique read
+    /// carries; a repeated key at the first, a middle and the last member; white space at each place
+    /// JSON allows it; and the empty and scalar forms.
+    #[test]
+    fn each_read_keeps_its_value_its_refusal_and_the_order_of_two_refusals() {
+        #[rustfmt::skip]
+        let rows: &[(&str, &[&str])] = &[
+            (r#"{"a":1,"a":2,"b":[1 2]}"#, &["expected ',' or ']' at 20"]),
+            (r#"{"b":[1 2],"a":1,"a":2}"#, &["expected ',' or ']' at 8"]),
+            (r#"{"a":1,"a":2,"b":{"c" 3}}"#, &["expected ':' at 22"]),
+            (r#"{"x":{"k":1,"k":2},"y" 3}"#, &["expected ':' at 23", "expected ':' at 23", "repeats k [k*2]", "repeats k []"]),
+            (r#"{"o":{"k":1,"k":2},"p":1,"p":2}"#, &[r#"{"o":{"k":2},"p":2}"#, r#"["o",["k",1,"k",2],"p",1,"p",2]"#, "repeats k [k*2]", "repeats k []"]),
+            (r#"{"p":1,"p":2,"o":{"k":1,"k":2}}"#, &[r#"{"p":2,"o":{"k":2}}"#, r#"["p",1,"p",2,"o",["k",1,"k",2]]"#, "repeats k [k*2]", "repeats k []"]),
+            (r#"{"p":1,"p":2,"o":{"k":1,"k":2},"q" 1}"#, &["expected ':' at 35", "expected ':' at 35", "repeats k [k*2]", "repeats k []"]),
+            (r#"[{"k":1,"k":2},{"j":1,"j":2}]"#, &[r#"[{"k":2},{"j":2}]"#, r#"[["k",1,"k",2],["j",1,"j",2]]"#, "repeats k [k*2]", "repeats k []"]),
+            (r#"{"a":1,"a":2} x"#, &["text after the value at 14", "text after the value at 14", "repeats a [a*2]", "repeats a []"]),
+            (r#"{"a":1,"a":2,"b":3"#, &["expected ',' or '}' at 18"]),
+            (r#"{"a":1,"a":2,"b":[{"c":1,"c":2}"#, &["expected ',' or ']' at 31", "expected ',' or ']' at 31", "repeats c [c*2]", "repeats c []"]),
+            (r#"[{"k":1,"k":2},NaN]"#, &[r#"[{"k":2},NaN]"#, r#"[["k",1,"k",2],NaN]"#, "repeats k [k*2]", "repeats k []"]),
+            (r#"{"k":1,"k":NaN}"#, &[r#"{"k":NaN}"#, r#"["k",1,"k",NaN]"#, "repeats k [k*2]", "the constant NaN is no number"]),
+            (r#"{"k":NaN,"k":1}"#, &[r#"{"k":1}"#, r#"["k",NaN,"k",1]"#, "repeats k [k*2]", "the constant NaN is no number"]),
+            (r#"{"k":1,"k":2,"n":1e999}"#, &[r#"{"k":2,"n":Infinity}"#, r#"["k",1,"k",2,"n",Infinity]"#, "repeats k [k*2 n*1]", "the number 1e999 is beyond a double's range"]),
+            (r#"{"n":0.10000000000000001,"k":1,"k":2}"#, &[r#"{"n":0.1,"k":2}"#, r#"["n",0.1,"k",1,"k",2]"#, "repeats k [n*1 k*2]", "the number 0.10000000000000001 holds more digits than a double carries"]),
+            (r#"[NaN,{"k":1,"k":2}]"#, &[r#"[NaN,{"k":2}]"#, r#"[NaN,["k",1,"k",2]]"#, "repeats k [k*2]", "the constant NaN is no number"]),
+            (r#"{"k":1,"k":2,"n":{"m":[Infinity]}}"#, &[r#"{"k":2,"n":{"m":[Infinity]}}"#, r#"["k",1,"k",2,"n",["m",[Infinity]]]"#, "repeats k [k*2 n*1]", "the constant Infinity is no number"]),
+            (r#"{"a":1,"b":{"a":1,"b":2,"c":3},"a":{"a":1},"c":3,"b":[{"c":1}],"c":4,"c":5}"#, &[r#"{"a":{"a":1},"b":[{"c":1}],"c":5}"#, r#"["a",1,"b",["a",1,"b",2,"c",3],"a",["a",1],"c",3,"b",[["c",1]],"c",4,"c",5]"#, "repeats a [a*1 b*1 a*1 c*1 b*1 c*2]", "repeats a []"]),
+            (r#"{"a":1,"a":2,"b":{"c":1,"d":2,"c":3,"c":4,"d":5},"a":3}"#, &[r#"{"a":3,"b":{"c":4,"d":5}}"#, r#"["a",1,"a",2,"b",["c",1,"d",2,"c",3,"c",4,"d",5],"a",3]"#, "repeats c [c*1 d*1 c*2 d*1]", "repeats c []"]),
+            (r#"{"x":[{"a":1,"b":2,"c":3,"a":4,"b":5,"b":6,"c":7}],"x":1}"#, &[r#"{"x":1}"#, r#"["x",[["a",1,"b",2,"c",3,"a",4,"b",5,"b",6,"c",7]],"x",1]"#, "repeats a [a*1 b*1 c*1 a*1 b*2 c*1]", "repeats a []"]),
+            (r#"{"a":0,"a":0,"a":0}"#, &[r#"{"a":0}"#, r#"["a",0,"a",0,"a",0]"#, "repeats a [a*3]", "repeats a []"]),
+            (r#"{"k":1,"j":2,"k":3,"m":4,"k":5,"k":6,"j":7}"#, &[r#"{"k":6,"j":7,"m":4}"#, r#"["k",1,"j",2,"k",3,"m",4,"k",5,"k",6,"j",7]"#, "repeats k [k*1 j*1 k*1 m*1 k*2 j*1]", "repeats k []"]),
+            (r#"{"a":1,"b":[{"b":1,"c":2}],"c":{"a":{"b":1}},"b":2,"a":3,"a":4,"c":5}"#, &[r#"{"a":4,"b":2,"c":5}"#, r#"["a",1,"b",[["b",1,"c",2]],"c",["a",["b",1]],"b",2,"a",3,"a",4,"c",5]"#, "repeats b [a*1 b*1 c*1 b*1 a*2 c*1]", "repeats b []"]),
+            (r#"{"a":1,"b":2,"c":3,"a":4}"#, &[r#"{"a":4,"b":2,"c":3}"#, r#"["a",1,"b",2,"c",3,"a",4]"#, "repeats a [a*1 b*1 c*1 a*1]", "repeats a []"]),
+            (r#"{"a":1,"b":2,"c":3,"b":4}"#, &[r#"{"a":1,"b":4,"c":3}"#, r#"["a",1,"b",2,"c",3,"b",4]"#, "repeats b [a*1 b*1 c*1 b*1]", "repeats b []"]),
+            (r#"{"a":1,"b":2,"c":3,"c":4}"#, &[r#"{"a":1,"b":2,"c":4}"#, r#"["a",1,"b",2,"c",3,"c",4]"#, "repeats c [a*1 b*1 c*2]", "repeats c []"]),
+            (r#"{"a":1,"a":2,"b":3,"c":4}"#, &[r#"{"a":2,"b":3,"c":4}"#, r#"["a",1,"a",2,"b",3,"c",4]"#, "repeats a [a*2 b*1 c*1]", "repeats a []"]),
+            (r#"{"a":1,"b":2,"a":3,"c":4,"a":5}"#, &[r#"{"a":5,"b":2,"c":4}"#, r#"["a",1,"b",2,"a",3,"c",4,"a",5]"#, "repeats a [a*1 b*1 a*1 c*1 a*1]", "repeats a []"]),
+            (r#"{"a":[1],"b":{"a":1},"a":{"b":[2]}}"#, &[r#"{"a":{"b":[2]},"b":{"a":1}}"#, r#"["a",[1],"b",["a",1],"a",["b",[2]]]"#, "repeats a [a*1 b*1 a*1]", "repeats a []"]),
+            ("{\"\\u0061\":1,\"a\":2}", &[r#"{"a":2}"#, r#"["a",1,"a",2]"#, "repeats a [a*2]", "repeats a []"]),
+            ("{\"\\ud800\":1,\"b\":2,\"\\ud800\":3}", &["{\"\\ud800\":3,\"b\":2}", "[\"\\ud800\",1,\"b\",2,\"\\ud800\",3]", "repeats \\ud800 [\\ud800*1 b*1 \\ud800*1]", "repeats \\ud800 []"]),
+            (r#"{"":1,"":2}"#, &[r#"{"":2}"#, r#"["",1,"",2]"#, "repeats  [*2]", "repeats  []"]),
+            (r#"[{"a":1,"a":[]},2]"#, &[r#"[{"a":[]},2]"#, r#"[["a",1,"a",[]],2]"#, "repeats a [a*2]", "repeats a []"]),
+            (" \t\n\r{ \t\n\r\"a\" \t\n\r: \t\n\r[ \t\n\r1 \t\n\r, \t\n\r{ \t\n\r} \t\n\r, \t\n\r[ \t\n\r] \t\n\r] \t\n\r, \t\n\r\"b\" \t\n\r: \t\n\rnull \t\n\r} \t\n\r", &[r#"{"a":[1,{},[]],"b":null}"#, r#"["a",[1,[],[]],"b",null]"#, r#"{"a":[1,{},[]],"b":null}"#, r#"{"a":[1,{},[]],"b":null}"#]),
+            ("[ ]", &["[]"]),
+            ("{ }", &["{}", "[]", "{}", "{}"]),
+            ("[1 ,2]", &["[1,2]"]),
+            (r#"{"a" :1 ,"b": 2}"#, &[r#"{"a":1,"b":2}"#, r#"["a",1,"b",2]"#, r#"{"a":1,"b":2}"#, r#"{"a":1,"b":2}"#]),
+            ("\n[\n]\n", &["[]"]),
+            ("[\u{c}1]", &["expected a value at 1"]),
+            ("[1\u{a0}]", &["expected ',' or ']' at 2"]),
+            ("\u{feff}[]", &["expected a value at 0"]),
+            ("[1]\u{b}", &["text after the value at 3"]),
+            ("[]", &["[]"]),
+            ("{}", &["{}", "[]", "{}", "{}"]),
+            ("[[],{}]", &["[[],{}]", "[[],[]]", "[[],{}]", "[[],{}]"]),
+            (r#"{"a":{},"b":[]}"#, &[r#"{"a":{},"b":[]}"#, r#"["a",[],"b",[]]"#, r#"{"a":{},"b":[]}"#, r#"{"a":{},"b":[]}"#]),
+            (r#"[null,true,false,1,-0,1.5,"s"]"#, &[r#"[null,true,false,1,0,1.5,"s"]"#]),
+            ("[NaN,-Infinity]", &["[NaN,-Infinity]", "[NaN,-Infinity]", "[NaN,-Infinity]", "the constant NaN is no number"]),
+            ("[0.10000000000000001]", &["[0.1]", "[0.1]", "[0.1]", "the number 0.10000000000000001 holds more digits than a double carries"]),
+            ("[1e999]", &["[Infinity]", "[Infinity]", "[Infinity]", "the number 1e999 is beyond a double's range"]),
+            (r#""x""#, &[r#""x""#]),
+            ("1", &["1"]),
+            ("-Infinity", &["-Infinity", "-Infinity", "-Infinity", "the constant -Infinity is no number"]),
+            ("", &["expected a value at 0"]),
+            (" ", &["expected a value at 1"]),
+            ("]", &["expected a value at 0"]),
+            ("}", &["expected a value at 0"]),
+            ("[1,]", &["expected a value at 3"]),
+            (r#"{"a":1,}"#, &["expected a key at 7"]),
+            (r#"{"a":1}}"#, &["text after the value at 7"]),
+            ("[1]]", &["text after the value at 3"]),
+            ("[[1]] x", &["text after the value at 6"]),
+            ("[1][2]", &["text after the value at 3"]),
+            ("{}{}", &["text after the value at 2"]),
+            ("[[] []]", &["expected ',' or ']' at 4"]),
+            ("[{} {}]", &["expected ',' or ']' at 4"]),
+            (r#"{"a":{} "b":1}"#, &["expected ',' or '}' at 8"]),
+            ("[[]", &["expected ',' or ']' at 3"]),
+            ("[{}", &["expected ',' or ']' at 3"]),
+            (r#"{"a":[]"#, &["expected ',' or '}' at 7"]),
+            (r#"{"a":{"b":[1,{"c":2}]"#, &["expected ',' or '}' at 21"]),
+            (r#"{"a": 1, "b": {"c": []}, "a": "x"}"#, &[r#"{"a":"x","b":{"c":[]}}"#, r#"["a",1,"b",["c",[]],"a","x"]"#, "repeats a [a*1 b*1 a*1]", "repeats a []"]),
+            (r#"[{"a":[{"b":{}}]}]"#, &[r#"[{"a":[{"b":{}}]}]"#, r#"[["a",[["b",[]]]]]"#, r#"[{"a":[{"b":{}}]}]"#, r#"[{"a":[{"b":{}}]}]"#]),
+            (r#"{"a":[{"b":1},{"b":2}],"c":{"b":{"b":3}}}"#, &[r#"{"a":[{"b":1},{"b":2}],"c":{"b":{"b":3}}}"#, r#"["a",[["b",1],["b",2]],"c",["b",["b",3]]]"#, r#"{"a":[{"b":1},{"b":2}],"c":{"b":{"b":3}}}"#, r#"{"a":[{"b":1},{"b":2}],"c":{"b":{"b":3}}}"#]),
+        ];
+        for &(text, lines) in rows {
+            let recorded = match *lines {
+                [line] => in_each_read(line.to_owned()),
+                [keep, members, unique, strict] => {
+                    [keep, members, unique, strict].map(str::to_owned)
+                }
+                _ => panic!("a row holds one line or four: {text}"),
+            };
+            assert_eq!(told(&read(text)), recorded, "{text}");
+        }
+    }
 }
