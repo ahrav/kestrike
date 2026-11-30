@@ -41,6 +41,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::exit::{Exit, Rerun};
 use super::gate::HostGate;
 use super::recover::{Role, Tenure, survey};
+use super::renewal::Renewal;
 use crate::entropy::{EntropyError, os_entropy};
 use crate::failover::poll::Holder;
 use crate::failover::records::{ShardRecord, VolumeRecord};
@@ -134,6 +135,7 @@ pub fn bring_up<'s, 'a, 'm, P, D, T>(
     attachment: Attachment<'s, P>,
     endpoint: Endpoint<'_, 'm, 'a, T>,
     budget: &mut EngineBudget,
+    mut records: Option<&mut Renewal<'_>>,
     mut now_us: impl FnMut() -> u64,
 ) -> BringUp<'s, 'a, 'm, P, D, T>
 where
@@ -144,7 +146,7 @@ where
     let mut owner = start_up(gate, tenure, attachment, endpoint, budget)?;
     let ended = contain(|| {
         loop {
-            match turn_up(gate, &mut owner, &mut now_us) {
+            match turn_up(gate, &mut owner, records.as_deref_mut(), &mut now_us) {
                 Rising::Initializing => {}
                 Rising::Live => break None,
                 Rising::Short(exit) => break Some(exit),
@@ -188,6 +190,7 @@ pub(crate) enum Rising {
 pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     _gate: &HostGate,
     owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    records: Option<&mut Renewal<'_>>,
     now_us: impl FnOnce() -> u64,
 ) -> Rising {
     if owner.readiness().initializing() {
@@ -196,7 +199,14 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         let refused = owner.volume_metadata_outcome() == MetadataOutcome::Unformatted
             && owner.format().is_err();
         if !refused {
-            owner.poll(now_us());
+            let now = now_us();
+            if let Some(records) = records.filter(|records| records.due(owner))
+                && let Err(error) = records.read(owner, now)
+                && error != StoreError::Unavailable
+            {
+                return Rising::Short(Exit::Fault(read_error(&error).to_owned()));
+            }
+            owner.poll(now);
             if owner.readiness().initializing() {
                 return Rising::Initializing;
             }
@@ -216,6 +226,24 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
             owner.volume_metadata_outcome(),
             owner.tenure().target(),
         )),
+    }
+}
+
+fn read_error(error: &StoreError) -> &'static str {
+    match error {
+        StoreError::Unavailable => "Unavailable",
+        StoreError::Refused(_) => "Refused",
+        StoreError::Unknown => "Unknown",
+        StoreError::Absent => "Absent",
+        StoreError::Codec(_) => "Codec",
+        StoreError::Successor(_) => "Successor",
+        StoreError::Flip(_) => "Flip",
+        StoreError::Stale(_) => "Stale",
+        StoreError::AttemptsExhausted => "AttemptsExhausted",
+        StoreError::Regression(_) => "Regression",
+        StoreError::Withdrawn => "Withdrawn",
+        StoreError::Namespace => "Namespace",
+        StoreError::Log => "Log",
     }
 }
 
@@ -755,6 +783,9 @@ pub fn wait_with<S: Store, L: WatermarkLog, X>(
 #[cfg(test)]
 #[path = "serve_loop_tests.rs"]
 pub(super) mod loop_tests;
+#[cfg(test)]
+#[path = "serve_record_tests.rs"]
+mod record_tests;
 #[cfg(test)]
 #[path = "serve_tests.rs"]
 pub(super) mod tests;

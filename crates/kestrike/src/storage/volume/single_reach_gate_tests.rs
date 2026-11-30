@@ -34,6 +34,13 @@ fn a_single_reach_driver_passes_the_gate_with_the_ungated_pass_cleared() {
     let (arena, storage) = (arena(), plain(2));
     let (disk, control) = single_reach();
     let mut volume = attach_with(&storage, &arena, disk, ServingAuthority::fixture());
+    ticks(&mut volume, &control, 32);
+    assert!(volume.metadata.fenced.is_some(), "the gate passed");
+    assert!(
+        read_starts(&control).is_empty(),
+        "no probe precedes the first naming read"
+    );
+    volume.authority_event(crate::failover::serving::Event::Refresh { at: 0 });
     assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
     assert_eq!(volume.readiness(), State::Loading);
     assert_eq!(

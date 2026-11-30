@@ -200,7 +200,10 @@ fn gate_arena() -> crate::storage::BufferArena<crate::storage::test_platform::Te
     .unwrap()
 }
 
-fn gate_over(falsified: Falsified, index: usize) -> (crate::storage::MetadataOutcome, Vec<Call>) {
+fn gate_over(
+    falsified: Falsified,
+    index: usize,
+) -> (crate::storage::MetadataOutcome, Vec<Call>, Vec<Call>) {
     use crate::storage::portable::scripted::ScriptedClock;
     use crate::storage::{ServingAuthority, Volume};
     let bdf = format!("0000:5d:1c.{index}");
@@ -273,16 +276,27 @@ fn gate_over(falsified: Falsified, index: usize) -> (crate::storage::MetadataOut
         let _ = volume.poll_storage(0, &mut out);
         out.clear();
     }
+    let unread = calls()[before..].to_vec();
+    // The first naming read must precede probe submission.
+    volume.authority_event(crate::failover::serving::Event::Refresh { at: 0 });
+    for _ in 0..32 {
+        let _ = volume.poll_storage(0, &mut out);
+        out.clear();
+    }
     let outcome = volume.metadata_outcome();
-    (outcome, calls()[before..].to_vec())
+    (outcome, unread, calls()[before..].to_vec())
 }
 
 #[test]
 fn the_single_reach_gate_over_the_native_driver_opens_the_medium_for_the_driver_s_own_pair() {
-    let (outcome, log) = gate_over(Falsified::Nothing, 0);
+    let (outcome, unread, log) = gate_over(Falsified::Nothing, 0);
     assert!(
         !matches!(outcome, crate::storage::MetadataOutcome::Unfenced(_)),
         "{outcome:?}"
+    );
+    assert!(
+        !unread.contains(&Call::Submit),
+        "no probe precedes the first naming read: {unread:?}"
     );
     assert!(
         log.contains(&Call::Submit),
@@ -302,7 +316,7 @@ fn each_of_the_five_facts_made_false_alone_leaves_no_statement_and_no_medium_com
         (Falsified::Foreign, GateRefusal::NotHolder),
     ];
     for (index, (falsified, refusal)) in cases.into_iter().enumerate() {
-        let (outcome, log) = gate_over(falsified, index + 1);
+        let (outcome, _, log) = gate_over(falsified, index + 1);
         assert_eq!(outcome, MetadataOutcome::Unfenced(refusal), "{falsified:?}");
         assert_eq!(device_commands(&log), 0, "{falsified:?}: {log:?}");
     }

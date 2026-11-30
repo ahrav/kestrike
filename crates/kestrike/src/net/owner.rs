@@ -2337,6 +2337,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.authority_state()
     }
 
+    pub(crate) fn window_basis(&self) -> Option<crate::storage::Basis> {
+        self.volume.window_basis()
+    }
+
+    pub(crate) fn report_period(&self) -> u64 {
+        self.volume.report_period()
+    }
+
     /// Whether a withdrawal cause named a later tenure of the shard (`Machine::has_successor`), in any state and
     /// after any first withdrawal cause: a later shard record, a store write refused for a later tenure, or a
     /// coverage page fenced by a later activated session.

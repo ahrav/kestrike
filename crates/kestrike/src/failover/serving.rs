@@ -1,10 +1,11 @@
 //! The serving-authority table of one tenure: five states stepped by the table's event columns and matched exhaustively by state and column, beside three state-independent withhold inputs.
 //!
-//! - BOUNDARY-FIRST: a machine starts in `PreBoundary`, which admits no read, fill, reply or metadata submission. Only [`Machine::cross_boundary`] enters `Recovering`, and it takes the attach gate's [`Fenced`] value, which only a passing Report of a gate sequence mints, so no admission precedes the fencing boundary (`NoWriteBeforeFB`).
+//! - BOUNDARY-FIRST: a machine starts in `PreBoundary`, which admits no read, fill, reply or metadata submission. Only [`Machine::cross_boundary`] enters `Recovering`, and it takes the attach gate's [`Fenced`] value, which a passing Report of a gate sequence or the driver's single-reach statement mints, so no admission precedes the fencing boundary (`NoWriteBeforeFB`).
 //! - OWN-SESSION-TOKEN: Each machine holds one token identifying its shard and session `(g, a)`. Admission permits sends and writes only when the whole token matches. [`Machine::gated`] issues the token at construction for the pair registered by the attach's Register, Acquire and Report gate. [`Machine::new`] issues the token at the fencing boundary for the pair named by its [`Fenced`] value.
 //! - WINDOW-IS-AVAILABILITY: a Report's belief holds on `[t_submit, t_submit + delta)`; outside that window `Recovering` and `Serving` admit nothing and keep their state and custody, and a Report timeout, an unreadable Report or a clock fault closes the window without moving the state. A Report whose registrant set or parse refusal shows retirement evidence withdraws instead.
 //! - WITHDRAWN-EXITS-ONLY-TO-CLOSED: every [`Cause`] moves each state except `Closed` to `Withdrawn`. `Withdrawn` refuses every admission and medium command, retains the registration and command custody, and moves only to `Closed`. Deposition observations, a deposing command status and a recorded holder's Report included, a Report with nobody holding beside recorded registrants and a Report that would defer or hold but for a lapsed deferral ([`Cause::Unverified`]) produce the withdrawal alone (`DetectedLossWithdraws`). While [`Machine::flip_open`] holds, a retirement trigger records its cause, emits [`Effect::RequestFlip`] naming the own `(g, owner, E)` and closes [`Machine::flip_open`], whether the trigger withdraws the machine or follows a withdrawal alone. A withdrawal by a planned exit ([`Cause::Planned`]) closes [`Machine::flip_open`] and keeps the volume for the shard's next tenure (`TransferRetainsVolume`); a planned exit stepped on a machine another cause already withdrew keeps that withdrawal's cause and flip state. A cause that observed a later tenure ([`Cause::shows_successor`]), whether it withdrew the machine or came later, marks the tenure's `(g, owner, E)` stale and closes [`Machine::flip_open`], so the withdrawal keeps its cause from then on (`SupersededRequestsNoFlip`). A flip request emitted before that observation stays recorded, and `Retirement::admit` refuses the request once the record has left the `(g, owner, E)` the request names.
 //! - WITHHOLD-IS-AVAILABILITY: [`Event::Refresh`], [`Event::ReadFailed`] and [`Event::Peer`] update the [`Withhold`] in every state and move no state; a store timeout or an unavailable read is such an input. The withhold refuses [`Operation::Get`] at the owner's serving gate, which the owner answers as a miss, and a parked GET at its wake visit; device reads already admitted run to completion.
+//! - RECORD-WINDOW: A [`Basis::Record`] machine starts with an empty window at the crossing. In `Recovering` and `Serving`, when `at` follows the last close, [`Event::Refresh`] takes the later of the existing and refresh-derived starts and the later of their ends. [`Event::ReadFailed`] closes the window at `sent_at` when `sent_at` follows the window start. The machine keeps its state on either read event and rejects own-holder Reports in both states. A [`Basis::Report`] machine preserves both window bounds across either read event.
 //!
 //! Each `Machine` gate answers through `admit`, `retry` or `admit_metadata` over the machine's `Standing` at the decision's `now`: the state, the held token, the window bounds, the fill latch and whether the withhold holds at that `now`.
 //!
@@ -16,7 +17,7 @@ use super::identity::{Exhid, Key};
 use super::retire::Target;
 use super::withhold::Withhold;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
-use crate::storage::{Fenced, Session};
+use crate::storage::{Basis, Fenced, Session};
 
 /// A serving-authority state. `PreBoundary` lies before the fencing boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -237,11 +238,14 @@ pub enum Event {
     Terminal {
         lineage: u32,
     },
-    /// The freshness clock refreshed by a shard-record read or own CAS showing the own `(g, owner, E)`, sent at `at`.
+    /// A shard-record read or own CAS sent at `at` refreshes the freshness clock when it confirms the machine's
+    /// `(g, owner, E)`. On a [`Basis::Record`] machine in `Recovering` or `Serving`, [`Event::Refresh`] also renews
+    /// the window from `at` when `at` follows the last close.
     Refresh {
         at: u64,
     },
-    /// A shard-record read sent at `sent_at` timed out or came back unavailable.
+    /// A shard-record read sent at `sent_at` timed out or came back unavailable. On a [`Basis::Record`] machine in
+    /// `Recovering` or `Serving`, it closes the window at `sent_at` when `sent_at` follows the window start.
     ReadFailed {
         sent_at: u64,
     },
@@ -377,6 +381,8 @@ pub struct Machine {
     epoch: ActivatedEpoch,
     state: State,
     token: Option<Token>,
+    /// `basis` holds `None` before the fencing boundary and records the gate value's [`Basis`] at the crossing.
+    basis: Option<Basis>,
     window_start: Option<u64>,
     window_end: Option<u64>,
     expired_at: Option<u64>,
@@ -401,6 +407,7 @@ impl Machine {
             epoch: session.epoch(),
             state: State::PreBoundary,
             token: None,
+            basis: None,
             window_start: None,
             window_end: None,
             expired_at: None,
@@ -428,6 +435,10 @@ impl Machine {
 
     pub fn token(&self) -> Option<Token> {
         self.token
+    }
+
+    pub fn basis(&self) -> Option<Basis> {
+        self.basis
     }
 
     pub fn window_start(&self) -> Option<u64> {
@@ -512,7 +523,7 @@ impl Machine {
 
     /// Enters `Recovering` at the fencing boundary from `PreBoundary`; `fenced` is the gate's value, so no other path reaches `Recovering`. A machine without a token issues the tenure's token for the pair `fenced` names, with no window until an own-holder Report renews it.
     pub(crate) fn cross_boundary(&mut self, fenced: &Fenced) -> Outcome {
-        match (self.state, self.token) {
+        let outcome = match (self.state, self.token) {
             (State::PreBoundary, Some(token)) => {
                 debug_assert_eq!(
                     (token.exhid, token.key),
@@ -525,8 +536,14 @@ impl Machine {
                 self.token = Some(token);
                 self.move_to(State::Recovering, Effect::Issue(token))
             }
-            (state, _) => Outcome::Rejected(Rejection::Unsupported { state }),
+            (state, _) => return Outcome::Rejected(Rejection::Unsupported { state }),
+        };
+        self.basis = Some(fenced.basis());
+        if fenced.basis() == Basis::Record {
+            self.window_start = None;
+            self.window_end = None;
         }
+        outcome
     }
 
     /// Steps the closed table. Every timestamp is in microseconds on one nondecreasing, suspend-aware elapsed clock, the unit of the Bounds; the owner consumes due expiries before evidence, readiness or new admissions.
@@ -541,14 +558,8 @@ impl Machine {
             Event::Readiness(ref readiness) => self.readiness(readiness),
             Event::Close => self.close(),
             Event::Withheld => self.withheld(),
-            Event::Refresh { at } => {
-                self.withhold.refresh(at);
-                Outcome::Stayed(Reason::Availability)
-            }
-            Event::ReadFailed { sent_at } => {
-                self.withhold.failed(sent_at);
-                Outcome::Stayed(Reason::Availability)
-            }
+            Event::Refresh { at } => self.refresh(at),
+            Event::ReadFailed { sent_at } => self.read_failed(sent_at),
             Event::Peer { read_at } => {
                 self.withhold.peer(read_at);
                 Outcome::Stayed(Reason::Availability)
@@ -581,6 +592,9 @@ impl Machine {
     fn own_holder(&mut self, report: &OwnReport) -> Outcome {
         use State as S;
         match self.state {
+            state @ (S::Recovering | S::Serving) if self.basis == Some(Basis::Record) => {
+                Outcome::Rejected(Rejection::Unsupported { state })
+            }
             S::Recovering | S::Serving => {
                 if let Err(reason) = self.reported_token(report) {
                     return Outcome::Stayed(reason);
@@ -608,6 +622,38 @@ impl Machine {
             S::Withdrawn => Outcome::Stayed(Reason::Withdrawn),
             S::Closed => Outcome::Stayed(Reason::Closed),
         }
+    }
+
+    /// RECORD-WINDOW: a naming read sent at `at` renews a record-basis window from `at` by [`Self::renew`]'s rule,
+    /// provided `expired_at` is `None` or `at` follows the last close. Every machine updates its withhold.
+    fn refresh(&mut self, at: u64) -> Outcome {
+        self.withhold.refresh(at);
+        if !self.renews_on_reads() {
+            return Outcome::Stayed(Reason::Availability);
+        }
+        if self.expired_at.is_some_and(|closed| at <= closed) {
+            return Outcome::Stayed(Reason::BeforeExpiry);
+        }
+        let until = self.renew(at);
+        self.move_to(self.state, Effect::Renew { until })
+    }
+
+    /// RECORD-WINDOW: a failed read sent at `sent_at` closes a record-basis window at `sent_at` as [`Self::expire`]
+    /// does, provided `window_start` is `None` or `sent_at` follows the window's start; a read sent later than
+    /// `sent_at` that renewed the window keeps it. Every machine updates its withhold.
+    fn read_failed(&mut self, sent_at: u64) -> Outcome {
+        self.withhold.failed(sent_at);
+        if !self.renews_on_reads() || self.window_start.is_some_and(|start| sent_at <= start) {
+            return Outcome::Stayed(Reason::Availability);
+        }
+        self.expire(sent_at)
+    }
+
+    /// Shard record reads move the window in `Recovering` or `Serving` only if the machine crossed the fencing
+    /// boundary on [`Basis::Record`].
+    fn renews_on_reads(&self) -> bool {
+        self.basis == Some(Basis::Record)
+            && matches!(self.state, State::Recovering | State::Serving)
     }
 
     fn withdraw(&mut self, cause: Cause) -> Outcome {
