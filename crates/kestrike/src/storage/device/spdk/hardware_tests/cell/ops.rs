@@ -107,6 +107,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     reads: Vec<Reading>,
     settling: Vec<u64>,
     events: Vec<ReadEvent<'a>>,
+    departed: bool,
 }
 
 impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
@@ -130,7 +131,15 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             reads: Vec::new(),
             settling: Vec::new(),
             events: Vec::with_capacity(16),
+            departed: true,
         })
+    }
+
+    fn reclaim(&mut self) {
+        if self.departed {
+            let served = (self.storage).service_fills(ShardIndex(0), TRIES, &mut budget());
+            self.departed = !served.is_ok_and(|report| !report.budget_exhausted);
+        }
     }
 
     pub(crate) fn in_flight(&self) -> usize {
@@ -176,6 +185,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     fn fill(&mut self, id: u64, key: u64, version: u64, class: Class) -> Option<Outcome> {
+        self.reclaim();
         let attempt = match (self.storage).begin_fill(
             &key_bytes(key),
             CacheVersion(version),
@@ -192,11 +202,13 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             Err(_) => return Some(Outcome::Error),
         };
         let (metadata, body) = (Some(class.metadata), Some(class.body));
+        self.departed = true;
         let Decision::Admit(admitted) = self.storage.decide_admission(metadata, body) else {
             return Some(Outcome::Refused);
         };
         match attempt.reserve_storage(admitted, metadata, body, TRIES, &mut budget()) {
             Ok(fill) => {
+                self.departed = false;
                 self.fills.push(Filling {
                     id,
                     fill,
@@ -250,6 +262,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             let filling = &mut self.fills[at];
             let progress = filling.fill.progress(self.volume);
             if progress.failed {
+                self.departed = true;
                 ended.push((self.fills.swap_remove(at).id, Outcome::Error));
                 continue;
             }
@@ -269,6 +282,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                             | ReceiveError::Budget(_),
                         ) => {}
                         Err(_) => {
+                            self.departed = true;
                             ended.push((self.fills.swap_remove(at).id, Outcome::Error));
                             continue;
                         }
@@ -278,10 +292,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 continue;
             }
             let Filling { id, fill, .. } = self.fills.swap_remove(at);
+            self.departed = true;
             match fill.publish(self.volume, u64::MAX, TRIES, &mut budget()) {
                 Ok(lease) => {
                     drop(lease);
-                    let _ = (self.storage).service_fills(ShardIndex(0), 8, &mut budget());
                     self.settling.push(id);
                 }
                 Err(
@@ -359,6 +373,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         self.rig.step(self.volume, &mut self.events);
         self.deliver(ended);
         self.advance(ended);
+        self.reclaim();
         if self.volume.journal_settled() && !self.settling.is_empty() {
             let outcome = if self.retire() {
                 Outcome::Acked

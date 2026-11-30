@@ -83,7 +83,7 @@ fn scratch(name: &str) -> PathBuf {
 /// Whether `format`, the writer's `format` line, is neither of the two lines the edits put in its place, so
 /// each edit names another format than the writer's.
 fn names_neither_edit(format: &str) -> bool {
-    format != "format=2" && format != "format=4"
+    format != "format=3" && format != "format=5"
 }
 
 /// One file a test read: the record's shape, the edit made to the
@@ -96,9 +96,8 @@ type Seen = (&'static str, String, Answers);
 ///
 /// # Panics
 ///
-/// When the writer's text does not hold exactly one `format` line, or when
-/// that line is `format=2` or `format=4`: the edits below would then not name
-/// another format than the reader's.
+/// `answers_to` requires a `format=` line that [`names_neither_edit`]
+/// accepts, and panics otherwise.
 fn answers_to(name: &str, edits: impl Fn(&str, &str) -> Vec<(String, String)>) -> Vec<Seen> {
     let dir = scratch(name);
     let path = dir.join("mappings");
@@ -114,7 +113,7 @@ fn answers_to(name: &str, edits: impl Fn(&str, &str) -> Vec<(String, String)>) -
         let format = formats[0];
         assert!(
             names_neither_edit(format),
-            "premise: the writer's format line {format:?} is neither format=2 nor format=4"
+            "premise: the writer's format line {format:?} is neither format=3 nor format=5"
         );
         for (edit, edited) in edits(&text, format) {
             fs::write(&path, edited).unwrap();
@@ -168,7 +167,7 @@ fn a_record_the_current_writer_wrote_reads_back_equal_from_both_readers() {
 #[test]
 fn an_older_or_newer_format_line_returns_version_with_the_other_lines_unchanged() {
     let seen = answers_to("unchanged", |text, format| {
-        ["format=2", "format=4"]
+        ["format=3", "format=5"]
             .into_iter()
             .map(|line| (line.to_owned(), with_format_line(text, format, line)))
             .collect()
@@ -185,7 +184,7 @@ fn an_older_or_newer_format_line_returns_version_with_the_other_lines_unchanged(
 fn an_older_or_newer_format_line_returns_version_with_a_key_this_format_lacks() {
     let seen = answers_to("added-key", |text, format| {
         let mut edits = Vec::new();
-        for line in ["format=2", "format=4"] {
+        for line in ["format=3", "format=5"] {
             for key in ["later=1", "nvme.later=1", "eni.later=1"] {
                 let edited = with_format_line(text, format, line) + key + "\n";
                 edits.push((format!("{line} with {key}"), edited));
@@ -239,17 +238,31 @@ fn a_file_with_no_format_line_returns_version() {
     assert_eq!(seen, all_version(&seen));
 }
 
-/// The control for the first clause of `names_neither_edit`: a writer whose line is `format=2` fails the
-/// premise, since the edit to `format=2` would then leave the file in the writer's format.
+/// `names_neither_edit` rejects `format=3` because the matching edit would preserve the writer's format.
 #[test]
-fn a_writer_s_line_of_format_2_fails_the_premise() {
-    assert!(names_neither_edit("format=3"));
-    assert!(!names_neither_edit("format=2"));
+fn a_writer_s_line_of_format_3_fails_the_premise() {
+    assert!(names_neither_edit("format=4"));
+    assert!(!names_neither_edit("format=3"));
 }
 
-/// The control for the second clause of `names_neither_edit`: a writer whose line is `format=4` fails
-/// the premise.
+/// `names_neither_edit` rejects `format=5` because the matching edit would preserve the writer's format.
 #[test]
-fn a_writer_s_line_of_format_4_fails_the_premise() {
-    assert!(!names_neither_edit("format=4"));
+fn a_writer_s_line_of_format_5_fails_the_premise() {
+    assert!(!names_neither_edit("format=5"));
+}
+
+/// Both readers return `Version` for a `format` line whose value differs
+/// from the current format's text by a leading `0`, space or `+`, or by a
+/// trailing `0`, `.1` or space.
+#[test]
+fn a_format_line_whose_value_only_resembles_the_current_format_returns_version() {
+    let seen = answers_to("resembles", |text, format| {
+        let prefixed = ["0", " ", "+"].map(|prefix| format.replacen('=', &format!("={prefix}"), 1));
+        let suffixed = ["0", ".1", " "].map(|suffix| format!("{format}{suffix}"));
+        (prefixed.into_iter().chain(suffixed))
+            .map(|line| (line.clone(), with_format_line(text, format, &line)))
+            .collect()
+    });
+    assert_eq!(seen.len(), 18);
+    assert_eq!(seen, all_version(&seen));
 }

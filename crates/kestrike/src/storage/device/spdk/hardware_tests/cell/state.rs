@@ -6,7 +6,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 pub(crate) const OWNER: &str = "cell-owner";
-pub(crate) const OWNER_LIMIT: usize = 4096;
+pub(crate) const OWNER_LIMIT: usize = 1 << 20;
 pub(crate) const TEXT_LIMIT: usize = 1 << 20;
 
 pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {

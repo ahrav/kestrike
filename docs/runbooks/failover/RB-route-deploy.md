@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 1 |
+| Revision | 2 |
 | Status | DRAFT |
 | Outcome | The operator knows what the deploy alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `deploy`. |
@@ -24,7 +24,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 
 | Alarm | Severity | Means | Read first | Procedure |
 | --- | --- | --- | --- | --- |
-| `wave-halted` | page | The zone's deploy gate latched a halt, whatever its reason; `zones.gate.reason` names it, `progress-unverified` for an action unverified past the progress bound. | `zones.gate.state`, `zones.gate.reason` | [RB-wave](RB-wave.md#step-5-a-halted-wave) |
+| `wave-halted` | page | The zone's deploy gate latched a halt, whatever its reason; `zones.gate.reason` names it, `progress-unverified` for an unreleased action past the progress bound that the gate has not read resumed in place. | `zones.gate.state`, `zones.gate.reason` | [RB-wave](RB-wave.md#step-5-a-halted-wave) |
 | `handoff-due` | ticket | The owner's tenure stands at a bound that asks for a planned same-host restart: a due handoff, a capture start with no free checkpoint slot, a stage refused for placement, or a due publication. | `entries.roll_due`, `entries.roll_active`, then the `state` of the shard's row in `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)). The roll's check reads the standby of the shard record, which neither the report nor the status prints; the row's state stands in for it: `Protected` reads only for a record that names a standby with a live attach of the active volume whose pair is enrolled | Observation. The owner starts an eligible bound roll itself once its local checks hold, which need a named standby; the deploy gate does not run the roll and refuses its standby's restart with `roll` ([RB-wave](RB-wave.md#step-4-a-held-wave)). A row that reads `Enrolling`, `NoCandidate`, `Closed`, `StandbyUnknown` or `OwnerUnknown` has a standby need or an unknown one: the standby-capacity guide [RB-route-standby-capacity](RB-route-standby-capacity.md) reads it by that state and its blocker. |
 | `exit-restarting` | ticket | A planned exit ended in its one same-host restart: `restarting-planned`, `restarting-transfer-refused` or `restarting-transfer-unknown`. `restarting-deadline`, `-refused-target` and `-refused-volume` are contract labels no production code on this tree sets; escalate to `{escalation_owner}` on one. | `entries.exit.status` | [RB-handoff](RB-handoff.md#step-3-watch-the-exit); `restarting-transfer-unknown`: [RB-unknown-write](RB-unknown-write.md). |
 | `exit-stuck` | ticket | A planned exit withdrew and waits for a successor record or a restart for 90 reports. | `entries.exit.status` (`withdrawn`, `waiting`), then the shard record ([reading a store record](README.md#reading-a-store-record)), whose decoder is `TBD - BLOCKS EXECUTION`: until it exists, read instead whether a fresh report, this host's own included, holds an entry of the shard that reads `entries.serving` `serving` at a later `entries.tenure` | [RB-handoff](RB-handoff.md#step-3-watch-the-exit); escalate to `{escalation_owner}` when the record still names the withdrawn tenure, or when no entry reads a later one. |

@@ -1830,3 +1830,46 @@ fn a_damaged_root_raises_no_retirement_request_and_misses_the_earlier_format_wit
         assert_eq!(flips(&report, FAULTED as u32 + 1), 0, "warm {warm}");
     }
 }
+
+/// A replacement volume starts its cell's attempt counts again. In the lone-loss run H0, s3's standby, takes s3
+/// over on the lost volume and holds, one attempt of H0 on that volume. The reconciler replaces the volume, and H0
+/// activates the replacement by the fresh path and serves: its first attempt on the new volume. A hold of H0's next
+/// incarnation then reads two attempts, the fresh activation and the hold, and none of the lost volume's.
+#[test]
+fn a_hold_on_a_replacement_volume_counts_from_its_fresh_activation() {
+    use crate::failover::report::RecoveryRefusal;
+    use crate::failover::restart::Check;
+    use crate::storage::store::StoreError;
+    let config = Config::lost_alone(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let fleet = seeded.expect("a recorded topology");
+    let _agent = super::AgentPlant::set(&config);
+    let _inline = Inline::set();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        fleet.run_hosts(live, slots)?;
+        let member = fleet.cells[FAULTED].holder;
+        assert_eq!(fleet.topology.members[member].host.get(), H0);
+        let held_on_the_lost_volume = (fleet.log.takeovers.iter())
+            .any(|attempt| (attempt.shard, attempt.host) == (S3, H0) && attempt.refused.is_some());
+        assert!(held_on_the_lost_volume, "{:?}", fleet.log.takeovers);
+        assert!(fleet.cells[FAULTED].cold, "s3 serves from its replacement");
+        let target = crate::failover::retire::Target::of(&fleet.record_now(FAULTED));
+        let refusal = RecoveryRefusal::from(&crate::failover::restart::Refused {
+            check: Check::Bump(StoreError::Unknown),
+            flip: None,
+            recovery: Some(target),
+        });
+        fleet.held(FAULTED, member, volumes::Held::of_restart(Some(refusal)));
+        let idle: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+        let mut holds = fleet.holds(&idle, member);
+        let (_, held, _) = holds.find(|(at, ..)| *at == FAULTED).expect("the hold");
+        assert_eq!(
+            held.status().recovery(0).attempts,
+            Some(2),
+            "the fresh activation and the hold"
+        );
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}

@@ -363,6 +363,7 @@ ROW_LINES = {
                                                                "wave-unenrolled root 1", "wave-unenrolled root 2",
                                                                "wave-refused root 1", "wave-refused root 2",
                                                                "wave-apart root 1", "wave-apart root 2",
+                                                               "wave-retried root 1", "wave-retried root 2",
                                                                "control wave-order root 1",
                                                                "planned-handoff root 2",
                                                                "control planned-handoff-request-removed root 1",
@@ -371,7 +372,7 @@ ROW_LINES = {
           for cell in ("refused", "deadline", "unpublished", "standby-changed", "store-down", "transfer-refused", "transfer-lost", "transfer-unknown", "target-dies", "crash-after-fills-stop", "crash-after-publish", "crash-after-certify", "crash-after-withdrawal", "crash-after-transfer-request")),
         *(f"fleet: scheduled zone control handoff-{cell}-unarmed root 1: pass"
           for cell in ("refused", "deadline", "transfer-refused", "crash-after-publish", "target-dies")),
-        "fleet: scheduled zone: 37 checks passed",
+        "fleet: scheduled zone: 39 checks passed",
         *(f"fleet: scheduled repair-and-host {check} root 2: pass"
           for check in ("settle", "reenroll", "standby-loss", "double-loss", "partition-repair", "census-full", "attach-cap", "foreign",
                         "racing", "partition-loss", "false-suspicion", "deposed-owner", "dense",
@@ -420,7 +421,7 @@ ROW_LINES = {
         *(f"fleet: scheduled alarms-{scenario} root 1: pass"
           for scenario in ("host-loss", "partition-loss", "partition-loss-at", "false-suspicion", "owner-pause", "owner-isolation", "page-regressed", "record-regressed", "record-namespace", "settle", "forged", "reconciler-namespace", "reconciler-regressed", "tiny-settle", "az-settle", "reenroll", "standby-loss", "standby-silent", "double-loss", "quorum-loss", "unknown-bump", "partition-repair", "partition-repair-at", "census-full", "past-target", "attach-survivor", "attach-closed", "foreign", "foreign-attach", "racing", "slot-moved", "handoff", "handoff-ended", "zone-loss", "zone-impaired", "zone-deposed",
                            "impaired", "impaired-brief", "stall", "lost-alone", "correlated", "correlated-late",
-                           "shared-stall", "wave", "wave-wide", "wave-apart", "wave-unenrolled", "wave-refused",
+                           "shared-stall", "wave", "wave-wide", "wave-apart", "wave-unenrolled", "wave-refused", "wave-retried",
                            "planned-handoff", "planned-handoff-ended")),
         *(f"fleet: scheduled alarms-handoff-{cell} root 1: pass"
           for cell in ("refused", "deadline", "unpublished", "standby-changed", "store-down", "transfer-refused", "transfer-lost", "transfer-unknown", "target-dies", "crash-after-fills-stop", "crash-after-publish", "crash-after-certify", "crash-after-withdrawal", "crash-after-transfer-request")),
@@ -434,7 +435,7 @@ ROW_LINES = {
           for boundary in ("replacement", "createopen", "createissued", "createcreated", "recordattach", "addspare", "flip")
           for ending in ("acknowledged", "committed", "lost")),
         *(f"fleet: scheduled alarms-control-{control}-row root 1: pass" for control in ("missing", "extra", "past-target", "quorum-unreachable")),
-        "fleet: scheduled alarms: 121 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule",
+        "fleet: scheduled alarms: 122 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule",
     ],
     "slot-reuse-cycles": [
         *(f"cycles: seed {seed} cycles 24: safety pass; containment pass; retention pass; progress pass; quiescent conservation pass; "
@@ -2097,7 +2098,7 @@ class SelectTests(unittest.TestCase):
         rows = INVENTORY["qualified"]["search-nightly"]["rows"]
         others = [line for row in rows if row["id"] != "fleet-scheduled-roots" for line in ROW_LINES[row["id"]]]
         scheduled = ROW_LINES["fleet-scheduled-roots"]
-        self.assertEqual(len(scheduled), 331)
+        self.assertEqual(len(scheduled), 334)
         witnesses = next(row for row in rows if row["id"] == "fleet-scheduled-roots")["witnesses"]
         code, report, blocked = self.blocked("search-nightly", lines=others + scheduled)
         self.assertEqual((code, blocked), (0, {}), report)
@@ -2111,7 +2112,7 @@ class SelectTests(unittest.TestCase):
             ("a skipped zone check", [line for line in scheduled if " zone loss-replay " not in line], "skipped members ['zone loss-replay root 1']"),
             ("a skipped repair check", [line for line in scheduled if " census-full " not in line],
              "skipped members ['repair-and-host census-full root 2']"),
-            ("a short zone count", [line.replace("zone: 37 checks", "zone: 36 checks") for line in scheduled], f"missing witness {witnesses[1]!r}"),
+            ("a short zone count", [line.replace("zone: 39 checks", "zone: 38 checks") for line in scheduled], f"missing witness {witnesses[1]!r}"),
             ("a skipped enrollment cell", [line for line in scheduled if " fresh-designate-committed " not in line],
              "skipped members ['repair-and-host fresh-designate-committed root 1']"),
             ("a short repair count", [line.replace("host: 90 checks", "host: 89 checks") for line in scheduled],
@@ -2127,7 +2128,7 @@ class SelectTests(unittest.TestCase):
              "skipped members ['alarms-census-full root 1']"),
             ("a skipped alarm control", [line for line in scheduled if " alarms-control-extra-row " not in line],
              "skipped members ['alarms-control-extra-row root 1']"),
-            ("a short alarm count", [line.replace("alarms: 121 sets", "alarms: 120 sets") for line in scheduled],
+            ("a short alarm count", [line.replace("alarms: 122 sets", "alarms: 121 sets") for line in scheduled],
              f"missing witness {witnesses[4]!r}"),
         ):
             with self.subTest(edit=name):
@@ -2356,75 +2357,113 @@ class SelectTests(unittest.TestCase):
 
     def test_each_drawn_cycle_set_row_credits_its_lines_and_refuses_each_edit_by_its_own_reason(self):
         """Each set row of the drawn cycles credits its passing lines, and each edit of a root's counts or of the
-        closing line's totals blocks that row alone with the judge's reason: a root that does not hold its drawn
-        faults or draws more faults than a run has rounds while the closing totals agree with it, totals or a run count
-        that disagree with valid root lines, a second closing line, totals that hold no drawn fault, and a line
-        outside the form, the root line's or the closing line's, or one that drops the space or colon after the
-        prefix; a line of a longer prefix is no line of the set."""
+        closing line's totals blocks that row alone with exactly the reasons listed, in the judge's order: a root that
+        does not hold its drawn faults or draws more faults than a run has rounds, before the closing line's mismatch
+        where the edit moved a sum that line totals, and totals or a run count that disagree with valid root lines,
+        beside the member or the witness the edited line matches no longer. The row is also blocked, the judge's
+        reason among its reasons, by a missing or second closing line, totals that hold no drawn fault, and a line
+        outside the form, the root line's or the closing line's, the bare prefix, or a closing line with no space
+        after its colon; a line of a longer prefix is no line of the set."""
         rows = INVENTORY["qualified"]["long-run"]["rows"]
         sets = ("fleet-cycles-delay", "fleet-cycles-errors", "fleet-cycles-reconcilers")
         everything = [line for row in rows for line in ROW_LINES[row["id"]]]
         code, report, blocked = self.blocked("long-run", lines=everything)
         self.assertEqual((code, blocked), (0, {}), report)
+
+        def unheld(root):
+            return f"roots ['{root}'] do not hold their drawn faults"
+
+        def closed(runs, totals, lines, sums):
+            return f"the closing line names {runs} runs and totals {totals}, the root lines {lines} and {sums}"
+
+        def unwitnessed(name):
+            (witness,) = next(row["witnesses"] for row in rows if row["id"] == name)
+            return f"missing witness {witness!r}"
+
         edits = {
             "fleet-cycles-delay": (
                 ("root 1: credit pass; link delays 1; delayed rounds 40", "root 1: credit pass; link delays 1; delayed rounds 39",
-                 "roots ['1'] do not hold their drawn faults"),
+                 [unheld(1), closed(4, [4, 160, 480], 4, [4, 159, 480])]),
                 ("root 1: credit pass; link delays 1; delayed rounds 40 messages 120", "root 1: credit pass; link delays 1; delayed rounds 40 messages 0",
-                 "roots ['1'] do not hold their drawn faults"),
-                ("root 2: credit pass; link delays 1; delayed rounds 40 messages 120", "root 2: credit pass; link delays 0; delayed rounds 0 messages 0",
-                 "the closing line names 4 runs and totals [4, 160, 480], the root lines 4 and [3, 120, 360]"),
-                ("root 3: credit pass; link delays 1; delayed rounds 40 messages 120", "root 3: credit pass; link delays 0; delayed rounds 0 messages 5",
-                 "roots ['3'] do not hold their drawn faults"),
+                 [unheld(1), closed(4, [4, 160, 480], 4, [4, 160, 360])]),
+                # A root that drew no delay keeps the rule with no delayed round, no message and an empty list, so the
+                # sums it moved are the row's one reason; each of the three edits after it breaks one of the three.
+                ("root 2: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
+                 "root 2: credit pass; link delays 0; delayed rounds 0 messages 0; rounds by delay []",
+                 [closed(4, [4, 160, 480], 4, [3, 120, 360])]),
+                ("root 3: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
+                 "root 3: credit pass; link delays 0; delayed rounds 0 messages 5; rounds by delay []",
+                 [unheld(3), closed(4, [4, 160, 480], 4, [3, 120, 365])]),
+                ("root 3: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
+                 "root 3: credit pass; link delays 0; delayed rounds 1 messages 0; rounds by delay []",
+                 [unheld(3), closed(4, [4, 160, 480], 4, [3, 121, 360])]),
+                ("root 3: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
+                 "root 3: credit pass; link delays 0; delayed rounds 0 messages 0; rounds by delay [40]",
+                 [unheld(3), closed(4, [4, 160, 480], 4, [3, 120, 360])]),
                 ("root 4: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
                  "root 4: credit pass; link delays 2; delayed rounds 40 messages 120; rounds by delay [40, 0]",
-                 "roots ['4'] do not hold their drawn faults"),
+                 [unheld(4), closed(4, [4, 160, 480], 4, [5, 160, 480])]),
                 ("root 4: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
                  "root 4: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [39]",
-                 "roots ['4'] do not hold their drawn faults"),
+                 [unheld(4)]),
                 ("root 4: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
                  "root 4: credit pass; link delays 17; delayed rounds 680 messages 120; rounds by delay "
                  f"[{', '.join(['40'] * 17)}]",
-                 "roots ['4'] do not hold their drawn faults"),
+                 [unheld(4), closed(4, [4, 160, 480], 4, [20, 800, 480])]),
+                # Each list below holds another number of delays than the root draws; the one held delay of the first
+                # keeps every other member of the rule, and the second lists none.
+                ("root 4: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
+                 "root 4: credit pass; link delays 2; delayed rounds 80 messages 120; rounds by delay [80]",
+                 [unheld(4), closed(4, [4, 160, 480], 4, [5, 200, 480])]),
+                ("root 4: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
+                 "root 4: credit pass; link delays 1; delayed rounds 0 messages 120; rounds by delay []",
+                 [unheld(4), closed(4, [4, 160, 480], 4, [4, 120, 480])]),
                 ("delayed rounds 160; messages sent under a delay 480", "delayed rounds 161; messages sent under a delay 480",
-                 "the closing line names 4 runs and totals [4, 161, 480], the root lines 4 and [4, 160, 480]"),
+                 [closed(4, [4, 161, 480], 4, [4, 160, 480])]),
                 ("cycles-delay: 4 runs", "cycles-delay: 5 runs",
-                 "the closing line names 5 runs and totals [4, 160, 480], the root lines 4 and [4, 160, 480]"),
+                 [unwitnessed("fleet-cycles-delay"), closed(5, [4, 160, 480], 4, [4, 160, 480])]),
             ),
             "fleet-cycles-errors": (
                 ("root 1: credit pass; error windows 1; failed commands 1", "root 1: credit pass; error windows 1; failed commands 0",
-                 "roots ['1'] do not hold their drawn faults"),
+                 [unheld(1), closed(4, [4, 4], 4, [4, 3])]),
                 ("root 4: credit pass; error windows 1; failed commands 1", "root 4: credit pass; error windows 0; failed commands 1",
-                 "roots ['4'] do not hold their drawn faults"),
+                 [unheld(4), closed(4, [4, 4], 4, [3, 4])]),
                 ("root 4: credit pass; error windows 1; failed commands 1", "root 4: credit pass; error windows 17; failed commands 1",
-                 "roots ['4'] do not hold their drawn faults"),
+                 [unheld(4), closed(4, [4, 4], 4, [20, 4])]),
+                # The root keeps its rule with three failed commands in its one window, so the sum of the failed
+                # commands alone moves, and the sum of the windows stays at 4.
+                ("root 1: credit pass; error windows 1; failed commands 1", "root 1: credit pass; error windows 1; failed commands 3",
+                 [closed(4, [4, 4], 4, [4, 6])]),
                 ("error windows 4; failed commands 4", "error windows 4; failed commands 5",
-                 "the closing line names 4 runs and totals [4, 5], the root lines 4 and [4, 4]"),
+                 [closed(4, [4, 5], 4, [4, 4])]),
+                ("error windows 4; failed commands 4", "error windows 5; failed commands 4",
+                 [closed(4, [5, 4], 4, [4, 4])]),
+                ("cycles-errors: 4 runs", "cycles-errors: 5 runs",
+                 [unwitnessed("fleet-cycles-errors"), closed(5, [4, 4], 4, [4, 4])]),
             ),
             "fleet-cycles-reconcilers": (
+                # The row's member pattern names four ticked reconcilers, so the edited line is no member of the row.
                 ("root 1: credit pass; reconcilers ticked 4", "root 1: credit pass; reconcilers ticked 3",
-                 "roots ['1'] do not hold their drawn faults"),
+                 ["skipped members ['root 1']", unheld(1)]),
                 ("root 2: credit pass; reconcilers ticked 4; reconciler faults 1 reached 1", "root 2: credit pass; reconcilers ticked 4; reconciler faults 1 reached 0",
-                 "roots ['2'] do not hold their drawn faults"),
+                 [unheld(2)]),
                 ("root 2: credit pass; reconcilers ticked 4; reconciler faults 1 reached 1", "root 2: credit pass; reconcilers ticked 4; reconciler faults 17 reached 17",
-                 "roots ['2'] do not hold their drawn faults"),
+                 [unheld(2), closed(2, [2], 2, [18])]),
                 ("reconciler faults 2, each reaching", "reconciler faults 3, each reaching",
-                 "the closing line names 2 runs and totals [3], the root lines 2 and [2]"),
+                 [closed(2, [3], 2, [2])]),
                 ("cycles-reconcilers: 2 runs", "cycles-reconcilers: 3 runs",
-                 "the closing line names 3 runs and totals [2], the root lines 2 and [2]"),
+                 [unwitnessed("fleet-cycles-reconcilers"), closed(3, [2], 2, [2])]),
             ),
         }
         for name in sets:
             lines = ROW_LINES[name]
             others = [line for row in rows if row["id"] != name for line in ROW_LINES[row["id"]]]
-            for old, new, reason in edits[name]:
+            for old, new, reasons in edits[name]:
                 with self.subTest(row=name, edit=new):
                     edited = [line.replace(old, new) for line in lines]
                     self.assertNotEqual(edited, lines)
                     code, report, blocked = self.blocked_in_row("long-run", name, others, edited)
-                    self.assertEqual(code, 4, report)
-                    self.assertEqual(list(blocked), [name], report)
-                    self.assertIn(reason, blocked[name], report)
+                    self.assertEqual((code, blocked), (4, {name: reasons}), report)
             closing = lines[-1]
             prefix = closing.split(": ")[0] + ": " + closing.split(": ")[1]
             with self.subTest(row=name, edit="a closing line outside the form"):
@@ -2493,8 +2532,8 @@ class SelectTests(unittest.TestCase):
         def unnamed(scenario, root):
             return [f"skipped members ['{scenario} root {root}']", f"unexpected members ['{scenario}']"]
 
-        def strays(stray):
-            return f"79 hostile runs, {stray} among those repeated or outside roots 1 to 16, where the row's hostile scenarios need 80"
+        def strays(stray, runs=79):
+            return f"{runs} hostile runs, {stray} among those repeated or outside roots 1 to 16, where the row's hostile scenarios need 80"
 
         def sums(counted, reached):
             return f"the situations line counts {total + counted}, the lines reached {total + reached}"
@@ -2521,6 +2560,16 @@ class SelectTests(unittest.TestCase):
             ("a hostile root run twice in another's place", edited(" page-regressed root 5 ", "root 5", "root 6"),
              ["skipped members ['page-regressed root 5']", "repeated members ['page-regressed root 6']",
               strays([("page-regressed", 6)])]),
+            # Each of the two edits below renames one hostile run and leaves 80 distinct runs, the table's scenarios
+            # times the roots: the judge lists the run for its root or for its scenario, where the count refuses neither.
+            ("a hostile root past the count line's range in another's place", edited(" page-regressed root 5 ", "root 5", "root 17"),
+             ["skipped members ['page-regressed root 5']", "unexpected members ['page-regressed root 17']",
+              strays([("page-regressed", 17)], 80)]),
+            ("a hostile run of a scenario outside the row's table in another's place",
+             edited(" page-regressed root 5 ", "page-regressed", "page-renamed"),
+             ["skipped members ['page-regressed root 5']", "unexpected members ['page-renamed']",
+              f"page-renamed root 5 ends in {unrun} under hostile:store-kill, not its required outcome",
+              strays([("page-renamed", 5)], 80)]),
             ("a hostile run that passed", edited(" record-regressed root 2 ", unrun, "credit pass"),
              unnamed("record-regressed", 2)
              + ["record-regressed root 2 ends in credit pass under hostile:store-kill, not its required outcome"]),
@@ -2578,6 +2627,9 @@ class SelectTests(unittest.TestCase):
         listed = "covered 2 gap 0 undecided 8 not-required 30; gaps []"
         for name, lines, reasons in (
             ("a skipped root", cycles[1:], ["skipped members ['root 1']", counted(8, 1, 7, 1)]),
+            # The eight passing lines stand as they were, so the line the judge cannot read is the row's one reason.
+            ("a second line for a root under another credit", [*cycles, cycles[2].replace("credit pass", "credit FAIL [a rule] at 1")],
+             ["1 cycles lines are outside the form of a passing legal run"]),
             ("a run count that disagrees with its lines", edited("fleet: cycles: 8 runs", "fleet: cycles: 7 runs"),
              [totals, counted(7, 1, 8, 1), "the composed kinds count 128 rounds, 7 runs of 16 rounds",
               "the composed kinds ['zone-loss'] count more rounds than the 7 runs draw at most"]),
@@ -2587,6 +2639,11 @@ class SelectTests(unittest.TestCase):
             ("control-plane outages past two a run, the rounds summed as before",
              [line.replace("host-restart 10", "host-restart 1") for line in edited("control-plane-outage 8", "control-plane-outage 17")],
              ["the composed kinds ['control-plane-outage'] count more rounds than the 8 runs draw at most"]),
+            # Neither count of the repeated name is past the cap of 8, so no one item of the line shows the ten rounds.
+            ("a capped kind named twice, each count within the cap and the rounds summed as before",
+             [line.replace("host-restart 10", "host-restart 8").replace("volume-loss-released 1", "volume-loss-released 1, zone-loss 5")
+              for line in edited("zone-loss 8", "zone-loss 5")],
+             [composed, "the composed kinds ['zone-loss'] count more rounds than the 8 runs draw at most"]),
             ("an untouched total that disagrees with its lines", edited("passed in 1 runs", "passed in 2 runs"), [counted(8, 2, 8, 1)]),
             ("a kind never drawn", edited("zone-loss 8", "zone-loss 0"), [composed, "the composed kinds count 120 rounds, 8 runs of 16 rounds"]),
             ("composed kinds that miss a round", edited("host-restart 10", "host-restart 9"),
@@ -2604,6 +2661,9 @@ class SelectTests(unittest.TestCase):
             ("a census that lists a gap beside a name at no required site",
              edited(listed, f'covered 1 gap 1 undecided 8 not-required 30; gaps ["{persistence}", "{unrequired}"]'),
              [census, placed(1, 1, [persistence, unrequired])]),
+            ("a census that counts two gaps and lists one beside a name at no required site",
+             edited(listed, f'covered 0 gap 2 undecided 8 not-required 30; gaps ["{persistence}", "{unrequired}"]'),
+             [census, placed(0, 2, [persistence, unrequired])]),
             ("a census whose gap list nests deeper than the decoder recurses",
              edited(listed, "covered 2 gap 0 undecided 8 not-required 30; gaps " + "[" * 100000 + "]" * 100000),
              [census, placed(2, 0, None)]),
@@ -2617,10 +2677,16 @@ class SelectTests(unittest.TestCase):
 
     def test_the_fleet_scenarios_table_refuses_each_malformed_entry(self):
         """The row's table of judged verdicts and hostile outcomes is refused when a scenario stands in two groups or
-        in both tables, a group's verdicts, scenarios or situations are malformed, or a hostile outcome names the
-        legal profile or no credit."""
+        in both tables, a group is no table or its verdicts, scenarios or situations are malformed, a table is empty
+        beside members that name the other table's scenarios alone, or a hostile outcome is no table, names the legal
+        profile or no credit, or holds a profile or a credit that is no string."""
         self.assertIsNone(select_tests.check_inventory(COMMITTED))
         refusal = "row fleet-scenarios needs a judged table of unique scenarios and the hostile outcomes"
+
+        def members(row, hostile):
+            """The members of `row` that name a scenario of its hostile table, or with `hostile` false of its judged one."""
+            return [member for member in row["members"] if (member.rsplit(" root ", 1)[0] in row["hostile"]) == hostile]
+
         edits = {
             "a scenario in two groups": lambda row: row["judged"][1]["scenarios"].append(row["judged"][0]["scenarios"][0]),
             "a scenario judged and hostile": lambda row: row["judged"][0]["scenarios"].append("foreign"),
@@ -2628,10 +2694,15 @@ class SelectTests(unittest.TestCase):
             "a group without scenarios": lambda row: row["judged"][0].pop("scenarios"),
             "a group with a negative situation count": lambda row: row["judged"][0].update(situations=-1),
             "a group with a situation count that is no number": lambda row: row["judged"][0].update(situations="3"),
-            "an empty judged table": lambda row: row.update(judged=[]),
-            "an empty hostile table": lambda row: row.update(hostile={}),
+            "a judged group that is no table": lambda row: row["judged"].append("stall"),
+            # The members beside an empty table name the other table's scenarios alone, so the two tables hold exactly
+            # the scenarios the members name and the empty table is all the row breaks.
+            "an empty judged table": lambda row: row.update(members=members(row, True), judged=[]),
+            "an empty hostile table": lambda row: row.update(members=members(row, False), hostile={}),
             "a hostile outcome under the legal profile": lambda row: row["hostile"]["foreign"].update(profile="legal"),
             "a hostile outcome with no credit": lambda row: row["hostile"]["foreign"].update(credit=""),
+            "a hostile outcome whose profile is no string": lambda row: row["hostile"]["foreign"].update(profile=1),
+            "a hostile outcome whose credit is no string": lambda row: row["hostile"]["foreign"].update(credit=1),
             "a hostile outcome that is no table": lambda row: row["hostile"].update(foreign="FAIL"),
             "a hostile outcome with a negative situation count": lambda row: row["hostile"]["foreign"].update(situations=-1),
             "a hostile outcome with no situation count": lambda row: row["hostile"]["foreign"].pop("situations"),

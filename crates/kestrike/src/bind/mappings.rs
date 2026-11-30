@@ -13,6 +13,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use super::eni::{Eni, NetState, format_mac, parse_cidr, parse_mac};
+use super::host::serial_of;
+use super::identity::{format_pci, parse_pci};
+use super::kind::{DeviceKind, is_serial};
 use super::record_step::{RecordStep, StepWriter, step};
 use super::wc::{WcManifest, WcModule};
 use crate::net::MAX_PEERS;
@@ -32,6 +35,10 @@ pub struct NvmeBinding {
     pub original_driver: String,
     /// The `driver_override` the controller held, if any.
     pub original_override: Option<String>,
+    pub kind: DeviceKind,
+    pub serial: String,
+    /// The PCI vendor and device.
+    pub pci: (u16, u16),
 }
 
 /// The dataplane ENI bound to `vfio-pci`, as identified while it was on
@@ -74,7 +81,7 @@ pub enum MappingsError {
 }
 
 /// The format version of the file this reader and writer understand.
-const FORMAT: &str = "3";
+const FORMAT: &str = "4";
 
 pub(crate) const FORMAT_VERSION: u32 = {
     let digits = FORMAT.as_bytes();
@@ -103,7 +110,7 @@ const HEAD: [&str; 7] = [
     "wc.patch",
     "wc.modules",
 ];
-const NVME: [&str; 7] = [
+const NVME: [&str; 10] = [
     "nvme.volume",
     "nvme.bdf",
     "nvme.nsid",
@@ -111,6 +118,9 @@ const NVME: [&str; 7] = [
     "nvme.capacity",
     "nvme.original_driver",
     "nvme.original_override",
+    "nvme.kind",
+    "nvme.serial",
+    "nvme.pci",
 ];
 const ENI: [&str; 16] = [
     "eni.id",
@@ -150,6 +160,12 @@ fn canonical_bdf(bdf: &str) -> bool {
         && (b'0'..=b'1').contains(&bytes[8])
         && hex(8..10)
         && (b'0'..=b'7').contains(&bytes[11])
+}
+
+/// A serial a bind records: one an operator may state, or a volume ID's
+/// `vol` form, which [`serial_of`] returns unchanged.
+fn recorded_serial(serial: &str) -> bool {
+    is_serial(serial) || serial_of(serial).as_deref() == Some(serial)
 }
 
 /// A kernel driver name: nonempty, of alphanumerics, `_` and `-`.
@@ -262,6 +278,9 @@ impl Mappings {
                 n.capacity.to_string(),
                 n.original_driver.clone(),
                 n.original_override.clone().unwrap_or_default(),
+                n.kind.name().to_owned(),
+                n.serial.clone(),
+                format_pci(n.pci),
             ]));
         }
         if let Some(binding) = &self.eni {
@@ -490,6 +509,9 @@ impl Mappings {
                 capacity,
                 original_driver,
                 original_override,
+                kind,
+                serial,
+                pci,
             ] = fields(NVME, nvme);
             Some(NvmeBinding {
                 volume: owned(volume)?,
@@ -499,6 +521,9 @@ impl Mappings {
                 capacity: parse(capacity)?,
                 original_driver: checked(original_driver, driver_name)?,
                 original_override: optional(original_override)?,
+                kind: DeviceKind::parse(given(kind)?).ok_or(MappingsError::Format(kind.0))?,
+                serial: checked(serial, recorded_serial)?,
+                pci: parse_pci(given(pci)?).ok_or(MappingsError::Format(pci.0))?,
             })
         } else {
             None

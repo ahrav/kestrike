@@ -73,9 +73,9 @@ pub(crate) enum Placing {
 }
 
 impl Placing {
-    /// Whether the fixed layout holds two zones: `az` and `large`.
+    /// Whether the fixed layout places more than one zone.
     pub(crate) fn zoned(self) -> bool {
-        matches!(self, Self::Az | Self::Large)
+        self.counts().is_some_and(|(zones, ..)| zones > 1)
     }
 
     /// The `small` layout's partition of each host, and its placements as owner and standby host indices.

@@ -19,12 +19,13 @@ pub(crate) enum Mode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// At most `concurrency` operations in flight; no start once the clock reaches `until_us`; `Err` under the name `cut` once it reaches `cut_us`.
+/// The loop keeps at most `concurrency` operations in flight. When `until_us` is set, operations start only before that deadline. When the clock reaches `cut_us`, the loop returns `Err` with `cut`. When `filling` is true, the first fill with an outcome other than `Acked` ends the loop with `Err`.
 pub(crate) struct Bounds {
     pub(crate) concurrency: usize,
     pub(crate) until_us: Option<u64>,
     pub(crate) cut_us: u64,
     pub(crate) cut: &'static str,
+    pub(crate) filling: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,28 +53,42 @@ fn row_at(mode: Mode, rows: &[Row], next: usize) -> Option<Row> {
     }
 }
 
-/// Issues `rows` until none is left to start and none is in flight. A get that misses is answered by a fill of its key at version 1 that starts ahead of `until_us` only: under the missed request's intended time in `Open`, under its own start in `Closed`.
+const BARREN_PASSES: u32 = 64;
+
+/// `run` issues `rows` while a row or a queued fill is left to start or an operation is in flight, hands each ended operation to `take`, and returns the clock reading at which it found all three exhausted. A get that misses queues a fill of its key at version 1 under the missed request's intended time; the fill starts only before `until_us`. An `Err` from `take` ends the loop with that cut.
 pub(crate) fn run(
     ops: &mut impl Ops,
     clock: &mut impl FnMut() -> Option<u64>,
     (rows, classes): (&[Row], &[Class]),
     mode: Mode,
     bounds: Bounds,
-    samples: &mut Vec<Sample>,
-) -> Result<(), Cut> {
+    take: &mut impl FnMut(Sample) -> Result<(), Cut>,
+) -> Result<u64, Cut> {
     let mut now = || clock().ok_or_else(|| Cut::new("clock"));
     let body = |request: &Request| {
         classes
             .get(request.class)
             .map_or(0, |class| class.body as u64)
     };
-    let open = matches!(mode, Mode::Open { .. });
-    let (mut next, mut ids) = (0usize, 0u64);
+    let cycle = mode == Mode::Closed { cycle: true };
+    let (mut next, mut ids, mut barren) = (0usize, 0u64, 0u32);
     let mut answers: VecDeque<(u64, Request)> = VecDeque::new();
     let mut flights: Vec<Flight> = Vec::with_capacity(bounds.concurrency);
     let mut ended = Vec::with_capacity(bounds.concurrency);
     let mut finish = |flight: Flight, outcome: Outcome, end_us: u64, answers: &mut VecDeque<_>| {
         let Request { op, key, .. } = flight.request;
+        take(Sample {
+            intended_us: flight.intended_us,
+            start_us: flight.start_us,
+            end_us,
+            op,
+            key,
+            bytes: body(&flight.request),
+            outcome,
+        })?;
+        if bounds.filling && op == Op::Fill && outcome != Outcome::Acked {
+            return Err(Cut::new(format!("fill {}", outcome.word())));
+        }
         if (op, outcome) == (Op::Get, Outcome::Miss) {
             let fill = Request {
                 op: Op::Fill,
@@ -82,28 +97,24 @@ pub(crate) fn run(
             };
             answers.push_back((flight.intended_us, fill));
         }
-        samples.push(Sample {
-            intended_us: flight.intended_us,
-            start_us: flight.start_us,
-            end_us,
-            op,
-            key,
-            bytes: body(&flight.request),
-            outcome,
-        });
+        Ok(())
+    };
+    let left = |at: u64, next: usize, answers: &VecDeque<(u64, Request)>| {
+        bounds.until_us.is_none_or(|until| at < until)
+            && (row_at(mode, rows, next).is_some() || !answers.is_empty())
     };
     loop {
-        if now()? >= bounds.cut_us {
+        let mut at = now()?;
+        if at >= bounds.cut_us {
             return Err(Cut::new(bounds.cut));
         }
-        let (mut issuing, mut started) = (true, 0);
+        let (mut started, mut served) = (0, false);
         while flights.len() < bounds.concurrency && started < bounds.concurrency {
-            let at = now()?;
+            at = now()?;
             if at >= bounds.cut_us {
                 return Err(Cut::new(bounds.cut));
             }
-            issuing = bounds.until_us.is_none_or(|until| at < until);
-            if !issuing {
+            if bounds.until_us.is_some_and(|until| at >= until) {
                 break;
             }
             let row = row_at(mode, rows, next);
@@ -123,7 +134,7 @@ pub(crate) fn run(
                     .map(Some),
             };
             let (intended, request) = if let Some((intended, fill)) = answers.pop_front() {
-                (open.then_some(intended), fill)
+                (Some(intended), fill)
             } else if let Some((due, row)) = row.and_then(|row| Some((due(&row)?, row))) {
                 next += 1;
                 (due, row.request)
@@ -141,18 +152,25 @@ pub(crate) fn run(
             started += 1;
             match ops.start(id, request) {
                 Some(outcome) => {
-                    let end_us = now()?;
-                    finish(flight, outcome, end_us, &mut answers);
-                    if end_us >= bounds.cut_us {
+                    at = now()?;
+                    served |= !matches!(outcome, Outcome::Refused | Outcome::Error);
+                    finish(flight, outcome, at, &mut answers)?;
+                    if at >= bounds.cut_us {
                         return Err(Cut::new(bounds.cut));
                     }
                 }
                 None => flights.push(flight),
             }
         }
-        let unissued = row_at(mode, rows, next).is_some();
-        if flights.is_empty() && !(issuing && (unissued || !answers.is_empty())) {
-            return Ok(());
+        if flights.is_empty() && !left(at, next, &answers) {
+            return Ok(at);
+        }
+        barren = match cycle && flights.is_empty() && started > 0 && !served {
+            true => barren + 1,
+            false => 0,
+        };
+        if barren >= BARREN_PASSES {
+            return Err(Cut::new("starts-refused"));
         }
         ops.step(&mut ended);
         let end_us = now()?;
@@ -160,10 +178,13 @@ pub(crate) fn run(
             let Some(at) = flights.iter().position(|flight| flight.id == id) else {
                 return Err(Cut::new("an unknown operation ended"));
             };
-            finish(flights.swap_remove(at), outcome, end_us, &mut answers);
+            finish(flights.swap_remove(at), outcome, end_us, &mut answers)?;
         }
         if end_us >= bounds.cut_us {
             return Err(Cut::new(bounds.cut));
+        }
+        if flights.is_empty() && !left(end_us, next, &answers) {
+            return Ok(end_us);
         }
     }
 }
