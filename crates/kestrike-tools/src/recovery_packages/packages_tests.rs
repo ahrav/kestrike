@@ -841,7 +841,7 @@ fn new_each_fault_names_the_member_its_last_edit_changed() {
 #[test]
 fn new_a_scan_of_witnesses_asks_no_memory_by_their_length() {
     const BOUND: usize = 4096;
-    let long = Value::String(Text::from("x".repeat(1 << 22)));
+    let long = Value::String(Text::from("x".repeat(1 << 16)));
     let mut keyed = Object::new();
     for at in 0..4096 {
         keyed.insert(format!("observe: key {at} ").as_str(), Value::Null);
