@@ -1,6 +1,10 @@
 //! [`member_bound`] gives one family member's bound entry of a stratum, [`decide`] its verdict and
 //! [`aa_control`] the A/A control over every entry. [`aa_control`] reads every entry's `aa` before it
 //! tests any A/A bound, so a missing `aa` faults even where an earlier A/A bound excludes zero.
+//!
+//! Each public function returns a fault where a member it reads is missing or of another shape, at the
+//! step that reads it, and passes on each fault of a function it calls. [`decide`] reads `bound` as a pair
+//! before it reads `reasons`.
 
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
@@ -21,8 +25,8 @@ use crate::text::{Text, text};
 /// An observed outcome of a control, or `None` where it stays unreached, and its reasons.
 pub type Control = (Option<&'static str>, Vec<Text>);
 
-/// The usable blocks of one stratum for each kind of [`SETS`], in that order, each beside whether an
-/// untrusted clock degrades it.
+/// The blocks of one stratum that the caller's screen admits as usable, for each kind of [`SETS`], in that
+/// order, each beside whether an untrusted clock degrades it.
 pub type Sets<'a> = [Vec<(&'a Value, bool)>; 3];
 
 /// The stratum-wide arguments of [`member_bound`].
@@ -38,7 +42,8 @@ pub struct Stratum<'a> {
     pub power: &'a Value,
     /// The stratum's label in the reasons.
     pub name: &'a Text,
-    /// The stratum-wide reasons that open the entry's reasons.
+    /// The reasons that open the entry's reasons: the comparison family's reasons, the stratum's
+    /// host-pooling reason and the reasons [`inputs`] returns for the member, in that order.
     pub shared: &'a [Text],
 }
 
@@ -236,6 +241,8 @@ fn interval(bound: [Option<f64>; 2]) -> Value {
 /// `reasons`. `aa` is null without a null contrast, two nulls where fewer null contrasts than usable null
 /// blocks stand, and the order bound of the null contrasts otherwise. `reasons` starts with
 /// `stratum.shared`. A degraded block gives no contrast where the field's or the row's unit is [`timed`].
+/// `tail` is the member's tail level: the comparison's per-tail level over its strata, divided by the count
+/// of the field's levels.
 ///
 /// # Errors
 ///
@@ -403,7 +410,13 @@ pub fn member_bound(
 }
 
 fn sides(bound: &Value, of: &str) -> Result<[Value; 2], Refusal> {
-    match iterated(bound).as_deref() {
+    let pair = match bound {
+        Value::Array(items) => items.len() == 2,
+        Value::Object(members) => members.len() == 2,
+        Value::String(text) => text.code_points().take(3).count() == 2,
+        _ => false,
+    };
+    match pair.then(|| iterated(bound)).flatten().as_deref() {
         Some([low, high]) => Ok([low.clone(), high.clone()]),
         _ => Err(fault(text!("the ", of, " is no pair"))),
     }
