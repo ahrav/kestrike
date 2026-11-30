@@ -200,24 +200,26 @@ pub(crate) fn releases_one(before: &VolumeRecord, after: &VolumeRecord) -> bool 
 
 /// The commits a down zone's volume record took during its outage, judged by the zone rule: `versions` holds every
 /// committed version of the record in order, and the first `opened` of them stood when the outage opened. Returns the
-/// count of commits the rule refuses and the host of each leftover end it accepts ([`ends_one_leftover`]), in commit
-/// order. A record the outage created is refused: its first version has no predecessor whose entry it could end.
+/// count of commits the rule refuses, the host of each leftover end it accepts ([`ends_one_leftover`]), in commit
+/// order, and the count of the commits that mark one ended entry gone ([`releases_one`]). The rule accepts such a
+/// release, and the caller holds the count to the `ReleaseAttach` steps the loop logged. A record the outage created
+/// is refused: its first version has no predecessor whose entry it could end.
 pub(crate) fn outage_commits(
     opened: usize,
     versions: &[VolumeRecord],
     roles: &[Option<Host>],
-) -> (usize, Vec<Host>) {
+) -> (usize, Vec<Host>, usize) {
     let mut refused = usize::from(opened == 0 && !versions.is_empty());
-    let mut ends = Vec::new();
+    let (mut ends, mut releases) = (Vec::new(), 0);
     for at in opened.max(1)..versions.len() {
         let (before, after) = (&versions[at - 1], &versions[at]);
         match ends_one_leftover(before, after, roles) {
             Some(host) => ends.push(host),
-            None if releases_one(before, after) => {}
+            None if releases_one(before, after) => releases += 1,
             None => refused += 1,
         }
     }
-    (refused, ends)
+    (refused, ends, releases)
 }
 
 impl Fleet<'_> {
@@ -359,11 +361,9 @@ impl Fleet<'_> {
                 .map(|key| store.commit_count(key))
                 .sum::<usize>()
                 - of.records;
-            let (refused, ends) = outage_commits(of.commits, &versions, &of.roles);
+            let (refused, ends, gone) = outage_commits(of.commits, &versions, &of.roles);
             violations += refused;
-            released += (of.commits.max(1)..versions.len())
-                .filter(|&at| releases_one(&versions[at - 1], &versions[at]))
-                .count();
+            released += gone;
             let ends = ends.into_iter().map(|host| (of.shard, host.get()));
             self.zone_log.down_ends.extend(ends);
         }

@@ -38,56 +38,71 @@ pub(super) fn admitted_pairs(outcome: &TickOutcome) -> Vec<(u64, u32)> {
         .collect()
 }
 
-type WaveRun = (Vec<&'static str>, Vec<(u64, u32)>, Vec<Decision>);
+/// What a wave of release 1 over both colors showed, with both caps at one.
+struct WaveRun {
+    /// The failure texts [`judged`] gave over the flight each tick left.
+    failures: Vec<&'static str>,
+    /// Each admitted `(host, shard)`, in order.
+    order: Vec<(u64, u32)>,
+    decisions: Vec<Decision>,
+    /// The most actions any tick left unreleased.
+    unreleased: usize,
+    /// The last tick's state.
+    state: State,
+}
 
+/// Starts color B first, which the gate refuses, then color A, then color B on the tick after color A reads done; each
+/// admitted action completes before the next tick. Every tick from the start of color A passes through one site,
+/// which judges the flight the tick left and counts its unreleased actions.
 fn wave_failures() -> WaveRun {
     let mut world = World::new();
     let mut gate = gate();
-    let mut failures = Vec::new();
-    let mut order = Vec::new();
     let early = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
-    let mut decisions = early.decisions;
+    let mut run = WaveRun {
+        failures: Vec::new(),
+        order: Vec::new(),
+        decisions: early.decisions,
+        unreleased: 0,
+        state: early.state,
+    };
     let mut pending: Vec<Action> = Vec::new();
+    let mut commands = vec![start(A, release(1, NEW))];
     let mut color = A;
-    for round in 0..40 {
+    for _ in 0..40 {
         world.later(20);
         for action in pending.drain(..) {
             world.complete(&action);
         }
-        let commands = match round {
-            0 => vec![start(A, release(1, NEW))],
-            _ => Vec::new(),
-        };
-        let outcome = tick(&mut gate, &mut world, commands);
-        decisions.extend(outcome.decisions.iter().copied());
-        order.extend(admitted_pairs(&outcome));
+        let outcome = tick(&mut gate, &mut world, std::mem::take(&mut commands));
+        run.decisions.extend(outcome.decisions.iter().copied());
+        run.order.extend(admitted_pairs(&outcome));
         pending.extend(outcome.admitted.iter().copied());
-        judged(&gate, &mut world, 1, &mut failures);
-        if outcome.state == State::Done && color == A {
+        judged(&gate, &mut world, 1, &mut run.failures);
+        run.unreleased = run.unreleased.max(gate.unreleased().count());
+        run.state = outcome.state;
+        if run.state == State::Done && color == A {
             color = B;
-            world.later(20);
-            let next = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
-            decisions.extend(next.decisions.iter().copied());
-            order.extend(admitted_pairs(&next));
-            pending.extend(next.admitted.iter().copied());
+            commands.push(start(B, release(1, NEW)));
         }
     }
-    (failures, order, decisions)
+    run
 }
 
 #[test]
 fn a_wave_with_caps_of_one_admits_hosts_and_their_shards_one_at_a_time_and_colors_in_order() {
-    let (failures, order, decisions) = wave_failures();
-    assert_eq!(failures, Vec::<&str>::new());
-    assert_eq!(order, [(1, 1), (1, 5), (2, 2), (3, 3), (4, 4)]);
+    let run = wave_failures();
+    assert_eq!(run.failures, Vec::<&str>::new());
+    assert_eq!(run.order, [(1, 1), (1, 5), (2, 2), (3, 3), (4, 4)]);
     assert_eq!(
-        decisions,
+        run.decisions,
         [
             Decision::Refused(Reason::Order),
             Decision::Accepted,
             Decision::Accepted
         ]
     );
+    assert_eq!(run.unreleased, 1, "one shard in flight at a time");
+    assert_eq!(run.state, State::Done);
 }
 
 fn exclusion_failures() -> (Vec<&'static str>, Vec<(u64, u32)>) {

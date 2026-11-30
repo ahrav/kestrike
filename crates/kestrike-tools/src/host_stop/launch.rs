@@ -4,13 +4,13 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -58,8 +58,8 @@ pub struct CallFailed {
 /// How a call failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// The call gave no answer, for the reason given: no `aws` on the `PATH`, a start, a read or a
-    /// wait that failed, output other than UTF-8, or the cut.
+    /// For example, [`launch`] uses `NoAnswer` when [`environ::check`] rejects `env`, and [`output`]
+    /// uses it when `command.spawn()` fails.
     NoAnswer(String),
     /// The child exited other than 0. `code` is negative for a child a signal ended, and `tail` is the
     /// last 400 characters of its standard error, stripped of Python's whitespace.
@@ -126,9 +126,8 @@ type Reader = JoinHandle<io::Result<Vec<u8>>>;
 ///
 /// # Errors
 ///
-/// [`Ended::Interrupted`] for a signal the record raised; [`Ended::Failed`] for no `aws` on the
-/// `PATH`, a start, a reader thread, a wait or a read that fails, output other than UTF-8, the cut,
-/// or an exit other than 0.
+/// [`Ended::Interrupted`] for a signal the record raised; [`Ended::Failed`] for an environment
+/// [`environ::check`] refuses, no `aws` on the `PATH`, and each failure [`output`] states.
 pub fn launch(record: &mut Record<'_>, call: &Call<'_>) -> Result<String, Ended> {
     let ended = run(record, call, |env| find(env, AWS));
     finish(record, ended)
@@ -165,15 +164,28 @@ fn run(
 /// `argv` names the call in a failure.
 /// `cut` bounds the wait for the child's exit and both streams, counted from the spawn's return.
 /// At the cut or a raised signal, `output` sends the child SIGKILL and waits for its exit with no bound,
-/// so `output` can return after the cut.
-/// A reader thread that `output` abandons at the cut, on a pipe a descendant of the child holds open,
-/// ends when that pipe closes or carries bytes.
+/// so `output` can return after the cut. A failed wait ends child handling: `output` proceeds directly
+/// to reader cancellation. Killing by process ID requires the caller to remain the child's sole waiter
+/// from spawn to return. Throughout that interval, the caller handles all child waits in the process,
+/// and SIGCHLD must retain its default disposition or an installed handler, with `SA_NOCLDWAIT` clear.
+/// `output` checks the disposition once at entry.
+///
+/// Invariant: `output` returns with every reader thread it started joined and with its ends of the
+/// child's two pipes and of the cancel pipe closed. Once the child has started, `output` makes the
+/// cancel pipe and sets its two read ends of the child's pipes non-blocking. Each reader polls its
+/// stream beside the cancel pipe's read end and leaves once `output` cancels, whatever its stream does.
+/// The cut, a raised signal and a failed wait cancel, and `output` then joins both readers, so the join
+/// ends even if a descendant holds a stream open. `output` targets only the child, so the descendant
+/// can keep running. Once all copies of the stream's read end close, the descendant's next write fails.
 ///
 /// # Errors
 ///
 /// [`Ended::Interrupted`] for a signal the record raised in the wait; [`Ended::Failed`] for a SIGCHLD
-/// that is ignored or carries `SA_NOCLDWAIT`, a start, a reader thread, a wait or a read that fails,
-/// output other than UTF-8, the cut, or an exit other than 0.
+/// with an ignored disposition or `SA_NOCLDWAIT`, a spawn failure, or a failure to create the cancel
+/// pipe or configure a stream's read end. If cancel-pipe creation or non-blocking setup fails, `output`
+/// attempts to kill the child and then calls `wait` even if `kill` fails. [`Ended::Failed`] also
+/// reports a reader thread, a wait or a read that fails, output other than UTF-8, the cut, or an exit
+/// other than 0.
 pub fn output(
     record: &mut Record<'_>,
     mut command: Command,
@@ -188,44 +200,62 @@ pub fn output(
     // `command` owns the parent's copy of a pipe end given as the child's standard input. Dropping it
     // releases that copy. Once all read ends close, the next write signals a broken pipe.
     drop(command);
-    let abandoned = Arc::new(AtomicBool::new(false));
-    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-        let stopped = stop(&mut child, &abandoned);
-        return Err(no_answer(&unstopped(
-            "a pipe of the child is missing",
-            stopped,
-        )));
-    };
-    let finished = Arc::new(Finished::default());
-    let readers = read_all(stdout, Arc::clone(&abandoned), Arc::clone(&finished)).and_then(|out| {
-        let err = read_all(stderr, Arc::clone(&abandoned), Arc::clone(&finished))?;
-        Ok((out, err))
+    // The command above asks for both streams as pipes, so a spawned child holds both handles.
+    let stdout = child.stdout.take().expect("a piped standard output");
+    let stderr = child.stderr.take().expect("a piped standard error");
+    let prepared = Cancel::pipe().and_then(|cancel| {
+        nonblocking(stdout.as_fd())?;
+        nonblocking(stderr.as_fd())?;
+        Ok(cancel)
     });
-    let (out, err) = match readers {
-        Ok(readers) => readers,
+    let mut cancel = match prepared {
+        Ok(cancel) => cancel,
         Err(error) => {
-            let stopped = stop(&mut child, &abandoned);
+            drop((stdout, stderr));
+            let killed = child.kill();
+            let stopped = killed.and(child.wait().map(drop));
             return Err(no_answer(&unstopped(error, stopped)));
         }
     };
-    let status = wait(
+    let finished = Arc::new(Finished::default());
+    let out = match read_all(stdout, cancel.reader(), Arc::clone(&finished)) {
+        Ok(out) => out,
+        Err(error) => {
+            drop(stderr);
+            let stopped = stop(&mut child, &mut cancel);
+            return Err(no_answer(&unstopped(error, stopped)));
+        }
+    };
+    let err = match read_all(stderr, cancel.reader(), Arc::clone(&finished)) {
+        Ok(err) => err,
+        Err(error) => {
+            let stopped = stop(&mut child, &mut cancel);
+            let _ = out.join();
+            return Err(no_answer(&unstopped(error, stopped)));
+        }
+    };
+    let waited = wait(
         record,
         &mut child,
-        &abandoned,
+        &mut cancel,
         &finished,
         started,
         cut,
         Instant::now,
-    )
-    .map_err(|end| match end {
+    );
+    if waited.is_err() {
+        cancel.close();
+    }
+    let (out, err) = (out.join(), err.join());
+    let status = waited.map_err(|end| match end {
         Waited::Raised(raised) => Ended::Interrupted(raised),
         Waited::Cut(stopped) => {
             no_answer(&unstopped(format_args!("timed out after {cut:?}"), stopped))
         }
         Waited::Failed(error) => no_answer(&error),
     })?;
-    let stdout = joined(out).map_err(|error| no_answer(&error))?;
-    let stderr = joined(err).map_err(|error| no_answer(&error))?;
+    let stdout = decoded(out).map_err(|error| no_answer(&error))?;
+    let stderr = decoded(err).map_err(|error| no_answer(&error))?;
     let code = returncode(status);
     if code != 0 {
         return Err(Ended::Failed(CallFailed::exited(argv, code, &stderr)));
@@ -337,7 +367,7 @@ impl Finished {
 
 /// Counts its reader as finished when the reader's thread drops it, at a return and at a panic alike.
 /// The thread drops it after the value it returns is whole, so a counted reader has read its stream's
-/// end, failed or panicked, and reads no further byte.
+/// end, failed, panicked, or observed cancellation.
 struct Notice(Arc<Finished>);
 
 impl Drop for Notice {
@@ -358,7 +388,7 @@ impl Drop for Notice {
 fn wait(
     record: &mut Record<'_>,
     child: &mut Child,
-    abandoned: &AtomicBool,
+    cancel: &mut Cancel,
     finished: &Finished,
     started: Instant,
     cut: Duration,
@@ -370,17 +400,17 @@ fn wait(
         let status = match child.try_wait() {
             Ok(status) => status,
             Err(error) => {
-                abandoned.store(true, Ordering::SeqCst);
+                cancel.close();
                 return Err(Waited::Failed(error));
             }
         };
         if let Err(raised) = record.read() {
-            let _ = stop(child, abandoned);
+            let _ = stop(child, cancel);
             return Err(Waited::Raised(raised));
         }
         let left = left_at(end, now());
         if left.is_zero() {
-            return Err(Waited::Cut(stop(child, abandoned)));
+            return Err(Waited::Cut(stop(child, cancel)));
         }
         if let Some(status) = status
             && seen == READERS
@@ -403,44 +433,128 @@ fn block(finished: usize, left: Duration) -> Duration {
     left.min(pause)
 }
 
-/// `stop` attempts to send SIGKILL to an unreaped child. Readers discard output once they observe
-/// `abandoned`. `child.wait()` can block indefinitely.
-fn stop(child: &mut Child, abandoned: &AtomicBool) -> io::Result<()> {
+/// `stop` attempts to send SIGKILL to an unreaped child, closes `cancel`, which ends both readers, and
+/// waits for the child. `child.wait()` can block indefinitely.
+fn stop(child: &mut Child, cancel: &mut Cancel) -> io::Result<()> {
     let killed = child.kill();
-    abandoned.store(true, Ordering::SeqCst);
+    cancel.close();
     let reaped = child.wait();
     killed.and(reaped.map(drop))
 }
 
-/// A thread that reads `stream` to its end; once `abandoned` holds, the thread returns at its next
-/// read and drops the bytes. The thread counts itself in `finished` when it ends.
+/// The cancel pipe of one call. Each reader polls the read end beside its stream. [`Cancel::close`]
+/// attempts a one-byte write before dropping the write end on the first call. A reader exits when its
+/// poll reports the byte or the closed end. The byte reaches the readers while a child that another
+/// thread forked still holds a copy of the write end ahead of its `exec`. `Cancel` keeps a handle of
+/// the read end for its own life, so the pipe has a reader when `close` writes.
+struct Cancel {
+    write: Option<PipeWriter>,
+    read: Arc<PipeReader>,
+}
+
+impl Cancel {
+    fn pipe() -> io::Result<Self> {
+        let (read, write) = io::pipe()?;
+        Ok(Self {
+            write: Some(write),
+            read: Arc::new(read),
+        })
+    }
+
+    fn reader(&self) -> Arc<PipeReader> {
+        Arc::clone(&self.read)
+    }
+
+    fn close(&mut self) {
+        if let Some(mut write) = self.write.take() {
+            let _ = write.write_all(&[0]);
+        }
+    }
+}
+
+/// A thread that reads `stream` to its end. Before each read it blocks until the stream has bytes or
+/// its end to give or `cancelled` reports the call's cancel; from the cancel on the thread returns no
+/// bytes and drops the stream, which closes it. A read that would block, as on a non-blocking stream
+/// whose poll reported bytes that the read does not find, leads back to the poll. The thread counts
+/// itself in `finished` when it ends.
 fn read_all(
-    mut stream: impl Read + Send + 'static,
-    abandoned: Arc<AtomicBool>,
+    mut stream: impl Read + AsFd + Send + 'static,
+    cancelled: Arc<PipeReader>,
     finished: Arc<Finished>,
 ) -> io::Result<Reader> {
     thread::Builder::new().spawn(move || {
         let _notice = Notice(finished);
         let mut bytes = Vec::new();
         let mut buffer = [0; 8192];
-        loop {
+        while readable(stream.as_fd(), cancelled.as_fd())? {
             match stream.read(&mut buffer) {
                 Ok(0) => return Ok(bytes),
-                Ok(read) if !abandoned.load(Ordering::SeqCst) => {
-                    bytes.extend_from_slice(&buffer[..read]);
-                }
-                Ok(_) => return Ok(Vec::new()),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Ok(read) => bytes.extend_from_slice(&buffer[..read]),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) => {}
                 Err(error) => return Err(error),
             }
         }
+        Ok(Vec::new())
     })
 }
 
-fn joined(reader: Reader) -> io::Result<String> {
-    let bytes = reader
-        .join()
-        .map_err(|_| io::Error::other("a reader of the child's output panicked"))??;
+/// `readable` blocks until a read of `stream` would return or `cancelled` holds a byte or has lost its
+/// write end. It returns false for a cancel, also when the stream is ready beside it.
+///
+/// # Errors
+///
+/// The poll fails other than by an interruption, after which it runs again.
+fn readable(stream: BorrowedFd<'_>, cancelled: BorrowedFd<'_>) -> io::Result<bool> {
+    let mut polled = [
+        libc::pollfd {
+            fd: cancelled.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: stream.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    loop {
+        // SAFETY: `polled` holds two initialized `pollfd` values that outlive the call, and the count
+        // is 2. Each names a descriptor its borrow keeps open.
+        if unsafe { libc::poll(polled.as_mut_ptr(), 2, -1) } >= 0 {
+            return Ok(polled[0].revents == 0);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+/// `nonblocking` sets `O_NONBLOCK` on the open file description of `fd`, this call's read end of a
+/// pipe, and keeps the description's other flags. The child's write end is another description and
+/// stays blocking.
+fn nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
+    let fd = fd.as_raw_fd();
+    // SAFETY: The `BorrowedFd` keeps the descriptor open during `fcntl`, and `F_GETFL` accesses no
+    // caller memory.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fcntl` with `F_SETFL` takes the same descriptor and an integer.
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn decoded(joined: thread::Result<io::Result<Vec<u8>>>) -> io::Result<String> {
+    let bytes =
+        joined.map_err(|_| io::Error::other("a reader of the child's output panicked"))??;
     let text = String::from_utf8(bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     Ok(newlines(text))

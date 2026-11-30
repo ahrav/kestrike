@@ -235,6 +235,8 @@ const ID_BYTES: u64 = 4096;
 
 pub(crate) const MOUNT_TABLE_BYTES: u64 = 64 << 20;
 
+pub(crate) const STATUS_BYTES: u64 = 1 << 20;
+
 /// Where the host's kernel state is read: the sysfs, procfs and device roots.
 #[derive(Debug, Clone)]
 pub struct Host {
