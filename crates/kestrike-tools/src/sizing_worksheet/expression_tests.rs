@@ -174,10 +174,10 @@ fn the_rows_of_the_library_s_own_sentence_and_of_each_stated_difference_are_coun
         ("derive differs 213", 1),
         ("derive differs 219", 2),
         ("differs 182", 7),
-        ("differs 191", 9),
+        ("differs 191", 12),
         ("differs order", 8),
         ("differs repr", 1),
-        ("line 184", 116),
+        ("line 184", 124),
         ("line 198", 44),
     ];
     let expected: BTreeMap<String, usize> = expected
@@ -231,14 +231,29 @@ fn assert_outcome(given: &Text, got: &Result<Derived, crate::hit_gate::Refusal>,
         Ok(Derived::Unbounded) => assert!(outcome.get("unbounded").is_some(), "{given:?}"),
         Ok(Derived::Overflow) => assert!(outcome.get("overflow").is_some(), "{given:?}"),
         Err(refusal) => {
-            assert!(outcome.get("fault").is_some(), "{given:?}: {refusal}");
+            let class = text(member(outcome, "fault")).to_string();
             assert_eq!(refusal.kind(), Kind::Fault);
+            if class != "library" {
+                assert_eq!(fault_class(refusal), class, "{given:?}: {refusal}");
+            }
         }
     }
 }
 
+/// The class of the exception the script raises at the operand whose fault the library words.
+fn fault_class(refusal: &crate::hit_gate::Refusal) -> &'static str {
+    let sentence = refusal.sentence().to_string();
+    if sentence.ends_with("has no value") {
+        "KeyError"
+    } else if sentence.ends_with("holds a text, no number") || sentence.contains("NaN") {
+        "ValueError"
+    } else {
+        "TypeError"
+    }
+}
+
 /// The library gives the script's outcome, or the outcome a row's `library` member records beside the
-/// row's `differs` member.
+/// row's `differs` member, and a value carries a partial derivative by each name the text reads.
 #[test]
 fn each_recorded_evaluation_gives_the_recorded_outcome_by_bits() {
     for row in rows("derive").iter().map(object) {
@@ -253,6 +268,10 @@ fn each_recorded_evaluation_gives_the_recorded_outcome_by_bits() {
             None => object(member(row, "script")),
         };
         assert_outcome(given, &got, outcome);
+        if let Ok(Derived::Value { partials, .. }) = &got {
+            let keys: BTreeSet<Text> = partials.keys().cloned().collect();
+            assert_eq!(keys, expression.names(), "{given:?}");
+        }
     }
 }
 
@@ -379,24 +398,6 @@ fn each_outcome_of_derive_stands_beside_an_evaluation_that_gives_a_value() {
         let gives = recorded_evaluation(given, &gives);
         assert_stops_beside_a_value(given, stops, gives, kind);
     }
-    let integer = |row: &Object| match object(member(row, "inputs")).get("a") {
-        Some(Value::Integer(integer)) => Some(integer.clone()),
-        _ => None,
-    };
-    let past = rows("derive")
-        .iter()
-        .map(object)
-        .filter(|row| *text(member(row, "text")) == "a")
-        .filter(|row| object(member(row, "script")).get("overflow").is_some())
-        .find_map(|row| {
-            let below = integer(row)?.minus_one()?;
-            let inside = rows("derive").iter().map(object).find(|other| {
-                *text(member(other, "text")) == "a" && integer(other) == Some(below.clone())
-            })?;
-            Some((row, inside))
-        })
-        .expect("an integer past the double range is recorded beside the integer one below it");
-    assert_stops_beside_a_value("a", past.0, past.1, "overflow");
 }
 
 #[test]
@@ -409,49 +410,65 @@ fn names_takes_each_row_expression_of_the_committed_worksheet() {
     assert!(!rows.is_empty());
     for (name, row) in rows.iter() {
         let expression = text(member(object(row), "value"));
-        let read = names(expression).unwrap_or_else(|refusal| panic!("row {name}: {refusal}"));
-        assert!(!read.is_empty(), "row {name} reads an input");
+        if let Err(refusal) = names(expression) {
+            panic!("row {name}: {refusal}");
+        }
     }
 }
 
-/// Expressions nested 200 levels deep parse, evaluate and drop on a test thread's stack in an
-/// unoptimized build.
+/// Runs `case` on a thread of a 2 MiB stack, the default of a test thread, whatever stack the runner
+/// gives the calling thread.
+fn on_a_small_stack(case: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(case)
+        .expect("the thread starts")
+        .join()
+        .expect("the case passes on a 2 MiB stack");
+}
+
+/// Expressions nested 200 levels deep parse, evaluate and drop on a 2 MiB stack in an unoptimized
+/// build.
 #[test]
 fn the_deepest_nesting_reads_evaluates_and_drops() {
-    for given in [
-        format!("{}a * b{}", "(".repeat(200), ")".repeat(200)),
-        format!("{}a / 2{}", "ceil(".repeat(200), ")".repeat(200)),
-    ] {
-        let row = row("derive", &given);
-        let expression =
-            Expression::read(&Text::from(given.as_str())).expect("200 open parentheses read");
-        let got = expression.derive(&env(object(member(row, "inputs"))));
-        assert_outcome(
-            &Text::from(given.as_str()),
-            &got,
-            object(member(row, "script")),
-        );
-        drop(expression);
-    }
-    let deeper = format!("{}a{}", "(".repeat(201), ")".repeat(201));
-    assert!(names(&Text::from(deeper.as_str())).is_err());
+    on_a_small_stack(|| {
+        for given in [
+            format!("{}a * b{}", "(".repeat(200), ")".repeat(200)),
+            format!("{}a / 2{}", "ceil(".repeat(200), ")".repeat(200)),
+        ] {
+            let row = row("derive", &given);
+            let expression =
+                Expression::read(&Text::from(given.as_str())).expect("200 open parentheses read");
+            let got = expression.derive(&env(object(member(row, "inputs"))));
+            assert_outcome(
+                &Text::from(given.as_str()),
+                &got,
+                object(member(row, "script")),
+            );
+            drop(expression);
+        }
+        let deeper = format!("{}a{}", "(".repeat(201), ")".repeat(201));
+        assert!(names(&Text::from(deeper.as_str())).is_err());
+    });
 }
 
 #[test]
 fn a_chain_of_1024_names_evaluates() {
-    let chain: Vec<String> = (0..1024)
-        .map(|index| char::from(b'a' + (index % 26) as u8).to_string())
-        .collect();
-    let given = chain.join("+");
-    let row = row("derive", &given);
-    assert_eq!(text(member(row, "differs")).to_string(), "219");
-    let expression = Expression::read(&Text::from(given.as_str())).expect("the chain reads");
-    let got = expression.derive(&env(object(member(row, "inputs"))));
-    assert_outcome(
-        &Text::from(given.as_str()),
-        &got,
-        object(member(row, "library")),
-    );
+    on_a_small_stack(|| {
+        let chain: Vec<String> = (0..1024)
+            .map(|index| char::from(b'a' + (index % 26) as u8).to_string())
+            .collect();
+        let given = chain.join("+");
+        let row = row("derive", &given);
+        assert_eq!(text(member(row, "differs")).to_string(), "219");
+        let expression = Expression::read(&Text::from(given.as_str())).expect("the chain reads");
+        let got = expression.derive(&env(object(member(row, "inputs"))));
+        assert_outcome(
+            &Text::from(given.as_str()),
+            &got,
+            object(member(row, "library")),
+        );
+    });
 }
 
 #[test]

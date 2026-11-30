@@ -144,9 +144,9 @@ impl Expression {
     ///
     /// A refusal through [`malformed`]: `an expression holds more than 2048 characters` for a text of
     /// more than [`MAX_EXPRESSION`] code points. Otherwise, at the first token the grammar rejects, the
-    /// refusal says the expression `calls something other than ceil(x)` for `Departure::Calls` and
-    /// `is not arithmetic of names and (1, 2)` for `Departure::Other`, and names the expression by
-    /// [`Text::repr`].
+    /// refusal says the expression `calls something other than ceil(x)` where that token starts a call
+    /// other than `ceil` of one positional argument, and `is not arithmetic of names and (1, 2)`
+    /// elsewhere, and names the expression by [`Text::repr`].
     pub fn read(text: &Text) -> Result<Self, Refusal> {
         if text.len() > MAX_EXPRESSION {
             return Err(malformed(&text!(
@@ -159,8 +159,11 @@ impl Expression {
         let mut reader = Reader::new(&codes);
         reader.expression().map_err(|departure| {
             let rest = match departure {
-                Departure::Calls => " calls something other than ceil(x)",
-                Departure::Other => " is not arithmetic of names and (1, 2)",
+                Departure::Calls => " calls something other than ceil(x)".to_owned(),
+                Departure::Other => format!(
+                    " is not arithmetic of names and ({}, {})",
+                    LITERALS[0], LITERALS[1]
+                ),
             };
             malformed(&text!("expression ", text.repr(), rest))
         })
@@ -396,15 +399,7 @@ impl Lexer<'_> {
             let mut blank = false;
             if self.line_start {
                 self.line_start = false;
-                let mut indented = false;
-                loop {
-                    match self.code(self.at) {
-                        Some(SPACE | TAB) => indented = true,
-                        Some(FORM_FEED) => indented = false,
-                        _ => break,
-                    }
-                    self.at += 1;
-                }
+                let indented = self.skip_indentation();
                 blank = self.line_break().is_some()
                     || matches!(self.code(self.at), Some(HASH | BACKSLASH));
                 if !blank && self.open == 0 && indented {
@@ -417,21 +412,44 @@ impl Lexer<'_> {
         }
     }
 
+    /// Skips leading spaces, tabs and form feeds and returns `true` exactly when the last skipped
+    /// character is a space or a tab.
+    fn skip_indentation(&mut self) -> bool {
+        let mut indented = false;
+        loop {
+            match self.code(self.at) {
+                Some(SPACE | TAB) => indented = true,
+                Some(FORM_FEED) => indented = false,
+                _ => return indented,
+            }
+            self.at += 1;
+        }
+    }
+
+    /// Skips a comment up to its line break, and returns `false` at a code point other than printable
+    /// ASCII, a tab or a form feed.
+    fn skip_comment(&mut self) -> bool {
+        while let Some(code) = self.code(self.at) {
+            if self.line_break().is_some() {
+                break;
+            }
+            if !(code == TAB || code == FORM_FEED || (0x20..0x7f).contains(&code)) {
+                return false;
+            }
+            self.at += 1;
+        }
+        true
+    }
+
+    /// Returns `None` after a line break that ends a blank line or stands inside parentheses; the next
+    /// loop iteration in the same call to `next` processes the following line from its start.
     fn token(&mut self, blank: bool) -> Option<Token> {
         loop {
             while matches!(self.code(self.at), Some(SPACE | TAB | FORM_FEED)) {
                 self.at += 1;
             }
-            if self.code(self.at) == Some(HASH) {
-                while let Some(code) = self.code(self.at) {
-                    if self.line_break().is_some() {
-                        break;
-                    }
-                    if !(code == TAB || code == FORM_FEED || (0x20..0x7f).contains(&code)) {
-                        return Some(Token::Other);
-                    }
-                    self.at += 1;
-                }
+            if self.code(self.at) == Some(HASH) && !self.skip_comment() {
+                return Some(Token::Other);
             }
             if let Some(length) = self.line_break() {
                 self.at += length;
@@ -459,7 +477,6 @@ impl Lexer<'_> {
         let Some(first) = self.ascii(self.at) else {
             return Token::Other;
         };
-        let follows = |c: Option<char>| c == Some('=');
         let token = match first {
             'A'..='Z' | 'a'..='z' | '_' => {
                 let start = self.at;
@@ -491,7 +508,7 @@ impl Lexer<'_> {
             '*' => Token::Star,
             '/' => Token::Slash,
             ',' => Token::Comma,
-            '=' if follows(self.ascii(self.at + 1)) => Token::Other,
+            '=' if self.ascii(self.at + 1) == Some('=') => Token::Other,
             '=' => Token::Equals,
             _ => Token::Other,
         };
@@ -504,15 +521,11 @@ impl Lexer<'_> {
             (Some('0'), Some('x' | 'X')) => 16,
             (Some('0'), Some('o' | 'O')) => 8,
             (Some('0'), Some('b' | 'B')) => 2,
-            (Some('0'), _) => return Token::Other,
             _ => 10,
         };
         let mut value: u32 = 0;
         if radix == 10 {
-            value = self
-                .ascii(self.at)
-                .and_then(|c| c.to_digit(10))
-                .expect("a literal starts at a digit");
+            value = self.digit(10).expect("a literal starts at a digit");
             self.at += 1;
         } else {
             self.at += 2;
@@ -647,8 +660,13 @@ impl<'a> Reader<'a> {
         let argument = self.sum()?;
         match self.next() {
             Token::Close => {}
-            Token::Comma if self.next() == Token::Close => {}
-            Token::Comma => return Err(Departure::Calls),
+            Token::Comma => match self.next() {
+                Token::Close => {}
+                Token::Comma | Token::Equals | Token::Slash | Token::Dot | Token::End => {
+                    return Err(Departure::Other);
+                }
+                _ => return Err(Departure::Calls),
+            },
             _ => return Err(Departure::Other),
         }
         Ok(Operand::Ceil(Box::new(argument)))
