@@ -10,22 +10,22 @@ const RESERVATION: &str = "the integer's limbs exceed the memory the allocator g
 /// Zero is the empty limb vector and every other value ends in a nonzero limb, so each number has one
 /// representation and the derived equality compares numbers.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Natural {
+pub(crate) struct Natural {
     limbs: Vec<u64>,
+}
+
+fn refused() -> Refusal {
+    Refusal::fault(Text::from(RESERVATION))
 }
 
 fn reserved(count: usize) -> Result<Vec<u64>, Refusal> {
     let mut limbs = Vec::new();
-    limbs
-        .try_reserve_exact(count)
-        .map_err(|_| Refusal::fault(Text::from(RESERVATION)))?;
+    limbs.try_reserve_exact(count).map_err(|_| refused())?;
     Ok(limbs)
 }
 
 fn grown(count: usize, more: usize) -> Result<usize, Refusal> {
-    count
-        .checked_add(more)
-        .ok_or_else(|| Refusal::fault(Text::from(RESERVATION)))
+    count.checked_add(more).ok_or_else(refused)
 }
 
 fn normal(mut limbs: Vec<u64>) -> Natural {
@@ -36,17 +36,17 @@ fn normal(mut limbs: Vec<u64>) -> Natural {
 }
 
 impl Natural {
-    pub fn zero() -> Self {
+    pub(crate) fn zero() -> Self {
         Self { limbs: Vec::new() }
     }
 
-    pub fn from_u64(value: u64) -> Result<Self, Refusal> {
+    pub(crate) fn from_u64(value: u64) -> Result<Self, Refusal> {
         let mut limbs = reserved(1)?;
         limbs.push(value);
         Ok(normal(limbs))
     }
 
-    pub fn sum(&self, other: &Self) -> Result<Self, Refusal> {
+    pub(crate) fn sum(&self, other: &Self) -> Result<Self, Refusal> {
         let (long, short) = if self.limbs.len() >= other.limbs.len() {
             (&self.limbs, &other.limbs)
         } else {
@@ -65,7 +65,7 @@ impl Natural {
     }
 
     /// `self - other`; a fault where `other` is above `self`.
-    pub fn difference(&self, other: &Self) -> Result<Self, Refusal> {
+    pub(crate) fn difference(&self, other: &Self) -> Result<Self, Refusal> {
         if *other > *self {
             return Err(Refusal::fault(Text::from(
                 "the integer's difference falls below zero",
@@ -82,7 +82,7 @@ impl Natural {
         Ok(normal(limbs))
     }
 
-    pub fn product(&self, factor: u64) -> Result<Self, Refusal> {
+    pub(crate) fn product(&self, factor: u64) -> Result<Self, Refusal> {
         let mut limbs = reserved(grown(self.limbs.len(), 1)?)?;
         let mut carry = 0u64;
         for &limb in &self.limbs {
@@ -96,7 +96,7 @@ impl Natural {
     }
 
     /// The floor quotient `self / divisor`; a fault where `divisor` is 0.
-    pub fn quotient(&self, divisor: u64) -> Result<Self, Refusal> {
+    pub(crate) fn quotient(&self, divisor: u64) -> Result<Self, Refusal> {
         if divisor == 0 {
             return Err(Refusal::fault(Text::from(
                 "the integer's quotient is by zero",
@@ -115,12 +115,11 @@ impl Natural {
     }
 
     /// The product `self * 2^bits`.
-    pub fn shifted(&self, bits: u64) -> Result<Self, Refusal> {
+    pub(crate) fn shifted(&self, bits: u64) -> Result<Self, Refusal> {
         if self.limbs.is_empty() {
             return Ok(Self::zero());
         }
-        let whole =
-            usize::try_from(bits / 64).map_err(|_| Refusal::fault(Text::from(RESERVATION)))?;
+        let whole = usize::try_from(bits / 64).map_err(|_| refused())?;
         let part = (bits % 64) as u32;
         let mut limbs = reserved(grown(grown(whole, self.limbs.len())?, 1)?)?;
         limbs.resize(whole, 0);

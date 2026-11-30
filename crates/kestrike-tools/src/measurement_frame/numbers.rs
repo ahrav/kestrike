@@ -1,4 +1,3 @@
-use std::cmp::Ordering;
 use std::iter::FusedIterator;
 
 use crate::decimal::nearest_double;
@@ -15,12 +14,16 @@ pub type Contrast = ((f64, f64), Vec<f64>, bool);
 /// A position's signed log interval, its value and whether the value is censored.
 pub type Observation = ((f64, f64), f64, bool);
 
+fn number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Integer(integer) => Some(nearest_double(&integer.to_string())),
+        Value::Float(x) => Some(*x),
+        _ => None,
+    }
+}
+
 pub fn finite(value: &Value, zero: bool) -> Option<f64> {
-    let x = match value {
-        Value::Integer(integer) => nearest_double(&integer.to_string()),
-        Value::Float(x) => *x,
-        _ => return None,
-    };
+    let x = number(value)?;
     (x.is_finite() && (x > 0.0 || zero && x == 0.0)).then_some(x)
 }
 
@@ -28,11 +31,11 @@ fn reading(entry: Option<&Value>) -> Option<(&Value, f64, f64)> {
     let Some(whole @ Value::Object(members)) = entry else {
         return None;
     };
-    let (Some(value), Some(uncertainty), 2) = (
-        members.get("value"),
-        members.get("uncertainty"),
-        members.len(),
-    ) else {
+    if members.len() != 2 {
+        return None;
+    }
+    let (Some(value), Some(uncertainty)) = (members.get("value"), members.get("uncertainty"))
+    else {
         return None;
     };
     Some((whole, finite(value, false)?, finite(uncertainty, true)?))
@@ -91,7 +94,7 @@ pub fn observation(value: Option<&Value>, direction: &Value) -> Option<Observati
     Some(((s, worse), x, censored.is_some()))
 }
 
-fn malformed(sentence: &str) -> Refusal {
+fn refusal(sentence: &str) -> Refusal {
     Refusal::fault(Text::from(sentence))
 }
 
@@ -110,15 +113,15 @@ pub fn block_contrast(
         Value::Object(members) => members.get("positions"),
         _ => None,
     }) else {
-        return Err(malformed("the block holds no list of positions"));
+        return Err(refusal("the block holds no list of positions"));
     };
     let (mut a, mut b, mut values, mut censored) = (Vec::new(), Vec::new(), Vec::new(), false);
     for position in positions {
         let Value::Object(position) = position else {
-            return Err(malformed("a position of the block is no object"));
+            return Err(refusal("a position of the block is no object"));
         };
         let Some(Value::Object(outcomes)) = position.get("outcomes") else {
-            return Err(malformed(
+            return Err(refusal(
                 "a position of the block holds no object of outcomes",
             ));
         };
@@ -135,7 +138,7 @@ pub fn block_contrast(
         let arm_a = match position.get("arm") {
             Some(Value::String(arm)) if *arm == "A" => true,
             Some(Value::String(arm)) if *arm == "B" => false,
-            _ => return Err(malformed("a position of the block names no arm A or B")),
+            _ => return Err(refusal("a position of the block names no arm A or B")),
         };
         if arm_a { &mut a } else { &mut b }.push(interval);
         censored = censored || cut;
@@ -150,6 +153,7 @@ pub fn block_contrast(
     Ok(Some(((low, high), values, censored)))
 }
 
+#[derive(Debug)]
 struct Carried {
     /// The tail as `mantissa * 2^exponent`, or `None` for a tail at or below 0.
     room: Option<(Natural, i64)>,
@@ -160,30 +164,30 @@ struct Carried {
     at: Natural,
 }
 
+#[derive(Debug)]
 enum Run {
-    Waiting,
+    Waiting(f64),
     Carrying(Carried),
     Ended,
 }
 
 /// `Ranks` computes each pair of [`ranks`] on demand.
+#[derive(Debug)]
 pub struct Ranks {
-    tail: f64,
     limit: u64,
     run: Run,
 }
 
 pub fn ranks(tail: f64, limit: u64) -> Ranks {
     Ranks {
-        tail,
         limit,
-        run: Run::Waiting,
+        run: Run::Waiting(tail),
     }
 }
 
 fn start(tail: f64) -> Result<Carried, Refusal> {
     if !tail.is_finite() {
-        return Err(malformed(
+        return Err(refusal(
             "the tail of the order statistic is no finite number",
         ));
     }
@@ -252,8 +256,8 @@ impl Iterator for Ranks {
     type Item = Result<(u64, u64), Refusal>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if let Run::Waiting = self.run {
-            match start(self.tail) {
+        if let Run::Waiting(tail) = self.run {
+            match start(tail) {
                 Ok(carried) => self.run = Run::Carrying(carried),
                 Err(fault) => {
                     self.run = Run::Ended;
@@ -282,11 +286,6 @@ pub fn order_rank(n: u64, tail: f64) -> Result<u64, Refusal> {
     ranks(tail, n).try_fold(0, |_, pair| pair.map(|(_, k)| k))
 }
 
-fn ordered(mut sides: Vec<f64>, order: impl Fn(&f64, &f64) -> Ordering) -> Vec<f64> {
-    sides.sort_by(order);
-    sides
-}
-
 pub fn order_bound(intervals: &[(f64, f64)], tail: f64) -> Result<[Option<f64>; 2], Refusal> {
     let count = u64::try_from(intervals.len()).expect("a slice's length fits a u64");
     let k = order_rank(count, tail)?;
@@ -297,13 +296,13 @@ pub fn order_bound(intervals: &[(f64, f64)], tail: f64) -> Result<[Option<f64>; 
         .iter()
         .any(|(low, high)| low.is_nan() || high.is_nan())
     {
-        return Err(malformed("an interval of the order bound holds a NaN"));
+        return Err(refusal("an interval of the order bound holds a NaN"));
     }
     let compare = |a: &f64, b: &f64| a.partial_cmp(b).expect("the intervals hold no NaN");
-    let lows = ordered(intervals.iter().map(|side| side.0).collect(), compare);
-    let highs = ordered(intervals.iter().map(|side| side.1).collect(), |a, b| {
-        compare(b, a)
-    });
+    let mut lows: Vec<f64> = intervals.iter().map(|side| side.0).collect();
+    lows.sort_by(compare);
+    let mut highs: Vec<f64> = intervals.iter().map(|side| side.1).collect();
+    highs.sort_by(|a, b| compare(b, a));
     let index = usize::try_from(k - 1).expect("a rank is at most the intervals' count");
     let (low, high) = (lows[index], highs[index]);
     Ok([
@@ -318,10 +317,8 @@ pub fn tolerance_of(
     direction: &Value,
 ) -> Result<Option<f64>, Refusal> {
     let effect = match effect {
-        Value::Integer(integer) => nearest_double(&integer.to_string()),
-        Value::Float(x) => *x,
         Value::Bool(flag) => f64::from(u8::from(*flag)),
-        _ => return Err(malformed("the smallest effect is no number")),
+        _ => number(effect).ok_or_else(|| refusal("the smallest effect is no number"))?,
     };
     let ratio = effect / center;
     let value = if lower(direction) {

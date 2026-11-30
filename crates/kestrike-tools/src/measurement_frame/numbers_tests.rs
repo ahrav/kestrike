@@ -3,6 +3,7 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::decimal::Decimal;
+use crate::heap::asked;
 use crate::hit_gate::Kind;
 use crate::json::{self, Integer};
 use crate::measurement_frame::vocabulary::FAMILY;
@@ -107,21 +108,27 @@ pub(crate) fn comparison(first: &Value) -> Comparison {
 }
 
 #[cfg(target_env = "gnu")]
-fn running(release: &str) -> bool {
+fn release() -> Option<&'static [u8]> {
     // SAFETY: `gnu_get_libc_version` has no precondition and returns a pointer to a static
     // NUL-terminated string, which `CStr::from_ptr` may read for the process's life.
     let running = unsafe { CStr::from_ptr(libc::gnu_get_libc_version()) };
-    running.to_bytes() == release.as_bytes()
+    Some(running.to_bytes())
 }
 
 #[cfg(not(target_env = "gnu"))]
-fn running(_: &str) -> bool {
-    false
+fn release() -> Option<&'static [u8]> {
+    None
 }
+
+fn running(release_of_record: &str) -> bool {
+    release() == Some(release_of_record.as_bytes())
+}
+
+const ONE_UNIT: u64 = 1;
 
 fn meets(expected: Option<u64>, got: Option<f64>, arm: Comparison) -> bool {
     match (expected, read(got), arm) {
-        (Some(expected), Some(got), Comparison::OneUnit) => expected.abs_diff(got) <= 1,
+        (Some(expected), Some(got), Comparison::OneUnit) => expected.abs_diff(got) <= ONE_UNIT,
         (expected, got, _) => expected == got,
     }
 }
@@ -394,20 +401,26 @@ fn binomial_rank(n: u64, level: f64) -> u64 {
         scale += 1;
     }
     let bound = doubled(whole(numerator as u64), n);
-    let (mut k, mut sum, mut binomial) = (0, whole(0), whole(1));
+    let mut row = vec![whole(1)];
+    for _ in 0..n {
+        let mut next = vec![whole(1)];
+        next.extend(row.windows(2).map(|pair| &pair[0] + &pair[1]));
+        next.push(whole(1));
+        row = next;
+    }
+    let (mut k, mut sum) = (0, whole(0));
     while k < n {
-        let next = &sum + &binomial;
+        let next = &sum + &row[usize::try_from(k).unwrap()];
         if doubled(next.clone(), scale) > bound {
             break;
         }
         sum = next;
-        binomial = (&binomial * u32::try_from(n - k).unwrap()).floor_quotient(&whole(k + 1));
         k += 1;
     }
     k
 }
 
-fn exact(count: u64, last: Option<(f64, f64)>, first: Option<(f64, f64)>) -> Vec<(f64, f64)> {
+fn exact(first: Option<(f64, f64)>, count: u64, last: Option<(f64, f64)>) -> Vec<(f64, f64)> {
     let ladder = (1..=count).map(|v| (v as f64, v as f64));
     first.into_iter().chain(ladder).chain(last).collect()
 }
@@ -417,19 +430,19 @@ fn the_order_bound_is_the_binomial_order_statistic_at_the_split_bonferroni_level
     let tail = 0.05 / f64::from(2 * u32::try_from(FAMILY.len()).unwrap());
     assert_eq!((fewest(tail), fewest(tail / 3.0)), (9, 11));
     assert_eq!(
-        order_bound(&exact(8, None, None), tail).unwrap(),
+        order_bound(&exact(None, 8, None), tail).unwrap(),
         [None, None]
     );
-    let nine = exact(8, Some((9.0, 9.0)), None);
+    let nine = exact(None, 8, Some((9.0, 9.0)));
     assert_eq!(order_bound(&nine, tail).unwrap(), [Some(1.0), Some(9.0)]);
     let k = binomial_rank(40, tail) as f64;
     assert_eq!(
-        order_bound(&exact(40, None, None), tail).unwrap(),
+        order_bound(&exact(None, 40, None), tail).unwrap(),
         [Some(k), Some(41.0 - k)]
     );
-    let censored = exact(8, Some((9.0, f64::INFINITY)), None);
+    let censored = exact(None, 8, Some((9.0, f64::INFINITY)));
     assert_eq!(order_bound(&censored, tail).unwrap(), [Some(1.0), None]);
-    let unbounded = exact(8, None, Some((f64::NEG_INFINITY, 0.5)));
+    let unbounded = exact(Some((f64::NEG_INFINITY, 0.5)), 8, None);
     assert_eq!(order_bound(&unbounded, tail).unwrap(), [None, Some(8.0)]);
     for level in [tail, tail / 3.0, 0.25] {
         let carried: Vec<(u64, u64)> = ranks(level, 400).map(Result::unwrap).collect();
@@ -490,6 +503,7 @@ fn an_entry_without_a_positive_value_and_a_bounded_uncertainty_is_the_first_prob
             "{refused}"
         );
         assert!(drift_of(taken, END).is_ok(), "{taken}");
+        assert!(drift_of(END, taken).is_ok(), "{taken}");
         assert_eq!(
             drift_of(END, refused),
             Err(Text::from(problem)),
@@ -540,8 +554,18 @@ fn a_block_outside_the_shape_is_a_fault_at_the_position_that_reads_it() {
         ),
         (
             r#"{"positions": [1]}"#,
-            r#"{"positions": []}"#,
+            r#"{"positions": [{"arm": "A", "outcomes": {}}]}"#,
             "a position of the block is no object",
+        ),
+        (
+            r#"{"positions": [{"arm": "A"}]}"#,
+            r#"{"positions": [{"arm": "A", "outcomes": {}}]}"#,
+            "a position of the block holds no object of outcomes",
+        ),
+        (
+            r#"{"positions": [{"outcomes": {"rto": 1}}]}"#,
+            r#"{"positions": [{"arm": "A", "outcomes": {"rto": 1}}]}"#,
+            "a position of the block names no arm A or B",
         ),
         (
             r#"{"positions": [{"arm": "A", "outcomes": [1]}]}"#,
@@ -585,14 +609,65 @@ fn a_tail_that_is_no_finite_number_is_the_first_item_of_ranks_at_any_limit() {
 
 #[test]
 fn ranks_yields_each_pair_when_it_is_asked_for() {
-    let first: Vec<(u64, u64)> = ranks(0.25, u64::MAX).take(3).map(Result::unwrap).collect();
+    let (first, few) =
+        asked(|| -> Vec<(u64, u64)> { ranks(0.25, 4096).take(3).map(Result::unwrap).collect() });
     assert_eq!(first, [(1, 0), (2, 1), (3, 1)]);
+    let (last, all) = asked(|| ranks(0.25, 4096).map(Result::unwrap).last());
+    assert_eq!(last.map(|(n, _)| n), Some(4096));
+    assert!(
+        few * 1000 < all,
+        "three pairs asked for {few} bytes and every pair for {all}"
+    );
+}
+
+fn recording(machine: &str, name: &str, release: &str) -> Value {
+    value(&format!(
+        r#"{{"machine": "{machine}", "libc": ["{name}", "{release}"]}}"#
+    ))
+}
+
+#[cfg(target_env = "gnu")]
+#[test]
+fn the_comparison_is_by_bits_on_the_recorded_machine_and_glibc_release_alone() {
+    let release = String::from_utf8(release().unwrap().to_vec()).unwrap();
+    let machine = std::env::consts::ARCH;
+    assert_eq!(
+        comparison(&recording(machine, "glibc", &release)),
+        Comparison::Bits
+    );
+    for (machine, name, release) in [
+        ("riscv128", "glibc", release.as_str()),
+        (machine, "musl", release.as_str()),
+        (machine, "glibc", "0.0"),
+    ] {
+        let first = recording(machine, name, release);
+        assert_eq!(comparison(&first), Comparison::OneUnit, "{first:?}");
+    }
+}
+
+#[test]
+fn a_value_one_unit_away_meets_the_one_unit_arm_alone() {
+    let recorded = 0.1f64.to_bits();
+    let (next, second) = (f64::from_bits(recorded + 1), f64::from_bits(recorded + 2));
+    assert!(meets(
+        Some(recorded),
+        Some(f64::from_bits(recorded)),
+        Comparison::Bits
+    ));
+    assert!(!meets(Some(recorded), Some(next), Comparison::Bits));
+    assert!(meets(Some(recorded), Some(next), Comparison::OneUnit));
+    assert!(!meets(Some(recorded), Some(second), Comparison::OneUnit));
+    for arm in [Comparison::Bits, Comparison::OneUnit] {
+        assert!(meets(None, None, arm));
+        assert!(!meets(Some(recorded), None, arm));
+        assert!(!meets(None, Some(next), arm));
+    }
 }
 
 #[test]
 fn a_nan_among_the_intervals_is_a_fault_at_a_rank_above_0() {
     let tail = 0.05 / 22.0;
-    let mut intervals = exact(8, Some((f64::NAN, 9.0)), None);
+    let mut intervals = exact(None, 8, Some((f64::NAN, 9.0)));
     let sentence = "an interval of the order bound holds a NaN";
     assert_eq!(fault(order_bound(&intervals, tail)), sentence);
     intervals[8] = (9.0, f64::NAN);

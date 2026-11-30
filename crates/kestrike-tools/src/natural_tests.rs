@@ -1,6 +1,8 @@
 use super::*;
+use crate::decimal::Decimal;
 use crate::heap::asked;
 use crate::hit_gate::Kind;
+use crate::json::Integer;
 
 /// `VALUES` straddles 2⁶⁴ and holds the two largest values below 2¹²⁸.
 const VALUES: [u128; 10] = [
@@ -166,4 +168,60 @@ fn a_shift_whose_limbs_the_allocator_refuses_is_a_fault() {
         bytes < 1 << 10,
         "the shift asked the allocator for {bytes} bytes"
     );
+}
+
+fn decimal(value: &Natural) -> Decimal {
+    let limb = Decimal::from_integer(&Integer::from(u64::MAX));
+    let base = &limb + &Decimal::from_integer(&Integer::from(1u64));
+    value.limbs.iter().rev().fold(
+        Decimal::from_integer(&Integer::from(0u64)),
+        |total, &limb| &total.product(&base) + &Decimal::from_integer(&Integer::from(limb)),
+    )
+}
+
+fn operands() -> Vec<Natural> {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut values: Vec<Natural> = [3, 4, 17, 64, 65, 70]
+        .into_iter()
+        .map(|count| normal((0..count).map(|_| next()).collect()))
+        .collect();
+    values.push(normal([vec![0; 69], vec![1]].concat()));
+    values.push(normal(vec![u64::MAX; 70]));
+    values
+}
+
+#[test]
+fn each_operation_on_many_limbs_is_the_exact_decimal_operation() {
+    let values = operands();
+    let two = Decimal::from_integer(&Integer::from(2u64));
+    for a in &values {
+        for b in &values {
+            let (x, y) = (decimal(a), decimal(b));
+            assert_eq!(decimal(&a.sum(b).unwrap()), &x + &y);
+            assert_eq!(a.cmp(b), x.cmp(&y));
+            if a >= b {
+                assert_eq!(decimal(&a.difference(b).unwrap()), &x - &y);
+            }
+        }
+        let x = decimal(a);
+        for factor in [u64::MAX, 0x8000_0000_0000_0001, 3] {
+            let expected = x.product(&Decimal::from_integer(&Integer::from(factor)));
+            assert_eq!(decimal(&a.product(factor).unwrap()), expected);
+            let divisor = Decimal::from_integer(&Integer::from(factor));
+            assert_eq!(
+                decimal(&a.quotient(factor).unwrap()),
+                x.floor_quotient(&divisor)
+            );
+        }
+        for bits in [63, 64, 65, 4095, 4096, 4097] {
+            let expected = (0..bits).fold(x.clone(), |value, _| value.product(&two));
+            assert_eq!(decimal(&a.shifted(bits).unwrap()), expected, "{bits}");
+        }
+    }
 }
