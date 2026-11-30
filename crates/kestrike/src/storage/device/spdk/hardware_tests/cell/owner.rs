@@ -24,6 +24,8 @@ use crate::storage::{
 pub(crate) const FORM: u64 = 1;
 const DELTA_UNITS: u64 = 32;
 const GUARD_LIMIT: usize = 1 << 26;
+pub(crate) const READ_COMMANDS: u32 = 4;
+pub(crate) const READ_AHEAD: u8 = 0;
 
 /// A refused open or attach; `code` becomes the open record's `reason_code`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,7 +164,8 @@ impl Shape {
         volume.alloc_search_words =
             crate::storage::work_bound((payload / IO_UNIT) as u64, slots, record_units.min(64));
         volume.read_ops = self.concurrency.max(2);
-        volume.read_commands = 4;
+        volume.read_commands = READ_COMMANDS;
+        volume.read_ahead = READ_AHEAD;
         volume.block_roots = self.roots()?;
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
@@ -459,10 +462,12 @@ fn cold<'s, 'a, R: CellRig<'a>>(
         Some(Err(code)) => code,
         None => "Bootstrapping".to_owned(),
     };
-    let unproven = shut(rig, volume).is_err_and(|cut| cut.unproven);
-    Err(Refused {
-        code: refusal,
-        unproven,
+    Err(match shut(rig, volume) {
+        Ok(()) => Refused::new(refusal),
+        Err(cut) => Refused {
+            code: format!("{refusal}; stop {}", cut.what),
+            unproven: cut.unproven,
+        },
     })
 }
 

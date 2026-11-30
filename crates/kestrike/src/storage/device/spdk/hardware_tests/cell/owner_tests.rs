@@ -1244,22 +1244,22 @@ fn an_owner_file_longer_than_the_bound_opens_cold_as_the_fallback() {
 fn a_tenure_fills_as_many_objects_above_one_extent_as_its_shape_counts() {
     let body = crate::storage::EXTENT_PAYLOAD as usize;
     let large = Shape {
-        bytes: 320 << 20,
-        keys: 520,
+        bytes: 560 << 20,
+        keys: 513,
         classes: vec![Class {
             metadata: 64,
-            body: 2 * body,
+            body: 4 * body,
         }],
         concurrency: 2,
     };
-    assert_eq!((large.large_objects(), large.roots()), (Ok(521), Ok(2)));
+    assert_eq!((large.large_objects(), large.roots()), (Ok(514), Ok(2)));
     let scratch = Scratch::new();
     let arena = large.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, large.bytes);
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, scratch.path(), &large, &storages, &mut || ());
     let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
-    let fills: Vec<_> = (0..520)
+    let fills: Vec<_> = (0..513)
         .map(|key| Request {
             class: 0,
             ..request(Op::Fill, key)
@@ -1291,7 +1291,7 @@ fn a_tenure_fills_as_many_objects_above_one_extent_as_its_shape_counts() {
     };
     let prefix = short.layout().unwrap().units * crate::storage::IO_UNIT as u64;
     let held = (short.bytes - prefix) / crate::storage::EXTENT_PAYLOAD;
-    assert!(held < 521);
+    assert!(held < 514);
     assert_eq!(short.large_objects(), Ok(held));
 }
 
@@ -1340,17 +1340,32 @@ fn a_close_that_does_not_quiesce_reports_the_stop_unproven() {
 #[test]
 fn a_refused_bootstrap_whose_close_does_not_quiesce_reads_unproven() {
     let scratch = Scratch::new();
-    for (mode, unproven) in [(QuiesceMode::Reset, false), (QuiesceMode::Unproven, true)] {
+    for (mode, refuses, reason, unproven) in [
+        (QuiesceMode::Reset, false, "Bootstrapping", false),
+        (
+            QuiesceMode::Reset,
+            true,
+            "Bootstrapping; stop stop-driver",
+            false,
+        ),
+        (
+            QuiesceMode::Unproven,
+            false,
+            "Bootstrapping; stop close",
+            true,
+        ),
+    ] {
         let arena = shape().arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, shape().bytes);
         rig.halted = true;
         rig.quiesce = Some(mode);
+        rig.stop_refuses = refuses;
         let storages = Storages::default();
         let (record, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || ());
         assert!(tenure.is_none());
         assert_eq!(
             (record.open, record.reason_code.as_str(), record.unproven),
-            (Opened::Refused, "Bootstrapping", unproven)
+            (Opened::Refused, reason, unproven)
         );
         assert_eq!(rig.control().is_none(), !unproven);
     }

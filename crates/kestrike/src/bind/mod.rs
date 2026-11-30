@@ -127,6 +127,8 @@ mod eni_preflight_tests;
 #[cfg(test)]
 mod eni_tests;
 #[cfg(test)]
+mod entering_ring_tests;
+#[cfg(test)]
 mod entering_task_tests;
 #[cfg(test)]
 mod expected_identity_tests;
@@ -189,6 +191,8 @@ mod restore_second_read_tests;
 #[cfg(test)]
 mod restore_target_tests;
 mod rings;
+#[cfg(test)]
+mod rings_closing_tests;
 #[cfg(test)]
 mod rings_tests;
 #[cfg(test)]
