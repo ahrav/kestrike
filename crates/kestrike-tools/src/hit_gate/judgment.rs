@@ -546,8 +546,8 @@ fn judged(
         } else {
             Value::Object(unjudged(vec![word("the cell is outside the manifest")]))
         };
-        let paced = matches!(publish, Value::String(publish) if *publish == cell.1);
-        let verdict = if !in_manifest || !paced {
+        let publishing = matches!(publish, Value::String(publish) if *publish == cell.1);
+        let verdict = if !in_manifest || !publishing {
             Some(verdict_of(&result)?.clone())
         } else {
             None

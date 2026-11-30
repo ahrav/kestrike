@@ -1845,14 +1845,11 @@ fn an_empty_pacing_ladder_is_a_fault_of_the_judgment() {
         refusal.sentence().to_string(),
         "qualification.pacing.ladder_permille is empty, so no publish share is selected"
     );
-    let outcome = as_object(recorded(
+    let outcome = recorded(
         "an_empty_pacing_ladder_is_a_fault_of_the_judgment",
         "receipt",
-    ));
-    assert!(
-        outcome.get("raises").is_some(),
-        "the gate raises on an empty ladder"
     );
+    assert_eq!(as_text(at(outcome, "raises")), "IndexError");
 }
 
 #[test]
@@ -1884,10 +1881,9 @@ fn roles_that_hold_no_cell_case_are_the_cells_one_fault() {
     );
     assert_eq!(texts(at(idle, "bound")), Vec::<String>::new());
     let name = "roles_that_hold_no_cell_case_are_the_cells_one_fault";
-    let outcome = as_object(recorded(name, "receipt"));
-    assert!(
-        outcome.get("raises").is_some(),
-        "the gate raises where no role holds the cell"
+    assert_eq!(
+        as_text(at(recorded(name, "receipt"), "raises")),
+        "StopIteration"
     );
 }
 
@@ -1970,4 +1966,95 @@ fn the_campaigns_digest_stands_in_the_receipt() {
         &receipt,
         None,
     );
+}
+
+#[test]
+fn runs_out_of_schedule_order_are_judged_by_their_positions() {
+    let arranged = Arranged::new();
+    let mut campaign = campaign(&arranged);
+    let Value::Array(runs) = at_mut(&mut campaign, "runs") else {
+        panic!("the runs are a list");
+    };
+    runs.reverse();
+    let receipt = receipt_of(&arranged, &campaign);
+    let found = written(&receipt, Some(arranged.dir()));
+    assert!(
+        found == as_text(at(&RECORDED, "text")),
+        "the reversed runs give another receipt than the runs in schedule order\n{found}"
+    );
+    let name = "runs_out_of_schedule_order_are_judged_by_their_positions";
+    agreed(name, "receipt", &receipt, Some(arranged.dir()));
+}
+
+#[test]
+fn the_campaigns_reasons_stand_in_the_order_of_the_judgments_steps() {
+    let name = "the_campaigns_reasons_stand_in_the_order_of_the_judgments_steps";
+    let one = parsed(
+        r#"{"toolchain": {"rustc": "1"}, "owner": {"instance": "i-owner", "volumes": ["vol-1"]}}"#,
+    );
+    let other = parsed(
+        r#"{"toolchain": {"rustc": "1"}, "owner": {"instance": "i-owner-2", "volumes": ["vol-2"]}}"#,
+    );
+    let identity = |cell: &Cell| {
+        Some(if cell.0 == "large-object" {
+            other.clone()
+        } else {
+            one.clone()
+        })
+    };
+    let repeated_and_unsafe = |campaign: &mut Value| {
+        let Value::Array(runs) = at_mut(campaign, "runs") else {
+            panic!("the runs are a list");
+        };
+        runs.push(runs[0].clone());
+        let mut safety = SAFETY.clone();
+        as_object_mut(&mut safety).insert("teardown_on_failure", Value::Bool(false));
+        as_object_mut(campaign).insert("safety", safety);
+    };
+    let blocked = |campaign: &mut Value| {
+        repeated_and_unsafe(campaign);
+        as_object_mut(campaign).insert("campaign", text("c2"));
+    };
+    let undeclared = |q: &mut Object| {
+        as_object_mut(q.get_mut("protocol").expect("a protocol"))
+            .insert("position_hits", Value::Null);
+    };
+    let receipt = inner(&Inner {
+        edit_campaign: &blocked,
+        edit_q: &undeclared,
+        ..Inner::default()
+    });
+    let repeated = |campaign: &str| {
+        format!(
+            "run {} repeats an identity; a stopped repeat is missing, never retried",
+            episode(&Arranged::new(), campaign, [0, 0, 0])
+        )
+    };
+    assert_eq!(
+        texts(at(&receipt, "reasons")),
+        [
+            format!(
+                "the campaign id is not {CAMPAIGN}, the one campaign of this manifest and revision pair"
+            ),
+            repeated("c2"),
+            "the campaign's dedicated tag must carry the campaign id".to_owned(),
+            "no teardown on failure".to_owned(),
+            "i-1 lacks the campaign tag or the ownership guard".to_owned(),
+        ]
+    );
+    agreed(name, "a blocker, a repeat and the gaps", &receipt, None);
+    let receipt = inner(&Inner {
+        identity: &identity,
+        edit_campaign: &repeated_and_unsafe,
+        ..Inner::default()
+    });
+    let reasons = texts(at(&receipt, "reasons"));
+    assert_eq!(reasons.len(), 3, "{reasons:?}");
+    assert_eq!(reasons[0], repeated(CAMPAIGN));
+    assert!(
+        reasons[1].starts_with("cells ['large-object/idle/0'"),
+        "{reasons:?}"
+    );
+    assert_eq!(reasons[2], "no teardown on failure");
+    agreed(name, "a repeat, two identities and a gap", &receipt, None);
 }

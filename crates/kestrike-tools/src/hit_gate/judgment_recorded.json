@@ -39,5 +39,7 @@
  "roles_that_hold_no_cell_case_are_the_cells_one_fault": {"receipt": {"raises": "StopIteration"}},
  "the_campaigns_shape_then_the_qualification_then_the_check_refuse_first": {"a list beside no qualification": {"refused": "the campaign is not an object with a non-empty campaign id and a runs list"}, "no qualification": {"raises": "KeyError"}, "a ladder the check refuses": {"refused": "malformed qualification: pacing ladder"}},
  "a_receipt_escapes_what_python_escapes": {"receipt": {"sha256": "111a79e306e7f21721789ddb50601e709fa8414ef92a4dcbf81269f6b6b16993"}},
- "the_campaigns_digest_stands_in_the_receipt": {"receipt": {"sha256": "79478ae2fec459bd15b5c37375710ce90697d1ec44fbdb7c5714c4901fe5537f"}}
+ "the_campaigns_digest_stands_in_the_receipt": {"receipt": {"sha256": "79478ae2fec459bd15b5c37375710ce90697d1ec44fbdb7c5714c4901fe5537f"}},
+ "runs_out_of_schedule_order_are_judged_by_their_positions": {"receipt": {"sha256": "29b6133c203423ea5649eb995027c20edc515bfd2063c3a2c51ecb6752fe265a"}},
+ "the_campaigns_reasons_stand_in_the_order_of_the_judgments_steps": {"a blocker, a repeat and the gaps": {"sha256": "e65b0ac87c2d632df51a6e3f217fa78f82205ce2f03efc36786e9c634361198b"}, "a repeat, two identities and a gap": {"sha256": "672e057faf77ce1ed9d8fb2ca44c9f9c132881106c6161b9be075e570efcfc91"}}
 }}
