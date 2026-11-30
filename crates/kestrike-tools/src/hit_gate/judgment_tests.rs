@@ -1060,6 +1060,13 @@ fn malformed_campaigns_and_run_coordinates_are_refused() {
         refused_as(name, row, &refusal);
     }
     let mut campaign = campaign(&arranged);
+    let Value::Array(runs) = at_mut(&mut campaign, "runs") else {
+        panic!("the runs are a list");
+    };
+    runs[0] = parsed("[]");
+    let refusal = judged_by(&arranged, &campaign).expect_err("a run that is a list");
+    refused_as(name, "a run that is a list", &refusal);
+    let mut campaign = self::campaign(&arranged);
     run_at(&mut campaign, 0).insert("permille", parsed("18446744073709551615"));
     let receipt = receipt_of(&arranged, &campaign);
     let outside = cell(&receipt, "request-weighted/idle/18446744073709551615");
