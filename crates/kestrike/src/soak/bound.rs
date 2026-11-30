@@ -242,16 +242,16 @@ const STAT_BYTES: u64 = 4096;
 /// The calling thread's CPU, field 39 of `/proc/thread-self/stat`. The read takes one byte beyond [`STAT_BYTES`] to
 /// tell an exact fit from an oversized file, and `current_cpu` returns `None` for an oversized file.
 pub(super) fn current_cpu() -> Option<u32> {
-    let mut stat = String::new();
-    std::fs::File::open("/proc/thread-self/stat")
-        .ok()?
-        .take(STAT_BYTES + 1)
-        .read_to_string(&mut stat)
-        .ok()?;
-    if u64::try_from(stat.len()).ok()? > STAT_BYTES {
+    cpu_in(std::fs::File::open("/proc/thread-self/stat").ok()?)
+}
+
+pub(super) fn cpu_in(stat: impl std::io::Read) -> Option<u32> {
+    let mut text = String::new();
+    stat.take(STAT_BYTES + 1).read_to_string(&mut text).ok()?;
+    if u64::try_from(text.len()).ok()? > STAT_BYTES {
         return None;
     }
-    let (_, after_name) = stat.rsplit_once(')')?;
+    let (_, after_name) = text.rsplit_once(')')?;
     after_name.split_whitespace().nth(36)?.parse().ok()
 }
 

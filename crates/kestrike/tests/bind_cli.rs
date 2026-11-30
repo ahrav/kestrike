@@ -286,6 +286,12 @@ fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_e
             "{case:?}: {stderr}"
         );
         assert!(!state.exists(), "{case:?} created the state directory");
+        if case.iter().any(|arg| arg == "--eni") {
+            assert!(
+                stderr.contains("--kind and --serial need --volume"),
+                "{case:?}: {stderr}"
+            );
+        }
     }
     let _ = fs::remove_dir_all(&dir);
 }

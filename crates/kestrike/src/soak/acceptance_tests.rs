@@ -182,7 +182,7 @@ fn the_nvme_and_each_hdd_step_print_every_supply_without_a_mechanism() {
                     "kind=nvme serial=AWS1F2E3D4C5B6A7980",
                     format!("{instance_model} pci=1d0f:cd01 sector_size=512"),
                     "volatile_write_cache=false",
-                    "awupf=0 nawupf=0 namespace_atomics=false",
+                    "awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
                     "extended_host_id=false reservations=false",
                 ),
                 (
@@ -190,7 +190,7 @@ fn the_nvme_and_each_hdd_step_print_every_supply_without_a_mechanism() {
                     "kind=hdd serial=AWS1F2E3D4C5B6A7980",
                     format!("{instance_model} pci=1d0f:cd02 sector_size=512"),
                     "volatile_write_cache=true",
-                    "awupf=0 nawupf=0 namespace_atomics=false",
+                    "awupf=0 nawupf=0 namespace_atomics=false unit=none",
                     "extended_host_id=false reservations=false",
                 ),
                 (
@@ -198,7 +198,7 @@ fn the_nvme_and_each_hdd_step_print_every_supply_without_a_mechanism() {
                     "kind=hdd serial=vol0123456789abcdef0",
                     "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512".to_owned(),
                     "volatile_write_cache=false",
-                    "awupf=0 nawupf=31 namespace_atomics=true",
+                    "awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
                     "extended_host_id=true reservations=true",
                 ),
             ];
@@ -210,7 +210,7 @@ fn the_nvme_and_each_hdd_step_print_every_supply_without_a_mechanism() {
                     format!("{model} capacity=68719476736"),
                     PAIR.to_owned(),
                     format!("S1 no-mechanism {cache}"),
-                    format!("S2 no-mechanism sector_size=512 {atomics} unit=none"),
+                    format!("S2 no-mechanism sector_size=512 {atomics}"),
                     format!("S3 no-mechanism {ownership} share_fits=true"),
                     "S4 no-mechanism reading=nothing-at-attach".to_owned(),
                     "verdict=refused".to_owned(),
@@ -569,6 +569,17 @@ fn the_conclusion_joins_the_output_error_ahead_of_the_cleanup_error() {
         (Judged::Accepted.status(), Judged::Refused.status()),
         (0, 1)
     );
+}
+
+#[test]
+fn the_current_cpu_is_field_39_of_a_stat_file_within_its_bound() {
+    let fields: Vec<String> = (3..=52).map(|field| field.to_string()).collect();
+    let stat = format!("1234 (kestrike soak) {}", fields.join(" "));
+    assert_eq!(super::bound::cpu_in(stat.as_bytes()), Some(39));
+    let padded = format!("{stat}{}", " ".repeat(4096 - stat.len()));
+    assert_eq!(super::bound::cpu_in(padded.as_bytes()), Some(39));
+    let oversized = format!("{padded} ");
+    assert_eq!(super::bound::cpu_in(oversized.as_bytes()), None);
 }
 
 #[test]
