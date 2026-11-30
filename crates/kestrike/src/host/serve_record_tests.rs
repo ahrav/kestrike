@@ -394,6 +394,12 @@ fn judged(edit: impl FnOnce(&mut ShardRecord)) -> Judged {
     inline(|| {
         rise(&mut owner, &control, &gate, &mut renewal, &world);
         let (_, original) = shard_now(&world.store);
+        assert_eq!(
+            owner.tenure().active(),
+            original.active,
+            "the tenure holds the active volume its bump committed"
+        );
+        let window = owner.serving_window();
         rewrite(&world.store, edit);
         advance(&mut owner, &world, STEP);
         let mut fresh = world.client();
@@ -404,6 +410,13 @@ fn judged(edit: impl FnOnce(&mut ShardRecord)) -> Judged {
             owner.authority_flip().is_some(),
             owner.authority_report().refusal.is_none(),
         );
+        if judged.0 == State::Withdrawn {
+            assert_eq!(
+                (owner.serving_window().0, owner.serving_window().1),
+                (None, None),
+                "a withdrawal renews nothing from {window:?}"
+            );
+        }
         rewrite(&world.store, |record| *record = original);
         advance(&mut owner, &world, STEP);
         let mut again = world.client();
