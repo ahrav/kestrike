@@ -13,6 +13,7 @@ use super::owner::{
 use super::pattern::{DEFAULT_KEYS, Pattern};
 use super::rules::{Answer, Case, Event, Opening, admitted, filled, follows};
 use super::state;
+use crate::bind::{Mappings, MappingsError, mappings_path};
 
 pub(crate) const USAGE: &str = "\
 owner, start, fill, stop, check: one exercise cycle on a bound EBS volume.
@@ -107,6 +108,8 @@ impl Exercise {
     }
 }
 
+/// `serial_held` returns the identity record's serial only if the record matches `base` and a mappings record
+/// in `dir`, if present, names the same NVMe serial.
 pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
     let text = state::read(dir, super::record::IDENTITY)
         .map_err(|error| format!("the identity record: {:?}", error.kind()))?
@@ -118,6 +121,16 @@ pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
         .ok_or("the device's name")?;
     if super::record::identity(base, serial, namespace) != text {
         return Err("the state directory is of another run, cycle, size or device".to_owned());
+    }
+    match Mappings::read_regular(&mappings_path(dir)) {
+        Err(MappingsError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("the mappings record: {error:?}")),
+        Ok(mappings)
+            if mappings
+                .nvme
+                .as_ref()
+                .is_some_and(|nvme| nvme.serial == serial) => {}
+        Ok(_) => return Err("the mappings record names another device".to_owned()),
     }
     Ok(serial.to_owned())
 }
@@ -174,7 +187,17 @@ pub(crate) fn open_record(base: &Base, ordinal: u64, record: &OpenRecord) -> Str
     format!("{value}\n")
 }
 
-pub(crate) fn end_record(ordinal: u64, status: i32) -> String {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ended {
+    Clean,
+    Failed,
+}
+
+pub(crate) fn end_record(ordinal: u64, ended: Ended) -> String {
+    let status = match ended {
+        Ended::Clean => 0,
+        Ended::Failed => 1,
+    };
     format!(
         "{}\n",
         json!({"form": FORM, "ordinal": ordinal, "status": status})

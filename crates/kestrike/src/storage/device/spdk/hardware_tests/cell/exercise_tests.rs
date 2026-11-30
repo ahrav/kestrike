@@ -7,8 +7,8 @@ use serde_json::Value;
 
 use super::channel::{Call, Desk, Replied, Reply, parse_reply, request_line};
 use super::exercise::{
-    Exercise, Scene, USAGE, check, clean, end_record, end_status, fill, last_start, open_record,
-    opening, record_name, serial_held, start_record, started,
+    Ended, Exercise, Scene, USAGE, check, clean, end_record, end_status, fill, last_start,
+    open_record, opening, record_name, serial_held, start_record, started,
 };
 use super::inputs::Base;
 use super::ledger::{Book, Header, LEDGER, Ledger};
@@ -132,7 +132,7 @@ impl Cycle {
         self.publish("open", ordinal, &open_record(&self.base, ordinal, &record));
         let (noted, _) = opening(dir, ordinal, &self.base).unwrap().unwrap();
         let Some(mut tenure) = tenure else {
-            self.publish("end", ordinal, &end_record(ordinal, 1));
+            self.publish("end", ordinal, &end_record(ordinal, Ended::Failed));
             return (noted, body(None));
         };
         let desk = Desk::new(&self.base.run, self.base.cycle, tenure.volume.session());
@@ -149,7 +149,7 @@ impl Cycle {
         match end {
             End::Clean => {
                 clean_stop(rig, dir, &shape, tenure).unwrap();
-                self.publish("end", ordinal, &end_record(ordinal, 0));
+                self.publish("end", ordinal, &end_record(ordinal, Ended::Clean));
             }
             End::Dropped => stop(rig, tenure).unwrap(),
         }
@@ -644,6 +644,25 @@ fn another_boot_gives_null_times() {
 }
 
 #[test]
+fn serial_held_refuses_a_mappings_record_of_another_serial() {
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), &cycle.base);
+    let mappings = crate::bind::mappings_tests::sample(None);
+    let path = crate::bind::mappings_path(dir);
+    mappings.write(&path).unwrap();
+    assert!(
+        serial_held(dir, base).unwrap_err().contains("mappings"),
+        "the identity record's serial is another device's"
+    );
+    let serial = &mappings.nvme.as_ref().unwrap().serial;
+    let line = super::record::identity(base, serial, "nvme1n1");
+    state::publish(dir, super::record::IDENTITY, line.as_bytes()).unwrap();
+    assert_eq!(serial_held(dir, base).as_deref(), Ok(serial.as_str()));
+    std::fs::write(&path, "format=4\n").unwrap();
+    assert!(serial_held(dir, base).is_err(), "an unreadable record");
+}
+
+#[test]
 fn the_exercises_variables_are_refused_by_name() {
     let pairs = [
         ("RUN", "made-run-1"),
@@ -844,7 +863,7 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     };
     let first = noted(1, Opened::Cold, false);
     assert_eq!(clean(dir, 1, &first, base), Ok(false));
-    cycle.publish("end", 1, &end_record(1, 1));
+    cycle.publish("end", 1, &end_record(1, Ended::Failed));
     let second = noted(2, Opened::Cold, true);
     assert_eq!(
         clean(dir, 2, &second, base),
@@ -854,14 +873,15 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     let second = noted(2, Opened::Cold, false);
     assert_eq!(clean(dir, 2, &second, base), Ok(false));
     for status in [2, -1] {
-        cycle.publish("end", 1, &end_record(1, status));
+        let line = format!("{{\"form\":1,\"ordinal\":1,\"status\":{status}}}\n");
+        cycle.publish("end", 1, &line);
         assert!(end_status(dir, 1).is_err(), "status {status}");
         assert!(clean(dir, 2, &second, base).is_err(), "status {status}");
     }
-    cycle.publish("end", 1, &end_record(1, 0));
+    cycle.publish("end", 1, &end_record(1, Ended::Clean));
     assert_eq!(clean(dir, 2, &second, base), Ok(true));
     noted(2, Opened::Refused, false);
-    cycle.publish("end", 2, &end_record(2, 1));
+    cycle.publish("end", 2, &end_record(2, Ended::Failed));
     let third = noted(3, Opened::Cold, false);
     assert_eq!(
         clean(dir, 3, &third, base),
