@@ -196,7 +196,11 @@ thread_local! {
 
 impl Script {
     fn active_ids(&self) -> &[u32] {
-        self.active.as_deref().unwrap_or(&[1])
+        match &self.active {
+            Some(ids) => ids,
+            None if self.namespace_count == 0 => &[],
+            None => &[1],
+        }
     }
 
     /// # Panics

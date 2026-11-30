@@ -943,20 +943,27 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
         serial: "vol0b".into(),
         ..binding(DeviceKind::Ebs, 0x8061, "vol0a")
     };
+    let other_by_volume_alone = NvmeBinding {
+        volume: "vol-0b".into(),
+        ..binding(DeviceKind::Ebs, 0x8061, "vol0a")
+    };
     let state = state("second-ebs-volume");
     let mut lock = OwnerLock::acquire(&state).unwrap();
     let first = session(&mut lock, &ebs).unwrap().epoch().get();
     let before = store_files(&state);
     let refused = session(&mut lock, &other).map(|session| session.epoch().get());
+    let by_volume_alone =
+        session(&mut lock, &other_by_volume_alone).map(|session| session.epoch().get());
     let after = store_files(&state);
     let second = session(&mut lock, &ebs).unwrap().epoch().get();
     drop(lock);
     remove(&state);
-    let error = refused.unwrap_err();
-    assert!(
-        error.contains("soak store: shard 1 names") && error.contains("not vol-0b"),
-        "{error}"
-    );
+    for error in [refused.unwrap_err(), by_volume_alone.unwrap_err()] {
+        assert!(
+            error.contains("soak store: shard 1 names") && error.contains("not vol-0b"),
+            "{error}"
+        );
+    }
     assert!(
         (before.iter().flatten()).any(|(name, _)| name == "shard-1"),
         "premise: the first session left its shard record: {before:?}"

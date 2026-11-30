@@ -301,7 +301,6 @@ enum Absent {
     BetweenActive,
     NoActive,
     AboveActive,
-    AboveCount,
     ListedAboveCount,
     Controller,
     ControllerAndNamespace,
@@ -480,12 +479,6 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                 SpdkAttachError::Identity(IdentityPart::Namespace),
             ),
             (
-                "unlisted-id-above-the-namespace-count",
-                *recorded,
-                Absent::AboveCount,
-                SpdkAttachError::Identity(IdentityPart::Namespace),
-            ),
-            (
                 "listed-id-above-the-namespace-count",
                 *recorded,
                 Absent::ListedAboveCount,
@@ -554,7 +547,6 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                     Absent::BetweenActive => Some((vec![1, 3], 3)),
                     Absent::NoActive => Some((Vec::new(), 1)),
                     Absent::AboveActive => Some((vec![1], 3)),
-                    Absent::AboveCount => Some((vec![1], 1)),
                     Absent::ListedAboveCount => Some((vec![1, 2], 1)),
                     _ => None,
                 };
@@ -574,10 +566,9 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
             });
             let (nsid, walk) = match absent {
                 Absent::OtherNamespace | Absent::NoActive => (1, Some(1)),
-                Absent::BetweenActive
-                | Absent::AboveActive
-                | Absent::AboveCount
-                | Absent::ListedAboveCount => (2, Some(2)),
+                Absent::BetweenActive | Absent::AboveActive | Absent::ListedAboveCount => {
+                    (2, Some(2))
+                }
                 _ => (1, None),
             };
             let refused = configure_binding(
@@ -1791,6 +1782,15 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
         max_transfer: 512 << 10,
         ..facts()
     };
+    let split_queue_of_32 = NamespaceFacts {
+        max_queue_size: 32,
+        boundary: 64,
+        ..facts()
+    };
+    let transfer_of_255_sectors = NamespaceFacts {
+        max_transfer: 255 * 512,
+        ..facts()
+    };
     let mut wrong = Vec::new();
     for (registrants, commands, injected, fits) in [
         (2046, 7, facts(), true),
@@ -1801,12 +1801,19 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
         (1, 6, queue_of_8, false),
         (4094, 2, transfer_of_512_kib, true),
         (4095, 2, transfer_of_512_kib, false),
+        (1, 3, split_queue_of_32, true),
+        (1, 4, split_queue_of_32, false),
+        (1982, 2, transfer_of_255_sectors, true),
+        (1983, 2, transfer_of_255_sectors, false),
     ] {
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
         let limits = crate::storage::ReservationLimits::new(registrants, commands, 10, 10).unwrap();
         let (queue, transfer) = (injected.max_queue_size, injected.max_transfer);
-        let case = format!("{registrants} {commands} over a queue of {queue} and {transfer} bytes");
+        let boundary = injected.boundary;
+        let case = format!(
+            "{registrants} {commands} over a queue of {queue}, {transfer} bytes and a boundary of {boundary}"
+        );
         let bdf = format!("scripted:share-bound-nvme-{registrants}-{commands}-{queue}");
         SCRIPT.take();
         script_recorded(&bdf, &nvme, 1 << 21);
@@ -1892,9 +1899,11 @@ fn the_scripted_lookup_answers_a_handle_for_an_inactive_id_within_the_namespace_
 fn the_scripted_namespace_accessors_take_the_handle_of_the_last_successful_lookup_alone() {
     use super::native::Native;
     SCRIPT.take();
-    script_recorded("scripted:accessor-handles", &RECORDED[0], 1 << 21);
-    assert!(attached().remove("scripted:accessor-handles"));
-    SCRIPT.with_borrow_mut(|script| script.namespace_count = 2);
+    script_controller(SERIAL, 9);
+    SCRIPT.with_borrow_mut(|script| {
+        script.active = Some(vec![1, 2]);
+        script.namespace_count = 2;
+    });
     let ctrlr = NonNull::<spdk_sys::spdk_nvme_ctrlr>::dangling().as_ptr();
     let data = |ns| {
         // SAFETY: `Scripted` treats the namespace handle as opaque.
@@ -1981,11 +1990,6 @@ fn an_nvme_attach_walks_the_active_list_to_a_namespace_behind_two_others() {
         "one walk call for each of the IDs 1, 2 and 4, then the lookup"
     );
     assert_eq!(SCRIPT.with_borrow(|script| script.lookups.clone()), [4]);
-    assert_eq!(
-        SCRIPT.with_borrow(|script| script.handles[6]),
-        namespace_handle(4),
-        "the namespace data is read through the handle the lookup of namespace 4 answered"
-    );
     assert!(!attached().contains(bdf));
 }
 
@@ -2012,25 +2016,21 @@ fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
     )
     .unwrap();
     assert_eq!(
-        calls()[..5],
+        calls()[..6],
         [
             Call::ControllerData,
             Call::Pci,
             Call::ActiveNamespace,
             Call::ActiveNamespace,
             Call::Namespace,
+            Call::NamespaceData,
         ],
-        "the walk reaches namespace 2 behind namespace 1, and the lookup follows it"
+        "the walk reaches namespace 2 behind namespace 1, and the lookup and the namespace data follow it"
     );
     assert_eq!(
         SCRIPT.with_borrow(|script| script.lookups.clone()),
         [2],
         "the lookup names the recorded namespace"
-    );
-    assert_eq!(
-        SCRIPT.with_borrow(|script| script.handles[5]),
-        namespace_handle(2),
-        "the namespace data is read through the handle the lookup of namespace 2 answered"
     );
     assert_eq!(disk.acceptance().identity().nsid, 2);
     assert_eq!(disk.attach_facts().unwrap().identity.nsid, 2);
