@@ -509,6 +509,11 @@ fn dependencies(manifest: &str) -> Result<Vec<String>, String> {
         if !line.starts_with('#') && line.contains('\\') {
             return Err(format!("{line:?} holds a backslash"));
         }
+        if !line.starts_with('#') && (line.contains("\"\"\"") || line.contains("'''")) {
+            return Err(format!(
+                "{line:?} opens or closes a string of several lines"
+            ));
+        }
         if !line.starts_with('[')
             && !listing
             && !line.starts_with('#')
@@ -555,14 +560,73 @@ const MACROS: [&str; 21] = [
     "println", "todo", "unimplemented", "unreachable", "vec", "write", "writeln",
 ];
 
+/// `scan` permits one exact copy of `ACCESSORS` in `src/measure/mod.rs`.
+const ACCESSORS: &str = "macro_rules! accessors {
+    (copied { $($name:ident: $type:ty),* $(,)? } borrowed { $($by:ident: $view:ty),* $(,)? }) => {
+        $(pub fn $name(&self) -> $type { self.$name })*
+        $(pub fn $by(&self) -> &$view { &self.$by })*
+    };
+}
+";
+
+fn resolved_dependencies() -> Vec<String> {
+    use kestrike_tools::json::{self, Value as Json};
+    let triple = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+    let run = Command::new(env!("CARGO"))
+        .args(["metadata", "--format-version", "1", "--offline"])
+        .args(["--filter-platform", &triple])
+        .current_dir(package())
+        .output()
+        .expect("cargo starts");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "cargo metadata: {stderr}");
+    let printed = String::from_utf8(run.stdout).expect("UTF-8");
+    let metadata = json::parse(&printed).expect("cargo metadata prints JSON");
+    let member = |value: &Json, key: &str| match value {
+        Json::Object(object) => object.get(key).cloned().expect("the key stands"),
+        other => panic!("{other:?} is no object"),
+    };
+    let items = |value: Json| match value {
+        Json::Array(items) => items,
+        other => panic!("{other:?} is no array"),
+    };
+    let text = |value: Json| match value {
+        Json::String(text) => text.to_str().expect("UTF-8").to_owned(),
+        other => panic!("{other:?} is no string"),
+    };
+    let packages = items(member(&metadata, "packages"));
+    let package = packages
+        .iter()
+        .find(|package| text(member(package, "name")) == "kestrike-tools");
+    let id = text(member(package.expect("the package is listed"), "id"));
+    let nodes = items(member(&member(&metadata, "resolve"), "nodes"));
+    let node = nodes.iter().find(|node| text(member(node, "id")) == id);
+    let dependencies = items(member(node.expect("the package is resolved"), "deps"));
+    dependencies
+        .iter()
+        .map(|dependency| text(member(dependency, "name")))
+        .collect()
+}
+
 /// The seal's cases read the tokens of the sealed files through `scan` and the impl headers of the
-/// crate's other source files through `impls::outside`.
+/// crate's other source files through `impls::outside`. `dependencies` takes a dependency's key as
+/// its crate's name.
 fn scan(text: &str, file: &str, modules: &[String], outside: &[String]) -> Result<(), String> {
     let stem = file.strip_suffix(".rs").expect("a Rust file");
     let submodule = file != "mod.rs" && file != "measure_tape.rs";
     let tokens = rust_tokens::read(text)
         .map_err(|refusal| format!("line {}: {}", refusal.line(), refusal.reason()))?;
     let entries = tokens.entries();
+    if text.matches(ACCESSORS).count() > usize::from(file == "mod.rs") {
+        return Err("the accessors macro stands once, in mod.rs".to_owned());
+    }
+    let held = text
+        .find(ACCESSORS)
+        .map(|start| start..start + ACCESSORS.len());
+    let held = |index: usize| {
+        let start = entries[index].range().start;
+        held.as_ref().is_some_and(|held| held.contains(&start))
+    };
     let places: HashMap<(Option<usize>, usize), usize> = entries
         .iter()
         .enumerate()
@@ -645,7 +709,7 @@ fn scan(text: &str, file: &str, modules: &[String], outside: &[String]) -> Resul
                     };
                     word(predicate) != "(test)"
                 }
-                "tt" | "path" if word(before) == ":" && word(step(before, -2)) == "$" => true,
+                "macro_rules" => !held(index),
                 "extern" => true,
                 name if word(after) == "!"
                     && !KEYWORDS.contains(&name)
@@ -673,8 +737,9 @@ fn scan(text: &str, file: &str, modules: &[String], outside: &[String]) -> Resul
                         "line {line} names a path from the root of the crates"
                     ));
                 }
-                word(after) == "$" || word(step(before, -1)) == "$"
+                false
             }
+            Kind::Punct => word(at) == "$" && !held(index),
             Kind::Group {
                 bracket: Bracket::Square,
                 ..
@@ -701,7 +766,15 @@ fn scan(text: &str, file: &str, modules: &[String], outside: &[String]) -> Resul
 fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     let top = package().join("../..");
     let manifest = String::from_utf8(read(&package().join("Cargo.toml"))).expect("UTF-8");
-    let outside = dependencies(&manifest).expect("the manifest reads");
+    let mut outside = dependencies(&manifest).expect("the manifest reads");
+    let resolved = resolved_dependencies();
+    for name in ["sha2", "libc", "ra_ap_rustc_lexer"] {
+        assert!(
+            resolved.iter().any(|resolved| resolved == name),
+            "{name}: {resolved:?}"
+        );
+    }
+    outside.extend(resolved);
     assert!(outside.iter().any(|name| name == "sha2"), "{outside:?}");
     let paths = sealed();
     let file = |path: &str| path.rsplit('/').next().expect("a file name").to_owned();
@@ -793,6 +866,13 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "let digest = outside_digest!(bytes);",
         "tools!(tape);",
         "let home = env!(\"HOME\");",
+        "macro_rules! load { ($attr:ident, $name:ident) => { #[$attr = \"../ownership.rs\"] mod $name; } }",
+        "macro_rules! module { ($name:ident) => { mod $name; } }",
+        "macro_rules! attribute { ($attr:ident) => { #[$attr = \"../ownership.rs\"] mod tape; } }",
+        "macro_rules! gated { ($attr:ident (test)) => { #[$attr(unix)] const ONLY_ON_UNIX: bool = true; } }",
+        "macro_rules! typed { ($value:expr, $kind:ty) => { $value as $kind } }",
+        "macro_rules! empty { () => {}; }",
+        ACCESSORS,
     ] {
         assert!(rust_tokens::read(planted).is_ok(), "{planted} lexes");
         assert!(scanned(planted, "tape.rs").is_err(), "{planted}");
@@ -808,6 +888,14 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     assert!(scanned("pub mod json;", "mod.rs").is_err());
     assert!(scanned("pub mod foo; // note", "mod.rs").is_err());
     assert_eq!(scanned("pub mod tape;", "mod.rs"), Ok(()));
+    assert_eq!(scanned(ACCESSORS, "mod.rs"), Ok(()));
+    let twice = format!("{ACCESSORS}{ACCESSORS}");
+    let other = ACCESSORS.replacen("$type:ty", "$type:tt", 1);
+    let beside = format!("{ACCESSORS}macro_rules! empty {{ () => {{}}; }}");
+    for changed in [&twice, &other, &beside] {
+        assert!(rust_tokens::read(changed).is_ok(), "{changed} lexes");
+        assert!(scanned(changed, "mod.rs").is_err(), "{changed}");
+    }
     for redirected in ["#[cfg_attr(test, path = \"x.rs\")]", "#[r#path = \"x.rs\"]"] {
         let text = format!("{redirected}\npub mod tape;");
         assert!(rust_tokens::read(&text).is_ok(), "{redirected} lexes");
@@ -819,7 +907,6 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "let rows = vec![format!(\"{}\", 1)];",
         "if !(a && b) { return !(c); }",
         "let differs = a != (b);",
-        "macro_rules! typed { ($value:expr, $kind:ty) => { $value as $kind } }",
         "pub(crate) fn f() {}",
         "pub(crate) const N: u64 = 1;",
         "pub(in crate::measure) fn f() {}",
@@ -941,6 +1028,8 @@ fn the_dependency_reading_refuses_each_manifest_form_it_leaves_unread() {
         "[target.'cfg(unix)'.\"dependencie\\u0073\"]\nlibc = \"1\"\n",
         "\"d\\u0065pendencies\".dep = \"1\"\n[package]\nname = \"x\"\n",
         "[target.'cfg(unix)']\n\"d\\u0065pendencies\" = { x = \"1\" }\n",
+        "[dependencies]\nx = \"\"\"\n[package.metadata]\n\"\"\"\ndep = \"1\"\n",
+        "[dependencies]\nx = '''\n[package.metadata]\n'''\ndep = \"1\"\n",
     ] {
         assert!(dependencies(manifest).is_err(), "{manifest}");
     }
