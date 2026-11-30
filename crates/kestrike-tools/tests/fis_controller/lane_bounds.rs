@@ -170,3 +170,72 @@ fn the_fis_step_s_grace_budget_and_least_budget_hold_the_controller_s_bounds() {
         "a least budget of {raised} s is refused"
     );
 }
+
+#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[test]
+fn the_tool_s_refusal_lines_give_the_library_s_cleanup_and_episode_bounds() {
+    use std::ffi::OsString;
+
+    use kestrike_tools::python::format_g;
+
+    use crate::fis_support::process::{Fixture, Run};
+
+    let profiles = profiles();
+    let Value::Object(declared) = member(&profiles, &["profiles"]) else {
+        panic!("the checked-in profiles are an object");
+    };
+    let contract = operator("60");
+    let checked = check_operator(&contract).expect("the contract is admitted");
+    let mut fixture = Fixture::new("lane-bounds-probe");
+    fixture.operator = contract;
+    fixture.program = Some(vec![
+        OsString::from(env!("CARGO_BIN_EXE_kestrike-tools")),
+        tree().into_os_string(),
+        OsString::from("fis-controller"),
+    ]);
+    let file = tree().join("scripts/fis-profiles.json");
+    for (name, profile) in declared.iter() {
+        let name = name.to_string();
+        let hardware = fixture.hardware_manifest.clone();
+        let cleanup = cleanup_bound(profile, &checked, 60.0, &hardware)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"))
+            + f64::from(CLOSE_OUT_SECONDS);
+        let episode = episode_bound(profile, &checked, 60.0, &hardware)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let cleanup_line = |figure: f64| {
+            format!(
+                "rejected input: Rejected: profile {name} needs up to {} s of cleanup and close-out \
+                 after a signal, past the 0 s kill grace; lower effect_timeout_seconds or --aws-seconds\n",
+                format_g(figure)
+            )
+        };
+        let episode_line = |figure: f64| {
+            format!(
+                "rejected input: Rejected: the chosen profiles need up to {} s, past the 0 s budget\n",
+                format_g(figure)
+            )
+        };
+        for (budget, grace, read) in [
+            ("100000", "0", cleanup_line(cleanup)),
+            ("0", "900", episode_line(episode)),
+        ] {
+            let ran = fixture.run_episode(Run {
+                campaign: true,
+                profile: Some(&name),
+                manifest: Some(file.clone()),
+                extra: ["--budget-seconds", budget, "--kill-grace-seconds", grace]
+                    .map(OsString::from)
+                    .to_vec(),
+                ..Run::default()
+            });
+            assert_eq!(
+                (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+                (Some(2), read.as_str(), ""),
+                "{name}: budget {budget}, grace {grace}"
+            );
+            assert_eq!(fixture.calls(), Vec::<String>::new(), "{name}: no call");
+        }
+        assert_ne!(cleanup_line(cleanup + 1.0), cleanup_line(cleanup), "{name}");
+        assert_ne!(episode_line(episode + 1.0), episode_line(episode), "{name}");
+    }
+}
