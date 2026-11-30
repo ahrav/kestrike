@@ -628,6 +628,24 @@ fn format_general_writes_the_exact_decimal_at_a_count_past_every_doubles_digits(
     }
 }
 
+/// Python 3.9.25 (`python3 -I`) printed each row's `expected` string for its `format` call.
+#[test]
+fn format_general_writes_one_and_seventeen_significant_digits_as_python_formats_them() {
+    #[rustfmt::skip]
+    let rows: &[(&str, f64, usize, &str)] = &[
+        ("format(2.5, '.1g')", f64::from_bits(0x4004000000000000), 1, "2"),
+        ("format(3.5, '.1g')", f64::from_bits(0x400c000000000000), 1, "4"),
+        ("format(9.5, '.1g')", f64::from_bits(0x4023000000000000), 1, "1e+01"),
+        ("format(0.1, '.17g')", f64::from_bits(0x3fb999999999999a), 17, "0.10000000000000001"),
+        ("format(1e+16, '.17g')", f64::from_bits(0x4341c37937e08000), 17, "10000000000000000"),
+        ("format(1e+17, '.17g')", f64::from_bits(0x4376345785d8a000), 17, "1e+17"),
+    ];
+    for &(call, value, digits, expected) in rows {
+        let digits = std::num::NonZeroUsize::new(digits).expect("a count above 0");
+        assert_eq!(python::format_general(value, digits), expected, "{call}");
+    }
+}
+
 /// Each pair's `==` and `left in [right]`, each recorded from Python 3.9.25 (`python3 -I`) for the values
 /// `json.loads` gives for the two texts. For two scalars `in [right]` is set membership; for an array or an
 /// object, which a Python set refuses, it is the answer [`python::same`] gives. Two NaN operands
