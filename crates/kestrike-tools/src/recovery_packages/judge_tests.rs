@@ -2475,11 +2475,11 @@ fn a_receipt_nested_past_the_interpreters_recursion_is_admitted() {
     );
     assert!(reasons(&receipt).is_empty());
     assert_eq!(verdicts_of(&receipt), passing());
-    assert_ne!(*at(&receipt, "identity"), Value::Null);
     uncredited(&receipt, "inconclusive");
-    c.judged(
+    let control = c.judged(
         &manifest(),
         &shaped(&[("runs", Value::Array(vec![shallow]))]),
     );
+    assert_eq!(*at(&receipt, "identity"), *at(&control, "identity"));
     c.finished();
 }
